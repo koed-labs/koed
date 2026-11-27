@@ -60,6 +60,7 @@ export const selectRecentHistoricalCandidates = <
       byConversation.set(candidate.sourceSessionId, candidate);
     }
   }
+  // Newest first: recent Conversations become recallable soonest.
   return [...byConversation.values()]
     .sort(
       (left, right) =>
@@ -67,11 +68,6 @@ export const selectRecentHistoricalCandidates = <
         left.sourceSessionId.localeCompare(right.sourceSessionId)
     )
     .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
-    .sort(
-      (left, right) =>
-        left.latestActivityAt.localeCompare(right.latestActivityAt) ||
-        left.sourceSessionId.localeCompare(right.sourceSessionId)
-    )
     .map((candidate) => ({
       aiClient: input.aiClient,
       candidateId: candidate.sourceSessionId,

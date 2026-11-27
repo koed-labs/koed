@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
-import type { HistoricalAdmissionDecision } from "@koed-labs/shared";
+import {
+  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
+  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
+  type HistoricalAdmissionDecision
+} from "@koed-labs/shared";
 
 import {
   completeAutomaticHistoricalRun,
@@ -29,9 +33,6 @@ import {
   type HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
-
-const AUTOMATIC_WINDOW_DAYS = 30;
-const AUTOMATIC_CONVERSATION_CAP = 50;
 
 export interface CodexHistoricalCandidate {
   sourceSessionId: string;
@@ -557,9 +558,9 @@ const importNextBatch = async (input: {
 // maxBatchBytes can never fit a batch, no matter how many times it is
 // retried: buildCodexHistoricalBatch only throws this on the batch's first
 // (localOffset === 0) record, so there is no smaller unit to fall back to.
-// Left uncaught, the coordinator retries the same oldest chronological
-// selection forever and its "exhaust the oldest range first" ordering blocks
-// every newer selection from ever running. Skip the source instead so the
+// Left uncaught, the coordinator retries the same selection forever and its
+// one-selection-at-a-time ordering blocks every later selection from ever
+// running. Skip the source instead so the
 // cohort keeps moving; the historical_import_state machine requires passing
 // through "failed" (with a failure reason) before "skipped" is reachable.
 const isUnrepresentableRecordError = (error: unknown): boolean =>
@@ -596,6 +597,81 @@ const tryComplete = (
 ): Promise<HistoricalCompletionResult> =>
   completeAutomaticHistoricalSource(client, source.id);
 
+const byNewestActivity = (
+  left: { latestActivityAt: string; sourceSessionId: string },
+  right: { latestActivityAt: string; sourceSessionId: string }
+): number =>
+  right.latestActivityAt.localeCompare(left.latestActivityAt) ||
+  left.sourceSessionId.localeCompare(right.sourceSessionId);
+
+/**
+ * Selects the newest Conversations, newest first. A subagent thread belongs to
+ * the Conversation at the root of its parent chain: it is imported with that
+ * Conversation, right after it, and does not take a place in the cap. A
+ * subagent whose parent is not a candidate stands as its own Conversation.
+ */
+export const selectCodexConversationFamilies = (
+  candidates: readonly CodexHistoricalCandidate[],
+  now: Date
+): CodexHistoricalCandidate[] => {
+  const nowMs = now.getTime();
+  const cutoff =
+    nowMs - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
+  const byThread = new Map<string, CodexHistoricalCandidate>();
+  for (const candidate of candidates) {
+    const activity = Date.parse(candidate.latestActivityAt);
+    if (!Number.isFinite(activity) || activity > nowMs) continue;
+    const existing = byThread.get(candidate.sourceSessionId);
+    if (
+      !existing ||
+      candidate.latestActivityAt > existing.latestActivityAt ||
+      (candidate.latestActivityAt === existing.latestActivityAt &&
+        candidate.transcriptPath < existing.transcriptPath)
+    ) {
+      byThread.set(candidate.sourceSessionId, candidate);
+    }
+  }
+  const rootOf = (candidate: CodexHistoricalCandidate): string => {
+    const visited = new Set([candidate.sourceSessionId]);
+    let current = candidate;
+    while (
+      current.context.threadKind === "subagent" &&
+      current.context.parentThreadId
+    ) {
+      const parent = byThread.get(current.context.parentThreadId);
+      if (!parent || visited.has(parent.sourceSessionId)) break;
+      visited.add(parent.sourceSessionId);
+      current = parent;
+    }
+    return current.sourceSessionId;
+  };
+  const families = new Map<string, CodexHistoricalCandidate[]>();
+  for (const candidate of byThread.values()) {
+    const root = rootOf(candidate);
+    const members = families.get(root);
+    if (members) members.push(candidate);
+    else families.set(root, [candidate]);
+  }
+  return [...families.entries()]
+    .map(([rootId, members]) => {
+      const root = byThread.get(rootId)!;
+      const subagents = members
+        .filter((member) => member.sourceSessionId !== rootId)
+        .sort(byNewestActivity);
+      // A Conversation is as recent as its most recent thread.
+      const latestActivityAt = members.reduce(
+        (latest, member) =>
+          member.latestActivityAt > latest ? member.latestActivityAt : latest,
+        root.latestActivityAt
+      );
+      return { sourceSessionId: rootId, latestActivityAt, root, subagents };
+    })
+    .filter((family) => Date.parse(family.latestActivityAt) >= cutoff)
+    .sort(byNewestActivity)
+    .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
+    .flatMap((family) => [family.root, ...family.subagents]);
+};
+
 export const createCodexHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   config?: CodexHistoricalIngestionConfig;
@@ -605,41 +681,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
     aiClient: "codex",
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates(candidates, now) {
-      const cutoff =
-        now.getTime() - AUTOMATIC_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
-      const byConversation = new Map<string, CodexHistoricalCandidate>();
-      for (const candidate of candidates) {
-        const activity = Date.parse(candidate.latestActivityAt);
-        if (
-          !Number.isFinite(activity) ||
-          activity < cutoff ||
-          activity > now.getTime()
-        ) {
-          continue;
-        }
-        const existing = byConversation.get(candidate.sourceSessionId);
-        if (
-          !existing ||
-          candidate.latestActivityAt > existing.latestActivityAt ||
-          (candidate.latestActivityAt === existing.latestActivityAt &&
-            candidate.transcriptPath < existing.transcriptPath)
-        ) {
-          byConversation.set(candidate.sourceSessionId, candidate);
-        }
-      }
-      return [...byConversation.values()]
-        .sort(
-          (left, right) =>
-            right.latestActivityAt.localeCompare(left.latestActivityAt) ||
-            left.sourceSessionId.localeCompare(right.sourceSessionId)
-        )
-        .slice(0, AUTOMATIC_CONVERSATION_CAP)
-        .sort(
-          (left, right) =>
-            left.latestActivityAt.localeCompare(right.latestActivityAt) ||
-            left.sourceSessionId.localeCompare(right.sourceSessionId)
-        )
-        .map((candidate) => ({
+      return selectCodexConversationFamilies(candidates, now).map(
+        (candidate) => ({
           aiClient: "codex",
           candidateId: candidate.sourceSessionId,
           frontierOffset: candidate.frontierOffset,
@@ -656,7 +699,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
               ? { projectFingerprint: candidate.projectFingerprint }
               : {})
           }
-        }));
+        })
+      );
     },
     async processNextBatch({ candidate, selection, runId }) {
       const process = async (

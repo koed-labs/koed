@@ -125,13 +125,13 @@ describe("automatic historical ingestion selection", () => {
       expect(selected.map((entry) => entry.latestActivityAt)).toEqual(
         [...selected]
           .map((entry) => entry.latestActivityAt)
-          .sort((left, right) => left.localeCompare(right))
+          .sort((left, right) => right.localeCompare(left))
       );
       expect(JSON.stringify(selected)).not.toContain("/private/");
     }
   );
 
-  it("selects the newest 50 active Conversations then processes them chronologically", () => {
+  it("selects the newest 50 active Conversations and processes them newest first", () => {
     const now = new Date("2026-08-17T12:00:00.000Z");
     const entries = Array.from({ length: 52 }, (_, index) =>
       candidate({
@@ -166,10 +166,11 @@ describe("automatic historical ingestion selection", () => {
     const selected = adapter.selectCandidates(entries, now);
 
     expect(selected).toHaveLength(50);
+    expect(selected[0]?.candidateId).toBe("conversation-00");
     expect(selected.map((entry) => entry.latestActivityAt)).toEqual(
       [...selected]
         .map((entry) => entry.latestActivityAt)
-        .sort((left, right) => left.localeCompare(right))
+        .sort((left, right) => right.localeCompare(left))
     );
     expect(selected.map((entry) => entry.candidateId)).not.toContain(
       "outside-window"
@@ -221,6 +222,99 @@ describe("automatic historical ingestion selection", () => {
     );
 
     expect(selected.map((entry) => entry.candidateId)).toEqual(["at-cutoff"]);
+  });
+
+  const subagentCandidate = (input: {
+    id: string;
+    parent: string;
+    latestActivityAt: string;
+  }): CodexHistoricalCandidate => {
+    const base = candidate(input);
+    return {
+      ...base,
+      context: {
+        ...base.context,
+        threadKind: "subagent",
+        parentThreadId: input.parent
+      }
+    };
+  };
+
+  it("imports subagent threads with their parent without spending the cap", () => {
+    const now = new Date("2026-08-17T12:00:00.000Z");
+    const minutesAgo = (minutes: number) =>
+      new Date(now.getTime() - minutes * 60_000).toISOString();
+    const entries = Array.from({ length: 51 }, (_, index) =>
+      candidate({
+        id: `conversation-${String(index).padStart(2, "0")}`,
+        latestActivityAt: minutesAgo(index + 10)
+      })
+    );
+    entries.push(
+      ...Array.from({ length: 30 }, (_, index) =>
+        subagentCandidate({
+          id: `child-${String(index).padStart(2, "0")}`,
+          parent: "conversation-00",
+          latestActivityAt: minutesAgo(index + 20)
+        })
+      ),
+      subagentCandidate({
+        id: "grandchild",
+        parent: "child-00",
+        latestActivityAt: minutesAgo(5)
+      })
+    );
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+
+    const ids = adapter
+      .selectCandidates(entries, now)
+      .map((entry) => entry.candidateId);
+
+    // 50 Conversations plus all 31 threads that belong to the newest one.
+    expect(ids).toHaveLength(81);
+    expect(ids.slice(0, 4)).toEqual([
+      "conversation-00",
+      "grandchild",
+      "child-00",
+      "child-01"
+    ]);
+    expect(ids[32]).toBe("conversation-01");
+    expect(ids).toContain("conversation-49");
+    expect(ids).not.toContain("conversation-50");
+  });
+
+  it("ranks a Conversation by its most recent thread", () => {
+    const now = new Date("2026-08-17T12:00:00.000Z");
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+
+    const ids = adapter
+      .selectCandidates(
+        [
+          candidate({ id: "quiet", latestActivityAt: "2026-08-10T00:00:00Z" }),
+          candidate({ id: "recent", latestActivityAt: "2026-08-15T00:00:00Z" }),
+          // Parent outside the window, kept alive by its subagent.
+          candidate({ id: "parent", latestActivityAt: "2026-07-01T00:00:00Z" }),
+          subagentCandidate({
+            id: "busy-child",
+            parent: "parent",
+            latestActivityAt: "2026-08-16T00:00:00Z"
+          }),
+          // Its parent is not a candidate, so it stands on its own.
+          subagentCandidate({
+            id: "orphan",
+            parent: "missing",
+            latestActivityAt: "2026-08-12T00:00:00Z"
+          })
+        ],
+        now
+      )
+      .map((entry) => entry.candidateId);
+
+    expect(ids).toEqual(["parent", "busy-child", "recent", "orphan", "quiet"]);
   });
 
   it("breaks equal-activity ties by stable Conversation identity", () => {

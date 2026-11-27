@@ -215,7 +215,7 @@ Capture creates Personal Memory only and grants no Team or Workspace authority.
 
 On first activation, the Local AI Runtime automatically considers Claude
 Conversations active in the inclusive previous 30 days, selects at most the
-newest 50, and imports them oldest-first through the provider-neutral
+newest 50, and imports them newest-first through the provider-neutral
 historical-ingestion coordinator. Transcript discovery and historical import do
 not require Claude Code execution authentication and continue while Claude Code
 is signed out. The import includes the main transcript and

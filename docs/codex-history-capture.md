@@ -32,6 +32,16 @@ evidence and do not become new child-thread Memory. Unknown completed-item
 types and invalid required identities block canonical processing rather than
 silently moving its cursor forward.
 
+## Historical Selection
+
+On first activation, automatic historical import selects at most the newest 50
+Codex Conversations active in the inclusive previous 30 days and imports them
+newest-first. A subagent thread belongs to the Conversation at the root of its
+parent chain. It is imported right after that Conversation and does not take a
+place in the cap. A Conversation's activity is the latest activity of any of its
+threads. A subagent whose parent thread is not a candidate counts as its own
+Conversation.
+
 ## Compressed Sources
 
 The watcher discovers `.jsonl` and `.jsonl.zst` under configured source roots.
