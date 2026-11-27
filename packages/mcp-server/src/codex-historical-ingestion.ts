@@ -4,6 +4,8 @@ import { performance } from "node:perf_hooks";
 import {
   AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS,
+  HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
+  HISTORICAL_IMPORT_BATCH_MAX_ITEMS,
   type HistoricalAdmissionDecision
 } from "@koed-labs/shared";
 
@@ -433,20 +435,30 @@ export const buildCodexHistoricalBatch = (input: {
       }
       const nextItems = historicalItemsFor(input, parsed.records, line);
       const combined = [...items, ...nextItems];
+      const combinedBytes = Buffer.byteLength(JSON.stringify(combined), "utf8");
+      let alone = false;
       if (
         combined.length > input.config.maxBatchRows ||
-        Buffer.byteLength(JSON.stringify(combined), "utf8") >
-          input.config.maxBatchBytes
+        combinedBytes > input.config.maxBatchBytes
       ) {
-        if (localOffset === 0) {
+        if (localOffset > 0) break recordLoop;
+        // The batch cursor cannot stop inside a record, so a record too large
+        // for the configured batch goes alone, up to what the API accepts.
+        // Codex writes such records, for example a subagent's compacted
+        // parent history or a large tool output.
+        if (
+          combined.length > HISTORICAL_IMPORT_BATCH_MAX_ITEMS ||
+          combinedBytes > HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
+        ) {
           throw new Error("historical_record_exceeds_batch_limit");
         }
-        break recordLoop;
+        alone = true;
       }
       items = combined;
       state = parserState(parsed.checkpoint);
       line = parsed.checkpoint.lineCount;
       localOffset = resolvedThroughOffset - input.absoluteStartOffset;
+      if (alone) break recordLoop;
       break;
     }
     if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
@@ -554,9 +566,9 @@ const importNextBatch = async (input: {
   return true;
 };
 
-// A single complete JSONL record that itself exceeds maxBatchRows/
-// maxBatchBytes can never fit a batch, no matter how many times it is
-// retried: buildCodexHistoricalBatch only throws this on the batch's first
+// A single complete JSONL record whose items exceed what the API accepts in
+// one batch can never be sent, no matter how many times it is retried:
+// buildCodexHistoricalBatch only throws this on the batch's first
 // (localOffset === 0) record, so there is no smaller unit to fall back to.
 // Left uncaught, the coordinator retries the same selection forever and its
 // one-selection-at-a-time ordering blocks every later selection from ever
@@ -862,7 +874,10 @@ export const createCodexHistoricalProviderAdapter = (input: {
           return {
             state: "skipped",
             selection: currentSelection,
-            runId: activeRunId
+            runId: activeRunId,
+            // Report it like the other skips, so a skipped Conversation is
+            // never silent.
+            diagnosticCode: "historical_record_exceeds_batch_limit"
           };
         }
         if (typeof progressed === "string") {

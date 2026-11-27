@@ -1136,7 +1136,12 @@ policy, or full URLs containing customer content.
   one Local AI Runtime historical upload. Default `100`; valid range `1`–`500`.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES`: maximum serialized canonical
   raw-item bytes in one Local AI Runtime historical upload. Default `1000000`;
-  valid range `1024`–`3800000`.
+  valid range `1024`–`3800000`. Codex historical import sends a single record
+  that exceeds the row or byte limit in an upload of its own, up to the 1,000
+  items and 4,000,000 bytes the API accepts. Codex writes such records, for
+  example a subagent's compacted parent history. A larger record skips its
+  Conversation with `historical_record_exceeds_batch_limit`, which the Local AI
+  Runtime logs.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_RUNTIME_MS`: maximum parser runtime
   before the Local AI Runtime yields at a complete record. Default `15000`;
   valid range `100`–`60000`.

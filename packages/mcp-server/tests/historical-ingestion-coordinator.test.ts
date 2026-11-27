@@ -1204,18 +1204,93 @@ class FakeHistoricalSourceClient {
   }
 }
 
-const oversizedUserMessageRecord = (timestamp: string): Buffer =>
+const oversizedUserMessageRecord = (
+  timestamp: string,
+  characters = 1_100_000
+): Buffer =>
   Buffer.from(
     `${JSON.stringify({
       timestamp,
       type: "event_msg",
-      payload: { type: "user_message", message: "x".repeat(1_100_000) }
+      payload: { type: "user_message", message: "x".repeat(characters) }
     })}\n`
   );
 
 describe("bounded Codex historical batch failures", () => {
+  it("sends a record larger than the configured batch alone, then continues", async () => {
+    const oversized = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const next = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:02.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "after the large record" }
+      })}\n`
+    );
+    const bytes = Buffer.concat([oversized, next]);
+    const client = new FakeHistoricalSourceClient();
+    const source = {
+      id: "source-large",
+      runId: "run-large",
+      artifactId: "artifact-large",
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      sourceSessionId: "session-large",
+      sourceFingerprint: "a".repeat(64),
+      historicalCursorOffset: 0,
+      historicalCursorLine: 0,
+      registrationFrontierOffset: bytes.byteLength,
+      state: "importing"
+    };
+    client.seedSource("artifact-large", source, bytes);
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const selection = {
+      aiClient: "codex",
+      candidateId: "session-large",
+      artifactId: "artifact-large",
+      frontierOffset: bytes.byteLength,
+      frontierLine: 2,
+      latestActivityAt: "2026-08-17T00:00:00.000Z",
+      adapterState: { threadKind: "conversation" }
+    };
+
+    const first = await adapter.processNextBatch({
+      selection,
+      runId: "run-large"
+    });
+    const second = await adapter.processNextBatch({
+      selection: first.selection,
+      runId: "run-large"
+    });
+
+    expect([first.state, second.state]).toEqual(["progress", "progress"]);
+    expect(client.transitionCalls).toEqual([]);
+    const [alone, following] = client.ingestCalls.map(({ input }) => input);
+    // The large record goes in a batch of its own, over the 1 MB default.
+    expect(alone).toMatchObject({
+      expectedSourceOffset: 0,
+      sourceOffset: oversized.byteLength,
+      sourceLine: 1
+    });
+    expect(
+      Buffer.byteLength(JSON.stringify(alone!.items), "utf8")
+    ).toBeGreaterThan(1_000_000);
+    expect(following).toMatchObject({
+      expectedSourceOffset: oversized.byteLength,
+      sourceOffset: bytes.byteLength,
+      sourceLine: 2
+    });
+    expect(
+      (following!.items as { rawText?: string }[]).map((item) => item.rawText)
+    ).toEqual(["after the large record"]);
+  });
+
   it("skips a source whose first record can never fit a batch instead of retrying it forever", async () => {
-    const bytes = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    // Its items exceed the 4 MB the API accepts in one batch.
+    const bytes = oversizedUserMessageRecord(
+      "2026-08-17T00:00:01.000Z",
+      2_100_000
+    );
     const client = new FakeHistoricalSourceClient();
     const source = {
       id: "source-huge",
@@ -1248,7 +1323,10 @@ describe("bounded Codex historical batch failures", () => {
       runId: "run-huge"
     });
 
-    expect(first.state).toBe("skipped");
+    expect(first).toMatchObject({
+      state: "skipped",
+      diagnosticCode: "historical_record_exceeds_batch_limit"
+    });
     expect(client.ingestCalls).toEqual([]);
     expect(client.transitionCalls).toEqual([
       {

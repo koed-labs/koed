@@ -1,3 +1,7 @@
+import {
+  HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
+  HISTORICAL_IMPORT_BATCH_MAX_ITEMS
+} from "@koed-labs/shared";
 import { z } from "zod";
 import { metadataSchema } from "./common-schemas.js";
 
@@ -243,7 +247,9 @@ export const historicalImportBatchSchema = z
     malformedRecordCount: boundedCounter.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
     sourceEventTo: z.string().datetime({ offset: true }).optional(),
-    items: z.array(historicalConversationItemSchema).max(1000)
+    items: z
+      .array(historicalConversationItemSchema)
+      .max(HISTORICAL_IMPORT_BATCH_MAX_ITEMS)
   })
   .strict()
   .superRefine((value, context) => {
@@ -254,7 +260,10 @@ export const historicalImportBatchSchema = z
         message: "Historical journal cursor must advance"
       });
     }
-    if (Buffer.byteLength(JSON.stringify(value.items), "utf8") > 4_000_000) {
+    if (
+      Buffer.byteLength(JSON.stringify(value.items), "utf8") >
+      HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
+    ) {
       context.addIssue({
         code: "custom",
         path: ["items"],
