@@ -225,6 +225,14 @@ complete signed source journal, then processes only the range before the live
 activation frontier. It never treats pre-activation history as live capture and
 cannot write Team Memory.
 
+A single record can go in an upload of its own up to 3.5 MB of transcript and
+4,000,000 bytes of items. A larger record skips its source component with
+`claude_historical_record_exceeds_batch_limit` or
+`claude_historical_batch_payload_too_large`, which the Local AI Runtime logs.
+The Conversation's other components still import. When the main transcript is
+skipped, the Conversation counts as skipped, and the import moves on to the next
+Conversation.
+
 ## Recall
 
 Check the MCP connection:
