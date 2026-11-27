@@ -7,6 +7,7 @@ import {
   homeClients,
   homeHeat,
   homeProjectEntries,
+  keycapPill,
   rankHomeProjects,
   selectHomeView,
   type HomeProjectEntry
@@ -364,6 +365,57 @@ describe("homeClients", () => {
     // The keycap carries the Repair action, so the warnings chip doesn't
     // offer a second one.
     expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
+  });
+});
+
+describe("keycapPill", () => {
+  const client = {
+    id: "codex",
+    name: "Codex",
+    label: "Connected",
+    version: null
+  } as const;
+
+  it("gives the pill to an action and keeps the reason for hover", () => {
+    expect(keycapPill({ ...client, state: "detected", label: "x" })).toEqual({
+      action: true,
+      text: null,
+      reasons: []
+    });
+    expect(
+      keycapPill({
+        ...client,
+        state: "attention",
+        repairable: true,
+        modelProblem: true,
+        label: "Koed is not reading conversations."
+      })
+    ).toEqual({
+      action: true,
+      text: null,
+      reasons: [
+        "Koed is not reading conversations.",
+        "Memory Model unavailable"
+      ]
+    });
+  });
+
+  it("names a short state when there is no action", () => {
+    expect(
+      keycapPill({ ...client, state: "attention", label: "Watcher stopped." })
+    ).toEqual({
+      action: false,
+      text: "Needs attention",
+      reasons: ["Watcher stopped."]
+    });
+    expect(
+      keycapPill({ ...client, state: "connected", modelProblem: true })
+    ).toEqual({ action: false, text: "Memory Model unavailable", reasons: [] });
+    expect(keycapPill({ ...client, state: "connected" })).toEqual({
+      action: false,
+      text: null,
+      reasons: []
+    });
   });
 });
 

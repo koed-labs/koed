@@ -45,7 +45,8 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  /* Clears the 5px attention ring around the keycap with room to spare. */
+  gap: 14px;
   font-size: 13px;
 }
 /* Drawn like a Kin: a soft cube lit from above, with a dark outline and
@@ -437,9 +438,26 @@
   margin: 0 auto;
   text-align: center;
 }
+/* A turning spinner marks the import as live and the chip as something
+   to hover for detail. */
 .v1-home-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px 5px 9px;
   border: 1px solid var(--border);
   cursor: pointer;
+}
+.v1-home-history-chip svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  animation-duration: 1.35s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .v1-home-history-chip svg {
+    animation: none;
+  }
 }
 .v1-home-history-detail {
   position: absolute;
@@ -603,12 +621,12 @@
   background-size: 17px 100%;
   animation: v1-home-indeterminate 0.8s linear infinite;
 }
-.v1-home-keycaps small {
-  font-size: 11px;
-  color: var(--v1-faint);
-}
 .v1-home-pill {
   white-space: nowrap;
+}
+.v1-home-pill:focus-visible {
+  outline: 2px solid var(--v1-heat-3);
+  outline-offset: 2px;
 }
 .v1-home-warnings {
   position: absolute;
@@ -672,19 +690,6 @@ button.v1-home-pill[data-repair] {
 }
 button.v1-home-pill[data-repair]:hover {
   background: color-mix(in srgb, var(--v1-heat-3) 24%, transparent);
-}
-.v1-home-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--v1-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.v1-home-link[data-repair] {
-  color: var(--v1-heat-3);
 }
 .v1-home-actions {
   position: relative;

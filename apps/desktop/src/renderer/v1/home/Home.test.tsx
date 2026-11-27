@@ -1589,7 +1589,7 @@ describe("Home", () => {
     });
   });
 
-  it("repairs an AI Client from the Repair link under its keycap", async () => {
+  it("repairs an AI Client from the Repair pill under its keycap", async () => {
     const statusStore = new DesktopStatusStore();
     const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
     vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
@@ -1631,10 +1631,21 @@ describe("Home", () => {
     });
     // The keycap is the only place the problem is flagged.
     expect(container.querySelector(".v1-home-warnings")).toBeNull();
-    const repair = container.querySelector<HTMLButtonElement>(
-      '.v1-home-keycaps small button[aria-label="Repair Codex"]'
-    )!;
+    const pills = container.querySelectorAll(".v1-home-keycaps .v1-home-pill");
+    expect(pills).toHaveLength(1);
+    const repair = pills[0] as HTMLButtonElement;
+    expect(repair.getAttribute("aria-label")).toBe("Repair Codex");
+    // The pill names the action; the reason waits for hover or focus.
     expect(repair.textContent).toBe("Repair");
+    expect(repair.hasAttribute("title")).toBe(false);
+    const described = document.getElementById(
+      repair.getAttribute("aria-describedby")!
+    )!;
+    expect(described.hidden).toBe(true);
+    expect(described.textContent).toBe(
+      "Codex Koed integration points at a different Local AI Runtime."
+    );
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
     await act(async () => repair.click());
     expect(run).not.toHaveBeenCalled();
     const confirm = container.querySelector<HTMLButtonElement>(
@@ -1644,6 +1655,35 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
+  });
+
+  it("keeps an unrepairable client's reason out of its pill", async () => {
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      clients: [
+        {
+          id: "claude",
+          name: "Claude Code",
+          state: "attention",
+          repairable: false,
+          modelProblem: true,
+          label: "The transcript watcher stopped.",
+          version: null
+        }
+      ],
+      view: { kind: "projects", warnings: [] }
+    });
+    const pill = container.querySelector<HTMLElement>(
+      ".v1-home-keycaps .v1-home-pill"
+    )!;
+    expect(pill.tagName).toBe("SPAN");
+    expect(pill.textContent).toBe("Needs attention");
+    expect(pill.tabIndex).toBe(0);
+    expect(
+      document.getElementById(pill.getAttribute("aria-describedby")!)
+        ?.textContent
+    ).toBe("The transcript watcher stopped. Memory Model unavailable");
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
   });
 
   it("closes the warnings list on an outside click or Escape", async () => {

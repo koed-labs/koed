@@ -265,6 +265,26 @@ const clientLabels: Record<HomeClient["state"], string> = {
   attention: "Needs attention"
 };
 
+export const MODEL_UNAVAILABLE = "Memory Model unavailable";
+
+// What a keycap's pill says, and the reasons kept for its hover. An action
+// (Connect or Repair) takes the pill; otherwise a short state does.
+export const keycapPill = (client: HomeClient) => {
+  const action = client.state === "detected" || client.repairable === true;
+  const text = action
+    ? null
+    : client.state === "attention"
+      ? "Needs attention"
+      : client.modelProblem
+        ? MODEL_UNAVAILABLE
+        : null;
+  const reasons = [
+    client.state === "attention" ? client.label : null,
+    client.modelProblem && text !== MODEL_UNAVAILABLE ? MODEL_UNAVAILABLE : null
+  ].filter((reason): reason is string => !!reason);
+  return { action, text, reasons };
+};
+
 // Detected or configured AI Clients; a configured client stays listed even
 // when detection is unavailable. Health matches Settings via aiClientHealth.
 export function homeClients(
