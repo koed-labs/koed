@@ -2772,7 +2772,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect([...client.artifacts.keys()]).toEqual(["metadata-healthy"]);
       expect(watcher.snapshot().lastErrorCode).toBe(failure);
       await watcher.scanNow();
-      // An oversized first page stays oversized, so its retries back off.
+      // An oversized thread read stays oversized, so its retries back off.
       expect(
         readThread.mock.calls.filter(([id]) => id === "metadata-broken")
       ).toHaveLength(failure === "codex_history_response_oversized" ? 1 : 2);

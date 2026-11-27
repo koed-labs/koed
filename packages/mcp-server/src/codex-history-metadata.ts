@@ -96,7 +96,16 @@ export const createCodexHistoryMetadataReader = (input: {
             throw new Error("codex_history_path_invalid");
           // Native paging resolves and validates the lineage without hydrating
           // the complete conversation or admitting any ancestor as Koed Memory.
-          await current.readThreadTurnsPage(threadId, { limit: 1 });
+          try {
+            await current.readThreadTurnsPage(threadId, { limit: 1 });
+          } catch (error) {
+            // The client attributes an oversized line to this request only
+            // when it is a successful result, so Codex did resolve the page.
+            // Its content is not used. A first turn with inline images can
+            // exceed the line capacity, and it never shrinks.
+            if (!(error instanceof CodexAppServerOversizedResponseError))
+              throw error;
+          }
           return thread;
         } catch (error) {
           if (error instanceof CodexAppServerOversizedResponseError)
