@@ -19313,6 +19313,82 @@ describeDb("memory repository visibility", () => {
     expect(new Set(nodeSessions.rows.map((row) => row.sessions)).size).toBe(2);
   });
 
+  it("orders rollup children by source time when one compaction creates them", async () => {
+    const alice = await repo.createUser({
+      email: `alice-rollup-order-${randomUUID()}@example.com`
+    });
+    const engine = createMemoryEngine(repo);
+    const workspaceId = randomUUID();
+    const session = await repo.createCapturedSession(
+      { userId: alice.id },
+      {
+        projectId: workspaceId,
+        externalSessionId: `rollup-order-${randomUUID()}`,
+        idempotencyKey: `rollup-order-${randomUUID()}`
+      }
+    );
+    for (let index = 1; index <= 20; index += 1) {
+      await captureUserEvent(engine, alice.id, {
+        projectId: workspaceId,
+        sessionId: session.id,
+        content: `Rollup order source ${index}`
+      });
+    }
+
+    const fanout = process.env.MEMORY_LCM_DEPTH1_FANOUT;
+    process.env.MEMORY_LCM_DEPTH1_FANOUT = "4";
+    let compacted: Awaited<ReturnType<typeof repo.createLcmNodes>>;
+    try {
+      compacted = await repo.createLcmNodes(
+        { userId: alice.id },
+        { visibility: "personal", sessionId: session.id }
+      );
+    } finally {
+      process.env.MEMORY_LCM_DEPTH1_FANOUT = fanout;
+    }
+
+    // All four leaves share created_at, so only source time orders them.
+    expect(compacted.leafNodeIds).toHaveLength(4);
+    expect(compacted.rollupNodeId).not.toBeNull();
+    const createdAt = await pool.query<{ count: string }>(
+      `select count(distinct created_at)::text as count
+       from memory_nodes where id = any($1::uuid[])`,
+      [compacted.leafNodeIds]
+    );
+    expect(createdAt.rows[0]?.count).toBe("1");
+    const children = await pool.query<{
+      child_memory_node_id: string;
+      first_content: string;
+    }>(
+      `
+        select
+          mnc.child_memory_node_id,
+          (
+            select me.payload ->> 'content'
+            from memory_node_sources mns
+            join memory_events me on me.id = mns.memory_event_id
+            where mns.memory_node_id = mnc.child_memory_node_id
+            order by mns.source_order asc
+            limit 1
+          ) as first_content
+        from memory_node_children mnc
+        where mnc.parent_memory_node_id = $1
+        order by mnc.child_order asc
+      `,
+      [compacted.rollupNodeId]
+    );
+
+    expect(children.rows.map((row) => row.first_content)).toEqual([
+      "Rollup order source 1",
+      "Rollup order source 6",
+      "Rollup order source 11",
+      "Rollup order source 16"
+    ]);
+    expect(children.rows.map((row) => row.child_memory_node_id)).toEqual(
+      compacted.leafNodeIds
+    );
+  });
+
   it("ignores only explicit includeInLcm false metadata during LCM compaction", async () => {
     const alice = await repo.createUser({
       email: `alice-lcm-include-metadata-${randomUUID()}@example.com`

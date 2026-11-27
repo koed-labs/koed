@@ -13887,7 +13887,10 @@ export const createMemorySourceRepository = (
               where target_source.local_session_id = mn.session_id
                 and target_replica.replica_role = 'target'
             )
-          order by mn.created_at asc, mn.id asc
+          -- Leaves made in one compaction share created_at (transaction time)
+          -- and have random ids, so order by the source time they cover.
+          order by mn.source_span_start asc nulls last,
+            mn.source_span_end asc nulls last, mn.created_at asc, mn.id asc
         `,
           [input.visibility, ownerUserId, workClass, input.sessionId ?? null]
         );
