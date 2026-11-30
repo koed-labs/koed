@@ -128,10 +128,26 @@ export const resolveCodexExecutablePath = (
 ): string => {
   const requested =
     environment.MEMORY_CODEX_APP_SERVER_BINARY?.trim() || "codex";
-  return resolveExecutablePathWithPlatformFallbacks(
+  const directories = [...platformExecutableSearchDirectories(environment)];
+  if (process.platform === "darwin" && requested === "codex") {
+    for (const applications of [
+      "/Applications",
+      join(environment.HOME ?? homedir(), "Applications")
+    ]) {
+      const resources = join(
+        applications,
+        "ChatGPT.app",
+        "Contents",
+        "Resources"
+      );
+      directories.push(join(resources, "codex-cli", "bin"), resources);
+    }
+  }
+  return resolveExecutablePath(
     requested,
     environment,
-    dependencies
+    dependencies,
+    directories
   );
 };
 
