@@ -1434,6 +1434,159 @@ describe("bounded Codex historical parsing", () => {
     });
   });
 
+  describe("a malformed line after a record the parser holds back", () => {
+    const config = {
+      maxBatchRows: 100,
+      maxBatchBytes: 100_000,
+      maxBatchRuntimeMs: 15_000,
+      maxJournalBytesPerBatch: 100_000
+    };
+    const userMessage = (message: string, timestamp?: string) =>
+      JSON.stringify({
+        ...(timestamp ? { timestamp } : {}),
+        type: "event_msg",
+        payload: { type: "user_message", message }
+      });
+    const malformed = "{not json";
+    const build = (
+      lines: string[],
+      resume: {
+        absoluteStartOffset?: number;
+        lineIndexOffset?: number;
+        prior?: Parameters<typeof buildCodexHistoricalBatch>[0]["prior"];
+      } = {}
+    ) =>
+      buildCodexHistoricalBatch({
+        bytes: Buffer.from(lines.map((line) => `${line}\n`).join("")),
+        absoluteStartOffset: resume.absoluteStartOffset ?? 0,
+        lineIndexOffset: resume.lineIndexOffset ?? 0,
+        prior: resume.prior ?? {},
+        source,
+        selection,
+        config
+      });
+
+    it("imports an undated record once the record after the malformed line dates it", () => {
+      // A record without a timestamp takes its time from the next dated one.
+      const lines = [
+        userMessage("first", "2026-08-17T00:00:01.000Z"),
+        userMessage("undated note"),
+        malformed,
+        userMessage("after", "2026-08-17T00:00:05.000Z")
+      ];
+
+      const batch = build(lines);
+
+      expect(batch.items.map((item) => item.rawText)).toEqual([
+        "first",
+        "undated note",
+        "after"
+      ]);
+      expect(batch).toMatchObject({
+        bytesConsumed: Buffer.byteLength(`${lines.join("\n")}\n`),
+        sourceLine: 4,
+        malformedRecordCount: 1
+      });
+    });
+
+    it("counts the malformed line in the batch that passes it, not in the one that waits before it", () => {
+      const first = userMessage("first", "2026-08-17T00:00:01.000Z");
+      const held = [userMessage("undated note"), malformed];
+
+      // Nothing dates the undated record yet, so the batch ends before it.
+      const waiting = build([first, ...held]);
+      expect(waiting.items.map((item) => item.rawText)).toEqual(["first"]);
+      expect(waiting).toMatchObject({
+        bytesConsumed: Buffer.byteLength(`${first}\n`),
+        sourceLine: 1,
+        malformedRecordCount: 0
+      });
+
+      const resumed = build(
+        [...held, userMessage("after", "2026-08-17T00:00:05.000Z")],
+        {
+          absoluteStartOffset: waiting.bytesConsumed,
+          lineIndexOffset: waiting.sourceLine,
+          prior: waiting.parserState
+        }
+      );
+      expect(resumed.items.map((item) => item.rawText)).toEqual([
+        "undated note",
+        "after"
+      ]);
+      expect(resumed).toMatchObject({
+        sourceLine: 4,
+        malformedRecordCount: 1
+      });
+    });
+
+    it("keeps a pending assistant event for the response item after the malformed line", () => {
+      const lines = [
+        JSON.stringify({
+          timestamp: "2026-08-17T00:00:01.000Z",
+          type: "event_msg",
+          payload: { type: "agent_message", message: "the answer" }
+        }),
+        malformed,
+        JSON.stringify({
+          timestamp: "2026-08-17T00:00:02.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            id: "resp-1",
+            content: [{ type: "output_text", text: "the answer" }]
+          }
+        })
+      ];
+      // The same records without the malformed line: the response item
+      // supersedes the event, which is kept as an observation only.
+      const expected = build([lines[0]!, lines[2]!]);
+
+      const batch = build(lines);
+
+      expect(
+        batch.items.map((item) => [
+          item.sourceRecordType,
+          item.projectionStatus
+        ])
+      ).toEqual(
+        expected.items.map((item) => [
+          item.sourceRecordType,
+          item.projectionStatus
+        ])
+      );
+      expect(batch).toMatchObject({ sourceLine: 3, malformedRecordCount: 1 });
+    });
+
+    it("commits the records ahead of a refused record with the malformed line between them", () => {
+      // A session header that changes the history mode is refused. The batch
+      // ends before it and keeps what was read ahead of it.
+      const lines = [
+        JSON.stringify({
+          timestamp: "2026-08-17T00:00:01.000Z",
+          type: "event_msg",
+          payload: { type: "agent_message", message: "the answer" }
+        }),
+        malformed,
+        JSON.stringify({
+          timestamp: "2026-08-17T00:00:02.000Z",
+          type: "session_meta",
+          payload: { id: "thread-1", history_mode: "paginated" }
+        })
+      ];
+
+      const batch = build(lines, { prior: { historyMode: "legacy" } });
+
+      expect(batch.items.map((item) => item.rawText)).toEqual(["the answer"]);
+      expect(batch).toMatchObject({
+        bytesConsumed: Buffer.byteLength(`${lines[0]}\n${malformed}\n`),
+        sourceLine: 2,
+        malformedRecordCount: 1
+      });
+    });
+  });
+
   it("yields on the row cap only after a complete record", () => {
     const lines = ["first", "second"].map((message, index) =>
       JSON.stringify({

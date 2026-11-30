@@ -946,7 +946,9 @@ const parseTranscriptLineRecords = (
   lines: string[],
   absoluteStartOffset: number,
   lineIndexOffset = 0,
-  strictJsonLines = false
+  strictJsonLines = false,
+  // Collects the offset of every malformed line instead of throwing on it.
+  malformedLineOffsets?: number[]
 ): unknown[] => {
   const records: unknown[] = [];
   let relativeOffset = 0;
@@ -978,6 +980,10 @@ const parseTranscriptLineRecords = (
         );
       }
     } catch {
+      if (malformedLineOffsets) {
+        malformedLineOffsets.push(lineOffset);
+        continue;
+      }
       if (strictJsonLines) {
         throw new Error(
           `Codex transcript contains malformed complete JSONL record at line ${absoluteLineIndex + 1}`
@@ -1272,9 +1278,17 @@ export const parseTranscriptJournalBytes = (input: {
   prior?: TranscriptJournalParserState;
   context?: TranscriptContext;
   deferPageEndingAssistantEvent?: boolean;
+  /**
+   * Passes over malformed complete lines and reports where they start,
+   * instead of refusing the bytes. The records around such a line are parsed
+   * as if they followed one another.
+   */
+  skipMalformedLines?: boolean;
 }): {
   records: unknown[];
   indexOffset: number;
+  /** Start offsets of the lines passed over. Set with skipMalformedLines. */
+  malformedLineOffsets?: number[];
   checkpoint: {
     offset: number;
     lineCount: number;
@@ -1297,11 +1311,13 @@ export const parseTranscriptJournalBytes = (input: {
   if (split.consumedBytes !== input.bytes.byteLength) {
     throw new Error("journal_segment_incomplete");
   }
+  const malformedLineOffsets = input.skipMalformedLines ? [] : undefined;
   const parsedRecords = parseTranscriptLineRecords(
     split.lines,
     input.absoluteStartOffset,
     input.lineIndexOffset,
-    true
+    true,
+    malformedLineOffsets
   );
   let historyMode = input.prior?.historyMode;
   let subagentHistoryStartOrdinal = input.prior?.subagentHistoryStartOrdinal;
@@ -1464,6 +1480,7 @@ export const parseTranscriptJournalBytes = (input: {
   return {
     records,
     indexOffset: input.lineIndexOffset,
+    ...(malformedLineOffsets ? { malformedLineOffsets } : {}),
     checkpoint: {
       offset,
       lineCount,

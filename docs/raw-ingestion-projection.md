@@ -225,7 +225,10 @@ provider item identity, and chronology. If an otherwise readable row lacks a
 timestamp, the journal consumer holds it until a later timestamped row permits
 deterministic interpolation. If no later timestamp ever arrives, the controlled
 terminal fallback assigns monotonic timestamps immediately after the preceding
-timestamp while preserving source order.
+timestamp while preserving source order. Codex historical import counts a
+malformed complete row and passes over it: a row held back in front of it, for
+a missing timestamp or as a pending assistant event, still resolves with the
+row behind it.
 
 Personal canonical identity is transport- and path-independent. It combines the
 owning User, source kind, provider session, exact transcript position or stable
