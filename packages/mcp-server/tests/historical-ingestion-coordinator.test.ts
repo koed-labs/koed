@@ -1225,6 +1225,146 @@ const oversizedUserMessageRecord = (
   );
 
 describe("bounded Codex historical batch failures", () => {
+  const seedImport = (bytes: Buffer, frontierLine: number) => {
+    const client = new FakeHistoricalSourceClient();
+    const source = {
+      id: "source-retry",
+      runId: "run-retry",
+      artifactId: "artifact-retry",
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      sourceSessionId: "session-retry",
+      sourceFingerprint: "a".repeat(64),
+      historicalCursorOffset: 0,
+      historicalCursorLine: 0,
+      registrationFrontierOffset: bytes.byteLength,
+      state: "importing"
+    };
+    client.seedSource(source.artifactId, source, bytes);
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: resolveCodexHistoricalIngestionConfig({})
+    });
+    const selection: HistoricalCandidateSelection = {
+      aiClient: "codex",
+      candidateId: source.sourceSessionId,
+      artifactId: source.artifactId,
+      frontierOffset: bytes.byteLength,
+      frontierLine,
+      latestActivityAt: "2026-08-17T00:00:00.000Z",
+      adapterState: { threadKind: "conversation" }
+    };
+    return {
+      client,
+      source,
+      importNextBatch: (currentSelection = selection) =>
+        adapter.processNextBatch({
+          selection: currentSelection,
+          runId: source.runId
+        })
+    };
+  };
+
+  it("shrinks batches after repeated 413 responses at resolved record boundaries", async () => {
+    const records = [
+      {
+        timestamp: "2026-08-17T00:00:01.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "partial answer" }
+      },
+      {
+        timestamp: "2026-08-17T00:00:02.000Z",
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          id: "resp-1",
+          content: [{ type: "output_text", text: "final answer" }]
+        }
+      },
+      {
+        timestamp: "2026-08-17T00:00:03.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "next question" }
+      },
+      {
+        timestamp: "2026-08-17T00:00:04.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "one more question" }
+      }
+    ].map((record) => `${JSON.stringify(record)}\n`);
+    const resolvedPairEnd = Buffer.byteLength(records.slice(0, 2).join(""));
+    const firstQuestionEnd = Buffer.byteLength(records.slice(0, 3).join(""));
+    const bytes = Buffer.from(records.join(""));
+    const { client, source, importNextBatch } = seedImport(bytes, 4);
+    const commit = client.ingestHistoricalImportBatch.bind(client);
+    const ingest = vi
+      .spyOn(client, "ingestHistoricalImportBatch")
+      .mockImplementation(async (sourceId, input) => {
+        if ((input.items as unknown[]).length > 2) {
+          throw new MemoryApiError("Payload too large", { status: 413 });
+        }
+        return commit(sourceId, input);
+      });
+
+    const first = await importNextBatch();
+    expect(first.state).toBe("progress");
+    expect(source.historicalCursorOffset).toBe(resolvedPairEnd);
+    expect(source.historicalCursorLine).toBe(2);
+    expect((await importNextBatch(first.selection)).state).toBe("progress");
+    expect(source.historicalCursorOffset).toBe(bytes.length);
+    expect(client.transitionCalls).toEqual([]);
+    expect(ingest.mock.calls.map(([, input]) => input.sourceOffset)).toEqual([
+      bytes.length,
+      firstQuestionEnd,
+      resolvedPairEnd,
+      bytes.length
+    ]);
+    expect(client.ingestCalls.map(({ input }) => input)).toMatchObject([
+      {
+        expectedSourceOffset: 0,
+        sourceLine: 2,
+        parserState: { lastEventTime: "2026-08-17T00:00:02.000Z" },
+        items: [
+          { rawText: "partial answer", observationOnly: true },
+          { rawText: "final answer", projectionStatus: "pending" }
+        ]
+      },
+      {
+        expectedSourceOffset: resolvedPairEnd,
+        sourceLine: 4,
+        items: [{ rawText: "next question" }, { rawText: "one more question" }]
+      }
+    ]);
+  });
+
+  it("skips a source after a 413 on its smallest batch without advancing the cursor", async () => {
+    const bytes = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const { client, source, importNextBatch } = seedImport(bytes, 1);
+    const ingest = vi
+      .spyOn(client, "ingestHistoricalImportBatch")
+      .mockRejectedValue(
+        new MemoryApiError("Payload too large", { status: 413 })
+      );
+
+    const first = await importNextBatch();
+    expect(first).toMatchObject({
+      state: "skipped",
+      diagnosticCode: "historical_record_exceeds_batch_limit"
+    });
+    expect((await importNextBatch(first.selection)).state).toBe("skipped");
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(source.historicalCursorOffset).toBe(0);
+    expect(source.historicalCursorLine).toBe(0);
+    expect(client.transitionCalls).toMatchObject([
+      {
+        expectedState: "importing",
+        state: "failed",
+        failureReason: "historical_record_exceeds_batch_limit"
+      },
+      { expectedState: "failed", state: "skipped" }
+    ]);
+  });
+
   it("sends a record larger than the configured batch alone, then continues", async () => {
     const oversized = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
     const next = Buffer.from(

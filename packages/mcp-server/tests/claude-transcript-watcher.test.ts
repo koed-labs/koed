@@ -1498,115 +1498,138 @@ describe("Claude transcript watcher", () => {
     expect(finalizations).toEqual(["artifact-main", sourceGenerationId]);
   });
 
-  it("registers the main historical source before auxiliary components", async () => {
-    const { claudeHome, sourceSessionId, transcriptPath } = fixture();
-    const agentId = "historical-researcher";
-    const subagentDirectory = path.join(
-      path.dirname(transcriptPath),
-      sourceSessionId,
-      "subagents"
-    );
-    const subagentPath = path.join(subagentDirectory, `agent-${agentId}.jsonl`);
-    fs.mkdirSync(subagentDirectory, { recursive: true });
-    const mainId = randomUUID();
-    const subagentId = randomUUID();
-    fs.writeFileSync(
-      transcriptPath,
-      `${JSON.stringify({
-        uuid: mainId,
-        sessionId: sourceSessionId,
-        cwd: "/tmp/project",
-        timestamp: "2026-08-11T12:00:00.000Z",
-        type: "user"
-      })}\n`
-    );
-    fs.writeFileSync(
-      subagentPath,
-      `${JSON.stringify({
-        uuid: subagentId,
-        sessionId: sourceSessionId,
-        cwd: "/tmp/project",
-        timestamp: "2026-08-11T12:00:01.000Z",
-        type: "assistant"
-      })}\n`
-    );
-    getSessionMessages.mockResolvedValue([]);
-    listSubagents.mockResolvedValue([agentId]);
-    getSubagentMessages.mockResolvedValue([]);
-
-    const operations: string[] = [];
-    const capturedSessionId = randomUUID();
-    const sourceGenerationId = randomUUID();
-    const artifacts = new Map<string, Record<string, unknown>>();
-    let mainRegistrationComplete = false;
-    const client = {
-      async lookupConversationSourceArtifact(input: {
-        sourceComponentId: string;
-      }) {
-        const artifact = artifacts.get(input.sourceComponentId);
-        if (!artifact) throw new MemoryApiError("not found", { status: 404 });
-        return { artifact };
-      },
-      async ensureConversationSourceArtifact(input: Record<string, unknown>) {
-        const componentId = String(input.sourceComponentId);
-        if (componentId !== "main" && !mainRegistrationComplete) {
-          throw new Error("Conversation source parent component not found");
-        }
-        operations.push(`ensure:${componentId}`);
-        const artifact = {
-          id: `artifact-${componentId}`,
-          sessionId: capturedSessionId,
-          sourceGenerationId,
-          sourceComponentId: componentId,
-          providerCursorOffset: 0,
-          providerCursorLine: 0,
-          journalStartOffset: 0
-        };
-        artifacts.set(componentId, artifact);
-        return { artifact };
-      },
-      async appendConversationSourceSegment(
-        artifactId: string,
-        input: Record<string, unknown>
-      ) {
-        const componentId = artifactId.replace("artifact-", "");
-        operations.push(`append:${componentId}`);
-        const artifact = {
-          ...artifacts.get(componentId),
-          providerCursorOffset: input.sourceEndOffset,
-          providerCursorLine: input.sourceEndLine
-        };
-        artifacts.set(componentId, artifact);
-        if (componentId === "main") mainRegistrationComplete = true;
-        return { artifact };
-      }
-    } as unknown as MemoryApiClient;
-
-    const registered = await registerClaudeHistoricalTranscriptSources(
-      client,
-      {
+  it.each([false, true])(
+    "registers auxiliary components after the main historical source (oversized record: %s)",
+    async (oversizedRecord) => {
+      const { claudeHome, sourceSessionId, transcriptPath } = fixture();
+      const agentId = "historical-researcher";
+      const subagentDirectory = path.join(
+        path.dirname(transcriptPath),
         sourceSessionId,
+        "subagents"
+      );
+      const subagentPath = path.join(
+        subagentDirectory,
+        `agent-${agentId}.jsonl`
+      );
+      fs.mkdirSync(subagentDirectory, { recursive: true });
+      const mainId = randomUUID();
+      const subagentId = randomUUID();
+      fs.writeFileSync(
         transcriptPath,
-        cwd: "/tmp/project",
-        hookEventName: "HistoricalImport"
-      },
-      {
-        CLAUDE_CONFIG_DIR: claudeHome,
-        KOED_HOME: path.join(claudeHome, "koed")
-      }
-    );
+        `${JSON.stringify({
+          uuid: mainId,
+          sessionId: sourceSessionId,
+          cwd: "/tmp/project",
+          timestamp: "2026-08-11T12:00:00.000Z",
+          type: "user"
+        })}\n`
+      );
+      const mainPrefixBytes = fs.statSync(transcriptPath).size;
+      const oversizedLine = oversizedRecord
+        ? `${JSON.stringify({
+            type: "assistant",
+            message: { content: "x".repeat(16 * 1024 * 1024) }
+          })}\n`
+        : "";
+      fs.appendFileSync(transcriptPath, oversizedLine);
+      fs.writeFileSync(
+        subagentPath,
+        `${JSON.stringify({
+          uuid: subagentId,
+          sessionId: sourceSessionId,
+          cwd: "/tmp/project",
+          timestamp: "2026-08-11T12:00:01.000Z",
+          type: "assistant"
+        })}\n`
+      );
+      getSessionMessages.mockResolvedValue([]);
+      listSubagents.mockResolvedValue([agentId]);
+      getSubagentMessages.mockResolvedValue([]);
 
-    expect(operations).toEqual([
-      "ensure:main",
-      "append:main",
-      `ensure:subagent.${agentId}`,
-      `append:subagent.${agentId}`
-    ]);
-    expect(registered.map((artifact) => artifact.sourceComponentId)).toEqual([
-      "main",
-      `subagent.${agentId}`
-    ]);
-  });
+      const operations: string[] = [];
+      const capturedSessionId = randomUUID();
+      const sourceGenerationId = randomUUID();
+      const artifacts = new Map<string, Record<string, unknown>>();
+      const client = {
+        async lookupConversationSourceArtifact(input: {
+          sourceComponentId: string;
+        }) {
+          const artifact = artifacts.get(input.sourceComponentId);
+          if (!artifact) throw new MemoryApiError("not found", { status: 404 });
+          return { artifact };
+        },
+        async ensureConversationSourceArtifact(input: Record<string, unknown>) {
+          const componentId = String(input.sourceComponentId);
+          if (componentId !== "main" && !artifacts.has("main")) {
+            throw new Error("Conversation source parent component not found");
+          }
+          operations.push(`ensure:${componentId}`);
+          const artifact = {
+            id: `artifact-${componentId}`,
+            sessionId: capturedSessionId,
+            sourceGenerationId,
+            sourceComponentId: componentId,
+            providerCursorOffset: 0,
+            providerCursorLine: 0,
+            journalStartOffset: 0
+          };
+          artifacts.set(componentId, artifact);
+          return { artifact };
+        },
+        async appendConversationSourceSegment(
+          artifactId: string,
+          input: Record<string, unknown>
+        ) {
+          const componentId = artifactId.replace("artifact-", "");
+          operations.push(`append:${componentId}`);
+          const artifact = {
+            ...artifacts.get(componentId),
+            providerCursorOffset: input.sourceEndOffset,
+            providerCursorLine: input.sourceEndLine
+          };
+          artifacts.set(componentId, artifact);
+          return { artifact };
+        }
+      } as unknown as MemoryApiClient;
+
+      const registered = await registerClaudeHistoricalTranscriptSources(
+        client,
+        {
+          sourceSessionId,
+          transcriptPath,
+          cwd: "/tmp/project",
+          hookEventName: "HistoricalImport"
+        },
+        {
+          CLAUDE_CONFIG_DIR: claudeHome,
+          KOED_HOME: path.join(claudeHome, "koed")
+        }
+      );
+
+      expect(operations).toEqual([
+        "ensure:main",
+        "append:main",
+        `ensure:subagent.${agentId}`,
+        `append:subagent.${agentId}`
+      ]);
+      expect(registered.map((artifact) => artifact.sourceComponentId)).toEqual([
+        "main",
+        `subagent.${agentId}`
+      ]);
+      expect(registered[0]).toMatchObject({
+        providerCursorOffset: mainPrefixBytes,
+        providerCursorLine: 1,
+        registrationFrontierOffset: mainPrefixBytes + oversizedLine.length,
+        ...(oversizedRecord
+          ? { registrationFailureReason: "claude_transcript_record_too_large" }
+          : {})
+      });
+      expect(fs.statSync(transcriptPath).size).toBe(
+        mainPrefixBytes + oversizedLine.length
+      );
+    }
+  );
 
   it("journals and projects Claude subagent sidechains as separate source components", async () => {
     const { claudeHome, sourceSessionId, transcriptPath } = fixture();

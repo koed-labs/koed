@@ -757,153 +757,191 @@ describe("Claude historical import", () => {
     expect(client.listConversationSourceSegments).not.toHaveBeenCalled();
   });
 
-  it("resumes an interrupted oversized component skip and imports the rest", async () => {
-    const oversized = Buffer.from(
-      `${JSON.stringify({
-        type: "user",
-        uuid: randomUUID(),
-        timestamp: "2026-08-11T12:00:00.000Z",
-        message: {
-          role: "user",
-          content: Array.from({ length: 1_001 }, () => ({
-            type: "text",
-            text: "A content block"
-          }))
-        }
-      })}\n`
-    );
-    const mainArtifactId = randomUUID();
-    const agentArtifactId = randomUUID();
-    const mainSourceId = randomUUID();
-    const agentSourceId = randomUUID();
-    const runId = randomUUID();
-    const signals = [
-      { externalSessionId: "claude-session", cwd: "/work/project" }
-    ];
-    const artifacts = [
-      { id: mainArtifactId, sourceComponentId: "main" },
-      { id: agentArtifactId, sourceComponentId: "agent-1" }
-    ];
-    watcherMocks.discover.mockResolvedValueOnce(signals);
-    watcherMocks.register.mockResolvedValueOnce(artifacts);
-    const failureReason = "historical_import_journal_range_too_many_items";
-    const interruptedError = new Error("temporary connection failure");
-    let mainState = "importing";
-    let failNextSkip = true;
-    const sourceFor = (artifactId: string) => ({
-      id: artifactId === mainArtifactId ? mainSourceId : agentSourceId,
-      runId,
-      artifactId,
-      sessionId: randomUUID(),
-      sourceSessionId: "claude-session",
-      sourceFingerprint: "b".repeat(64),
-      historicalCursorOffset: artifactId === mainArtifactId ? 0 : 100,
-      historicalCursorLine: artifactId === mainArtifactId ? 0 : 2,
-      registrationFrontierOffset:
-        artifactId === mainArtifactId ? oversized.length : 100,
-      state: artifactId === mainArtifactId ? mainState : "importing",
-      failureReason:
-        artifactId === mainArtifactId && mainState === "failed"
-          ? failureReason
-          : null
-    });
-    const transitions: Record<string, unknown>[] = [];
-    const client = {
-      lookupHistoricalImportSource: vi.fn(async (artifactId: string) => ({
-        source: sourceFor(artifactId)
-      })),
-      listConversationSourceSegments: vi.fn(async () => ({
-        segments: [
-          {
-            id: "oversized-segment",
-            segmentIndex: 0,
-            sourceStartOffset: 0,
-            sourceEndOffset: oversized.length,
-            plaintextDigest: "d".repeat(64)
+  it.each([
+    "historical_import_journal_range_too_many_items",
+    "claude_transcript_record_too_large"
+  ])(
+    "resumes an interrupted oversized component skip (%s) and continues importing",
+    async (failureReason) => {
+      const oversized = Buffer.from(
+        `${JSON.stringify({
+          type: "user",
+          uuid: randomUUID(),
+          timestamp: "2026-08-11T12:00:00.000Z",
+          message: {
+            role: "user",
+            content: Array.from({ length: 1_001 }, () => ({
+              type: "text",
+              text: "A content block"
+            }))
           }
-        ]
-      })),
-      getConversationSourceSegmentContent: vi.fn(async () => ({
-        bytesBase64: oversized.toString("base64")
-      })),
-      ingestHistoricalImportBatch: vi.fn(async () => {
-        throw new MemoryApiError("Journal record has too many items", {
-          status: 422,
-          payload: { code: failureReason }
-        });
-      }),
-      transitionHistoricalImportSource: vi.fn(
-        async (sourceId: string, input: Record<string, unknown>) => {
-          transitions.push({ sourceId, ...input });
-          if (sourceId === mainSourceId) {
-            expect(input.expectedState).toBe(mainState);
-            if (input.state === "failed") mainState = "failed";
-            if (input.state === "skipped") {
-              if (failNextSkip) {
-                failNextSkip = false;
-                throw interruptedError;
-              }
-              mainState = "skipped";
-            }
-          }
-          return { source: {} };
-        }
-      )
-    } as unknown as MemoryApiClient;
-
-    const runImport = () =>
-      importSelectedClaudeHistory({
-        client,
-        sourceSessionIds: ["claude-session"]
+        })}\n`
+      );
+      const mainArtifactId = randomUUID();
+      const agentArtifactId = randomUUID();
+      const laterArtifactId = randomUUID();
+      const mainSourceId = randomUUID();
+      const agentSourceId = randomUUID();
+      const laterSourceId = randomUUID();
+      const runId = randomUUID();
+      const signals = [
+        { sourceSessionId: "claude-session", cwd: "/work/project" },
+        { sourceSessionId: "later-session", cwd: "/work/project" }
+      ];
+      const failedRegistration =
+        failureReason === "claude_transcript_record_too_large";
+      const artifacts = [
+        {
+          id: mainArtifactId,
+          sourceComponentId: "main",
+          providerCursorOffset: failedRegistration ? 0 : oversized.length,
+          registrationFrontierOffset: oversized.length,
+          ...(failedRegistration
+            ? { registrationFailureReason: failureReason }
+            : {})
+        },
+        { id: agentArtifactId, sourceComponentId: "agent-1" }
+      ];
+      watcherMocks.discover.mockResolvedValueOnce(signals);
+      watcherMocks.register.mockResolvedValueOnce(artifacts);
+      const interruptedError = new Error("temporary connection failure");
+      let mainState = "importing";
+      let failNextSkip = true;
+      const sourceIds = new Map<string, string>([
+        [mainArtifactId, mainSourceId],
+        [agentArtifactId, agentSourceId],
+        [laterArtifactId, laterSourceId]
+      ]);
+      const sourceFor = (artifactId: string) => ({
+        id: sourceIds.get(artifactId),
+        runId,
+        artifactId,
+        sessionId: randomUUID(),
+        sourceSessionId: "claude-session",
+        sourceFingerprint: "b".repeat(64),
+        historicalCursorOffset: artifactId === mainArtifactId ? 0 : 100,
+        historicalCursorLine: artifactId === mainArtifactId ? 0 : 2,
+        registrationFrontierOffset:
+          artifactId === mainArtifactId ? oversized.length : 100,
+        state: artifactId === mainArtifactId ? mainState : "importing",
+        failureReason:
+          artifactId === mainArtifactId && mainState === "failed"
+            ? failureReason
+            : null
       });
-    await expect(runImport()).rejects.toBe(interruptedError);
-    expect(mainState).toBe("failed");
-    watcherMocks.discover.mockResolvedValueOnce(signals);
-    watcherMocks.register.mockResolvedValueOnce(artifacts);
-    const result = await runImport();
+      const transitions: Record<string, unknown>[] = [];
+      const client = {
+        lookupHistoricalImportSource: vi.fn(async (artifactId: string) => ({
+          source: sourceFor(artifactId)
+        })),
+        listConversationSourceSegments: vi.fn(async () => ({
+          segments: [
+            {
+              id: "oversized-segment",
+              segmentIndex: 0,
+              sourceStartOffset: 0,
+              sourceEndOffset: oversized.length,
+              plaintextDigest: "d".repeat(64)
+            }
+          ]
+        })),
+        getConversationSourceSegmentContent: vi.fn(async () => ({
+          bytesBase64: oversized.toString("base64")
+        })),
+        ingestHistoricalImportBatch: vi.fn(async () => {
+          throw new MemoryApiError("Journal record has too many items", {
+            status: 422,
+            payload: { code: failureReason }
+          });
+        }),
+        transitionHistoricalImportSource: vi.fn(
+          async (sourceId: string, input: Record<string, unknown>) => {
+            transitions.push({ sourceId, ...input });
+            if (sourceId === mainSourceId) {
+              expect(input.expectedState).toBe(mainState);
+              if (input.state === "failed") mainState = "failed";
+              if (input.state === "skipped") {
+                if (failNextSkip) {
+                  failNextSkip = false;
+                  throw interruptedError;
+                }
+                mainState = "skipped";
+              }
+            }
+            return { source: {} };
+          }
+        )
+      } as unknown as MemoryApiClient;
 
-    expect(result).toMatchObject({
-      completed: true,
-      primarySkipped: true,
-      diagnosticCodes: [failureReason],
-      sources: [
-        { sourceId: mainSourceId, skipped: true },
-        { sourceId: agentSourceId, exhausted: true }
-      ]
-    });
-    expect(mainState).toBe("skipped");
-    expect(client.listConversationSourceSegments).toHaveBeenCalledTimes(1);
-    expect(client.ingestHistoricalImportBatch).toHaveBeenCalledExactlyOnceWith(
-      mainSourceId,
-      {
-        kind: "journal_range",
-        expectedSourceOffset: 0,
-        sourceOffset: oversized.length,
-        segmentIndex: 0,
-        lastVerifiedDigest: "d".repeat(64)
+      const runImport = () =>
+        importSelectedClaudeHistory({
+          client,
+          sourceSessionIds: ["claude-session", "later-session"]
+        });
+      await expect(runImport()).rejects.toBe(interruptedError);
+      expect(mainState).toBe("failed");
+      watcherMocks.discover.mockResolvedValueOnce(signals);
+      watcherMocks.register
+        .mockResolvedValueOnce(artifacts)
+        .mockResolvedValueOnce([
+          { id: laterArtifactId, sourceComponentId: "main" }
+        ]);
+      const result = await runImport();
+
+      expect(result).toMatchObject({
+        completed: true,
+        primarySkipped: true,
+        diagnosticCodes: [failureReason],
+        sources: [
+          { sourceId: mainSourceId, skipped: true },
+          { sourceId: agentSourceId, exhausted: true },
+          { sourceId: laterSourceId, exhausted: true }
+        ]
+      });
+      expect(mainState).toBe("skipped");
+      expect(client.listConversationSourceSegments).toHaveBeenCalledTimes(
+        failedRegistration ? 0 : 1
+      );
+      if (failedRegistration) {
+        expect(client.ingestHistoricalImportBatch).not.toHaveBeenCalled();
+      } else {
+        expect(
+          client.ingestHistoricalImportBatch
+        ).toHaveBeenCalledExactlyOnceWith(mainSourceId, {
+          kind: "journal_range",
+          expectedSourceOffset: 0,
+          sourceOffset: oversized.length,
+          segmentIndex: 0,
+          lastVerifiedDigest: "d".repeat(64)
+        });
       }
-    );
-    const skip = {
-      sourceId: mainSourceId,
-      expectedState: "failed",
-      state: "skipped"
-    };
-    expect(transitions).toEqual([
-      {
+      const skip = {
         sourceId: mainSourceId,
-        expectedState: "importing",
-        state: "failed",
-        failureReason
-      },
-      skip,
-      skip,
-      {
-        sourceId: agentSourceId,
-        expectedState: "importing",
-        state: "completed"
-      }
-    ]);
-  });
+        expectedState: "failed",
+        state: "skipped"
+      };
+      expect(transitions).toEqual([
+        {
+          sourceId: mainSourceId,
+          expectedState: "importing",
+          state: "failed",
+          failureReason
+        },
+        skip,
+        skip,
+        {
+          sourceId: agentSourceId,
+          expectedState: "importing",
+          state: "completed"
+        },
+        {
+          sourceId: laterSourceId,
+          expectedState: "importing",
+          state: "completed"
+        }
+      ]);
+    }
+  );
 
   it("keeps a Conversation open after skipping the main source while a subagent finishes", async () => {
     const sourceSessionId = randomUUID();

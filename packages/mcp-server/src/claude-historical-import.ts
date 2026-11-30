@@ -10,6 +10,7 @@ import {
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
+  CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   discoverClaudeHistoricalComponentCandidates,
   lookupClaudeArtifact,
   type ClaudeHistoricalComponentCandidate,
@@ -346,9 +347,10 @@ const moveNewSourceToImporting = async (
   return current;
 };
 
-// The API rejects a record it cannot build from the journal. Keep the older
-// reasons too so a skip started before the journal fallback can resume.
+// Keep the older reasons too so a skip started before the journal fallback
+// can resume.
 const UNIMPORTABLE_RECORD_CODES = new Set([
+  CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   "historical_import_journal_range_invalid",
   "historical_import_journal_range_too_many_items",
   "claude_historical_record_exceeds_batch_limit",
@@ -424,6 +426,7 @@ export const importSelectedClaudeHistory = async (input: {
     if (
       artifacts.some(
         (artifact) =>
+          !artifact.registrationFailureReason &&
           typeof artifact.providerCursorOffset === "number" &&
           typeof artifact.registrationFrontierOffset === "number" &&
           artifact.providerCursorOffset < artifact.registrationFrontierOffset
@@ -460,8 +463,9 @@ export const importSelectedClaudeHistory = async (input: {
           "source",
           "claude_historical_source_missing"
         );
-        source = await moveNewSourceToImporting(input.client, source);
       }
+      if (!resumed || artifact.registrationFailureReason)
+        source = await moveNewSourceToImporting(input.client, source);
       runIds.add(source.runId);
       if (source.state === "completed") {
         results.push({
@@ -474,15 +478,18 @@ export const importSelectedClaudeHistory = async (input: {
         });
         continue;
       }
-      let skipCode =
+      let skipCode: string | undefined;
+      if (
         source.state === "failed" &&
         isUnimportableRecordCode(source.failureReason)
-          ? source.failureReason
-          : undefined;
+      )
+        skipCode = source.failureReason;
+      if (source.state === "importing")
+        skipCode = artifact.registrationFailureReason;
       let imported:
         | Awaited<ReturnType<typeof importClaudeHistoricalSource>>
         | undefined;
-      if (source.state === "importing") {
+      if (source.state === "importing" && !skipCode) {
         try {
           imported = await importClaudeHistoricalSource({
             client: input.client,

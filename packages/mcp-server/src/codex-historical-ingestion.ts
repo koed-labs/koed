@@ -375,6 +375,14 @@ const skippableSourceReasons = new Set([
   ...rejectedHistoricalBatchCodes
 ]);
 
+type HistoricalBatchCheckpoint = {
+  bytesConsumed: number;
+  sourceLine: number;
+  parserState: TranscriptJournalParserState;
+  malformedRecordCount: number;
+  itemCount: number;
+};
+
 export const buildCodexHistoricalBatch = (input: {
   bytes: Buffer;
   absoluteStartOffset: number;
@@ -392,6 +400,7 @@ export const buildCodexHistoricalBatch = (input: {
   let state = input.prior;
   let malformedRecordCount = 0;
   let items: ReturnType<typeof historicalItem>[] = [];
+  const prefixes: HistoricalBatchCheckpoint[] = [];
   const context: TranscriptContext = {
     threadKind:
       input.selection.adapterState?.threadKind === "subagent"
@@ -401,6 +410,17 @@ export const buildCodexHistoricalBatch = (input: {
     transcriptMetadata: {}
   };
   recordLoop: while (localOffset < input.bytes.byteLength) {
+    if (localOffset > 0) {
+      // Save resumable prefixes so a smaller upload keeps deferred records
+      // together with the records that resolved them.
+      prefixes.push({
+        bytesConsumed: localOffset,
+        sourceLine: line,
+        parserState: state,
+        malformedRecordCount,
+        itemCount: items.length
+      });
+    }
     // A trailing event_msg/agent_message with no stable response_item yet
     // must not become its own item: a later page could still supply the
     // response_item that supersedes it, and the two have different source
@@ -522,12 +542,14 @@ export const buildCodexHistoricalBatch = (input: {
     }
     if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
   }
+  if (prefixes.at(-1)?.bytesConsumed === localOffset) prefixes.pop();
   return {
     bytesConsumed: localOffset,
     sourceLine: line,
     parserState: state,
     malformedRecordCount,
-    items
+    items,
+    prefixes
   };
 };
 
@@ -581,40 +603,56 @@ const importNextBatch = async (input: {
   if (batch.bytesConsumed === 0) {
     throw new Error("historical_batch_made_no_progress");
   }
-  const eventTimes = batch.items
-    .map((item) => item.eventTime)
-    .filter((value): value is string => typeof value === "string")
-    .sort();
-  try {
-    await input.client.ingestHistoricalImportBatch(input.source.id, {
-      expectedSourceOffset: input.source.historicalCursorOffset,
-      sourceOffset: input.source.historicalCursorOffset + batch.bytesConsumed,
-      sourceLine: batch.sourceLine,
-      segmentIndex: segment.segmentIndex,
-      lastVerifiedDigest: segment.plaintextDigest,
-      parserState: batch.parserState,
-      malformedRecordCount: batch.malformedRecordCount,
-      ...(eventTimes[0]
-        ? {
-            sourceEventFrom: eventTimes[0],
-            sourceEventTo: eventTimes.at(-1)
-          }
-        : {}),
-      items: batch.items
-    });
-  } catch (error) {
-    if (error instanceof MemoryApiError && error.status === 400) {
-      const payload = error.payload;
-      const code =
-        typeof payload === "object" && payload !== null && "code" in payload
-          ? payload.code
-          : undefined;
-      if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
-        return code;
+  let checkpoint: HistoricalBatchCheckpoint = {
+    ...batch,
+    itemCount: batch.items.length
+  };
+  let shorterPrefixCount = batch.prefixes.length;
+  for (;;) {
+    const items = batch.items.slice(0, checkpoint.itemCount);
+    const eventTimes = items
+      .map((item) => item.eventTime)
+      .filter((value): value is string => typeof value === "string")
+      .sort();
+    try {
+      await input.client.ingestHistoricalImportBatch(input.source.id, {
+        expectedSourceOffset: input.source.historicalCursorOffset,
+        sourceOffset:
+          input.source.historicalCursorOffset + checkpoint.bytesConsumed,
+        sourceLine: checkpoint.sourceLine,
+        segmentIndex: segment.segmentIndex,
+        lastVerifiedDigest: segment.plaintextDigest,
+        parserState: checkpoint.parserState,
+        malformedRecordCount: checkpoint.malformedRecordCount,
+        ...(eventTimes[0]
+          ? {
+              sourceEventFrom: eventTimes[0],
+              sourceEventTo: eventTimes.at(-1)
+            }
+          : {}),
+        items
+      });
+      return true;
+    } catch (error) {
+      if (!(error instanceof MemoryApiError)) throw error;
+      if (error.status === 413) {
+        if (shorterPrefixCount === 0) return oversizedRecordCode;
+        shorterPrefixCount = Math.floor(shorterPrefixCount / 2);
+        checkpoint = batch.prefixes[shorterPrefixCount]!;
+        continue;
+      }
+      if (error.status === 400) {
+        const payload = error.payload;
+        const code =
+          typeof payload === "object" && payload !== null && "code" in payload
+            ? payload.code
+            : undefined;
+        if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
+          return code;
+      }
+      throw error;
     }
-    throw error;
   }
-  return true;
 };
 
 const tryComplete = (

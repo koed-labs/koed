@@ -232,9 +232,11 @@ local API imports the complete record from the stored journal segment. Batches
 of several records that exceed the batch limits together are split at a record
 boundary. One record contributes at most 1,000 content blocks.
 
-If the API rejects the journal record as invalid or finds too many items, the
-Local AI Runtime skips the source component and logs the reason. The
-Conversation's other components still import. If Koed stops during the skip,
+The Local AI Runtime skips a source component and logs the reason if a record
+exceeds the journal's 16 MiB segment limit or the API rejects a journal record
+as invalid or finds too many items. Koed leaves the original transcript intact
+and the journal cursor stops at the oversized record. The Conversation's other
+components and later Conversations still import. If Koed stops during the skip,
 the next import pass resumes it. If Koed skips the main transcript, the
 Conversation stays open until its other components finish.
 

@@ -51,6 +51,12 @@ This lets Koed find parents and subagents whose transcripts are older than
 30 days but belong to a recently active Conversation. Live capture activates
 after the sweep.
 
+If the API rejects a batch as too large, Koed retries with a smaller batch at a
+boundary the parser has resolved. If even the smallest batch is too large,
+Koed logs the reason and skips that source. Earlier imports are kept, the
+unimported records stay in the Conversation Source Journal, and later
+Conversations can still import.
+
 ## Compressed Sources
 
 The watcher discovers `.jsonl` and `.jsonl.zst` under configured source roots.
