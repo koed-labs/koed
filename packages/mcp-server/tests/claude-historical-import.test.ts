@@ -756,7 +756,7 @@ describe("Claude historical import", () => {
     expect(client.listConversationSourceSegments).not.toHaveBeenCalled();
   });
 
-  it("skips a component whose record can never fit a batch and imports the rest", async () => {
+  it("resumes an interrupted oversized component skip and imports the rest", async () => {
     const oversized = Buffer.from(
       `${JSON.stringify({
         type: "user",
@@ -770,13 +770,19 @@ describe("Claude historical import", () => {
     const mainSourceId = randomUUID();
     const agentSourceId = randomUUID();
     const runId = randomUUID();
-    watcherMocks.discover.mockResolvedValueOnce([
+    const signals = [
       { externalSessionId: "claude-session", cwd: "/work/project" }
-    ]);
-    watcherMocks.register.mockResolvedValueOnce([
+    ];
+    const artifacts = [
       { id: mainArtifactId, sourceComponentId: "main" },
       { id: agentArtifactId, sourceComponentId: "agent-1" }
-    ]);
+    ];
+    watcherMocks.discover.mockResolvedValueOnce(signals);
+    watcherMocks.register.mockResolvedValueOnce(artifacts);
+    const failureReason = "claude_historical_record_exceeds_batch_limit";
+    const interruptedError = new Error("temporary connection failure");
+    let mainState = "importing";
+    let failNextSkip = true;
     const sourceFor = (artifactId: string) => ({
       id: artifactId === mainArtifactId ? mainSourceId : agentSourceId,
       runId,
@@ -788,7 +794,11 @@ describe("Claude historical import", () => {
       historicalCursorLine: artifactId === mainArtifactId ? 0 : 2,
       registrationFrontierOffset:
         artifactId === mainArtifactId ? oversized.length : 100,
-      state: "importing"
+      state: artifactId === mainArtifactId ? mainState : "importing",
+      failureReason:
+        artifactId === mainArtifactId && mainState === "failed"
+          ? failureReason
+          : null
     });
     const transitions: Record<string, unknown>[] = [];
     const client = {
@@ -813,34 +823,59 @@ describe("Claude historical import", () => {
       transitionHistoricalImportSource: vi.fn(
         async (sourceId: string, input: Record<string, unknown>) => {
           transitions.push({ sourceId, ...input });
+          if (sourceId === mainSourceId) {
+            expect(input.expectedState).toBe(mainState);
+            if (input.state === "failed") mainState = "failed";
+            if (input.state === "skipped") {
+              if (failNextSkip) {
+                failNextSkip = false;
+                throw interruptedError;
+              }
+              mainState = "skipped";
+            }
+          }
           return { source: {} };
         }
       )
     } as unknown as MemoryApiClient;
 
-    const result = await importSelectedClaudeHistory({
-      client,
-      sourceSessionIds: ["claude-session"]
-    });
+    const runImport = () =>
+      importSelectedClaudeHistory({
+        client,
+        sourceSessionIds: ["claude-session"]
+      });
+    await expect(runImport()).rejects.toBe(interruptedError);
+    expect(mainState).toBe("failed");
+    watcherMocks.discover.mockResolvedValueOnce(signals);
+    watcherMocks.register.mockResolvedValueOnce(artifacts);
+    const result = await runImport();
 
     expect(result).toMatchObject({
       completed: true,
       primarySkipped: true,
-      diagnosticCodes: ["claude_historical_record_exceeds_batch_limit"],
+      diagnosticCodes: [failureReason],
       sources: [
         { sourceId: mainSourceId, skipped: true },
         { sourceId: agentSourceId, exhausted: true }
       ]
     });
+    expect(mainState).toBe("skipped");
+    expect(client.listConversationSourceSegments).toHaveBeenCalledTimes(1);
     expect(client.ingestHistoricalImportBatch).not.toHaveBeenCalled();
+    const skip = {
+      sourceId: mainSourceId,
+      expectedState: "failed",
+      state: "skipped"
+    };
     expect(transitions).toEqual([
       {
         sourceId: mainSourceId,
         expectedState: "importing",
         state: "failed",
-        failureReason: "claude_historical_record_exceeds_batch_limit"
+        failureReason
       },
-      { sourceId: mainSourceId, expectedState: "failed", state: "skipped" },
+      skip,
+      skip,
       {
         sourceId: agentSourceId,
         expectedState: "importing",

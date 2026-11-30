@@ -231,7 +231,8 @@ A single record can go in an upload of its own up to 3.5 MB of transcript and
 `claude_historical_batch_payload_too_large`, which the Local AI Runtime logs.
 The Conversation's other components still import. When the main transcript is
 skipped, the Conversation counts as skipped, and the import moves on to the next
-Conversation.
+Conversation. If the runtime stops before marking the component skipped, the
+next import pass resumes the skip.
 
 ## Recall
 

@@ -285,7 +285,6 @@ type ConversationProjectionRawRow = {
   session_project_id: string | null;
   session_cwd: string | null;
   session_metadata: Record<string, unknown> | null;
-  selection_unit_id?: string;
 };
 
 type LogicalConversationProjectionItem = {
@@ -1143,6 +1142,7 @@ type ConversationProjectionCandidate = {
   semanticItem: ConversationSemanticProjectionItem | null;
   disposition: ConversationProjectionDisposition;
   selectionUnitId: string;
+  selectionUnitSealParked: boolean;
 };
 
 type ConversationProjectionDisposition =
@@ -5225,7 +5225,12 @@ export const createMemorySourceRepository = (
           [actor.userId]
         );
       }
-      const rows = await pool.query<ConversationProjectionRawRow>(
+      const rows = await pool.query<
+        ConversationProjectionRawRow & {
+          selection_unit_id: string;
+          selection_unit_seal_parked: boolean;
+        }
+      >(
         `
         with pending_items as (
           select
@@ -5443,7 +5448,8 @@ export const createMemorySourceRepository = (
           pi.projection_work_class, pi.metadata, pi.observed_at,
           pi.canonical_source_priority, pi.projection_policy_revision,
           pi.session_project_id, pi.session_cwd, pi.session_metadata,
-          au.oldest_id as selection_unit_id
+          au.oldest_id as selection_unit_id,
+          au.seal_parked as selection_unit_seal_parked
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -5756,7 +5762,8 @@ export const createMemorySourceRepository = (
               semanticUnitType,
               semanticItem,
               disposition,
-              selectionUnitId: sourceRow.selection_unit_id ?? sourceRow.id
+              selectionUnitId: sourceRow.selection_unit_id,
+              selectionUnitSealParked: sourceRow.selection_unit_seal_parked
             });
           } catch (error) {
             if (presentationOnly) throw error;
@@ -6081,17 +6088,27 @@ export const createMemorySourceRepository = (
 
         const waitingForAgentSealSourceIds = new Set<string>();
         let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
 
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
+            firstActionableUnitId === undefined &&
             deadlineAt &&
             Date.now() >= deadlineAt
           ) {
             break;
           }
           activeSelectionUnitId = candidate.selectionUnitId;
+          if (activeSelectionUnitId === firstActionableUnitId)
+            firstActionableUnitId = undefined;
           const {
             logicalItem,
             row,

@@ -1,8 +1,5 @@
 import { resolveHistoricalCaptureRepositoryIdentity } from "./historical-repository-context.js";
-import {
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
-  repositoryIdentitySchema
-} from "@koed-labs/shared";
+import { repositoryIdentitySchema } from "@koed-labs/shared";
 import {
   readSourceRepositoryIdentity,
   resolveKoedServerPaths,
@@ -500,57 +497,6 @@ export const discoverCodexTranscripts = async (
   }
 };
 
-// Transcripts modified within the automatic historical window, found with
-// directory listings and stat only, using the same rules as discovery. A
-// conversation's latest activity cannot be later than its file's modification
-// time, so this set covers every transcript that can enter the selection.
-// Returns null when the set cannot be established; selection then waits for
-// the complete sweep.
-const recentTranscriptPaths = async (
-  config: CodexTranscriptWatcherConfig,
-  cutoffMs: number
-): Promise<Set<string> | null> => {
-  const recent = new Set<string>();
-  const directories = [...config.roots];
-  try {
-    while (directories.length > 0) {
-      const directory = directories.pop()!;
-      let entries: Dirent[];
-      try {
-        const details = await lstat(directory);
-        if (details.isSymbolicLink() || !details.isDirectory()) continue;
-        entries = await readdir(directory, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (entry.isSymbolicLink()) continue;
-        const entryPath = path.join(directory, entry.name);
-        if (entry.isDirectory()) {
-          directories.push(entryPath);
-          continue;
-        }
-        if (!entry.isFile() || !TRANSCRIPT_PATTERN.test(entry.name)) continue;
-        if (
-          entry.name.endsWith(".zst") &&
-          entries.some(
-            (sibling) =>
-              sibling.isFile() &&
-              !sibling.isSymbolicLink() &&
-              sibling.name === entry.name.slice(0, -4)
-          )
-        )
-          continue;
-        const details = await lstat(entryPath).catch(() => null);
-        if (details && details.mtimeMs >= cutoffMs) recent.add(entryPath);
-      }
-    }
-  } catch {
-    return null;
-  }
-  return recent;
-};
-
 const responseValue = <T>(
   response: Record<string, unknown>,
   key: string
@@ -820,10 +766,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private knownSourcePollCursor = 0;
   private discoverySweepActive = false;
   private discoverySweepPending = false;
-  // Recent transcripts the current sweep has not processed yet. When it is
-  // empty, historical candidates are offered before the sweep completes.
-  private historicalWindowPending: Set<string> | null = null;
-  private historicalOfferedEarly = false;
   private debounceTimer?: NodeJS.Timeout;
   private periodicTimer?: NodeJS.Timeout;
   private turnBoundarySettleTimer?: NodeJS.Timeout;
@@ -991,14 +933,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         this.discoverySweepPending = false;
         this.discoverySweepActive = true;
         this.historicalCandidates.clear();
-        this.historicalOfferedEarly = false;
-        this.historicalWindowPending = this.historicalObserver
-          ? await recentTranscriptPaths(
-              this.config,
-              Date.now() -
-                AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000
-            )
-          : null;
       }
       let discovery = { files: [] as string[], cycleComplete: true };
       if (this.discoverySweepActive) {
@@ -1016,21 +950,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         if (this.stopped) break;
         await this.serviceFilesystemHints();
         await this.processPathOnce(transcriptPath, this.discoverySweepActive);
-        if (this.discoverySweepActive)
-          this.historicalWindowPending?.delete(transcriptPath);
-      }
-      // Older transcripts cannot enter the selection, so it need not wait for
-      // the rest of the sweep. Live capture still activates after the sweep.
-      if (
-        this.discoverySweepActive &&
-        !discovery.cycleComplete &&
-        !this.historicalOfferedEarly &&
-        this.historicalWindowPending?.size === 0
-      ) {
-        this.historicalOfferedEarly = true;
-        this.historicalObserver?.offerCandidates([
-          ...this.historicalCandidates.values()
-        ]);
       }
       if (this.activatedAt === null) {
         if (discovery.cycleComplete) {
@@ -1044,7 +963,8 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (this.discoverySweepActive) {
         if (discovery.cycleComplete) {
           this.discoverySweepActive = false;
-          this.historicalWindowPending = null;
+          // An older transcript can belong to a recent Conversation. Offer a
+          // cohort only after discovery has had a chance to find those threads.
           this.historicalObserver?.offerCandidates([
             ...this.historicalCandidates.values()
           ]);

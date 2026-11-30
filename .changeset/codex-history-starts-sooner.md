@@ -2,4 +2,4 @@
 "@koed-labs/koed": patch
 ---
 
-Start Codex historical import sooner on first run. Koed no longer waits to read every Codex transcript before it chooses which recent Conversations to import.
+Include older parent and subagent transcripts when they belong to a recently active Codex Conversation. Koed finishes discovery before freezing the selection so those transcripts can be included.

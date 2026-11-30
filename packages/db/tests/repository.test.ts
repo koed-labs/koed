@@ -30833,7 +30833,7 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  it("does not let a historical turn waiting for its seal block a larger later unit", async () => {
+  it("projects a larger historical unit after a parked turn uses the runtime budget", async () => {
     const alice = await repo.createUser({
       email: `alice-seal-block-${randomUUID()}@example.com`
     });
@@ -30920,14 +30920,23 @@ describeDb("memory repository visibility", () => {
       }
     );
 
-    const pass = () =>
+    const pass = (maxRuntimeMs?: number) =>
       repo.projectPendingConversationItems(
         { userId: alice.id },
-        { workClass: "historical_import_backfill", limit: 100 }
+        { workClass: "historical_import_backfill", limit: 100, maxRuntimeMs }
       );
     await pass();
-    await pass();
-    await pass();
+    // Model a pass whose runtime budget expires before it reaches the later unit.
+    const start = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValueOnce(start)
+      .mockReturnValue(start + 101);
+    try {
+      await pass(100);
+    } finally {
+      clock.mockRestore();
+    }
 
     const laterPending = await pool.query<{ pending: string }>(
       `select count(*)::text as pending from conversation_items

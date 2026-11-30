@@ -58,6 +58,7 @@ type HistoricalSource = {
   historicalCursorCurrentTurnId?: string;
   registrationFrontierOffset: number;
   state: string;
+  failureReason?: string | null;
 };
 
 type SourceSegment = {
@@ -309,29 +310,24 @@ const UNIMPORTABLE_RECORD_CODES = new Set([
   "claude_historical_batch_payload_too_large"
 ]);
 
-const unimportableRecordCode = (error: unknown): string | undefined =>
-  error instanceof Error && UNIMPORTABLE_RECORD_CODES.has(error.message)
-    ? error.message
-    : undefined;
+const isUnimportableRecordCode = (code: unknown): code is string =>
+  typeof code === "string" && UNIMPORTABLE_RECORD_CODES.has(code);
 
-// The source state machine reaches "skipped" only through "failed". A 409
-// means another pass already moved the source on.
+// Each transition commits separately. Retry from the stored state so an
+// interrupted skip can finish and a conflicting transition can be reevaluated.
 const skipUnimportableClaudeSource = async (
   client: MemoryApiClient,
-  sourceId: string,
+  source: HistoricalSource,
   failureReason: string
 ): Promise<void> => {
-  for (const step of [
-    { expectedState: "importing", state: "failed", failureReason },
-    { expectedState: "failed", state: "skipped" }
-  ]) {
-    try {
-      await client.transitionHistoricalImportSource(sourceId, step);
-    } catch (error) {
-      if (!(error instanceof MemoryApiError) || error.status !== 409)
-        throw error;
-    }
+  if (source.state === "importing") {
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: "importing",
+      state: "failed",
+      failureReason
+    });
   }
+  await transition(client, "source", source.id, "failed", "skipped");
 };
 
 const isPrimaryComponent = (artifact: {
@@ -450,37 +446,37 @@ export const importSelectedClaudeHistory = async (input: {
         });
         continue;
       }
-      if (source.state === "skipped") {
-        if (isPrimaryComponent(artifact)) primarySkipped = true;
-        results.push({
-          sourceComponentId: artifact.sourceComponentId,
-          sourceId: source.id,
-          resumed: true,
-          skipped: true,
-          batchCount: 0,
-          itemCount: 0
-        });
-        continue;
+      let skipCode =
+        source.state === "failed" &&
+        isUnimportableRecordCode(source.failureReason)
+          ? source.failureReason
+          : undefined;
+      let imported:
+        | Awaited<ReturnType<typeof importClaudeHistoricalSource>>
+        | undefined;
+      if (source.state === "importing") {
+        try {
+          imported = await importClaudeHistoricalSource({
+            client: input.client,
+            source,
+            sourceComponentId: artifact.sourceComponentId,
+            maxBatches: remainingBatches
+          });
+        } catch (error) {
+          if (
+            !(error instanceof Error) ||
+            !isUnimportableRecordCode(error.message)
+          )
+            throw error;
+          skipCode = error.message;
+        }
       }
-      if (source.state !== "importing") {
-        throw new Error(
-          `claude_historical_source_requires_explicit_resume:${source.state}`
-        );
+      if (skipCode) {
+        await skipUnimportableClaudeSource(input.client, source, skipCode);
+        diagnosticCodes.push(skipCode);
       }
-      let imported: Awaited<ReturnType<typeof importClaudeHistoricalSource>>;
-      try {
-        imported = await importClaudeHistoricalSource({
-          client: input.client,
-          source,
-          sourceComponentId: artifact.sourceComponentId,
-          maxBatches: remainingBatches
-        });
-      } catch (error) {
-        const code = unimportableRecordCode(error);
-        if (!code) throw error;
-        await skipUnimportableClaudeSource(input.client, source.id, code);
+      if (source.state === "skipped" || skipCode) {
         if (isPrimaryComponent(artifact)) primarySkipped = true;
-        diagnosticCodes.push(code);
         results.push({
           sourceComponentId: artifact.sourceComponentId,
           sourceId: source.id,
@@ -490,6 +486,11 @@ export const importSelectedClaudeHistory = async (input: {
           itemCount: 0
         });
         continue;
+      }
+      if (!imported) {
+        throw new Error(
+          `claude_historical_source_requires_explicit_resume:${source.state}`
+        );
       }
       remainingBatches -= imported.batchCount;
       results.push({

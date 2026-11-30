@@ -613,9 +613,9 @@ no progress. The first segment after it that can progress is admitted on the
 same terms, even when it exceeds a cap, so a turn that stays open does not
 block later work. The waiting segment is still checked on every pass, so it
 projects when its seal arrives or the turn goes stale. Runtime is
-an atomic-segment boundary rather than a strict wall-clock cancellation: Koed
-finishes an admitted segment, then yields before starting another segment after
-the deadline. Admission backlog counts exclude rows attached to invalidated or
+an atomic-segment boundary. Koed finishes the current segment before yielding.
+If waiting segments use up the runtime budget, the first actionable segment
+still runs. Admission backlog counts exclude rows attached to invalidated or
 deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.
