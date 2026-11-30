@@ -598,15 +598,15 @@ const run = async () => {
     );
     key("Tab");
     await waitFor(
-      "document.activeElement?.getAttribute('aria-label')==='Enable Codex'"
+      "document.activeElement?.matches('[data-provider=codex] input')"
     );
     key("Space");
     await waitFor(
-      "!document.querySelector('input[aria-label=\"Enable Codex\"]').checked"
+      "!document.querySelector('[data-provider=codex] input').checked"
     );
     key("Space");
     await waitFor(
-      "document.querySelector('input[aria-label=\"Enable Codex\"]').checked"
+      "document.querySelector('[data-provider=codex] input').checked"
     );
     for (let i = 0; i < 4; i++) key("Tab");
     await waitFor("document.activeElement?.textContent.trim()==='Connect'");
