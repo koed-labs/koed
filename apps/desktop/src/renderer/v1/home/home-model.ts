@@ -300,7 +300,9 @@ export function homeClients(
   status: KoedServerStatus | null,
   modelProblems: ReturnType<typeof savedMemoryModelProblems> = []
 ): HomeClient[] {
-  if (!status) return [];
+  // A stand-in status inspects no AI Client. Home keeps the last known
+  // keycaps instead, through settlingHomeClients.
+  if (!status || status.diagnostic) return [];
   return clients.flatMap(({ id, label: name }) => {
     const health = aiClientHealth(id, status);
     const modelProblem = modelProblems.some(({ provider }) => provider === id);
@@ -335,6 +337,20 @@ export function homeClients(
     ];
   });
 }
+
+// While Koed is stopped or restarting, the last known AI Clients stay on Home
+// dimmed and without a pill, until a real status reports their health.
+export const settlingHomeClients = (
+  previous: readonly HomeClient[]
+): HomeClient[] =>
+  previous.map((client) => ({
+    ...client,
+    state: "unsure",
+    label: clientLabels.unsure,
+    repairable: false,
+    modelProblem: false,
+    version: null
+  }));
 
 export type HomeProjectEntry = {
   id: string;

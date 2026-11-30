@@ -10,8 +10,10 @@ import {
   keycapPill,
   rankHomeProjects,
   selectHomeView,
+  settlingHomeClients,
   type HomeProjectEntry
 } from "./home-model.js";
+import { aiClientHealth } from "../client-health.js";
 
 const entry = (
   id: string,
@@ -334,6 +336,67 @@ describe("ingestion", () => {
 });
 
 describe("homeClients", () => {
+  it("does not offer Repair from the stand-in status Desktop shows while Koed restarts", () => {
+    const notRunning = (diagnostic: boolean) =>
+      homeStatus({
+        ...(diagnostic ? { diagnostic: true as const } : {}),
+        codex: {
+          state: "needs_attention",
+          message: "Koed is not running.",
+          configured: false
+        },
+        claudeCode: {
+          state: "needs_attention",
+          message: "Koed is not running.",
+          configured: false,
+          detected: false
+        }
+      } as Partial<KoedServerStatus>);
+
+    // Without the marker these entries read as broken integrations.
+    expect(aiClientHealth("codex", notRunning(false))).toMatchObject({
+      repairable: true
+    });
+    expect(aiClientHealth("codex", notRunning(true))).toMatchObject({
+      repairable: false,
+      needsAttention: false
+    });
+    expect(aiClientHealth("claude", notRunning(true))).toMatchObject({
+      repairable: false,
+      needsAttention: false
+    });
+    expect(homeClients(notRunning(true))).toEqual([]);
+  });
+
+  it("keeps the last known clients settling, without a pill", () => {
+    const settling = settlingHomeClients([
+      {
+        id: "codex",
+        name: "Codex",
+        state: "attention",
+        label: "Codex Koed integration points at a different Local AI Runtime.",
+        version: null,
+        repairable: true,
+        modelProblem: true
+      },
+      {
+        id: "claude",
+        name: "Claude Code",
+        state: "connected",
+        label: "Connected",
+        version: null
+      }
+    ]);
+    expect(settling.map(({ id, state }) => [id, state])).toEqual([
+      ["codex", "unsure"],
+      ["claude", "unsure"]
+    ]);
+    expect(settling.map(keycapPill)).toEqual([
+      { action: false, text: null, reasons: [] },
+      { action: false, text: null, reasons: [] }
+    ]);
+  });
+
   it("lists detected or configured AI Clients only", () => {
     const status = homeStatus(
       {},
