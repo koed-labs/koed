@@ -369,8 +369,12 @@ blocking newer selections. A Codex batch-ingestion request also skips it when
 the Memory API returns HTTP 400 with one of `observation_only_canonical_identity`,
 `canonical_identity_incomplete`, `canonical_component_mismatch`, or
 `canonical_identity_mismatch`. The code is recorded as the failure reason and
-logged. Other errors, including other 400 responses and errors fetching source
-segments or content, propagate for retry.
+logged. The same applies when the Codex parser refuses a record that contradicts
+the state the batch resumed from: `codex_transcript_invalid_ordinal`,
+`codex_transcript_history_mode_changed`, or
+`codex_transcript_history_boundary_changed`. Records the parser resolved before
+the refused one are imported first. Other errors, including other 400 responses and errors fetching
+source segments or content, propagate for retry.
 
 Before each page,
 Koed compares cursor offset with bounded SHA-256 first/last prefix sentinels.
@@ -658,6 +662,12 @@ Transcript Watcher live cursor are separate
 transactional streams; neither can advance, rewind, or overwrite the other.
 Source growth is accepted, while truncation, rotation, sentinel-covered prefix
 mutation, and stale submissions fail visibly without changing either stream.
+A Claude historical import batch may instead name one complete record in a
+verified journal segment (`kind: "journal_range"`). The API reads that record
+from the Conversation Source Artifact, builds the same raw records the Local AI
+Runtime would have sent, and commits them with the parser state, counters, and
+historical checkpoint in the one batch transaction. The range must cover exactly
+one record; anything else is rejected without a write.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only

@@ -225,14 +225,17 @@ complete signed source journal, then processes only the range before the live
 activation frontier. It never treats pre-activation history as live capture and
 cannot write Team Memory.
 
-A single record can go in an upload of its own up to 3.5 MB of transcript and
-4,000,000 bytes of items. A larger record skips its source component with
-`claude_historical_record_exceeds_batch_limit` or
-`claude_historical_batch_payload_too_large`, which the Local AI Runtime logs.
-The Conversation's other components still import. When the main transcript is
-skipped, the Conversation counts as skipped, and the import moves on to the next
-Conversation. If the runtime stops before marking the component skipped, the
-next import pass resumes the skip.
+A transcript record can be too large to send as an import batch, for example a
+message with pasted screenshots. The Local AI Runtime then names the record's
+range in the Conversation Source Journal instead of sending its content, and the
+local API imports the complete record from the stored journal segment. Batches
+of several records that exceed the batch limits together are split at a record
+boundary. One record contributes at most 1,000 content blocks.
+
+If the API rejects the journal record as invalid or finds too many items, the
+Local AI Runtime skips the source component and logs the reason. The
+Conversation's other components still import. If Koed stops during the skip,
+the next import pass resumes it.
 
 ## Recall
 

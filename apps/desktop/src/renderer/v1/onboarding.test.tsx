@@ -488,6 +488,7 @@ describe("desktop onboarding", () => {
     expect(listeners.size).toBe(0);
   });
   it("detects actual clients, versions and configures only the selected client", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { click, invoke } = await render({ status: serverStatus(["codex"]) });
     await click("Next");
     expect(text()).toContain("v1.2.3");
@@ -495,7 +496,7 @@ describe("desktop onboarding", () => {
     expect(
       (
         container.querySelector(
-          '[aria-label="Enable Codex"]'
+          '[aria-label="Enable Codex (available in ChatGPT)"]'
         ) as HTMLInputElement
       ).checked
     ).toBe(true);
@@ -995,7 +996,7 @@ describe("desktop onboarding", () => {
     expect(
       (
         container.querySelector(
-          '[aria-label="Enable Codex"]'
+          '[data-provider="codex"] input'
         ) as HTMLInputElement
       ).checked
     ).toBe(false);

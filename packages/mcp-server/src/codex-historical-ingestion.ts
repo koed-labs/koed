@@ -330,9 +330,40 @@ const historicalItemsFor = (
       : {})
   }).map(historicalItem);
 
+const historicalBatchLimit = (
+  config: CodexHistoricalIngestionConfig,
+  items: ReturnType<typeof historicalItem>[]
+): "api" | "configured" | undefined => {
+  const bytes = Buffer.byteLength(JSON.stringify(items), "utf8");
+  if (
+    items.length > HISTORICAL_IMPORT_BATCH_MAX_ITEMS ||
+    bytes > HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
+  ) {
+    return "api";
+  }
+  if (items.length > config.maxBatchRows || bytes > config.maxBatchBytes) {
+    return "configured";
+  }
+};
+
 const isMalformedRecordError = (error: unknown): boolean =>
   error instanceof Error &&
   /malformed complete JSONL record/.test(error.message);
+
+// The parser refuses a record that contradicts the state it resumed from: an
+// ordinal that does not advance, or a session header that changes the history
+// mode or the subagent boundary. The same bytes are refused on every pass, so
+// retrying cannot help.
+const refusedHistoryCodes = new Set([
+  "codex_transcript_invalid_ordinal",
+  "codex_transcript_history_mode_changed",
+  "codex_transcript_history_boundary_changed"
+]);
+
+const refusedHistoryCode = (error: unknown): string | undefined =>
+  error instanceof Error && refusedHistoryCodes.has(error.message)
+    ? error.message
+    : undefined;
 
 export const buildCodexHistoricalBatch = (input: {
   bytes: Buffer;
@@ -399,15 +430,14 @@ export const buildCodexHistoricalBatch = (input: {
           deferPageEndingAssistantEvent: !atGrowthCap
         });
       } catch (error) {
-        if (!isMalformedRecordError(error)) throw error;
-        // strictJsonLines throws on the first malformed line it reaches, in
-        // file order, so a page that only just started failing must be
-        // failing on the record most recently added to it: everything
-        // through lastGoodPageEnd already parsed cleanly on an earlier
-        // growth attempt (or there was no growth yet). Re-resolve that
-        // known-good prefix without deferral risk, commit it, then treat
-        // the newly-added record as the isolated malformed one, exactly as
-        // a single-record page would have.
+        const refused = refusedHistoryCode(error) !== undefined;
+        if (!refused && !isMalformedRecordError(error)) throw error;
+        // The parser throws on the first record it cannot accept, in file
+        // order, so a page that only just started failing must be failing
+        // on the record most recently added to it: everything through
+        // lastGoodPageEnd already parsed cleanly on an earlier growth
+        // attempt (or there was no growth yet). Re-resolve that known-good
+        // prefix without deferral risk and commit it.
         if (lastGoodPageEnd > localOffset) {
           const goodParsed = parseTranscriptJournalBytes({
             bytes: input.bytes.subarray(localOffset, lastGoodPageEnd),
@@ -416,11 +446,40 @@ export const buildCodexHistoricalBatch = (input: {
             prior: state,
             context
           });
-          const goodItems = historicalItemsFor(input, goodParsed.records, line);
-          items = [...items, ...goodItems];
+          const combined = [
+            ...items,
+            ...historicalItemsFor(input, goodParsed.records, line)
+          ];
+          if (refused) {
+            // The batch ends here, so the prefix follows the ordinary batch
+            // rules: it waits for the next batch when it does not fit with
+            // the items already collected, and the cursor moves only as far
+            // as the parser resolved, which stops before a record it still
+            // holds back.
+            const limit = historicalBatchLimit(input.config, combined);
+            if (limit && localOffset > 0) break recordLoop;
+            if (limit === "api") {
+              throw new Error("historical_record_exceeds_batch_limit", {
+                cause: error
+              });
+            }
+            localOffset =
+              goodParsed.checkpoint.offset - input.absoluteStartOffset;
+          }
+          items = combined;
           state = parserState(goodParsed.checkpoint);
           line = goodParsed.checkpoint.lineCount;
         }
+        if (refused) {
+          // End the batch before the refused record, so every record the
+          // parser resolved ahead of it is committed. A batch that cannot
+          // commit anything ahead of the refused record fails, which marks
+          // the source as unimportable.
+          if (localOffset === 0) throw error;
+          break recordLoop;
+        }
+        // Treat the newly-added record as the isolated malformed one,
+        // exactly as a single-record page would have.
         malformedRecordCount += 1;
         localOffset = pageEnd;
         line += 1;
@@ -433,32 +492,21 @@ export const buildCodexHistoricalBatch = (input: {
         lastGoodPageEnd = pageEnd;
         continue;
       }
-      const nextItems = historicalItemsFor(input, parsed.records, line);
-      const combined = [...items, ...nextItems];
-      const combinedBytes = Buffer.byteLength(JSON.stringify(combined), "utf8");
-      let alone = false;
-      if (
-        combined.length > input.config.maxBatchRows ||
-        combinedBytes > input.config.maxBatchBytes
-      ) {
-        if (localOffset > 0) break recordLoop;
-        // The batch cursor cannot stop inside a record, so a record too large
-        // for the configured batch goes alone, up to what the API accepts.
-        // Codex writes such records, for example a subagent's compacted
-        // parent history or a large tool output.
-        if (
-          combined.length > HISTORICAL_IMPORT_BATCH_MAX_ITEMS ||
-          combinedBytes > HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
-        ) {
-          throw new Error("historical_record_exceeds_batch_limit");
-        }
-        alone = true;
+      const combined = [
+        ...items,
+        ...historicalItemsFor(input, parsed.records, line)
+      ];
+      const limit = historicalBatchLimit(input.config, combined);
+      if (limit && localOffset > 0) break recordLoop;
+      // A record larger than the configured batch goes alone if it fits the API.
+      if (limit === "api") {
+        throw new Error("historical_record_exceeds_batch_limit");
       }
       items = combined;
       state = parserState(parsed.checkpoint);
       line = parsed.checkpoint.lineCount;
       localOffset = resolvedThroughOffset - input.absoluteStartOffset;
-      if (alone) break recordLoop;
+      if (limit) break recordLoop;
       break;
     }
     if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
@@ -865,6 +913,16 @@ export const createCodexHistoricalProviderAdapter = (input: {
             config
           });
         } catch (error) {
+          const refused = refusedHistoryCode(error);
+          if (refused) {
+            await skipUnimportableSource(input.client, source, refused);
+            return {
+              state: "skipped",
+              selection: currentSelection,
+              runId: activeRunId,
+              diagnosticCode: refused
+            };
+          }
           if (!isUnrepresentableRecordError(error)) throw error;
           await skipUnimportableSource(
             input.client,
