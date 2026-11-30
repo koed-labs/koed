@@ -30833,6 +30833,118 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
+  it("does not let a historical turn waiting for its seal block a larger later unit", async () => {
+    const alice = await repo.createUser({
+      email: `alice-seal-block-${randomUUID()}@example.com`
+    });
+    const session = async (name: string) =>
+      repo.createCapturedSession(
+        { userId: alice.id },
+        {
+          externalSessionId: `${name}-${randomUUID()}`,
+          sourceRuntime: "codex-cli",
+          captureMethod: "transcript",
+          idempotencyKey: `${name}-${randomUUID()}`
+        }
+      );
+    const open = await session("seal-block-open");
+    const later = await session("seal-block-later");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: Awaited<ReturnType<typeof session>>,
+      turn: string,
+      index: number,
+      eventType: string,
+      payload: Record<string, unknown>,
+      rawText: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turn,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, ...payload } },
+      rawText,
+      sourceHash: `${turn}-${index}-${randomUUID()}`,
+      idempotencyKey: `${turn}-${index}-${randomUUID()}`,
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    // The oldest pending work: a recent agent turn with no completion signal.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            open,
+            "open-turn",
+            0,
+            "agent_message",
+            { message: "Still working." },
+            "Still working."
+          )
+        ]
+      }
+    );
+    // A later, completed turn that alone is larger than the 100-row batch.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            later,
+            "later-turn",
+            1_000,
+            "user_message",
+            { message: "Summarise the plan." },
+            "Summarise the plan."
+          ),
+          ...Array.from({ length: 118 }, (_, index) =>
+            item(
+              later,
+              "later-turn",
+              1_001 + index,
+              "agent_message",
+              { message: `Step ${index}.` },
+              `Step ${index}.`
+            )
+          ),
+          item(later, "later-turn", 1_200, "task_complete", {}, "")
+        ]
+      }
+    );
+
+    const pass = () =>
+      repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { workClass: "historical_import_backfill", limit: 100 }
+      );
+    await pass();
+    await pass();
+    await pass();
+
+    const laterPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [later.id]
+    );
+    expect(laterPending.rows[0]?.pending).toBe("0");
+    const openPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'
+         and agent_seal_waiting_at is not null`,
+      [open.id]
+    );
+    // The open turn keeps waiting for its seal.
+    expect(openPending.rows[0]?.pending).toBe("1");
+  });
+
   it("checks runtime only before later atomic admission units", async () => {
     const alice = await repo.createUser({
       email: `alice-runtime-units-${randomUUID()}@example.com`

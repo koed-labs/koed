@@ -5241,7 +5241,7 @@ export const createMemorySourceRepository = (
             ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
             ci.projection_work_class, ci.metadata,
             ci.canonical_source_priority, ci.projection_policy_revision,
-            ci.observed_at,
+            ci.observed_at, ci.agent_seal_waiting_at,
             coalesce(
               s.project_override_id,
               s.automatic_project_id,
@@ -5375,6 +5375,9 @@ export const createMemorySourceRepository = (
             min(boundary_order_at) as oldest_at,
             min(id::text) as oldest_id,
             count(*) as row_count,
+            -- An earlier pass left every row waiting for an agent seal, and
+            -- nothing has arrived since.
+            bool_and(agent_seal_waiting_at is not null) as seal_parked,
             sum(
               octet_length(raw_json::text)
               + octet_length(coalesce(raw_text, ''))
@@ -5394,6 +5397,8 @@ export const createMemorySourceRepository = (
           select
             *,
             row_number() over projection_order as unit_number,
+            sum(case when seal_parked then 0 else 1 end)
+              over projection_order as actionable_number,
             sum(row_count) over projection_order as selected_row_count,
             sum(byte_count) over projection_order as selected_byte_count
           from selected_units
@@ -5408,10 +5413,13 @@ export const createMemorySourceRepository = (
           )
         ), admitted_units as (
           -- Units are atomic, so the oldest unit is admitted alone even when it
-          -- exceeds the caps; otherwise it would block every later unit.
+          -- exceeds the caps; otherwise it would block every later unit. A
+          -- unit still waiting for an agent seal makes no progress, so the
+          -- first unit that can progress is admitted on the same terms.
           select *
           from ranked_units
           where unit_number = 1
+            or (not seal_parked and actionable_number = 1)
             or (
               (
                 ($5::text = 'historical_import_backfill' and selected_row_count <= $2)

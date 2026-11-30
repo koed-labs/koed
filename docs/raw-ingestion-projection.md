@@ -607,7 +607,12 @@ transport-chunk bytes before admission. Completed-turn segments remain atomic.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
-turn would block every later segment, even at the maximum caps. Runtime is
+turn would block every later segment, even at the maximum caps. A segment that
+an earlier pass left waiting for an agent seal, with no rows added since, makes
+no progress. The first segment after it that can progress is admitted on the
+same terms, even when it exceeds a cap, so a turn that stays open does not
+block later work. The waiting segment is still checked on every pass, so it
+projects when its seal arrives or the turn goes stale. Runtime is
 an atomic-segment boundary rather than a strict wall-clock cancellation: Koed
 finishes an admitted segment, then yields before starting another segment after
 the deadline. Admission backlog counts exclude rows attached to invalidated or
