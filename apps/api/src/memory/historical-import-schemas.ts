@@ -313,7 +313,11 @@ export const historicalImportJournalRangeSchema = z
     // Codex items depend on the thread they belong to, which only the
     // importer's selection knows.
     threadKind: z.enum(["conversation", "subagent"]).optional(),
-    parentThreadId: boundedText.optional()
+    parentThreadId: boundedText.optional(),
+    // Set when a response item the Codex importer still holds back, past the
+    // end of the range, decided how the assistant events in the range are
+    // stored. The range alone does not show it.
+    assistantMessagePreference: z.literal("response_item").optional()
   })
   .strict()
   .superRefine((value, context) => {

@@ -15253,7 +15253,9 @@ describe("account and access flows", () => {
         { ...range, lastVerifiedDigest: "d".repeat(64) },
         { ...range, segmentIndex: 1 },
         // Thread context belongs to Codex ranges.
-        { ...range, threadKind: "conversation" }
+        { ...range, threadKind: "conversation" },
+        // So does the assistant message preference.
+        { ...range, assistantMessagePreference: "response_item" }
       ].map((payload) => postBatch(payload))
     );
     expect(
@@ -15267,6 +15269,7 @@ describe("account and access flows", () => {
       [422, "historical_import_journal_range_invalid"],
       [409, "historical_import_segment_verification_failed"],
       [409, "historical_import_segment_verification_failed"],
+      [422, "historical_import_journal_range_invalid"],
       [422, "historical_import_journal_range_invalid"]
     ]);
     expect(forwardedBatches).toHaveLength(1);
@@ -15866,6 +15869,57 @@ describe("account and access flows", () => {
     expect(
       fixture.forwardedBatches[0]!.items.map((item) => item.rawText)
     ).toEqual(["dated question", "undated follow-up", "dated again"]);
+    await fixture.app.close();
+  });
+
+  it("builds a Codex journal range with the assistant message preference the importer names", async () => {
+    // The importer's parser saw the undated response_item and holds it back,
+    // so the range ends before it. Read alone, the event would be stored as
+    // the assistant's message and the response would repeat it later.
+    const lines = [
+      {
+        timestamp: "2026-08-17T00:00:01.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "the answer" }
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          id: "resp-1",
+          content: [{ type: "output_text", text: "the answer" }]
+        }
+      }
+    ].map((record) => Buffer.from(`${JSON.stringify(record)}\n`));
+    const fixture = await startJournalRangeImport({
+      aiClient: "codex",
+      sourceRuntime: "codex",
+      sourceKind: "codex",
+      artifactFormat: "codex_rollout_jsonl",
+      lines
+    });
+
+    const imported = await fixture.postBatch({
+      kind: "journal_range",
+      expectedSourceOffset: 0,
+      sourceOffset: lines[0]!.byteLength,
+      segmentIndex: 0,
+      lastVerifiedDigest: fixture.journalDigest,
+      threadKind: "conversation",
+      assistantMessagePreference: "response_item"
+    });
+
+    expect(imported.statusCode, imported.body).toBe(200);
+    expect(fixture.forwardedBatches).toHaveLength(1);
+    expect(fixture.forwardedBatches[0]!.items).toMatchObject([
+      { observationOnly: true, projectionStatus: "raw_only" }
+    ]);
+    // The next batch resumes with the preference, as after an item batch.
+    expect(fixture.forwardedBatches[0]).toMatchObject({
+      sourceLine: 1,
+      parserState: { assistantMessagePreference: "response_item" }
+    });
     await fixture.app.close();
   });
 

@@ -111,4 +111,20 @@ describe("historical import AI Client schemas", () => {
       })
     ).toThrow();
   });
+  it("accepts the assistant message preference on a journal range batch", () => {
+    const codexRange = {
+      ...journalRange,
+      threadKind: "conversation",
+      assistantMessagePreference: "response_item"
+    };
+    expect(historicalImportJournalRangeSchema.parse(codexRange)).toEqual(
+      codexRange
+    );
+    expect(() =>
+      historicalImportJournalRangeSchema.parse({
+        ...journalRange,
+        assistantMessagePreference: "event_msg"
+      })
+    ).toThrow();
+  });
 });

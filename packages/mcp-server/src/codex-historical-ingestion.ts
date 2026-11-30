@@ -329,9 +329,14 @@ export const buildCodexHistoricalBatch = (input: {
   selection: HistoricalCandidateSelection;
   config: CodexHistoricalIngestionConfig;
   now?: () => number;
+  /**
+   * When the runtime budget started. The importer passes the same start to
+   * every attempt at one batch, so looking further ahead does not renew it.
+   */
+  startedAt?: number;
 }) => {
   const now = input.now ?? (() => performance.now());
-  const startedAt = now();
+  const startedAt = input.startedAt ?? now();
   let localOffset = 0;
   let line = input.lineIndexOffset;
   let state = input.prior;
@@ -357,6 +362,9 @@ export const buildCodexHistoricalBatch = (input: {
     // tail for the next batch, exactly like the live watcher), or growth
     // hits the batch caps (force a non-deferred resolve so a source can
     // never stall on this the way an oversized single record used to).
+    // Undated records wait for a dated one whatever the caps say, so a page
+    // that resolved nothing at the caps keeps growing: parsing the same
+    // bytes again cannot move it.
     let pageEnd = localOffset;
     let lastGoodPageEnd = localOffset;
     let recordsInPage = 0;
@@ -440,7 +448,12 @@ export const buildCodexHistoricalBatch = (input: {
       }
       const resolvedThroughOffset = parsed.checkpoint.offset;
       const pageAbsoluteEnd = input.absoluteStartOffset + pageEnd;
-      if (resolvedThroughOffset < pageAbsoluteEnd && !atGrowthCap) {
+      const resolvedNothing =
+        resolvedThroughOffset <= input.absoluteStartOffset + localOffset;
+      if (
+        resolvedThroughOffset < pageAbsoluteEnd &&
+        (!atGrowthCap || resolvedNothing)
+      ) {
         // Still deferred: nothing new to commit yet. Keep growing the page.
         lastGoodPageEnd = pageEnd;
         continue;
@@ -462,7 +475,12 @@ export const buildCodexHistoricalBatch = (input: {
             parserState: state,
             malformedRecordCount,
             items: [],
-            journalRangeBytes
+            journalRangeBytes,
+            // A response item the parser holds back, past the end of the
+            // range, already decided how the assistant events in the range
+            // are stored. The API reads the range alone and cannot see it.
+            journalRangeAssistantMessagePreference:
+              parsed.checkpoint.assistantMessagePreference
           };
         }
         break recordLoop;
@@ -481,7 +499,8 @@ export const buildCodexHistoricalBatch = (input: {
     parserState: state,
     malformedRecordCount,
     items,
-    journalRangeBytes: 0
+    journalRangeBytes: 0,
+    journalRangeAssistantMessagePreference: undefined
   };
 };
 
@@ -494,7 +513,11 @@ const importNextBatch = async (input: {
   source: HistoricalSource;
   selection: HistoricalCandidateSelection;
   config: CodexHistoricalIngestionConfig;
+  now?: () => number;
 }): Promise<boolean | string> => {
+  const now = input.now ?? (() => performance.now());
+  // One runtime budget for the batch, however often the window grows.
+  const startedAt = now();
   const frontier = input.source.registrationFrontierOffset;
   if (input.source.historicalCursorOffset >= frontier) return false;
   const response = await input.client.listConversationSourceSegments(
@@ -538,9 +561,12 @@ const importNextBatch = async (input: {
         {}) as TranscriptJournalParserState,
       source: input.source,
       selection: input.selection,
-      config: input.config
+      config: input.config,
+      now,
+      startedAt
     });
     if (batch.bytesConsumed > 0 || batch.journalRangeBytes > 0) break;
+    if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
     // Nothing in the window resolved: its records are deferred until the one
     // after them is read. Take one more record, from the next segment when
     // this one is used up.
@@ -604,7 +630,13 @@ const importNextBatch = async (input: {
           input.selection.adapterState?.threadKind === "subagent"
             ? "subagent"
             : "conversation",
-        ...(typeof parentThreadId === "string" ? { parentThreadId } : {})
+        ...(typeof parentThreadId === "string" ? { parentThreadId } : {}),
+        ...(batch.journalRangeAssistantMessagePreference
+          ? {
+              assistantMessagePreference:
+                batch.journalRangeAssistantMessagePreference
+            }
+          : {})
       });
     } catch (error) {
       // The API holds the record but cannot import it either. Report it the
@@ -711,6 +743,7 @@ const tryComplete = (
 export const createCodexHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   config?: CodexHistoricalIngestionConfig;
+  now?: () => number;
 }): HistoricalProviderAdapter<CodexHistoricalCandidate> => {
   const config = input.config ?? resolveCodexHistoricalIngestionConfig();
   return {
@@ -918,7 +951,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
             client: input.client,
             source,
             selection: currentSelection,
-            config
+            config,
+            ...(input.now ? { now: input.now } : {})
           });
         } catch (error) {
           const refused = refusedHistoryCode(error);

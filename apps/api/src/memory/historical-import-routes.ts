@@ -232,13 +232,18 @@ type JournalRangeAdapter = {
   rejectsRecord(error: Error): boolean;
 };
 
-const refuseThreadContext = (request: HistoricalJournalRangeInput): void => {
+const refuseCodexContext = (request: HistoricalJournalRangeInput): void => {
   if (
     request.threadKind !== undefined ||
     request.parentThreadId !== undefined
   ) {
     throw journalRangeInvalid(
       "Thread context applies to Codex journal ranges only"
+    );
+  }
+  if (request.assistantMessagePreference !== undefined) {
+    throw journalRangeInvalid(
+      "Assistant message preference applies to Codex journal ranges only"
     );
   }
 };
@@ -257,7 +262,14 @@ const codexJournalRangeAdapter: JournalRangeAdapter = {
       bytes,
       absoluteStartOffset,
       lineIndexOffset: source.historicalCursorLine,
-      prior: source.historicalCursorParserState as TranscriptJournalParserState,
+      prior: {
+        ...(source.historicalCursorParserState as TranscriptJournalParserState),
+        // The importer's parser read past the range and found the response
+        // item that supersedes the assistant events in it.
+        ...(request.assistantMessagePreference
+          ? { assistantMessagePreference: request.assistantMessagePreference }
+          : {})
+      },
       sessionId: source.sessionId,
       sourceSessionId: source.sourceSessionId,
       sourceFingerprint: source.sourceFingerprint,
@@ -277,7 +289,7 @@ const journalRangeAdapters: Record<string, JournalRangeAdapter> = {
   "codex-transcript-v2": codexJournalRangeAdapter,
   "claude-code-transcript-v1": {
     severalRecords: false,
-    checkRequest: refuseThreadContext,
+    checkRequest: refuseCodexContext,
     build({ bytes, absoluteStartOffset, source, sourceComponentId }) {
       const currentTurnId = source.historicalCursorParserState.currentTurnId;
       const parsed = parseClaudeHistoricalImportBytes({
@@ -303,7 +315,7 @@ const journalRangeAdapters: Record<string, JournalRangeAdapter> = {
   },
   "pi-session-v1": {
     severalRecords: false,
-    checkRequest: refuseThreadContext,
+    checkRequest: refuseCodexContext,
     build({ bytes, absoluteStartOffset, source }) {
       return buildPiHistoricalJournalRange({
         bytes,
