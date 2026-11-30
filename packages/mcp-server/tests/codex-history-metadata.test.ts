@@ -187,7 +187,7 @@ describe("native history metadata connection", () => {
         status: "fulfilled",
         value: {
           id: "thread-images",
-          path: expect.stringContaining("rollout-current.jsonl")
+          path: expect.stringContaining("rollout-current.jsonl") as unknown
         }
       });
       expect(healthy).toMatchObject({
