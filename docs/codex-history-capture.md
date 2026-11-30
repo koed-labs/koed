@@ -109,10 +109,11 @@ A metadata response line may be at most 1 MiB. Koed discards the rest of a
 larger line without buffering it, up to 64 MiB, and keeps the connection open
 for other threads in the same home. The one-turn summary page can carry inline
 image data from the first User Message. Koed only checks that Codex resolves
-that page and does not use its content, so a successful but oversized page
-still admits the thread. A thread read larger than 1 MiB fails only its own
-thread with `codex_history_response_oversized`. That thread stays pending and
-retries with backoff, because the response does not shrink as the thread
+that page and does not use its content. Koed accepts an oversized page after
+receiving its terminating newline. If the helper exits or the request times
+out before the newline, the metadata check fails. If a thread read exceeds
+1 MiB, only that thread fails with `codex_history_response_oversized`. The thread
+stays pending and retries with backoff, because the response does not shrink as the thread
 grows. An oversized line that Koed cannot match to a pending request, such as a
 notification or an error response, still closes the connection and fails the
 home for that scan.

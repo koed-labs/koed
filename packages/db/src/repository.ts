@@ -6846,19 +6846,23 @@ export const createMemorySourceRepository = (
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
         if (!presentationOnly) {
-          // Record this pass's outcome for live-pressure accounting: only
-          // rows Projection actually left waiting for a seal are marked.
-          await pool.query(
+          // Count only rows whose waiting mark was set by this pass.
+          const marks = await pool.query<{ newly_waiting: number }>(
             `
-            update conversation_items
-            set agent_seal_waiting_at = case
-              when id = any($1::uuid[])
-                then coalesce(agent_seal_waiting_at, now())
-              else null
-            end
-            where id = any($2::uuid[])
-              and projection_status = 'pending'
-              and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+            with updated as (
+              update conversation_items
+              set agent_seal_waiting_at = case
+                when id = any($1::uuid[]) then now()
+                else null
+              end
+              where id = any($2::uuid[])
+                and projection_status = 'pending'
+                and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+              returning agent_seal_waiting_at
+            )
+            select count(*) filter (where agent_seal_waiting_at is not null)::int
+              as newly_waiting
+            from updated
           `,
             [
               waitingSourceIds,
@@ -6868,6 +6872,10 @@ export const createMemorySourceRepository = (
               ])
             ]
           );
+          if (workClass === "historical_import_backfill") {
+            result.rawItemsNewlyWaitingForAgentSeal =
+              marks.rows[0]?.newly_waiting ?? 0;
+          }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
           revision: string;

@@ -30925,7 +30925,11 @@ describeDb("memory repository visibility", () => {
         { userId: alice.id },
         { workClass: "historical_import_backfill", limit: 100, maxRuntimeMs }
       );
-    await pass();
+    expect(await pass()).toMatchObject({
+      rawItemsProjected: 0,
+      rawItemsWaitingForAgentSeal: 1,
+      rawItemsNewlyWaitingForAgentSeal: 1
+    });
     // Model a pass whose runtime budget expires before it reaches the later unit.
     const start = Date.now();
     const clock = vi
@@ -30933,7 +30937,10 @@ describeDb("memory repository visibility", () => {
       .mockReturnValueOnce(start)
       .mockReturnValue(start + 101);
     try {
-      await pass(100);
+      expect(await pass(100)).toMatchObject({
+        rawItemsWaitingForAgentSeal: 1,
+        rawItemsNewlyWaitingForAgentSeal: 0
+      });
     } finally {
       clock.mockRestore();
     }

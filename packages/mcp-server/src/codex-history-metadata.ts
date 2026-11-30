@@ -99,10 +99,8 @@ export const createCodexHistoryMetadataReader = (input: {
           try {
             await current.readThreadTurnsPage(threadId, { limit: 1 });
           } catch (error) {
-            // The client attributes an oversized line to this request only
-            // when it is a successful result, so Codex did resolve the page.
-            // Its content is not used. A first turn with inline images can
-            // exceed the line capacity, and it never shrinks.
+            // The client reports this error after discarding a complete
+            // result line. The metadata check does not use the page content.
             if (!(error instanceof CodexAppServerOversizedResponseError))
               throw error;
           }

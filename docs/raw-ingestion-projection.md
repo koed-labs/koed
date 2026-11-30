@@ -618,7 +618,10 @@ an earlier pass left waiting for an agent seal, with no rows added since, makes
 no progress. The first segment after it that can progress is admitted on the
 same terms, even when it exceeds a cap, so a turn that stays open does not
 block later work. The waiting segment is still checked on every pass, so it
-projects when its seal arrives or the turn goes stale. Runtime is
+projects when its seal arrives or the turn goes stale. When a pass first marks
+a historical row as waiting, the Worker schedules a follow-up pass so later
+segments can progress in a quiet installation. Rows already marked as waiting
+do not schedule another pass. Runtime is
 an atomic-segment boundary. Koed finishes the current segment before yielding.
 If waiting segments use up the runtime budget, the first actionable segment
 still runs. Admission backlog counts exclude rows attached to invalidated or
