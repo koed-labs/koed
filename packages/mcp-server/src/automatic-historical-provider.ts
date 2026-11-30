@@ -267,6 +267,26 @@ export const completeAutomaticHistoricalSource = async (
   }
 };
 
+// The transitions commit separately. Retry from the stored source state after
+// an interruption or conflict.
+export const skipAutomaticHistoricalSource = async (
+  client: MemoryApiClient,
+  source: { id: string; state: string },
+  failureReason: string
+): Promise<void> => {
+  if (source.state === "importing") {
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: "importing",
+      state: "failed",
+      failureReason
+    });
+  }
+  await client.transitionHistoricalImportSource(source.id, {
+    expectedState: "failed",
+    state: "skipped"
+  });
+};
+
 export const completeAutomaticHistoricalRun = async (
   client: MemoryApiClient,
   runId: string

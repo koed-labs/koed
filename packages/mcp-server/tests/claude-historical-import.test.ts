@@ -905,20 +905,35 @@ describe("Claude historical import", () => {
     ]);
   });
 
-  it("finishes a Conversation whose main source was skipped instead of retrying it", async () => {
+  it("keeps a Conversation open after skipping the main source while a subagent finishes", async () => {
     const sourceSessionId = randomUUID();
     const artifactId = randomUUID();
-    watcherMocks.discover.mockResolvedValueOnce([
-      { sourceSessionId, cwd: "/work/project" }
-    ]);
-    watcherMocks.register.mockResolvedValueOnce([
+    const agentArtifactId = randomUUID();
+    const agentSourceId = randomUUID();
+    const runId = randomUUID();
+    const artifacts = [
       {
         id: artifactId,
         sourceComponentId: "main",
         providerCursorOffset: 2_048,
         registrationFrontierOffset: 2_048
+      },
+      {
+        id: agentArtifactId,
+        sourceComponentId: "agent-1",
+        providerCursorOffset: 512,
+        registrationFrontierOffset: 512
       }
-    ]);
+    ];
+    const transitionHistoricalImportSource = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new MemoryApiError("Completion is pending", {
+          status: 409,
+          payload: { code: "historical_import_completion_pending" }
+        })
+      )
+      .mockResolvedValueOnce({ source: { state: "completed" } });
     const client = {
       effectiveCapturePolicy: vi.fn(async () => ({
         policy: {
@@ -931,22 +946,22 @@ describe("Claude historical import", () => {
       lookupConversationSourceArtifact: vi.fn(async () => {
         throw new MemoryApiError("not found", { status: 404 });
       }),
-      lookupHistoricalImportSource: vi.fn(async () => ({
+      lookupHistoricalImportSource: vi.fn(async (id: string) => ({
         source: {
-          id: randomUUID(),
-          runId: randomUUID(),
-          artifactId,
+          id: id === artifactId ? randomUUID() : agentSourceId,
+          runId,
+          artifactId: id,
           sessionId: randomUUID(),
           sourceSessionId,
           sourceFingerprint: "b".repeat(64),
-          historicalCursorOffset: 0,
-          historicalCursorLine: 0,
-          registrationFrontierOffset: 2_048,
-          state: "skipped"
+          historicalCursorOffset: id === artifactId ? 0 : 512,
+          historicalCursorLine: id === artifactId ? 0 : 1,
+          registrationFrontierOffset: id === artifactId ? 2_048 : 512,
+          state: id === artifactId ? "skipped" : "importing"
         }
       })),
       listConversationSourceSegments: vi.fn(),
-      transitionHistoricalImportSource: vi.fn()
+      transitionHistoricalImportSource
     } as unknown as MemoryApiClient;
     const adapter = createClaudeHistoricalProviderAdapter({ client, env: {} });
     const candidate = {
@@ -955,18 +970,51 @@ describe("Claude historical import", () => {
       cwd: "/work/project",
       latestActivityAt: "2026-08-17T00:00:00.000Z",
       frontierOffset: 2_048,
-      frontierLine: 2
+      frontierLine: 2,
+      components: [
+        {
+          componentId: "main",
+          componentRole: "primary" as const,
+          parentComponentId: null,
+          transcriptPath: `/private/${sourceSessionId}.jsonl`,
+          frontierOffset: 2_048,
+          frontierLine: 2
+        },
+        {
+          componentId: "agent-1",
+          componentRole: "auxiliary" as const,
+          parentComponentId: "main",
+          transcriptPath: `/private/${sourceSessionId}/agent-1.jsonl`,
+          frontierOffset: 512,
+          frontierLine: 1
+        }
+      ]
     };
     const selection = adapter.selectCandidates(
       [candidate],
       new Date("2026-08-17T12:00:00.000Z")
     )[0]!;
 
-    await expect(
-      adapter.processNextBatch({ candidate, selection })
-    ).resolves.toMatchObject({ state: "skipped" });
+    const processNextBatch = () => {
+      watcherMocks.discover.mockResolvedValueOnce([
+        { sourceSessionId, cwd: candidate.cwd }
+      ]);
+      watcherMocks.register.mockResolvedValueOnce(artifacts);
+      return adapter.processNextBatch({ candidate, selection, runId });
+    };
+    await expect(processNextBatch()).resolves.toMatchObject({
+      state: "source_exhausted"
+    });
+    await expect(processNextBatch()).resolves.toMatchObject({
+      state: "skipped"
+    });
     expect(client.listConversationSourceSegments).not.toHaveBeenCalled();
-    expect(client.transitionHistoricalImportSource).not.toHaveBeenCalled();
+    expect(transitionHistoricalImportSource.mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [
+        agentSourceId,
+        { expectedState: "importing", state: "completed" }
+      ])
+    );
   });
 
   // Stands in for the API over one journal segment. It commits item batches

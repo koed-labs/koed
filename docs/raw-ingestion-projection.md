@@ -373,8 +373,10 @@ logged. The same applies when the Codex parser refuses a record that contradicts
 the state the batch resumed from: `codex_transcript_invalid_ordinal`,
 `codex_transcript_history_mode_changed`, or
 `codex_transcript_history_boundary_changed`. Records the parser resolved before
-the refused one are imported first. Other errors, including other 400 responses and errors fetching
-source segments or content, propagate for retry.
+the refused one are imported first. If an interruption leaves the source in
+the failed state with one of these permanent failure reasons, the next pass
+finishes the skip. Other errors, including other 400 responses and errors
+fetching source segments or content, propagate for retry.
 
 Before each page,
 Koed compares cursor offset with bounded SHA-256 first/last prefix sentinels.

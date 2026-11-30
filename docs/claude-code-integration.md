@@ -235,7 +235,8 @@ boundary. One record contributes at most 1,000 content blocks.
 If the API rejects the journal record as invalid or finds too many items, the
 Local AI Runtime skips the source component and logs the reason. The
 Conversation's other components still import. If Koed stops during the skip,
-the next import pass resumes it.
+the next import pass resumes it. If Koed skips the main transcript, the
+Conversation stays open until its other components finish.
 
 ## Recall
 

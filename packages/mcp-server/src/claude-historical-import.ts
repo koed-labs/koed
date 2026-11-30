@@ -27,7 +27,8 @@ import {
   historicalCompletionOutcome,
   isHistoricalRunClosed,
   resolveAutomaticHistoricalJournalBatchBytes,
-  selectRecentHistoricalCandidates
+  selectRecentHistoricalCandidates,
+  skipAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import type {
   HistoricalCandidateSelection,
@@ -357,23 +358,6 @@ const UNIMPORTABLE_RECORD_CODES = new Set([
 const isUnimportableRecordCode = (code: unknown): code is string =>
   typeof code === "string" && UNIMPORTABLE_RECORD_CODES.has(code);
 
-// Each transition commits separately. Retry from the stored state so an
-// interrupted skip can finish and a conflicting transition can be reevaluated.
-const skipUnimportableClaudeSource = async (
-  client: MemoryApiClient,
-  source: HistoricalSource,
-  failureReason: string
-): Promise<void> => {
-  if (source.state === "importing") {
-    await client.transitionHistoricalImportSource(source.id, {
-      expectedState: "importing",
-      state: "failed",
-      failureReason
-    });
-  }
-  await transition(client, "source", source.id, "failed", "skipped");
-};
-
 const isPrimaryComponent = (artifact: {
   sourceComponentId?: string;
 }): boolean => (artifact.sourceComponentId ?? "main") === "main";
@@ -522,7 +506,7 @@ export const importSelectedClaudeHistory = async (input: {
         }
       }
       if (skipCode) {
-        await skipUnimportableClaudeSource(input.client, source, skipCode);
+        await skipAutomaticHistoricalSource(input.client, source, skipCode);
         diagnosticCodes.push(skipCode);
       }
       if (source.state === "skipped" || skipCode) {
@@ -580,13 +564,14 @@ export const importSelectedClaudeHistory = async (input: {
       }
     }
   }
+  const settled = completed && !completionPending;
   return {
     runId: newRun?.id ?? [...runIds][0] ?? null,
     runIds: [...runIds],
     sources: results,
-    completed: completed && !completionPending,
+    completed: settled,
     completionPending: completed && completionPending,
-    primarySkipped: completed && primarySkipped,
+    primarySkipped: settled && primarySkipped,
     diagnosticCodes
   };
 };

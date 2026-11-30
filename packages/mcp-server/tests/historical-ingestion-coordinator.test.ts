@@ -1160,6 +1160,7 @@ class FakeHistoricalSourceClient {
       throw new MemoryApiError("conflict", { status: 409 });
     }
     source.state = input.state;
+    source.failureReason = input.failureReason ?? null;
     return { source };
   }
 
@@ -1431,7 +1432,7 @@ describe("resumed paginated Codex history", () => {
       selection = result.selection;
       return result;
     };
-    return { client, processNextBatch };
+    return { client, adapter, selection, processNextBatch };
   };
   const importOneRecordPerBatch = (records: unknown[]) =>
     importRecords(records, 1);
@@ -1571,6 +1572,98 @@ describe("resumed paginated Codex history", () => {
         state: "skipped"
       }
     ]);
+  });
+
+  it("resumes a refused source's interrupted skip and imports the next Conversation", async () => {
+    const { client, adapter, selection, processNextBatch } =
+      await importOneRecordPerBatch([
+        sessionHeader(),
+        agentMessage("first-agent", 3),
+        agentMessage("repeated-agent", 3)
+      ]);
+
+    await processNextBatch();
+    await processNextBatch();
+    const transition = client.transitionHistoricalImportSource.bind(client);
+    const interrupted = new MemoryApiError("Connection interrupted", {
+      status: 503
+    });
+    vi.spyOn(client, "transitionHistoricalImportSource")
+      .mockImplementationOnce(transition)
+      .mockRejectedValueOnce(interrupted);
+
+    await expect(processNextBatch()).rejects.toBe(interrupted);
+    const { source } =
+      await client.lookupHistoricalImportSource("artifact-paginated");
+    expect(source).toMatchObject({
+      state: "failed",
+      failureReason: "codex_transcript_invalid_ordinal"
+    });
+
+    const bytes = Buffer.from(
+      line({
+        timestamp,
+        type: "event_msg",
+        payload: { type: "user_message", message: "Import this Conversation" }
+      })
+    );
+    const next = {
+      ...selection,
+      candidateId: "next-session",
+      artifactId: "next-artifact",
+      frontierOffset: bytes.byteLength,
+      frontierLine: 1,
+      adapterState: { threadKind: "conversation" }
+    };
+    client.seedSource(
+      next.artifactId,
+      {
+        ...source,
+        id: "next-source",
+        artifactId: next.artifactId,
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sourceSessionId: next.candidateId,
+        historicalCursorOffset: 0,
+        historicalCursorLine: 0,
+        historicalCursorParserState: {},
+        registrationFrontierOffset: bytes.byteLength,
+        state: "importing",
+        failureReason: null
+      },
+      bytes
+    );
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, selectCandidates: () => [selection, next] },
+      koedHome: temporaryDirectory(),
+      retryMs: 60_000
+    });
+    try {
+      coordinator.offerCandidates([]);
+      await vi.waitFor(() => {
+        expect(coordinator.selectionFor(selection.candidateId)).toMatchObject({
+          terminalState: "skipped"
+        });
+        expect(client.ingestCalls.at(-1)).toMatchObject({
+          sourceId: "next-source",
+          input: { sourceOffset: bytes.byteLength }
+        });
+      });
+      expect(client.transitionCalls.slice(0, 2)).toEqual([
+        {
+          sourceId: "source-paginated",
+          expectedState: "importing",
+          state: "failed",
+          failureReason: "codex_transcript_invalid_ordinal"
+        },
+        {
+          sourceId: "source-paginated",
+          expectedState: "failed",
+          state: "skipped"
+        }
+      ]);
+    } finally {
+      await coordinator.stop();
+    }
   });
 
   it("imports a deferred assistant event that precedes a refused record", async () => {

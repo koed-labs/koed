@@ -13,6 +13,7 @@ import {
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
+  skipAutomaticHistoricalSource,
   type HistoricalCompletionResult
 } from "./automatic-historical-provider.js";
 import {
@@ -72,6 +73,7 @@ type HistoricalSource = {
   historicalCursorParserState?: Record<string, unknown>;
   registrationFrontierOffset: number;
   state: string;
+  failureReason?: string | null;
 };
 
 type SourceSegment = {
@@ -360,10 +362,18 @@ const refusedHistoryCodes = new Set([
   "codex_transcript_history_boundary_changed"
 ]);
 
-const refusedHistoryCode = (error: unknown): string | undefined =>
-  error instanceof Error && refusedHistoryCodes.has(error.message)
-    ? error.message
-    : undefined;
+const oversizedRecordCode = "historical_record_exceeds_batch_limit";
+const rejectedHistoricalBatchCodes = new Set([
+  "observation_only_canonical_identity",
+  "canonical_identity_incomplete",
+  "canonical_component_mismatch",
+  "canonical_identity_mismatch"
+]);
+const skippableSourceReasons = new Set([
+  oversizedRecordCode,
+  ...refusedHistoryCodes,
+  ...rejectedHistoricalBatchCodes
+]);
 
 export const buildCodexHistoricalBatch = (input: {
   bytes: Buffer;
@@ -430,7 +440,8 @@ export const buildCodexHistoricalBatch = (input: {
           deferPageEndingAssistantEvent: !atGrowthCap
         });
       } catch (error) {
-        const refused = refusedHistoryCode(error) !== undefined;
+        const refused =
+          error instanceof Error && refusedHistoryCodes.has(error.message);
         if (!refused && !isMalformedRecordError(error)) throw error;
         // The parser throws on the first record it cannot accept, in file
         // order, so a page that only just started failing must be failing
@@ -459,7 +470,7 @@ export const buildCodexHistoricalBatch = (input: {
             const limit = historicalBatchLimit(input.config, combined);
             if (limit && localOffset > 0) break recordLoop;
             if (limit === "api") {
-              throw new Error("historical_record_exceeds_batch_limit", {
+              throw new Error(oversizedRecordCode, {
                 cause: error
               });
             }
@@ -500,7 +511,7 @@ export const buildCodexHistoricalBatch = (input: {
       if (limit && localOffset > 0) break recordLoop;
       // A record larger than the configured batch goes alone if it fits the API.
       if (limit === "api") {
-        throw new Error("historical_record_exceeds_batch_limit");
+        throw new Error(oversizedRecordCode);
       }
       items = combined;
       state = parserState(parsed.checkpoint);
@@ -598,57 +609,12 @@ const importNextBatch = async (input: {
         typeof payload === "object" && payload !== null && "code" in payload
           ? payload.code
           : undefined;
-      if (
-        typeof code === "string" &&
-        [
-          "observation_only_canonical_identity",
-          "canonical_identity_incomplete",
-          "canonical_component_mismatch",
-          "canonical_identity_mismatch"
-        ].includes(code)
-      )
+      if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
         return code;
     }
     throw error;
   }
   return true;
-};
-
-// A single complete JSONL record whose items exceed what the API accepts in
-// one batch can never be sent, no matter how many times it is retried:
-// buildCodexHistoricalBatch only throws this on the batch's first
-// (localOffset === 0) record, so there is no smaller unit to fall back to.
-// Left uncaught, the coordinator retries the same selection forever and its
-// one-selection-at-a-time ordering blocks every later selection from ever
-// running. Skip the source instead so the
-// cohort keeps moving; the historical_import_state machine requires passing
-// through "failed" (with a failure reason) before "skipped" is reachable.
-const isUnrepresentableRecordError = (error: unknown): boolean =>
-  error instanceof Error &&
-  error.message === "historical_record_exceeds_batch_limit";
-
-const skipUnimportableSource = async (
-  client: MemoryApiClient,
-  source: HistoricalSource,
-  failureReason: string
-): Promise<void> => {
-  try {
-    await client.transitionHistoricalImportSource(source.id, {
-      expectedState: "importing",
-      state: "failed",
-      failureReason
-    });
-  } catch (error) {
-    if (!(error instanceof MemoryApiError) || error.status !== 409) throw error;
-  }
-  try {
-    await client.transitionHistoricalImportSource(source.id, {
-      expectedState: "failed",
-      state: "skipped"
-    });
-  } catch (error) {
-    if (!(error instanceof MemoryApiError) || error.status !== 409) throw error;
-  }
 };
 
 const tryComplete = (
@@ -867,6 +833,24 @@ export const createCodexHistoricalProviderAdapter = (input: {
             runId: activeRunId
           };
         }
+        const { failureReason } = source;
+        if (
+          source.state === "failed" &&
+          failureReason &&
+          skippableSourceReasons.has(failureReason)
+        ) {
+          await skipAutomaticHistoricalSource(
+            input.client,
+            source,
+            failureReason
+          );
+          return {
+            state: "skipped",
+            selection: currentSelection,
+            runId: activeRunId,
+            diagnosticCode: failureReason
+          };
+        }
         if (["paused", "failed"].includes(source.state)) {
           return {
             state: "waiting",
@@ -913,33 +897,16 @@ export const createCodexHistoricalProviderAdapter = (input: {
             config
           });
         } catch (error) {
-          const refused = refusedHistoryCode(error);
-          if (refused) {
-            await skipUnimportableSource(input.client, source, refused);
-            return {
-              state: "skipped",
-              selection: currentSelection,
-              runId: activeRunId,
-              diagnosticCode: refused
-            };
-          }
-          if (!isUnrepresentableRecordError(error)) throw error;
-          await skipUnimportableSource(
-            input.client,
-            source,
-            "historical_record_exceeds_batch_limit"
-          );
-          return {
-            state: "skipped",
-            selection: currentSelection,
-            runId: activeRunId,
-            // Report it like the other skips, so a skipped Conversation is
-            // never silent.
-            diagnosticCode: "historical_record_exceeds_batch_limit"
-          };
+          if (
+            !(error instanceof Error) ||
+            (error.message !== oversizedRecordCode &&
+              !refusedHistoryCodes.has(error.message))
+          )
+            throw error;
+          progressed = error.message;
         }
         if (typeof progressed === "string") {
-          await skipUnimportableSource(input.client, source, progressed);
+          await skipAutomaticHistoricalSource(input.client, source, progressed);
           return {
             state: "skipped",
             selection: currentSelection,
