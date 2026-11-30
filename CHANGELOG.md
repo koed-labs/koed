@@ -1,5 +1,11 @@
 # Koed
 
+## 1.5.1
+
+### Patch Changes
+
+- 602a282: Koed now finds Codex inside the ChatGPT Mac app during setup, even without a separate Codex installation.
+
 ## 1.5.0
 
 ### Minor Changes
