@@ -2086,7 +2086,28 @@ function IngestionProgress({
   );
 }
 
+// Live priority starts and stops with each burst of new conversation, so the
+// pill keeps the live state briefly instead of flickering between labels.
+export const LIVE_PRIORITY_HOLD_MS = 10_000;
+
+function useHeldLivePriority(livePriority: boolean): boolean {
+  const [held, setHeld] = useState(livePriority);
+  useEffect(() => {
+    if (livePriority) {
+      setHeld(true);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setHeld(false),
+      LIVE_PRIORITY_HOLD_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [livePriority]);
+  return livePriority || held;
+}
+
 function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
+  const live = useHeldLivePriority(ingestion.livePriority);
   const id = useId();
   const chip = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -2124,6 +2145,7 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
         ref={chip}
         type="button"
         className="v1-home-pill v1-home-history-chip"
+        data-live={live || undefined}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
@@ -2135,12 +2157,18 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
         }}
       >
         <Spinner aria-hidden="true" role={undefined} strokeWidth={2.25} />
-        Importing history
+        {live ? "Capturing live" : "Importing history"}
       </button>
       <div id={id} className="v1-home-history-detail" hidden={!open}>
         {open && (
           <>
             <IngestionProgress ingestion={ingestion} compact />
+            {live && (
+              <p className="v1-home-history-live">
+                New conversations are captured first. History continues when
+                they are saved.
+              </p>
+            )}
             <ul>
               {ingestion.clients.map((client) => (
                 <li key={client.id}>

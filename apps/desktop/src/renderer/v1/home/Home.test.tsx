@@ -913,6 +913,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 4,
           selected: null,
           clients: [
@@ -991,6 +992,7 @@ describe("Home", () => {
     warnings: [],
     ingestion: {
       active: true,
+      livePriority: false,
       finished: completed,
       selected: 10,
       clients: [
@@ -1471,6 +1473,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 1,
           selected: null,
           clients: [
@@ -1612,6 +1615,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 14,
           selected: 50,
           clients: [
@@ -1655,6 +1659,61 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
+  });
+
+  it("shows Capturing live in green while live capture has priority", async () => {
+    const view = (livePriority: boolean): HomeView => ({
+      kind: "projects",
+      warnings: [],
+      ingestion: {
+        active: true,
+        livePriority,
+        finished: 3,
+        selected: 50,
+        clients: [
+          {
+            id: "codex",
+            name: "Codex",
+            lifecycle: "waiting",
+            selected: 50,
+            completed: 3,
+            skipped: 0,
+            lastErrorCode: null,
+            stuck: false
+          }
+        ]
+      }
+    });
+    const chip = () =>
+      container.querySelector<HTMLButtonElement>(".v1-home-history-chip")!;
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(true)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    expect(chip().hasAttribute("data-live")).toBe(true);
+    await act(async () => chip().click());
+    expect(container.querySelector(".v1-home-history-live")?.textContent).toBe(
+      "New conversations are captured first. History continues when they are saved."
+    );
+
+    // A short gap between live bursts keeps the live state.
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
   });
 
   it("keeps an unrepairable client's reason out of its pill", async () => {
