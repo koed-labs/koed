@@ -825,6 +825,79 @@ describe("Codex Transcript Watcher source journal", () => {
     );
   });
 
+  const historicalWindowFixture = (input: {
+    newerName: string;
+    newerRecent: boolean;
+  }) => {
+    const root = temporaryDirectory();
+    const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1_000);
+    const write = (name: string, sessionId: string, recent: boolean) => {
+      const file = transcriptPath(root, name);
+      writeFileSync(
+        file,
+        line(
+          sessionRecord(
+            sessionId,
+            "/fixture/project",
+            "2026-01-01T00:00:00.000Z"
+          )
+        ) + line(userRecord(`History for ${sessionId}`))
+      );
+      if (!recent) utimesSync(file, old, old);
+    };
+    // Discovery visits names in descending order, so the newer name goes first.
+    write(input.newerName, "first-visited", input.newerRecent);
+    write(
+      "rollout-2026-01-01-older.jsonl",
+      "second-visited",
+      !input.newerRecent
+    );
+    const offers: string[][] = [];
+    const watcher = trackedWatcher(
+      new FakeWatcherClient(),
+      watcherConfig(root, { maxFilesPerScan: 1 }),
+      {
+        offerCandidates(candidates) {
+          offers.push(candidates.map((candidate) => candidate.sourceSessionId));
+        },
+        selectionFor: () => undefined
+      }
+    );
+    return { watcher, offers };
+  };
+
+  it("offers historical candidates once every recent transcript is processed", async () => {
+    const { watcher, offers } = historicalWindowFixture({
+      newerName: "rollout-2026-01-02-newer.jsonl",
+      newerRecent: true
+    });
+
+    await watcher.scanNow();
+    // The older transcript is still unscanned, but it cannot be selected.
+    expect(offers).toEqual([["first-visited"]]);
+
+    await watcher.scanNow();
+    await watcher.scanNow();
+    expect(offers.at(-1)).toEqual(
+      expect.arrayContaining(["first-visited", "second-visited"])
+    );
+  });
+
+  it("waits for a recently active transcript in an older folder before offering", async () => {
+    const { watcher, offers } = historicalWindowFixture({
+      newerName: "rollout-2026-01-02-newer.jsonl",
+      newerRecent: false
+    });
+
+    await watcher.scanNow();
+    expect(offers).toEqual([]);
+
+    await watcher.scanNow();
+    expect(offers[0]).toEqual(
+      expect.arrayContaining(["first-visited", "second-visited"])
+    );
+  });
+
   it("ingests a delayed compressed historical candidate after a plain replacement", async () => {
     const root = temporaryDirectory();
     const plain = transcriptPath(root, "rollout-delayed-storage.jsonl");

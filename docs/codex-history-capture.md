@@ -42,6 +42,17 @@ place in the cap. A Conversation's activity is the latest activity of any of its
 threads. A subagent whose parent thread is not a candidate counts as its own
 Conversation.
 
+The selection does not wait for the watcher's first complete discovery sweep.
+When the sweep starts, the watcher lists every transcript modified within the
+30-day window, using directory listings and file modification times only. A
+Conversation's latest activity cannot be later than its file's modification
+time, so this list covers every transcript that can be selected. When the sweep
+has processed all of them, the watcher offers its candidates and the selection
+is frozen. The sweep then continues, and live capture still activates only when
+it completes. A transcript that first becomes active after the selection is
+frozen is captured live from its baseline. If the list cannot be made, the
+selection waits for the complete sweep.
+
 ## Compressed Sources
 
 The watcher discovers `.jsonl` and `.jsonl.zst` under configured source roots.
