@@ -41,6 +41,9 @@ Koed Desktop records that Git Anchor itself when every one of these holds:
   the record ineligible. If the first user record fails these tests, Koed leaves
   the Git Anchor unresolved.
 
+  Koed uses the historical observation even if live capture saved the same
+  record first. An observation records how Koed received the record.
+
 - Capture's remote-selection rules resolve the directory to one portable Git Anchor
   without a conflict (ADR 0064), and a Project already uses that Git Anchor.
 - The Conversation was imported with an unresolved Git Anchor and has no prior Git Anchor

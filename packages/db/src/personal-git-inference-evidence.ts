@@ -21,31 +21,35 @@ export const personalGitInferenceEvidenceJoins = `
     left join lateral (
       -- Test the first raw user record. A later match cannot prove the start.
       select case when
-        i.personal_deleted_at is null
-        and i.source_event_type = 'user_message'
-        and i.raw_json #>> '{sourceRecord,message,role}' = 'user'
-        and i.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
-        and i.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
-        and i.raw_json #> '{sourceRecord,isSidechain}' = 'false'::jsonb
-        and jsonb_typeof(i.raw_json #> '{sourceRecord,agentId}') is distinct from 'string'
-        and jsonb_typeof(i.raw_json #> '{sourceRecord,parentAgentId}') is distinct from 'string'
-        and coalesce(i.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
-        and i.raw_json #>> '{sourceRecord,cwd}' = s.cwd
-        and i.raw_json #>> '{sourceRecord,timestamp}' =
-          to_char(i.event_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        then i.event_time end as started_at
-      from conversation_items i
+        i.id is not null
+        and i.personal_deleted_at is null
+        and o.ingestion_status = 'persisted'
+        and o.source_event_type = 'user_message'
+        and o.raw_json #>> '{sourceRecord,message,role}' = 'user'
+        and o.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
+        and o.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
+        and o.raw_json #> '{sourceRecord,isSidechain}' = 'false'::jsonb
+        and jsonb_typeof(o.raw_json #> '{sourceRecord,agentId}') is distinct from 'string'
+        and jsonb_typeof(o.raw_json #> '{sourceRecord,parentAgentId}') is distinct from 'string'
+        and coalesce(o.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
+        and o.raw_json #>> '{sourceRecord,cwd}' = s.cwd
+        and o.raw_json #>> '{sourceRecord,timestamp}' =
+          to_char(o.event_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        then o.event_time end as started_at
+      from conversation_item_observations o
+      left join conversation_items i on i.id = o.conversation_item_id
+        and i.owner_user_id = o.owner_user_id and i.session_id = o.session_id
+        and i.visibility = o.visibility
       where a.source_kind = 'claude-code' and h.id is not null
-        and i.owner_user_id = s.owner_user_id and i.session_id = s.id
-        and i.visibility = 'personal'
-        and i.source_kind = 'claude-code' and i.source_transport = 'historical_import'
-        and i.source_adapter_version = 'claude-code-transcript-v1'
-        and i.import_observed_at is not null
-        and i.source_line_number >= 0 and i.source_line_number < history_cursor.source_line
-        and i.metadata->>'historicalImportSourceId' = h.id::text
-        and i.metadata->>'conversationSourceArtifactId' = a.id::text
-        and i.raw_json #>> '{sourceRecord,type}' = 'user'
-      order by i.source_line_number, i.source_sequence nulls last, i.id
+        and o.owner_user_id = s.owner_user_id and o.session_id = s.id
+        and o.visibility = 'personal'
+        and o.source_kind = 'claude-code' and o.source_transport = 'historical_import'
+        and o.source_adapter_version = 'claude-code-transcript-v1'
+        and o.source_line_number >= 0 and o.source_line_number < history_cursor.source_line
+        and o.metadata->>'historicalImportSourceId' = h.id::text
+        and o.metadata->>'conversationSourceArtifactId' = a.id::text
+        and o.raw_json #>> '{sourceRecord,type}' = 'user'
+      order by o.source_line_number, o.source_sequence nulls last, o.id
       limit 1
     ) claude on true
     cross join lateral (
