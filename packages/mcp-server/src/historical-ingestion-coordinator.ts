@@ -273,9 +273,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   const candidates = new Map<string, Candidate>();
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
+  let scheduledRetry = false;
   let stopped = false;
   let requested = false;
   let discovery: Promise<void> | null = null;
+  let discoverySettled = false;
+  let waitingForBatch = false;
   let discoveryTimer: NodeJS.Timeout | undefined;
   let completionPending = false;
   const batchAbort = new AbortController();
@@ -317,7 +320,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   const schedule = (delayMs = 0): void => {
     if (stopped) return;
     requested = true;
-    if (running || timer) return;
+    if (running) return;
+    if (timer) {
+      if (!scheduledRetry || delayMs > 0) return;
+      clearTimeout(timer);
+    }
+    scheduledRetry = delayMs > 0;
     timer = setTimeout(() => {
       timer = undefined;
       void run();
@@ -342,16 +350,20 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         position += 1;
         continue;
       }
-      const candidate = candidates.get(current.candidateId);
-      const processNextBatch = () =>
-        stopped
-          ? Promise.resolve(undefined)
-          : input.adapter.processNextBatch({
-              ...(candidate ? { candidate } : {}),
-              selection: current,
-              ...(state.runId ? { runId: state.runId } : {})
-            });
-      releaseDiscoveryWait?.();
+      const processNextBatch = () => {
+        waitingForBatch = false;
+        if (stopped) return Promise.resolve(undefined);
+        const candidate = candidates.get(current.candidateId);
+        return input.adapter.processNextBatch({
+          ...(candidate ? { candidate } : {}),
+          selection: current,
+          ...(state.runId ? { runId: state.runId } : {})
+        });
+      };
+      if (discoverySettled || candidates.has(current.candidateId)) {
+        releaseDiscoveryWait?.();
+      }
+      waitingForBatch = !!input.batchScheduler;
       const result = input.batchScheduler
         ? await input.batchScheduler.runExclusive(processNextBatch, {
             activityAt:
@@ -457,7 +469,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         throw error;
       }
     }
-    if (!state.selections.some((selection) => !selection.terminalState)) {
+    discoverySettled = true;
+    if (
+      waitingForBatch ||
+      !state.selections.some((selection) => !selection.terminalState)
+    ) {
       releaseDiscoveryWait?.();
     }
     schedule();
@@ -499,6 +515,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       .then(offerCandidates)
       .catch((error) => {
         if (stopped) return;
+        if (state.selectionFrozen) {
+          discoverySettled = true;
+          if (waitingForBatch) releaseDiscoveryWait?.();
+        }
         input.onError?.(
           error instanceof Error && /^[a-z0-9_.:-]+$/.test(error.message)
             ? error.message

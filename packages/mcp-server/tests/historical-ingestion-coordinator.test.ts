@@ -738,6 +738,84 @@ describe("historical pass error codes", () => {
 });
 
 describe("provider-neutral historical batch scheduling", () => {
+  it.each([true, false])(
+    "orders resumed work when discovery finishes within the startup window: %s",
+    async (withinWindow) => {
+      const koedHome = temporaryDirectory();
+      const batchScheduler = createHistoricalBatchScheduler(
+        withinWindow ? 1000 : 20
+      );
+      const processed: string[] = [];
+      const selection = (
+        aiClient: string,
+        latestActivityAt: string
+      ): HistoricalCandidateSelection => ({
+        aiClient,
+        candidateId: aiClient,
+        latestActivityAt,
+        frontierOffset: 10,
+        frontierLine: 1
+      });
+      const saved = selection("pi", "2026-08-17T00:00:00.000Z");
+      mkdirSync(path.join(koedHome, "state"));
+      writeFileSync(
+        path.join(koedHome, "state", "pi-historical-ingestion.json"),
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          selections: [saved]
+        })
+      );
+      let rediscover!: (ids: string[]) => void;
+      const discovery = new Promise<string[]>((resolve) => {
+        rediscover = resolve;
+      });
+      const start = (
+        frozen: HistoricalCandidateSelection,
+        discoverCandidates?: () => Promise<string[]>
+      ) =>
+        startHistoricalIngestionCoordinator({
+          koedHome,
+          retryMs: 60_000,
+          batchScheduler,
+          adapter: {
+            aiClient: frozen.aiClient,
+            discoverCandidates,
+            candidateId: (id: string) => id,
+            selectCandidates: () => [frozen],
+            async processNextBatch({ candidate, selection }) {
+              if (!candidate) return { state: "waiting", selection };
+              processed.push(candidate);
+              return { state: "completed", selection };
+            }
+          }
+        });
+      const pi = start(saved, () => discovery);
+      const codex = start(selection("codex", "2026-08-16T00:00:00.000Z"));
+      try {
+        codex.offerCandidates(["codex"]);
+        if (withinWindow) {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          expect(processed).toEqual([]);
+        } else {
+          await vi.waitFor(() =>
+            expect(pi.snapshot().progress?.lastBatchState).toBe("waiting")
+          );
+          await vi.waitFor(() => expect(processed).toEqual(["codex"]));
+        }
+        rediscover(["pi"]);
+        await vi.waitFor(() =>
+          expect(processed).toEqual(
+            withinWindow ? ["pi", "codex"] : ["codex", "pi"]
+          )
+        );
+      } finally {
+        rediscover([]);
+        await Promise.all([pi.stop(), codex.stop()]);
+      }
+    }
+  );
+
   it("imports the newest ready Conversation across providers at batch boundaries", async () => {
     const batchScheduler = createHistoricalBatchScheduler();
     const koedHome = temporaryDirectory();

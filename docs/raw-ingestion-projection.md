@@ -298,7 +298,8 @@ discards any discovery results that arrive after shutdown starts. Each AI
 Client keeps its import progress under `KOED_HOME`.
 
 At startup, when one AI Client is ready to import, Koed gives the others up to
-one second to finish discovery. After each batch, Koed picks the most recent
+one second to finish discovery. This includes saved imports that need to find
+their transcripts after a restart. After each batch, Koed picks the most recent
 Conversation that is ready across all AI Clients. Codex subagents use their
 parent Conversation's activity time for this order. An AI Client that needs to
 retry leaves the other clients free to import.
