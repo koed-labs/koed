@@ -217,12 +217,12 @@ In-place `/tree` branching remains one append-only Conversation Source Artifact.
 
 ## Historical import
 
-Activation baseline is separate from historical import. On first activation,
-the Local AI Runtime automatically considers Pi Conversations active in the
-inclusive previous 30 days, selects at most the newest 50, and imports them
-newest-first through the provider-neutral historical-ingestion coordinator.
-Explicit User-selected import remains available through the same boundary. The
-live watcher never projects pre-activation records as fresh activity.
+On first activation, Koed selects up to 50 Pi Conversations active in the
+previous 30 days. The cutoff includes Conversations active exactly 30 days
+earlier. Koed uses the last complete record with a valid timestamp in each
+session file. It imports the most recent Conversation first. You can also
+select Conversations to import. Live capture starts at the activation boundary.
+
 Historical import uses `pi-session-v1` and `historical_import` transport through
 the canonical source journal and historical import APIs. Capture Policy,
 Capture Pause, and workload admission are evaluated before transcript artifact

@@ -39,6 +39,7 @@ import {
   recordInferredGitAnchors
 } from "./infer-git-anchor.js";
 import { folderHintCache } from "./folder-hint-cache.js";
+import { repositoryTargetFor } from "./repository-project.js";
 import { useFolderSuggestions } from "./use-folder-suggestions.js";
 import { useSuggestionDismissals } from "./suggestion-dismissals.js";
 import {
@@ -142,14 +143,42 @@ export function useProjectManagement({
     scope: operationScope,
     attempted: new Set<string>()
   });
+  const [rescanScope, setRescanScope] = useState<typeof operationScope>();
+  // Keep the current scan moving while inference records Anchors from completed batches.
   useEffect(() => {
-    if (!api || !store || !scopeKey || !available || worked.loading) return;
+    if (rescanScope !== operationScope || worked.loading) return;
+    setRescanScope(undefined);
+    folderHintCache.clear(api, scopeKey);
+  }, [api, scopeKey, rescanScope, operationScope, worked.loading]);
+  useEffect(() => {
+    if (!api || !store || !scopeKey || !available || worked.hints.size === 0)
+      return;
     if (inferred.current.scope !== operationScope)
       inferred.current = { scope: operationScope, attempted: new Set() };
     const { attempted } = inferred.current;
+    // The API requires a named Project rule. A raw Anchor group alone cannot
+    // authorize inference, and a matching Project can appear after its hints.
+    const namedAnchors = new Set(
+      activeNamedProjects(projects).flatMap((project) =>
+        (project.inclusionRules ?? []).flatMap((rule) =>
+          !rule.removedAt && rule.target.kind === "repository"
+            ? [rule.target.repository.key]
+            : []
+        )
+      )
+    );
     const fresh = new Map(
       [...worked.hints].filter(
-        ([id, hints]) => !attempted.has(id) && hints.some(inferredGitAnchorKey)
+        ([id, hints]) =>
+          !attempted.has(id) &&
+          hints.some((hint) => {
+            const key = inferredGitAnchorKey(hint);
+            return (
+              key !== undefined &&
+              namedAnchors.has(key) &&
+              !!repositoryTargetFor(projects, key)
+            );
+          })
       )
     );
     if (fresh.size === 0) return;
@@ -163,11 +192,11 @@ export function useProjectManagement({
         if (recorded.length === 0) return;
         check();
         await store.loadProjects({ silent: true });
-        if (alive.current) forgetSuggestions();
+        check();
+        setRescanScope(operationScope);
       })
       .catch(() => {});
-    // `worked.hints` changes only when a batch lands.
-  }, [operationScope, available, worked.loading, worked.hints]);
+  }, [operationScope, available, projects, worked.hints]);
   // Suggestions the User turned down stay out of the list and the counts.
   const { isDismissed, dismiss } = useSuggestionDismissals(scopeKey);
   // Nor is a Conversation suggested for a Project it is already in (added

@@ -18,12 +18,13 @@ function harness(count = 1) {
   const ids = Array.from({ length: count }, (_, index) =>
     validationId(1000 + index)
   );
-  const inventory = (sessions: string[]) => [
+  const inventory = (sessions: string[], eventCount: number) => [
     {
       ...project,
       threads: sessions.map((sessionId) => ({
         ...fixture.threads[0]!,
-        sessionId
+        sessionId,
+        eventCount
       }))
     }
   ];
@@ -55,7 +56,8 @@ function harness(count = 1) {
       api: PersonalDesktopApi,
       scopeKey = "owner-a",
       enabled = true,
-      sessions = ids
+      sessions = ids,
+      eventCount = fixture.threads[0]!.eventCount
     ) =>
       act(async () =>
         root.render(
@@ -63,7 +65,7 @@ function harness(count = 1) {
             api={api}
             scopeKey={scopeKey}
             enabled={enabled}
-            projects={inventory(sessions)}
+            projects={inventory(sessions, eventCount)}
           />
         )
       ),
@@ -203,6 +205,29 @@ it("keeps its original start time through inventory churn", async () => {
       sessionIds: [second],
       expectedScopeKey: "owner-a"
     });
+  } finally {
+    await ui.close();
+  }
+});
+
+it("checks a historical Conversation after its first projected event", async () => {
+  const ui = harness();
+  const [id] = ui.ids;
+  const expected = hint(id!, 1);
+  const folderHints = vi.fn(async () => [expected]);
+  const api = apiWith(folderHints);
+  try {
+    await ui.render(api, "owner-a", true, ui.ids, 0);
+    await tick(10);
+    expect(folderHints).not.toHaveBeenCalled();
+
+    await ui.render(api, "owner-a", true, ui.ids, 1);
+    await tick(1);
+    expect(folderHints).toHaveBeenCalledExactlyOnceWith({
+      sessionIds: [id],
+      expectedScopeKey: "owner-a"
+    });
+    expect(ui.current().hints.get(id!)).toEqual([expected]);
   } finally {
     await ui.close();
   }

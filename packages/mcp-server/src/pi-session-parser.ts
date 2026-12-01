@@ -23,18 +23,16 @@ const record = (value: unknown): JsonRecord =>
     : {};
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const timestamp = (
-  entry: JsonRecord,
-  message?: JsonRecord
+export const piSessionRecordTimestamp = (
+  value: unknown
 ): string | undefined => {
-  const candidate = message?.timestamp ?? entry.timestamp;
-  const millis =
-    typeof candidate === "number"
-      ? candidate
-      : typeof candidate === "string"
-        ? Date.parse(candidate)
-        : NaN;
-  return Number.isFinite(millis) ? new Date(millis).toISOString() : undefined;
+  const entry = record(value);
+  const candidate = record(entry.message).timestamp ?? entry.timestamp;
+  if (typeof candidate !== "number" && typeof candidate !== "string") {
+    return undefined;
+  }
+  const time = new Date(candidate);
+  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
 };
 const contentText = (value: unknown): string => {
   if (typeof value === "string") return value;
@@ -94,6 +92,7 @@ export const parsePiSessionJournalBytes = (input: {
     )
       state.model = `${entry.provider}/${entry.modelId}`;
     const message = record(entry.message);
+    const timestamp = piSessionRecordTimestamp(entry);
     const role = typeof message.role === "string" ? message.role : "system";
     const blocks: unknown[] =
       type === "message" && Array.isArray(message.content)
@@ -209,8 +208,8 @@ export const parsePiSessionJournalBytes = (input: {
         sourceEventType: transcriptType,
         sourceLineNumber: lineIndex,
         sourceSequence: lineIndex * 1_000 + blockIndex,
-        eventTime: timestamp(entry, message),
-        observedAt: timestamp(entry, message),
+        eventTime: timestamp,
+        observedAt: timestamp,
         rawJson,
         ...(rawText ? { rawText } : {}),
         sourceHash: hash(rawJson),

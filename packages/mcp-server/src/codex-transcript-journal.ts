@@ -739,7 +739,7 @@ const turnBoundaryControl = (input: {
   };
 };
 
-export const ingestCodexTranscriptJournal = async (input: {
+type CodexTranscriptJournalInput = {
   client: CodexTranscriptJournalClient;
   sourceSession: ConversationSourceSessionRegistration;
   sourceSessionId: string;
@@ -752,15 +752,26 @@ export const ingestCodexTranscriptJournal = async (input: {
   liveStartOffset: number;
   liveStartLine: number;
   existingArtifact?: ConversationSourceArtifact | null;
+  authorize?: () => Promise<void>;
+};
+
+type CodexLiveTranscriptJournalInput = CodexTranscriptJournalInput & {
   preferStableResponseItems?: boolean;
   turnBoundaryObservedAt?: number;
   turnBoundarySourceOffset?: number;
-  authorize?: () => Promise<void>;
   projectPersisted?: (
     persisted: Array<RawConversationItemRequest & { id?: string }>,
     source: RawConversationItemRequest[]
   ) => Promise<boolean | void>;
-}): Promise<CodexTranscriptJournalResult> => {
+};
+
+export const CODEX_HISTORICAL_FRONTIER_CONFLICT =
+  "codex_historical_frontier_conflict";
+
+const appendCodexTranscriptJournal = async (
+  input: CodexTranscriptJournalInput,
+  historical = false
+) => {
   const file = await stat(input.transcriptPath);
   if (!file.isFile()) throw new Error("transcript_source_not_file");
   const boundary = completeTranscriptBoundary(
@@ -902,12 +913,19 @@ export const ingestCodexTranscriptJournal = async (input: {
       input.redactedSourceLabel ?? path.basename(input.transcriptPath)
   });
   artifact = responseValue<ConversationSourceArtifact>(response, "artifact");
+  const artifactId = artifact.id;
   const providerOffsetBefore = artifact.providerCursorOffset;
-  if (boundary > artifact.providerCursorOffset) {
+  if (historical && artifact.liveStartOffset > input.liveStartOffset) {
+    throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
+  }
+  const appendBoundary = historical
+    ? Math.min(boundary, artifact.liveStartOffset)
+    : boundary;
+  if (appendBoundary > artifact.providerCursorOffset) {
     const bytes = nextCompleteSourceSegment(
       input.transcriptPath,
       artifact.providerCursorOffset,
-      boundary,
+      appendBoundary,
       input.maxBytesPerBatch
     );
     if (bytes.byteLength > 0) {
@@ -915,9 +933,8 @@ export const ingestCodexTranscriptJournal = async (input: {
         (count, byte) => count + (byte === 0x0a ? 1 : 0),
         0
       );
-      const appendResponse = await input.client.appendConversationSourceSegment(
-        artifact.id,
-        {
+      const appendResponse = await input.client
+        .appendConversationSourceSegment(artifactId, {
           expectedProviderOffset: artifact.providerCursorOffset,
           expectedProviderLine: artifact.providerCursorLine,
           sourceEndOffset: artifact.providerCursorOffset + bytes.byteLength,
@@ -927,14 +944,63 @@ export const ingestCodexTranscriptJournal = async (input: {
           bytesBase64: bytes.toString("base64"),
           currentSourceLength: file.size,
           sourceModifiedAt: file.mtime.toISOString()
-        }
-      );
+        })
+        .catch(async (error: unknown) => {
+          if (
+            !historical ||
+            !(error instanceof MemoryApiError) ||
+            error.status !== 409
+          ) {
+            throw error;
+          }
+          // The live watcher can append a different page size for this range.
+          // Accept forward progress only on the same verified source generation.
+          const winner = await lookupArtifact(
+            input.client,
+            input.sourceSessionId
+          );
+          if (
+            !winner ||
+            winner.id !== artifactId ||
+            winner.providerCursorOffset <= providerOffsetBefore
+          ) {
+            throw error;
+          }
+          await verifyJournalledPrefix(
+            input.client,
+            winner,
+            input.transcriptPath,
+            file.size
+          );
+          return { artifact: winner };
+        });
       artifact = responseValue<ConversationSourceArtifact>(
         appendResponse,
         "artifact"
       );
     }
   }
+  return {
+    artifact,
+    providerOffsetBefore,
+    rewriteParentParserState,
+    context: input.context
+  };
+};
+
+/** Journals the frozen historical prefix. The live consumer has its own cursor. */
+export const journalCodexHistoricalPrefix = async (
+  input: CodexTranscriptJournalInput
+): Promise<ConversationSourceArtifact> =>
+  (await appendCodexTranscriptJournal(input, true)).artifact;
+
+export const ingestCodexTranscriptJournal = async (
+  input: CodexLiveTranscriptJournalInput
+): Promise<CodexTranscriptJournalResult> => {
+  const appended = await appendCodexTranscriptJournal(input);
+  const { artifact, providerOffsetBefore } = appended;
+  let { rewriteParentParserState } = appended;
+  input = { ...input, context: appended.context };
 
   if (
     artifact.priorGenerationClosure &&

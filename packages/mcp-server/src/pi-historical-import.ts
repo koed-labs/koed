@@ -11,6 +11,7 @@ import { MemoryApiClient, MemoryApiError } from "./index.js";
 import {
   parsePiSessionJournalBytes,
   piHistoricalImportItem,
+  piSessionRecordTimestamp,
   type PiSessionParserState
 } from "./pi-session-parser.js";
 import {
@@ -35,6 +36,7 @@ import type {
   HistoricalCandidateSelection,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
+import { readLastTranscriptTimestamp } from "./transcript-activity.js";
 
 type Artifact = {
   id: string;
@@ -592,22 +594,36 @@ const selectionSignal = (
 });
 
 export const discoverPiHistoricalCandidates = async (
-  env: NodeJS.ProcessEnv = process.env
-): Promise<PiHistoricalCandidate[]> =>
-  Promise.all(
-    (await discoverPiTranscriptSignals(env)).map(async (signal) => {
-      const target = await verifiedPiSessionPath(signal.transcriptPath, env);
-      const details = fs.statSync(target);
-      const frontierOffset = completeTranscriptBoundary(target);
-      return {
-        sourceSessionId: signal.sourceSessionId,
-        transcriptPath: target,
-        cwd: signal.cwd,
-        latestActivityAt: signal.observedAt ?? details.mtime.toISOString(),
-        frontierOffset
-      };
-    })
-  );
+  env: NodeJS.ProcessEnv = process.env,
+  candidateIds?: readonly string[]
+): Promise<PiHistoricalCandidate[]> => {
+  const pending = candidateIds ? new Set(candidateIds) : undefined;
+  const candidates: PiHistoricalCandidate[] = [];
+  for (const signal of await discoverPiTranscriptSignals(env)) {
+    if (pending && !pending.has(signal.sourceSessionId)) continue;
+    const transcriptPath = await verifiedPiSessionPath(
+      signal.transcriptPath,
+      env
+    );
+    const frontierOffset = completeTranscriptBoundary(transcriptPath);
+    const latestActivityAt = pending
+      ? (signal.observedAt ?? new Date(0).toISOString())
+      : await readLastTranscriptTimestamp(
+          transcriptPath,
+          frontierOffset,
+          piSessionRecordTimestamp
+        );
+    if (!latestActivityAt) continue;
+    candidates.push({
+      sourceSessionId: signal.sourceSessionId,
+      transcriptPath,
+      cwd: signal.cwd,
+      latestActivityAt,
+      frontierOffset
+    });
+  }
+  return candidates;
+};
 
 export const createPiHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
@@ -632,7 +648,8 @@ export const createPiHistoricalProviderAdapter = (input: {
     resolveAutomaticHistoricalJournalBatchBytes(env);
   return {
     aiClient: "pi",
-    discoverCandidates: () => discoverPiHistoricalCandidates(env),
+    discoverCandidates: (candidateIds) =>
+      discoverPiHistoricalCandidates(env, candidateIds),
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates: (candidates, now) =>
       selectRecentHistoricalCandidates({

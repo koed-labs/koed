@@ -2,26 +2,61 @@
 // the restricted correction's write predicate. Both use the owned session (s).
 export const personalGitInferenceEvidenceJoins = `
   left join lateral (
-    select case when min(a.source_created_at) = max(a.source_created_at)
-                then min(a.source_created_at) end as first_at,
+    select case when min(evidence.started_at) = max(evidence.started_at)
+                then min(evidence.started_at) end as first_at,
            coalesce(bool_or(h.id is not null), false) as imported,
            array_agg(jsonb_build_object(
              'artifactId', a.id, 'importSourceId', h.id,
              'deploymentId', a.origin_deployment_id, 'deviceId', a.origin_device_id,
-             'startedAt', to_char(a.source_created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-           )) filter (where h.id is not null and a.replica_role = 'origin_local') as local_imports
+             'startedAt', to_char(evidence.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+           )) filter (where h.id is not null and a.replica_role = 'origin_local'
+                       and evidence.started_at is not null) as local_imports
     from conversation_source_artifacts a
     left join historical_import_sources h on h.artifact_id = a.id
-      and h.owner_user_id = a.owner_user_id and h.ai_client = 'codex'
+      and h.owner_user_id = a.owner_user_id
+      and h.ai_client = case a.source_kind when 'claude-code' then 'claude' else 'codex' end
       and a.live_start_offset > 0 and h.raw_ingested_record_count > 0
+    left join conversation_source_consumer_cursors history_cursor on history_cursor.artifact_id = a.id
+      and history_cursor.consumer_kind = 'canonical_historical' and a.source_kind = 'claude-code'
+    left join lateral (
+      select case when
+        i.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
+        and i.raw_json #> '{sourceRecord,isSidechain}' = 'false'::jsonb
+        and coalesce(i.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
+        and i.raw_json #>> '{sourceRecord,cwd}' = s.cwd
+        and i.raw_json #>> '{sourceRecord,timestamp}' =
+          to_char(i.event_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        then i.event_time end as started_at
+      from conversation_items i
+      where a.source_kind = 'claude-code' and h.id is not null
+        and i.owner_user_id = s.owner_user_id and i.session_id = s.id
+        and i.visibility = 'personal' and i.personal_deleted_at is null
+        and i.source_kind = 'claude-code' and i.source_transport = 'historical_import'
+        and i.source_adapter_version = 'claude-code-transcript-v1'
+        and i.source_event_type = 'user_message' and i.import_observed_at is not null
+        and i.source_line_number >= 0 and i.source_line_number < history_cursor.source_line
+        and i.metadata->>'historicalImportSourceId' = h.id::text
+        and i.metadata->>'conversationSourceArtifactId' = a.id::text
+        and i.raw_json #>> '{sourceRecord,type}' = 'user'
+        and i.raw_json #>> '{sourceRecord,message,role}' = 'user'
+        and i.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
+      order by i.source_line_number, i.source_sequence nulls last, i.id
+      limit 1
+    ) claude on true
+    cross join lateral (
+      select case when a.source_kind = 'codex' then a.source_created_at
+                  else claude.started_at end as started_at
+    ) evidence
     where a.session_id = s.id and a.owner_user_id = s.owner_user_id
       and a.external_session_id = s.external_session_id
-      and a.source_kind = 'codex' and a.artifact_format = 'codex_rollout_jsonl'
-      and a.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2')
+      and ((a.source_kind = 'codex' and a.artifact_format = 'codex_rollout_jsonl'
+        and a.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2'))
+        or (a.source_kind = 'claude-code' and a.artifact_format = 'claude_session_jsonl'
+          and a.source_adapter_version = 'claude-code-transcript-v1'))
       and a.artifact_format_version = 1
       and a.source_component_id = 'main' and a.source_component_role = 'primary'
       and a.journal_start_offset = 0 and a.journal_start_line = 0
-      and a.prior_generation_closure is null and isfinite(a.source_created_at)
+      and a.prior_generation_closure is null and isfinite(evidence.started_at)
       and a.lifecycle in ('active', 'finalizing', 'finalized')
   ) native on true
   cross join lateral (
@@ -35,9 +70,9 @@ export const personalGitInferenceEvidenceJoins = `
     ) as known_copy
   ) provenance`;
 
-// Codex's initial rollout artifact uses the native session header timestamp.
-// Rewrite generations and other clients can populate creation time with a
-// fallback. Registration, even origin_local, only proves the importing device.
+// Codex uses its initial rollout header. Claude uses the root user record from
+// the committed historical prefix because artifact creation time can be a fallback.
+// Registration, even origin_local, only proves the importing device.
 // The imported prefix identifies historical ingestion, not where it was recorded.
 export const personalGitHistoricalImportProvenance = `native.imported and native.first_at is not null and not provenance.known_copy`;
 
@@ -60,7 +95,7 @@ const legacyBoundImport = `(
   and b.originating_device_id = (${personalGitInferenceLocalImport})->>'deviceId'
 )`;
 
-// Preserve actual source pins; the Codex watcher's missing-history sentinel is not one.
+// Preserve actual source pins. The missing-history sentinel allows inference.
 const inferenceEligible = (allowLegacyBoundImport: boolean) => `(
   ${personalGitHistoricalImportProvenance}
   and (s.repository_automatic_identity is null or ${personalGitMissingHistoryMarker})

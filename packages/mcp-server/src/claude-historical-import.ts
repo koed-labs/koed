@@ -17,6 +17,7 @@ import {
   type ClaudeHistoricalComponentFrontier
 } from "./claude-transcript-source.js";
 import {
+  claudeTranscriptRecordTimestamp,
   parseClaudeHistoricalImportBytes,
   type ClaudeTranscriptParserState
 } from "./claude-transcript-parser.js";
@@ -35,6 +36,7 @@ import type {
   HistoricalCandidateSelection,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
+import { readLastTranscriptTimestamp } from "./transcript-activity.js";
 
 export interface ClaudeHistoricalCandidate {
   sourceSessionId: string;
@@ -590,13 +592,27 @@ export const discoverClaudeHistoricalCandidates = async (
   const signals = candidateIds
     ? await discoverClaudeHistoricalTranscriptSignals(candidateIds, env)
     : await discoverAllClaudeHistoricalTranscriptSignals(env);
-  const preliminary = signals.map((signal) => ({
-    sourceSessionId: signal.sourceSessionId,
-    transcriptPath: signal.transcriptPath,
-    cwd: signal.cwd,
-    latestActivityAt: signal.observedAt ?? new Date(0).toISOString(),
-    frontierOffset: completeTranscriptBoundary(signal.transcriptPath)
-  }));
+  const preliminary: ClaudeHistoricalCandidate[] = [];
+  for (const signal of signals) {
+    const frontierOffset = completeTranscriptBoundary(signal.transcriptPath);
+    // A frozen cohort uses its stored selection and only needs the source
+    // descriptors reconstructed by candidate ID.
+    const latestActivityAt = candidateIds
+      ? (signal.observedAt ?? new Date(0).toISOString())
+      : await readLastTranscriptTimestamp(
+          signal.transcriptPath,
+          frontierOffset,
+          claudeTranscriptRecordTimestamp
+        );
+    if (!latestActivityAt) continue;
+    preliminary.push({
+      sourceSessionId: signal.sourceSessionId,
+      transcriptPath: signal.transcriptPath,
+      cwd: signal.cwd,
+      latestActivityAt,
+      frontierOffset
+    });
+  }
   const selectedIds = candidateIds
     ? new Set(candidateIds)
     : new Set(

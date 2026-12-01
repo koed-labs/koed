@@ -3,14 +3,112 @@ import { act } from "react";
 import { Storage } from "happy-dom";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import type { PersonalFolderHint } from "@koed-labs/shared";
 import {
   createProjectManagementValidationApi,
   validationId
 } from "../../../project-management-validation-api.js";
 import { mergeProjectSources } from "../../../project-memory-ui.js";
 import { PersonalMemoryStore } from "../../state/personal-memory.js";
+import { INFERRED_GIT_ANCHOR_CHECKS } from "./infer-git-anchor.js";
 import { useProjectManagement } from "./use-project-management.js";
 import { withLocalProjectKinItems } from "./project-kin-preferences.js";
+
+it("records an imported Git Anchor when its Project rule arrives during the hint scan", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const fixture = createProjectManagementValidationApi();
+  const conversation = fixture.threads[8]!;
+  const sessionId = conversation.sessionId!;
+  const projectId = validationId(2);
+  const scopeKey = "anchor-inference-test";
+  const hint: PersonalFolderHint = {
+    sessionId,
+    kind: "repository",
+    tier: "medium",
+    score: 4,
+    repositoryKey: "gr_validation_0",
+    recordingDeviceProvenance: "assumed-local-import",
+    gitInferenceEligibility: true,
+    gitRevision: 1,
+    reasons: INFERRED_GIT_ANCHOR_CHECKS.map((code) => ({
+      code,
+      outcome: code === "origin-device" ? "unavailable" : "agrees"
+    }))
+  };
+  const folderHints = vi
+    .fn()
+    .mockResolvedValueOnce([hint])
+    .mockResolvedValue([]);
+  const manageSourceContext =
+    vi.fn<NonNullable<typeof fixture.api.manageSourceContext>>();
+  const api = { ...fixture.api, folderHints, manageSourceContext };
+  const store = new PersonalMemoryStore(api);
+  const withRule = mergeProjectSources(fixture.inventory(), []).map((project) =>
+    project.id === "unassigned"
+      ? {
+          ...project,
+          threads: [
+            ...project.threads,
+            ...Array.from({ length: 50 }, (_, index) => ({
+              ...conversation,
+              sessionId: validationId(300 + index)
+            }))
+          ]
+        }
+      : project
+  );
+  const withoutRule = withRule.map((project) =>
+    project.id === projectId ? { ...project, inclusionRules: [] } : project
+  );
+  const root = createRoot(document.createElement("div"));
+  function Screen({ projects }: { projects: typeof withRule }) {
+    useProjectManagement({
+      scopeKey,
+      api,
+      store,
+      projects,
+      onOrganized: () => {}
+    });
+    return null;
+  }
+  manageSourceContext.mockImplementation(async (input) => {
+    if (input.action === "apply")
+      return fixture.api.manageSourceContext!({ action: "get", sessionId });
+    const result = await fixture.api.manageSourceContext!(input);
+    if (input.action === "preview" && result.preview)
+      return {
+        ...result,
+        preview: { ...result.preview, inferenceIntent: "assumed-local-import" }
+      };
+    return result;
+  });
+  try {
+    await act(async () => root.render(<Screen projects={withoutRule} />));
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(folderHints).toHaveBeenCalledTimes(1);
+    expect(manageSourceContext).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<Screen projects={withRule} />));
+    expect(folderHints).toHaveBeenCalledTimes(1);
+    expect(
+      manageSourceContext.mock.calls.map(([input]) => input.action)
+    ).toEqual(["get", "preview", "apply"]);
+    expect(manageSourceContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "apply",
+        sessionId,
+        expectedScopeKey: scopeKey
+      })
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(folderHints).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 function settingsScreen(
   f: ReturnType<typeof createProjectManagementValidationApi>,

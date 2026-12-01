@@ -41,6 +41,40 @@ const appendLargeValidPrefix = (target: string): number => {
 };
 
 describe("Pi historical transcript registration", () => {
+  it("ranks Pi history by recorded activity even when the file times disagree", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-history-"));
+    temporaryDirectories.push(root);
+    const sessions = path.join(root, "sessions");
+    fs.mkdirSync(sessions);
+    const write = (activity: string, modifiedAt: string) => {
+      const id = randomUUID();
+      const target = path.join(sessions, `${id}.jsonl`);
+      fs.writeFileSync(
+        target,
+        line({ type: "session", version: 3, id, cwd: root }) +
+          line({
+            type: "message",
+            message: { timestamp: Date.parse(activity) }
+          })
+      );
+      fs.utimesSync(target, new Date(modifiedAt), new Date(modifiedAt));
+      return id;
+    };
+    const older = write("2026-08-10T00:00:00Z", "2026-08-16T00:00:00Z");
+    const newer = write("2026-08-15T00:00:00Z", "2026-08-01T00:00:00Z");
+    write("2026-06-01T00:00:00Z", "2026-08-17T00:00:00Z");
+    const adapter = createPiHistoricalProviderAdapter({
+      client: {} as MemoryApiClient,
+      env: { PI_CODING_AGENT_DIR: root }
+    });
+    const candidates = await adapter.discoverCandidates!();
+    expect(
+      adapter
+        .selectCandidates(candidates, new Date("2026-08-17T12:00:00Z"))
+        .map((selection) => selection.candidateId)
+    ).toEqual([newer, older]);
+  });
+
   it("pins the frozen frontier and appends one configured journal page", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-history-"));
     temporaryDirectories.push(root);

@@ -1177,6 +1177,76 @@ describe("Claude historical import", () => {
   const itemsOf = (batch: Record<string, unknown> | undefined) =>
     (batch?.items ?? []) as Array<Record<string, unknown>>;
 
+  it.each([
+    { label: "shared item batch", padding: 0, kinds: ["items"] },
+    {
+      label: "standalone item batch",
+      padding: 600_000,
+      kinds: ["items", "items", "items"]
+    },
+    {
+      label: "journal range",
+      padding: 3_600_000,
+      kinds: ["items", "journal_range", "items"]
+    }
+  ])(
+    "advances past a raw-only API request blob in a $label",
+    async ({ padding, kinds }) => {
+      const turnId = randomUUID();
+      const prompt = "Check the import";
+      const api = journalApi({
+        records: [
+          userRecord(turnId, [{ type: "text", text: prompt }]),
+          {
+            type: "api-request-blob",
+            hash: "request-1",
+            message: {
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                { type: "text", text: "Tool loaded." },
+                { type: "tool_result", content: "x".repeat(padding) }
+              ]
+            }
+          },
+          assistantRecord("Import checked")
+        ]
+      });
+
+      const result = await importClaudeHistoricalSource({
+        client: api.client,
+        source: api.source()
+      });
+
+      expect(result).toMatchObject({
+        batchCount: kinds.length,
+        itemCount: 2,
+        exhausted: true
+      });
+      expect(api.batches.map((batch) => batch.kind ?? "items")).toEqual(kinds);
+      expect(api.batches.flatMap(itemsOf)).toMatchObject([
+        {
+          sourceEventType: "user_message",
+          rawText: prompt,
+          eventTime: "2026-08-11T12:00:01.000Z",
+          sourceLineNumber: 0
+        },
+        {
+          sourceEventType: "agent_message",
+          rawJson: { contentBlock: "Import checked" },
+          externalTurnId: turnId,
+          eventTime: "2026-08-11T12:00:02.000Z",
+          sourceLineNumber: 2
+        }
+      ]);
+      expect(api.source()).toMatchObject({
+        historicalCursorOffset: api.lineEnd(2),
+        historicalCursorLine: 3,
+        historicalCursorParserState: { currentTurnId: turnId }
+      });
+    }
+  );
+
   it("commits a record too large to upload by journal range, one batch per pass", async () => {
     const pastedImageTurn = randomUUID();
     const api = journalApi({

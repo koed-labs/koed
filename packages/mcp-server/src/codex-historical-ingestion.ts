@@ -17,9 +17,9 @@ import {
   type HistoricalCompletionResult
 } from "./automatic-historical-provider.js";
 import {
+  CODEX_HISTORICAL_FRONTIER_CONFLICT,
   countTranscriptLines,
-  ingestCodexTranscriptJournal,
-  type ConversationSourceArtifact,
+  journalCodexHistoricalPrefix,
   type ConversationSourceSessionRegistration
 } from "./codex-transcript-journal.js";
 import {
@@ -780,7 +780,7 @@ const byNewestActivity = (
 export const selectCodexConversationFamilies = (
   candidates: readonly CodexHistoricalCandidate[],
   now: Date
-): CodexHistoricalCandidate[] => {
+): Array<CodexHistoricalCandidate & { conversationActivityAt: string }> => {
   const nowMs = now.getTime();
   const cutoff =
     nowMs - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
@@ -836,7 +836,12 @@ export const selectCodexConversationFamilies = (
     .filter((family) => Date.parse(family.latestActivityAt) >= cutoff)
     .sort(byNewestActivity)
     .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
-    .flatMap((family) => [family.root, ...family.subagents]);
+    .flatMap((family) =>
+      [family.root, ...family.subagents].map((candidate) => ({
+        ...candidate,
+        conversationActivityAt: family.latestActivityAt
+      }))
+    );
 };
 
 export const createCodexHistoricalProviderAdapter = (input: {
@@ -845,6 +850,48 @@ export const createCodexHistoricalProviderAdapter = (input: {
   now?: () => number;
 }): HistoricalProviderAdapter<CodexHistoricalCandidate> => {
   const config = input.config ?? resolveCodexHistoricalIngestionConfig();
+
+  const journalCandidatePrefix = async (
+    candidate: CodexHistoricalCandidate,
+    selection: HistoricalCandidateSelection
+  ) => {
+    const journal = async (transcriptPath: string) => {
+      const liveStartLine =
+        selection.frontierLine >= 0
+          ? selection.frontierLine
+          : await countTranscriptLines(
+              transcriptPath,
+              selection.frontierOffset
+            );
+      return journalCodexHistoricalPrefix({
+        client: input.client,
+        sourceSession: candidate.sourceSession,
+        sourceSessionId: candidate.sourceSessionId,
+        transcriptPath,
+        redactedSourceLabel: candidate.redactedSourceLabel,
+        context: candidate.context,
+        maxBytesPerBatch: config.maxJournalBytesPerBatch,
+        journalStartOffset: 0,
+        journalStartLine: 0,
+        liveStartOffset: selection.frontierOffset,
+        liveStartLine
+      });
+    };
+    try {
+      return await (candidate.withTranscript
+        ? candidate.withTranscript(journal)
+        : journal(candidate.transcriptPath));
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === CODEX_HISTORICAL_FRONTIER_CONFLICT
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  };
+
   return {
     aiClient: "codex",
     candidateId: (candidate) => candidate.sourceSessionId,
@@ -856,6 +903,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
           frontierOffset: candidate.frontierOffset,
           frontierLine: candidate.frontierLine ?? -1,
           latestActivityAt: candidate.latestActivityAt,
+          conversationActivityAt: candidate.conversationActivityAt,
           adapterState: {
             threadKind: candidate.context.threadKind,
             ...(candidate.context.parentThreadId
@@ -870,213 +918,193 @@ export const createCodexHistoricalProviderAdapter = (input: {
         })
       );
     },
-    async processNextBatch({ candidate, selection, runId }) {
-      const process = async (
-        readablePath?: string
-      ): Promise<HistoricalProviderBatchResult> => {
-        let currentSelection = selection;
-        if (currentSelection.frontierLine < 0) {
-          if (!candidate) {
-            return { state: "waiting", selection, ...(runId ? { runId } : {}) };
-          }
-          currentSelection = {
-            ...currentSelection,
-            frontierLine: await countTranscriptLines(
-              readablePath ?? candidate.transcriptPath,
-              currentSelection.frontierOffset
-            )
+    async processNextBatch({
+      candidate,
+      selection,
+      runId
+    }): Promise<HistoricalProviderBatchResult> {
+      let currentSelection = selection;
+      let source = currentSelection.artifactId
+        ? await lookupSource(input.client, currentSelection.artifactId)
+        : null;
+      if (!source && candidate) {
+        const artifact = await journalCandidatePrefix(
+          candidate,
+          currentSelection
+        );
+        if (!artifact) {
+          return {
+            state: "skipped",
+            selection: currentSelection,
+            ...(runId ? { runId } : {}),
+            diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
           };
         }
-        let artifact: ConversationSourceArtifact | undefined;
-        if (!currentSelection.artifactId || candidate) {
-          if (!candidate) {
-            return { state: "waiting", selection, ...(runId ? { runId } : {}) };
-          }
-          const registered = await ingestCodexTranscriptJournal({
-            client: input.client,
-            sourceSession: candidate.sourceSession,
-            sourceSessionId: candidate.sourceSessionId,
-            transcriptPath: readablePath ?? candidate.transcriptPath,
-            ...(candidate.redactedSourceLabel
-              ? { redactedSourceLabel: candidate.redactedSourceLabel }
-              : {}),
-            context: candidate.context,
-            maxBytesPerBatch: config.maxJournalBytesPerBatch,
-            journalStartOffset: 0,
-            journalStartLine: 0,
-            liveStartOffset: currentSelection.frontierOffset,
-            liveStartLine: currentSelection.frontierLine
-          });
-          artifact = registered.artifact;
-          currentSelection = { ...currentSelection, artifactId: artifact.id };
-          if (artifact.providerCursorOffset < currentSelection.frontierOffset) {
-            return {
-              state: "progress",
-              selection: currentSelection,
-              ...(runId ? { runId } : {})
-            };
-          }
+        currentSelection = {
+          ...currentSelection,
+          artifactId: artifact.id,
+          frontierOffset: artifact.liveStartOffset,
+          frontierLine: artifact.liveStartLine
+        };
+        if (artifact.providerCursorOffset < artifact.liveStartOffset) {
+          return {
+            state: "progress",
+            selection: currentSelection,
+            ...(runId ? { runId } : {})
+          };
         }
-        const artifactId = currentSelection.artifactId;
-        if (!artifactId) {
-          return { state: "waiting", selection: currentSelection };
+        source = await lookupSource(input.client, artifact.id);
+      }
+      if (!source) {
+        const { artifactId, frontierLine } = currentSelection;
+        if (!artifactId || frontierLine < 0) {
+          return {
+            state: "waiting",
+            selection: currentSelection,
+            ...(runId ? { runId } : {})
+          };
         }
-        const source = await lookupSource(input.client, artifactId);
-        let activeRunId = source?.runId ?? runId;
-        if (!source) {
-          const created = await createHistoricalSourceInOpenRun(
-            input.client,
-            activeRunId,
-            {
-              artifactId,
-              aiClient: "codex",
-              detectedProject: {
-                ...(typeof currentSelection.adapterState?.projectId === "string"
-                  ? { projectId: currentSelection.adapterState.projectId }
-                  : {}),
-                name:
-                  typeof currentSelection.adapterState?.projectName === "string"
-                    ? currentSelection.adapterState.projectName
-                    : "Unassigned",
-                ...(typeof currentSelection.adapterState?.projectFingerprint ===
-                "string"
-                  ? {
-                      fingerprint:
-                        currentSelection.adapterState.projectFingerprint
-                    }
-                  : {})
-              }
+        const created = await createHistoricalSourceInOpenRun(
+          input.client,
+          runId,
+          {
+            artifactId,
+            aiClient: "codex",
+            detectedProject: {
+              ...(typeof currentSelection.adapterState?.projectId === "string"
+                ? { projectId: currentSelection.adapterState.projectId }
+                : {}),
+              name:
+                typeof currentSelection.adapterState?.projectName === "string"
+                  ? currentSelection.adapterState.projectName
+                  : "Unassigned",
+              ...(typeof currentSelection.adapterState?.projectFingerprint ===
+              "string"
+                ? {
+                    fingerprint:
+                      currentSelection.adapterState.projectFingerprint
+                  }
+                : {})
             }
-          );
-          objectValue<HistoricalSource>(
-            created.response,
-            "source",
-            "historical_source_response_missing"
-          );
-          activeRunId = created.runId;
-          return {
-            state: "progress",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        activeRunId = source.runId;
-        if (source.state === "completed") {
-          return {
-            state: "completed",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        if (source.state === "skipped") {
-          return {
-            state: "skipped",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        const { failureReason } = source;
-        if (
-          source.state === "failed" &&
-          failureReason &&
-          skippableSourceReasons.has(failureReason)
-        ) {
-          await skipAutomaticHistoricalSource(
-            input.client,
-            source,
-            failureReason
-          );
-          return {
-            state: "skipped",
-            selection: currentSelection,
-            runId: activeRunId,
-            diagnosticCode: failureReason
-          };
-        }
-        if (["paused", "failed"].includes(source.state)) {
-          return {
-            state: "waiting",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        if (!(await policyAdmits(input.client, currentSelection))) {
-          return {
-            state: "waiting",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        const admission = await rawAdmission(input.client);
-        if (!admission.admitted) {
-          return {
-            state: "waiting",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        if (["discovered", "eligible", "queued"].includes(source.state)) {
-          await transitionSourceOneStep(input.client, source);
-          return {
-            state: "progress",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        if (source.state !== "importing") {
-          return {
-            state: "waiting",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        let progressed: boolean | string;
-        try {
-          progressed = await importNextBatch({
-            client: input.client,
-            source,
-            selection: currentSelection,
-            config,
-            ...(input.now ? { now: input.now } : {})
-          });
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            (error.message !== oversizedRecordCode &&
-              !refusedHistoryCodes.has(error.message))
-          )
-            throw error;
-          progressed = error.message;
-        }
-        if (typeof progressed === "string") {
-          await skipAutomaticHistoricalSource(input.client, source, progressed);
-          return {
-            state: "skipped",
-            selection: currentSelection,
-            runId: activeRunId,
-            diagnosticCode: progressed
-          };
-        }
-        if (progressed) {
-          return {
-            state: "progress",
-            selection: currentSelection,
-            runId: activeRunId
-          };
-        }
-        const completion = await tryComplete(input.client, source);
+          }
+        );
+        objectValue<HistoricalSource>(
+          created.response,
+          "source",
+          "historical_source_response_missing"
+        );
         return {
-          state: completion.completed ? "completed" : "source_exhausted",
+          state: "progress",
+          selection: currentSelection,
+          runId: created.runId
+        };
+      }
+      const activeRunId = source.runId;
+      if (source.state === "completed" || source.state === "skipped") {
+        return {
+          state: source.state,
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      const { failureReason } = source;
+      if (
+        source.state === "failed" &&
+        failureReason &&
+        skippableSourceReasons.has(failureReason)
+      ) {
+        await skipAutomaticHistoricalSource(
+          input.client,
+          source,
+          failureReason
+        );
+        return {
+          state: "skipped",
           selection: currentSelection,
           runId: activeRunId,
-          ...(!completion.completed && completion.diagnosticCode
-            ? { diagnosticCode: completion.diagnosticCode }
-            : {})
+          diagnosticCode: failureReason
         };
+      }
+      if (["paused", "failed"].includes(source.state)) {
+        return {
+          state: "waiting",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      if (!(await policyAdmits(input.client, currentSelection))) {
+        return {
+          state: "waiting",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      const admission = await rawAdmission(input.client);
+      if (!admission.admitted) {
+        return {
+          state: "waiting",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      if (["discovered", "eligible", "queued"].includes(source.state)) {
+        await transitionSourceOneStep(input.client, source);
+        return {
+          state: "progress",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      if (source.state !== "importing") {
+        return {
+          state: "waiting",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      let progressed: boolean | string;
+      try {
+        progressed = await importNextBatch({
+          client: input.client,
+          source,
+          selection: currentSelection,
+          config,
+          ...(input.now ? { now: input.now } : {})
+        });
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          (error.message !== oversizedRecordCode &&
+            !refusedHistoryCodes.has(error.message))
+        )
+          throw error;
+        progressed = error.message;
+      }
+      if (typeof progressed === "string") {
+        await skipAutomaticHistoricalSource(input.client, source, progressed);
+        return {
+          state: "skipped",
+          selection: currentSelection,
+          runId: activeRunId,
+          diagnosticCode: progressed
+        };
+      }
+      if (progressed) {
+        return {
+          state: "progress",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
+      const completion = await tryComplete(input.client, source);
+      return {
+        state: completion.completed ? "completed" : "source_exhausted",
+        selection: currentSelection,
+        runId: activeRunId,
+        ...(!completion.completed && completion.diagnosticCode
+          ? { diagnosticCode: completion.diagnosticCode }
+          : {})
       };
-      return candidate?.withTranscript
-        ? candidate.withTranscript(process)
-        : process();
     },
     completeRun: (runId) => completeAutomaticHistoricalRun(input.client, runId)
   };

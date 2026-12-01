@@ -5267,6 +5267,7 @@ export const createMemorySourceRepository = (
               'unknown-project'
             ) as boundary_project,
             coalesce(ci.event_time, ci.observed_at) as boundary_order_at,
+            ci.import_observed_at,
             ${turnCompleteSignalSql("ci")} as is_turn_complete_signal,
             ${turnCompleteSignalSql("ci")} as is_semantic_turn_complete_signal
           from conversation_items ci
@@ -5314,6 +5315,12 @@ export const createMemorySourceRepository = (
         ), ordered_items as (
           select
             *,
+            case when projection_work_class = 'historical_import_backfill'
+              then min(import_observed_at) over (
+                partition by boundary_session, boundary_thread,
+                  boundary_project, projection_work_class
+              )
+            end as historical_admission_at,
             coalesce(sum(is_turn_complete_signal::integer) over (
               partition by boundary_session, boundary_thread,
                 boundary_project, projection_work_class
@@ -5377,6 +5384,7 @@ export const createMemorySourceRepository = (
             boundary_thread,
             boundary_project,
             projection_work_class,
+            min(historical_admission_at) as historical_admission_at,
             min(boundary_order_at) as oldest_at,
             min(id::text) as oldest_id,
             count(*) as row_count,
@@ -5413,6 +5421,7 @@ export const createMemorySourceRepository = (
                 when 'live_capture_projection' then 0
                 else 1
               end,
+              historical_admission_at asc nulls last,
               oldest_at asc,
               oldest_id asc
           )

@@ -153,15 +153,19 @@ function useHintScan(scan: HintScan | null, ids: ReadonlySet<string>) {
   }, [scan, ids, progress]);
 }
 
-/** Conversations that could have a suggestion: every personal Conversation
- * the sidebar lists. Whether it needs one is the scorer's call, not ours. */
+/** Wait for the first projected event before caching a Conversation's hints.
+ * A historical Session can appear in inventory before its evidence commits. */
 export function suggestionCandidates(
   projects: readonly DesktopProject[]
 ): Candidate[] {
   const seen = new Map<string, Candidate>();
   for (const project of projects)
     for (const thread of project.threads)
-      if (thread.sessionId && !seen.has(thread.sessionId)) {
+      if (
+        thread.sessionId &&
+        thread.eventCount > 0 &&
+        !seen.has(thread.sessionId)
+      ) {
         const client = clientOf(thread.sourceAiClient);
         seen.set(thread.sessionId, {
           sessionId: thread.sessionId,

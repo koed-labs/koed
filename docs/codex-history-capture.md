@@ -51,6 +51,10 @@ This lets Koed find parents and subagents whose transcripts are older than
 30 days but belong to a recently active Conversation. Live capture activates
 after the sweep.
 
+You can continue a Codex Conversation while Koed imports its history. If live
+capture is active, Koed captures new records from the Conversation while it
+imports the earlier records.
+
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
 boundary the parser has resolved. If the smallest batch is still too large,
 Koed asks the API to import that range directly from the Conversation Source

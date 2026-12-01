@@ -295,30 +295,37 @@ describe("automatic historical ingestion selection", () => {
       client: {} as MemoryApiClient
     });
 
-    const ids = adapter
-      .selectCandidates(
-        [
-          candidate({ id: "quiet", latestActivityAt: "2026-08-10T00:00:00Z" }),
-          candidate({ id: "recent", latestActivityAt: "2026-08-15T00:00:00Z" }),
-          // Parent outside the window, kept alive by its subagent.
-          candidate({ id: "parent", latestActivityAt: "2026-07-01T00:00:00Z" }),
-          subagentCandidate({
-            id: "busy-child",
-            parent: "parent",
-            latestActivityAt: "2026-08-16T00:00:00Z"
-          }),
-          // Its parent is not a candidate, so it stands on its own.
-          subagentCandidate({
-            id: "orphan",
-            parent: "missing",
-            latestActivityAt: "2026-08-12T00:00:00Z"
-          })
-        ],
-        now
-      )
-      .map((entry) => entry.candidateId);
+    const selected = adapter.selectCandidates(
+      [
+        candidate({ id: "quiet", latestActivityAt: "2026-08-10T00:00:00Z" }),
+        candidate({ id: "recent", latestActivityAt: "2026-08-15T00:00:00Z" }),
+        // Parent outside the window, kept alive by its subagent.
+        candidate({ id: "parent", latestActivityAt: "2026-07-01T00:00:00Z" }),
+        subagentCandidate({
+          id: "busy-child",
+          parent: "parent",
+          latestActivityAt: "2026-08-16T00:00:00Z"
+        }),
+        // Its parent is not a candidate, so it stands on its own.
+        subagentCandidate({
+          id: "orphan",
+          parent: "missing",
+          latestActivityAt: "2026-08-12T00:00:00Z"
+        })
+      ],
+      now
+    );
 
-    expect(ids).toEqual(["parent", "busy-child", "recent", "orphan", "quiet"]);
+    expect(selected.map((entry) => entry.candidateId)).toEqual([
+      "parent",
+      "busy-child",
+      "recent",
+      "orphan",
+      "quiet"
+    ]);
+    expect(
+      selected.slice(0, 2).map((entry) => entry.conversationActivityAt)
+    ).toEqual(["2026-08-16T00:00:00Z", "2026-08-16T00:00:00Z"]);
   });
 
   it("breaks equal-activity ties by stable Conversation identity", () => {
@@ -730,6 +737,73 @@ describe("historical pass error codes", () => {
 });
 
 describe("provider-neutral historical batch scheduling", () => {
+  it("imports the newest ready Conversation across providers at batch boundaries", async () => {
+    const batchScheduler = createHistoricalBatchScheduler();
+    const koedHome = temporaryDirectory();
+    const processed: string[] = [];
+    const start = (aiClient: string) =>
+      startHistoricalIngestionCoordinator({
+        koedHome,
+        batchScheduler,
+        retryMs: 60_000,
+        adapter: {
+          aiClient,
+          candidateId: (activity: string) => activity,
+          selectCandidates: (activities) =>
+            activities.map((activity) => ({
+              aiClient,
+              candidateId: activity,
+              latestActivityAt: activity,
+              frontierOffset: 10,
+              frontierLine: 1
+            })),
+          async processNextBatch({ selection }) {
+            processed.push(`${aiClient}:${selection.candidateId.slice(8, 10)}`);
+            return {
+              state: processed.length === 1 ? "progress" : "completed",
+              selection
+            };
+          }
+        }
+      });
+    const claude = start("claude");
+    const codex = start("codex");
+    const pi = start("pi");
+    try {
+      pi.offerCandidates(["2026-08-12T00:00:00.000Z"]);
+      claude.offerCandidates(["2026-08-14T00:00:00.000Z"]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(processed).toEqual([]);
+      codex.offerCandidates([
+        "2026-08-15T00:00:00.000Z",
+        "2026-08-13T00:00:00.000Z"
+      ]);
+      await vi.waitFor(() =>
+        expect(processed).toEqual([
+          "codex:15",
+          "codex:15",
+          "claude:14",
+          "codex:13",
+          "pi:12"
+        ])
+      );
+    } finally {
+      await Promise.all([claude.stop(), codex.stop(), pi.stop()]);
+    }
+  });
+
+  it("starts ready work after the bounded startup discovery window", async () => {
+    const scheduler = createHistoricalBatchScheduler(20);
+    const finishDiscovery = scheduler.waitForDiscovery?.();
+    try {
+      await expect(scheduler.runExclusive(async () => "ready")).resolves.toBe(
+        "ready"
+      );
+    } finally {
+      finishDiscovery?.();
+    }
+  });
+
   it("does not start a queued batch after stop", async () => {
     const scheduler = createHistoricalBatchScheduler();
     let release!: () => void;
@@ -763,8 +837,8 @@ describe("provider-neutral historical batch scheduling", () => {
       koedHome: temporaryDirectory(),
       retryMs: 60_000,
       batchScheduler: {
-        runExclusive(operation) {
-          const result = scheduler.runExclusive(operation);
+        runExclusive(operation, options) {
+          const result = scheduler.runExclusive(operation, options);
           queued();
           return result;
         }
@@ -772,9 +846,9 @@ describe("provider-neutral historical batch scheduling", () => {
     });
     coordinator.offerCandidates([{ id: "queued" }]);
     await queuedSignal;
-    const stopping = coordinator.stop();
+    await coordinator.stop();
     release();
-    await Promise.all([first, stopping]);
+    await first;
     expect(processed).toEqual([]);
     expect(coordinator.snapshot().selections[0]?.terminalState).toBeUndefined();
   });
