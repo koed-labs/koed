@@ -104,6 +104,9 @@ const readRange = (target: string, start: number, end: number): Buffer => {
   }
 };
 
+const PI_HISTORICAL_FRONTIER_UNTERMINATED =
+  "pi_historical_frontier_unterminated";
+
 const nextCompleteJournalSegment = (
   target: string,
   start: number,
@@ -112,7 +115,11 @@ const nextCompleteJournalSegment = (
 ): Buffer => {
   const requestedEnd = Math.min(boundary, start + targetBytes);
   const candidate = readRange(target, start, requestedEnd);
-  if (requestedEnd === boundary) return candidate;
+  if (requestedEnd === boundary) {
+    if (candidate.at(-1) !== 0x0a)
+      throw new Error(PI_HISTORICAL_FRONTIER_UNTERMINATED);
+    return candidate;
+  }
   const lastNewline = candidate.lastIndexOf(0x0a);
   if (lastNewline >= 0) return candidate.subarray(0, lastNewline + 1);
   const expandedEnd = Math.min(boundary, start + 16 * 1024 * 1024);
@@ -142,15 +149,16 @@ export const registerPiHistoricalTranscriptSource = async (
   if (identity.id !== signal.sourceSessionId)
     throw new Error("pi_historical_session_identity_mismatch");
   const file = fs.statSync(target);
-  const currentBoundary = newlineTerminatedTranscriptBoundary(target);
-  const boundary = options.frontierOffset ?? currentBoundary;
+  const savedBoundary =
+    options.frontierOffset ?? newlineTerminatedTranscriptBoundary(target);
   if (
-    !Number.isSafeInteger(boundary) ||
-    boundary < 0 ||
-    boundary > currentBoundary
+    !Number.isSafeInteger(savedBoundary) ||
+    savedBoundary < 0 ||
+    savedBoundary > file.size
   ) {
     throw new Error("pi_historical_frontier_unavailable");
   }
+  const boundary = newlineTerminatedTranscriptBoundary(target, savedBoundary);
   const fingerprint = hash({
     adapter: "pi-session-v1",
     sessionId: identity.id,
@@ -167,7 +175,9 @@ export const registerPiHistoricalTranscriptSource = async (
   } catch (error) {
     if (!(error instanceof MemoryApiError) || error.status !== 404) throw error;
     const liveStartLine =
-      options.frontierLine !== undefined && options.frontierLine >= 0
+      boundary === savedBoundary &&
+      options.frontierLine !== undefined &&
+      options.frontierLine >= 0
         ? options.frontierLine
         : await countTranscriptLines(target, boundary);
     artifact = artifactFrom(
@@ -213,16 +223,24 @@ export const registerPiHistoricalTranscriptSource = async (
   if (
     !Number.isSafeInteger(registrationFrontierOffset) ||
     registrationFrontierOffset < 0 ||
-    registrationFrontierOffset > boundary
+    registrationFrontierOffset > file.size
   ) {
     throw new Error("pi_historical_frontier_conflict");
   }
+  if (
+    newlineTerminatedTranscriptBoundary(target, registrationFrontierOffset) !==
+    registrationFrontierOffset
+  ) {
+    throw new Error(PI_HISTORICAL_FRONTIER_UNTERMINATED);
+  }
+  if (registrationFrontierOffset > boundary)
+    throw new Error("pi_historical_frontier_conflict");
   const registrationFrontierLine =
     typeof artifact.liveStartLine === "number" &&
     Number.isSafeInteger(artifact.liveStartLine) &&
     artifact.liveStartLine >= 0
       ? artifact.liveStartLine
-      : registrationFrontierOffset === boundary &&
+      : registrationFrontierOffset === savedBoundary &&
           options.frontierLine !== undefined &&
           options.frontierLine >= 0
         ? options.frontierLine
@@ -723,7 +741,8 @@ export const createPiHistoricalProviderAdapter = (input: {
           // selection on every pass.
           if (
             !(error instanceof Error) ||
-            error.message !== "pi_historical_frontier_conflict"
+            (error.message !== "pi_historical_frontier_conflict" &&
+              error.message !== PI_HISTORICAL_FRONTIER_UNTERMINATED)
           )
             throw error;
           return {

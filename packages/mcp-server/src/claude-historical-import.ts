@@ -11,6 +11,7 @@ import {
 } from "./codex-transcript-journal.js";
 import {
   CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+  CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
   CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   discoverClaudeHistoricalComponentCandidates,
   lookupClaudeArtifact,
@@ -886,14 +887,15 @@ export const createClaudeHistoricalProviderAdapter = (input: {
       } catch (error) {
         if (
           !(error instanceof Error) ||
-          error.message !== CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+          (error.message !== CLAUDE_HISTORICAL_FRONTIER_CONFLICT &&
+            error.message !== CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED)
         )
           throw error;
         return {
           state: "skipped",
           selection,
           ...(runId ? { runId } : {}),
-          diagnosticCode: CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+          diagnosticCode: error.message
         };
       }
     },

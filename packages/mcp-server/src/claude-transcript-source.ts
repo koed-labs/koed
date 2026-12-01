@@ -152,6 +152,8 @@ const readRange = (sourcePath: string, start: number, end: number): Buffer => {
 const MAXIMUM_JOURNAL_SEGMENT_BYTES = 16 * 1024 * 1024;
 export const CLAUDE_HISTORICAL_FRONTIER_CONFLICT =
   "claude_historical_frontier_conflict";
+export const CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED =
+  "claude_historical_frontier_unterminated";
 
 export const CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE =
   "claude_transcript_record_too_large";
@@ -325,18 +327,25 @@ export const journalClaudeTranscript = async (input: {
   }
   if (
     input.historicalFrontierOffset !== undefined &&
-    typeof artifact.liveStartOffset === "number" &&
-    (!Number.isSafeInteger(artifact.liveStartOffset) ||
-      artifact.liveStartOffset < 0 ||
-      artifact.liveStartOffset > completeBoundary)
-  ) {
-    throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
-  }
-  if (
-    input.historicalFrontierOffset !== undefined &&
     typeof artifact.liveStartOffset === "number"
   ) {
-    completeBoundary = artifact.liveStartOffset;
+    const frontier = artifact.liveStartOffset;
+    if (
+      !Number.isSafeInteger(frontier) ||
+      frontier < 0 ||
+      frontier > file.size
+    ) {
+      throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
+    }
+    if (
+      newlineTerminatedTranscriptBoundary(input.transcriptPath, frontier) !==
+      frontier
+    ) {
+      throw new Error(CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED);
+    }
+    if (frontier > completeBoundary)
+      throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
+    completeBoundary = frontier;
   }
   while (artifact.providerCursorOffset < completeBoundary) {
     if (input.maxAppendBytes === 0) break;
@@ -423,13 +432,21 @@ export const registerClaudeHistoricalTranscriptSources = async (
   let appendConsumed = false;
   const registered: RegisteredClaudeHistoricalSource[] = [];
   for (const component of components) {
+    const { size } = await stat(component.transcriptPath);
+    if (
+      !Number.isSafeInteger(component.frontierOffset) ||
+      component.frontierOffset < 0 ||
+      component.frontierOffset > size
+    )
+      throw new Error("claude_historical_frontier_unavailable");
+    const frontierOffset = newlineTerminatedTranscriptBoundary(
+      component.transcriptPath,
+      component.frontierOffset
+    );
     const frontierLine =
-      component.frontierLine >= 0
+      frontierOffset === component.frontierOffset && component.frontierLine >= 0
         ? component.frontierLine
-        : await countTranscriptLines(
-            component.transcriptPath,
-            component.frontierOffset
-          );
+        : await countTranscriptLines(component.transcriptPath, frontierOffset);
     const artifactBefore = await lookupClaudeArtifact(
       client,
       signal.sourceSessionId,
@@ -444,7 +461,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
       transcriptPath: component.transcriptPath,
       index: {
         timestamps: new Map(),
-        activationOffset: component.frontierOffset,
+        activationOffset: frontierOffset,
         activationLine: frontierLine,
         activationTimestamp: null,
         lineCount: frontierLine
@@ -453,7 +470,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
       componentRole: component.componentRole,
       parentComponentId: component.parentComponentId,
       artifact: artifactBefore,
-      historicalFrontierOffset: component.frontierOffset,
+      historicalFrontierOffset: frontierOffset,
       ...(options.maxBytesPerPass !== undefined
         ? {
             maxAppendBytes: appendConsumed ? 0 : options.maxBytesPerPass
@@ -473,8 +490,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
     registered.push({
       ...artifact,
       sourceComponentId: component.componentId,
-      registrationFrontierOffset:
-        artifact.liveStartOffset ?? component.frontierOffset,
+      registrationFrontierOffset: artifact.liveStartOffset ?? frontierOffset,
       ...(registrationFailureReason ? { registrationFailureReason } : {})
     });
   }

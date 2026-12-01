@@ -320,7 +320,10 @@ watcher registered first and the transcript advanced before discovery, the
 coordinator narrows its selection to that earlier artifact boundary. If the
 artifact boundary comes after the saved import boundary, the coordinator skips
 that Conversation and logs a conflict. This keeps newer records out of
-historical import and lets the next Conversation proceed. Koed uses local paths
+historical import and lets the next Conversation proceed. If a saved Claude
+Code or Pi range ends within a record, Koed uses the previous complete record
+before it registers the source. If the source already has an invalid boundary,
+Koed skips it and logs the reason. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex

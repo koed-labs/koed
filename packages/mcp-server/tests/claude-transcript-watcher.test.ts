@@ -103,9 +103,14 @@ const fixture = () => {
 };
 
 describe("Claude transcript watcher", () => {
-  it.each(["/tmp/project", "relative/project", undefined])(
-    "pins component frontiers and uses only a valid recorded folder (%s)",
-    async (recordedCwd) => {
+  it.each([
+    ["/tmp/project", false],
+    ["relative/project", false],
+    [undefined, false],
+    ["/tmp/project", true]
+  ] as const)(
+    "pins component frontiers and uses a valid recorded folder (%s, legacy boundary: %s)",
+    async (recordedCwd, legacyBoundary) => {
       const { claudeHome, sourceSessionId, transcriptPath } = fixture();
       const agentId = "bounded-history";
       const subagentDirectory = path.join(
@@ -137,14 +142,21 @@ describe("Claude transcript watcher", () => {
       fs.writeFileSync(subagentPath, auxiliaryHistory);
       const mainFrontier = Buffer.byteLength(mainHistory);
       const auxiliaryFrontier = Buffer.byteLength(auxiliaryHistory);
-      fs.appendFileSync(
-        transcriptPath,
-        historicalRecord(randomUUID(), "assistant")
+      const mainTail = historicalRecord(randomUUID(), "assistant").slice(0, -1);
+      const auxiliaryTail = historicalRecord(randomUUID(), "assistant").slice(
+        0,
+        -1
       );
-      fs.appendFileSync(
-        subagentPath,
-        historicalRecord(randomUUID(), "assistant")
-      );
+      fs.appendFileSync(transcriptPath, mainTail);
+      fs.appendFileSync(subagentPath, auxiliaryTail);
+      const savedMain = legacyBoundary
+        ? fs.statSync(transcriptPath).size
+        : mainFrontier;
+      const savedAuxiliary = legacyBoundary
+        ? fs.statSync(subagentPath).size
+        : auxiliaryFrontier;
+      fs.appendFileSync(transcriptPath, "\n");
+      fs.appendFileSync(subagentPath, "\n");
       listSubagents.mockResolvedValue([agentId]);
 
       const artifacts = new Map<string, Record<string, unknown>>();
@@ -175,7 +187,8 @@ describe("Claude transcript watcher", () => {
             providerCursorOffset: 0,
             providerCursorLine: 0,
             journalStartOffset: 0,
-            liveStartOffset: input.liveStartOffset
+            liveStartOffset: input.liveStartOffset,
+            liveStartLine: input.liveStartLine
           };
           artifacts.set(componentId, artifact);
           return { artifact };
@@ -196,51 +209,66 @@ describe("Claude transcript watcher", () => {
         }
       } as unknown as MemoryApiClient;
 
-      const registered = await registerClaudeHistoricalTranscriptSources(
-        client,
-        {
-          sourceSessionId,
-          transcriptPath,
-          cwd: "/caller/unrelated-project",
-          hookEventName: "HistoricalImport"
-        },
-        {
-          CLAUDE_CONFIG_DIR: claudeHome,
-          KOED_HOME: path.join(claudeHome, "koed")
-        },
-        {
-          components: [
-            {
-              componentId: "main",
-              componentRole: "primary",
-              parentComponentId: null,
-              frontierOffset: mainFrontier,
-              frontierLine: 3
-            },
-            {
-              componentId: `subagent.${agentId}`,
-              componentRole: "auxiliary",
-              parentComponentId: "main",
-              frontierOffset: auxiliaryFrontier,
-              frontierLine: 1
-            }
-          ],
-          maxBytesPerPass: 1_024
-        }
-      );
+      const register = () =>
+        registerClaudeHistoricalTranscriptSources(
+          client,
+          {
+            sourceSessionId,
+            transcriptPath,
+            cwd: "/caller/unrelated-project",
+            hookEventName: "HistoricalImport"
+          },
+          {
+            CLAUDE_CONFIG_DIR: claudeHome,
+            KOED_HOME: path.join(claudeHome, "koed")
+          },
+          {
+            components: [
+              {
+                componentId: "main",
+                componentRole: "primary",
+                parentComponentId: null,
+                frontierOffset: savedMain,
+                frontierLine: 3
+              },
+              {
+                componentId: `subagent.${agentId}`,
+                componentRole: "auxiliary",
+                parentComponentId: "main",
+                frontierOffset: savedAuxiliary,
+                frontierLine: 1
+              }
+            ],
+            maxBytesPerPass: 1_024
+          }
+        );
+      const registered = await register();
 
       expect(appended).toEqual(["main"]);
       expect(artifacts.get("main")).toMatchObject({
-        liveStartOffset: mainFrontier
+        liveStartOffset: mainFrontier,
+        liveStartLine: 3
       });
       expect(artifacts.get(`subagent.${agentId}`)).toMatchObject({
         liveStartOffset: auxiliaryFrontier,
+        liveStartLine: 1,
         providerCursorOffset: 0
       });
       expect(registered[0]?.providerCursorOffset).toBeLessThan(mainFrontier);
       expect(
         registered.map((artifact) => artifact.registrationFrontierOffset)
       ).toEqual([mainFrontier, auxiliaryFrontier]);
+      if (legacyBoundary) {
+        artifacts.set("main", {
+          ...artifacts.get("main"),
+          providerCursorOffset: 0,
+          liveStartOffset: savedMain
+        });
+        await expect(register()).rejects.toThrow(
+          "claude_historical_frontier_unterminated"
+        );
+        expect(appended).toEqual(["main"]);
+      }
     }
   );
 
