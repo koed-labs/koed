@@ -5416,15 +5416,27 @@ export const createMemorySourceRepository = (
               oldest_at asc,
               oldest_id asc
           )
+        ), first_actionable_unit as (
+          select * from ranked_units
+          where not seal_parked and actionable_number = 1
         ), admitted_units as (
           -- Units are atomic, so the oldest unit is admitted alone even when it
           -- exceeds the caps; otherwise it would block every later unit. A
           -- unit still waiting for an agent seal makes no progress, so the
-          -- first unit that can progress is admitted on the same terms.
+          -- first unit that can progress is admitted on the same terms. Bring
+          -- along earlier waiting units in its scope so a new prompt can seal
+          -- them before it is marked projected.
           select *
           from ranked_units
           where unit_number = 1
-            or (not seal_parked and actionable_number = 1)
+            or exists (
+              select 1 from first_actionable_unit first
+              where ranked_units.unit_number <= first.unit_number
+                and ranked_units.boundary_session = first.boundary_session
+                and ranked_units.boundary_thread = first.boundary_thread
+                and ranked_units.boundary_project = first.boundary_project
+                and ranked_units.projection_work_class = first.projection_work_class
+            )
             or (
               (
                 ($5::text = 'historical_import_backfill' and selected_row_count <= $2)

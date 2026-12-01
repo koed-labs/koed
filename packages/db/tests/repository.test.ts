@@ -30961,6 +30961,96 @@ describeDb("memory repository visibility", () => {
     expect(openPending.rows[0]?.pending).toBe("1");
   });
 
+  it("admits a waiting historical assistant turn with the next prompt in its Conversation", async () => {
+    const owner = await repo.createUser({
+      email: `assistant-seal-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = async (name: string) => {
+      const id = `${name}-${randomUUID()}`;
+      return repo.createCapturedSession(actor, {
+        externalSessionId: id,
+        sourceRuntime: "codex-cli",
+        captureMethod: "transcript",
+        idempotencyKey: id
+      });
+    };
+    const open = await session("unrelated-open");
+    const later = await session("waiting-for-prompt");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: typeof open,
+      index: number,
+      turnId: string,
+      eventType: "agent_message" | "user_message",
+      message: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turnId,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, message } },
+      rawText: message,
+      sourceHash: randomUUID(),
+      idempotencyKey: randomUUID(),
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    await repo.createConversationItems(actor, {
+      items: [
+        ...Array.from({ length: 100 }, (_, index) =>
+          item(open, index, "open-turn", "agent_message", `Step ${index}.`)
+        ),
+        item(
+          later,
+          100,
+          "waiting-turn",
+          "agent_message",
+          "The result is ready."
+        )
+      ]
+    });
+    const pass = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        limit: 100
+      });
+    expect(await pass()).toMatchObject({
+      rawItemsNewlyWaitingForAgentSeal: 100
+    });
+    expect(await pass()).toMatchObject({ rawItemsNewlyWaitingForAgentSeal: 1 });
+
+    await repo.createConversationItems(actor, {
+      items: [
+        item(later, 101, "next-turn", "user_message", "Show me the result.")
+      ]
+    });
+    await pass();
+
+    const statuses = await pool.query<{ projection_status: string }>(
+      `select projection_status from conversation_items
+       where session_id = $1 order by source_sequence`,
+      [later.id]
+    );
+    expect(statuses.rows.map((row) => row.projection_status)).toEqual([
+      "projected",
+      "projected"
+    ]);
+    const unrelated = await pool.query<{ pending: number }>(
+      `select count(*)::int as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [open.id]
+    );
+    expect(unrelated.rows[0]?.pending).toBe(100);
+  });
+
   it("checks runtime only before later atomic admission units", async () => {
     const alice = await repo.createUser({
       email: `alice-runtime-units-${randomUUID()}@example.com`

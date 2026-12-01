@@ -52,9 +52,10 @@ This lets Koed find parents and subagents whose transcripts are older than
 after the sweep.
 
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
-boundary the parser has resolved. If even the smallest batch is too large,
-Koed logs the reason and skips that source. Earlier imports are kept, the
-unimported records stay in the Conversation Source Journal, and later
+boundary the parser has resolved. If the smallest batch is still too large,
+Koed asks the API to import that range directly from the Conversation Source
+Journal. If the API cannot import the range, Koed logs the reason and skips
+that source. Earlier imports and the original journal are preserved, and later
 Conversations can still import.
 
 ## Compressed Sources
@@ -90,9 +91,10 @@ names their range in the Conversation Source Journal and the local API imports
 them from the stored segment, including a pending assistant event together with
 the record that resolves it. Records without a timestamp wait for the next dated
 record even past the batch limits, so the importer reads on until one dates
-them and commits them together. The importer checks one shared deadline before
-each parse as the window grows. If the deadline expires, it sends any prefix
-that already resolved and leaves the cursor before the remaining records. When
+them and commits them together. The parsing budget starts after the initial
+journal read. The importer attempts the first complete record and checks one
+shared deadline before parsing further. If the deadline expires, it sends any
+prefix that already resolved and leaves the cursor before the remaining records. When
 a response item the parser still holds back supersedes an assistant event in
 the range, the importer names that preference with the range, and the API
 stores the event as the same observation an item batch would. Only if the API

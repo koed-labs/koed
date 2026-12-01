@@ -405,7 +405,10 @@ export const buildCodexHistoricalBatch = (input: {
     let lastGoodPageEnd = localOffset;
     let recordsInPage = 0;
     for (;;) {
-      if (now() - startedAt >= input.config.maxBatchRuntimeMs) break recordLoop;
+      // Always try the first complete record. Bound every additional parse
+      // by the deadline shared with the caller's look-ahead attempts.
+      if (pageEnd > 0 && now() - startedAt >= input.config.maxBatchRuntimeMs)
+        break recordLoop;
       const newline = input.bytes.indexOf(0x0a, pageEnd);
       if (newline < 0) {
         if (pageEnd === localOffset) {
@@ -551,8 +554,6 @@ const importNextBatch = async (input: {
   now?: () => number;
 }): Promise<boolean | string> => {
   const now = input.now ?? (() => performance.now());
-  // One runtime budget for the batch, however often the window grows.
-  const startedAt = now();
   const frontier = input.source.registrationFrontierOffset;
   if (input.source.historicalCursorOffset >= frontier) return false;
   const response = await input.client.listConversationSourceSegments(
@@ -586,6 +587,9 @@ const importNextBatch = async (input: {
   let availableEnd = segment.sourceStartOffset + end;
   const readSegments = [segment];
   let boundedEnd = nextLineBoundary(available, input.config.maxBatchBytes);
+  // The initial journal read cannot spend the parsing budget. Subsequent
+  // look-ahead attempts all share the deadline set here.
+  const startedAt = now();
   let batch: ReturnType<typeof buildCodexHistoricalBatch>;
   for (;;) {
     batch = buildCodexHistoricalBatch({
@@ -628,6 +632,7 @@ const importNextBatch = async (input: {
         input.source.artifactId,
         nextSegment
       );
+      if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
       const usable = nextBytes.subarray(
         0,
         Math.min(nextBytes.byteLength, frontier - nextSegment.sourceStartOffset)
@@ -655,36 +660,41 @@ const importNextBatch = async (input: {
       lastVerifiedDigest: endSegment.plaintextDigest
     };
   };
-  if (batch.journalRangeBytes > 0) {
+  const importJournalRange = async (
+    bytesConsumed: number,
+    assistantMessagePreference?: TranscriptJournalParserState["assistantMessagePreference"]
+  ): Promise<true | string> => {
     const parentThreadId = input.selection.adapterState?.parentThreadId;
     try {
       await input.client.ingestHistoricalImportBatch(input.source.id, {
         kind: "journal_range",
-        ...rangeEndingAt(cursor + batch.journalRangeBytes),
+        ...rangeEndingAt(cursor + bytesConsumed),
         threadKind:
           input.selection.adapterState?.threadKind === "subagent"
             ? "subagent"
             : "conversation",
         ...(typeof parentThreadId === "string" ? { parentThreadId } : {}),
-        ...(batch.journalRangeAssistantMessagePreference
-          ? {
-              assistantMessagePreference:
-                batch.journalRangeAssistantMessagePreference
-            }
-          : {})
+        ...(assistantMessagePreference ? { assistantMessagePreference } : {})
       });
     } catch (error) {
       // The API holds the record but cannot import it either. Report it the
       // way an unrepresentable record always was, so the source is skipped
       // and newer selections keep moving.
-      if (error instanceof MemoryApiError && error.status === 422) {
-        throw new Error("historical_record_exceeds_batch_limit", {
-          cause: error
-        });
+      if (
+        error instanceof MemoryApiError &&
+        (error.status === 413 || error.status === 422)
+      ) {
+        return oversizedRecordCode;
       }
       throw error;
     }
     return true;
+  };
+  if (batch.journalRangeBytes > 0) {
+    return importJournalRange(
+      batch.journalRangeBytes,
+      batch.journalRangeAssistantMessagePreference
+    );
   }
   if (batch.bytesConsumed === 0) {
     throw new Error("historical_batch_made_no_progress");
@@ -718,7 +728,12 @@ const importNextBatch = async (input: {
     } catch (error) {
       if (!(error instanceof MemoryApiError)) throw error;
       if (error.status === 413) {
-        if (shorterPrefixCount === 0) return oversizedRecordCode;
+        if (shorterPrefixCount === 0) {
+          return importJournalRange(
+            checkpoint.bytesConsumed,
+            checkpoint.parserState.assistantMessagePreference
+          );
+        }
         shorterPrefixCount = Math.floor(shorterPrefixCount / 2);
         checkpoint = batch.prefixes[shorterPrefixCount]!;
         continue;

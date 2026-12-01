@@ -1283,7 +1283,7 @@ describe("bounded Codex historical parsing", () => {
       source,
       selection,
       config: { ...baseConfig, maxBatchRuntimeMs: 100 },
-      now: () => (clockCalls++ < 2 ? 0 : 100)
+      now: () => (clockCalls++ === 0 ? 0 : 100)
     });
 
     expect(byteBounded.bytesConsumed).toBe(firstRecordBytes);
@@ -1305,7 +1305,6 @@ describe("bounded Codex historical parsing", () => {
     );
     const now = vi
       .fn(() => 100)
-      .mockReturnValueOnce(0)
       .mockReturnValueOnce(0)
       .mockReturnValueOnce(50);
     const batch = buildCodexHistoricalBatch({
@@ -1577,7 +1576,11 @@ const oversizedUserMessageRecord = (
   );
 
 describe("bounded Codex historical batch failures", () => {
-  const seedImport = (bytes: Buffer, frontierLine: number) => {
+  const seedImport = (
+    bytes: Buffer,
+    frontierLine: number,
+    config = resolveCodexHistoricalIngestionConfig({})
+  ) => {
     const client = new FakeHistoricalSourceClient();
     const source = {
       id: "source-retry",
@@ -1594,7 +1597,7 @@ describe("bounded Codex historical batch failures", () => {
     client.seedSource(source.artifactId, source, bytes);
     const adapter = createCodexHistoricalProviderAdapter({
       client: client as unknown as MemoryApiClient,
-      config: resolveCodexHistoricalIngestionConfig({})
+      config
     });
     const selection: HistoricalCandidateSelection = {
       aiClient: "codex",
@@ -1689,7 +1692,71 @@ describe("bounded Codex historical batch failures", () => {
     ]);
   });
 
-  it("skips a source after a 413 on its smallest batch without advancing the cursor", async () => {
+  it("imports the smallest rejected batch by journal range and then imports the next message", async () => {
+    const large = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const next = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:02.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "next question" }
+      })}\n`
+    );
+    const bytes = Buffer.concat([large, next]);
+    const { client, source, importNextBatch } = seedImport(
+      bytes,
+      2,
+      resolveCodexHistoricalIngestionConfig({
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "3800000"
+      })
+    );
+    const imported: Array<string | undefined> = [];
+    const commit = client.ingestHistoricalImportBatch.bind(client);
+    vi.spyOn(client, "ingestHistoricalImportBatch").mockImplementation(
+      async (sourceId, input) => {
+        if (Buffer.byteLength(JSON.stringify(input)) > 2_000_000) {
+          throw new MemoryApiError("Payload too large", { status: 413 });
+        }
+        const items =
+          input.kind === "journal_range"
+            ? buildCodexHistoricalJournalRange({
+                bytes: bytes.subarray(
+                  input.expectedSourceOffset as number,
+                  input.sourceOffset as number
+                ),
+                absoluteStartOffset: source.historicalCursorOffset,
+                lineIndexOffset: source.historicalCursorLine,
+                prior: {},
+                sessionId: source.sessionId,
+                sourceSessionId: source.sourceSessionId,
+                sourceFingerprint: source.sourceFingerprint,
+                threadKind: "conversation"
+              }).items
+            : (input.items as { rawText?: string }[]);
+        imported.push(...items.map((item) => item.rawText));
+        return commit(sourceId, input);
+      }
+    );
+
+    const first = await importNextBatch();
+    expect(first.state).toBe("progress");
+    expect(source.historicalCursorOffset).toBe(large.byteLength);
+    expect((await importNextBatch(first.selection)).state).toBe("progress");
+    expect(source.historicalCursorOffset).toBe(bytes.byteLength);
+    expect(client.transitionCalls).toEqual([]);
+    expect(client.ingestCalls.map(({ input }) => input)).toMatchObject([
+      {
+        kind: "journal_range",
+        expectedSourceOffset: 0,
+        sourceOffset: large.byteLength
+      },
+      { expectedSourceOffset: large.byteLength, sourceOffset: bytes.byteLength }
+    ]);
+    expect(imported).toHaveLength(2);
+    expect(imported[0]).toBe("x".repeat(1_100_000));
+    expect(imported[1]).toBe("next question");
+  });
+
+  it("skips a source when the smallest upload and its journal range are both rejected", async () => {
     const bytes = Buffer.from(
       `${JSON.stringify({
         timestamp: "2026-08-17T00:00:01.000Z",
@@ -1700,8 +1767,11 @@ describe("bounded Codex historical batch failures", () => {
     const { client, source, importNextBatch } = seedImport(bytes, 1);
     const ingest = vi
       .spyOn(client, "ingestHistoricalImportBatch")
-      .mockRejectedValue(
+      .mockRejectedValueOnce(
         new MemoryApiError("Payload too large", { status: 413 })
+      )
+      .mockRejectedValueOnce(
+        new MemoryApiError("Journal range is invalid", { status: 422 })
       );
 
     const first = await importNextBatch();
@@ -1710,7 +1780,8 @@ describe("bounded Codex historical batch failures", () => {
       diagnosticCode: "historical_record_exceeds_batch_limit"
     });
     expect((await importNextBatch(first.selection)).state).toBe("skipped");
-    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(ingest.mock.calls[1]?.[1]).toMatchObject({ kind: "journal_range" });
     expect(source.historicalCursorOffset).toBe(0);
     expect(source.historicalCursorLine).toBe(0);
     expect(client.transitionCalls).toMatchObject([
@@ -2035,6 +2106,43 @@ describe("Codex records that cannot fit an item batch", () => {
     // A clock that ticks once per read: no attempt ran to the end of the
     // 15,000 tick budget.
     expect(clockCalls).toBeLessThan(20);
+  });
+
+  it("imports a complete record after a journal read outlasts the runtime budget", async () => {
+    const bytes = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:01.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "a complete message" }
+      })}\n`
+    );
+    const { client, source, selection } = seed(bytes);
+    const read = client.getConversationSourceSegmentContent.bind(client);
+    let now = 0;
+    vi.spyOn(client, "getConversationSourceSegmentContent").mockImplementation(
+      async (...args) => {
+        now += 120;
+        return read(...args);
+      }
+    );
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: {
+        ...resolveCodexHistoricalIngestionConfig({}),
+        maxBatchRuntimeMs: 100
+      },
+      now: () => now
+    });
+
+    await expect(
+      adapter.processNextBatch({ selection, runId: "run-huge" })
+    ).resolves.toMatchObject({ state: "progress" });
+    expect(source.historicalCursorOffset).toBe(bytes.byteLength);
+    expect(client.ingestCalls[0]?.input).toMatchObject({
+      expectedSourceOffset: 0,
+      sourceOffset: bytes.byteLength,
+      items: [{ rawText: "a complete message" }]
+    });
   });
 
   it("stops looking ahead when the runtime budget of the batch is spent", async () => {
