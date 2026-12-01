@@ -9,10 +9,30 @@ import {
  * review list from asking again. */
 const DEFAULT_TTL_MS = 30 * 60_000;
 
+export type FolderHintEvidenceVersion = {
+  eventCount: number;
+  historicalRevision: number;
+};
+
+export const folderHintEvidenceChanged = (
+  previous: FolderHintEvidenceVersion,
+  current: FolderHintEvidenceVersion,
+  hints?: readonly PersonalFolderHint[]
+): boolean =>
+  current.historicalRevision > previous.historicalRevision ||
+  (current.eventCount > previous.eventCount &&
+    !hints?.some((hint) => hint.tier !== "none"));
+
 export type FolderHintCache = {
-  get(sessionId: string): PersonalFolderHint[] | undefined;
-  set(sessionId: string, hints: PersonalFolderHint[]): void;
-  delete(sessionId: string): void;
+  get(
+    sessionId: string,
+    evidence?: FolderHintEvidenceVersion
+  ): PersonalFolderHint[] | undefined;
+  set(
+    sessionId: string,
+    hints: PersonalFolderHint[],
+    evidence?: FolderHintEvidenceVersion
+  ): void;
   revision(): number;
   subscribe(listener: () => void): () => void;
   clear(): void;
@@ -24,25 +44,31 @@ export function createFolderHintCache(
 ): FolderHintCache {
   const entries = new Map<
     string,
-    { at: number; hints: PersonalFolderHint[] }
+    {
+      at: number;
+      hints: PersonalFolderHint[];
+      evidence?: FolderHintEvidenceVersion;
+    }
   >();
   let revision = 0;
   const listeners = new Set<() => void>();
   return {
-    get(sessionId) {
+    get(sessionId, evidence) {
       const entry = entries.get(sessionId);
       if (!entry) return undefined;
-      if (now() - entry.at > ttlMs) {
+      if (
+        now() - entry.at > ttlMs ||
+        (evidence &&
+          entry.evidence &&
+          folderHintEvidenceChanged(entry.evidence, evidence, entry.hints))
+      ) {
         entries.delete(sessionId);
         return undefined;
       }
       return entry.hints;
     },
-    set(sessionId, hints) {
-      entries.set(sessionId, { at: now(), hints });
-    },
-    delete(sessionId) {
-      entries.delete(sessionId);
+    set(sessionId, hints, evidence) {
+      entries.set(sessionId, { at: now(), hints, evidence });
     },
     revision: () => revision,
     subscribe(listener) {
@@ -83,6 +109,7 @@ export async function loadFolderHints(
   options: {
     cache: FolderHintCache;
     expectedScopeKey: string;
+    evidenceBySession?: ReadonlyMap<string, FolderHintEvidenceVersion>;
     isCancelled?: () => boolean;
     /** Wait this long between batches, so a long load does not hog the main process. */
     pauseMs?: number;
@@ -97,7 +124,7 @@ export async function loadFolderHints(
   if (stopped()) return result;
   const missing: string[] = [];
   for (const id of new Set(sessionIds)) {
-    const cached = cache.get(id);
+    const cached = cache.get(id, options.evidenceBySession?.get(id));
     if (cached) result.set(id, cached);
     else missing.push(id);
   }
@@ -131,7 +158,7 @@ export async function loadFolderHints(
     }
     // An id the API did not return was still checked.
     for (const [id, list] of grouped) {
-      cache.set(id, list);
+      cache.set(id, list, options.evidenceBySession?.get(id));
       result.set(id, list);
     }
     options.onBatch?.(grouped);

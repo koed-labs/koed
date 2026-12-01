@@ -596,6 +596,16 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         }
       };
       if (capturedLiveFirst) {
+        await repo.createMemoryEvent(actor, {
+          sessionId: session.id,
+          projectId: "live-first",
+          actor: "user",
+          visibility: "personal",
+          eventType: "captured",
+          rawEventType: "user_message",
+          content: "Original prompt",
+          idempotencyKey: randomUUID()
+        });
         await repo.createConversationItems(actor, {
           items: [
             {
@@ -623,12 +633,31 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         firstConversationAt: null,
         gitInferenceEligibility: false
       });
+      const inventoryThread = async () =>
+        (
+          await repo.listLcmGraphThreads(actor, {
+            groupBySession: true,
+            inventoryOrder: true
+          })
+        )
+          .flatMap((project) => project.threads)
+          .find((thread) => thread.sessionId === session.id);
+      if (capturedLiveFirst) {
+        const thread = await inventoryThread();
+        expect(thread?.eventCount).toBe(1);
+        expect(thread?.historicalEvidenceRevision).toBeUndefined();
+      }
 
       await pool.query(
         `insert into conversation_source_consumer_cursors(artifact_id, consumer_kind, source_line, source_offset)
        values ($1, 'canonical_historical', 6, 100)`,
         [artifactId]
       );
+      if (capturedLiveFirst)
+        expect(await inventoryThread()).toMatchObject({
+          eventCount: 1,
+          historicalEvidenceRevision: 6
+        });
       if (!eligible) {
         expect(await evidence()).toMatchObject({
           firstConversationAt: null,

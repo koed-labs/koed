@@ -16,8 +16,10 @@ import type { DesktopProject } from "../../../project-memory-ui.js";
 import { conversationClient } from "../conversation/presentation.js";
 import {
   folderHintCache,
+  folderHintEvidenceChanged,
   loadFolderHints,
-  type FolderHintCache
+  type FolderHintCache,
+  type FolderHintEvidenceVersion
 } from "./folder-hint-cache.js";
 import {
   folderProposal,
@@ -25,9 +27,8 @@ import {
 } from "./folder-hint-suggestion.js";
 import { proposalResolvers } from "./proposal-resolvers.js";
 
-type Candidate = {
+type Candidate = FolderHintEvidenceVersion & {
   sessionId: string;
-  eventCount: number;
   title: string;
   /** The AI Client that recorded the Conversation, for its logo. */
   client?: SupportedAiClientDriverId;
@@ -35,7 +36,7 @@ type Candidate = {
   latestAt?: string;
 };
 
-export type SuggestionRow = Omit<Candidate, "eventCount"> & {
+export type SuggestionRow = Omit<Candidate, keyof FolderHintEvidenceVersion> & {
   proposal: FolderProposal;
 };
 
@@ -65,8 +66,15 @@ function startHintQueue(
   ) => void
 ) {
   const pending = new Set<string>();
-  const attempted = new Map<string, { eventCount: number; missed: boolean }>();
-  let counts: ReadonlyMap<string, number> = new Map();
+  const attempted = new Map<
+    string,
+    {
+      evidence: FolderHintEvidenceVersion;
+      hints: readonly PersonalFolderHint[] | undefined | null;
+    }
+  >();
+  let evidenceBySession: ReadonlyMap<string, FolderHintEvidenceVersion> =
+    new Map();
   let cancelled = false;
   let running = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,12 +86,13 @@ function startHintQueue(
       return;
     timer = setTimeout(() => void run(), Math.max(0, nextAt - Date.now()));
   };
-  const enqueueIfNeeded = (id: string, eventCount: number) => {
+  const enqueueIfNeeded = (id: string, evidence: FolderHintEvidenceVersion) => {
     const previous = attempted.get(id);
     if (!previous) pending.add(id);
-    // New events can arrive while the first check is in flight.
-    else if (previous.missed && eventCount > previous.eventCount) {
-      scan.cache.delete(id);
+    else if (
+      previous.hints !== null &&
+      folderHintEvidenceChanged(previous.evidence, evidence, previous.hints)
+    ) {
       pending.add(id);
     }
   };
@@ -95,31 +104,34 @@ function startHintQueue(
     for (const id of pending) {
       ids.push(id);
       pending.delete(id);
-      attempted.set(id, { eventCount: counts.get(id)!, missed: false });
+      attempted.set(id, { evidence: evidenceBySession.get(id)!, hints: null });
       if (ids.length === PERSONAL_FOLDER_HINT_BATCH_SIZE) break;
     }
     const batch = await loadFolderHints(scan.api, ids, {
       cache: scan.cache,
       expectedScopeKey: scan.scopeKey,
+      evidenceBySession,
       isCancelled
     });
     if (isCancelled()) return;
     for (const id of ids) {
-      attempted.get(id)!.missed = !batch
-        .get(id)
-        ?.some((hint) => hint.tier !== "none");
-      const eventCount = counts.get(id);
-      if (eventCount !== undefined) enqueueIfNeeded(id, eventCount);
+      attempted.get(id)!.hints = batch.get(id);
+      const evidence = evidenceBySession.get(id);
+      if (evidence) enqueueIfNeeded(id, evidence);
     }
     report(ids, batch);
     running = false;
     nextAt = Date.now() + scan.pauseMs;
     schedule();
   };
-  const reconcile = (nextCounts: ReadonlyMap<string, number>) => {
-    counts = nextCounts;
-    for (const id of pending) if (!counts.has(id)) pending.delete(id);
-    for (const [id, eventCount] of counts) enqueueIfNeeded(id, eventCount);
+  const reconcile = (
+    nextEvidence: ReadonlyMap<string, FolderHintEvidenceVersion>
+  ) => {
+    evidenceBySession = nextEvidence;
+    for (const id of pending)
+      if (!evidenceBySession.has(id)) pending.delete(id);
+    for (const [id, evidence] of evidenceBySession)
+      enqueueIfNeeded(id, evidence);
     schedule();
   };
   return {
@@ -133,7 +145,7 @@ function startHintQueue(
 
 function useHintScan(
   scan: HintScan | null,
-  counts: ReadonlyMap<string, number>
+  evidenceBySession: ReadonlyMap<string, FolderHintEvidenceVersion>
 ) {
   const queue = useRef<ReturnType<typeof startHintQueue>>(null);
   const [progress, setProgress] = useState<{
@@ -159,15 +171,15 @@ function useHintScan(
     };
   }, [scan]);
   useLayoutEffect(() => {
-    queue.current?.reconcile(counts);
-  }, [scan, counts]);
+    queue.current?.reconcile(evidenceBySession);
+  }, [scan, evidenceBySession]);
   return useMemo(() => {
     const settled = progress?.scan === scan ? progress.settled : undefined;
     const hints = new Map<string, PersonalFolderHint[]>();
     let checked = 0;
     let loading = false;
     if (scan)
-      for (const id of counts.keys()) {
+      for (const id of evidenceBySession.keys()) {
         if (!settled?.has(id)) loading = true;
         const batch = settled?.get(id);
         if (!batch) continue;
@@ -175,7 +187,7 @@ function useHintScan(
         if (batch.length) hints.set(id, batch);
       }
     return { hints: hints.size ? hints : emptyHints, checked, loading };
-  }, [scan, counts, progress]);
+  }, [scan, evidenceBySession, progress]);
 }
 
 /** Wait for the first projected event before caching a Conversation's hints.
@@ -186,15 +198,25 @@ export function suggestionCandidates(
   const seen = new Map<string, Candidate>();
   for (const project of projects)
     for (const thread of project.threads)
-      if (
-        thread.sessionId &&
-        thread.eventCount > 0 &&
-        !seen.has(thread.sessionId)
-      ) {
+      if (thread.sessionId && thread.eventCount > 0) {
+        const historicalRevision = thread.historicalEvidenceRevision ?? 0;
+        const previous = seen.get(thread.sessionId);
+        if (previous) {
+          previous.eventCount = Math.max(
+            previous.eventCount,
+            thread.eventCount
+          );
+          previous.historicalRevision = Math.max(
+            previous.historicalRevision,
+            historicalRevision
+          );
+          continue;
+        }
         const client = clientOf(thread.sourceAiClient);
         seen.set(thread.sessionId, {
           sessionId: thread.sessionId,
           eventCount: thread.eventCount,
+          historicalRevision,
           title: thread.name,
           ...(client ? { client } : {}),
           ...(thread.latestAt ? { latestAt: thread.latestAt } : {})
@@ -225,8 +247,14 @@ export function useFolderSuggestions(
 } {
   const { scopeKey, startDelayMs = 0, pauseMs = 0 } = options;
   const candidates = useMemo(() => suggestionCandidates(projects), [projects]);
-  const counts = useMemo(
-    () => new Map(candidates.map((item) => [item.sessionId, item.eventCount])),
+  const evidenceBySession = useMemo(
+    () =>
+      new Map(
+        candidates.map(({ sessionId, eventCount, historicalRevision }) => [
+          sessionId,
+          { eventCount, historicalRevision }
+        ])
+      ),
     [candidates]
   );
   const cache =
@@ -244,12 +272,16 @@ export function useFolderSuggestions(
         : null,
     [api, cache, revision, scopeKey, startDelayMs, pauseMs]
   );
-  const { hints, checked, loading } = useHintScan(scan, counts);
+  const { hints, checked, loading } = useHintScan(scan, evidenceBySession);
   const resolvers = useMemo(() => proposalResolvers(projects), [projects]);
   const rows = useMemo(() => {
     if (hints.size === 0) return [];
     return candidates.flatMap(
-      ({ eventCount: _eventCount, ...row }): SuggestionRow[] => {
+      ({
+        eventCount: _eventCount,
+        historicalRevision: _historicalRevision,
+        ...row
+      }): SuggestionRow[] => {
         const evidence = hints.get(row.sessionId);
         if (!evidence) return [];
         const proposal = folderProposal(

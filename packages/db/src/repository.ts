@@ -454,6 +454,7 @@ const mapLcmGraphEvent = (row: {
 };
 
 const mapLcmGraphThreadRow = (row: {
+  historical_evidence_revision?: number | null;
   project_id: string;
   project_name: string;
   project_path: string | null;
@@ -506,6 +507,9 @@ const mapLcmGraphThreadRow = (row: {
     projectAssignmentSource: row.project_assignment_source,
     capturedProjectProvenance: row.captured_project_provenance ?? {},
     repositoryAssignment: row.repository_assignment,
+    ...(row.historical_evidence_revision != null
+      ? { historicalEvidenceRevision: row.historical_evidence_revision }
+      : {}),
     eventCount: Number(row.event_count),
     invalidatedCount: Number(row.invalidated_count),
     latestAt: row.latest_at.toISOString(),
@@ -8894,8 +8898,23 @@ export const createMemorySourceRepository = (
         )
         select ranked_threads.*, replica_origins.origin_device_id,
           local_memory.logical_memory_id,
+          committed_history.historical_evidence_revision,
           coalesce(source_bindings.source_references, '[]'::jsonb) as source_references
         from ranked_threads
+        left join lateral (
+          select max(cursor.source_line) as historical_evidence_revision
+          from conversation_source_artifacts artifact
+          join historical_import_sources history on history.artifact_id = artifact.id
+            and history.owner_user_id = artifact.owner_user_id
+            and history.ai_client = 'claude' and history.raw_ingested_record_count > 0
+          join conversation_source_consumer_cursors cursor on cursor.artifact_id = artifact.id
+            and cursor.consumer_kind = 'canonical_historical'
+          where $11::boolean and ranked_threads.source_ai_client = 'claude-code'
+            and artifact.owner_user_id = $1 and artifact.session_id = ranked_threads.session_id
+            and artifact.source_kind = 'claude-code' and artifact.source_component_role = 'primary'
+            and artifact.source_component_id = 'main' and artifact.prior_generation_closure is null
+            and artifact.replica_role = 'origin_local' and artifact.lifecycle in ('active', 'finalizing', 'finalized')
+        ) committed_history on true
         left join lateral (
           select jsonb_agg(jsonb_build_object(
             'sessionId', binding.id, 'logicalSessionId', binding.logical_session_id,
@@ -8965,6 +8984,9 @@ export const createMemorySourceRepository = (
           projectAssignmentSource: thread.projectAssignmentSource,
           capturedProjectProvenance: thread.capturedProjectProvenance,
           repositoryAssignment: thread.repositoryAssignment,
+          ...(thread.historicalEvidenceRevision !== undefined
+            ? { historicalEvidenceRevision: thread.historicalEvidenceRevision }
+            : {}),
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,

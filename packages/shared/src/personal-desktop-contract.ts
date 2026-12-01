@@ -345,6 +345,7 @@ export const personalDesktopProjectThreadSchema = z
     capturedCwd: localProjectPathSchema.nullable().optional(),
     projectAssignmentSource: z.enum(["detected", "user_override"]).nullable(),
     repositoryAssignment: repositoryAssignmentSchema.optional(),
+    historicalEvidenceRevision: z.number().int().nonnegative().optional(),
     eventCount: z.number().int().safe().nonnegative(),
     invalidatedCount: z.number().int().safe().nonnegative(),
     latestAt: timestampSchema,

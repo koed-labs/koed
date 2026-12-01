@@ -86,7 +86,8 @@ the original. See
 An imported Conversation can appear under “No anchor” at startup. When Koed
 has both the evidence and a matching Project rule, Desktop assigns the inferred
 Git Anchor and moves the Conversation to that Anchor.
-If Desktop finds no hint, it looks again when more events appear in the
-Conversation.
+Desktop checks again when Koed saves more Claude Code history for the
+Conversation. If Desktop finds no hint, it also checks again when more events
+appear.
 
 See [Desktop IPC](personal-memory-desktop-ipc.md) for the review contract.
