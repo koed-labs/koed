@@ -62,6 +62,8 @@ If Koed stops before it saves the full range in the Conversation Source
 Journal, it resumes from the last saved record when it finds the transcript.
 If the next record is incomplete, other AI Clients can import while Codex
 waits for a complete record.
+If Codex replaces the transcript and Koed cannot recover the old range, Koed
+keeps the journal it already saved and continues with the next Conversation.
 
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
 boundary the parser has resolved. If the smallest batch is still too large,

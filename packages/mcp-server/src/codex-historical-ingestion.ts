@@ -18,6 +18,8 @@ import {
 } from "./automatic-historical-provider.js";
 import {
   CODEX_HISTORICAL_FRONTIER_CONFLICT,
+  CODEX_HISTORICAL_SOURCE_REPLACED,
+  CODEX_HISTORICAL_SOURCE_UNAVAILABLE,
   countTranscriptLines,
   journalCodexHistoricalPrefix,
   type ConversationSourceSessionRegistration
@@ -347,6 +349,7 @@ const rejectedHistoricalBatchCodes = new Set([
 ]);
 const skippableSourceReasons = new Set([
   oversizedRecordCode,
+  CODEX_HISTORICAL_SOURCE_REPLACED,
   ...refusedHistoryCodes,
   ...rejectedHistoricalBatchCodes
 ]);
@@ -1158,6 +1161,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
           ...(input.now ? { now: input.now } : {})
         });
       } catch (error) {
+        let batchError = error;
         if (
           error instanceof Error &&
           error.message === missingJournalSegmentCode &&
@@ -1167,39 +1171,43 @@ export const createCodexHistoricalProviderAdapter = (input: {
             source.registrationFrontierOffset
           ))
         ) {
-          if (!candidate) {
-            return {
-              state: "waiting",
-              selection: currentSelection,
-              runId: activeRunId
-            };
-          }
+          const waiting = {
+            state: "waiting" as const,
+            selection: currentSelection,
+            runId: activeRunId
+          };
+          if (!candidate) return waiting;
           // An older run can already have registered a source with a short journal.
-          const prefix = await journalCandidatePrefix(
-            candidate,
-            currentSelection,
-            source.artifactId
-          );
-          if (prefix) {
-            const offset = prefix.artifact.providerCursorOffset;
-            return {
-              state:
-                offset > prefix.providerOffsetBefore ||
+          try {
+            const prefix = await journalCandidatePrefix(
+              candidate,
+              currentSelection,
+              source.artifactId
+            );
+            if (prefix) {
+              const offset = prefix.artifact.providerCursorOffset;
+              return offset > prefix.providerOffsetBefore ||
                 offset >= source.registrationFrontierOffset
-                  ? "progress"
-                  : "waiting",
-              selection: currentSelection,
-              runId: activeRunId
-            };
+                ? { ...waiting, state: "progress" }
+                : waiting;
+            }
+          } catch (repairError) {
+            if (
+              repairError instanceof Error &&
+              (("code" in repairError && repairError.code === "ENOENT") ||
+                repairError.message === CODEX_HISTORICAL_SOURCE_UNAVAILABLE ||
+                repairError.message === "transcript_truncated")
+            )
+              return waiting;
+            batchError = repairError;
           }
         }
         if (
-          !(error instanceof Error) ||
-          (error.message !== oversizedRecordCode &&
-            !refusedHistoryCodes.has(error.message))
+          !(batchError instanceof Error) ||
+          !skippableSourceReasons.has(batchError.message)
         )
-          throw error;
-        progressed = error.message;
+          throw batchError;
+        progressed = batchError.message;
       }
       if (typeof progressed === "string") {
         await skipAutomaticHistoricalSource(input.client, source, progressed);

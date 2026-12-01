@@ -2033,7 +2033,7 @@ describe("Codex Transcript Watcher source journal", () => {
           ...input,
           expectedArtifactId: "replaced-artifact"
         })
-      ).rejects.toThrow("codex_historical_frontier_conflict");
+      ).rejects.toThrow("codex_historical_source_replaced");
       expect(client.segments.get(artifact.id)).toHaveLength(1);
 
       await ingestCodexTranscriptJournal(input);
@@ -2043,6 +2043,19 @@ describe("Codex Transcript Watcher source journal", () => {
       expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
         "Live prompt"
       ]);
+
+      const savedSegments = client.segments.get(artifact.id)?.length;
+      writeFileSync(
+        transcript,
+        (prefix + tail).replace("Live prompt", "Next prompt")
+      );
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: artifact.id
+        })
+      ).rejects.toThrow("codex_historical_source_replaced");
+      expect(client.segments.get(artifact.id)).toHaveLength(savedSegments!);
     }
   );
 

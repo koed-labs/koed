@@ -1862,9 +1862,11 @@ describe("restarting Codex historical import between journal pages", () => {
     }
   });
 
-  it.each([false, true])(
-    "resumes the frozen range with an existing import source: %s",
-    async (alreadyRegistered) => {
+  it.each(["unregistered", "registered", "replaced"])(
+    "resumes a selection saved between journal pages (%s)",
+    async (scenario) => {
+      const alreadyRegistered = scenario !== "unregistered";
+      const replaced = scenario === "replaced";
       const koedHome = temporaryDirectory();
       const client = new FakeHistoricalSourceClient();
       const timestamp = "2026-08-17T00:00:00.000Z";
@@ -1932,6 +1934,8 @@ describe("restarting Codex historical import between journal pages", () => {
       const journal = vi
         .spyOn(codexJournal, "journalCodexHistoricalPrefix")
         .mockImplementation(async () => {
+          if (replaced)
+            throw new Error(codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED);
           client.seedJournal(source.artifactId, [firstPage, lastPage]);
           return {
             artifact: {
@@ -1943,6 +1947,10 @@ describe("restarting Codex historical import between journal pages", () => {
             providerOffsetBefore: firstPage.length
           };
         });
+      if (scenario === "registered")
+        journal.mockRejectedValueOnce(
+          Object.assign(new Error("missing transcript"), { code: "ENOENT" })
+        );
       const stateDir = path.join(koedHome, "state");
       mkdirSync(stateDir);
       writeFileSync(
@@ -1955,12 +1963,14 @@ describe("restarting Codex historical import between journal pages", () => {
           selections: [selection, next]
         })
       );
+      const onError = vi.fn();
       const coordinator = startHistoricalIngestionCoordinator({
         adapter: createCodexHistoricalProviderAdapter({
           client: backend as unknown as MemoryApiClient
         }),
         koedHome,
-        retryMs: 10
+        retryMs: 10,
+        onError
       });
       try {
         await vi.waitFor(() =>
@@ -1982,7 +1992,19 @@ describe("restarting Codex historical import between journal pages", () => {
           coordinator
             .snapshot()
             .selections.map(({ terminalState }) => terminalState)
-        ).toEqual(["completed", "completed"]);
+        ).toEqual([replaced ? "skipped" : "completed", "completed"]);
+        if (replaced) {
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
+          );
+          expect(
+            client.transitionCalls
+              .filter(({ sourceId }) => sourceId === source.id)
+              .map(({ state }) => state)
+          ).toEqual(["failed", "skipped"]);
+        } else {
+          expect(onError).not.toHaveBeenCalled();
+        }
         expect(createHistoricalImportSource).toHaveBeenCalledTimes(
           alreadyRegistered ? 0 : 1
         );
@@ -2001,7 +2023,9 @@ describe("restarting Codex historical import between journal pages", () => {
           ])
         ).toEqual([
           ...(!alreadyRegistered ? [[source.id, 0, firstPage.length]] : []),
-          [source.id, firstPage.length, selection.frontierOffset],
+          ...(!replaced
+            ? [[source.id, firstPage.length, selection.frontierOffset]]
+            : []),
           ["next-source", 0, next.frontierOffset]
         ]);
       } finally {

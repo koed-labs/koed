@@ -774,6 +774,10 @@ type CodexLiveTranscriptJournalInput = CodexTranscriptJournalInput & {
 
 export const CODEX_HISTORICAL_FRONTIER_CONFLICT =
   "codex_historical_frontier_conflict";
+export const CODEX_HISTORICAL_SOURCE_REPLACED =
+  "codex_historical_source_replaced";
+export const CODEX_HISTORICAL_SOURCE_UNAVAILABLE =
+  "codex_historical_source_unavailable";
 
 const appendCodexTranscriptJournal = async (
   input: CodexTranscriptJournalInput,
@@ -838,8 +842,10 @@ const appendCodexTranscriptJournal = async (
     input.existingArtifact === undefined
       ? await lookupArtifact(input.client, input.sourceSessionId)
       : input.existingArtifact;
-  if (input.expectedArtifactId && artifact?.id !== input.expectedArtifactId) {
-    throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
+  if (input.expectedArtifactId) {
+    if (!artifact) throw new Error(CODEX_HISTORICAL_SOURCE_UNAVAILABLE);
+    if (artifact.id !== input.expectedArtifactId)
+      throw new Error(CODEX_HISTORICAL_SOURCE_REPLACED);
   }
   let rewriteParentParserState: TranscriptJournalParserState | undefined;
   if (artifact) {
@@ -857,6 +863,13 @@ const appendCodexTranscriptJournal = async (
         file.size
       );
     } catch (error) {
+      if (
+        input.expectedArtifactId &&
+        error instanceof Error &&
+        error.message === "transcript_prefix_mutated"
+      ) {
+        throw new Error(CODEX_HISTORICAL_SOURCE_REPLACED, { cause: error });
+      }
       if (
         !(error instanceof Error) ||
         !["transcript_prefix_mutated", "transcript_truncated"].includes(
@@ -926,11 +939,10 @@ const appendCodexTranscriptJournal = async (
   artifact = responseValue<ConversationSourceArtifact>(response, "artifact");
   const artifactId = artifact.id;
   const providerOffsetBefore = artifact.providerCursorOffset;
-  if (
-    historical &&
-    (artifact.liveStartOffset > input.liveStartOffset ||
-      (input.expectedArtifactId && artifact.id !== input.expectedArtifactId))
-  ) {
+  if (input.expectedArtifactId && artifactId !== input.expectedArtifactId) {
+    throw new Error(CODEX_HISTORICAL_SOURCE_REPLACED);
+  }
+  if (historical && artifact.liveStartOffset > input.liveStartOffset) {
     throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
   }
   const appendBoundary = historical
