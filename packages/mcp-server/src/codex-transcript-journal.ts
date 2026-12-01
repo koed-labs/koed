@@ -752,6 +752,7 @@ type CodexTranscriptJournalInput = {
   liveStartOffset: number;
   liveStartLine: number;
   existingArtifact?: ConversationSourceArtifact | null;
+  expectedArtifactId?: string;
   authorize?: () => Promise<void>;
 };
 
@@ -831,6 +832,9 @@ const appendCodexTranscriptJournal = async (
     input.existingArtifact === undefined
       ? await lookupArtifact(input.client, input.sourceSessionId)
       : input.existingArtifact;
+  if (input.expectedArtifactId && artifact?.id !== input.expectedArtifactId) {
+    throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
+  }
   let rewriteParentParserState: TranscriptJournalParserState | undefined;
   if (artifact) {
     try {
@@ -852,6 +856,7 @@ const appendCodexTranscriptJournal = async (
         !["transcript_prefix_mutated", "transcript_truncated"].includes(
           error.message
         ) ||
+        input.expectedArtifactId ||
         input.context.transcriptMetadata.history_mode !== "paginated" ||
         !input.client.createConversationSourceSuccessorGeneration
       )
@@ -915,7 +920,11 @@ const appendCodexTranscriptJournal = async (
   artifact = responseValue<ConversationSourceArtifact>(response, "artifact");
   const artifactId = artifact.id;
   const providerOffsetBefore = artifact.providerCursorOffset;
-  if (historical && artifact.liveStartOffset > input.liveStartOffset) {
+  if (
+    historical &&
+    (artifact.liveStartOffset > input.liveStartOffset ||
+      (input.expectedArtifactId && artifact.id !== input.expectedArtifactId))
+  ) {
     throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
   }
   const appendBoundary = historical
@@ -991,8 +1000,16 @@ const appendCodexTranscriptJournal = async (
 /** Journals the frozen historical prefix. The live consumer has its own cursor. */
 export const journalCodexHistoricalPrefix = async (
   input: CodexTranscriptJournalInput
-): Promise<ConversationSourceArtifact> =>
-  (await appendCodexTranscriptJournal(input, true)).artifact;
+): Promise<{
+  artifact: ConversationSourceArtifact;
+  providerOffsetBefore: number;
+}> => {
+  const { artifact, providerOffsetBefore } = await appendCodexTranscriptJournal(
+    input,
+    true
+  );
+  return { artifact, providerOffsetBefore };
+};
 
 export const ingestCodexTranscriptJournal = async (
   input: CodexLiveTranscriptJournalInput

@@ -55,6 +55,9 @@ You can continue a Codex Conversation while Koed imports its history. If live
 capture is active, Koed captures new records from the Conversation while it
 imports the earlier records.
 
+If Koed stops before it saves the full range in the Conversation Source
+Journal, it resumes from the last saved record when it finds the transcript.
+
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
 boundary the parser has resolved. If the smallest batch is still too large,
 Koed asks the API to import that range directly from the Conversation Source

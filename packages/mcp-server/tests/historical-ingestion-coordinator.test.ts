@@ -27,6 +27,7 @@ import {
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
+import * as codexJournal from "../src/codex-transcript-journal.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
   createClaudeHistoricalProviderAdapter,
@@ -1519,6 +1520,10 @@ class FakeHistoricalSourceClient {
   ): void {
     this.sourcesByArtifact.set(artifactId, source);
     this.sourcesById.set(source.id as string, source);
+    this.seedJournal(artifactId, segments);
+  }
+
+  seedJournal(artifactId: string, segments: Buffer[]): void {
     let offset = 0;
     this.segmentsByArtifact.set(
       artifactId,
@@ -1636,6 +1641,156 @@ class FakeHistoricalSourceClient {
     return { source };
   }
 }
+
+describe("restarting Codex historical import between journal pages", () => {
+  it.each([false, true])(
+    "resumes the frozen range with an existing import source: %s",
+    async (alreadyRegistered) => {
+      const koedHome = temporaryDirectory();
+      const client = new FakeHistoricalSourceClient();
+      const timestamp = "2026-08-17T00:00:00.000Z";
+      const record = (message: string) =>
+        Buffer.from(
+          `${JSON.stringify({
+            timestamp,
+            type: "event_msg",
+            payload: { type: "user_message", message }
+          })}\n`
+        );
+      const firstPage = record("First page");
+      const lastPage = record("Last page");
+      const laterPage = record("Next Conversation");
+      const selection: HistoricalCandidateSelection = {
+        aiClient: "codex",
+        candidateId: "first-thread",
+        artifactId: "first-artifact",
+        frontierOffset: firstPage.length + lastPage.length,
+        frontierLine: 2,
+        latestActivityAt: timestamp
+      };
+      const next = {
+        ...selection,
+        candidateId: "next-thread",
+        artifactId: "next-artifact",
+        frontierOffset: laterPage.length,
+        frontierLine: 1
+      };
+      const source = {
+        id: "first-source",
+        runId: "run",
+        artifactId: selection.artifactId!,
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        sourceSessionId: selection.candidateId,
+        sourceFingerprint: "a".repeat(64),
+        registrationFrontierOffset: selection.frontierOffset,
+        historicalCursorLine: alreadyRegistered ? 1 : 0,
+        historicalCursorOffset: alreadyRegistered ? firstPage.length : 0,
+        state: alreadyRegistered ? "importing" : "discovered"
+      };
+      if (alreadyRegistered)
+        client.seedSource(source.artifactId, source, firstPage);
+      else client.seedJournal(source.artifactId, [firstPage]);
+      client.seedSource(
+        next.artifactId,
+        {
+          ...source,
+          id: "next-source",
+          artifactId: next.artifactId,
+          sessionId: "22222222-2222-4222-8222-222222222222",
+          sourceSessionId: next.candidateId,
+          state: "importing",
+          registrationFrontierOffset: next.frontierOffset,
+          historicalCursorLine: 0,
+          historicalCursorOffset: 0
+        },
+        laterPage
+      );
+      const createHistoricalImportSource = vi.fn(async () => {
+        client.seedSegments(source.artifactId, source, [firstPage, lastPage]);
+        return { source };
+      });
+      const backend = Object.assign(client, { createHistoricalImportSource });
+      const journal = vi
+        .spyOn(codexJournal, "journalCodexHistoricalPrefix")
+        .mockImplementation(async () => {
+          client.seedJournal(source.artifactId, [firstPage, lastPage]);
+          return {
+            artifact: {
+              id: source.artifactId,
+              liveStartOffset: selection.frontierOffset,
+              liveStartLine: selection.frontierLine,
+              providerCursorOffset: selection.frontierOffset
+            } as codexJournal.ConversationSourceArtifact,
+            providerOffsetBefore: firstPage.length
+          };
+        });
+      const stateDir = path.join(koedHome, "state");
+      mkdirSync(stateDir);
+      writeFileSync(
+        path.join(stateDir, "codex-historical-ingestion.json"),
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          runCompleted: false,
+          runId: source.runId,
+          selections: [selection, next]
+        })
+      );
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter: createCodexHistoricalProviderAdapter({
+          client: backend as unknown as MemoryApiClient
+        }),
+        koedHome,
+        retryMs: 10
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(coordinator.snapshot().progress?.lastBatchState).toBe(
+            "waiting"
+          )
+        );
+        expect(createHistoricalImportSource).not.toHaveBeenCalled();
+        expect(client.ingestCalls).toHaveLength(0);
+
+        coordinator.offerCandidates([
+          candidate({ id: selection.candidateId, latestActivityAt: timestamp })
+        ]);
+
+        await vi.waitFor(() =>
+          expect(coordinator.snapshot().runCompleted).toBe(true)
+        );
+        expect(
+          coordinator
+            .snapshot()
+            .selections.map(({ terminalState }) => terminalState)
+        ).toEqual(["completed", "completed"]);
+        expect(createHistoricalImportSource).toHaveBeenCalledTimes(
+          alreadyRegistered ? 0 : 1
+        );
+        expect(journal).toHaveBeenCalledWith(
+          expect.objectContaining({
+            expectedArtifactId: alreadyRegistered
+              ? source.artifactId
+              : undefined
+          })
+        );
+        expect(
+          client.ingestCalls.map(({ sourceId, input }) => [
+            sourceId,
+            input.expectedSourceOffset,
+            input.sourceOffset
+          ])
+        ).toEqual([
+          ...(!alreadyRegistered ? [[source.id, 0, firstPage.length]] : []),
+          [source.id, firstPage.length, selection.frontierOffset],
+          ["next-source", 0, next.frontierOffset]
+        ]);
+      } finally {
+        await coordinator.stop();
+      }
+    }
+  );
+});
 
 const oversizedUserMessageRecord = (
   timestamp: string,

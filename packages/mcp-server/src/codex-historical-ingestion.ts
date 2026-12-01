@@ -164,6 +164,26 @@ const lookupSource = async (
   }
 };
 
+const journalCoversFrontier = async (
+  client: MemoryApiClient,
+  artifactId: string,
+  frontierOffset: number
+): Promise<boolean> => {
+  if (frontierOffset === 0) return true;
+  const { segments } = await client.listConversationSourceSegments(artifactId, {
+    afterOffset: frontierOffset - 1,
+    limit: 1
+  });
+  const tail = Array.isArray(segments)
+    ? (segments as SourceSegment[])[0]
+    : undefined;
+  return (
+    !!tail &&
+    tail.sourceStartOffset < frontierOffset &&
+    tail.sourceEndOffset >= frontierOffset
+  );
+};
+
 const policyAdmits = async (
   client: MemoryApiClient,
   selection: HistoricalCandidateSelection
@@ -553,6 +573,7 @@ export const buildCodexHistoricalBatch = (input: {
 // How many segments past the cursor's own one batch may read while it looks
 // for the record that resolves deferred ones.
 const MAXIMUM_FOLLOWING_SEGMENTS = 3;
+const missingJournalSegmentCode = "historical_journal_segment_missing";
 
 const importNextBatch = async (input: {
   client: MemoryApiClient;
@@ -576,7 +597,7 @@ const importNextBatch = async (input: {
     segment.sourceStartOffset > input.source.historicalCursorOffset ||
     segment.sourceEndOffset <= input.source.historicalCursorOffset
   ) {
-    throw new Error("historical_journal_segment_missing");
+    throw new Error(missingJournalSegmentCode);
   }
   const segmentBytes = verifiedSegmentBytes(
     await input.client.getConversationSourceSegmentContent(
@@ -636,7 +657,7 @@ const importNextBatch = async (input: {
         ? (following.segments as SourceSegment[])[0]
         : undefined;
       if (!nextSegment || nextSegment.sourceStartOffset !== availableEnd) {
-        throw new Error("historical_journal_segment_missing");
+        throw new Error(missingJournalSegmentCode);
       }
       const nextContent =
         await input.client.getConversationSourceSegmentContent(
@@ -666,7 +687,7 @@ const importNextBatch = async (input: {
         candidate.sourceStartOffset < sourceOffset &&
         sourceOffset <= candidate.sourceEndOffset
     );
-    if (!endSegment) throw new Error("historical_journal_segment_missing");
+    if (!endSegment) throw new Error(missingJournalSegmentCode);
     return {
       expectedSourceOffset: cursor,
       sourceOffset,
@@ -853,7 +874,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
 
   const journalCandidatePrefix = async (
     candidate: CodexHistoricalCandidate,
-    selection: HistoricalCandidateSelection
+    selection: HistoricalCandidateSelection,
+    expectedArtifactId?: string
   ) => {
     const journal = async (transcriptPath: string) => {
       const liveStartLine =
@@ -874,7 +896,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
         journalStartOffset: 0,
         journalStartLine: 0,
         liveStartOffset: selection.frontierOffset,
-        liveStartLine
+        liveStartLine,
+        expectedArtifactId
       });
     };
     try {
@@ -928,11 +951,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
         ? await lookupSource(input.client, currentSelection.artifactId)
         : null;
       if (!source && candidate) {
-        const artifact = await journalCandidatePrefix(
+        const prefix = await journalCandidatePrefix(
           candidate,
           currentSelection
         );
-        if (!artifact) {
+        if (!prefix) {
           return {
             state: "skipped",
             selection: currentSelection,
@@ -940,6 +963,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
             diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
           };
         }
+        const { artifact } = prefix;
         currentSelection = {
           ...currentSelection,
           artifactId: artifact.id,
@@ -956,8 +980,17 @@ export const createCodexHistoricalProviderAdapter = (input: {
         source = await lookupSource(input.client, artifact.id);
       }
       if (!source) {
-        const { artifactId, frontierLine } = currentSelection;
-        if (!artifactId || frontierLine < 0) {
+        const { artifactId, frontierLine, frontierOffset } = currentSelection;
+        if (
+          !artifactId ||
+          frontierLine < 0 ||
+          (!candidate &&
+            !(await journalCoversFrontier(
+              input.client,
+              artifactId,
+              frontierOffset
+            )))
+        ) {
           return {
             state: "waiting",
             selection: currentSelection,
@@ -1072,6 +1105,41 @@ export const createCodexHistoricalProviderAdapter = (input: {
           ...(input.now ? { now: input.now } : {})
         });
       } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === missingJournalSegmentCode &&
+          !(await journalCoversFrontier(
+            input.client,
+            source.artifactId,
+            source.registrationFrontierOffset
+          ))
+        ) {
+          if (!candidate) {
+            return {
+              state: "waiting",
+              selection: currentSelection,
+              runId: activeRunId
+            };
+          }
+          // An older run can already have registered a source with a short journal.
+          const prefix = await journalCandidatePrefix(
+            candidate,
+            currentSelection,
+            source.artifactId
+          );
+          if (prefix) {
+            const offset = prefix.artifact.providerCursorOffset;
+            return {
+              state:
+                offset > prefix.providerOffsetBefore ||
+                offset >= source.registrationFrontierOffset
+                  ? "progress"
+                  : "waiting",
+              selection: currentSelection,
+              runId: activeRunId
+            };
+          }
+        }
         if (
           !(error instanceof Error) ||
           (error.message !== oversizedRecordCode &&

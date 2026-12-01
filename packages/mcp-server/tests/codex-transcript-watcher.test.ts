@@ -2021,12 +2021,20 @@ describe("Codex Transcript Watcher source journal", () => {
         liveStartOffset: Buffer.byteLength(prefix),
         liveStartLine: 2
       };
-      const artifact = await journalCodexHistoricalPrefix(input);
+      const { artifact } = await journalCodexHistoricalPrefix(input);
       expect(artifact.providerCursorOffset).toBe(
         Buffer.byteLength(concurrent ? prefix + tail : prefix)
       );
       expect(client.itemBatches).toEqual([]);
       expect(client.cursors.size).toBe(0);
+
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: "replaced-artifact"
+        })
+      ).rejects.toThrow("codex_historical_frontier_conflict");
+      expect(client.segments.get(artifact.id)).toHaveLength(1);
 
       await ingestCodexTranscriptJournal(input);
       expect(client.cursors.get(artifact.id)?.sourceOffset).toBe(
