@@ -58,8 +58,9 @@ You can continue a Codex Conversation while Koed imports its history. If live
 capture is active, Koed captures new records from the Conversation while it
 imports the earlier records.
 
-If Koed stops before it saves the full range in the Conversation Source
-Journal, it resumes from the last saved record when it finds the transcript.
+When Koed resumes an import, it uses the saved Conversation Source Journal if
+it contains the full range. If it needs more records, Koed resumes from the
+last saved record in the original transcript.
 If the next record is incomplete, other AI Clients can import while Codex
 waits for a complete record.
 If Codex replaces the transcript and Koed cannot recover the old range, Koed

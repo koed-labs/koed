@@ -1862,11 +1862,19 @@ describe("restarting Codex historical import between journal pages", () => {
     }
   });
 
-  it.each(["unregistered", "registered", "replaced"])(
+  it.each([
+    "unregistered",
+    "registered",
+    "replaced",
+    "unregistered-replaced",
+    "unregistered-complete"
+  ])(
     "resumes a selection saved between journal pages (%s)",
     async (scenario) => {
-      const alreadyRegistered = scenario !== "unregistered";
-      const replaced = scenario === "replaced";
+      const alreadyRegistered =
+        scenario === "registered" || scenario === "replaced";
+      const replaced = scenario.endsWith("replaced");
+      const journalComplete = scenario === "unregistered-complete";
       const koedHome = temporaryDirectory();
       const client = new FakeHistoricalSourceClient();
       const timestamp = "2026-08-17T00:00:00.000Z";
@@ -1910,7 +1918,11 @@ describe("restarting Codex historical import between journal pages", () => {
       };
       if (alreadyRegistered)
         client.seedSource(source.artifactId, source, firstPage);
-      else client.seedJournal(source.artifactId, [firstPage]);
+      else
+        client.seedJournal(
+          source.artifactId,
+          journalComplete ? [firstPage, lastPage] : [firstPage]
+        );
       client.seedSource(
         next.artifactId,
         {
@@ -1933,9 +1945,13 @@ describe("restarting Codex historical import between journal pages", () => {
       const backend = Object.assign(client, { createHistoricalImportSource });
       const journal = vi
         .spyOn(codexJournal, "journalCodexHistoricalPrefix")
-        .mockImplementation(async () => {
-          if (replaced)
-            throw new Error(codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED);
+        .mockImplementation(async (input) => {
+          if (replaced || journalComplete)
+            throw new Error(
+              input.expectedArtifactId
+                ? codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
+                : "codex_rollout_rewrite_capture_incomplete"
+            );
           client.seedJournal(source.artifactId, [firstPage, lastPage]);
           return {
             artifact: {
@@ -1973,13 +1989,15 @@ describe("restarting Codex historical import between journal pages", () => {
         onError
       });
       try {
-        await vi.waitFor(() =>
-          expect(coordinator.snapshot().progress?.lastBatchState).toBe(
-            "waiting"
-          )
-        );
-        expect(createHistoricalImportSource).not.toHaveBeenCalled();
-        expect(client.ingestCalls).toHaveLength(0);
+        if (!journalComplete) {
+          await vi.waitFor(() =>
+            expect(coordinator.snapshot().progress?.lastBatchState).toBe(
+              "waiting"
+            )
+          );
+          expect(createHistoricalImportSource).not.toHaveBeenCalled();
+          expect(client.ingestCalls).toHaveLength(0);
+        }
 
         coordinator.offerCandidates([
           candidate({ id: selection.candidateId, latestActivityAt: timestamp })
@@ -2001,20 +2019,18 @@ describe("restarting Codex historical import between journal pages", () => {
             client.transitionCalls
               .filter(({ sourceId }) => sourceId === source.id)
               .map(({ state }) => state)
-          ).toEqual(["failed", "skipped"]);
+          ).toEqual(alreadyRegistered ? ["failed", "skipped"] : []);
         } else {
           expect(onError).not.toHaveBeenCalled();
         }
         expect(createHistoricalImportSource).toHaveBeenCalledTimes(
-          alreadyRegistered ? 0 : 1
+          alreadyRegistered || replaced ? 0 : 1
         );
-        expect(journal).toHaveBeenCalledWith(
-          expect.objectContaining({
-            expectedArtifactId: alreadyRegistered
-              ? source.artifactId
-              : undefined
-          })
-        );
+        if (journalComplete) expect(journal).not.toHaveBeenCalled();
+        else
+          expect(journal).toHaveBeenCalledWith(
+            expect.objectContaining({ expectedArtifactId: source.artifactId })
+          );
         expect(
           client.ingestCalls.map(({ sourceId, input }) => [
             sourceId,
@@ -2022,7 +2038,9 @@ describe("restarting Codex historical import between journal pages", () => {
             input.sourceOffset
           ])
         ).toEqual([
-          ...(!alreadyRegistered ? [[source.id, 0, firstPage.length]] : []),
+          ...(!alreadyRegistered && !replaced
+            ? [[source.id, 0, firstPage.length]]
+            : []),
           ...(!replaced
             ? [[source.id, firstPage.length, selection.frontierOffset]]
             : []),

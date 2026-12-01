@@ -172,10 +172,17 @@ const journalCoversFrontier = async (
   frontierOffset: number
 ): Promise<boolean> => {
   if (frontierOffset === 0) return true;
-  const { segments } = await client.listConversationSourceSegments(artifactId, {
-    afterOffset: frontierOffset - 1,
-    limit: 1
-  });
+  const { segments } = await client
+    .listConversationSourceSegments(artifactId, {
+      afterOffset: frontierOffset - 1,
+      limit: 1
+    })
+    .catch((error: unknown) => {
+      if (error instanceof MemoryApiError && error.status === 404) {
+        return { segments: [] };
+      }
+      throw error;
+    });
   const tail = Array.isArray(segments)
     ? (segments as SourceSegment[])[0]
     : undefined;
@@ -185,6 +192,12 @@ const journalCoversFrontier = async (
     tail.sourceEndOffset >= frontierOffset
   );
 };
+
+const journalRepairMustWait = (error: unknown): boolean =>
+  error instanceof Error &&
+  (("code" in error && error.code === "ENOENT") ||
+    error.message === CODEX_HISTORICAL_SOURCE_UNAVAILABLE ||
+    error.message === "transcript_truncated");
 
 const policyAdmits = async (
   client: MemoryApiClient,
@@ -1000,15 +1013,58 @@ export const createCodexHistoricalProviderAdapter = (input: {
       runId
     }): Promise<HistoricalProviderBatchResult> {
       let currentSelection = selection;
-      let source = currentSelection.artifactId
-        ? await lookupSource(input.client, currentSelection.artifactId)
+      const savedArtifactId = selection.artifactId;
+      let source = savedArtifactId
+        ? await lookupSource(input.client, savedArtifactId)
         : null;
-      if (!source && candidate) {
-        const prefix = await journalCandidatePrefix(
-          candidate,
-          currentSelection
-        );
-        if (!prefix) {
+      let journalReady =
+        !source &&
+        !!savedArtifactId &&
+        selection.frontierLine >= 0 &&
+        (await journalCoversFrontier(
+          input.client,
+          savedArtifactId,
+          selection.frontierOffset
+        ));
+      if (!source && !journalReady && candidate) {
+        let prefix:
+          | Awaited<ReturnType<typeof journalCandidatePrefix>>
+          | undefined;
+        try {
+          prefix = await journalCandidatePrefix(
+            candidate,
+            selection,
+            savedArtifactId
+          );
+        } catch (error) {
+          if (!savedArtifactId) throw error;
+          if (journalRepairMustWait(error)) {
+            return { state: "waiting", selection, ...(runId ? { runId } : {}) };
+          }
+          if (
+            !(error instanceof Error) ||
+            error.message !== CODEX_HISTORICAL_SOURCE_REPLACED
+          ) {
+            throw error;
+          }
+          // The live watcher can finish the original journal before switching generations.
+          journalReady =
+            selection.frontierLine >= 0 &&
+            (await journalCoversFrontier(
+              input.client,
+              savedArtifactId,
+              selection.frontierOffset
+            ));
+          if (!journalReady) {
+            return {
+              state: "skipped",
+              selection,
+              ...(runId ? { runId } : {}),
+              diagnosticCode: error.message
+            };
+          }
+        }
+        if (prefix === null) {
           return {
             state: "skipped",
             selection: currentSelection,
@@ -1016,37 +1072,31 @@ export const createCodexHistoricalProviderAdapter = (input: {
             diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
           };
         }
-        const { artifact, providerOffsetBefore } = prefix;
-        currentSelection = {
-          ...currentSelection,
-          artifactId: artifact.id,
-          frontierOffset: artifact.liveStartOffset,
-          frontierLine: artifact.liveStartLine
-        };
-        if (artifact.providerCursorOffset < artifact.liveStartOffset) {
-          return {
-            state:
-              artifact.providerCursorOffset > providerOffsetBefore
-                ? "progress"
-                : "waiting",
-            selection: currentSelection,
-            ...(runId ? { runId } : {})
+        if (prefix) {
+          const { artifact, providerOffsetBefore } = prefix;
+          currentSelection = {
+            ...currentSelection,
+            artifactId: artifact.id,
+            frontierOffset: artifact.liveStartOffset,
+            frontierLine: artifact.liveStartLine
           };
+          if (artifact.providerCursorOffset < artifact.liveStartOffset) {
+            return {
+              state:
+                artifact.providerCursorOffset > providerOffsetBefore
+                  ? "progress"
+                  : "waiting",
+              selection: currentSelection,
+              ...(runId ? { runId } : {})
+            };
+          }
+          journalReady = true;
+          source = await lookupSource(input.client, artifact.id);
         }
-        source = await lookupSource(input.client, artifact.id);
       }
       if (!source) {
-        const { artifactId, frontierLine, frontierOffset } = currentSelection;
-        if (
-          !artifactId ||
-          frontierLine < 0 ||
-          (!candidate &&
-            !(await journalCoversFrontier(
-              input.client,
-              artifactId,
-              frontierOffset
-            )))
-        ) {
+        const { artifactId, frontierLine } = currentSelection;
+        if (!artifactId || frontierLine < 0 || !journalReady) {
           return {
             state: "waiting",
             selection: currentSelection,
@@ -1192,13 +1242,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
                 : waiting;
             }
           } catch (repairError) {
-            if (
-              repairError instanceof Error &&
-              (("code" in repairError && repairError.code === "ENOENT") ||
-                repairError.message === CODEX_HISTORICAL_SOURCE_UNAVAILABLE ||
-                repairError.message === "transcript_truncated")
-            )
-              return waiting;
+            if (journalRepairMustWait(repairError)) return waiting;
             batchError = repairError;
           }
         }
