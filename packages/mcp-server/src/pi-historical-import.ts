@@ -29,6 +29,7 @@ import {
   historicalObjectValue,
   resolveAutomaticHistoricalJournalBatchBytes,
   selectRecentHistoricalCandidates,
+  skipAutomaticHistoricalSource,
   transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import { rawConversationTransportItems } from "./raw-conversation-items.js";
@@ -60,6 +61,7 @@ type HistoricalSource = {
   historicalCursorCurrentTurnId?: string;
   registrationFrontierOffset: number;
   state: string;
+  failureReason?: string | null;
 };
 
 export interface PiHistoricalCandidate {
@@ -458,6 +460,12 @@ export const importNextPiHistoricalBatch = async (
     throw new Error("pi_historical_segment_content_missing");
   }
   const sourceBytes = Buffer.from(content.bytesBase64, "base64");
+  if (
+    sourceBytes.length !==
+    segment.sourceEndOffset - segment.sourceStartOffset
+  ) {
+    throw new Error("pi_historical_segment_content_incomplete");
+  }
   const availableEnd = Math.min(
     segment.sourceEndOffset,
     source.registrationFrontierOffset
@@ -466,6 +474,12 @@ export const importNextPiHistoricalBatch = async (
     source.historicalCursorOffset - segment.sourceStartOffset,
     availableEnd - segment.sourceStartOffset
   );
+  if (
+    availableEnd === source.registrationFrontierOffset &&
+    available.at(-1) !== 0x0a
+  ) {
+    throw new Error(PI_HISTORICAL_FRONTIER_UNTERMINATED);
+  }
   const sourceByteLimit = Math.max(1_024, Math.floor(config.maxBytes / 3));
   let localEnd = Math.min(available.length, sourceByteLimit);
   if (localEnd < available.length) {
@@ -664,6 +678,22 @@ export const createPiHistoricalProviderAdapter = (input: {
   };
   const maxJournalBytesPerPass =
     resolveAutomaticHistoricalJournalBatchBytes(env);
+  const skipUnterminatedSource = async (
+    source: HistoricalSource,
+    selection: HistoricalCandidateSelection
+  ) => {
+    await skipAutomaticHistoricalSource(
+      input.client,
+      source,
+      PI_HISTORICAL_FRONTIER_UNTERMINATED
+    );
+    return {
+      state: "skipped" as const,
+      selection,
+      runId: source.runId,
+      diagnosticCode: PI_HISTORICAL_FRONTIER_UNTERMINATED
+    };
+  };
   return {
     aiClient: "pi",
     discoverCandidates: (candidateIds) =>
@@ -700,7 +730,10 @@ export const createPiHistoricalProviderAdapter = (input: {
         return {
           state: source.state,
           selection: currentSelection,
-          runId: source.runId
+          runId: source.runId,
+          ...(source.state === "skipped" && source.failureReason
+            ? { diagnosticCode: source.failureReason }
+            : {})
         };
       }
       // The shared scheduler keeps this decision and the resulting producer
@@ -787,6 +820,12 @@ export const createPiHistoricalProviderAdapter = (input: {
         };
       }
       activeRunId = source.runId;
+      if (
+        source.state === "failed" &&
+        source.failureReason === PI_HISTORICAL_FRONTIER_UNTERMINATED
+      ) {
+        return skipUnterminatedSource(source, currentSelection);
+      }
       if (["paused", "failed"].includes(source.state)) {
         return {
           state: "waiting",
@@ -809,9 +848,22 @@ export const createPiHistoricalProviderAdapter = (input: {
           runId: activeRunId
         };
       }
-      if (
-        await importNextPiHistoricalBatch(input.client, source, batchConfig)
-      ) {
+      let progressed: boolean;
+      try {
+        progressed = await importNextPiHistoricalBatch(
+          input.client,
+          source,
+          batchConfig
+        );
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          error.message !== PI_HISTORICAL_FRONTIER_UNTERMINATED
+        )
+          throw error;
+        return skipUnterminatedSource(source, currentSelection);
+      }
+      if (progressed) {
         return {
           state: "progress",
           selection: currentSelection,

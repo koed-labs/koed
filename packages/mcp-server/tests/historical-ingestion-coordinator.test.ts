@@ -2622,7 +2622,12 @@ describe("Codex records that cannot fit an item batch", () => {
         state: "failed",
         failureReason: "historical_record_exceeds_batch_limit"
       },
-      { sourceId: "source-huge", expectedState: "failed", state: "skipped" }
+      {
+        sourceId: "source-huge",
+        expectedState: "failed",
+        state: "skipped",
+        failureReason: "historical_record_exceeds_batch_limit"
+      }
     ]);
 
     // A retry after the skip must not re-attempt the batch or throw again.
@@ -3064,7 +3069,8 @@ describe("resumed paginated Codex history", () => {
       {
         sourceId: "source-paginated",
         expectedState: "failed",
-        state: "skipped"
+        state: "skipped",
+        failureReason: "codex_transcript_invalid_ordinal"
       }
     ]);
   });
@@ -3153,7 +3159,8 @@ describe("resumed paginated Codex history", () => {
         {
           sourceId: "source-paginated",
           expectedState: "failed",
-          state: "skipped"
+          state: "skipped",
+          failureReason: "codex_transcript_invalid_ordinal"
         }
       ]);
     } finally {
@@ -3356,7 +3363,12 @@ describe("rejected Codex historical batches", () => {
         state: "failed",
         failureReason: code
       },
-      { sourceId: "source-rejected", expectedState: "failed", state: "skipped" }
+      {
+        sourceId: "source-rejected",
+        expectedState: "failed",
+        state: "skipped",
+        failureReason: code
+      }
     ]);
     expect(source.historicalCursorOffset).toBe(0);
     expect(await adapter.processNextBatch(input)).toMatchObject({

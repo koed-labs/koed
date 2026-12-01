@@ -19,6 +19,7 @@ import {
   registerPiHistoricalTranscriptSource
 } from "../src/pi-historical-import.js";
 import { resolveCaptureFolderObservation } from "../src/capture-repository-context.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(() => {
@@ -717,6 +718,137 @@ describe("Pi bounded historical record representation", () => {
       timestamp: "2026-08-17T00:00:00.000Z",
       message: { role: "user", content: text }
     });
+
+  it("skips an existing Pi source with a saved partial record and imports the next conversation", async () => {
+    const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-resume-"));
+    temporaryDirectories.push(koedHome);
+    const firstRecord = messageRecord("first", "Already imported");
+    const badBytes = Buffer.from(
+      firstRecord + messageRecord("cut", "Was missing a newline")
+    );
+    const nextBytes = Buffer.from(messageRecord("next", "Next conversation"));
+    const first = {
+      ...sourceFor(badBytes),
+      historicalCursorOffset: Buffer.byteLength(firstRecord),
+      historicalCursorLine: 1,
+      registrationFrontierOffset: badBytes.length - 1,
+      failureReason: null as string | null
+    };
+    const next = {
+      ...sourceFor(nextBytes),
+      runId: first.runId,
+      failureReason: null as string | null
+    };
+    const sources = [first, next];
+    const journals = new Map([
+      [first.artifactId, badBytes],
+      [next.artifactId, nextBytes]
+    ]);
+    const candidateFor = (source: typeof first, latestActivityAt: string) => ({
+      sourceSessionId: source.sourceSessionId,
+      transcriptPath: path.join(koedHome, `${source.sourceSessionId}.jsonl`),
+      cwd: `/tmp/${source.sourceSessionId}`,
+      latestActivityAt,
+      frontierOffset: journals.get(source.artifactId)!.length,
+      frontierLine: 1
+    });
+    const candidates = [
+      candidateFor(first, "2026-08-17T00:00:00.000Z"),
+      candidateFor(next, "2026-08-16T00:00:00.000Z")
+    ];
+    const selections = sources.map((source, index) => ({
+      aiClient: "pi",
+      candidateId: source.sourceSessionId,
+      artifactId: source.artifactId,
+      frontierOffset: source.registrationFrontierOffset,
+      frontierLine: index === 0 ? 2 : 1,
+      latestActivityAt: candidates[index]!.latestActivityAt
+    }));
+    const stateDir = path.join(koedHome, "state");
+    fs.mkdirSync(stateDir);
+    fs.writeFileSync(
+      path.join(stateDir, "pi-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        runId: first.runId,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections
+      })
+    );
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: { visibility: "personal", captureState: "enabled" }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupHistoricalImportSource: async (artifactId: string) => ({
+        source: sources.find((source) => source.artifactId === artifactId)
+      }),
+      listConversationSourceSegments: async (artifactId: string) => ({
+        segments: [
+          {
+            id: artifactId,
+            segmentIndex: 0,
+            sourceStartOffset: 0,
+            sourceEndOffset: journals.get(artifactId)!.length,
+            plaintextDigest: "a".repeat(64)
+          }
+        ]
+      }),
+      getConversationSourceSegmentContent: async (artifactId: string) => ({
+        bytesBase64: journals.get(artifactId)!.toString("base64")
+      }),
+      ingestHistoricalImportBatch: vi.fn(
+        async (sourceId: string, input: { sourceOffset: number }) => {
+          const source = sources.find((source) => source.id === sourceId)!;
+          source.historicalCursorOffset = input.sourceOffset;
+          return { source };
+        }
+      ),
+      transitionHistoricalImportSource: vi.fn(
+        async (
+          sourceId: string,
+          input: {
+            expectedState: string;
+            state: string;
+            failureReason?: string;
+          }
+        ) => {
+          const source = sources.find((source) => source.id === sourceId)!;
+          expect(source.state).toBe(input.expectedState);
+          source.state = input.state;
+          source.failureReason = input.failureReason ?? null;
+          return { source };
+        }
+      ),
+      transitionHistoricalImportRun: vi.fn(async () => {
+        expect(sources.map(({ state }) => state)).toEqual([
+          "skipped",
+          "completed"
+        ]);
+      })
+    };
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter: createPiHistoricalProviderAdapter({
+        client: client as unknown as MemoryApiClient
+      }),
+      koedHome,
+      retryMs: 10
+    });
+    try {
+      coordinator.offerCandidates(candidates);
+      await vi.waitFor(() =>
+        expect(coordinator.snapshot().runCompleted).toBe(true)
+      );
+      expect(first.failureReason).toBe("pi_historical_frontier_unterminated");
+      expect(first.historicalCursorOffset).toBe(Buffer.byteLength(firstRecord));
+      expect(
+        client.ingestHistoricalImportBatch.mock.calls.map(([id]) => id)
+      ).toEqual([next.id]);
+    } finally {
+      await coordinator.stop();
+    }
+  });
 
   it("uses transport chunks for a record above the configured batch target and continues", async () => {
     const firstRecord = messageRecord("large", "x".repeat(1_100_000));

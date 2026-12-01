@@ -324,7 +324,9 @@ that Conversation and logs a conflict. This keeps newer records out of
 historical import and lets the next Conversation proceed. If a saved Claude
 Code or Pi range ends within a record, Koed uses the previous complete record
 before it registers the source. If the source already has an invalid boundary,
-Koed skips it and logs the reason. Koed uses local paths
+Koed skips it and logs the reason. When Pi resumes a registered import, Koed
+checks the last byte of the saved range in the journal. If that byte is inside
+a record, Koed saves the skip reason for that source. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex

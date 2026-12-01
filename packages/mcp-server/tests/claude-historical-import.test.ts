@@ -1004,7 +1004,8 @@ describe("Claude historical import", () => {
       const skip = {
         sourceId: mainSourceId,
         expectedState: "failed",
-        state: "skipped"
+        state: "skipped",
+        failureReason
       };
       expect(transitions).toEqual([
         {

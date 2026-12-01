@@ -274,6 +274,7 @@ export const skipAutomaticHistoricalSource = async (
   source: { id: string; state: string },
   failureReason: string
 ): Promise<void> => {
+  if (source.state === "completed" || source.state === "skipped") return;
   if (source.state === "importing") {
     await client.transitionHistoricalImportSource(source.id, {
       expectedState: "importing",
@@ -282,8 +283,9 @@ export const skipAutomaticHistoricalSource = async (
     });
   }
   await client.transitionHistoricalImportSource(source.id, {
-    expectedState: "failed",
-    state: "skipped"
+    expectedState: source.state === "importing" ? "failed" : source.state,
+    state: "skipped",
+    failureReason
   });
 };
 
