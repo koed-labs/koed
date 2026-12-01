@@ -4,11 +4,11 @@ import {
   type ConversationCoverageMask,
   type ConversationDescription
 } from "@koed-labs/kin-engine";
-import type {
-  SupportedAiClientDriverId,
-  SupportedMemoryModelDriverId
-} from "@koed-labs/shared/ai-client-contract";
-import { AI_CLIENT_LOGO_PATHS } from "../../views/personal/AiClientLogo.js";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
+import {
+  AI_CLIENT_LOGO_PATHS,
+  aiClientLogoViewBoxSize
+} from "../../views/personal/AiClientLogo.js";
 import { sharedKinRenderer } from "../pixelkin/stage.js";
 import { currentKinResolution } from "../../state/kin-resolution.js";
 
@@ -38,7 +38,7 @@ const FACING_CAMERA_HEIGHT = 0;
 
 const cache = new Map<string, HTMLCanvasElement>();
 const hitShapes = new WeakMap<HTMLCanvasElement, string>();
-const marks = new Map<SupportedAiClientDriverId, ConversationCoverageMask>();
+const marks = new Map<SupportedMemoryModelDriverId, ConversationCoverageMask>();
 /** Each mark's client, so cache keys name the mark instead of its samples. */
 const markIds = new WeakMap<object, string>();
 
@@ -56,7 +56,6 @@ const MARK_SIZE = 32;
 /** An AI Client's logo as a filtered coverage mask for the coin face. The
  * same mask object is reused, so kin-engine uploads it once. */
 export function clientFaceMark(id: SupportedMemoryModelDriverId) {
-  if (id === "antigravity") return undefined;
   const known = marks.get(id);
   if (known) return known;
   const canvas = document.createElement("canvas");
@@ -64,7 +63,8 @@ export function clientFaceMark(id: SupportedMemoryModelDriverId) {
   canvas.height = MARK_SIZE;
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) return undefined;
-  context.scale(MARK_SIZE / 24, MARK_SIZE / 24);
+  const scale = MARK_SIZE / aiClientLogoViewBoxSize(id);
+  context.scale(scale, scale);
   for (const path of AI_CLIENT_LOGO_PATHS[id])
     context.fill(new Path2D(path.d), path.fillRule ?? "nonzero");
   const { data } = context.getImageData(0, 0, MARK_SIZE, MARK_SIZE);

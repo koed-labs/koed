@@ -1,19 +1,21 @@
-import type {
-  SupportedAiClientDriverId,
-  SupportedMemoryModelDriverId
-} from "@koed-labs/shared/ai-client-contract";
-import { Terminal } from "lucide-react";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
 export type AiClientLogoPath = { d: string; fillRule?: "evenodd" };
 
 /**
- * Each AI Client's mark as 24x24 path data, so the same mark can be drawn as
+ * Each AI Client's mark as path data, so the same mark can be drawn as
  * SVG or rasterised (for example into a Conversation coin's face).
  */
 export const AI_CLIENT_LOGO_PATHS: Record<
-  SupportedAiClientDriverId,
+  SupportedMemoryModelDriverId,
   readonly AiClientLogoPath[]
 > = {
+  // Antigravity's 16x16 monochrome mark from its ACP Registry entry.
+  antigravity: [
+    {
+      d: "M14.1452 14.6818C14.9937 15.3182 16.2664 14.894 15.0997 13.7273C11.5998 10.3333 12.3421 1 7.99366 1C3.64518 1 4.3876 10.3333 0.887603 13.7273C-0.385123 15 0.993664 15.3182 1.84215 14.6818C5.13002 12.4545 4.9179 8.5303 7.99366 8.5303C11.0694 8.5303 10.8573 12.4545 14.1452 14.6818Z"
+    }
+  ],
   // Official brand mark, reproduced from simple-icons (CC0): claude.svg
   claude: [
     {
@@ -37,10 +39,17 @@ export const AI_CLIENT_LOGO_PATHS: Record<
   ]
 };
 
+export const aiClientLogoViewBoxSize = (id: SupportedMemoryModelDriverId) =>
+  id === "antigravity" ? 16 : 24;
+
 export function AiClientLogo({ id }: { id: SupportedMemoryModelDriverId }) {
-  if (id === "antigravity") return <Terminal aria-hidden="true" />;
+  const size = aiClientLogoViewBoxSize(id);
   return (
-    <svg aria-hidden="true" viewBox="0 0 24 24">
+    <svg
+      aria-hidden="true"
+      viewBox={`0 0 ${size} ${size}`}
+      fill={id === "antigravity" ? "currentColor" : undefined}
+    >
       {AI_CLIENT_LOGO_PATHS[id].map((path, i) => (
         <path key={i} d={path.d} fillRule={path.fillRule} />
       ))}
