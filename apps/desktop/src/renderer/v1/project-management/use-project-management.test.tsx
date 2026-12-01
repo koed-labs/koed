@@ -44,20 +44,25 @@ it("records an imported Git Anchor when its Project rule arrives during the hint
     vi.fn<NonNullable<typeof fixture.api.manageSourceContext>>();
   const api = { ...fixture.api, folderHints, manageSourceContext };
   const store = new PersonalMemoryStore(api);
-  const withRule = mergeProjectSources(fixture.inventory(), []).map((project) =>
-    project.id === "unassigned"
-      ? {
-          ...project,
-          threads: [
-            ...project.threads,
-            ...Array.from({ length: 50 }, (_, index) => ({
-              ...conversation,
-              sessionId: validationId(300 + index)
-            }))
-          ]
-        }
-      : project
-  );
+  const withRule = mergeProjectSources(fixture.inventory(), [])
+    .filter(
+      (project) =>
+        project.namedProject || project.repository?.key !== hint.repositoryKey
+    )
+    .map((project) =>
+      project.id === "unassigned"
+        ? {
+            ...project,
+            threads: [
+              ...project.threads,
+              ...Array.from({ length: 50 }, (_, index) => ({
+                ...conversation,
+                sessionId: validationId(300 + index)
+              }))
+            ]
+          }
+        : project
+    );
   const withoutRule = withRule.map((project) =>
     project.id === projectId ? { ...project, inclusionRules: [] } : project
   );
