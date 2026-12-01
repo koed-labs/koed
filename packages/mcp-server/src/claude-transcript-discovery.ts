@@ -3,6 +3,7 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { text } from "node:stream/consumers";
 
 import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
@@ -13,11 +14,32 @@ const componentCursorKey = (sessionId: string, componentId: string): string =>
 
 export interface ClaudeTranscriptIndex {
   timestamps: Map<string, string>;
+  pendingMessageId: string | null;
   activationOffset: number;
   activationLine: number;
   activationTimestamp: string | null;
   lineCount: number;
 }
+
+const readPendingMessageId = async (
+  transcriptPath: string,
+  completeBoundary: number,
+  sourceLength: number
+): Promise<string | null> => {
+  if (completeBoundary >= sourceLength) return null;
+  const tail = await text(
+    createReadStream(transcriptPath, {
+      start: completeBoundary,
+      end: sourceLength - 1
+    })
+  );
+  try {
+    const entry = JSON.parse(tail) as { uuid?: unknown } | null;
+    return typeof entry?.uuid === "string" ? entry.uuid : null;
+  } catch {
+    return null;
+  }
+};
 
 export const transcriptIndex = async (
   transcriptPath: string,
@@ -29,10 +51,20 @@ export const transcriptIndex = async (
   let activationLine = -1;
   let byteOffset = 0;
   let lineNumber = 0;
-  const completeBoundary = newlineTerminatedTranscriptBoundary(transcriptPath);
+  const sourceLength = (await stat(transcriptPath)).size;
+  const completeBoundary = newlineTerminatedTranscriptBoundary(
+    transcriptPath,
+    sourceLength
+  );
+  const pendingMessageId = await readPendingMessageId(
+    transcriptPath,
+    completeBoundary,
+    sourceLength
+  );
   if (completeBoundary === 0) {
     return {
       timestamps,
+      pendingMessageId,
       activationOffset: 0,
       activationLine: 0,
       activationTimestamp: null,
@@ -70,6 +102,7 @@ export const transcriptIndex = async (
   }
   return {
     timestamps,
+    pendingMessageId,
     activationOffset: Math.max(0, activationOffset),
     activationLine: Math.max(0, activationLine),
     activationTimestamp:

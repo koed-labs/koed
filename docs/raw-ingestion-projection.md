@@ -340,6 +340,10 @@ durable `canonical_live` cursor independently while selected pre-frontier bytes
 advance `canonical_historical`. History can therefore be paused, skipped,
 retried, or incomplete without delaying live append capture.
 
+The Claude Code watcher processes complete records while it waits for the final
+record to end with a newline. It saves its progress through the complete records.
+It keeps any turn or session end signal until the final record is complete.
+
 The automatic historical coordinator for each AI Client keeps its selection in
 `KOED_HOME/state/<client>-historical-ingestion.json`, with a `progress` record
 of when it last wrote, its last batch outcome, its last progress, and its last

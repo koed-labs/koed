@@ -188,7 +188,10 @@ export const journalClaudeTranscript = async (input: {
   signal: ClaudeTranscriptWatcherSignal;
   repositoryIdentity?: RepositoryIdentity;
   transcriptPath: string;
-  index: ClaudeTranscriptIndex;
+  index: Pick<
+    ClaudeTranscriptIndex,
+    "activationOffset" | "activationLine" | "activationTimestamp"
+  >;
   componentId: string;
   componentRole: "primary" | "auxiliary";
   parentComponentId: string | null;
@@ -460,11 +463,9 @@ export const registerClaudeHistoricalTranscriptSources = async (
       repositoryIdentity,
       transcriptPath: component.transcriptPath,
       index: {
-        timestamps: new Map(),
         activationOffset: frontierOffset,
         activationLine: frontierLine,
-        activationTimestamp: null,
-        lineCount: frontierLine
+        activationTimestamp: null
       },
       componentId: component.componentId,
       componentRole: component.componentRole,

@@ -1212,6 +1212,139 @@ describe("Claude transcript watcher", () => {
     expect(state.cursors[`${sourceSessionId}\u0000main`]?.messageCount).toBe(1);
   });
 
+  it.each(["PostToolUse", "SessionEnd"])(
+    "captures the complete SDK prefix before the final newline arrives (%s)",
+    async (hookEventName) => {
+      const { claudeHome, sourceSessionId, transcriptPath } = fixture();
+      const user = {
+        type: "user",
+        uuid: randomUUID(),
+        timestamp: "2026-08-11T12:00:00.000Z",
+        message: { content: [{ type: "text", text: "First message" }] }
+      };
+      const assistant = {
+        type: "assistant",
+        uuid: randomUUID(),
+        timestamp: "2026-08-11T12:00:01.000Z",
+        message: { content: [{ type: "text", text: "Second message" }] }
+      };
+      const firstLine = `${JSON.stringify(user)}\n`;
+      fs.writeFileSync(transcriptPath, firstLine + JSON.stringify(assistant));
+      getSessionMessages.mockResolvedValue([user, assistant]);
+
+      const state = {
+        version: 2 as const,
+        activatedAt: "2026-08-11T11:59:59.000Z",
+        cursors: {}
+      };
+      const cursorKey = `${sourceSessionId}\u0000main`;
+      const artifact = {
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        sourceComponentId: "main",
+        providerCursorOffset: 0,
+        providerCursorLine: 0,
+        journalStartOffset: 0
+      };
+      let registered = false;
+      const segments: Array<{
+        sourceStartOffset: number;
+        sourceEndOffset: number;
+        plaintextDigest: string;
+        plaintextSize: number;
+      }> = [];
+      const projected: string[] = [];
+      const client = {
+        async lookupConversationSourceArtifact() {
+          if (!registered)
+            throw new MemoryApiError("not found", { status: 404 });
+          return { artifact };
+        },
+        async ensureConversationSourceArtifact() {
+          registered = true;
+          return { artifact };
+        },
+        async appendConversationSourceSegment(
+          _id: string,
+          input: {
+            sourceEndOffset: number;
+            sourceEndLine: number;
+            plaintextDigest: string;
+            plaintextSize: number;
+          }
+        ) {
+          segments.push({
+            sourceStartOffset: artifact.providerCursorOffset,
+            ...input
+          });
+          artifact.providerCursorOffset = input.sourceEndOffset;
+          artifact.providerCursorLine = input.sourceEndLine;
+          return { artifact };
+        },
+        async listConversationSourceSegments() {
+          return { segments: segments.slice(-1) };
+        },
+        async createConversationItems(input: {
+          items: Array<{ rawText?: string; sourceEventType: string }>;
+        }) {
+          return {
+            items: input.items.map((item) => ({
+              id: item.rawText ?? item.sourceEventType
+            }))
+          };
+        },
+        async projectConversationItems(input: {
+          conversationItemIds: string[];
+        }) {
+          projected.push(...input.conversationItemIds);
+          return {};
+        },
+        finalizeConversationSourceArtifact: vi.fn(async () => ({})),
+        finalizeConversationSourceSet: vi.fn(async () => ({}))
+      };
+      const capture = () =>
+        processClaudeTranscriptSignal(
+          client as unknown as MemoryApiClient,
+          state,
+          {
+            sourceSessionId,
+            transcriptPath,
+            cwd: "/tmp/project",
+            hookEventName
+          },
+          {
+            CLAUDE_CONFIG_DIR: claudeHome,
+            MEMORY_CLAUDE_SOURCE_SET_QUIET_MS: "25"
+          }
+        );
+
+      await expect(capture()).resolves.toBe("waiting");
+      expect(projected).toEqual(["First message"]);
+      expect(state.cursors).toMatchObject({ [cursorKey]: { messageCount: 1 } });
+      expect(artifact.providerCursorOffset).toBe(Buffer.byteLength(firstLine));
+      expect(client.finalizeConversationSourceSet).not.toHaveBeenCalled();
+
+      fs.appendFileSync(transcriptPath, "\n");
+      await expect(capture()).resolves.toBe("complete");
+      expect(state.cursors).toMatchObject({ [cursorKey]: { messageCount: 2 } });
+      expect(artifact.providerCursorOffset).toBe(
+        fs.statSync(transcriptPath).size
+      );
+      if (hookEventName === "SessionEnd") {
+        expect(projected).toEqual([
+          "First message",
+          "Second message",
+          "turn_completed"
+        ]);
+        expect(client.finalizeConversationSourceSet).toHaveBeenCalledTimes(1);
+      } else {
+        await capture();
+        expect(projected).toEqual(["First message", "Second message"]);
+      }
+    }
+  );
+
   it("waits for the provider transcript timestamp instead of inventing one", async () => {
     const { claudeHome, sourceSessionId, transcriptPath } = fixture();
     const transcriptId = randomUUID();
