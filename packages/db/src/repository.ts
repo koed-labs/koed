@@ -5312,14 +5312,32 @@ export const createMemorySourceRepository = (
             )
             and ci.owner_user_id = $1
             and pds_session_recall_ready(ci.session_id)
+        ), pending_historical_sessions as (
+          select distinct session_id, visibility
+          from pending_items
+          where projection_work_class = 'historical_import_backfill'
+            and session_id is not null
+        ), historical_admissions as (
+          -- The first page still sets priority after Projection processes it.
+          select history.session_id, history.visibility,
+            min(history.import_observed_at) as first_admission_at
+          from pending_historical_sessions pending
+          join conversation_items history
+            on history.session_id = pending.session_id
+            and history.visibility = pending.visibility
+            and history.owner_user_id = $1
+          where history.import_observed_at is not null
+            and history.memory_excluded_at is null
+            and history.personal_deleted_at is null
+          group by history.session_id, history.visibility
         ), ordered_items as (
           select
-            *,
+            pending_items.*,
             case when projection_work_class = 'historical_import_backfill'
-              then min(import_observed_at) over (
+              then coalesce(historical_admissions.first_admission_at, min(import_observed_at) over (
                 partition by boundary_session, boundary_thread,
                   boundary_project, projection_work_class
-              )
+              ))
             end as historical_admission_at,
             coalesce(sum(is_turn_complete_signal::integer) over (
               partition by boundary_session, boundary_thread,
@@ -5328,6 +5346,7 @@ export const createMemorySourceRepository = (
               rows between unbounded preceding and 1 preceding
             ), 0) as completed_scope_segment
           from pending_items
+          left join historical_admissions using (session_id, visibility)
         ), scoped_items as (
           select
             *,

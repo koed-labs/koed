@@ -30462,15 +30462,14 @@ describeDb("memory repository visibility", () => {
     const actor = { userId: user.id };
     const add = async (
       name: string,
-      importObservedAt: string,
-      days: number[]
+      pages: readonly [day: number, importObservedAt: string][]
     ) => {
       const session = await repo.createCapturedSession(actor, {
         externalSessionId: `history-order-${randomUUID()}`,
         sourceRuntime: "codex"
       });
       const rows = await repo.createConversationItems(actor, {
-        items: days.map((day) => {
+        items: pages.map(([day, importObservedAt]) => {
           const text = `${name} day ${day}`;
           return {
             sessionId: session.id,
@@ -30495,8 +30494,11 @@ describeDb("memory repository visibility", () => {
       });
       return rows.map((row) => row.id);
     };
-    const recent = await add("recent", "2026-08-25T01:00:00.000Z", [22, 21]);
-    const older = await add("older", "2026-08-25T01:01:00.000Z", [10]);
+    const recent = await add("recent", [
+      [22, "2026-08-25T01:02:00.000Z"],
+      [21, "2026-08-25T01:00:00.000Z"]
+    ]);
+    const older = await add("older", [[10, "2026-08-25T01:01:00.000Z"]]);
     await pool.query(
       "update conversation_items set projection_work_class = 'historical_import_backfill' where owner_user_id = $1",
       [actor.userId]

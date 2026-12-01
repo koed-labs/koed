@@ -307,8 +307,9 @@ retry leaves the other clients free to import.
 Koed appends up to one page of records to the Conversation Source Journal
 before it picks the next batch. A single record can exceed the page size up to
 the limit for one source record. For pending historical work, Projection
-prefers Conversations that entered import first. Within a Conversation, it
-processes turns in source order.
+uses the first import time for each Conversation. That time still sets the
+order after Projection processes the first page. Within a Conversation,
+Projection processes turns in source order.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a
