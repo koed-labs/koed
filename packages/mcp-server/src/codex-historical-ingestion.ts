@@ -1013,7 +1013,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
             diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
           };
         }
-        const { artifact } = prefix;
+        const { artifact, providerOffsetBefore } = prefix;
         currentSelection = {
           ...currentSelection,
           artifactId: artifact.id,
@@ -1022,7 +1022,10 @@ export const createCodexHistoricalProviderAdapter = (input: {
         };
         if (artifact.providerCursorOffset < artifact.liveStartOffset) {
           return {
-            state: "progress",
+            state:
+              artifact.providerCursorOffset > providerOffsetBefore
+                ? "progress"
+                : "waiting",
             selection: currentSelection,
             ...(runId ? { runId } : {})
           };

@@ -1798,6 +1798,70 @@ class FakeHistoricalSourceClient {
 }
 
 describe("restarting Codex historical import between journal pages", () => {
+  it("lets Pi import while a newer Codex prefix cannot append a complete record", async () => {
+    const koedHome = temporaryDirectory();
+    const batchScheduler = createHistoricalBatchScheduler();
+    const latestActivityAt = "2026-08-17T00:00:00.000Z";
+    const client = new FakeHistoricalSourceClient();
+    const journal = vi
+      .spyOn(codexJournal, "journalCodexHistoricalPrefix")
+      .mockResolvedValue({
+        artifact: {
+          id: "partial-journal",
+          liveStartOffset: 100,
+          liveStartLine: 2,
+          providerCursorOffset: 40
+        } as codexJournal.ConversationSourceArtifact,
+        providerOffsetBefore: 40
+      });
+    const codex = startHistoricalIngestionCoordinator({
+      koedHome,
+      batchScheduler,
+      retryMs: 60_000,
+      now: () => new Date(latestActivityAt),
+      adapter: createCodexHistoricalProviderAdapter({
+        client: client as unknown as MemoryApiClient
+      })
+    });
+    const importPi: HistoricalProviderAdapter<string>["processNextBatch"] =
+      async ({ selection }) => ({ state: "completed", selection });
+    const pi = startHistoricalIngestionCoordinator({
+      koedHome,
+      batchScheduler,
+      retryMs: 60_000,
+      adapter: {
+        aiClient: "pi",
+        candidateId: (id: string) => id,
+        selectCandidates: () => [
+          {
+            aiClient: "pi",
+            candidateId: "older-pi",
+            latestActivityAt: "2026-08-16T00:00:00.000Z",
+            frontierOffset: 100,
+            frontierLine: 2
+          }
+        ],
+        processNextBatch: importPi
+      }
+    });
+    try {
+      codex.offerCandidates([
+        candidate({ id: "newer-codex", latestActivityAt })
+      ]);
+      pi.offerCandidates(["older-pi"]);
+      await vi.waitFor(() =>
+        expect(pi.selectionFor("older-pi")?.terminalState).toBe("completed")
+      );
+      expect(codex.snapshot().progress?.lastBatchState).toBe("waiting");
+      expect(codex.selectionFor("newer-codex")?.artifactId).toBe(
+        "partial-journal"
+      );
+      expect(journal).toHaveBeenCalledTimes(1);
+    } finally {
+      await Promise.all([codex.stop(), pi.stop()]);
+    }
+  });
+
   it.each([false, true])(
     "resumes the frozen range with an existing import source: %s",
     async (alreadyRegistered) => {
