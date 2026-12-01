@@ -30455,67 +30455,81 @@ describeDb("memory repository visibility", () => {
     );
   });
 
-  it("projects admitted historical Conversations in import order and their turns in source order", async () => {
-    const user = await repo.createUser({
-      email: `history-order-${randomUUID()}@example.com`
-    });
-    const actor = { userId: user.id };
-    const add = async (
-      name: string,
-      pages: readonly [day: number, importObservedAt: string][]
-    ) => {
-      const session = await repo.createCapturedSession(actor, {
-        externalSessionId: `history-order-${randomUUID()}`,
-        sourceRuntime: "codex"
+  it.each([false, true])(
+    "projects admitted historical Conversations in import order and their turns in source order (tied timestamps: %s)",
+    async (tiedTimestamps) => {
+      const user = await repo.createUser({
+        email: `history-order-${randomUUID()}@example.com`
       });
-      const rows = await repo.createConversationItems(actor, {
-        items: pages.map(([day, importObservedAt]) => {
-          const text = `${name} day ${day}`;
-          return {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            externalTurnId: `turn-${day}`,
-            sourceRecordType: "app_server_notification",
-            sourceEventType: "item/completed",
-            eventTime: `2026-08-${day}T00:00:00.000Z`,
-            importObservedAt,
-            rawJson: {
-              method: "item/completed",
-              params: { item: { type: "userMessage", text } }
-            },
-            rawText: text,
-            sourceHash: randomUUID(),
-            idempotencyKey: randomUUID(),
-            metadata: { transcriptType: "user_message" }
-          };
-        })
-      });
-      return rows.map((row) => row.id);
-    };
-    const recent = await add("recent", [
-      [22, "2026-08-25T01:02:00.000Z"],
-      [21, "2026-08-25T01:00:00.000Z"]
-    ]);
-    const older = await add("older", [[10, "2026-08-25T01:01:00.000Z"]]);
-    await pool.query(
-      "update conversation_items set projection_work_class = 'historical_import_backfill' where owner_user_id = $1",
-      [actor.userId]
-    );
-
-    for (const expected of [recent[1], recent[0], older[0]]) {
-      await repo.projectPendingConversationItems(actor, {
-        workClass: "historical_import_backfill",
-        limit: 1
-      });
-      const result = await pool.query<{ projection_status: string }>(
-        "select projection_status from conversation_items where id = $1",
-        [expected]
+      const actor = { userId: user.id };
+      const add = async (
+        name: string,
+        pages: readonly [day: number, importObservedAt: string][]
+      ) => {
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId: `history-order-${randomUUID()}`,
+          sourceRuntime: "codex"
+        });
+        const rows = await repo.createConversationItems(actor, {
+          items: pages.map(([day, importObservedAt]) => {
+            const text = `${name} day ${day}`;
+            return {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              externalTurnId: `turn-${day}`,
+              sourceRecordType: "app_server_notification",
+              sourceEventType: "item/completed",
+              eventTime: `2026-08-${tiedTimestamps ? 21 : day}T00:00:00.000Z`,
+              importObservedAt,
+              rawJson: {
+                method: "item/completed",
+                params: { item: { type: "userMessage", text } }
+              },
+              rawText: text,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: "user_message" }
+            };
+          })
+        });
+        return rows.map((row) => row.id);
+      };
+      const recent = await add("recent", [
+        [22, "2026-08-25T01:02:00.000Z"],
+        [21, "2026-08-25T01:00:00.000Z"]
+      ]);
+      const older = await add("older", [[10, "2026-08-25T01:01:00.000Z"]]);
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill' where owner_user_id = $1",
+        [actor.userId]
       );
-      expect(result.rows[0]?.projection_status).toBe("projected");
+
+      const recentSourceOrder = tiedTimestamps
+        ? [...recent].sort().reverse()
+        : [...recent].reverse();
+      if (tiedTimestamps) {
+        // Make UUID order disagree with source order every time.
+        await pool.query(
+          "update conversation_items set source_sequence = array_position($1::uuid[], id) where id = any($1::uuid[])",
+          [recentSourceOrder]
+        );
+      }
+
+      for (const expected of [...recentSourceOrder, older[0]]) {
+        await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit: 1
+        });
+        const result = await pool.query<{ projection_status: string }>(
+          "select projection_status from conversation_items where id = $1",
+          [expected]
+        );
+        expect(result.rows[0]?.projection_status).toBe("projected");
+      }
     }
-  });
+  );
 
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({

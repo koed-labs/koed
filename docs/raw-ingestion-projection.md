@@ -309,7 +309,8 @@ before it picks the next batch. A single record can exceed the page size up to
 the limit for one source record. For pending historical work, Projection
 uses the first import time for each Conversation. That time still sets the
 order after Projection processes the first page. Within a Conversation,
-Projection processes turns in source order.
+Projection processes turns in source order. When turns share a timestamp,
+Projection uses their recorded sequence.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a

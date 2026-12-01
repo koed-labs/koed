@@ -5409,6 +5409,7 @@ export const createMemorySourceRepository = (
             projection_work_class,
             min(historical_admission_at) as historical_admission_at,
             min(boundary_order_at) as oldest_at,
+            min(source_sequence) as first_source_sequence,
             min(id::text) as oldest_id,
             count(*) as row_count,
             -- An earlier pass left every row waiting for an agent seal, and
@@ -5446,6 +5447,15 @@ export const createMemorySourceRepository = (
               end,
               historical_admission_at asc nulls last,
               oldest_at asc,
+              -- Source positions are local to a transcript scope.
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_session end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_thread end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_project end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then first_source_sequence end asc nulls last,
               oldest_id asc
           )
         ), first_actionable_unit as materialized (
