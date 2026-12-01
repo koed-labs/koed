@@ -355,6 +355,8 @@ const moveNewSourceToImporting = async (
 // can resume.
 const UNIMPORTABLE_RECORD_CODES = new Set([
   CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
+  CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+  CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
   "historical_import_journal_range_invalid",
   "historical_import_journal_range_too_many_items",
   "claude_historical_record_exceeds_batch_limit",
@@ -442,6 +444,15 @@ export const importSelectedClaudeHistory = async (input: {
     for (const [artifactIndex, artifact] of artifacts.entries()) {
       let source = await lookupHistoricalSource(input.client, artifact.id);
       const resumed = source !== null;
+      const registrationFailure = artifact.registrationFailureReason;
+      const invalidFrontier =
+        registrationFailure === CLAUDE_HISTORICAL_FRONTIER_CONFLICT ||
+        registrationFailure === CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED;
+      if (!source && invalidFrontier) {
+        if (isPrimaryComponent(artifact)) primarySkipped = true;
+        diagnosticCodes.push(registrationFailure);
+        continue;
+      }
       if (!source) {
         const create = async () =>
           input.client.createHistoricalImportSource({
@@ -468,7 +479,7 @@ export const importSelectedClaudeHistory = async (input: {
           "claude_historical_source_missing"
         );
       }
-      if (!resumed || artifact.registrationFailureReason)
+      if (!resumed || (registrationFailure && !invalidFrontier))
         source = await moveNewSourceToImporting(input.client, source);
       runIds.add(source.runId);
       if (source.state === "completed") {
@@ -488,8 +499,11 @@ export const importSelectedClaudeHistory = async (input: {
         isUnimportableRecordCode(source.failureReason)
       )
         skipCode = source.failureReason;
-      if (source.state === "importing")
-        skipCode = artifact.registrationFailureReason;
+      if (
+        source.state === "importing" ||
+        (invalidFrontier && source.state !== "skipped")
+      )
+        skipCode = registrationFailure;
       let imported:
         | Awaited<ReturnType<typeof importClaudeHistoricalSource>>
         | undefined;
@@ -521,6 +535,9 @@ export const importSelectedClaudeHistory = async (input: {
         diagnosticCodes.push(skipCode);
       }
       if (source.state === "skipped" || skipCode) {
+        if (!skipCode && isUnimportableRecordCode(source.failureReason)) {
+          diagnosticCodes.push(source.failureReason);
+        }
         if (isPrimaryComponent(artifact)) primarySkipped = true;
         results.push({
           sourceComponentId: artifact.sourceComponentId,
@@ -746,7 +763,9 @@ const componentFrontiersFromSelection = async (
         artifact.liveStartOffset < 0 ||
         artifact.liveStartOffset > component.frontierOffset
       ) {
-        throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
+        // Registration records the failure against this artifact and checks
+        // whether an existing import source still needs to be closed.
+        return component;
       }
       const transcriptPath =
         component.componentId === "main"
@@ -829,75 +848,60 @@ export const createClaudeHistoricalProviderAdapter = (input: {
       ) {
         return { state: "waiting", selection, ...(runId ? { runId } : {}) };
       }
-      try {
-        const componentFrontiers = await componentFrontiersFromSelection(
-          input.client,
-          selection,
-          candidate
-        );
-        const mainFrontier = componentFrontiers.find(
-          (component) => component.componentId === "main"
-        );
-        const currentSelection = {
-          ...selection,
-          ...(mainFrontier
-            ? {
-                frontierOffset: mainFrontier.frontierOffset,
-                frontierLine: mainFrontier.frontierLine
-              }
-            : {}),
-          adapterState: {
-            ...selection.adapterState,
-            componentFrontiers
-          }
-        };
-        const result = await importSelectedClaudeHistory({
-          client: input.client,
-          sourceSessionIds: [candidate.sourceSessionId],
-          ...(runId ? { runId } : {}),
-          env,
-          maxBatches: 1,
-          componentFrontiersBySession: {
-            [candidate.sourceSessionId]: componentFrontiers
-          },
-          maxJournalBytesPerPass
-        });
-        const activeRunId =
-          typeof result.runId === "string" ? result.runId : runId;
-        const diagnosticCode = Array.isArray(result.diagnosticCodes)
-          ? result.diagnosticCodes.find(
-              (code): code is string => typeof code === "string"
-            )
-          : undefined;
-        return {
-          // Like Codex and Pi, a source awaiting completion stays nonterminal
-          // without rescheduling the pass immediately.
-          state:
-            result.primarySkipped === true
-              ? "skipped"
-              : result.completed === true
-                ? "completed"
-                : result.completionPending === true
-                  ? "source_exhausted"
-                  : "progress",
-          selection: currentSelection,
-          ...(activeRunId ? { runId: activeRunId } : {}),
-          ...(diagnosticCode ? { diagnosticCode } : {})
-        };
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          (error.message !== CLAUDE_HISTORICAL_FRONTIER_CONFLICT &&
-            error.message !== CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED)
-        )
-          throw error;
-        return {
-          state: "skipped",
-          selection,
-          ...(runId ? { runId } : {}),
-          diagnosticCode: error.message
-        };
-      }
+      const componentFrontiers = await componentFrontiersFromSelection(
+        input.client,
+        selection,
+        candidate
+      );
+      const mainFrontier = componentFrontiers.find(
+        (component) => component.componentId === "main"
+      );
+      const currentSelection = {
+        ...selection,
+        ...(mainFrontier
+          ? {
+              frontierOffset: mainFrontier.frontierOffset,
+              frontierLine: mainFrontier.frontierLine
+            }
+          : {}),
+        adapterState: {
+          ...selection.adapterState,
+          componentFrontiers
+        }
+      };
+      const result = await importSelectedClaudeHistory({
+        client: input.client,
+        sourceSessionIds: [candidate.sourceSessionId],
+        ...(runId ? { runId } : {}),
+        env,
+        maxBatches: 1,
+        componentFrontiersBySession: {
+          [candidate.sourceSessionId]: componentFrontiers
+        },
+        maxJournalBytesPerPass
+      });
+      const activeRunId =
+        typeof result.runId === "string" ? result.runId : runId;
+      const diagnosticCode = Array.isArray(result.diagnosticCodes)
+        ? result.diagnosticCodes.find(
+            (code): code is string => typeof code === "string"
+          )
+        : undefined;
+      return {
+        // Like Codex and Pi, a source awaiting completion stays nonterminal
+        // without rescheduling the pass immediately.
+        state:
+          result.primarySkipped === true
+            ? "skipped"
+            : result.completed === true
+              ? "completed"
+              : result.completionPending === true
+                ? "source_exhausted"
+                : "progress",
+        selection: currentSelection,
+        ...(activeRunId ? { runId: activeRunId } : {}),
+        ...(diagnosticCode ? { diagnosticCode } : {})
+      };
     },
     completeRun: (runId) => completeAutomaticHistoricalRun(input.client, runId)
   };

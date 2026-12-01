@@ -158,9 +158,17 @@ export const CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED =
 export const CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE =
   "claude_transcript_record_too_large";
 
-class ClaudeTranscriptRecordTooLargeError extends Error {
-  constructor(readonly artifact: SourceArtifact) {
-    super(CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE);
+type ClaudeHistoricalRegistrationFailure =
+  | typeof CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+  | typeof CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED
+  | typeof CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+
+class ClaudeHistoricalRegistrationError extends Error {
+  constructor(
+    readonly diagnosticCode: ClaudeHistoricalRegistrationFailure,
+    readonly artifact: SourceArtifact
+  ) {
+    super(diagnosticCode);
   }
 }
 
@@ -338,16 +346,25 @@ export const journalClaudeTranscript = async (input: {
       frontier < 0 ||
       frontier > file.size
     ) {
-      throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+        artifact
+      );
     }
     if (
       newlineTerminatedTranscriptBoundary(input.transcriptPath, frontier) !==
       frontier
     ) {
-      throw new Error(CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED);
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
+        artifact
+      );
     }
     if (frontier > completeBoundary)
-      throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+        artifact
+      );
     completeBoundary = frontier;
   }
   while (artifact.providerCursorOffset < completeBoundary) {
@@ -358,7 +375,11 @@ export const journalClaudeTranscript = async (input: {
       completeBoundary,
       input.maxAppendBytes
     );
-    if (!bytes) throw new ClaudeTranscriptRecordTooLargeError(artifact);
+    if (!bytes)
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
+        artifact
+      );
     if (bytes.length === 0 || bytes.at(-1) !== 0x0a) {
       throw new Error("claude_journal_segment_incomplete");
     }
@@ -387,7 +408,7 @@ export const journalClaudeTranscript = async (input: {
 type RegisteredClaudeHistoricalSource = SourceArtifact & {
   sourceComponentId: string;
   registrationFrontierOffset: number;
-  registrationFailureReason?: typeof CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+  registrationFailureReason?: ClaudeHistoricalRegistrationFailure;
 };
 
 export const registerClaudeHistoricalTranscriptSources = async (
@@ -478,8 +499,8 @@ export const registerClaudeHistoricalTranscriptSources = async (
           }
         : {})
     }).catch((error: unknown) => {
-      if (!(error instanceof ClaudeTranscriptRecordTooLargeError)) throw error;
-      registrationFailureReason = CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+      if (!(error instanceof ClaudeHistoricalRegistrationError)) throw error;
+      registrationFailureReason = error.diagnosticCode;
       return error.artifact;
     });
     if (

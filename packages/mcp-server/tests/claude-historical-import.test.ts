@@ -36,15 +36,27 @@ describe("Claude historical import", () => {
       frontierOffset: 100,
       frontierLine: 1
     }));
-    watcherMocks.discover.mockResolvedValueOnce([candidates[1]]);
-    watcherMocks.register.mockResolvedValueOnce([
-      {
-        id: "next-artifact",
-        sourceComponentId: "main",
-        providerCursorOffset: 100,
-        registrationFrontierOffset: 100
-      }
-    ]);
+    watcherMocks.discover
+      .mockResolvedValueOnce([candidates[0]])
+      .mockResolvedValueOnce([candidates[1]]);
+    watcherMocks.register
+      .mockResolvedValueOnce([
+        {
+          id: "conflict-artifact",
+          sourceComponentId: "main",
+          providerCursorOffset: 200,
+          registrationFrontierOffset: 200,
+          registrationFailureReason: "claude_historical_frontier_conflict"
+        }
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "next-artifact",
+          sourceComponentId: "main",
+          providerCursorOffset: 100,
+          registrationFrontierOffset: 100
+        }
+      ]);
     const client = {
       effectiveCapturePolicy: async () => ({
         policy: {
@@ -54,9 +66,13 @@ describe("Claude historical import", () => {
         }
       }),
       historicalImportAdmission: async () => ({ admitted: true }),
-      lookupHistoricalImportSource: async () => ({
-        source: { id: "next-source", runId: "run", state: "completed" }
-      }),
+      lookupHistoricalImportSource: async (artifactId: string) => {
+        if (artifactId === "conflict-artifact")
+          throw new MemoryApiError("not found", { status: 404 });
+        return {
+          source: { id: "next-source", runId: "run", state: "completed" }
+        };
+      },
       transitionHistoricalImportRun: async () => ({ run: { id: "run" } }),
       lookupConversationSourceArtifact: vi.fn(
         async ({ externalSessionId }: { externalSessionId: string }) => {

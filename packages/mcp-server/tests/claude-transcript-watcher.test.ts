@@ -56,6 +56,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
 
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { processClaudeTranscriptSignal } from "../src/claude-transcript-capture.js";
+import { createClaudeHistoricalProviderAdapter } from "../src/claude-historical-import.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 import { discoverClaudeTranscriptSignals } from "../src/claude-transcript-discovery.js";
 import { registerClaudeHistoricalTranscriptSources } from "../src/claude-transcript-source.js";
 import { startClaudeTranscriptWatcher } from "../src/claude-transcript-watcher.js";
@@ -264,10 +266,12 @@ describe("Claude transcript watcher", () => {
           providerCursorOffset: 0,
           liveStartOffset: savedMain
         });
-        await expect(register()).rejects.toThrow(
-          "claude_historical_frontier_unterminated"
-        );
-        expect(appended).toEqual(["main"]);
+        const resumed = await register();
+        expect(resumed[0]).toMatchObject({
+          sourceComponentId: "main",
+          registrationFailureReason: "claude_historical_frontier_unterminated"
+        });
+        expect(appended).toEqual(["main", `subagent.${agentId}`]);
       }
     }
   );
@@ -350,6 +354,198 @@ describe("Claude transcript watcher", () => {
 
     expect(registered[0]?.registrationFrontierOffset).toBe(activationFrontier);
     expect(appendConversationSourceSegment).not.toHaveBeenCalled();
+  });
+
+  it("settles an existing Claude source with an invalid CRLF boundary after restart", async () => {
+    const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();
+    const nextId = randomUUID();
+    const nextPath = path.join(path.dirname(transcriptPath), `${nextId}.jsonl`);
+    const record = (sessionId: string, timestamp: string) =>
+      `${JSON.stringify({
+        sessionId,
+        uuid: randomUUID(),
+        type: "user",
+        cwd: "/tmp/project",
+        timestamp
+      })}\r\n`;
+    const timestamp = "2026-08-17T00:00:00.000Z";
+    const earlier = record(sourceSessionId, "2026-08-16T00:00:00.000Z");
+    const original = earlier + record(sourceSessionId, timestamp);
+    const next = record(nextId, "2026-08-15T00:00:00.000Z");
+    fs.writeFileSync(transcriptPath, original);
+    fs.writeFileSync(nextPath, next);
+    const koedHome = path.join(root, "koed");
+    const stateDir = path.join(koedHome, "state");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const statePath = path.join(stateDir, "claude-historical-ingestion.json");
+    const entries = [
+      {
+        candidateId: sourceSessionId,
+        artifactId: "original",
+        sourceId: "first-source",
+        bytes: original,
+        frontierOffset: Buffer.byteLength(earlier) - 1,
+        frontierLine: 1,
+        lines: 2,
+        latestActivityAt: timestamp,
+        state: "importing",
+        failureReason: null as string | null
+      },
+      {
+        candidateId: nextId,
+        artifactId: "next",
+        sourceId: "next-source",
+        bytes: next,
+        frontierOffset: Buffer.byteLength(next),
+        frontierLine: 1,
+        lines: 1,
+        latestActivityAt: "2026-08-15T00:00:00.000Z",
+        state: "completed",
+        failureReason: null as string | null
+      }
+    ];
+    const runId = randomUUID();
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        runId,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections: entries.map(
+          ({
+            candidateId,
+            frontierOffset,
+            frontierLine,
+            latestActivityAt
+          }) => ({
+            aiClient: "claude",
+            candidateId,
+            frontierOffset,
+            frontierLine,
+            latestActivityAt
+          })
+        )
+      })
+    );
+    let interruptSkip = true;
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: { visibility: "personal", captureState: "enabled" }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupConversationSourceArtifact: async ({
+        externalSessionId
+      }: {
+        externalSessionId: string;
+      }) => {
+        const entry = entries.find(
+          (entry) => entry.candidateId === externalSessionId
+        )!;
+        return {
+          artifact: {
+            id: entry.artifactId,
+            providerCursorOffset: Buffer.byteLength(entry.bytes),
+            providerCursorLine: entry.lines,
+            journalStartOffset: 0,
+            liveStartOffset: entry.frontierOffset,
+            liveStartLine: entry.frontierLine
+          }
+        };
+      },
+      listConversationSourceSegments: async (artifactId: string) => {
+        const entry = entries.find((entry) => entry.artifactId === artifactId)!;
+        return {
+          segments: [
+            {
+              sourceStartOffset: 0,
+              sourceEndOffset: Buffer.byteLength(entry.bytes),
+              plaintextSize: Buffer.byteLength(entry.bytes),
+              plaintextDigest: createHash("sha256")
+                .update(entry.bytes)
+                .digest("hex")
+            }
+          ]
+        };
+      },
+      lookupHistoricalImportSource: async (artifactId: string) => {
+        const entry = entries.find((entry) => entry.artifactId === artifactId)!;
+        return {
+          source: {
+            id: entry.sourceId,
+            runId,
+            state: entry.state,
+            failureReason: entry.failureReason
+          }
+        };
+      },
+      transitionHistoricalImportSource: async (
+        sourceId: string,
+        input: { expectedState: string; state: string; failureReason?: string }
+      ) => {
+        const entry = entries.find((entry) => entry.sourceId === sourceId)!;
+        expect(entry.state).toBe(input.expectedState);
+        if (input.state === "skipped" && interruptSkip)
+          throw new Error("interrupted skip");
+        entry.state = input.state;
+        entry.failureReason = input.failureReason ?? null;
+        return {
+          source: {
+            id: entry.sourceId,
+            runId,
+            state: entry.state,
+            failureReason: entry.failureReason
+          }
+        };
+      },
+      transitionHistoricalImportRun: vi.fn(async () => {
+        expect(entries.map(({ state }) => state)).toEqual([
+          "skipped",
+          "completed"
+        ]);
+      })
+    };
+    const start = () =>
+      startHistoricalIngestionCoordinator({
+        adapter: createClaudeHistoricalProviderAdapter({
+          client: client as unknown as MemoryApiClient,
+          env: { CLAUDE_CONFIG_DIR: claudeHome, KOED_HOME: koedHome }
+        }),
+        koedHome,
+        retryMs: 60_000
+      });
+    const initial = start();
+    try {
+      await vi.waitFor(() => expect(entries[0]?.state).toBe("failed"));
+      expect(
+        initial.selectionFor(sourceSessionId)?.terminalState
+      ).toBeUndefined();
+      expect(client.transitionHistoricalImportRun).not.toHaveBeenCalled();
+    } finally {
+      await initial.stop();
+    }
+    interruptSkip = false;
+    const resumed = start();
+    try {
+      await vi.waitFor(() =>
+        expect(resumed.snapshot().runCompleted).toBe(true)
+      );
+      expect(resumed.selectionFor(sourceSessionId)?.terminalState).toBe(
+        "skipped"
+      );
+      expect(resumed.selectionFor(nextId)?.terminalState).toBe("completed");
+      expect(entries[0]?.failureReason).toBe(
+        "claude_historical_frontier_unterminated"
+      );
+      expect(
+        client.transitionHistoricalImportRun
+      ).toHaveBeenCalledExactlyOnceWith(runId, {
+        expectedState: "importing",
+        state: "completed"
+      });
+    } finally {
+      await resumed.stop();
+    }
   });
 
   it("retains failed signal work and converges after a transient API outage", async () => {
