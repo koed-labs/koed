@@ -482,15 +482,24 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
   });
 
   it.each([
-    ["historical import", false, undefined],
-    ["live capture first", true, undefined],
-    ["different session", false, { sessionId: randomUUID() }],
-    ["subagent", false, { agentId: "delegated-agent" }],
-    ["parent agent", false, { parentAgentId: "parent-agent" }],
-    ["non-root record", false, { parentUuid: "prior-turn" }]
+    ["historical import", false, {}, true],
+    ["live capture first", true, {}, true],
+    ["whole seconds", false, { timestamp: "2026-08-01T10:20:30Z" }, true],
+    [
+      "offset timestamp",
+      false,
+      { timestamp: "2026-08-01T06:20:30-04:00" },
+      true
+    ],
+    ["impossible date", false, { timestamp: "2026-02-30T10:20:30Z" }, false],
+    ["different instant", false, { timestamp: "2026-08-01T10:20:31Z" }, false],
+    ["different session", false, { sessionId: randomUUID() }, false],
+    ["subagent", false, { agentId: "delegated-agent" }, false],
+    ["parent agent", false, { parentAgentId: "parent-agent" }, false],
+    ["non-root record", false, { parentUuid: "prior-turn" }, false]
   ] as const)(
     "uses committed Claude start evidence (%s)",
-    async (_name, capturedLiveFirst, invalidStart) => {
+    async (_name, capturedLiveFirst, rawStart, eligible) => {
       const repo = createMemorySourceRepository(pool, options);
       const actor = {
         userId: (
@@ -498,7 +507,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         ).id
       };
       const externalSessionId = randomUUID();
-      const nativeStart = "2026-08-01T10:20:30.456Z";
+      const nativeStart = "2026-08-01T10:20:30.000Z";
       const importedAt = "2026-08-06T00:00:00.000Z";
       const session = await repo.createCapturedSession(actor, {
         externalSessionId,
@@ -582,7 +591,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         rawJson: {
           sourceRecord: {
             ...firstUserItem.rawJson.sourceRecord,
-            ...invalidStart
+            ...rawStart
           }
         }
       };
@@ -620,7 +629,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
        values ($1, 'canonical_historical', 6, 100)`,
         [artifactId]
       );
-      if (invalidStart) {
+      if (!eligible) {
         expect(await evidence()).toMatchObject({
           firstConversationAt: null,
           gitInferenceEligibility: false
@@ -632,7 +641,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         importSourceId,
         deploymentId: "deployment",
         deviceId: "device",
-        startedAt: "2026-08-01T10:20:30.456000Z"
+        startedAt: "2026-08-01T10:20:30.000000Z"
       };
       expect(await evidence()).toMatchObject({
         firstConversationAt: nativeStart,

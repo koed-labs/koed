@@ -33,13 +33,17 @@ export const personalGitInferenceEvidenceJoins = `
         and jsonb_typeof(o.raw_json #> '{sourceRecord,parentAgentId}') is distinct from 'string'
         and coalesce(o.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
         and o.raw_json #>> '{sourceRecord,cwd}' = s.cwd
-        and o.raw_json #>> '{sourceRecord,timestamp}' =
-          to_char(o.event_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+        and (case
+          when raw.timestamp ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+            and pg_input_is_valid(raw.timestamp, 'timestamp with time zone')
+          then raw.timestamp::timestamptz
+        end) = o.event_time
         then o.event_time end as started_at
       from conversation_item_observations o
       left join conversation_items i on i.id = o.conversation_item_id
         and i.owner_user_id = o.owner_user_id and i.session_id = o.session_id
         and i.visibility = o.visibility
+      cross join lateral (select o.raw_json #>> '{sourceRecord,timestamp}' as timestamp) raw
       where a.source_kind = 'claude-code' and h.id is not null
         and o.owner_user_id = s.owner_user_id and o.session_id = s.id
         and o.visibility = 'personal'
