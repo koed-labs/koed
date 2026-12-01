@@ -373,8 +373,10 @@ logged. The same applies when the Codex parser refuses a record that contradicts
 the state the batch resumed from: `codex_transcript_invalid_ordinal`,
 `codex_transcript_history_mode_changed`, or
 `codex_transcript_history_boundary_changed`. Records the parser resolved before
-the refused one are imported first. Other errors, including other 400 responses and errors fetching
-source segments or content, propagate for retry.
+the refused one are imported first. If an interruption leaves the source in
+the failed state with one of these permanent failure reasons, the next pass
+finishes the skip. Other errors, including other 400 responses and errors
+fetching source segments or content, propagate for retry.
 
 Before each page,
 Koed compares cursor offset with bounded SHA-256 first/last prefix sentinels.
@@ -611,10 +613,21 @@ transport-chunk bytes before admission. Completed-turn segments remain atomic.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
-turn would block every later segment, even at the maximum caps. Runtime is
-an atomic-segment boundary rather than a strict wall-clock cancellation: Koed
-finishes an admitted segment, then yields before starting another segment after
-the deadline. Admission backlog counts exclude rows attached to invalidated or
+turn would block every later segment, even at the maximum caps. A segment that
+an earlier pass left waiting for an agent seal, with no rows added since, makes
+no progress. The first segment after it that can progress is admitted on the
+same terms, even when it exceeds a cap, so a turn that stays open does not
+block later work. Earlier waiting segments in the same Conversation thread
+are admitted with it, so a new user prompt can close them before it is
+processed. PostgreSQL computes the first actionable segment once per batch.
+The waiting segment is still checked on every pass, so it
+projects when its seal arrives or the turn goes stale. When a pass first marks
+a historical row as waiting, the Worker schedules a follow-up pass so later
+segments can progress in a quiet installation. Rows already marked as waiting
+do not schedule another pass. Runtime is
+an atomic-segment boundary. Koed finishes the current segment before yielding.
+If waiting segments use up the runtime budget, the first actionable segment
+still runs. Admission backlog counts exclude rows attached to invalidated or
 deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.
@@ -657,12 +670,17 @@ Transcript Watcher live cursor are separate
 transactional streams; neither can advance, rewind, or overwrite the other.
 Source growth is accepted, while truncation, rotation, sentinel-covered prefix
 mutation, and stale submissions fail visibly without changing either stream.
-A Claude historical import batch may instead name one complete record in a
-verified journal segment (`kind: "journal_range"`). The API reads that record
-from the Conversation Source Artifact, builds the same raw records the Local AI
-Runtime would have sent, and commits them with the parser state, counters, and
-historical checkpoint in the one batch transaction. The range must cover exactly
-one record; anything else is rejected without a write.
+A historical import batch may instead name a range of complete records in a
+verified journal segment (`kind: "journal_range"`), for records the Local AI
+Runtime cannot send as a batch. The API reads the range from the Conversation
+Source Artifact, builds the raw records with that AI Client's parser, and
+commits them with the parser state, counters, and historical checkpoint in the
+one batch transaction. A Claude Code or Pi range covers exactly one record. A
+Codex range covers the records that resolve together and carries their thread
+kind. It also carries the assistant message preference when a response item
+outside the range, which the importer's parser still holds back, decided how
+the assistant events in the range are stored. Anything else is rejected without
+a write.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only

@@ -995,6 +995,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 4,
           selected: null,
           clients: [
@@ -1073,6 +1074,7 @@ describe("Home", () => {
     warnings: [],
     ingestion: {
       active: true,
+      livePriority: false,
       finished: completed,
       selected: 10,
       clients: [
@@ -1553,6 +1555,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 1,
           selected: null,
           clients: [
@@ -1671,7 +1674,7 @@ describe("Home", () => {
     });
   });
 
-  it("repairs an AI Client from the Repair link under its keycap", async () => {
+  it("repairs an AI Client from the Repair pill under its keycap", async () => {
     const statusStore = new DesktopStatusStore();
     const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
     vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
@@ -1694,6 +1697,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 14,
           selected: 50,
           clients: [
@@ -1713,10 +1717,21 @@ describe("Home", () => {
     });
     // The keycap is the only place the problem is flagged.
     expect(container.querySelector(".v1-home-warnings")).toBeNull();
-    const repair = container.querySelector<HTMLButtonElement>(
-      '.v1-home-keycaps small button[aria-label="Repair Codex"]'
-    )!;
+    const pills = container.querySelectorAll(".v1-home-keycaps .v1-home-pill");
+    expect(pills).toHaveLength(1);
+    const repair = pills[0] as HTMLButtonElement;
+    expect(repair.getAttribute("aria-label")).toBe("Repair Codex");
+    // The pill names the action; the reason waits for hover or focus.
     expect(repair.textContent).toBe("Repair");
+    expect(repair.hasAttribute("title")).toBe(false);
+    const described = document.getElementById(
+      repair.getAttribute("aria-describedby")!
+    )!;
+    expect(described.hidden).toBe(true);
+    expect(described.textContent).toBe(
+      "Codex Koed integration points at a different Local AI Runtime."
+    );
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
     await act(async () => repair.click());
     expect(run).not.toHaveBeenCalled();
     const confirm = container.querySelector<HTMLButtonElement>(
@@ -1726,6 +1741,90 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
+  });
+
+  it("shows Capturing live in green while live capture has priority", async () => {
+    const view = (livePriority: boolean): HomeView => ({
+      kind: "projects",
+      warnings: [],
+      ingestion: {
+        active: true,
+        livePriority,
+        finished: 3,
+        selected: 50,
+        clients: [
+          {
+            id: "codex",
+            name: "Codex",
+            lifecycle: "waiting",
+            selected: 50,
+            completed: 3,
+            skipped: 0,
+            lastErrorCode: null,
+            stuck: false
+          }
+        ]
+      }
+    });
+    const chip = () =>
+      container.querySelector<HTMLButtonElement>(".v1-home-history-chip")!;
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(true)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    expect(chip().hasAttribute("data-live")).toBe(true);
+    await act(async () => chip().click());
+    expect(container.querySelector(".v1-home-history-live")?.textContent).toBe(
+      "New conversations are captured first. History continues when they are saved."
+    );
+
+    // A short gap between live bursts keeps the live state.
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
+  });
+
+  it("keeps an unrepairable client's reason out of its pill", async () => {
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      clients: [
+        {
+          id: "claude",
+          name: "Claude Code",
+          state: "attention",
+          repairable: false,
+          modelProblem: true,
+          label: "The transcript watcher stopped.",
+          version: null
+        }
+      ],
+      view: { kind: "projects", warnings: [] }
+    });
+    const pill = container.querySelector<HTMLElement>(
+      ".v1-home-keycaps .v1-home-pill"
+    )!;
+    expect(pill.tagName).toBe("SPAN");
+    expect(pill.textContent).toBe("Needs attention");
+    expect(pill.tabIndex).toBe(0);
+    expect(
+      document.getElementById(pill.getAttribute("aria-describedby")!)
+        ?.textContent
+    ).toBe("The transcript watcher stopped. Memory Model unavailable");
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
   });
 
   it("closes the warnings list on an outside click or Escape", async () => {

@@ -70,11 +70,19 @@ export interface KoedServerStartupStatus {
   privacyService: ComponentStatus;
   localAiRuntime: ComponentStatus;
   apiToken: ComponentStatus & { configured: boolean };
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
 }
 
 export interface KoedServerStatus {
   ok: boolean;
   state: ComponentState;
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
   lifecycle?: {
     state: "running" | "starting" | "stopped" | "unavailable";
     message: string;

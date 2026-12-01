@@ -1,3 +1,5 @@
+import { HISTORICAL_IMPORT_BATCH_MAX_ITEMS } from "@koed-labs/shared";
+
 import {
   discoverAllClaudeHistoricalTranscriptSignals,
   discoverClaudeHistoricalTranscriptSignals,
@@ -8,6 +10,7 @@ import {
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
+  CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   discoverClaudeHistoricalComponentCandidates,
   lookupClaudeArtifact,
   type ClaudeHistoricalComponentCandidate,
@@ -25,7 +28,8 @@ import {
   historicalCompletionOutcome,
   isHistoricalRunClosed,
   resolveAutomaticHistoricalJournalBatchBytes,
-  selectRecentHistoricalCandidates
+  selectRecentHistoricalCandidates,
+  skipAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import type {
   HistoricalCandidateSelection,
@@ -55,6 +59,7 @@ type HistoricalSource = {
   historicalCursorCurrentTurnId?: string;
   registrationFrontierOffset: number;
   state: string;
+  failureReason?: string | null;
 };
 
 type SourceSegment = {
@@ -79,7 +84,6 @@ const objectValue = <T>(
 
 // What one item batch may carry. The API refuses a larger one.
 const ITEM_BATCH_MAXIMUM_BYTES = 3_800_000;
-const ITEM_BATCH_MAXIMUM_ITEMS = 1_000;
 // A longer line is not parsed here at all; the API reads it from the journal.
 const UPLOADABLE_RECORD_MAXIMUM_BYTES = 3_500_000;
 
@@ -232,7 +236,7 @@ export const importClaudeHistoricalSource = async (input: {
               });
         const uploadable =
           parsed !== null &&
-          parsed.items.length <= ITEM_BATCH_MAXIMUM_ITEMS &&
+          parsed.items.length <= HISTORICAL_IMPORT_BATCH_MAX_ITEMS &&
           Buffer.byteLength(JSON.stringify(parsed.items), "utf8") <=
             ITEM_BATCH_MAXIMUM_BYTES;
         if (parsed && uploadable) {
@@ -343,6 +347,23 @@ const moveNewSourceToImporting = async (
   return current;
 };
 
+// Keep the older reasons too so a skip started before the journal fallback
+// can resume.
+const UNIMPORTABLE_RECORD_CODES = new Set([
+  CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
+  "historical_import_journal_range_invalid",
+  "historical_import_journal_range_too_many_items",
+  "claude_historical_record_exceeds_batch_limit",
+  "claude_historical_batch_payload_too_large"
+]);
+
+const isUnimportableRecordCode = (code: unknown): code is string =>
+  typeof code === "string" && UNIMPORTABLE_RECORD_CODES.has(code);
+
+const isPrimaryComponent = (artifact: {
+  sourceComponentId?: string;
+}): boolean => (artifact.sourceComponentId ?? "main") === "main";
+
 export const importSelectedClaudeHistory = async (input: {
   client: MemoryApiClient;
   sourceSessionIds: readonly string[];
@@ -380,6 +401,9 @@ export const importSelectedClaudeHistory = async (input: {
   const diagnosticCodes: string[] = [];
   // Raw import finished but a source completion was rejected for now.
   let completionPending = false;
+  // The main transcript could not be imported, so the Conversation is skipped
+  // once its other components are done.
+  let primarySkipped = false;
   let remainingBatches = input.maxBatches ?? Number.POSITIVE_INFINITY;
   let completed = true;
   signalLoop: for (const [signalIndex, signal] of signals.entries()) {
@@ -402,6 +426,7 @@ export const importSelectedClaudeHistory = async (input: {
     if (
       artifacts.some(
         (artifact) =>
+          !artifact.registrationFailureReason &&
           typeof artifact.providerCursorOffset === "number" &&
           typeof artifact.registrationFrontierOffset === "number" &&
           artifact.providerCursorOffset < artifact.registrationFrontierOffset
@@ -438,8 +463,9 @@ export const importSelectedClaudeHistory = async (input: {
           "source",
           "claude_historical_source_missing"
         );
-        source = await moveNewSourceToImporting(input.client, source);
       }
+      if (!resumed || artifact.registrationFailureReason)
+        source = await moveNewSourceToImporting(input.client, source);
       runIds.add(source.runId);
       if (source.state === "completed") {
         results.push({
@@ -452,17 +478,61 @@ export const importSelectedClaudeHistory = async (input: {
         });
         continue;
       }
-      if (source.state !== "importing") {
+      let skipCode: string | undefined;
+      if (
+        source.state === "failed" &&
+        isUnimportableRecordCode(source.failureReason)
+      )
+        skipCode = source.failureReason;
+      if (source.state === "importing")
+        skipCode = artifact.registrationFailureReason;
+      let imported:
+        | Awaited<ReturnType<typeof importClaudeHistoricalSource>>
+        | undefined;
+      if (source.state === "importing" && !skipCode) {
+        try {
+          imported = await importClaudeHistoricalSource({
+            client: input.client,
+            source,
+            sourceComponentId: artifact.sourceComponentId,
+            maxBatches: remainingBatches
+          });
+        } catch (error) {
+          const payload =
+            error instanceof MemoryApiError && error.status === 422
+              ? error.payload
+              : undefined;
+          if (
+            !payload ||
+            typeof payload !== "object" ||
+            !("code" in payload) ||
+            !isUnimportableRecordCode(payload.code)
+          )
+            throw error;
+          skipCode = payload.code;
+        }
+      }
+      if (skipCode) {
+        await skipAutomaticHistoricalSource(input.client, source, skipCode);
+        diagnosticCodes.push(skipCode);
+      }
+      if (source.state === "skipped" || skipCode) {
+        if (isPrimaryComponent(artifact)) primarySkipped = true;
+        results.push({
+          sourceComponentId: artifact.sourceComponentId,
+          sourceId: source.id,
+          resumed,
+          skipped: true,
+          batchCount: 0,
+          itemCount: 0
+        });
+        continue;
+      }
+      if (!imported) {
         throw new Error(
           `claude_historical_source_requires_explicit_resume:${source.state}`
         );
       }
-      const imported = await importClaudeHistoricalSource({
-        client: input.client,
-        source,
-        sourceComponentId: artifact.sourceComponentId,
-        maxBatches: remainingBatches
-      });
       remainingBatches -= imported.batchCount;
       results.push({
         sourceComponentId: artifact.sourceComponentId,
@@ -501,12 +571,14 @@ export const importSelectedClaudeHistory = async (input: {
       }
     }
   }
+  const settled = completed && !completionPending;
   return {
     runId: newRun?.id ?? [...runIds][0] ?? null,
     runIds: [...runIds],
     sources: results,
-    completed: completed && !completionPending,
+    completed: settled,
     completionPending: completed && completionPending,
+    primarySkipped: settled && primarySkipped,
     diagnosticCodes
   };
 };
@@ -780,11 +852,13 @@ export const createClaudeHistoricalProviderAdapter = (input: {
         // Like Codex and Pi, a source awaiting completion stays nonterminal
         // without rescheduling the pass immediately.
         state:
-          result.completed === true
-            ? "completed"
-            : result.completionPending === true
-              ? "source_exhausted"
-              : "progress",
+          result.primarySkipped === true
+            ? "skipped"
+            : result.completed === true
+              ? "completed"
+              : result.completionPending === true
+                ? "source_exhausted"
+                : "progress",
         selection: currentSelection,
         ...(activeRunId ? { runId: activeRunId } : {}),
         ...(diagnosticCode ? { diagnosticCode } : {})

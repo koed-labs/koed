@@ -1267,6 +1267,11 @@ export const RAW_CONVERSATION_LOGICAL_ITEM_MAX_BYTES =
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_BYTES *
   RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT;
 
+// What the historical import batch endpoint accepts. Importers use smaller
+// batches by default and send one oversized record alone up to these limits.
+export const HISTORICAL_IMPORT_BATCH_MAX_ITEMS = 1_000;
+export const HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES = 4_000_000;
+
 export const CURATED_MEMORY_REVIEW_MAX_EVIDENCE = 12;
 
 export const rawConversationTransportChunkGroupId = (input: {

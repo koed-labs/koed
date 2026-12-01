@@ -1,3 +1,7 @@
+import {
+  HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
+  HISTORICAL_IMPORT_BATCH_MAX_ITEMS
+} from "@koed-labs/shared";
 import { z } from "zod";
 import { metadataSchema } from "./common-schemas.js";
 
@@ -254,7 +258,9 @@ export const historicalImportBatchSchema = z
     malformedRecordCount: boundedCounter.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
     sourceEventTo: z.string().datetime({ offset: true }).optional(),
-    items: z.array(historicalConversationItemSchema).max(1000)
+    items: z
+      .array(historicalConversationItemSchema)
+      .max(HISTORICAL_IMPORT_BATCH_MAX_ITEMS)
   })
   .strict()
   .superRefine((value, context) => {
@@ -265,7 +271,10 @@ export const historicalImportBatchSchema = z
         message: "Historical journal cursor must advance"
       });
     }
-    if (Buffer.byteLength(JSON.stringify(value.items), "utf8") > 4_000_000) {
+    if (
+      Buffer.byteLength(JSON.stringify(value.items), "utf8") >
+      HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES
+    ) {
       context.addIssue({
         code: "custom",
         path: ["items"],
@@ -309,7 +318,15 @@ export const historicalImportJournalRangeSchema = z
     expectedSourceOffset: boundedOffset,
     sourceOffset: boundedOffset,
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),
-    lastVerifiedDigest: digest
+    lastVerifiedDigest: digest,
+    // Codex items depend on the thread they belong to, which only the
+    // importer's selection knows.
+    threadKind: z.enum(["conversation", "subagent"]).optional(),
+    parentThreadId: boundedText.optional(),
+    // Set when a response item the Codex importer still holds back, past the
+    // end of the range, decided how the assistant events in the range are
+    // stored. The range alone does not show it.
+    assistantMessagePreference: z.literal("response_item").optional()
   })
   .strict()
   .superRefine((value, context) => {

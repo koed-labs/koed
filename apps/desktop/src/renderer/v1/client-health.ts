@@ -101,6 +101,9 @@ export function aiClientHealth(
       readiness?.snapshotState === "unknown");
   const unknown =
     !status ||
+    // Desktop's stand-in status reports every client as needing attention
+    // while Koed is stopped or restarting. A repair cannot fix that.
+    status.diagnostic === true ||
     details?.inspectionState === "unknown" ||
     details?.kind === "inspection_error" ||
     integration?.state === "starting";
