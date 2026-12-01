@@ -10,6 +10,9 @@ export type IntegrationMutationCommand =
   | "setup_antigravity"
   | "repair_antigravity"
   | "remove_antigravity"
+  | "setup_antigravity-app"
+  | "repair_antigravity-app"
+  | "remove_antigravity-app"
   | "setup_claude"
   | "repair_claude"
   | "remove_claude";
@@ -71,6 +74,24 @@ export const integrationConsentCopy: Record<
     description:
       "Koed will stop new Capture and remove only its own integration entries. Existing Memory and Antigravity Conversations are kept.",
     confirmLabel: "Disconnect Antigravity CLI"
+  },
+  "setup_antigravity-app": {
+    title: "Connect Antigravity App?",
+    description:
+      "Koed will add its MCP Server and Capture Hook for new App Conversations in a single local Folder. Koed will not import older history, change Google sign-in, or grant tool permissions.",
+    confirmLabel: "Connect Antigravity App"
+  },
+  "repair_antigravity-app": {
+    title: "Repair the Antigravity App integration?",
+    description:
+      "Koed will restore its own Capture Hook and MCP Server entries without changing your sign-in or unrelated settings.",
+    confirmLabel: "Repair Antigravity App"
+  },
+  "remove_antigravity-app": {
+    title: "Disconnect Antigravity App?",
+    description:
+      "Koed will stop new App Capture. Existing Memory stays available. If the CLI is connected, it keeps its own Capture setting.",
+    confirmLabel: "Disconnect Antigravity App"
   },
   setup_claude: {
     title: "Set up the Claude Code integration?",

@@ -53,6 +53,7 @@ export function memoryModelFixture(connected: () => readonly ClientId[]) {
   ) as LocalAiClientReadModel["defaults"];
   const read = (): LocalAiClientReadModel => {
     const instances = clients
+      .filter((c) => c.id !== "antigravity-app")
       .filter((c) => connected().includes(c.id))
       .map((c) => ({
         instanceId: c.id + ".default",

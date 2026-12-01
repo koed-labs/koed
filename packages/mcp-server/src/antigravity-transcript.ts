@@ -4,6 +4,12 @@ import path from "node:path";
 import { z } from "zod";
 
 const nativeSessionId = z.uuid();
+const transcriptRoots = {
+  app: "antigravity",
+  cli: "antigravity-cli"
+} as const;
+export type AntigravityTranscriptSurface = keyof typeof transcriptRoots;
+
 const stepSchema = z.object({
   step_index: z.number().int().nonnegative().max(2_147_483_647),
   source: z.string(),
@@ -28,9 +34,10 @@ const missingTranscript = (error: unknown) =>
   );
 
 /** The watcher selects a known file, never a path supplied by a hook. */
-export const openAntigravityCliTranscript = async (
+export const openAntigravityTranscript = async (
   home: string,
-  sessionId: string
+  sessionId: string,
+  surface: AntigravityTranscriptSurface
 ): Promise<FileHandle | null> => {
   if (!path.isAbsolute(home) || !nativeSessionId.safeParse(sessionId).success)
     return null;
@@ -38,7 +45,7 @@ export const openAntigravityCliTranscript = async (
     const target = path.join(
       await realpath(home),
       ".gemini",
-      "antigravity-cli",
+      transcriptRoots[surface],
       "brain",
       sessionId,
       ".system_generated",

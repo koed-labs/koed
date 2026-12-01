@@ -377,7 +377,12 @@ export function SetupChecklist({
   );
 }
 
-type OnboardingClientId = "codex" | "claude" | "pi" | "antigravity";
+type OnboardingClientId =
+  | "codex"
+  | "claude"
+  | "pi"
+  | "antigravity"
+  | "antigravity-app";
 type AiClientSetupResultState =
   | "configured_sign_in_required"
   | "configured_auth_unknown"
@@ -396,13 +401,20 @@ const onboardingClients: readonly {
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" }
+  { id: "antigravity", label: "Antigravity CLI" },
+  { id: "antigravity-app", label: "Antigravity App" }
 ];
 
 const clientCommand = (
   id: OnboardingClientId,
   status: KoedServerStatus | null
 ): `${"check" | "setup" | "repair"}_${OnboardingClientId}` => {
+  if (id === "antigravity-app")
+    return status?.antigravityApp?.details?.captureConnected
+      ? "check_antigravity-app"
+      : status?.antigravityApp?.configured
+        ? "repair_antigravity-app"
+        : "setup_antigravity-app";
   const readiness = status?.aiClients?.[id];
   const missingRegistration = readiness?.capabilities.some((capability) =>
     capability.diagnostics.some(
@@ -449,7 +461,9 @@ const clientProfileIsConfigured = (
     ? status?.codex?.configured === true
     : id === "claude"
       ? status?.claudeCode?.configured === true
-      : status?.[id]?.configured === true;
+      : id === "antigravity-app"
+        ? status?.antigravityApp?.configured === true
+        : status?.[id]?.configured === true;
 
 const resultError = (value: unknown, fallback: string): string => {
   if (!value || typeof value !== "object") return fallback;
@@ -566,6 +580,9 @@ function AiClientSetup({
         const partialSetup =
           authentication !== null && authentication !== "authenticated";
         const profileConfirmed =
+          (id === "antigravity-app" &&
+            refreshedStatus?.antigravityApp?.details?.captureConnected ===
+              true) ||
           refreshedStatus?.aiClients?.[id]?.profile.state === "healthy" ||
           (partialSetup && clientProfileIsConfigured(id, refreshedStatus));
         if (!profileConfirmed) {
@@ -619,7 +636,10 @@ function AiClientSetup({
           <div aria-label="AI Client choices" className="koed-client-grid">
             {onboardingClients.map(({ id, label }) => {
               const readiness = status?.aiClients?.[id];
-              const detected = readiness?.installed.state === "healthy";
+              const detected =
+                id === "antigravity-app"
+                  ? status?.antigravityApp?.detected === true
+                  : readiness?.installed.state === "healthy";
               const capabilitySummaries = summarizeCapabilities(
                 readiness?.capabilities
               );

@@ -1531,7 +1531,8 @@ export const createConversationSourceJournalRepository = (
             "codex_legacy_to_paginated",
             "codex_paginated_continuation",
             "pi_capture_resume",
-            "antigravity_capture_resume"
+            "antigravity_capture_resume",
+            "antigravity_app_capture_resume"
           ].includes(rewrite.kind) ||
           (rewrite.kind === "codex_paginated_continuation" &&
             (parent.source_adapter_version !== "codex-transcript-v2" ||

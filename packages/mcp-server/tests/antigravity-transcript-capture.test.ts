@@ -71,9 +71,10 @@ const line = ({
   })}\n`;
 
 const fixture = async (
-  use: (context: Awaited<ReturnType<typeof createFixture>>) => Promise<void>
+  use: (context: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
+  surface: "cli" | "app" = "cli"
 ) => {
-  const context = await createFixture();
+  const context = await createFixture(surface);
   try {
     await use(context);
   } finally {
@@ -81,13 +82,13 @@ const fixture = async (
   }
 };
 
-const createFixture = async () => {
+const createFixture = async (surface: "cli" | "app") => {
   const home = await mkdtemp(path.join(os.tmpdir(), "antigravity-capture-"));
   const cwd = path.join(home, "workspace");
   const logs = path.join(
     home,
     ".gemini",
-    "antigravity-cli",
+    surface === "cli" ? "antigravity-cli" : "antigravity",
     "brain",
     externalSessionId,
     ".system_generated",
@@ -206,12 +207,14 @@ const createFixture = async () => {
       }
     )
   };
-  const pass = () =>
+  const pass = (sourceEndOffset?: number) =>
     captureAntigravityTranscript({
       client: client as unknown as MemoryApiClient,
       home,
       cwd,
       externalSessionId,
+      surface,
+      sourceEndOffset,
       readConsent: () => (capture.connected ? capture.consent : null)
     });
   const retained = () =>
@@ -231,6 +234,30 @@ const createFixture = async () => {
 describe.skipIf(process.platform === "win32")(
   "Antigravity live Capture pass",
   () => {
+    it("only captures App records covered by the completed-turn observation", () =>
+      fixture(async ({ pass, file, client, projected }) => {
+        const before = line({
+          index: 0,
+          seconds: -10,
+          text: "Before connection"
+        });
+        const first = line({ index: 1, seconds: 2, text: "Completed turn" });
+        const next = line({ index: 2, seconds: 3, text: "Later turn" });
+        await writeFile(file, before + first + next);
+        const completedOffset = Buffer.byteLength(before + first);
+        expect(await pass(completedOffset)).toBe(true);
+        expect(await pass(completedOffset)).toBe(false);
+        expect(projected()).toEqual(["Completed turn"]);
+        expect(
+          client.ensureConversationSourceArtifact.mock.calls[0]?.[0]
+        ).toMatchObject({
+          sourceKind: "antigravity-app",
+          artifactFormat: "antigravity_app_transcript_jsonl",
+          sourceSession: { sourceRuntime: "antigravity-app" }
+        });
+        expect(await pass(Buffer.byteLength(before + first + next))).toBe(true);
+        expect(projected()).toEqual(["Completed turn", "Later turn"]);
+      }, "app"));
     it("captures only newly eligible complete records and does not reread when disconnected", () =>
       fixture(async ({ pass, file, capture, client, retained, projected }) => {
         const first = line({

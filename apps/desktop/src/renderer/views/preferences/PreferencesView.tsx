@@ -635,7 +635,12 @@ function AiClientsSection({
   );
 }
 
-type PreferenceClientId = "codex" | "claude" | "pi" | "antigravity";
+type PreferenceClientId =
+  | "codex"
+  | "claude"
+  | "pi"
+  | "antigravity"
+  | "antigravity-app";
 
 const preferenceClients: readonly {
   id: PreferenceClientId;
@@ -644,7 +649,8 @@ const preferenceClients: readonly {
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" }
+  { id: "antigravity", label: "Antigravity CLI" },
+  { id: "antigravity-app", label: "Antigravity App" }
 ];
 
 const flatClientStatus = (
@@ -655,7 +661,9 @@ const flatClientStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.[id];
+      : id === "antigravity-app"
+        ? status?.antigravityApp
+        : status?.[id];
 
 function AiClientIntegrationsSection({
   statusStore
@@ -685,6 +693,7 @@ function AiClientIntegrationsSection({
       | "check_claude"
       | "check_pi"
       | "check_antigravity"
+      | "check_antigravity-app"
       | IntegrationMutationCommand
   ) => {
     setActionError(null);
@@ -762,7 +771,10 @@ function AiClientIntegrationsSection({
       <div className="koed-pref-client-grid">
         {preferenceClients.map(({ id, label }) => {
           const readiness = status?.aiClients?.[id];
-          const detected = readiness?.installed.state === "healthy";
+          const detected =
+            id === "antigravity-app"
+              ? status?.antigravityApp?.detected === true
+              : readiness?.installed.state === "healthy";
           const flat = flatClientStatus(id, status);
           const profileState = flat?.state ?? "not_configured";
           const authenticationRequired =

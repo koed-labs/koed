@@ -64,7 +64,7 @@ const profileFixture = async (
 };
 
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
-  "Antigravity CLI integration",
+  "Antigravity integration",
   () => {
     it("sets up, checks, repairs, and removes only its own entries", () =>
       profileFixture(async ({ env, home, koedHome, hooksPath, mcpPath }) => {
@@ -119,6 +119,88 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         );
         expect(await readFile(mcpPath, "utf8")).toBe(existing);
         expect(readAntigravityCaptureRegistration(koedHome)).toBeNull();
+      }));
+
+    it("configures the App independently and preserves the other connected surface", () =>
+      profileFixture(async ({ env, koedHome, hooksPath, mcpPath }) => {
+        await writeFile(mcpPath, "");
+        const appEnv = {
+          ...env,
+          KOED_ANTIGRAVITY_EXECUTABLE: "/not-installed/agy",
+          KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE
+        };
+        expect(await setupAntigravity(appEnv, undefined, "app")).toMatchObject({
+          ok: true
+        });
+        expect(checkAntigravityIntegration(koedHome).ok).toBe(false);
+        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(true);
+        expect(await setupAntigravity(env)).toMatchObject({ ok: true });
+        expect(JSON.parse(await readFile(hooksPath, "utf8"))).toMatchObject({
+          koed: {},
+          "koed-app": {}
+        });
+        expect(removeAntigravity(koedHome, "app").ok).toBe(true);
+        expect(checkAntigravityIntegration(koedHome).ok).toBe(true);
+        expect(JSON.parse(await readFile(mcpPath, "utf8"))).toMatchObject({
+          mcpServers: { koed: {} }
+        });
+        expect(removeAntigravity(koedHome).ok).toBe(true);
+        expect(JSON.parse(await readFile(mcpPath, "utf8"))).toEqual({
+          mcpServers: {}
+        });
+      }));
+
+    it("keeps MCP configuration independent when the clients have separate profiles", () =>
+      profileFixture(async ({ env, home, koedHome, mcpPath }) => {
+        const otherHome = path.join(home, "app-profile");
+        await mkdir(otherHome);
+        expect(await setupAntigravity(env)).toMatchObject({ ok: true });
+        expect(
+          await setupAntigravity(
+            {
+              ...env,
+              HOME: otherHome,
+              KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE
+            },
+            undefined,
+            "app"
+          )
+        ).toMatchObject({ ok: true });
+        const appMcp = path.join(
+          otherHome,
+          ".gemini",
+          "config",
+          "mcp_config.json"
+        );
+        expect(removeAntigravity(koedHome).ok).toBe(true);
+        expect(JSON.parse(await readFile(mcpPath, "utf8"))).toEqual({
+          mcpServers: {}
+        });
+        expect(JSON.parse(await readFile(appMcp, "utf8"))).toMatchObject({
+          mcpServers: { koed: {} }
+        });
+        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(true);
+      }));
+
+    it("restores the sibling MCP registration when removing a newer runtime registration", () =>
+      profileFixture(async ({ env, koedHome, mcpPath }) => {
+        expect(await setupAntigravity(env)).toMatchObject({ ok: true });
+        const cliEntry = await readFile(mcpPath, "utf8");
+        expect(
+          await setupAntigravity(
+            {
+              ...env,
+              KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE,
+              MEMORY_NODE_COMMAND: env.KOED_ANTIGRAVITY_EXECUTABLE
+            },
+            undefined,
+            "app"
+          )
+        ).toMatchObject({ ok: true });
+        expect(await readFile(mcpPath, "utf8")).not.toBe(cliEntry);
+        expect(checkAntigravityIntegration(koedHome).ok).toBe(true);
+        expect(removeAntigravity(koedHome, "app").ok).toBe(true);
+        expect(await readFile(mcpPath, "utf8")).toBe(cliEntry);
       }));
   }
 );

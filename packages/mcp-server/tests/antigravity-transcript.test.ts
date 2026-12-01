@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  openAntigravityCliTranscript,
+  openAntigravityTranscript,
   parseAntigravityTranscriptMessage
 } from "../src/antigravity-transcript.js";
 
@@ -108,20 +108,61 @@ describe.skipIf(process.platform === "win32")(
       }
     };
 
+    it("keeps App and CLI transcripts separate for the same native session ID", () =>
+      withHome(async (home, cliLogs) => {
+        const appLogs = path.join(
+          home,
+          ".gemini",
+          "antigravity",
+          "brain",
+          sessionId,
+          ".system_generated",
+          "logs"
+        );
+        await mkdir(appLogs, { recursive: true });
+        await mkdir(cliLogs, { recursive: true });
+        await writeFile(
+          path.join(cliLogs, "transcript.jsonl"),
+          "CLI conversation"
+        );
+        await writeFile(
+          path.join(appLogs, "transcript_full.jsonl"),
+          "internal"
+        );
+        expect(
+          await openAntigravityTranscript(home, sessionId, "app")
+        ).toBeNull();
+        await writeFile(
+          path.join(appLogs, "transcript.jsonl"),
+          "App conversation"
+        );
+        const app = await openAntigravityTranscript(home, sessionId, "app");
+        const cli = await openAntigravityTranscript(home, sessionId, "cli");
+        try {
+          expect(await app?.readFile("utf8")).toBe("App conversation");
+          expect(await cli?.readFile("utf8")).toBe("CLI conversation");
+        } finally {
+          await app?.close();
+          await cli?.close();
+        }
+      }));
+
     it("opens only the CLI's public transcript for the exact native session ID", () =>
       withHome(async (home, logs) => {
         await mkdir(logs, { recursive: true });
         await writeFile(path.join(logs, "transcript_full.jsonl"), "internal");
-        expect(await openAntigravityCliTranscript(home, sessionId)).toBeNull();
+        expect(
+          await openAntigravityTranscript(home, sessionId, "cli")
+        ).toBeNull();
         await writeFile(path.join(logs, "transcript.jsonl"), "visible");
-        const file = await openAntigravityCliTranscript(home, sessionId);
+        const file = await openAntigravityTranscript(home, sessionId, "cli");
         try {
           expect(await file?.readFile("utf8")).toBe("visible");
         } finally {
           await file?.close();
         }
         expect(
-          await openAntigravityCliTranscript(home, "../untrusted")
+          await openAntigravityTranscript(home, "../untrusted", "cli")
         ).toBeNull();
       }));
 
@@ -135,10 +176,14 @@ describe.skipIf(process.platform === "win32")(
           path.join(outside, "transcript.jsonl"),
           path.join(logs, "transcript.jsonl")
         );
-        expect(await openAntigravityCliTranscript(home, sessionId)).toBeNull();
+        expect(
+          await openAntigravityTranscript(home, sessionId, "cli")
+        ).toBeNull();
         await rm(logs, { recursive: true });
         await symlink(outside, logs);
-        expect(await openAntigravityCliTranscript(home, sessionId)).toBeNull();
+        expect(
+          await openAntigravityTranscript(home, sessionId, "cli")
+        ).toBeNull();
       }));
   }
 );

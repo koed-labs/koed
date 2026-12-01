@@ -1,4 +1,9 @@
+import { rm } from "node:fs/promises";
 import { watchKoedLocalWork } from "@koed-labs/shared";
+import {
+  listAntigravityAppCaptureSignals,
+  readAntigravityAppCaptureSignal
+} from "./antigravity-app-capture-signals.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
 import { listAntigravitySessionFolders } from "./antigravity-session-list.js";
 import {
@@ -18,6 +23,7 @@ export const startAntigravityTranscriptWatcher = async ({
   koedHome,
   env,
   home,
+  surface = "cli",
   readConsent,
   onError
 }: {
@@ -26,6 +32,7 @@ export const startAntigravityTranscriptWatcher = async ({
   koedHome: string;
   env: NodeJS.ProcessEnv;
   home: string;
+  surface?: "app" | "cli";
   readConsent: () => AntigravityCaptureConsent | null;
   onError: (code: string) => void;
 }): Promise<{ scanNow(): Promise<void>; stop(): Promise<void> }> => {
@@ -37,9 +44,51 @@ export const startAntigravityTranscriptWatcher = async ({
   let next = 0;
   let wakeRequested = false;
 
+  const reportCaptureError = (error: unknown) => {
+    if (!consent()) return;
+    const message = error instanceof Error ? error.message : "";
+    onError(
+      /^antigravity_[a-z_]+$/.test(message)
+        ? message
+        : "antigravity_capture_batch_failed"
+    );
+  };
+
   const pass = async () => {
     const current = consent();
     if (!current) return;
+    if (surface === "app") {
+      const files = await listAntigravityAppCaptureSignals(koedHome);
+      const start = next;
+      next =
+        (next + Math.min(files.length, sessionsPerPass)) %
+        Math.max(files.length, 1);
+      for (let i = 0; i < Math.min(files.length, sessionsPerPass); i++) {
+        if (consent()?.revision !== current.revision) return;
+        const file = files[(start + i) % files.length]!;
+        try {
+          const observation = await readAntigravityAppCaptureSignal(file);
+          if (
+            !observation ||
+            observation.revision !== current.revision ||
+            isAntigravityMemoryWorkspace(observation.cwd) ||
+            !(await captureAntigravityTranscript({
+              client,
+              home,
+              cwd: observation.cwd,
+              externalSessionId: observation.sessionId,
+              sourceEndOffset: observation.sourceEndOffset,
+              surface,
+              readConsent: consent
+            }))
+          )
+            await rm(file, { force: true });
+        } catch (error) {
+          reportCaptureError(error);
+        }
+      }
+      return;
+    }
     const refresh = wakeRequested ? hookDiscoveryMs : sessionDiscoveryMs;
     if (Date.now() - lastDiscovery >= refresh) {
       lastDiscovery = Date.now();
@@ -72,15 +121,7 @@ export const startAntigravityTranscriptWatcher = async ({
           readConsent: consent
         });
       } catch (error) {
-        if (!consent()) return;
-        // Only internal error codes, never transcript text, provider stderr,
-        // or an arbitrary backend exception, are suitable for diagnostics.
-        const message = error instanceof Error ? error.message : "";
-        onError(
-          /^antigravity_[a-z_]+$/.test(message)
-            ? message
-            : "antigravity_capture_batch_failed"
-        );
+        reportCaptureError(error);
       }
     }
   };
@@ -98,7 +139,7 @@ export const startAntigravityTranscriptWatcher = async ({
   };
   const work = await watchKoedLocalWork(
     koedHome,
-    "antigravity-transcript",
+    surface === "app" ? "antigravity-app-transcript" : "antigravity-transcript",
     () => {
       wakeRequested = true;
       return scanNow();

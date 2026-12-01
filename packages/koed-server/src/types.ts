@@ -106,6 +106,10 @@ export interface KoedServerStatus {
     configured: boolean;
     detected?: boolean;
   };
+  antigravityApp?: KoedServerComponentStatus & {
+    configured: boolean;
+    detected: boolean;
+  };
   /** Legacy provider-keyed readiness view. Kept for existing clients. */
   aiClients: Record<string, KoedAiClientReadiness>;
   /** Instance-keyed readiness view for multi-instance and flow assignments. */

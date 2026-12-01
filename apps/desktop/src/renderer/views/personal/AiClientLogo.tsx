@@ -46,18 +46,19 @@ export function AiClientLogo({
   id,
   className
 }: {
-  id: SupportedMemoryModelDriverId;
+  id: SupportedMemoryModelDriverId | "antigravity-app";
   className?: string;
 }) {
-  const size = aiClientLogoViewBoxSize(id);
+  const logo = id === "antigravity-app" ? "antigravity" : id;
+  const size = aiClientLogoViewBoxSize(logo);
   return (
     <svg
       aria-hidden="true"
       className={className}
       viewBox={`0 0 ${size} ${size}`}
-      fill={id === "antigravity" ? "currentColor" : undefined}
+      fill={logo === "antigravity" ? "currentColor" : undefined}
     >
-      {AI_CLIENT_LOGO_PATHS[id].map((path, i) => (
+      {AI_CLIENT_LOGO_PATHS[logo].map((path, i) => (
         <path key={i} d={path.d} fillRule={path.fillRule} />
       ))}
     </svg>

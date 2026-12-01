@@ -226,10 +226,11 @@ export function ClientSetup({
           : scanError
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
-              ? clients.every(
-                  (c) =>
-                    status?.aiClients?.[c.id]?.installed.state ===
-                    "not_configured"
+              ? clients.every((c) =>
+                  c.id === "antigravity-app"
+                    ? status?.antigravityApp?.detected === false
+                    : status?.aiClients?.[c.id]?.installed.state ===
+                      "not_configured"
                 )
                 ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
@@ -274,19 +275,25 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : !scanned ||
-                !observed ||
-                observed.snapshotState === "stale" ||
-                (observed.snapshotState === "unknown" &&
-                  observed.installed.state !== "healthy")
-              ? "Availability unknown"
-              : observed.installed.state === "not_configured"
-                ? "Not found on this device"
-                : observed.installed.state !== "healthy"
-                  ? (observed.installed.message ?? "Check availability")
-                  : observed.version
-                    ? `v${observed.version}`
-                    : "Installed";
+            : client.id === "antigravity-app" &&
+                scanned &&
+                status?.antigravityApp
+              ? status.antigravityApp.detected
+                ? "Installed"
+                : "Not found on this device"
+              : !scanned ||
+                  !observed ||
+                  observed.snapshotState === "stale" ||
+                  (observed.snapshotState === "unknown" &&
+                    observed.installed.state !== "healthy")
+                ? "Availability unknown"
+                : observed.installed.state === "not_configured"
+                  ? "Not found on this device"
+                  : observed.installed.state !== "healthy"
+                    ? (observed.installed.message ?? "Check availability")
+                    : observed.version
+                      ? `v${observed.version}`
+                      : "Installed";
           return (
             <div
               key={client.id}
@@ -295,7 +302,8 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                {client.id === "antigravity" ? (
+                {client.id === "antigravity" ||
+                client.id === "antigravity-app" ? (
                   <AiClientLogo
                     id={client.id}
                     className="lp-client-icon lp-client-icon-antigravity"

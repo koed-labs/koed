@@ -105,6 +105,14 @@ export const createDesktopStatusRpcHandler = (options: {
     "repair-antigravity": () =>
       connect("antigravity", () =>
         setupAntigravity(options.environment, options.capability)
+      ),
+    "setup-antigravity-app": () =>
+      connect("antigravity-app", () =>
+        setupAntigravity(options.environment, options.capability, "app")
+      ),
+    "repair-antigravity-app": () =>
+      connect("antigravity-app", () =>
+        setupAntigravity(options.environment, options.capability, "app")
       )
   };
   return (message) => {

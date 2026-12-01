@@ -17,7 +17,8 @@ const clientNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
   pi: "Pi",
-  antigravity: "Antigravity CLI"
+  antigravity: "Antigravity CLI",
+  "antigravity-app": "Antigravity App"
 };
 
 interface OperationResult {
@@ -129,7 +130,11 @@ export const verifyAiClientIntegration = async (
   collectStatus: typeof collectKoedServerStatus,
   dependencies: Parameters<typeof collectKoedServerStatus>[1] = {}
 ): Promise<boolean> => {
-  if (client === "antigravity") return checkAntigravityIntegration(koedHome).ok;
+  if (client === "antigravity" || client === "antigravity-app")
+    return checkAntigravityIntegration(
+      koedHome,
+      client === "antigravity-app" ? "app" : "cli"
+    ).ok;
   const status = await collectStatus(
     { ...environment, KOED_HOME: koedHome },
     { ...dependencies, revokeAiClientConnection: () => false }

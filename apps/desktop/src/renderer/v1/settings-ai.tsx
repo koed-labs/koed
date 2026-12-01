@@ -285,9 +285,9 @@ export function SettingsModels({
           label={pending.action}
           destructive={pending.action === "Disconnect"}
           description={
-            pending.id === "antigravity"
+            pending.id === "antigravity" || pending.id === "antigravity-app"
               ? integrationConsentCopy[
-                  `${mutationCommands[pending.action]}_antigravity`
+                  `${mutationCommands[pending.action]}_${pending.id}`
                 ].description
               : pending.action === "Disconnect"
                 ? "Remove the Koed integration from this AI Client’s local profile."

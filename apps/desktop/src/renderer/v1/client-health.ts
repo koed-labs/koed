@@ -32,7 +32,9 @@ export const clientIntegrationStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.[id];
+      : id === "antigravity-app"
+        ? status?.antigravityApp
+        : status?.[id];
 
 const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
   hook?.state === "needs_attention" &&

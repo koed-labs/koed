@@ -15,6 +15,7 @@ import {
 } from "@koed-labs/shared/ai-client-connections";
 import {
   checkAntigravityIntegration,
+  detectAntigravityApp,
   detectAntigravityCli
 } from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
@@ -160,7 +161,8 @@ const captureConnectionNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
   pi: "Pi",
-  antigravity: "Antigravity CLI"
+  antigravity: "Antigravity CLI",
+  "antigravity-app": "Antigravity App"
 };
 
 // A configured integration is not consent: Koed reads the client's
@@ -3285,6 +3287,26 @@ export const collectKoedServerStatus = async (
       message: "Antigravity CLI could not be inspected."
     }
   );
+  const antigravityApp = await inspectSafely<
+    NonNullable<KoedServerStatus["antigravityApp"]>
+  >(
+    "Antigravity App",
+    () => {
+      const result = checkAntigravityIntegration(paths.koedHome, "app");
+      const detected = result.ok || detectAntigravityApp(runtimeEnvironment);
+      return {
+        state: result.ok ? "healthy" : "not_configured",
+        configured: result.ok,
+        detected,
+        message: result.ok
+          ? "Antigravity App is configured."
+          : detected
+            ? result.error
+            : "Antigravity App was not found."
+      };
+    },
+    { state: "needs_attention", configured: false, detected: false }
+  );
   // Status never connects an AI Client. When it positively sees that a
   // connected client's integration is gone or now serves another KOED_HOME,
   // it disconnects the client; an inspection that could not tell changes
@@ -3306,7 +3328,13 @@ export const collectKoedServerStatus = async (
       ? undefined
       : inspected.configured === true;
   };
-  const inspectedClients = { codex, claude: claudeCode, pi, antigravity };
+  const inspectedClients = {
+    codex,
+    claude: claudeCode,
+    pi,
+    antigravity,
+    "antigravity-app": antigravityApp
+  };
   for (const id of AI_CLIENT_CONNECTION_IDS) {
     const before = connectionsBefore?.clients[id];
     if (
@@ -3334,6 +3362,10 @@ export const collectKoedServerStatus = async (
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
   const antigravityStatus = withCaptureConnection("antigravity", antigravity);
+  const antigravityAppStatus = withCaptureConnection(
+    "antigravity-app",
+    antigravityApp
+  );
   const captureHook = await inspectSafely(
     "Supported Capture Hook",
     () => inspectCaptureHook(runtimeEnvironment, paths, deps),
@@ -3585,6 +3617,7 @@ export const collectKoedServerStatus = async (
     claudeCode: claudeCodeStatus,
     pi: piStatus,
     antigravity: antigravityStatus,
+    antigravityApp: antigravityAppStatus,
     aiClients,
     aiClientInstances,
     aiClientFlowReadiness,

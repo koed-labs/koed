@@ -6,8 +6,10 @@ import { requestKoedLocalWork } from "@koed-labs/shared";
 import {
   observeCaptureFolder,
   pinSourceFolderObservation,
+  readAntigravityCaptureRegistration,
   resolveKoedServerPaths
 } from "@koed-labs/server";
+import { recordAntigravityAppCapture } from "./antigravity-app-capture-signals.js";
 import { isConversationDirectory } from "./conversation-directory.js";
 import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
 
@@ -195,6 +197,43 @@ export const recordCaptureHookFolder = async (
 
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
+  if (args.includes("--source=antigravity-app")) {
+    const environment = captureHookEnvironment(process.env, args);
+    const { koedHome } = resolveKoedServerPaths(environment);
+    try {
+      const consent =
+        readAiClientConnections(koedHome)?.clients["antigravity-app"];
+      if (!consent?.connected) process.stdin.resume();
+      else {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of process.stdin) {
+          const bytes = Buffer.from(chunk as Uint8Array);
+          size += bytes.length;
+          if (size <= 1024 * 1024) chunks.push(bytes);
+        }
+        const registration = readAntigravityCaptureRegistration(
+          koedHome,
+          "app"
+        );
+        if (
+          registration &&
+          size <= 1024 * 1024 &&
+          (await recordAntigravityAppCapture(
+            koedHome,
+            registration.home,
+            consent.revision,
+            JSON.parse(Buffer.concat(chunks).toString("utf8"))
+          ))
+        )
+          await requestKoedLocalWork(koedHome, "antigravity-app-transcript");
+      }
+    } catch {
+      // Capture must not interfere with the App, or log content from its hook.
+    }
+    process.stdout.write("{}\n");
+    return;
+  }
   if (args.includes("--source=antigravity")) {
     // Antigravity closes stdin after the hook request. Koed does not use any
     // content or file paths in it; the signal only wakes independent capture.

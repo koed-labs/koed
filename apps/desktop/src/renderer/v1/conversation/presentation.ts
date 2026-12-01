@@ -10,6 +10,8 @@ export function conversationClient(
   if (source === "pi") return { id: "pi" as const, label: "Pi" };
   if (source === "antigravity-cli")
     return { id: "antigravity" as const, label: "Antigravity CLI" };
+  if (source === "antigravity-app")
+    return { id: "antigravity" as const, label: "Antigravity App" };
   return { id: null, label: "AI Client" };
 }
 export type ConversationClient = ReturnType<typeof conversationClient>;

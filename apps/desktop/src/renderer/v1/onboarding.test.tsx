@@ -54,6 +54,12 @@ function serverStatus(
     claudeCode: { configured: ready.includes("claude") },
     pi: { configured: ready.includes("pi") },
     antigravity: { configured: ready.includes("antigravity") },
+    antigravityApp: {
+      configured: ready.includes("antigravity-app"),
+      detected: installed.includes("antigravity-app"),
+      state: ready.includes("antigravity-app") ? "healthy" : "not_configured",
+      details: { captureConnected: ready.includes("antigravity-app") }
+    },
     aiClients: Object.fromEntries(
       ["codex", "claude", "pi", "antigravity"].map((id) => [
         id,
@@ -151,6 +157,18 @@ describe("desktop onboarding", () => {
     const invoke = vi.fn(async (command: string): Promise<unknown> => {
       if (command === "status") return currentStatus;
       const id = command.split("_")[1]!;
+      if (id === "antigravity-app") {
+        currentStatus = {
+          ...currentStatus,
+          antigravityApp: {
+            detected: true,
+            configured: true,
+            state: "healthy",
+            details: { captureConnected: true }
+          }
+        };
+        return { ok: true };
+      }
       currentStatus = {
         ...currentStatus,
         aiClients: {
@@ -294,6 +312,23 @@ describe("desktop onboarding", () => {
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
+  it("connects an installed Antigravity App without requiring the CLI", async () => {
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity-app"])
+    });
+    await click("Next");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Enable Antigravity App"]'
+      )?.checked
+    ).toBe(true);
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith("setup_antigravity-app", {
+      operatorConsented: true
+    });
+    expect(text()).toContain("Everyone’s connected.");
+  });
+
   it("connects an independently installed Antigravity CLI only on confirmation", async () => {
     const memory = memoryModelFixture(() => ["antigravity"]);
     const { click, invoke } = await render({

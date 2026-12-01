@@ -127,6 +127,28 @@ provider/model identity, parent-session lineage, and cwd Project context remain
 in metadata. Activation baseline and explicit historical import use separate
 frontiers.
 
+## Antigravity App Source Contract
+
+Antigravity App uses `sourceKind=antigravity-app`,
+`sourceRuntime=antigravity-app`, `artifactFormat=antigravity_app_transcript_jsonl`,
+and `sourceAdapterVersion=antigravity-app-transcript-v1`. This preserves the
+native Conversation ID without mixing App and CLI records.
+
+After explicit App connection, Koed's Capture Hook accepts a fully idle
+`Stop` for a native session with exactly one local workspace Folder. The
+hook checks that the reported working directory resolves to that Folder
+and that the reported transcript belongs to the App's documented store.
+It queues only the session ID, resolved Folder, consent revision, and observed
+public transcript length. The Transcript Watcher opens only the canonical
+public `transcript.jsonl`, never a hook-provided path or the full internal
+transcript. It caps each pass at the observed completed turn boundary.
+
+The App shares the CLI's bounded range reader, Capture Policy checks,
+signed journal, Projection and Pause handling. The App and CLI keep
+separate Capture consent and share one local MCP configuration entry.
+Unbound or multi-Folder sessions, Historical Import and hosted source
+journaling are not supported for the App.
+
 ## Antigravity CLI Source Contract
 
 Antigravity CLI uses `sourceKind=antigravity`, `sourceRuntime=antigravity-cli`,

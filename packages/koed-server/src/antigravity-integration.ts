@@ -25,6 +25,13 @@ import { resolveKoedServerPaths } from "./paths.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 
 const integrationKey = "koed";
+type AntigravitySurface = "cli" | "app";
+const hookKey = (surface: AntigravitySurface) =>
+  surface === "app" ? "koed-app" : integrationKey;
+const surfaceLabel = (surface: AntigravitySurface) =>
+  surface === "app" ? "Antigravity App" : "Antigravity CLI";
+const otherSurface = (surface: AntigravitySurface) =>
+  surface === "app" ? "cli" : "app";
 const recordSchema = z.record(z.string(), z.unknown());
 const absolutePath = z
   .string()
@@ -36,7 +43,11 @@ const registrationSchema = z
     koedHome: absolutePath,
     home: absolutePath,
     executablePath: absolutePath,
-    clientVersion: z.string().regex(/^\d+\.\d+\.\d+$/),
+    clientVersion: z
+      .string()
+      .regex(/^\d+\.\d+\.\d+$/)
+      .optional(),
+    surface: z.enum(["cli", "app"]).default("cli"),
     node: absolutePath,
     electronAsNode: z.boolean(),
     mcp: absolutePath,
@@ -54,6 +65,9 @@ const readSnapshot = (file: string): FileSnapshot => {
         "Antigravity integration file must be a bounded regular file."
       );
     const text = readFileSync(file, "utf8");
+    // The App creates an empty MCP config before the first server is added.
+    if (path.basename(file) === "mcp_config.json" && text.trim() === "")
+      return { file, text, value: {} };
     return { file, text, value: recordSchema.parse(JSON.parse(text)) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
@@ -105,23 +119,31 @@ const commit = (
   }
 };
 
-const registrationPath = (koedHome: string) =>
-  path.join(koedHome, "config", "antigravity-cli.json");
+const registrationPath = (koedHome: string, surface: AntigravitySurface) =>
+  path.join(koedHome, "config", `antigravity-${surface}.json`);
 const registrationFrom = (
   snapshot: FileSnapshot,
-  koedHome: string
+  koedHome: string,
+  surface: AntigravitySurface
 ): Registration | null => {
   if (snapshot.text === null) return null;
   const registration = registrationSchema.parse(snapshot.value);
-  if (registration.koedHome !== koedHome)
+  if (registration.koedHome !== koedHome || registration.surface !== surface)
     throw new Error(
       "Antigravity registration belongs to a different KOED_HOME."
     );
   return registration;
 };
 
-export const readAntigravityCaptureRegistration = (koedHome: string) =>
-  registrationFrom(readSnapshot(registrationPath(koedHome)), koedHome);
+export const readAntigravityCaptureRegistration = (
+  koedHome: string,
+  surface: AntigravitySurface = "cli"
+) =>
+  registrationFrom(
+    readSnapshot(registrationPath(koedHome, surface)),
+    koedHome,
+    surface
+  );
 
 const profileDirectory = (home: string, create = false) => {
   const root = realpathSync(home);
@@ -143,15 +165,20 @@ const profileDirectory = (home: string, create = false) => {
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const nativeEntries = (registration: Registration) => {
-  const { node, hook, koedHome, mcp, electronAsNode } = registration;
-  const command = `${electronAsNode ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[node, hook, "--source=antigravity", "--koed-home", koedHome].map(shellQuote).join(" ")}`;
+  const { node, hook, koedHome, mcp, electronAsNode, surface } = registration;
+  const source =
+    surface === "app" ? "--source=antigravity-app" : "--source=antigravity";
+  const command = `${electronAsNode ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[node, hook, source, "--koed-home", koedHome].map(shellQuote).join(" ")}`;
   const entry = { command, timeout: 2 };
   return {
-    hooks: {
-      SessionStart: [entry],
-      PostToolUse: [{ matcher: ".*", hooks: [entry] }],
-      Stop: [entry]
-    },
+    hooks:
+      surface === "app"
+        ? { Stop: [entry] }
+        : {
+            SessionStart: [entry],
+            PostToolUse: [{ matcher: ".*", hooks: [entry] }],
+            Stop: [entry]
+          },
     mcp: {
       command: node,
       args: [mcp],
@@ -200,12 +227,19 @@ export const assertAntigravityMemoryProfile = (
   const registration = readAntigravityCaptureRegistration(koedHome);
   const owned =
     registration?.home === home ? nativeEntries(registration) : undefined;
-  const requireOwned = (entries: ObjectRecord, expected: unknown) => {
+  const appRegistration = readAntigravityCaptureRegistration(koedHome, "app");
+  const ownedApp =
+    appRegistration?.home === home ? nativeEntries(appRegistration) : undefined;
+  const requireOwned = (
+    entries: ObjectRecord,
+    expected: Record<string, unknown[]>
+  ) => {
     for (const [key, entry] of Object.entries(entries)) {
       if (
-        key !== integrationKey ||
-        !expected ||
-        !isDeepStrictEqual(entry, expected)
+        !Object.hasOwn(expected, key) ||
+        !expected[key]?.some(
+          (candidate) => candidate && isDeepStrictEqual(entry, candidate)
+        )
       ) {
         throw new Error(
           "Antigravity Memory Models require a clean signed-in profile without third-party hooks or MCP servers."
@@ -213,13 +247,13 @@ export const assertAntigravityMemoryProfile = (
       }
     }
   };
-  requireOwned(
-    readSnapshot(path.join(profile, "hooks.json")).value,
-    owned?.hooks
-  );
+  requireOwned(readSnapshot(path.join(profile, "hooks.json")).value, {
+    [integrationKey]: [owned?.hooks],
+    [hookKey("app")]: [ownedApp?.hooks]
+  });
   requireOwned(
     mcpServers(readSnapshot(path.join(profile, "mcp_config.json"))),
-    owned?.mcp
+    { [integrationKey]: [owned?.mcp, ownedApp?.mcp] }
   );
 
   const names = [
@@ -270,32 +304,43 @@ type AntigravityIntegrationResult = {
 };
 
 export const checkAntigravityIntegration = (
-  koedHome: string
+  koedHome: string,
+  surface: AntigravitySurface = "cli"
 ): AntigravityIntegrationResult => {
-  const registration = readAntigravityCaptureRegistration(koedHome);
+  const registration = readAntigravityCaptureRegistration(koedHome, surface);
+  const label = surfaceLabel(surface);
   if (!registration)
     return {
       ok: false,
       koedHome,
-      error: "Antigravity CLI is not configured for this Koed home."
+      error: `${label} is not configured for this Koed home.`
     };
   const profile = profileDirectory(registration.home);
   const entries = nativeEntries(registration);
+  const sibling = readAntigravityCaptureRegistration(
+    koedHome,
+    otherSurface(surface)
+  );
+  const activeMcp = mcpServers(
+    readSnapshot(path.join(profile, "mcp_config.json"))
+  )[integrationKey];
+  const activeRegistration = isDeepStrictEqual(activeMcp, entries.mcp)
+    ? registration
+    : sibling?.home === registration.home &&
+        isDeepStrictEqual(activeMcp, nativeEntries(sibling).mcp)
+      ? sibling
+      : null;
   const ok =
     isDeepStrictEqual(
-      readSnapshot(path.join(profile, "hooks.json")).value[integrationKey],
+      readSnapshot(path.join(profile, "hooks.json")).value[hookKey(surface)],
       entries.hooks
     ) &&
-    isDeepStrictEqual(
-      mcpServers(readSnapshot(path.join(profile, "mcp_config.json")))[
-        integrationKey
-      ],
-      entries.mcp
-    ) &&
+    !!activeRegistration &&
     [
       registration.executablePath,
       registration.node,
-      registration.mcp,
+      activeRegistration.node,
+      activeRegistration.mcp,
       registration.hook
     ].every((file) => {
       try {
@@ -307,20 +352,24 @@ export const checkAntigravityIntegration = (
   return {
     ok,
     koedHome,
-    clientVersion: registration.clientVersion,
+    ...(registration.clientVersion
+      ? { clientVersion: registration.clientVersion }
+      : {}),
     ...(ok
       ? {}
       : {
-          error:
-            "Antigravity CLI setup is incomplete. Check the client profile and repair the integration."
+          error: `${label} setup is incomplete. Check the client profile and repair the integration.`
         })
   };
 };
 
-const antigravityExecutable = (environment: NodeJS.ProcessEnv) => {
+const antigravityExecutable = (
+  environment: NodeJS.ProcessEnv,
+  surface: AntigravitySurface = "cli"
+) => {
   if (process.platform !== "darwin" && process.platform !== "linux")
     throw new Error(
-      "Antigravity CLI integration supports macOS and native Linux/WSL only."
+      `${surfaceLabel(surface)} integration supports macOS and native Linux/WSL only.`
     );
   const home = realpathSync(environment.HOME ?? homedir());
   const search = {
@@ -330,14 +379,47 @@ const antigravityExecutable = (environment: NodeJS.ProcessEnv) => {
         .filter(path.isAbsolute)
         .join(path.delimiter) ?? ""
   };
-  const configured = environment.KOED_ANTIGRAVITY_EXECUTABLE?.trim();
+  const override =
+    surface === "app"
+      ? "KOED_ANTIGRAVITY_APP_EXECUTABLE"
+      : "KOED_ANTIGRAVITY_EXECUTABLE";
+  const configured = environment[override]?.trim();
   if (configured && !path.isAbsolute(configured))
-    throw new Error("KOED_ANTIGRAVITY_EXECUTABLE must be an absolute path.");
+    throw new Error(`${override} must be an absolute path.`);
+  const installPaths = [
+    path.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ];
+  if (surface === "app") {
+    installPaths.push(
+      ...(process.platform === "darwin"
+        ? [
+            "/Applications/Antigravity.app/Contents/MacOS",
+            path.join(
+              home,
+              "Applications",
+              "Antigravity.app",
+              "Contents",
+              "MacOS"
+            )
+          ]
+        : [
+            "/opt/Antigravity",
+            path.join(home, ".local", "opt", "Antigravity-x64")
+          ])
+    );
+  }
   const executablePath = resolveExecutablePath(
-    configured ?? "agy",
+    configured ??
+      (surface === "app"
+        ? process.platform === "darwin"
+          ? "Antigravity"
+          : "antigravity"
+        : "agy"),
     search,
     {},
-    [path.join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    installPaths
   );
   return { home, search, executablePath };
 };
@@ -353,27 +435,46 @@ export const detectAntigravityCli = (
   }
 };
 
+export const detectAntigravityApp = (
+  environment: NodeJS.ProcessEnv
+): boolean => {
+  try {
+    antigravityExecutable(environment, "app");
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export const setupAntigravity = async (
   environment: NodeJS.ProcessEnv = process.env,
-  desktopRuntimeCapability?: DesktopRuntimeCapability
+  desktopRuntimeCapability?: DesktopRuntimeCapability,
+  surface: AntigravitySurface = "cli"
 ) => {
   const paths = resolveKoedServerPaths(environment);
-  const { home, search, executablePath } = antigravityExecutable(environment);
-  const version = spawnSync(executablePath, ["--version"], {
-    cwd: home,
-    timeout: 4000,
-    maxBuffer: 32_768,
-    encoding: "utf8",
-    env: { HOME: home, PATH: search.PATH, LANG: environment.LANG },
-    stdio: ["ignore", "pipe", "ignore"]
-  });
-  const clientVersion = version.stdout?.match(/\b(\d+\.\d+\.\d+)\b/)?.[1];
-  if (version.status !== 0 || !clientVersion)
+  const { home, search, executablePath } = antigravityExecutable(
+    environment,
+    surface
+  );
+  const version =
+    surface === "cli"
+      ? spawnSync(executablePath, ["--version"], {
+          cwd: home,
+          timeout: 4000,
+          maxBuffer: 32_768,
+          encoding: "utf8",
+          env: { HOME: home, PATH: search.PATH, LANG: environment.LANG },
+          stdio: ["ignore", "pipe", "ignore"]
+        })
+      : null;
+  const clientVersion = version?.stdout?.match(/\b(\d+\.\d+\.\d+)\b/)?.[1];
+  if (version && (version.status !== 0 || !clientVersion))
     throw new Error("Could not verify the Antigravity CLI version.");
-  const [major, minor, patch] = clientVersion.split(".").map(Number);
+  const [major, minor, patch] = clientVersion?.split(".").map(Number) ?? [];
   if (
-    major! < 1 ||
-    (major === 1 && (minor! < 5 || (minor === 5 && patch! < 21)))
+    clientVersion &&
+    (major! < 1 ||
+      (major === 1 && (minor! < 5 || (minor === 5 && patch! < 21))))
   )
     throw new Error("Antigravity CLI 1.5.21 or newer is required.");
   const runtime =
@@ -407,7 +508,8 @@ export const setupAntigravity = async (
     koedHome: paths.koedHome,
     home,
     executablePath,
-    clientVersion,
+    ...(clientVersion ? { clientVersion } : {}),
+    surface,
     node,
     electronAsNode:
       node === process.execPath && Boolean(process.versions.electron),
@@ -419,24 +521,39 @@ export const setupAntigravity = async (
     realpath: false
   });
   try {
-    const stored = readSnapshot(registrationPath(paths.koedHome));
-    const previous = registrationFrom(stored, paths.koedHome);
+    const stored = readSnapshot(registrationPath(paths.koedHome, surface));
+    const previous = registrationFrom(stored, paths.koedHome, surface);
+    const sibling = readAntigravityCaptureRegistration(
+      paths.koedHome,
+      otherSurface(surface)
+    );
     if (previous && previous.home !== home)
       throw new Error(
-        "Remove the existing Antigravity CLI registration before changing profiles."
+        `Remove the existing ${surfaceLabel(surface)} registration before changing profiles.`
       );
     const old = previous ? nativeEntries(previous) : null;
     const expected = nativeEntries(registration);
     const hooks = readSnapshot(path.join(profile, "hooks.json"));
     const mcp = readSnapshot(path.join(profile, "mcp_config.json"));
     const servers = mcpServers(mcp);
-    assertOwnedOrMissing(hooks.value[integrationKey], old?.hooks, "hooks.json");
-    assertOwnedOrMissing(servers[integrationKey], old?.mcp, "mcp_config.json");
+    assertOwnedOrMissing(
+      hooks.value[hookKey(surface)],
+      old?.hooks,
+      "hooks.json"
+    );
+    const siblingMcp =
+      sibling?.home === home ? nativeEntries(sibling).mcp : undefined;
+    if (!isDeepStrictEqual(servers[integrationKey], siblingMcp))
+      assertOwnedOrMissing(
+        servers[integrationKey],
+        old?.mcp,
+        "mcp_config.json"
+      );
     mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
     commit([
       {
         before: hooks,
-        value: { ...hooks.value, [integrationKey]: expected.hooks }
+        value: { ...hooks.value, [hookKey(surface)]: expected.hooks }
       },
       {
         before: mcp,
@@ -450,12 +567,15 @@ export const setupAntigravity = async (
   } finally {
     unlock();
   }
-  return checkAntigravityIntegration(paths.koedHome);
+  return checkAntigravityIntegration(paths.koedHome, surface);
 };
 
-export const removeAntigravity = (koedHome: string) => {
-  const stored = readSnapshot(registrationPath(koedHome));
-  const registration = registrationFrom(stored, koedHome);
+export const removeAntigravity = (
+  koedHome: string,
+  surface: AntigravitySurface = "cli"
+) => {
+  const stored = readSnapshot(registrationPath(koedHome, surface));
+  const registration = registrationFrom(stored, koedHome, surface);
   if (!registration) return { ok: true, koedHome };
   const profile = profileDirectory(registration.home, true);
   const unlock = lockfile.lockSync(path.join(profile, "mcp_config.json"), {
@@ -466,16 +586,38 @@ export const removeAntigravity = (koedHome: string) => {
     const hooks = readSnapshot(path.join(profile, "hooks.json"));
     const mcp = readSnapshot(path.join(profile, "mcp_config.json"));
     const servers = { ...mcpServers(mcp) };
-    assertOwnedOrMissing(hooks.value[integrationKey], old.hooks, "hooks.json");
-    assertOwnedOrMissing(servers[integrationKey], old.mcp, "mcp_config.json");
+    const sibling = readAntigravityCaptureRegistration(
+      koedHome,
+      otherSurface(surface)
+    );
+    const siblingMcp =
+      sibling?.home === registration.home
+        ? nativeEntries(sibling).mcp
+        : undefined;
+    assertOwnedOrMissing(
+      hooks.value[hookKey(surface)],
+      old.hooks,
+      "hooks.json"
+    );
     const newHooks = { ...hooks.value };
-    delete newHooks[integrationKey];
-    delete servers[integrationKey];
+    delete newHooks[hookKey(surface)];
+    let updateMcp = false;
+    if (!siblingMcp) {
+      assertOwnedOrMissing(servers[integrationKey], old.mcp, "mcp_config.json");
+      delete servers[integrationKey];
+      updateMcp = mcp.text !== null;
+    } else if (
+      isDeepStrictEqual(servers[integrationKey], old.mcp) &&
+      !isDeepStrictEqual(servers[integrationKey], siblingMcp)
+    ) {
+      servers[integrationKey] = siblingMcp;
+      updateMcp = true;
+    }
     commit([
       { before: hooks, value: newHooks },
-      ...(mcp.text === null
-        ? []
-        : [{ before: mcp, value: { ...mcp.value, mcpServers: servers } }]),
+      ...(updateMcp
+        ? [{ before: mcp, value: { ...mcp.value, mcpServers: servers } }]
+        : []),
       { before: stored, value: null }
     ]);
   } finally {

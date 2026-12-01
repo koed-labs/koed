@@ -21,7 +21,7 @@ import {
   readAiClientConnections
 } from "@koed-labs/shared/ai-client-connections";
 import { z } from "zod";
-import { openAntigravityCliTranscript } from "./antigravity-transcript.js";
+import { openAntigravityTranscript } from "./antigravity-transcript.js";
 import type { CodexThreadTokenUsage } from "./codex-app-server-runner.js";
 import {
   isAntigravityMemoryWorkspace,
@@ -333,7 +333,7 @@ const verifyExecutionModel = async (
   id: string,
   model: string
 ) => {
-  const file = await openAntigravityCliTranscript(home, id);
+  const file = await openAntigravityTranscript(home, id, "cli");
   if (!file) throw new Error("antigravity_memory_model_unverified");
   try {
     if ((await file.stat()).size > maxBytes)

@@ -61,7 +61,7 @@ const statusFixture = (
 });
 
 const clientReadiness = (
-  driverId: ClientId,
+  driverId: Exclude<ClientId, "antigravity-app">,
   profileState: "not_configured" | "healthy" | "needs_attention"
 ) => ({
   driverId,
@@ -137,18 +137,28 @@ const completeSetupFixture = (): DesktopSetupSnapshot => ({
   }))
 });
 
-type ClientId = "codex" | "claude" | "pi" | "antigravity";
+type ClientId = "codex" | "claude" | "pi" | "antigravity" | "antigravity-app";
 type ClientProfileState = "not_configured" | "healthy";
 
 const statusWithClientProfiles = (
-  profiles: Record<Exclude<ClientId, "antigravity">, ClientProfileState> & {
+  profiles: Record<
+    Exclude<ClientId, "antigravity" | "antigravity-app">,
+    ClientProfileState
+  > & {
     antigravity?: ClientProfileState;
+    antigravityApp?: ClientProfileState;
   }
 ): KoedServerStatus => ({
   ...statusFixture("healthy"),
   antigravity: {
     ...component(profiles.antigravity ?? "not_configured"),
     configured: profiles.antigravity === "healthy",
+    detected: true
+  },
+  antigravityApp: {
+    ...component(profiles.antigravityApp ?? "not_configured"),
+    configured: profiles.antigravityApp === "healthy",
+    details: { captureConnected: profiles.antigravityApp === "healthy" },
     detected: true
   },
   aiClients: {
@@ -166,7 +176,12 @@ const singleClientCases = [
   { id: "codex", label: "Codex", command: "setup_codex" },
   { id: "claude", label: "Claude Code", command: "setup_claude" },
   { id: "pi", label: "Pi", command: "setup_pi" },
-  { id: "antigravity", label: "Antigravity CLI", command: "setup_antigravity" }
+  { id: "antigravity", label: "Antigravity CLI", command: "setup_antigravity" },
+  {
+    id: "antigravity-app",
+    label: "Antigravity App",
+    command: "setup_antigravity-app"
+  }
 ] as const;
 
 describe("SetupChecklist", () => {
@@ -506,6 +521,9 @@ describe("SetupChecklist", () => {
           codex: configured.has("codex") ? "healthy" : "not_configured",
           claude: configured.has("claude") ? "healthy" : "not_configured",
           pi: configured.has("pi") ? "healthy" : "not_configured",
+          antigravityApp: configured.has("antigravity-app")
+            ? "healthy"
+            : "not_configured",
           antigravity: configured.has("antigravity")
             ? "healthy"
             : "not_configured"
@@ -833,6 +851,9 @@ describe("SetupChecklist", () => {
         codex: configured.has("codex") ? "healthy" : "not_configured",
         claude: configured.has("claude") ? "healthy" : "not_configured",
         pi: configured.has("pi") ? "healthy" : "not_configured",
+        antigravityApp: configured.has("antigravity-app")
+          ? "healthy"
+          : "not_configured",
         antigravity: configured.has("antigravity")
           ? "healthy"
           : "not_configured"

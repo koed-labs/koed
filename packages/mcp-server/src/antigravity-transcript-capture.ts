@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import {
-  antigravityCliSourceAdapter as source,
-  conversationSourceRewriteGenerationId
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  conversationSourceRewriteGenerationId,
+  type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import { z } from "zod";
 import { parseAntigravityTranscriptSegment } from "./antigravity-transcript-adapter.js";
@@ -10,7 +12,10 @@ import {
   antigravityTranscriptBatchBytes,
   readAntigravityTranscriptRange
 } from "./antigravity-transcript-range.js";
-import { openAntigravityCliTranscript } from "./antigravity-transcript.js";
+import {
+  openAntigravityTranscript,
+  type AntigravityTranscriptSurface
+} from "./antigravity-transcript.js";
 import { MemoryApiError, type MemoryApiClient } from "./index.js";
 import {
   persistRawConversationItems,
@@ -67,7 +72,8 @@ export interface AntigravityCaptureConsent {
 
 const getArtifact = async (
   client: MemoryApiClient,
-  externalSessionId: string
+  externalSessionId: string,
+  source: AntigravitySourceAdapter
 ) => {
   try {
     const result = await client.lookupConversationSourceArtifact({
@@ -134,12 +140,14 @@ const consumeJournal = async ({
   client,
   artifact,
   externalSessionId,
+  source,
   captureNotBeforeMs,
   requireAuthorization
 }: {
   client: MemoryApiClient;
   artifact: Artifact;
   externalSessionId: string;
+  source: AntigravitySourceAdapter;
   captureNotBeforeMs: number;
   requireAuthorization: () => Promise<void>;
 }): Promise<boolean> => {
@@ -187,6 +195,7 @@ const consumeJournal = async ({
     lineIndexOffset: line,
     capturedSessionId: artifact.sessionId,
     externalSessionId,
+    source,
     sourceFingerprint: artifact.sourceFingerprint,
     captureNotBeforeMs,
     prior: cursor?.parserState
@@ -198,13 +207,17 @@ const consumeJournal = async ({
     throw new Error("antigravity_journal_segment_range_mismatch");
   await requireAuthorization();
   if (parsed.items.length > 0) {
+    const label =
+      source === antigravityAppSourceAdapter
+        ? "Antigravity App"
+        : "Antigravity CLI";
     const persisted = await persistRawConversationItems(
       client,
       parsed.items,
-      "Antigravity CLI"
+      label
     );
     await requireAuthorization();
-    await projectRawConversationItems(client, persisted, "Antigravity CLI");
+    await projectRawConversationItems(client, persisted, label);
   }
   await client.advanceConversationSourceCursor(artifact.id, {
     consumerKind: "canonical_live",
@@ -224,23 +237,31 @@ export const captureAntigravityTranscript = async ({
   home,
   cwd,
   externalSessionId,
+  surface = "cli",
+  sourceEndOffset,
   readConsent
 }: {
   client: MemoryApiClient;
   home: string;
   cwd: string;
   externalSessionId: string;
+  surface?: AntigravityTranscriptSurface;
+  sourceEndOffset?: number;
   readConsent: () => AntigravityCaptureConsent | null;
 }): Promise<boolean> => {
   const consent = readConsent();
   if (!consent) return false;
+  const source =
+    surface === "app"
+      ? antigravityAppSourceAdapter
+      : antigravityCliSourceAdapter;
   const consentAt = Date.parse(consent.updatedAt);
   if (!Number.isFinite(consentAt))
     throw new Error("antigravity_capture_consent_invalid");
   const fingerprint = sha256(
     JSON.stringify([source.sourceAdapterVersion, externalSessionId, cwd])
   );
-  let artifact = await getArtifact(client, externalSessionId);
+  let artifact = await getArtifact(client, externalSessionId, source);
   if (artifact && artifact.sourceFingerprint !== fingerprint)
     throw new Error("antigravity_transcript_source_identity_changed");
 
@@ -284,39 +305,52 @@ export const captureAntigravityTranscript = async ({
       client,
       artifact: current,
       externalSessionId,
+      source,
       captureNotBeforeMs,
       requireAuthorization
     });
   if (artifact && (await consume(artifact))) return true;
 
   requireConsent();
-  const file = await openAntigravityCliTranscript(home, externalSessionId);
+  const file = await openAntigravityTranscript(
+    home,
+    externalSessionId,
+    surface
+  );
   if (!file) return false;
   try {
     const observed = await file.stat();
+    const size = Math.min(observed.size, sourceEndOffset ?? observed.size);
     let position = {
       offset: artifact?.providerCursorOffset ?? 0,
       line: artifact?.providerCursorLine ?? 0
     };
-    if (observed.size === position.offset) return false;
+    if (observed.size >= position.offset && size <= position.offset)
+      return false;
     if (artifact) await verifyProviderEdge(client, file, artifact);
     let range;
     do {
       requireConsent();
       range = await readAntigravityTranscriptRange({
         file,
-        size: observed.size,
+        size,
         position,
         captureNotBeforeMs
       });
       if (range.bytes.length > 0) break;
       if (range.end.offset === position.offset) return false;
       position = range.end;
-    } while (position.offset < observed.size);
+    } while (position.offset < size);
     if (range.bytes.length === 0) return false;
     const checked = await file.stat();
-    if (checked.size !== observed.size || checked.mtimeMs !== observed.mtimeMs)
+    if (
+      checked.size !== observed.size ||
+      checked.mtimeMs !== observed.mtimeMs
+    ) {
+      if (surface === "app")
+        throw new Error("antigravity_transcript_changed_during_read");
       return false;
+    }
     await requireAuthorization();
     if (!artifact) {
       const result = await client.ensureConversationSourceArtifact({
@@ -325,7 +359,7 @@ export const captureAntigravityTranscript = async ({
           sourceRuntime: source.sourceRuntime,
           captureMethod: "api",
           cwd,
-          idempotencyKey: `antigravity-cli:${externalSessionId}`,
+          idempotencyKey: `${source.sourceRuntime}:${externalSessionId}`,
           sourceHash: fingerprint,
           metadata: {
             sourceKind: source.sourceKind,
@@ -341,7 +375,7 @@ export const captureAntigravityTranscript = async ({
         journalStartLine: range.start.line,
         liveStartOffset: range.start.offset,
         liveStartLine: range.start.line,
-        currentSourceLength: observed.size,
+        currentSourceLength: size,
         sourceCreatedAt: new Date(
           observed.birthtimeMs || observed.mtimeMs
         ).toISOString(),
@@ -363,7 +397,10 @@ export const captureAntigravityTranscript = async ({
       if (!artifact.closureHash)
         throw new Error("antigravity_journal_closure_missing");
       await requireAuthorization();
-      const kind = "antigravity_capture_resume";
+      const kind =
+        surface === "app"
+          ? "antigravity_app_capture_resume"
+          : "antigravity_capture_resume";
       const prefixDigest = sha256(
         JSON.stringify([kind, range.start.offset, range.start.line])
       );
@@ -389,7 +426,7 @@ export const captureAntigravityTranscript = async ({
                 liveStartOffset: range.start.offset,
                 liveStartLine: range.start.line,
                 prefixDigest,
-                currentSourceLength: observed.size
+                currentSourceLength: size
               }
             }
           )
@@ -414,7 +451,7 @@ export const captureAntigravityTranscript = async ({
           plaintextDigest: sha256(range.bytes),
           plaintextSize: range.bytes.length,
           bytesBase64: range.bytes.toString("base64"),
-          currentSourceLength: observed.size,
+          currentSourceLength: size,
           sourceModifiedAt: observed.mtime.toISOString()
         })
       ).artifact

@@ -518,34 +518,39 @@ export const startDefaultLocalAiRuntimeServices = async (
       pi: piWatcherEnabled,
       antigravity:
         environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
+        Boolean(dependencies.startAntigravityTranscriptWatcher),
+      "antigravity-app":
+        environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
         Boolean(dependencies.startAntigravityTranscriptWatcher)
     };
     const startCapture = async (
       aiClient: AiClientConnectionId
     ): Promise<{ stop(): Promise<void> } | null> => {
-      if (aiClient === "antigravity") {
+      if (aiClient === "antigravity" || aiClient === "antigravity-app") {
+        const surface = aiClient === "antigravity-app" ? "app" : "cli";
         try {
-          const registration = readAntigravityCaptureRegistration(koedHome);
+          const registration = readAntigravityCaptureRegistration(
+            koedHome,
+            surface
+          );
           if (!registration) return null;
           return await dependencies.startAntigravityTranscriptWatcher!({
             client: backgroundClient,
             executablePath: registration.executablePath,
             home: registration.home,
+            surface,
             koedHome,
             env: environment,
             readConsent: () => {
               const entry =
-                readAiClientConnections(koedHome)?.clients.antigravity;
+                readAiClientConnections(koedHome)?.clients[aiClient];
               return entry?.connected ? entry : null;
             },
             onError: (code) =>
-              logger.warn(
-                { aiClient, code },
-                "Antigravity CLI capture unavailable"
-              )
+              logger.warn({ aiClient, code }, "Antigravity capture unavailable")
           });
         } catch {
-          logger.warn({ aiClient }, "Antigravity CLI capture could not start");
+          logger.warn({ aiClient }, "Antigravity capture could not start");
           return null;
         }
       }

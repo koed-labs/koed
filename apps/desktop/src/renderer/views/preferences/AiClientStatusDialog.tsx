@@ -25,7 +25,7 @@ export function AiClientStatusDialog({
   onClose
 }: {
   label: string;
-  driverId: AiClientReadiness["driverId"];
+  driverId: AiClientReadiness["driverId"] | "antigravity-app";
   profile?: ComponentStatus;
   readiness?: AiClientReadiness;
   busy: boolean;

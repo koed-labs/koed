@@ -25,7 +25,10 @@ export function MemoryModelStep({
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(api, connected);
+  const picker = useMemoryModel(
+    api,
+    connected.filter((id) => id !== "antigravity-app")
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });

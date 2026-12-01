@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
 import {
-  antigravityCliSourceAdapter,
+  findAntigravitySourceAdapter,
   captureResumeRewriteSourceKind,
   calculateConversationSourceRootDigest,
   calculateConversationSourceComponentSetDigest,
@@ -317,8 +317,8 @@ export const registerConversationSourceJournalRoutes = (
       await requireConversationSourceJournalSurface(context, request);
       const user = await context.auth.authenticateApiToken(request);
       const input = conversationSourceArtifactSchema.parse(request.body);
-      const isAntigravity =
-        input.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      const antigravity = findAntigravitySourceAdapter(input.sourceKind);
+      const isAntigravity = Boolean(antigravity);
       if (isAntigravity && hosted) {
         throw Object.assign(new Error("Antigravity capture is local-only"), {
           statusCode: 404
@@ -442,8 +442,8 @@ export const registerConversationSourceJournalRoutes = (
             ? "claude-code-transcript-v1"
             : input.sourceKind === "pi"
               ? "pi-session-v1"
-              : isAntigravity
-                ? antigravityCliSourceAdapter.sourceAdapterVersion
+              : antigravity
+                ? antigravity.sourceAdapterVersion
                 : sourceSession.metadata?.history_mode === "paginated"
                   ? "codex-transcript-v2"
                   : "codex-transcript-v1",
@@ -686,8 +686,9 @@ export const registerConversationSourceJournalRoutes = (
           { statusCode: 404 }
         );
       }
-      const isAntigravity =
-        artifact.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      const isAntigravity = Boolean(
+        findAntigravitySourceAdapter(artifact.sourceKind)
+      );
       if (isAntigravity && hosted)
         throw Object.assign(new Error("Antigravity capture is local-only"), {
           statusCode: 404
@@ -978,15 +979,18 @@ export const registerConversationSourceJournalRoutes = (
           new Error("Conversation source artifact not found"),
           { statusCode: 404 }
         );
-      const isAntigravity =
-        parent.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      const isAntigravity = Boolean(
+        findAntigravitySourceAdapter(parent.sourceKind)
+      );
       if (isAntigravity && hosted)
         throw Object.assign(new Error("Antigravity capture is local-only"), {
           statusCode: 404
         });
       if (
         isAntigravity &&
-        input.sourceRewrite?.kind !== "antigravity_capture_resume"
+        (!input.sourceRewrite ||
+          captureResumeRewriteSourceKind(input.sourceRewrite.kind) !==
+            parent.sourceKind)
       )
         throw Object.assign(
           new Error(

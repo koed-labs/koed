@@ -103,6 +103,7 @@ export interface KoedServerStatus {
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
   antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;
   aiClientFlowReadiness?: Record<string, ComponentStatus>;

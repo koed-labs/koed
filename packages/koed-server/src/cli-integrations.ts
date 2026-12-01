@@ -4,7 +4,13 @@ import { withCliService } from "./cli-service-loader.js";
 
 export type IntegrationOperation = "setup" | "check" | "repair" | "remove";
 export interface IntegrationOptions {
-  client: "core" | "codex" | "claude" | "pi" | "antigravity";
+  client:
+    | "core"
+    | "codex"
+    | "claude"
+    | "pi"
+    | "antigravity"
+    | "antigravity-app";
   json?: boolean;
   withMemoryGuidance?: boolean;
   withoutMemoryGuidance?: boolean;
@@ -33,8 +39,8 @@ export const registerIntegrationCommands = (
     group.action(() => group.outputHelp());
     const clients: IntegrationOptions["client"][] =
       operation === "setup"
-        ? ["core", "codex", "claude", "pi", "antigravity"]
-        : ["codex", "claude", "pi", "antigravity"];
+        ? ["core", "codex", "claude", "pi", "antigravity", "antigravity-app"]
+        : ["codex", "claude", "pi", "antigravity", "antigravity-app"];
     for (const client of clients) {
       const command = group
         .command(client)

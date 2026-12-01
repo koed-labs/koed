@@ -3,8 +3,9 @@
 Install the official Antigravity CLI separately and sign in through Google in
 the CLI. Koed does not bundle the executable or store Google's credentials.
 Use Antigravity CLI 1.5.21 or newer, on the same native Linux/WSL or macOS system
-as Koed. Antigravity App and IDE Capture, Windows-to-WSL integration, and
-Historical Import are not enabled by this setup.
+as Koed. Use the separate [Antigravity App integration](antigravity-app-integration.md)
+for App Capture. IDE Capture, Windows-to-WSL integration, and Historical Import
+are not enabled by CLI setup.
 
 ## Connect a Local CLI
 
@@ -31,8 +32,8 @@ its own. It does not add permission grants to Antigravity. Approve MCP tool use
 through the client's normal approval flow.
 
 Google uses shared user-level customization files on some Antigravity surfaces.
-A Koed entry in those files does not enable Capture from the App or IDE; Koed
-only watches the CLI transcript directory and requires the native CLI's Folder
+Connecting the CLI does not consent to App or IDE Capture. The CLI watcher
+only reads the CLI transcript directory and requires the native CLI's Folder
 association before writing Capture records.
 
 Koed begins retaining eligible new records only after connection. The watcher

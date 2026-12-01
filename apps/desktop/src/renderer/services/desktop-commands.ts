@@ -16,6 +16,10 @@ export type DesktopCommand =
   | "check_antigravity"
   | "repair_antigravity"
   | "remove_antigravity"
+  | "setup_antigravity-app"
+  | "check_antigravity-app"
+  | "repair_antigravity-app"
+  | "remove_antigravity-app"
   | "setup_claude"
   | "check_claude"
   | "repair_claude"
@@ -50,6 +54,10 @@ const defaultTimeoutMs: Record<DesktopCommand, number> = {
   check_antigravity: 90_000,
   repair_antigravity: 120_000,
   remove_antigravity: 120_000,
+  "setup_antigravity-app": 120_000,
+  "check_antigravity-app": 90_000,
+  "repair_antigravity-app": 120_000,
+  "remove_antigravity-app": 120_000,
   setup_claude: 120_000,
   check_claude: 90_000,
   repair_claude: 120_000,

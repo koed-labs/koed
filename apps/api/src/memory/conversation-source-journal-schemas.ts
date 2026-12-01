@@ -2,6 +2,9 @@ import { z } from "zod";
 import { isAbsolute } from "node:path";
 import {
   antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter,
+  antigravitySourceAdapters,
+  findAntigravitySourceAdapter,
   captureResumeRewriteSourceKind,
   repositoryIdentitySchema,
   personalFolderObservationSchema
@@ -14,7 +17,8 @@ const sourceKind = z.enum([
   "codex",
   "claude-code",
   "pi",
-  antigravityCliSourceAdapter.sourceKind
+  antigravityCliSourceAdapter.sourceKind,
+  antigravityAppSourceAdapter.sourceKind
 ]);
 const sourceComponentId = z
   .string()
@@ -32,7 +36,8 @@ export const conversationSourceArtifactSchema = z
           "codex-cli",
           "claude-code",
           "pi",
-          antigravityCliSourceAdapter.sourceRuntime
+          antigravityCliSourceAdapter.sourceRuntime,
+          antigravityAppSourceAdapter.sourceRuntime
         ]),
         captureMethod: z.literal("api"),
         model: z.string().min(1).max(512).optional(),
@@ -91,12 +96,14 @@ export const conversationSourceArtifactSchema = z
         message: "Conversation source component relationship is invalid"
       });
     }
-    const antigravity = antigravityCliSourceAdapter;
+    const antigravity = findAntigravitySourceAdapter(value.sourceKind);
     const isAntigravity =
-      value.sourceKind === antigravity.sourceKind ||
-      value.sourceSession.sourceRuntime === antigravity.sourceRuntime;
+      !!antigravity ||
+      antigravitySourceAdapters.some(
+        (adapter) => adapter.sourceRuntime === value.sourceSession.sourceRuntime
+      );
     const validAntigravity =
-      value.sourceKind === antigravity.sourceKind &&
+      !!antigravity &&
       value.sourceSession.sourceRuntime === antigravity.sourceRuntime &&
       value.artifactFormat === antigravity.artifactFormat &&
       value.contentFraming === "jsonl" &&
@@ -234,7 +241,8 @@ export const conversationSourceSuccessorGenerationSchema = z
           "codex_legacy_to_paginated",
           "codex_paginated_continuation",
           "pi_capture_resume",
-          "antigravity_capture_resume"
+          "antigravity_capture_resume",
+          "antigravity_app_capture_resume"
         ]),
         journalStartOffset: boundedOffset,
         journalStartLine: z.number().int().nonnegative().max(2_000_000_000),

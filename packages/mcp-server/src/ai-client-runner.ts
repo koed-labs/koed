@@ -1450,7 +1450,7 @@ const antigravityDriver: AiClientDriver = {
         await discoverAntigravityMemoryModels(input.environment);
       return {
         installationIdentityHash: installationIdentityHash(executablePath),
-        clientVersion,
+        clientVersion: clientVersion ?? null,
         authenticationState: "authenticated",
         healthState: "healthy",
         models: [...models].map(([id, displayName]) => ({

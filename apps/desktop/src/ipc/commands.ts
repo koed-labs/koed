@@ -152,6 +152,9 @@ const profileMutationCommands = new Set([
   "setup_antigravity",
   "repair_antigravity",
   "remove_antigravity",
+  "setup_antigravity-app",
+  "repair_antigravity-app",
+  "remove_antigravity-app",
   "setup_claude",
   "repair_claude",
   "remove_claude"

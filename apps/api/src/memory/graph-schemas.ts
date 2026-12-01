@@ -22,7 +22,8 @@ export const sourceAiClientSchema = z.enum([
   "codex-cli",
   "claude-code",
   "pi",
-  "antigravity-cli"
+  "antigravity-cli",
+  "antigravity-app"
 ]);
 
 export const graphThreadIndexResponseSchema = z.object({

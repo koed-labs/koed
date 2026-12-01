@@ -208,6 +208,10 @@ export type {
 export {
   aiClientSourceAdapterRegistry,
   antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter,
+  antigravitySourceAdapters,
+  findAntigravitySourceAdapter,
+  type AntigravitySourceAdapter,
   assertSupportedAiClientSourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   isSupportedAiClientSourceAdapter,

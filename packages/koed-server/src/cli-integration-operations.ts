@@ -57,25 +57,27 @@ export const runIntegrationCommand = async (
     });
   try {
     if (
-      subcommand === "antigravity" &&
-      !(command === "check" && options.includeStatus)
+      (subcommand === "antigravity" &&
+        !(command === "check" && options.includeStatus)) ||
+      subcommand === "antigravity-app"
     ) {
       const home = koedHome();
+      const surface = subcommand === "antigravity-app" ? "app" : "cli";
+      const label = surface === "app" ? "Antigravity App" : "Antigravity CLI";
       const result =
         command === "check"
           ? (() => {
-              const installed = checkAntigravityIntegration(home);
+              const installed = checkAntigravityIntegration(home, surface);
               const captureConnected = isAiClientConnected(
                 readAiClientConnections(home),
-                "antigravity"
+                subcommand
               );
               return installed.ok && !captureConnected
                 ? {
                     ...installed,
                     ok: false,
                     captureConnected,
-                    error:
-                      "Antigravity CLI is configured but not connected. Run setup to authorize Capture."
+                    error: `${label} is configured but not connected. Run setup to authorize Capture.`
                   }
                 : { ...installed, captureConnected };
             })()
@@ -83,18 +85,19 @@ export const runIntegrationCommand = async (
             ? disconnectAiClientThenRemove({
                 client: subcommand,
                 koedHome: home,
-                remove: () => removeAntigravity(home)
+                remove: () => removeAntigravity(home, surface)
               })
             : await connectAfter(subcommand, () =>
                 setupAntigravity(
                   process.env,
-                  dependencies.desktopRuntimeCapability
+                  dependencies.desktopRuntimeCapability,
+                  surface
                 )
               );
       if (wantsJson) printJson(stdout, result);
       else
         stdout.write(
-          `${result.ok ? `Antigravity CLI ${command} completed.` : "error" in result ? String(result.error) : `Antigravity CLI ${command} failed.`}\n`
+          `${result.ok ? `${label} ${command} completed.` : "error" in result ? String(result.error) : `${label} ${command} failed.`}\n`
         );
       return result.ok ? 0 : 1;
     }

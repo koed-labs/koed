@@ -20,7 +20,8 @@ export interface ConversationSourceRewriteFrontier {
     | "codex_legacy_to_paginated"
     | "codex_paginated_continuation"
     | "pi_capture_resume"
-    | "antigravity_capture_resume";
+    | "antigravity_capture_resume"
+    | "antigravity_app_capture_resume";
   journalStartOffset: number;
   journalStartLine: number;
   liveStartOffset: number;
@@ -32,9 +33,10 @@ export interface ConversationSourceRewriteFrontier {
 
 export const captureResumeRewriteSourceKind = (
   kind: ConversationSourceRewriteFrontier["kind"]
-): "pi" | "antigravity" | null => {
+): "pi" | "antigravity" | "antigravity-app" | null => {
   if (kind === "pi_capture_resume") return "pi";
   if (kind === "antigravity_capture_resume") return "antigravity";
+  if (kind === "antigravity_app_capture_resume") return "antigravity-app";
   return null;
 };
 

@@ -15,7 +15,8 @@ export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" }
+  { id: "antigravity", label: "Antigravity CLI" },
+  { id: "antigravity-app", label: "Antigravity App" }
 ] as const;
 export type ClientId = (typeof clients)[number]["id"];
 export type OnboardingDraft = {
@@ -236,6 +237,8 @@ export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null
 ): boolean {
+  if (id === "antigravity-app")
+    return status?.antigravityApp?.detected === true;
   const client = status?.aiClients?.[id];
   return (
     !!client &&
@@ -256,6 +259,11 @@ export function clientReady(
     status.api.state !== "healthy"
   )
     return false;
+  if (id === "antigravity-app")
+    return (
+      status.antigravityApp?.configured === true &&
+      status.antigravityApp.details?.captureConnected === true
+    );
   const client = status.aiClients?.[id];
   return (
     !!client &&
@@ -266,6 +274,12 @@ export function clientReady(
   );
 }
 export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
+  if (id === "antigravity-app")
+    return status?.antigravityApp?.details?.captureConnected === true
+      ? "check_antigravity-app"
+      : status?.antigravityApp?.configured
+        ? "repair_antigravity-app"
+        : "setup_antigravity-app";
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>
     c.diagnostics.some((d) => d.code === "instance_not_registered")
@@ -297,6 +311,8 @@ export function authenticationGuidance(
   id: ClientId,
   status: KoedServerStatus | null
 ): string {
+  if (id === "antigravity-app")
+    return "Sign in to the Antigravity App on this device and check the local connection.";
   const client = status?.aiClients?.[id];
   if (id === "antigravity" && client?.authentication !== "authenticated") {
     return "Run `agy` and sign in through Antigravity CLI, then check again.";

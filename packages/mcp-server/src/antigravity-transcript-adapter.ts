@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   antigravityCliSourceAdapter,
+  type AntigravitySourceAdapter,
   canonicalConversationItemKey
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -24,6 +25,7 @@ export interface AntigravityTranscriptSegmentInput {
   capturedSessionId: string;
   externalSessionId: string;
   sourceFingerprint: string;
+  source?: AntigravitySourceAdapter;
   captureNotBeforeMs?: number;
   prior?: unknown;
 }
@@ -41,6 +43,7 @@ export const parseAntigravityTranscriptSegment = ({
   capturedSessionId,
   externalSessionId,
   sourceFingerprint,
+  source = antigravityCliSourceAdapter,
   captureNotBeforeMs,
   prior
 }: AntigravityTranscriptSegmentInput): AntigravityTranscriptSegmentResult => {
@@ -57,8 +60,7 @@ export const parseAntigravityTranscriptSegment = ({
     .split("\n")
     .slice(0, -1);
   const items: RawConversationItemRequest[] = [];
-  const { sourceKind, sourceRuntime, sourceAdapterVersion } =
-    antigravityCliSourceAdapter;
+  const { sourceKind, sourceRuntime, sourceAdapterVersion } = source;
 
   for (const [index, line] of lines.entries()) {
     const message = parseAntigravityTranscriptMessage(JSON.parse(line));
