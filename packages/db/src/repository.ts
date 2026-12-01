@@ -285,7 +285,6 @@ type ConversationProjectionRawRow = {
   session_project_id: string | null;
   session_cwd: string | null;
   session_metadata: Record<string, unknown> | null;
-  selection_unit_id?: string;
 };
 
 type LogicalConversationProjectionItem = {
@@ -1143,6 +1142,7 @@ type ConversationProjectionCandidate = {
   semanticItem: ConversationSemanticProjectionItem | null;
   disposition: ConversationProjectionDisposition;
   selectionUnitId: string;
+  selectionUnitSealParked: boolean;
 };
 
 type ConversationProjectionDisposition =
@@ -5225,7 +5225,12 @@ export const createMemorySourceRepository = (
           [actor.userId]
         );
       }
-      const rows = await pool.query<ConversationProjectionRawRow>(
+      const rows = await pool.query<
+        ConversationProjectionRawRow & {
+          selection_unit_id: string;
+          selection_unit_seal_parked: boolean;
+        }
+      >(
         `
         with pending_items as (
           select
@@ -5241,7 +5246,7 @@ export const createMemorySourceRepository = (
             ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
             ci.projection_work_class, ci.metadata,
             ci.canonical_source_priority, ci.projection_policy_revision,
-            ci.observed_at,
+            ci.observed_at, ci.agent_seal_waiting_at,
             coalesce(
               s.project_override_id,
               s.automatic_project_id,
@@ -5375,6 +5380,9 @@ export const createMemorySourceRepository = (
             min(boundary_order_at) as oldest_at,
             min(id::text) as oldest_id,
             count(*) as row_count,
+            -- An earlier pass left every row waiting for an agent seal, and
+            -- nothing has arrived since.
+            bool_and(agent_seal_waiting_at is not null) as seal_parked,
             sum(
               octet_length(raw_json::text)
               + octet_length(coalesce(raw_text, ''))
@@ -5394,6 +5402,8 @@ export const createMemorySourceRepository = (
           select
             *,
             row_number() over projection_order as unit_number,
+            sum(case when seal_parked then 0 else 1 end)
+              over projection_order as actionable_number,
             sum(row_count) over projection_order as selected_row_count,
             sum(byte_count) over projection_order as selected_byte_count
           from selected_units
@@ -5406,12 +5416,27 @@ export const createMemorySourceRepository = (
               oldest_at asc,
               oldest_id asc
           )
+        ), first_actionable_unit as materialized (
+          select * from ranked_units
+          where not seal_parked and actionable_number = 1
         ), admitted_units as (
           -- Units are atomic, so the oldest unit is admitted alone even when it
-          -- exceeds the caps; otherwise it would block every later unit.
+          -- exceeds the caps; otherwise it would block every later unit. A
+          -- unit still waiting for an agent seal makes no progress, so the
+          -- first unit that can progress is admitted on the same terms. Bring
+          -- along earlier waiting units in its scope so a new prompt can seal
+          -- them before it is marked projected.
           select *
           from ranked_units
           where unit_number = 1
+            or exists (
+              select 1 from first_actionable_unit first
+              where ranked_units.unit_number <= first.unit_number
+                and ranked_units.boundary_session = first.boundary_session
+                and ranked_units.boundary_thread = first.boundary_thread
+                and ranked_units.boundary_project = first.boundary_project
+                and ranked_units.projection_work_class = first.projection_work_class
+            )
             or (
               (
                 ($5::text = 'historical_import_backfill' and selected_row_count <= $2)
@@ -5435,7 +5460,8 @@ export const createMemorySourceRepository = (
           pi.projection_work_class, pi.metadata, pi.observed_at,
           pi.canonical_source_priority, pi.projection_policy_revision,
           pi.session_project_id, pi.session_cwd, pi.session_metadata,
-          au.oldest_id as selection_unit_id
+          au.oldest_id as selection_unit_id,
+          au.seal_parked as selection_unit_seal_parked
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -5748,7 +5774,8 @@ export const createMemorySourceRepository = (
               semanticUnitType,
               semanticItem,
               disposition,
-              selectionUnitId: sourceRow.selection_unit_id ?? sourceRow.id
+              selectionUnitId: sourceRow.selection_unit_id,
+              selectionUnitSealParked: sourceRow.selection_unit_seal_parked
             });
           } catch (error) {
             if (presentationOnly) throw error;
@@ -6073,17 +6100,27 @@ export const createMemorySourceRepository = (
 
         const waitingForAgentSealSourceIds = new Set<string>();
         let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
 
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
+            firstActionableUnitId === undefined &&
             deadlineAt &&
             Date.now() >= deadlineAt
           ) {
             break;
           }
           activeSelectionUnitId = candidate.selectionUnitId;
+          if (activeSelectionUnitId === firstActionableUnitId)
+            firstActionableUnitId = undefined;
           const {
             logicalItem,
             row,
@@ -6821,19 +6858,23 @@ export const createMemorySourceRepository = (
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
         if (!presentationOnly) {
-          // Record this pass's outcome for live-pressure accounting: only
-          // rows Projection actually left waiting for a seal are marked.
-          await pool.query(
+          // Count only rows whose waiting mark was set by this pass.
+          const marks = await pool.query<{ newly_waiting: number }>(
             `
-            update conversation_items
-            set agent_seal_waiting_at = case
-              when id = any($1::uuid[])
-                then coalesce(agent_seal_waiting_at, now())
-              else null
-            end
-            where id = any($2::uuid[])
-              and projection_status = 'pending'
-              and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+            with updated as (
+              update conversation_items
+              set agent_seal_waiting_at = case
+                when id = any($1::uuid[]) then now()
+                else null
+              end
+              where id = any($2::uuid[])
+                and projection_status = 'pending'
+                and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+              returning agent_seal_waiting_at
+            )
+            select count(*) filter (where agent_seal_waiting_at is not null)::int
+              as newly_waiting
+            from updated
           `,
             [
               waitingSourceIds,
@@ -6843,6 +6884,10 @@ export const createMemorySourceRepository = (
               ])
             ]
           );
+          if (workClass === "historical_import_backfill") {
+            result.rawItemsNewlyWaitingForAgentSeal =
+              marks.rows[0]?.newly_waiting ?? 0;
+          }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
           revision: string;
@@ -13887,7 +13932,10 @@ export const createMemorySourceRepository = (
               where target_source.local_session_id = mn.session_id
                 and target_replica.replica_role = 'target'
             )
-          order by mn.created_at asc, mn.id asc
+          -- Leaves made in one compaction share created_at (transaction time)
+          -- and have random ids, so order by the source time they cover.
+          order by mn.source_span_start asc nulls last,
+            mn.source_span_end asc nulls last, mn.created_at asc, mn.id asc
         `,
           [input.visibility, ownerUserId, workClass, input.sessionId ?? null]
         );
