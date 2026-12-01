@@ -1559,6 +1559,56 @@ describe("bounded Codex historical parsing", () => {
       expect(batch).toMatchObject({ sourceLine: 3, malformedRecordCount: 1 });
     });
 
+    it("builds a journal range across the malformed line as an item batch does", () => {
+      // The undated record alone is past the byte cap, so the unit it forms
+      // with the record that dates it is committed as a journal range. The
+      // malformed line lies inside that range.
+      const lines = [
+        userMessage("remember ".repeat(200)),
+        malformed,
+        userMessage("after", "2026-08-17T00:00:05.000Z")
+      ];
+      const bytes = Buffer.from(lines.map((line) => `${line}\n`).join(""));
+
+      const batch = buildCodexHistoricalBatch({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config: { ...config, maxBatchBytes: 1_000 }
+      });
+      expect(batch.items).toEqual([]);
+      expect(batch.journalRangeBytes).toBe(bytes.byteLength);
+
+      // The API builds the range from the stored bytes.
+      const range = buildCodexHistoricalJournalRange({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        sessionId: source.sessionId,
+        sourceSessionId: source.sourceSessionId,
+        sourceFingerprint: source.sourceFingerprint,
+        threadKind: "conversation"
+      });
+      // What an item batch carries for the same lines when the limits allow.
+      const fitting = build(lines);
+      expect(fitting.items.map((item) => item.rawText)).toEqual([
+        "remember ".repeat(200),
+        "after"
+      ]);
+      expect(range.items).toEqual(fitting.items);
+      expect(range).toMatchObject({
+        resolvedOffset: bytes.byteLength,
+        sourceLine: fitting.sourceLine,
+        parserState: fitting.parserState,
+        malformedRecordCount: 1
+      });
+      expect(fitting.malformedRecordCount).toBe(1);
+    });
+
     it("commits the records ahead of a refused record with the malformed line between them", () => {
       // A session header that changes the history mode is refused. The batch
       // ends before it and keeps what was read ahead of it.

@@ -227,6 +227,8 @@ type JournalRangeAdapter = {
     resolvedOffset?: number;
     sourceLine: number;
     parserState: Record<string, unknown>;
+    /** Lines the parser passed over as malformed, when it does that. */
+    malformedRecordCount?: number;
   };
   /** Whether a build error means the stored record cannot be imported. */
   rejectsRecord(error: Error): boolean;
@@ -279,8 +281,9 @@ const codexJournalRangeAdapter: JournalRangeAdapter = {
         : {})
     });
   },
-  rejectsRecord: (error) =>
-    /malformed complete JSONL record/.test(error.message)
+  // The Codex parser counts a malformed line and passes over it, as the
+  // importer does, so no build error stands for a record it cannot import.
+  rejectsRecord: () => false
 };
 
 const journalRangeAdapters: Record<string, JournalRangeAdapter> = {
@@ -525,6 +528,9 @@ const journalRangeBatch = async (
     ...range,
     sourceLine: built.sourceLine,
     parserState: built.parserState,
+    ...(built.malformedRecordCount
+      ? { malformedRecordCount: built.malformedRecordCount }
+      : {}),
     items
   };
 };

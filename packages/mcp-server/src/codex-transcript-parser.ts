@@ -2300,7 +2300,10 @@ export type CodexHistoricalImportItem = ReturnType<
 /**
  * Builds the historical import items for a range of complete journal records
  * that is committed as one unit. Nothing is deferred to a later range: the
- * range ends where the importer could not make a smaller batch.
+ * range ends where the importer could not make a smaller batch. A malformed
+ * line is passed over and counted, as the importer does in an item batch: a
+ * record it holds back resolves with the record behind such a line, so the
+ * unit can span one.
  */
 export const buildCodexHistoricalJournalRange = (input: {
   bytes: Uint8Array;
@@ -2318,6 +2321,8 @@ export const buildCodexHistoricalJournalRange = (input: {
   resolvedOffset: number;
   sourceLine: number;
   parserState: TranscriptJournalParserState;
+  /** Malformed lines ahead of `resolvedOffset`. */
+  malformedRecordCount: number;
 } => {
   const parsed = parseTranscriptJournalBytes({
     bytes: input.bytes,
@@ -2328,9 +2333,13 @@ export const buildCodexHistoricalJournalRange = (input: {
       threadKind: input.threadKind,
       transcriptSessionId: input.sourceSessionId,
       transcriptMetadata: {}
-    }
+    },
+    skipMalformedLines: true
   });
   return {
+    malformedRecordCount: (parsed.malformedLineOffsets ?? []).filter(
+      (offset) => offset < parsed.checkpoint.offset
+    ).length,
     items: buildCodexTranscriptConversationItems({
       records: parsed.records,
       indexOffset: input.lineIndexOffset,

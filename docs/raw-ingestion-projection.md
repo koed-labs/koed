@@ -701,7 +701,8 @@ leaves the record in the journal. The API creates zero Conversation Items for
 that record. A Codex range covers the records that resolve together and carries
 their thread kind. It also carries the assistant message preference when a
 response item outside the range affects how the API stores assistant events.
-The API rejects other ranges before it writes any data.
+The API counts a malformed row inside a Codex range and passes over it, as in
+an item batch. The API rejects other ranges before it writes any data.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only
