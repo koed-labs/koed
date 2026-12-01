@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import {
@@ -7,6 +10,7 @@ import {
   importSelectedClaudeHistory
 } from "../src/claude-historical-import.js";
 import { parseClaudeHistoricalImportBytes } from "../src/claude-transcript-parser.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 
 const watcherMocks = vi.hoisted(() => ({
   discover: vi.fn(),
@@ -19,6 +23,88 @@ vi.mock("../src/claude-transcript-watcher.js", () => ({
 }));
 
 describe("Claude historical import", () => {
+  it("skips a later artifact boundary and continues with the next Conversation", async () => {
+    const koedHome = await mkdtemp(
+      path.join(tmpdir(), "koed-claude-conflict-")
+    );
+    const now = new Date("2026-08-17T12:00:00.000Z");
+    const candidates = ["conflict", "next"].map((sourceSessionId, index) => ({
+      sourceSessionId,
+      transcriptPath: `/private/${sourceSessionId}.jsonl`,
+      cwd: "/work/project",
+      latestActivityAt: new Date(now.getTime() - index * 1000).toISOString(),
+      frontierOffset: 100,
+      frontierLine: 1
+    }));
+    watcherMocks.discover.mockResolvedValueOnce([candidates[1]]);
+    watcherMocks.register.mockResolvedValueOnce([
+      {
+        id: "next-artifact",
+        sourceComponentId: "main",
+        providerCursorOffset: 100,
+        registrationFrontierOffset: 100
+      }
+    ]);
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: {
+          visibility: "personal",
+          captureState: "enabled",
+          paused: false
+        }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupHistoricalImportSource: async () => ({
+        source: { id: "next-source", runId: "run", state: "completed" }
+      }),
+      transitionHistoricalImportRun: async () => ({ run: { id: "run" } }),
+      lookupConversationSourceArtifact: vi.fn(
+        async ({ externalSessionId }: { externalSessionId: string }) => {
+          if (externalSessionId === "next")
+            throw new MemoryApiError("not found", { status: 404 });
+          return {
+            artifact: {
+              id: "conflict-artifact",
+              liveStartOffset: 200,
+              liveStartLine: 2
+            }
+          };
+        }
+      )
+    } as unknown as MemoryApiClient;
+    const onError = vi.fn();
+    const adapter = createClaudeHistoricalProviderAdapter({ client, env: {} });
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, discoverCandidates: undefined },
+      koedHome,
+      now: () => now,
+      retryMs: 60_000,
+      onError
+    });
+    try {
+      coordinator.offerCandidates(candidates);
+      await vi.waitFor(() =>
+        expect(watcherMocks.register).toHaveBeenCalledWith(
+          client,
+          expect.objectContaining({ sourceSessionId: "next" }),
+          expect.anything(),
+          expect.anything()
+        )
+      );
+      expect(coordinator.selectionFor("conflict")?.terminalState).toBe(
+        "skipped"
+      );
+      expect(coordinator.selectionFor("next")?.terminalState).toBe("completed");
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        "claude_historical_frontier_conflict"
+      );
+    } finally {
+      await coordinator.stop();
+      await rm(koedHome, { recursive: true, force: true });
+      watcherMocks.register.mockClear();
+    }
+  });
+
   it("uses the frozen component frontier and yields while journaling is incomplete", async () => {
     const sourceSessionId = randomUUID();
     const artifactId = randomUUID();

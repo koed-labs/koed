@@ -10,6 +10,7 @@ import {
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
+  CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
   CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   discoverClaudeHistoricalComponentCandidates,
   lookupClaudeArtifact,
@@ -744,7 +745,7 @@ const componentFrontiersFromSelection = async (
         artifact.liveStartOffset < 0 ||
         artifact.liveStartOffset > component.frontierOffset
       ) {
-        throw new Error("claude_historical_frontier_conflict");
+        throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
       }
       const transcriptPath =
         component.componentId === "main"
@@ -827,60 +828,74 @@ export const createClaudeHistoricalProviderAdapter = (input: {
       ) {
         return { state: "waiting", selection, ...(runId ? { runId } : {}) };
       }
-      const componentFrontiers = await componentFrontiersFromSelection(
-        input.client,
-        selection,
-        candidate
-      );
-      const mainFrontier = componentFrontiers.find(
-        (component) => component.componentId === "main"
-      );
-      const currentSelection = {
-        ...selection,
-        ...(mainFrontier
-          ? {
-              frontierOffset: mainFrontier.frontierOffset,
-              frontierLine: mainFrontier.frontierLine
-            }
-          : {}),
-        adapterState: {
-          ...selection.adapterState,
-          componentFrontiers
-        }
-      };
-      const result = await importSelectedClaudeHistory({
-        client: input.client,
-        sourceSessionIds: [candidate.sourceSessionId],
-        ...(runId ? { runId } : {}),
-        env,
-        maxBatches: 1,
-        componentFrontiersBySession: {
-          [candidate.sourceSessionId]: componentFrontiers
-        },
-        maxJournalBytesPerPass
-      });
-      const activeRunId =
-        typeof result.runId === "string" ? result.runId : runId;
-      const diagnosticCode = Array.isArray(result.diagnosticCodes)
-        ? result.diagnosticCodes.find(
-            (code): code is string => typeof code === "string"
-          )
-        : undefined;
-      return {
-        // Like Codex and Pi, a source awaiting completion stays nonterminal
-        // without rescheduling the pass immediately.
-        state:
-          result.primarySkipped === true
-            ? "skipped"
-            : result.completed === true
-              ? "completed"
-              : result.completionPending === true
-                ? "source_exhausted"
-                : "progress",
-        selection: currentSelection,
-        ...(activeRunId ? { runId: activeRunId } : {}),
-        ...(diagnosticCode ? { diagnosticCode } : {})
-      };
+      try {
+        const componentFrontiers = await componentFrontiersFromSelection(
+          input.client,
+          selection,
+          candidate
+        );
+        const mainFrontier = componentFrontiers.find(
+          (component) => component.componentId === "main"
+        );
+        const currentSelection = {
+          ...selection,
+          ...(mainFrontier
+            ? {
+                frontierOffset: mainFrontier.frontierOffset,
+                frontierLine: mainFrontier.frontierLine
+              }
+            : {}),
+          adapterState: {
+            ...selection.adapterState,
+            componentFrontiers
+          }
+        };
+        const result = await importSelectedClaudeHistory({
+          client: input.client,
+          sourceSessionIds: [candidate.sourceSessionId],
+          ...(runId ? { runId } : {}),
+          env,
+          maxBatches: 1,
+          componentFrontiersBySession: {
+            [candidate.sourceSessionId]: componentFrontiers
+          },
+          maxJournalBytesPerPass
+        });
+        const activeRunId =
+          typeof result.runId === "string" ? result.runId : runId;
+        const diagnosticCode = Array.isArray(result.diagnosticCodes)
+          ? result.diagnosticCodes.find(
+              (code): code is string => typeof code === "string"
+            )
+          : undefined;
+        return {
+          // Like Codex and Pi, a source awaiting completion stays nonterminal
+          // without rescheduling the pass immediately.
+          state:
+            result.primarySkipped === true
+              ? "skipped"
+              : result.completed === true
+                ? "completed"
+                : result.completionPending === true
+                  ? "source_exhausted"
+                  : "progress",
+          selection: currentSelection,
+          ...(activeRunId ? { runId: activeRunId } : {}),
+          ...(diagnosticCode ? { diagnosticCode } : {})
+        };
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          error.message !== CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+        )
+          throw error;
+        return {
+          state: "skipped",
+          selection,
+          ...(runId ? { runId } : {}),
+          diagnosticCode: CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+        };
+      }
     },
     completeRun: (runId) => completeAutomaticHistoricalRun(input.client, runId)
   };

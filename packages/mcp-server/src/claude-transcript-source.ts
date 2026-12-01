@@ -150,6 +150,9 @@ const readRange = (sourcePath: string, start: number, end: number): Buffer => {
 };
 
 const MAXIMUM_JOURNAL_SEGMENT_BYTES = 16 * 1024 * 1024;
+export const CLAUDE_HISTORICAL_FRONTIER_CONFLICT =
+  "claude_historical_frontier_conflict";
+
 export const CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE =
   "claude_transcript_record_too_large";
 
@@ -327,7 +330,7 @@ export const journalClaudeTranscript = async (input: {
       artifact.liveStartOffset < 0 ||
       artifact.liveStartOffset > completeBoundary)
   ) {
-    throw new Error("claude_historical_frontier_conflict");
+    throw new Error(CLAUDE_HISTORICAL_FRONTIER_CONFLICT);
   }
   if (
     input.historicalFrontierOffset !== undefined &&
