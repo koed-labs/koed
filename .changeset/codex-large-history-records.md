@@ -2,4 +2,4 @@
 "@koed-labs/koed": patch
 ---
 
-Keep Codex historical import moving when a subagent starts with a large copy of its parent's history or a tool returns a large result. Koed sends large records alone when they fit and reduces batch size when the API rejects an upload as too large. If even the smallest batch is too large, Koed skips that source, logs `historical_record_exceeds_batch_limit`, and continues with later Conversations. Interrupted skips resume on the next import pass.
+Codex historical import uses the journal for records that exceed batch limits. If the API rejects an item upload as too large, Koed retries a smaller batch. If the smallest batch still fails, Koed logs `historical_record_exceeds_batch_limit`, skips that source, and continues with later Conversations. Interrupted skips resume on the next pass. The parser also checks its deadline as it reads ahead to resolve undated records.
