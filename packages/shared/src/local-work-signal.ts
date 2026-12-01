@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
-export type KoedLocalWorkSignal = "lcm-summary";
+export type KoedLocalWorkSignal = "lcm-summary" | "antigravity-transcript";
 
 const processLocalWatchers = new Map<string, Set<() => void>>();
 

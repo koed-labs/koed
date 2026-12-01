@@ -1,5 +1,14 @@
 import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import {
+  isAiClientConnected,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
+import {
+  checkAntigravityIntegration,
+  removeAntigravity,
+  setupAntigravity
+} from "./antigravity-integration.js";
+import {
   connectAiClientAfterSetup,
   disconnectAiClientThenRemove,
   verifyAiClientIntegration
@@ -47,6 +56,49 @@ export const runIntegrationCommand = async (
         verifyAiClientIntegration(client, home, process.env, collectStatus)
     });
   try {
+    if (
+      subcommand === "antigravity" &&
+      !(command === "check" && options.includeStatus)
+    ) {
+      const home = koedHome();
+      const result =
+        command === "check"
+          ? (() => {
+              const installed = checkAntigravityIntegration(home);
+              const captureConnected = isAiClientConnected(
+                readAiClientConnections(home),
+                "antigravity"
+              );
+              return installed.ok && !captureConnected
+                ? {
+                    ...installed,
+                    ok: false,
+                    captureConnected,
+                    error:
+                      "Antigravity CLI is configured but not connected. Run setup to authorize Capture."
+                  }
+                : { ...installed, captureConnected };
+            })()
+          : command === "remove"
+            ? disconnectAiClientThenRemove({
+                client: subcommand,
+                koedHome: home,
+                remove: () => removeAntigravity(home)
+              })
+            : await connectAfter(subcommand, () =>
+                setupAntigravity(
+                  process.env,
+                  dependencies.desktopRuntimeCapability
+                )
+              );
+      if (wantsJson) printJson(stdout, result);
+      else
+        stdout.write(
+          `${result.ok ? `Antigravity CLI ${command} completed.` : "error" in result ? String(result.error) : `Antigravity CLI ${command} failed.`}\n`
+        );
+      return result.ok ? 0 : 1;
+    }
+
     if (command === "setup" && subcommand === "core") {
       const result = await setupCoreIntegration();
       if (wantsJson) {
@@ -169,13 +221,14 @@ export const runIntegrationCommand = async (
       const components: Record<string, unknown> = {
         codex: status.codex,
         claude: status.claudeCode,
-        pi: status.pi
+        pi: status.pi,
+        antigravity: status.antigravity
       };
       const readiness = components[subcommand]
         ? status.aiClients?.[subcommand]
         : undefined;
       if (!components[subcommand])
-        throw new Error("check client must be codex, claude, or pi.");
+        throw new Error(`Unable to check the ${subcommand} integration.`);
       const result = {
         client: subcommand,
         readiness: readiness ?? null,

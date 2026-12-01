@@ -149,6 +149,9 @@ const profileMutationCommands = new Set([
   "setup_pi",
   "repair_pi",
   "remove_pi",
+  "setup_antigravity",
+  "repair_antigravity",
+  "remove_antigravity",
   "setup_claude",
   "repair_claude",
   "remove_claude"

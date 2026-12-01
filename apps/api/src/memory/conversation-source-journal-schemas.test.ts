@@ -30,37 +30,40 @@ const artifact = {
 } as const;
 
 describe("conversation source journal component schemas", () => {
-  it("accepts only a non-backfilled Pi Capture Pause resume frontier", () => {
-    const input = {
-      expectedParentClosureHash: "a".repeat(64),
-      sourceGenerationId: "11111111-1111-4111-8111-111111111111",
-      originKeyId: "22222222-2222-4222-8222-222222222222",
-      sourceRewrite: {
-        kind: "pi_capture_resume",
-        journalStartOffset: 200,
-        journalStartLine: 4,
-        liveStartOffset: 200,
-        liveStartLine: 4,
-        currentSourceLength: 300,
-        prefixDigest: "b".repeat(64)
-      }
-    };
-    expect(conversationSourceSuccessorGenerationSchema.parse(input)).toEqual(
-      input
-    );
-    for (const sourceRewrite of [
-      { ...input.sourceRewrite, journalStartOffset: 100 },
-      { ...input.sourceRewrite, journalStartLine: 3 },
-      { ...input.sourceRewrite, currentSourceLength: 199 },
-      { ...input.sourceRewrite, redactedSourceLabel: "rollout-test.jsonl" }
-    ])
-      expect(
-        conversationSourceSuccessorGenerationSchema.safeParse({
-          ...input,
-          sourceRewrite
-        }).success
-      ).toBe(false);
-  });
+  it.each(["pi_capture_resume", "antigravity_capture_resume"])(
+    "accepts only a non-backfilled %s frontier",
+    (kind) => {
+      const input = {
+        expectedParentClosureHash: "a".repeat(64),
+        sourceGenerationId: "11111111-1111-4111-8111-111111111111",
+        originKeyId: "22222222-2222-4222-8222-222222222222",
+        sourceRewrite: {
+          kind,
+          journalStartOffset: 200,
+          journalStartLine: 4,
+          liveStartOffset: 200,
+          liveStartLine: 4,
+          currentSourceLength: 300,
+          prefixDigest: "b".repeat(64)
+        }
+      };
+      expect(conversationSourceSuccessorGenerationSchema.parse(input)).toEqual(
+        input
+      );
+      for (const sourceRewrite of [
+        { ...input.sourceRewrite, journalStartOffset: 100 },
+        { ...input.sourceRewrite, journalStartLine: 3 },
+        { ...input.sourceRewrite, currentSourceLength: 199 },
+        { ...input.sourceRewrite, redactedSourceLabel: "rollout-test.jsonl" }
+      ])
+        expect(
+          conversationSourceSuccessorGenerationSchema.safeParse({
+            ...input,
+            sourceRewrite
+          }).success
+        ).toBe(false);
+    }
+  );
   it("accepts canonical paginated checkpoint initialization at its live boundary", () => {
     const checkpoint = {
       consumerKind: "canonical_live",
@@ -122,6 +125,53 @@ describe("conversation source journal component schemas", () => {
       sourceSession: { sourceRuntime: "pi" },
       artifactFormat: "pi_session_jsonl"
     });
+  });
+
+  it("binds an Antigravity transcript to a native Conversation and Folder", () => {
+    const externalSessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
+    const input = {
+      ...artifact,
+      sourceKind: "antigravity",
+      artifactFormat: "antigravity_cli_transcript_jsonl",
+      externalSessionId,
+      sourceSession: {
+        ...artifact.sourceSession,
+        externalSessionId,
+        sourceRuntime: "antigravity-cli",
+        cwd: "/projects/synthetic"
+      }
+    };
+    expect(conversationSourceArtifactSchema.parse(input)).toMatchObject({
+      sourceKind: "antigravity",
+      contentFraming: "jsonl",
+      sourceSession: {
+        sourceRuntime: "antigravity-cli",
+        cwd: "/projects/synthetic"
+      }
+    });
+    expect(
+      conversationSourceArtifactLookupSchema.parse({
+        source_kind: "antigravity",
+        external_session_id: externalSessionId
+      })
+    ).toMatchObject({ source_kind: "antigravity" });
+    for (const bad of [
+      { ...input, sourceKind: "pi" },
+      { ...input, contentFraming: "immutable_blob" },
+      { ...input, liveStartOffset: 50, currentSourceLength: 100 },
+      { ...input, liveStartLine: 1 },
+      { ...input, artifactFormat: "pi_session_jsonl" },
+      { ...input, sourceSession: { ...input.sourceSession, cwd: undefined } },
+      { ...input, sourceSession: { ...input.sourceSession, cwd: "relative" } },
+      {
+        ...input,
+        sourceSession: { ...input.sourceSession, sourceRuntime: "codex" }
+      }
+    ]) {
+      expect(conversationSourceArtifactSchema.safeParse(bad).success).toBe(
+        false
+      );
+    }
   });
 
   it("accepts a parented immutable auxiliary component and rejects bad topology", () => {

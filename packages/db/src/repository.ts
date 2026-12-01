@@ -537,6 +537,7 @@ const conversationSourceRuntime = (
   sourceKind: string,
   metadata?: Record<string, unknown> | null
 ): SourceRuntime => {
+  if (sourceKind === "antigravity") return "antigravity-cli";
   const explicit = metadata ? stringField(metadata, "sourceRuntime") : null;
   if (
     explicit === "codex" ||

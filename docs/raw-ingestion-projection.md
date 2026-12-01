@@ -103,9 +103,9 @@ live Conversation. The separate authenticated presentation rebuild invalidates
 only `messages` and `tool_events`, then reapplies presentation policy to retained
 canonical items without changing source Projection state. See ADR 0042.
 
-Provider adapters map Codex transcript items, Claude transcript records, and Pi
-session entries into canonical source item types while retaining their adapter
-identity. Canonical `function_call` and `function_call_output` items, rather than
+Provider adapters map native transcript records into canonical source item
+types while retaining their adapter identity. Canonical `function_call` and
+`function_call_output` items, rather than
 lower-level MCP or patch lifecycle telemetry, are eligible for semantic policy.
 
 ## Pi Session Adapter
@@ -126,6 +126,43 @@ other controls remain raw provenance. Entry ID, parent ID, append position,
 provider/model identity, parent-session lineage, and cwd Project context remain
 in metadata. Activation baseline and explicit historical import use separate
 frontiers.
+
+## Antigravity CLI Source Contract
+
+Antigravity CLI uses `sourceKind=antigravity`, `sourceRuntime=antigravity-cli`,
+`artifactFormat=antigravity_cli_transcript_jsonl`, and
+`sourceAdapterVersion=antigravity-cli-transcript-v1`. The provider reports the
+native Conversation ID and Folder through the read-only ACP session list. The
+source path is derived from that ID in the native CLI home, never from a hook
+payload. The journal uses the public `transcript.jsonl`, not the separate
+`transcript_full.jsonl` diagnostic file.
+
+`koed setup antigravity` installs named entries in the native `hooks.json` and
+`mcp_config.json` files. Koed records the connection only after verifying those
+entries for the current `KOED_HOME`. The TypeScript Capture Hook queues a
+content-free local wake; the Local AI Runtime also performs bounded recovery
+if a hook is delayed or missed. Setup refuses to replace a same-name entry it
+does not own. Remove revokes Capture before touching the client configuration
+and retains previously captured Personal Memory.
+
+The local journal requires an authoritative Folder and an enabled, unpaused
+Capture Policy at registration and append. Registration starts at the live
+frontier, not a Historical Import frontier. Eligible native records must be
+strictly newer than both the current connection consent and the conservative
+Capture Policy boundary, which includes applicable policy mutations and expired
+pauses. A source gap becomes a successor generation starting after the skipped
+bytes; it does not overwrite prior signed evidence or retain the excluded span.
+The durable `canonical_live` cursor advances only after verified journal
+consumption. The last retained native segment is checked before extending the
+source. The parser projects completed
+explicit user requests and visible assistant replies only. It strips the user
+request's harness envelope and does not emit source items for system notices,
+reasoning or tool records. The Personal source journal and semantic Projection
+remain distinct: exact eligible source records are provenance, not searchable
+by default. A turn association is discarded when its Capture boundary changes,
+so an eligible reply cannot materialize a previously excluded request. This
+adapter does not authorize Team source materialization or
+hosted Antigravity capture.
 
 ## Current Codex Adapters
 

@@ -1,4 +1,8 @@
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
+import type {
+  SupportedAiClientDriverId,
+  SupportedMemoryModelDriverId
+} from "@koed-labs/shared/ai-client-contract";
+import { Terminal } from "lucide-react";
 
 export type AiClientLogoPath = { d: string; fillRule?: "evenodd" };
 
@@ -33,7 +37,8 @@ export const AI_CLIENT_LOGO_PATHS: Record<
   ]
 };
 
-export function AiClientLogo({ id }: { id: SupportedAiClientDriverId }) {
+export function AiClientLogo({ id }: { id: SupportedMemoryModelDriverId }) {
+  if (id === "antigravity") return <Terminal aria-hidden="true" />;
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24">
       {AI_CLIENT_LOGO_PATHS[id].map((path, i) => (

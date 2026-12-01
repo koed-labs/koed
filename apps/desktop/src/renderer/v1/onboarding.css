@@ -362,6 +362,10 @@
   height: 30px;
   margin-inline: -2px;
 }
+.lp-client-icon-antigravity {
+  background: none;
+  color: var(--lp-text);
+}
 .lp-client-name {
   display: flex;
   flex-direction: column;

@@ -73,7 +73,13 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
         : null
     });
   }
-  if (unhealthy(status.captureHook))
+  const otherCaptureReady = clients.some(
+    ({ id }) => id !== "codex" && aiClientHealth(id, status).captureReady
+  );
+  if (
+    unhealthy(status.captureHook) &&
+    (status.codex.configured || !otherCaptureReady)
+  )
     problems.push({
       id: "capture-hook",
       title: "Capture Hook",

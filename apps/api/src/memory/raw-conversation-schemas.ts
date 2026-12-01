@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  antigravityCliSourceAdapter,
   combineStorageSanitizationCounts,
   canonicalConversationItemKey,
   resolveAiClientSourceAdapter,
@@ -225,7 +226,13 @@ const conversationItemSchema = z
     visibility: rawVisibilitySchema.optional(),
     sessionId: z.string().uuid().optional(),
     turnId: z.string().uuid().optional(),
-    sourceKind: z.enum(["codex", "codex-cli", "claude-code", "pi"]),
+    sourceKind: z.enum([
+      "codex",
+      "codex-cli",
+      "claude-code",
+      "pi",
+      antigravityCliSourceAdapter.sourceKind
+    ]),
     sourceAdapterVersion: z.enum([
       "codex-transcript-v1",
       "codex-hook-signal-v1",
@@ -233,7 +240,8 @@ const conversationItemSchema = z
       "codex-app-server-v1",
       "claude-code-transcript-v1",
       "claude-code-hook-signal-v1",
-      "pi-session-v1"
+      "pi-session-v1",
+      antigravityCliSourceAdapter.sourceAdapterVersion
     ]),
     sourceTransport: z.enum([
       "transcript",
@@ -300,13 +308,17 @@ const conversationItemSchema = z
       !resolveAiClientSourceAdapter({
         sourceKind: item.sourceKind === "codex-cli" ? "codex" : item.sourceKind,
         sourceRuntime:
-          item.sourceKind === "codex-cli" ? "codex-cli" : item.sourceKind,
+          item.sourceKind === antigravityCliSourceAdapter.sourceKind
+            ? antigravityCliSourceAdapter.sourceRuntime
+            : item.sourceKind,
         artifactFormat:
           item.sourceKind === "claude-code"
             ? "claude_session_jsonl"
             : item.sourceKind === "pi"
               ? "pi_session_jsonl"
-              : "codex_rollout_jsonl",
+              : item.sourceKind === antigravityCliSourceAdapter.sourceKind
+                ? antigravityCliSourceAdapter.artifactFormat
+                : "codex_rollout_jsonl",
         artifactFormatVersion: 1,
         sourceAdapterVersion: item.sourceAdapterVersion
       })
@@ -399,7 +411,8 @@ const conversationItemSchema = z
       "codex-app-server-v1": ["app_server"],
       "claude-code-transcript-v1": ["transcript"],
       "claude-code-hook-signal-v1": ["hook_signal"],
-      "pi-session-v1": ["transcript"]
+      "pi-session-v1": ["transcript"],
+      [antigravityCliSourceAdapter.sourceAdapterVersion]: ["transcript"]
     }[item.sourceAdapterVersion];
     if (!allowedTransports.includes(item.sourceTransport)) {
       context.addIssue({
@@ -687,7 +700,15 @@ export const tokenUsageSchema = z.object({
   toolEventId: z.string().uuid().optional(),
   memoryEventId: z.string().uuid().optional(),
   sourceReferences: z.array(tokenUsageSourceReferenceSchema).max(20).optional(),
-  sourceRuntime: z.enum(["codex", "codex-cli", "claude-code", "pi"]).optional(),
+  sourceRuntime: z
+    .enum([
+      "codex",
+      "codex-cli",
+      "claude-code",
+      "pi",
+      antigravityCliSourceAdapter.sourceRuntime
+    ])
+    .optional(),
   sourceKind: z.string().min(1).optional(),
   sourceAdapterVersion: z.string().min(1).optional(),
   usageSource: z

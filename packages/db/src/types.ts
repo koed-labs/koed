@@ -1,4 +1,5 @@
 import type {
+  AiClientSourceRuntime,
   FloatingKinActivity,
   FloatingKinEvidence,
   FloatingKinEvidenceRequest,
@@ -71,7 +72,7 @@ export type Visibility = "personal";
 
 export type CaptureMethod = "transcript" | "mcp" | "web" | "api";
 
-export type SourceRuntime = "codex" | "codex-cli" | "claude-code" | "pi";
+export type SourceRuntime = AiClientSourceRuntime;
 
 export type SourceAiClient = SourceRuntime;
 
@@ -725,6 +726,8 @@ export interface EffectiveCapturePolicy {
   pauseUntil: string | null;
   source: "default" | CapturePolicyTarget;
   policy: CapturePolicyRecord | null;
+  /** Conservative lower bound for recovering journal writes after inactivity. */
+  captureNotBefore?: string | null;
 }
 
 export type HistoricalImportState =
@@ -2639,7 +2642,12 @@ export interface MemorySourceRepository
   ): Promise<HistoricalImportSourceRecord | null>;
   getEffectiveCapturePolicy(
     actor: ActorContext,
-    input?: { projectId?: string; threadId?: string; sessionId?: string }
+    input?: {
+      projectId?: string;
+      threadId?: string;
+      sessionId?: string;
+      includeCaptureBoundary?: boolean;
+    }
   ): Promise<EffectiveCapturePolicy>;
   listCapturePolicies(
     actor: ActorContext,

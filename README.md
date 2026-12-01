@@ -8,7 +8,7 @@
 
 ### Solve it once. Remember it for good.
 
-Long-term memory for Codex, Claude Code, and Pi. Private, local, and yours.
+Long-term memory for Codex, Claude Code, Pi, and Antigravity CLI. Private, local, and yours.
 
 [![Latest release](https://img.shields.io/github/v/release/koed-labs/koed)](https://github.com/koed-labs/koed/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -48,7 +48,7 @@ without Koed. With Koed, 12 tasks improved with captured knowledge and estimated
 
 ## Features
 
-- **Zero-effort capture.** Koed records Codex, Claude Code, and Pi
+- **Zero-effort capture.** Koed records Codex, Claude Code, Pi, and Antigravity CLI
   conversations in the background. There is nothing to copy, paste, or tag.
 - **Recall with receipts.** The `memory_answer` MCP tool gives your AI Client
   evidence with citations, so you can see where each answer came from.
@@ -123,16 +123,18 @@ For other ways to run Koed, see [Running Koed](docs/running-koed.md).
 
 Koed works without an AI Client. Install each client yourself.
 
-After setup, Koed Desktop offers to connect your clients. Select one or more
-clients, or select **Set up later**. Desktop never selects a client for you.
+After setup, Koed Desktop offers to connect your clients. Review the detected
+clients and confirm **Connect**, or select **Set up later**. Discovery and
+selection alone never change a client profile.
 
 You can also connect a client from the command line:
 
-| AI Client   | Minimum version | Setup                              | Guide                                                      |
-| ----------- | --------------- | ---------------------------------- | ---------------------------------------------------------- |
-| Codex       | Not listed      | `pnpm koed setup codex --json`     | [Codex integration](docs/codex-integration.md)             |
-| Claude Code | `2.1.227`       | Desktop → **Preferences → Agents** | [Claude Code integration](docs/claude-code-integration.md) |
-| Pi          | `0.84.2`        | `pnpm koed setup pi --json`        | [Pi integration](docs/pi-integration.md)                   |
+| AI Client                             | Minimum version | Setup                                | Guide                                                              |
+| ------------------------------------- | --------------- | ------------------------------------ | ------------------------------------------------------------------ |
+| Codex                                 | Not listed      | `pnpm koed setup codex --json`       | [Codex integration](docs/codex-integration.md)                     |
+| Claude Code                           | `2.1.227`       | Desktop → **Preferences → Agents**   | [Claude Code integration](docs/claude-code-integration.md)         |
+| Pi                                    | `0.84.2`        | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                           |
+| Antigravity CLI (Linux/WSL and macOS) | `1.5.21`        | `pnpm koed setup antigravity --json` | [Antigravity CLI integration](docs/antigravity-cli-integration.md) |
 
 > [!IMPORTANT]
 > Each client works independently. If one client fails, the others continue to

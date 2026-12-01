@@ -16,6 +16,7 @@ import {
   verifyConversationSourceReplicationManifestForAcceptance,
   decryptEnvelopeToUtf8,
   conversationSourceRewriteGenerationId,
+  captureResumeRewriteSourceKind,
   type ConversationSourceRewriteFrontier,
   type ConversationSourceOriginKeyRegistration,
   type EncryptedPayloadEnvelope,
@@ -1520,15 +1521,17 @@ export const createConversationSourceJournalRepository = (
       };
       if (input.sourceRewrite) {
         const rewrite = input.sourceRewrite;
-        const captureResume = rewrite.kind === "pi_capture_resume";
+        const resumeSourceKind = captureResumeRewriteSourceKind(rewrite.kind);
+        const captureResume = resumeSourceKind !== null;
         if (
-          parent.source_kind !== (captureResume ? "pi" : "codex") ||
+          parent.source_kind !== (resumeSourceKind ?? "codex") ||
           parent.source_component_role !== "primary" ||
           parent.replica_role !== "origin_local" ||
           ![
             "codex_legacy_to_paginated",
             "codex_paginated_continuation",
-            "pi_capture_resume"
+            "pi_capture_resume",
+            "antigravity_capture_resume"
           ].includes(rewrite.kind) ||
           (rewrite.kind === "codex_paginated_continuation" &&
             (parent.source_adapter_version !== "codex-transcript-v2" ||
@@ -1650,7 +1653,7 @@ export const createConversationSourceJournalRepository = (
           artifactFormatVersion: parent.artifact_format_version,
           sourceAdapterVersion:
             input.sourceRewrite &&
-            input.sourceRewrite.kind !== "pi_capture_resume"
+            captureResumeRewriteSourceKind(input.sourceRewrite.kind) === null
               ? "codex-transcript-v2"
               : parent.source_adapter_version,
           journalStartOffset:

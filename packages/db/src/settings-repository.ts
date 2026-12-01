@@ -443,7 +443,12 @@ export const createSettingsRepository = (db: KoedDb) => ({
 
   async getEffectiveCapturePolicy(
     actor: ActorContext,
-    input: { projectId?: string; threadId?: string; sessionId?: string } = {}
+    input: {
+      projectId?: string;
+      threadId?: string;
+      sessionId?: string;
+      includeCaptureBoundary?: boolean;
+    } = {}
   ): Promise<EffectiveCapturePolicy> {
     const sessionRows = input.sessionId
       ? await db
@@ -516,15 +521,57 @@ export const createSettingsRepository = (db: KoedDb) => ({
     const policies = rows.map(mapCapturePolicyRecord);
     const global = policies.find((policy) => policy.targetType === "global");
     const effective = policies[0] ?? null;
-    const activePauseTimes = policies
+    const now = Date.now();
+    const pauseTimes = policies
       .map((policy) => policy.pauseUntil)
-      .filter((value): value is string => Boolean(value))
-      .filter((value) => new Date(value).getTime() > Date.now())
+      .filter((value): value is string => Boolean(value));
+    const activePauseTimes = pauseTimes
+      .filter((value) => Date.parse(value) > now)
       .sort(
         (left, right) => new Date(right).getTime() - new Date(left).getTime()
       );
     const pauseUntil = activePauseTimes[0] ?? null;
     const paused = pauseUntil !== null;
+    let captureNotBefore: string | null = null;
+    if (input.includeCaptureBoundary) {
+      // The audit row survives a policy deletion or a pause that was removed
+      // while the watcher was stopped. Fall forward, never recover that gap.
+      const [lastMutation] = await db
+        .select({ createdAt: auditEvents.createdAt })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.ownerUserId, actor.userId),
+            inArray(auditEvents.action, [
+              "capture_policy.upserted",
+              "capture_policy.deleted"
+            ]),
+            or(
+              sql`${auditEvents.metadata}->>'targetType' = 'global'`,
+              projectId === null
+                ? undefined
+                : sql`${auditEvents.metadata}->>'targetType' = 'project' and ${auditEvents.metadata}->>'projectId' = ${projectId}`,
+              threadIds.length === 0
+                ? undefined
+                : inArray(
+                    sql<string>`${auditEvents.metadata}->>'threadId'`,
+                    threadIds
+                  )
+            )
+          )
+        )
+        .orderBy(desc(auditEvents.createdAt))
+        .limit(1);
+      const boundary = Math.max(
+        lastMutation
+          ? Date.parse(timestampIso(lastMutation.createdAt))
+          : -Infinity,
+        ...policies.map((policy) => Date.parse(policy.updatedAt)),
+        ...pauseTimes.map(Date.parse).filter((value) => value <= now)
+      );
+      if (Number.isFinite(boundary))
+        captureNotBefore = new Date(boundary).toISOString();
+    }
 
     return {
       captureState:
@@ -536,6 +583,7 @@ export const createSettingsRepository = (db: KoedDb) => ({
       pauseUntil,
       source: effective?.targetType ?? (global ? "global" : "default"),
       policy: effective,
+      ...(input.includeCaptureBoundary ? { captureNotBefore } : {}),
       ...(captureTarget?.binding
         ? { captureTarget: captureTarget.binding }
         : {})

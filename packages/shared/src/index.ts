@@ -207,6 +207,7 @@ export type {
 } from "./managed-development-preview.js";
 export {
   aiClientSourceAdapterRegistry,
+  antigravityCliSourceAdapter,
   assertSupportedAiClientSourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   isSupportedAiClientSourceAdapter,
@@ -295,7 +296,12 @@ export type {
   AiClientPermissionModeSupport,
   AiClientRecoveryAction,
   AiClientRecoveryActionId,
-  SupportedAiClientDriverId
+  SupportedAiClientDriverId,
+  SupportedMemoryModelDriverId
+} from "./ai-client-contract.js";
+export {
+  isSupportedMemoryModelDriverId,
+  supportedMemoryModelDriverIds
 } from "./ai-client-contract.js";
 export {
   codeDefaultAssignmentFor,
@@ -360,6 +366,7 @@ export {
   calculateConversationSourceOriginKeyRegistrationDigest,
   calculateConversationSourceRootDigest,
   conversationSourceRewriteGenerationId,
+  captureResumeRewriteSourceKind,
   calculateConversationSourceComponentSetDigest,
   calculateConversationSourceSetClosureDigest,
   calculateConversationSourceReplicationContentDigest,

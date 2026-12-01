@@ -8,6 +8,10 @@ import type { DesktopProject } from "../../project-memory-ui.js";
 import { sessionSelectionId } from "../../project-memory-ui.js";
 import type { V1ConversationIntent } from "../../ipc/v1-state-protocol.js";
 import type { ManagedConversationDraft } from "../state/use-managed-conversation-lifecycle.js";
+import {
+  conversationClient,
+  type ConversationClient
+} from "./conversation/presentation.js";
 
 export type ConversationRoute = {
   kind: "conversation";
@@ -27,7 +31,7 @@ export type SidebarConversation = {
   aliases: string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   route: ConversationRoute;
   projectName: string;
   sessionId?: string;
@@ -126,14 +130,9 @@ export function buildProjectSidebar(
         title: displayConversationTitle(thread.name) ?? "Conversation",
         latestAt: thread.latestAt ?? "",
         client:
-          thread.sourceAiClient === "claude-code"
-            ? "claude"
-            : thread.sourceAiClient === "pi"
-              ? "pi"
-              : thread.sourceAiClient === "codex" ||
-                  thread.sourceAiClient === "codex-cli"
-                ? "codex"
-                : (intent?.aiClientDriverId ?? null),
+          conversationClient(thread.sourceAiClient).id ??
+          intent?.aiClientDriverId ??
+          null,
         route: {
           kind: "conversation",
           projectId: project.id,

@@ -25,7 +25,7 @@ export function AiClientStatusDialog({
   onClose
 }: {
   label: string;
-  driverId: "codex" | "claude" | "pi";
+  driverId: AiClientReadiness["driverId"];
   profile?: ComponentStatus;
   readiness?: AiClientReadiness;
   busy: boolean;

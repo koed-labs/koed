@@ -11,10 +11,16 @@ const setup = vi.hoisted(() => ({
   verified: true,
   doctorOk: true,
   claude: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
-  pi: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
+  pi: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
+  antigravity: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
 }));
 vi.mock("./claude-setup.js", () => ({ setupClaude: setup.claude }));
 vi.mock("./pi-setup.js", () => ({ setupPi: setup.pi }));
+vi.mock("./antigravity-integration.js", () => ({
+  setupAntigravity: setup.antigravity,
+  detectAntigravityCli: () => true,
+  checkAntigravityIntegration: () => ({ ok: setup.verified })
+}));
 vi.mock("./status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./status.js")>()),
   collectKoedServerDoctor: async () => ({
@@ -68,6 +74,23 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
+  it.each([true, false])(
+    "registers the native CLI with packaged authority and verified consent only (ok=%s)",
+    async (verified) => {
+      setup.verified = verified;
+      const { send, capability, environment } =
+        await runSetup("setup-antigravity");
+      expect(setup.antigravity).toHaveBeenLastCalledWith(
+        environment,
+        capability
+      );
+      const [message] = send.mock.calls[0] as [{ result: { ok: boolean } }];
+      expect(message.result.ok).toBe(verified);
+      expect(
+        isAiClientConnected(readAiClientConnections(setup.home), "antigravity")
+      ).toBe(verified);
+    }
+  );
   it.each([true, false])(
     "persists the core doctor result for subsequent onboarding readiness checks (ok=%s)",
     async (ok) => {

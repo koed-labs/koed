@@ -9,7 +9,7 @@ import { clients, type ClientId } from "./onboarding/model.js";
 
 // One reading of an AI Client's health, shared by Settings and Home so they
 // never disagree. It combines the client's integration check
-// (status.codex/claudeCode/pi) with its automatic_capture readiness.
+// with its automatic_capture readiness.
 export type AiClientHealth = {
   installed: boolean;
   configured: boolean;
@@ -32,7 +32,7 @@ export const clientIntegrationStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.pi;
+      : status?.[id];
 
 const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
   hook?.state === "needs_attention" &&
@@ -69,12 +69,7 @@ export function aiClientHealth(
   const readiness = status?.aiClients?.[id];
   const configured = integration?.configured === true;
   const installed =
-    readiness?.installed.state === "healthy" ||
-    (id === "claude"
-      ? status?.claudeCode?.detected === true
-      : id === "pi"
-        ? status?.pi?.detected === true
-        : false);
+    readiness?.installed.state === "healthy" || integration?.detected === true;
   const details = integration?.details;
   const signedOut =
     details?.authenticated === false ||
@@ -215,7 +210,14 @@ export function clientModelLimitation(
   )
     return `${label} doesn’t support this Memory Model setup. Choose another AI Client.`;
   if (snapshot.localSynthesis?.readiness === "not_ready")
-    return `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
+    return provider === "antigravity" &&
+      profile?.capabilities.some((capability) =>
+        capability.diagnostics.some(
+          (diagnostic) => diagnostic.code === "antigravity_profile_customized"
+        )
+      )
+      ? "Antigravity synthesis requires a clean signed-in CLI profile. Capture and Recall through another Memory Model are still available."
+      : `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
   return null;
 }
 

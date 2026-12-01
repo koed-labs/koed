@@ -1,6 +1,9 @@
 import { getEncoding, type Tiktoken } from "js-tiktoken";
 import { z } from "zod";
-import type { PersonalSelectionSnapshot } from "@koed-labs/shared";
+import type {
+  AiClientSourceRuntime,
+  PersonalSelectionSnapshot
+} from "@koed-labs/shared";
 
 export {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
@@ -459,7 +462,7 @@ export interface PersonalEventInput {
   content: string;
   metadata?: Record<string, unknown>;
   visibility?: Visibility;
-  sourceRuntime?: "codex" | "codex-cli" | "claude-code" | "pi";
+  sourceRuntime?: AiClientSourceRuntime;
   captureMethod?: "transcript" | "mcp" | "web" | "api";
   idempotencyKey?: string;
   sourceHash?: string;
@@ -653,7 +656,7 @@ export interface MemoryEngineRepository {
       content: string;
       metadata?: Record<string, unknown>;
       visibility: Visibility;
-      sourceRuntime?: "codex" | "codex-cli" | "claude-code" | "pi";
+      sourceRuntime?: AiClientSourceRuntime;
       captureMethod?: "transcript" | "mcp" | "web" | "api";
       idempotencyKey?: string;
       sourceHash?: string;

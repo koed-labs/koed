@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Terminal } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import {
@@ -230,7 +231,7 @@ export function ClientSetup({
                     status?.aiClients?.[c.id]?.installed.state ===
                     "not_configured"
                 )
-                ? "No AI Clients found. Install Codex, Claude Code, or Pi, then scan again."
+                ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
                 ? "Found your familiar faces. Keep the ones you want to connect."
@@ -294,11 +295,18 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                <span
-                  className={`lp-client-icon lp-client-icon-${client.id}`}
-                  style={{ maskImage: `url("${icons[client.id]}")` }}
-                  aria-hidden="true"
-                />
+                {client.id === "antigravity" ? (
+                  <Terminal
+                    className="lp-client-icon lp-client-icon-antigravity"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span
+                    className={`lp-client-icon lp-client-icon-${client.id}`}
+                    style={{ maskImage: `url("${icons[client.id]}")` }}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="lp-client-name">
                   <strong>{label}</strong>
                   <small>{message ?? availability}</small>

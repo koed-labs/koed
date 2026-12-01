@@ -201,7 +201,11 @@ export function useMemoryModel(
   });
   function startingSelection(instance: Instance, previousEffort?: string) {
     const models = modelsFor(instance.instanceId);
-    if (!connectedProviders || instance.driverId === "pi") {
+    if (
+      !connectedProviders ||
+      instance.driverId === "pi" ||
+      instance.driverId === "antigravity"
+    ) {
       return selectionFor(instance, models[0]!, previousEffort);
     }
     const pattern = onboardingModelNames[instance.driverId];
@@ -261,62 +265,68 @@ export function useMemoryModel(
     setSaved(false);
     setSaveError("");
   };
-  const fields = [
-    {
-      label: "AI Client",
-      value: instance?.instanceId ?? null,
-      placeholder: connectedProviders
-        ? "Choose a connected client"
-        : "Choose an AI Client",
-      options: instances.map((i) => ({
-        label: i.displayName,
-        value: i.instanceId
-      })),
-      onChange: (id: string) => {
-        const next = instances.find((i) => i.instanceId === id);
-        if (next)
-          edit(
-            startingSelection(
-              next,
-              connectedProviders ? undefined : choice?.reasoning_effort
-            )
-          );
+  const fields = (
+    [
+      {
+        label: "AI Client",
+        value: instance?.instanceId ?? null,
+        placeholder: connectedProviders
+          ? "Choose a connected client"
+          : "Choose an AI Client",
+        options: instances.map((i) => ({
+          label: i.displayName,
+          value: i.instanceId
+        })),
+        onChange: (id: string) => {
+          const next = instances.find((i) => i.instanceId === id);
+          if (next)
+            edit(
+              startingSelection(
+                next,
+                connectedProviders ? undefined : choice?.reasoning_effort
+              )
+            );
+        }
+      },
+      {
+        label: "Model",
+        value: model?.id ?? null,
+        placeholder:
+          connectedProviders && !instance
+            ? "Choose an AI Client first"
+            : "Choose a model",
+        options: models.map((m) => ({
+          value: m.id,
+          label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
+        })),
+        onChange: (id: string) => {
+          const next = models.find((m) => m.id === id);
+          if (instance && next)
+            edit(selectionFor(instance, next, choice?.reasoning_effort));
+        }
+      },
+      {
+        label: "Reasoning",
+        value: effort ?? null,
+        placeholder:
+          connectedProviders && !model
+            ? "Choose a model first"
+            : "Choose reasoning",
+        options: (model?.reasoningEfforts ?? []).map((e) => ({
+          value: e,
+          label:
+            e === "xhigh"
+              ? "Extra high"
+              : e.charAt(0).toUpperCase() + e.slice(1)
+        })),
+        onChange: (value: string) => {
+          if (choice) edit({ ...choice, reasoning_effort: value });
+        }
       }
-    },
-    {
-      label: "Model",
-      value: model?.id ?? null,
-      placeholder:
-        connectedProviders && !instance
-          ? "Choose an AI Client first"
-          : "Choose a model",
-      options: models.map((m) => ({
-        value: m.id,
-        label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
-      })),
-      onChange: (id: string) => {
-        const next = models.find((m) => m.id === id);
-        if (instance && next)
-          edit(selectionFor(instance, next, choice?.reasoning_effort));
-      }
-    },
-    {
-      label: "Reasoning",
-      value: effort ?? null,
-      placeholder:
-        connectedProviders && !model
-          ? "Choose a model first"
-          : "Choose reasoning",
-      options: (model?.reasoningEfforts ?? []).map((e) => ({
-        value: e,
-        label:
-          e === "xhigh" ? "Extra high" : e.charAt(0).toUpperCase() + e.slice(1)
-      })),
-      onChange: (value: string) => {
-        if (choice) edit({ ...choice, reasoning_effort: value });
-      }
-    }
-  ] as const;
+    ] as const
+  ).filter(
+    ({ label }) => label !== "Reasoning" || instance?.driverId !== "antigravity"
+  );
   const canSave =
     !!(
       api?.setMemoryModel &&

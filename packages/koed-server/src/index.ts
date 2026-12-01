@@ -26,6 +26,13 @@ export {
 export { restartKoedServer } from "./restart.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
+export {
+  checkAntigravityIntegration,
+  assertAntigravityMemoryProfile,
+  readAntigravityCaptureRegistration,
+  removeAntigravity,
+  setupAntigravity
+} from "./antigravity-integration.js";
 export { removeClaude, setupClaude } from "./claude-setup.js";
 export { startKoedServer } from "./start.js";
 export { stopKoedServer } from "./stop.js";

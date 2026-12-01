@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
+import { requestKoedLocalWork } from "@koed-labs/shared";
 import {
   observeCaptureFolder,
   pinSourceFolderObservation,
@@ -192,8 +194,24 @@ export const recordCaptureHookFolder = async (
 };
 
 const main = async (): Promise<void> => {
-  const metadata = await readRoutingMetadata();
   const args = process.argv.slice(2);
+  if (args.includes("--source=antigravity")) {
+    // Antigravity closes stdin after the hook request. Koed does not use any
+    // content or file paths in it; the signal only wakes independent capture.
+    process.stdin.resume();
+    const environment = captureHookEnvironment(process.env, args);
+    const { koedHome } = resolveKoedServerPaths(environment);
+    try {
+      if (readAiClientConnections(koedHome)?.clients.antigravity?.connected) {
+        await requestKoedLocalWork(koedHome, "antigravity-transcript");
+      }
+    } catch {
+      // The independent watcher recovers if the local wake cannot be written.
+    }
+    process.stdout.write("{}\n");
+    return;
+  }
+  const metadata = await readRoutingMetadata();
   if (metadata.hookEventName === "PreToolUse") {
     const toolFlag = args.indexOf("--memory-tool");
     const sourceFlag = args.indexOf("--source");

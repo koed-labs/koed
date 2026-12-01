@@ -1,4 +1,8 @@
-import type { SupportedAiClientDriverId } from "./ai-client-contract.js";
+import {
+  isSupportedAiClientDriverId,
+  isSupportedMemoryModelDriverId,
+  type SupportedMemoryModelDriverId
+} from "./ai-client-contract.js";
 
 export const memoryModelFlowKeys = [
   "mcp_memory_answer",
@@ -14,7 +18,7 @@ export const localAiClientFlowKeys = [
 export type LocalAiClientFlowKey = (typeof localAiClientFlowKeys)[number];
 
 export interface LocalAiClientRuntimeAssignment {
-  provider: SupportedAiClientDriverId;
+  provider: SupportedMemoryModelDriverId;
   ai_client_instance_id: string;
   model: string;
   reasoning_effort: string;
@@ -113,9 +117,6 @@ export const documentDefault = (
       : "Effective runtime default exceeds persisted assignment limits; choose bounded values before saving."
 });
 
-const isProvider = (value: string): value is SupportedAiClientDriverId =>
-  value === "codex" || value === "claude" || value === "pi";
-
 const unavailable = (
   source: "environment" | "code",
   reason: string,
@@ -168,7 +169,10 @@ export const environmentDefaultFor = (
     );
   }
   const provider = value("PROVIDER")?.toLowerCase() ?? base.provider;
-  if (!isProvider(provider)) {
+  if (
+    !isSupportedMemoryModelDriverId(provider) ||
+    (flowKey === "conversations" && !isSupportedAiClientDriverId(provider))
+  ) {
     return unavailable(
       "environment",
       "Environment provider is unsupported.",
@@ -177,7 +181,11 @@ export const environmentDefaultFor = (
   }
   const model =
     value("MODEL") ??
-    (provider === "pi" ? null : provider === "claude" ? "haiku" : base.model);
+    (provider === "pi" || provider === "antigravity"
+      ? null
+      : provider === "claude"
+        ? "haiku"
+        : base.model);
   if (!model) {
     return unavailable(
       "environment",
@@ -192,7 +200,8 @@ export const environmentDefaultFor = (
     model,
     reasoning_effort:
       value("REASONING_EFFORT") ??
-      (provider === "claude" && model === "haiku"
+      (provider === "antigravity" ||
+      (provider === "claude" && model === "haiku")
         ? "none"
         : base.reasoning_effort),
     ...executionLimits

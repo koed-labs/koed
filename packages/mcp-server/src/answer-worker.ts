@@ -43,8 +43,10 @@ import {
   resolveClaudeCodeExecutable,
   resolvePiExecutable,
   runAiClientJsonTask,
-  type AiClientProvider
+  type AiClientProvider,
+  type AiClientTransport
 } from "./ai-client-runner.js";
+import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -91,7 +93,7 @@ export interface MemoryAnswerWorkerConfig {
 export interface MemoryAnswerWorkerStatus {
   provider: string;
   aiClientInstanceId?: string;
-  transport?: "app_server" | "agent_sdk" | "pi_rpc";
+  transport?: AiClientTransport;
   promptVersion: string;
   jobId: string;
   model: string | null;
@@ -117,7 +119,7 @@ export interface MemoryAnswerWorkerStatus {
 export interface MemoryAnswerAppServerExecution {
   provider?: AiClientProvider;
   aiClientInstanceId?: string;
-  transport?: "app_server" | "agent_sdk" | "pi_rpc";
+  transport?: AiClientTransport;
   answerJobId?: string;
   attemptIndex?: number;
   status?: "succeeded" | "failed";
@@ -324,6 +326,44 @@ const memoryAnswerStatusSchema = z.enum([
   "insufficient",
   "pending_summary"
 ]);
+
+const antigravityMemoryAnswerOutputSchema = {
+  type: "object",
+  properties: {
+    schema_version: {
+      type: "string",
+      enum: [MEMORY_ANSWER_STRUCTURED_SCHEMA_VERSION]
+    },
+    memory_status: { type: "string", enum: memoryAnswerStatusSchema.options },
+    relevant_memory_found: { type: "boolean" },
+    answer_markdown: { type: "string" },
+    relevance_explanation: { type: "string" },
+    evidence: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          evidence_index: { type: "integer", minimum: 0 }
+        },
+        required: ["evidence_index"],
+        additionalProperties: false
+      }
+    },
+    missing: { type: "array", items: { type: "string" } },
+    missing_evidence: { type: "array", items: { type: "string" } }
+  },
+  required: [
+    "schema_version",
+    "memory_status",
+    "relevant_memory_found",
+    "answer_markdown",
+    "relevance_explanation",
+    "evidence",
+    "missing",
+    "missing_evidence"
+  ],
+  additionalProperties: false
+};
 
 type MemoryAnswerStatus = z.infer<typeof memoryAnswerStatusSchema>;
 
@@ -598,16 +638,23 @@ export const resolveMemoryAnswerWorkerConfig = (
     overrides.provider ??
     resolveEnvValue(env, "MEMORY_ANSWER_PROVIDER")?.toLowerCase() ??
     CODEX_ANSWER_PROVIDER;
-  if (provider !== "codex" && provider !== "claude" && provider !== "pi") {
+  if (
+    provider !== "codex" &&
+    provider !== "claude" &&
+    provider !== "pi" &&
+    provider !== "antigravity"
+  ) {
     throw new Error(`Unsupported Memory Answer provider: ${provider}`);
   }
   if (
-    provider === "pi" &&
+    (provider === "pi" || provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_ANSWER_MODEL")
   ) {
     throw new Error(
-      "Pi Memory Answer provider requires a full provider/model ID"
+      provider === "pi"
+        ? "Pi Memory Answer provider requires a full provider/model ID"
+        : "Antigravity Memory Answer provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -634,7 +681,7 @@ export const resolveMemoryAnswerWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_ANSWER_REASONING_EFFORT") ??
-      "low",
+      (provider === "antigravity" ? "none" : "low"),
     timeoutMs: parsePositiveInteger(
       overrides.timeoutMs ??
         resolveEnvValue(env, "MEMORY_ANSWER_HARD_TIMEOUT_MS"),
@@ -652,10 +699,13 @@ export const resolveMemoryAnswerWorkerConfig = (
       6,
       { min: 1, max: 50 }
     ),
-    maxExpansions: Math.min(
-      50,
-      Math.max(0, integerEnv(env, "MEMORY_ANSWER_MAX_EXPANSIONS", 5))
-    ),
+    maxExpansions:
+      provider === "antigravity"
+        ? 0
+        : Math.min(
+            50,
+            Math.max(0, integerEnv(env, "MEMORY_ANSWER_MAX_EXPANSIONS", 5))
+          ),
     maxCandidates: parsePositiveInteger(
       resolveEnvValue(env, "MEMORY_ANSWER_MAX_CANDIDATES"),
       50,
@@ -677,14 +727,17 @@ export const resolveMemoryAnswerWorkerConfig = (
       { min: 512, max: 200_000 }
     ),
     executablePath:
-      instance?.executablePath ??
-      (provider === "claude"
-        ? resolveClaudeCodeExecutable(instanceEnv)
-        : provider === "pi"
-          ? resolvePiExecutable(instanceEnv)
-          : resolveCodexAppServerBinary(instanceEnv, [
-              "MEMORY_ANSWER_CODEX_BINARY"
-            ])),
+      provider === "antigravity"
+        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+            .executablePath
+        : (instance?.executablePath ??
+          (provider === "claude"
+            ? resolveClaudeCodeExecutable(instanceEnv)
+            : provider === "pi"
+              ? resolvePiExecutable(instanceEnv)
+              : resolveCodexAppServerBinary(instanceEnv, [
+                  "MEMORY_ANSWER_CODEX_BINARY"
+                ]))),
     cwd: process.cwd(),
     env: instanceEnv
   };
@@ -5252,6 +5305,30 @@ const runDynamicToolMemoryAnswer = async (
       state.ledger.workingSetTokens = state.ledger.evidenceTokenEstimate;
       return response;
     };
+    if (options.config.provider === "antigravity") {
+      const result = await runAiClientJsonTask(
+        prompt,
+        {
+          provider: "antigravity",
+          aiClientInstanceId: options.config.aiClientInstanceId,
+          executablePath: options.config.executablePath,
+          model: options.config.model,
+          reasoningEffort: options.config.reasoningEffort,
+          cwd: options.config.cwd,
+          env: options.config.env,
+          clientName: "koed-memory-answer-worker",
+          systemPrompt: koedMemoryAnswerBaseInstructions,
+          developerInstructions: [
+            "Koed has already run scoped retrieval and supplied the evidence below. No retrieval or action tools are available in this run. Do not try to call them.",
+            "Return the requested structure through finish. Refer to supporting evidence by its supplied evidence_index. Never invent an evidence index. When the supplied evidence does not answer the question and more retrieval could help, report insufficient and explain what is missing."
+          ].join("\n"),
+          signal: options.signal,
+          outputSchema: antigravityMemoryAnswerOutputSchema
+        },
+        remaining
+      );
+      return { result, state };
+    }
     if (options.config.provider === "pi") {
       const result = await runAiClientJsonTask(
         prompt,
@@ -5634,6 +5711,19 @@ export const answerWithMemoryWorker = async (
     options.evaluationController
   );
   assertMemoryAnswerEvaluationPayload(payload, evaluation);
+  if (config.provider === "antigravity" && !evaluation.scriptedFirstPass) {
+    throw new Error(
+      "Antigravity Memory Answers require Koed's first-pass retrieval."
+    );
+  }
+  const retrievalMode =
+    evaluation.retrievalVariant !== "production"
+      ? `retrieval_arena_${evaluation.retrievalVariant}`
+      : config.provider === "antigravity"
+        ? "scripted_first_pass_only"
+        : evaluation.scriptedFirstPass
+          ? "scripted_first_pass_with_worker_follow_up"
+          : "worker_directed_retrieval_without_scripted_first_pass";
   const promptTokens = countTokensForModel(
     queryFromPayload(payload) +
       "\n" +
@@ -5708,12 +5798,7 @@ export const answerWithMemoryWorker = async (
               answer.budgetLedger,
               answer.finalEvidenceBundle
             ),
-            mode:
-              evaluation.retrievalVariant !== "production"
-                ? `retrieval_arena_${evaluation.retrievalVariant}`
-                : evaluation.scriptedFirstPass
-                  ? "scripted_first_pass_with_worker_follow_up"
-                  : "worker_directed_retrieval_without_scripted_first_pass",
+            mode: retrievalMode,
             searches: answer.searches
               .slice(0, config.maxSearches)
               .map((search) => ({
@@ -5910,12 +5995,7 @@ export const answerWithMemoryWorker = async (
                   failureState.ledger,
                   null
                 ),
-                mode:
-                  evaluation.retrievalVariant !== "production"
-                    ? `retrieval_arena_${evaluation.retrievalVariant}_failed`
-                    : evaluation.scriptedFirstPass
-                      ? "scripted_first_pass_with_worker_follow_up_failed"
-                      : "worker_directed_retrieval_without_scripted_first_pass_failed",
+                mode: `${retrievalMode}_failed`,
                 searches: failureState.searches
                   .slice(0, config.maxSearches)
                   .map((search) => ({

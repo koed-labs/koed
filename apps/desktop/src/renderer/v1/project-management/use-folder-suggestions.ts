@@ -6,7 +6,7 @@ import {
   useSyncExternalStore
 } from "react";
 import type { PersonalFolderHint } from "@koed-labs/shared";
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 import {
   PERSONAL_FOLDER_HINT_BATCH_SIZE,
   type PersonalDesktopApi,
@@ -29,7 +29,7 @@ type Candidate = {
   sessionId: string;
   title: string;
   /** The AI Client that recorded the Conversation, for its logo. */
-  client?: SupportedAiClientDriverId;
+  client?: SupportedMemoryModelDriverId;
   /** Latest activity, for the age shown beside the title. */
   latestAt?: string;
 };
@@ -38,7 +38,7 @@ export type SuggestionRow = Candidate & { proposal: FolderProposal };
 
 export const clientOf = (
   source: PersonalDesktopProjectThread["sourceAiClient"] | undefined
-): SupportedAiClientDriverId | undefined =>
+): SupportedMemoryModelDriverId | undefined =>
   conversationClient(source).id ?? undefined;
 
 const emptyHints: ReadonlyMap<string, PersonalFolderHint[]> = new Map();

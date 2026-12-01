@@ -27165,6 +27165,53 @@ describeDb("memory repository visibility", () => {
     ).resolves.toMatchObject({ rows: [{ count: 1 }] });
   });
 
+  it("retains a durable capture boundary after an unobserved expiry or deletion", async () => {
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `capture-boundary-${randomUUID()}@example.com`
+        })
+      ).id
+    };
+    const projectId = `folder-${randomUUID()}`;
+    const request = { projectId, includeCaptureBoundary: true };
+    const pauseUntil = new Date(Date.now() + 60_000).toISOString();
+    const paused = await repo.upsertCapturePolicy(actor, {
+      targetType: "project",
+      projectId,
+      captureState: "enabled",
+      pauseUntil
+    });
+    expect(await repo.getEffectiveCapturePolicy(actor, request)).toMatchObject({
+      paused: true
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.parse(pauseUntil) + 1000);
+      expect(
+        await repo.getEffectiveCapturePolicy(actor, request)
+      ).toMatchObject({ paused: false, captureNotBefore: pauseUntil });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await repo.deleteCapturePolicy(actor, paused.id)).toBe(true);
+    const effective = await repo.getEffectiveCapturePolicy(actor, request);
+    expect(effective).toMatchObject({
+      captureState: "enabled",
+      paused: false,
+      policy: null
+    });
+    expect(Date.parse(effective.captureNotBefore ?? "")).toBeGreaterThanOrEqual(
+      Date.parse(paused.updatedAt)
+    );
+    expect(
+      await repo.getEffectiveCapturePolicy(actor, {
+        projectId: `${projectId}-other`,
+        includeCaptureBoundary: true
+      })
+    ).toMatchObject({ captureNotBefore: null });
+  });
+
   it("resolves capture policy precedence, pause inheritance, and deletion", async () => {
     const alice = await repo.createUser({
       email: `alice-capture-policy-${randomUUID()}@example.com`

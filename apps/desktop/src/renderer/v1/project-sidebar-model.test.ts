@@ -98,6 +98,21 @@ describe("Project sidebar inventory", () => {
     ).toBe("pi");
     expect(source).toEqual(original);
   });
+  it("shows the native Antigravity identity without a managed Conversation", () => {
+    const [project] = buildProjectSidebar(
+      [
+        named("Native captures", [
+          thread("agy-session", before, "antigravity-cli")
+        ])
+      ],
+      [],
+      new Map()
+    );
+    expect(project?.conversations[0]).toMatchObject({
+      client: "antigravity",
+      route: { sessionId: "agy-session" }
+    });
+  });
   it("does not duplicate named memberships in raw source fallback groups", () => {
     const first = named("First", [thread("shared", before)]);
     const second = named("Second", [thread("shared", before)]);

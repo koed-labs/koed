@@ -94,7 +94,7 @@ the owner Approval Activity timeline and byte-exact Conversation Source
 Artifacts, access grants, exports, and Fork Snapshots.
 
 > [!IMPORTANT]  
-> Codex, Claude Code, and Pi are supported AI Client integrations. See client-specific integration guides for setup and limitations.
+> Codex, Claude Code, Pi, and Antigravity CLI are AI Client integrations. See their client-specific guides for platform support, setup, and limitations.
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects
@@ -1590,7 +1590,7 @@ Reopening checks persisted assets, configuration, and live service state; it
 does not resume an installation from a draft or replay an old consent. Review the
 current processing choice before an explicit retry.
 
-After core setup, detected Codex, Claude Code, and Pi installations are initially
+After core setup, detected Codex, Claude Code, Pi, and Antigravity CLI installations are initially
 selected for connection. Selection and discovery do not configure them. **Connect**
 authorizes changes to the selected AI Clients only. Failed connections and sign-in
 requirements remain visible and can be retried independently. At least one ready,

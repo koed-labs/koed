@@ -53,8 +53,9 @@ function serverStatus(
     codex: { configured: ready.includes("codex") },
     claudeCode: { configured: ready.includes("claude") },
     pi: { configured: ready.includes("pi") },
+    antigravity: { configured: ready.includes("antigravity") },
     aiClients: Object.fromEntries(
-      ["codex", "claude", "pi"].map((id) => [
+      ["codex", "claude", "pi", "antigravity"].map((id) => [
         id,
         {
           installed: {
@@ -293,6 +294,29 @@ describe("desktop onboarding", () => {
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
+  it("connects an independently installed Antigravity CLI only on confirmation", async () => {
+    const memory = memoryModelFixture(() => ["antigravity"]);
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity"]),
+      memoryApi: memory
+    });
+    await click("Next");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Enable Antigravity CLI"]'
+      )?.checked
+    ).toBe(true);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "setup_antigravity")
+    ).toBe(false);
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith("setup_antigravity", {
+      operatorConsented: true
+    });
+    await click("Continue");
+    expect(text()).toContain("Gemini 4 Hydrogen (Low)");
+    expect(container.querySelector('[aria-label="Reasoning"]')).toBeNull();
+  });
   it("uses byte progress and ignores out-of-order and retired run events", async () => {
     const { emit } = await render({ snapshot: setupSnapshot("ready") });
     const running = setupSnapshot("running", "active");

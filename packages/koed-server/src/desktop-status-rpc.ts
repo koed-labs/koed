@@ -5,6 +5,7 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { setupAntigravity } from "./antigravity-integration.js";
 import { persistDoctorVerification } from "./cli-service-output.js";
 import {
   resolveDesktopRuntimeOwner,
@@ -94,7 +95,17 @@ export const createDesktopStatusRpcHandler = (options: {
         setupPi(options.environment, undefined, dependencies)
       ),
     "repair-pi": () =>
-      connect("pi", () => setupPi(options.environment, undefined, dependencies))
+      connect("pi", () =>
+        setupPi(options.environment, undefined, dependencies)
+      ),
+    "setup-antigravity": () =>
+      connect("antigravity", () =>
+        setupAntigravity(options.environment, options.capability)
+      ),
+    "repair-antigravity": () =>
+      connect("antigravity", () =>
+        setupAntigravity(options.environment, options.capability)
+      )
   };
   return (message) => {
     if (!message || typeof message !== "object" || Array.isArray(message))

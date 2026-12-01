@@ -61,7 +61,7 @@ const statusFixture = (
 });
 
 const clientReadiness = (
-  driverId: "codex" | "claude" | "pi",
+  driverId: ClientId,
   profileState: "not_configured" | "healthy" | "needs_attention"
 ) => ({
   driverId,
@@ -69,7 +69,9 @@ const clientReadiness = (
   displayName:
     driverId === "claude"
       ? "Claude Code"
-      : driverId[0]!.toUpperCase() + driverId.slice(1),
+      : driverId === "antigravity"
+        ? "Antigravity CLI"
+        : driverId[0]!.toUpperCase() + driverId.slice(1),
   installed: component("healthy"),
   version: "1.0.0",
   authentication: "authenticated" as const,
@@ -135,24 +137,36 @@ const completeSetupFixture = (): DesktopSetupSnapshot => ({
   }))
 });
 
-type ClientId = "codex" | "claude" | "pi";
+type ClientId = "codex" | "claude" | "pi" | "antigravity";
 type ClientProfileState = "not_configured" | "healthy";
 
 const statusWithClientProfiles = (
-  profiles: Record<ClientId, ClientProfileState>
+  profiles: Record<Exclude<ClientId, "antigravity">, ClientProfileState> & {
+    antigravity?: ClientProfileState;
+  }
 ): KoedServerStatus => ({
   ...statusFixture("healthy"),
+  antigravity: {
+    ...component(profiles.antigravity ?? "not_configured"),
+    configured: profiles.antigravity === "healthy",
+    detected: true
+  },
   aiClients: {
     codex: clientReadiness("codex", profiles.codex),
     claude: clientReadiness("claude", profiles.claude),
-    pi: clientReadiness("pi", profiles.pi)
+    pi: clientReadiness("pi", profiles.pi),
+    antigravity: clientReadiness(
+      "antigravity",
+      profiles.antigravity ?? "not_configured"
+    )
   }
 });
 
 const singleClientCases = [
   { id: "codex", label: "Codex", command: "setup_codex" },
   { id: "claude", label: "Claude Code", command: "setup_claude" },
-  { id: "pi", label: "Pi", command: "setup_pi" }
+  { id: "pi", label: "Pi", command: "setup_pi" },
+  { id: "antigravity", label: "Antigravity CLI", command: "setup_antigravity" }
 ] as const;
 
 describe("SetupChecklist", () => {
@@ -491,7 +505,10 @@ describe("SetupChecklist", () => {
         statusWithClientProfiles({
           codex: configured.has("codex") ? "healthy" : "not_configured",
           claude: configured.has("claude") ? "healthy" : "not_configured",
-          pi: configured.has("pi") ? "healthy" : "not_configured"
+          pi: configured.has("pi") ? "healthy" : "not_configured",
+          antigravity: configured.has("antigravity")
+            ? "healthy"
+            : "not_configured"
         });
       const onComplete = vi.fn();
       const invoke = vi.fn(
@@ -542,7 +559,7 @@ describe("SetupChecklist", () => {
         ...container.querySelectorAll<HTMLInputElement>(
           'input[type="checkbox"]'
         )
-      ][["codex", "claude", "pi"].indexOf(id)];
+      ][singleClientCases.findIndex((item) => item.id === id)];
       await act(async () => checkbox!.click());
       await act(async () =>
         [...container.querySelectorAll("button")]
@@ -570,7 +587,10 @@ describe("SetupChecklist", () => {
       const current = statusWithClientProfiles({
         codex: "not_configured",
         claude: configured.has("claude") ? "healthy" : "not_configured",
-        pi: configured.has("pi") ? "healthy" : "not_configured"
+        pi: configured.has("pi") ? "healthy" : "not_configured",
+        antigravity: configured.has("antigravity")
+          ? "healthy"
+          : "not_configured"
       });
       if (configured.has("claude")) {
         current.claudeCode = {
@@ -812,7 +832,10 @@ describe("SetupChecklist", () => {
       statusWithClientProfiles({
         codex: configured.has("codex") ? "healthy" : "not_configured",
         claude: configured.has("claude") ? "healthy" : "not_configured",
-        pi: configured.has("pi") ? "healthy" : "not_configured"
+        pi: configured.has("pi") ? "healthy" : "not_configured",
+        antigravity: configured.has("antigravity")
+          ? "healthy"
+          : "not_configured"
       });
     const onComplete = vi.fn();
     const invoke = vi.fn(
@@ -949,7 +972,9 @@ describe("SetupChecklist", () => {
         .click()
     );
     expect(container.textContent).toContain("Connect AI Clients");
-    expect(container.querySelectorAll("input[type=checkbox]")).toHaveLength(3);
+    expect(container.querySelectorAll("input[type=checkbox]")).toHaveLength(
+      singleClientCases.length
+    );
     expect(
       container.querySelectorAll("input[type=checkbox]:checked")
     ).toHaveLength(0);

@@ -12,6 +12,10 @@ export type DesktopCommand =
   | "check_pi"
   | "repair_pi"
   | "remove_pi"
+  | "setup_antigravity"
+  | "check_antigravity"
+  | "repair_antigravity"
+  | "remove_antigravity"
   | "setup_claude"
   | "check_claude"
   | "repair_claude"
@@ -42,6 +46,10 @@ const defaultTimeoutMs: Record<DesktopCommand, number> = {
   check_pi: 90_000,
   repair_pi: 120_000,
   remove_pi: 120_000,
+  setup_antigravity: 120_000,
+  check_antigravity: 90_000,
+  repair_antigravity: 120_000,
+  remove_antigravity: 120_000,
   setup_claude: 120_000,
   check_claude: 90_000,
   repair_claude: 120_000,

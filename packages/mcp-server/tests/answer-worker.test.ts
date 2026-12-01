@@ -44,6 +44,7 @@ import {
   persistedAnswerResponse
 } from "../src/memory-question-answer-persistence.js";
 import { loadPrompt } from "../src/prompt-loader.js";
+import { aiClientDriverFor } from "../src/ai-client-runner.js";
 
 afterEach(() => {
   sdk.query.mockReset();
@@ -491,6 +492,61 @@ const runPromptBudgetRegression = (
   );
 
 describe("memory answer worker", () => {
+  it.each([0, 900])(
+    "uses Koed's existing evidence validation for native citation index %i",
+    async (index) => {
+      const model = "gemini-4-hydrogen-low";
+      const run = vi
+        .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
+        .mockImplementation(async (prompt, config) => {
+          expect(prompt).toContain("Gemini embeddings are acceptable");
+          expect(config.dynamicToolHandler).toBeUndefined();
+          return {
+            model,
+            text: JSON.stringify({
+              ...answerObject("Gemini embeddings are acceptable."),
+              evidence: [{ evidence_index: index }]
+            })
+          };
+        });
+      try {
+        const response = await answerWithMemoryWorker(payload, {
+          client: {
+            search: async () => ({ hits: [] }),
+            expand: async () => ({})
+          },
+          searchDomain: "session",
+          sessionId: "1fbd6e1a-0594-4928-be6c-deca3499a874",
+          responseDetail: "internal",
+          config: {
+            ...resolveMemoryAnswerWorkerConfig({}),
+            provider: "antigravity",
+            aiClientInstanceId: "antigravity.default",
+            model,
+            maxAttempts: 1,
+            maxExpansions: 0
+          }
+        });
+        expect(run).toHaveBeenCalledOnce();
+        expect(response.localMemoryWorker).toMatchObject({
+          provider: "antigravity",
+          transport: "antigravity_cli",
+          usedFallback: index !== 0
+        });
+        expect(response.evidenceBundle?.evidence).toHaveLength(
+          index === 0 ? 1 : 0
+        );
+        expect(response.evidenceBundle?.retrieval).toMatchObject({
+          mode:
+            index === 0
+              ? "scripted_first_pass_only"
+              : "scripted_first_pass_only_failed"
+        });
+      } finally {
+        run.mockRestore();
+      }
+    }
+  );
   const eventWindow = (matched = "event-b") => ({
     sourceType: "memory_event",
     sourceId: matched,

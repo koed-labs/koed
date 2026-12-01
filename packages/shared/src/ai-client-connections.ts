@@ -21,12 +21,13 @@ import lockfile from "proper-lockfile";
 // that every change increments: a setup notes the revision before it changes
 // the integration and may connect the client only if no change landed
 // meanwhile, so a stale setup can never undo a later removal.
-export type AiClientConnectionId = "codex" | "claude" | "pi";
+export type AiClientConnectionId = "codex" | "claude" | "pi" | "antigravity";
 
 export const AI_CLIENT_CONNECTION_IDS: readonly AiClientConnectionId[] = [
   "codex",
   "claude",
-  "pi"
+  "pi",
+  "antigravity"
 ];
 
 export interface AiClientConnectionEntry {

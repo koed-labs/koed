@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { isAbsolute } from "node:path";
 import {
+  antigravityCliSourceAdapter,
+  captureResumeRewriteSourceKind,
   repositoryIdentitySchema,
   personalFolderObservationSchema
 } from "@koed-labs/shared";
@@ -7,7 +10,12 @@ import {
 const boundedOffset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const boundedLine = z.number().int().min(0).max(2_147_483_647);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
-const sourceKind = z.enum(["codex", "claude-code", "pi"]);
+const sourceKind = z.enum([
+  "codex",
+  "claude-code",
+  "pi",
+  antigravityCliSourceAdapter.sourceKind
+]);
 const sourceComponentId = z
   .string()
   .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+){0,7}$/);
@@ -19,7 +27,13 @@ export const conversationSourceArtifactSchema = z
     sourceSession: z
       .object({
         externalSessionId: z.string().min(1).max(1024),
-        sourceRuntime: z.enum(["codex", "codex-cli", "claude-code", "pi"]),
+        sourceRuntime: z.enum([
+          "codex",
+          "codex-cli",
+          "claude-code",
+          "pi",
+          antigravityCliSourceAdapter.sourceRuntime
+        ]),
         captureMethod: z.literal("api"),
         model: z.string().min(1).max(512).optional(),
         cwd: z.string().min(1).max(4096).optional(),
@@ -77,17 +91,34 @@ export const conversationSourceArtifactSchema = z
         message: "Conversation source component relationship is invalid"
       });
     }
-    const validSourceTuple =
-      value.contentFraming === "immutable_blob" ||
-      (value.sourceKind === "codex" &&
-        value.artifactFormat === "codex_rollout_jsonl" &&
-        ["codex", "codex-cli"].includes(value.sourceSession.sourceRuntime)) ||
-      (value.sourceKind === "claude-code" &&
-        value.artifactFormat === "claude_session_jsonl" &&
-        value.sourceSession.sourceRuntime === "claude-code") ||
-      (value.sourceKind === "pi" &&
-        value.artifactFormat === "pi_session_jsonl" &&
-        value.sourceSession.sourceRuntime === "pi");
+    const antigravity = antigravityCliSourceAdapter;
+    const isAntigravity =
+      value.sourceKind === antigravity.sourceKind ||
+      value.sourceSession.sourceRuntime === antigravity.sourceRuntime;
+    const validAntigravity =
+      value.sourceKind === antigravity.sourceKind &&
+      value.sourceSession.sourceRuntime === antigravity.sourceRuntime &&
+      value.artifactFormat === antigravity.artifactFormat &&
+      value.contentFraming === "jsonl" &&
+      value.sourceComponentRole === "primary" &&
+      value.journalStartOffset === value.liveStartOffset &&
+      value.journalStartLine === value.liveStartLine &&
+      z.uuid().safeParse(value.externalSessionId).success &&
+      !!value.sourceSession.cwd &&
+      isAbsolute(value.sourceSession.cwd) &&
+      !value.sourceSession.cwd.includes("\0");
+    const validSourceTuple = isAntigravity
+      ? validAntigravity
+      : value.contentFraming === "immutable_blob" ||
+        (value.sourceKind === "codex" &&
+          value.artifactFormat === "codex_rollout_jsonl" &&
+          ["codex", "codex-cli"].includes(value.sourceSession.sourceRuntime)) ||
+        (value.sourceKind === "claude-code" &&
+          value.artifactFormat === "claude_session_jsonl" &&
+          value.sourceSession.sourceRuntime === "claude-code") ||
+        (value.sourceKind === "pi" &&
+          value.artifactFormat === "pi_session_jsonl" &&
+          value.sourceSession.sourceRuntime === "pi");
     if (!validSourceTuple) {
       context.addIssue({
         code: "custom",
@@ -202,7 +233,8 @@ export const conversationSourceSuccessorGenerationSchema = z
         kind: z.enum([
           "codex_legacy_to_paginated",
           "codex_paginated_continuation",
-          "pi_capture_resume"
+          "pi_capture_resume",
+          "antigravity_capture_resume"
         ]),
         journalStartOffset: boundedOffset,
         journalStartLine: z.number().int().nonnegative().max(2_000_000_000),
@@ -228,7 +260,7 @@ export const conversationSourceSuccessorGenerationSchema = z
       .strict()
       .refine(
         (value) =>
-          (value.kind === "pi_capture_resume"
+          (captureResumeRewriteSourceKind(value.kind) !== null
             ? value.journalStartOffset === value.liveStartOffset &&
               value.journalStartLine === value.liveStartLine &&
               value.redactedSourceLabel === undefined

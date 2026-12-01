@@ -11,12 +11,13 @@ import {
 } from "../pixelkin/agent-kin.js";
 
 export type OnboardingAgent = { name: string; look: AgentLook };
-export type ClientId = "codex" | "claude" | "pi";
 export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
-  { id: "pi", label: "Pi" }
+  { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity CLI" }
 ] as const;
+export type ClientId = (typeof clients)[number]["id"];
 export type OnboardingDraft = {
   version: 2;
   step: "setup" | "hardware" | "clients" | "memory-model" | "complete";
@@ -278,7 +279,7 @@ export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
       ? status?.codex.configured
       : id === "claude"
         ? status?.claudeCode?.configured
-        : status?.pi?.configured);
+        : status?.[id]?.configured);
   return configured ? (`repair_${id}` as const) : (`setup_${id}` as const);
 }
 export const errorText = (cause: unknown) =>
@@ -297,6 +298,9 @@ export function authenticationGuidance(
   status: KoedServerStatus | null
 ): string {
   const client = status?.aiClients?.[id];
+  if (id === "antigravity" && client?.authentication !== "authenticated") {
+    return "Run `agy` and sign in through Antigravity CLI, then check again.";
+  }
   if (client?.authentication === "unauthenticated")
     return id === "claude"
       ? "Run `claude auth login` in your terminal, then check again. Claude Desktop sign-in does not authenticate Claude Code."

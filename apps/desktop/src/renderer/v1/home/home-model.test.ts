@@ -19,6 +19,19 @@ const entry = (
 ): HomeProjectEntry => ({ id, name, eventCount: 1, latestAt });
 
 describe("selectHomeView", () => {
+  it("does not ask for the Codex hook when Antigravity Capture is ready", () => {
+    const status = homeStatus({
+      codex: { state: "not_configured", configured: false },
+      antigravity: {
+        state: "healthy",
+        configured: true,
+        detected: true,
+        details: { captureConnected: true }
+      },
+      captureHook: { state: "not_configured" }
+    });
+    expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
+  });
   it("waits for status and for the first Project load", () => {
     expect(selectHomeView(null, [])).toEqual({ kind: "loading" });
     expect(selectHomeView(homeStatus(), null)).toEqual({ kind: "loading" });

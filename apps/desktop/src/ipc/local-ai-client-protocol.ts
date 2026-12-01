@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { supportedAiClientDriverIds } from "@koed-labs/shared/ai-client-contract";
+import { supportedMemoryModelDriverIds } from "@koed-labs/shared/ai-client-contract";
 
 export const localAiClientCommandChannel = "koed:local-ai-client:command";
 
@@ -11,7 +11,7 @@ export { localAiClientFlowKeys };
 export type LocalAiClientFlowKey = (typeof localAiClientFlowKeys)[number];
 
 const flowKeySchema = z.enum(localAiClientFlowKeys);
-const providerSchema = z.enum(supportedAiClientDriverIds);
+const providerSchema = z.enum(supportedMemoryModelDriverIds);
 export const localAiClientAssignmentSchema = z
   .object({
     provider: providerSchema,

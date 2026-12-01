@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
 import {
+  antigravityCliSourceAdapter,
+  captureResumeRewriteSourceKind,
   calculateConversationSourceRootDigest,
   calculateConversationSourceComponentSetDigest,
   calculateConversationSourceReplicationContentDigest,
@@ -290,11 +292,10 @@ export const registerConversationSourceJournalRoutes = (
     (hosted
       ? undefined
       : createFilesystemConversationSourceStorage(context.config.koedHome));
-  const requireHostedCapturePolicy = async (
+  const requireJournalCapturePolicy = async (
     userId: string,
     input: { sessionId?: string; projectId?: string; threadId?: string }
   ) => {
-    if (!hosted) return undefined;
     const policy = await context.capture.resolveCapturePolicyForRequest(
       context.requireRepository(),
       { userId },
@@ -303,9 +304,7 @@ export const registerConversationSourceJournalRoutes = (
     context.capture.rejectUnsupportedCapturePolicy(policy);
     if (policy.captureState !== "enabled" || policy.paused) {
       throw Object.assign(
-        new Error(
-          "Capture Policy blocks hosted conversation source journaling"
-        ),
+        new Error("Capture Policy blocks conversation source journaling"),
         { statusCode: 409 }
       );
     }
@@ -318,6 +317,13 @@ export const registerConversationSourceJournalRoutes = (
       await requireConversationSourceJournalSurface(context, request);
       const user = await context.auth.authenticateApiToken(request);
       const input = conversationSourceArtifactSchema.parse(request.body);
+      const isAntigravity =
+        input.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      if (isAntigravity && hosted) {
+        throw Object.assign(new Error("Antigravity capture is local-only"), {
+          statusCode: 404
+        });
+      }
       const repo = context.requireRepository();
       const existing =
         await repo.getConversationSourceArtifactByProviderIdentity(
@@ -336,23 +342,35 @@ export const registerConversationSourceJournalRoutes = (
           statusCode: 404
         });
       }
-      const hostedPolicy = await requireHostedCapturePolicy(
-        user.id,
-        existing
-          ? {
-              sessionId: existing.sessionId,
-              threadId: existing.externalSessionId,
-              ...(existingSession?.cwd
-                ? { projectId: existingSession.cwd }
-                : {})
-            }
-          : {
-              projectId: input.sourceSession.cwd,
-              threadId: input.externalSessionId
-            }
-      );
+      if (
+        isAntigravity &&
+        existingSession &&
+        existingSession.cwd !== input.sourceSession.cwd
+      ) {
+        throw Object.assign(new Error("Antigravity source Folder changed"), {
+          statusCode: 409
+        });
+      }
+      const guardedPolicy =
+        hosted || isAntigravity
+          ? await requireJournalCapturePolicy(
+              user.id,
+              existing
+                ? {
+                    sessionId: existing.sessionId,
+                    threadId: existing.externalSessionId,
+                    ...(!isAntigravity && existingSession?.cwd
+                      ? { projectId: existingSession.cwd }
+                      : {})
+                  }
+                : {
+                    projectId: input.sourceSession.cwd,
+                    threadId: input.externalSessionId
+                  }
+            )
+          : undefined;
       const policy =
-        hostedPolicy ??
+        guardedPolicy ??
         (await context.capture.resolveCapturePolicyForRequest(
           repo,
           { userId: user.id },
@@ -424,9 +442,11 @@ export const registerConversationSourceJournalRoutes = (
             ? "claude-code-transcript-v1"
             : input.sourceKind === "pi"
               ? "pi-session-v1"
-              : sourceSession.metadata?.history_mode === "paginated"
-                ? "codex-transcript-v2"
-                : "codex-transcript-v1",
+              : isAntigravity
+                ? antigravityCliSourceAdapter.sourceAdapterVersion
+                : sourceSession.metadata?.history_mode === "paginated"
+                  ? "codex-transcript-v2"
+                  : "codex-transcript-v1",
         storageProvider: hosted ? "envelope_db" : sourceStorage!.provider,
         storagePrefix: artifactIdPrefix,
         originDeploymentId: signer.deploymentId,
@@ -666,7 +686,13 @@ export const registerConversationSourceJournalRoutes = (
           { statusCode: 404 }
         );
       }
-      if (hosted) {
+      const isAntigravity =
+        artifact.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      if (isAntigravity && hosted)
+        throw Object.assign(new Error("Antigravity capture is local-only"), {
+          statusCode: 404
+        });
+      if (hosted || isAntigravity) {
         const session = await context
           .requireRepository()
           .getCapturedSession({ userId: user.id }, artifact.sessionId);
@@ -674,10 +700,10 @@ export const registerConversationSourceJournalRoutes = (
           throw Object.assign(new Error("Captured Session is unavailable"), {
             statusCode: 404
           });
-        await requireHostedCapturePolicy(user.id, {
+        await requireJournalCapturePolicy(user.id, {
           sessionId: artifact.sessionId,
           threadId: artifact.externalSessionId,
-          ...(session.cwd ? { projectId: session.cwd } : {})
+          ...(!isAntigravity && session.cwd ? { projectId: session.cwd } : {})
         });
       }
       if (
@@ -952,6 +978,22 @@ export const registerConversationSourceJournalRoutes = (
           new Error("Conversation source artifact not found"),
           { statusCode: 404 }
         );
+      const isAntigravity =
+        parent.sourceKind === antigravityCliSourceAdapter.sourceKind;
+      if (isAntigravity && hosted)
+        throw Object.assign(new Error("Antigravity capture is local-only"), {
+          statusCode: 404
+        });
+      if (
+        isAntigravity &&
+        input.sourceRewrite?.kind !== "antigravity_capture_resume"
+      )
+        throw Object.assign(
+          new Error(
+            "Antigravity source successors require a Capture resume frontier"
+          ),
+          { statusCode: 409 }
+        );
       if (hosted) {
         const session = await repo.getCapturedSession(
           { userId: user.id },
@@ -961,7 +1003,7 @@ export const registerConversationSourceJournalRoutes = (
           throw Object.assign(new Error("Captured Session is unavailable"), {
             statusCode: 404
           });
-        await requireHostedCapturePolicy(user.id, {
+        await requireJournalCapturePolicy(user.id, {
           sessionId: parent.sessionId,
           threadId: parent.externalSessionId,
           ...(session.cwd ? { projectId: session.cwd } : {})
@@ -970,9 +1012,8 @@ export const registerConversationSourceJournalRoutes = (
       if (input.sourceRewrite) {
         if (
           parent.sourceKind !==
-            (input.sourceRewrite.kind === "pi_capture_resume"
-              ? "pi"
-              : "codex") ||
+            (captureResumeRewriteSourceKind(input.sourceRewrite.kind) ??
+              "codex") ||
           input.sourceGenerationId !==
             conversationSourceRewriteGenerationId(
               parent.sourceGenerationId,
@@ -987,13 +1028,19 @@ export const registerConversationSourceJournalRoutes = (
           { userId: user.id },
           parent.sessionId
         );
+        if (isAntigravity && !session)
+          throw Object.assign(new Error("Captured Session is unavailable"), {
+            statusCode: 404
+          });
         const policy = await context.capture.resolveCapturePolicyForRequest(
           repo,
           { userId: user.id },
           {
             sessionId: parent.sessionId,
             threadId: parent.externalSessionId,
-            ...(session?.cwd ? { projectId: session.cwd } : {})
+            ...(!isAntigravity && session?.cwd
+              ? { projectId: session.cwd }
+              : {})
           }
         );
         context.capture.rejectUnsupportedCapturePolicy(policy);

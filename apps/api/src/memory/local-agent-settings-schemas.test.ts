@@ -96,6 +96,21 @@ describe("local AI Client settings schemas", () => {
     expect(instanceId).toHaveLength(128);
   });
 
+  it("accepts a native Antigravity Memory Model ID", () => {
+    expect(
+      localMemoryAgentSettingsSchema.parse({
+        provider: "antigravity",
+        model: "gemini-4-hydrogen-low",
+        reasoning_effort: "none",
+        timeout_ms: 10_000,
+        max_attempts: 1
+      })
+    ).toMatchObject({
+      ai_client_instance_id: "antigravity.default",
+      model: "gemini-4-hydrogen-low"
+    });
+  });
+
   it("bounds diagnostic detail payloads", () => {
     expect(
       aiClientDiagnosticSchema.safeParse({

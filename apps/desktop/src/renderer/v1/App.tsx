@@ -56,7 +56,8 @@ import {
   NO_ANCHOR_ID,
   openSidebarConversation,
   resolveConversationByKey,
-  sidebarGroups
+  sidebarGroups,
+  type SidebarConversation
 } from "./project-sidebar-model.js";
 import { useNavigationHistory } from "./use-navigation-history.js";
 import { openKinConversation as openKinConversationRow } from "./kin-conversation-open.js";
@@ -877,7 +878,7 @@ export function V1App({
       {
         key: string;
         aliases: string[];
-        client: "codex" | "claude" | "pi" | null;
+        client: SidebarConversation["client"];
         projectIds: string[];
       }
     >();

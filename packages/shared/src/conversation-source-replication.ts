@@ -10,6 +10,7 @@ import {
 import { canonicalize } from "json-canonicalize";
 import {
   resolveAiClientSourceAdapter,
+  type AiClientSourceKind,
   type AiClientSourceRuntime
 } from "./ai-client-source-adapters.js";
 import type { RecipientPublicKeyMaterial } from "./envelope-encryption.js";
@@ -18,7 +19,8 @@ export interface ConversationSourceRewriteFrontier {
   kind:
     | "codex_legacy_to_paginated"
     | "codex_paginated_continuation"
-    | "pi_capture_resume";
+    | "pi_capture_resume"
+    | "antigravity_capture_resume";
   journalStartOffset: number;
   journalStartLine: number;
   liveStartOffset: number;
@@ -27,6 +29,14 @@ export interface ConversationSourceRewriteFrontier {
   currentSourceLength: number;
   redactedSourceLabel?: string;
 }
+
+export const captureResumeRewriteSourceKind = (
+  kind: ConversationSourceRewriteFrontier["kind"]
+): "pi" | "antigravity" | null => {
+  if (kind === "pi_capture_resume") return "pi";
+  if (kind === "antigravity_capture_resume") return "antigravity";
+  return null;
+};
 
 export const conversationSourceRewriteGenerationId = (
   parentGenerationId: string,
@@ -228,7 +238,7 @@ export interface ConversationSourceOriginKeyRegistration extends ConversationSou
 }
 
 export type ConversationSourceReplicationSourceDescriptor = {
-  sourceKind: "codex" | "claude-code" | "pi";
+  sourceKind: AiClientSourceKind;
   sourceRuntime: AiClientSourceRuntime;
   artifactFormat: string;
   artifactFormatVersion: number;
@@ -1533,7 +1543,7 @@ export const parseConversationSourceReplicationSourceDescriptor = (
   }
   return {
     ...componentIdentity,
-    sourceKind: descriptor.sourceKind as "codex" | "claude-code" | "pi",
+    sourceKind: descriptor.sourceKind as AiClientSourceKind,
     logicalSessionId: requireUuid(
       descriptor.logicalSessionId,
       "Descriptor logicalSessionId"

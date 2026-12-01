@@ -97,7 +97,11 @@ export const capturePolicySchema = z.object({
 export const effectivePolicyQuerySchema = z.object({
   projectId: z.string().min(1).optional(),
   threadId: z.string().min(1).optional(),
-  sessionId: z.string().uuid().optional()
+  sessionId: z.string().uuid().optional(),
+  includeCaptureBoundary: z
+    .literal("1")
+    .transform(() => true)
+    .optional()
 });
 
 export const capturePoliciesQuerySchema = z.object({

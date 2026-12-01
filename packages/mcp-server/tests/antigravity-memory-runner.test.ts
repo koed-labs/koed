@@ -1,0 +1,167 @@
+import { watch } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runAntigravityMemoryTask } from "../src/antigravity-memory-runner.js";
+import { isAntigravityMemoryWorkspace } from "../src/antigravity-memory-workspace.js";
+
+const roots: string[] = [];
+const prompt = "From evidence E1, extract the invoice: TEST-184";
+const model = "gemini-4-hydrogen-low";
+const schema = {
+  type: "object",
+  properties: { ref: { type: "string" } },
+  required: ["ref"],
+  additionalProperties: false
+};
+
+const nativeFixture = async (mode = "complete") => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "koed-agy-test-"));
+  roots.push(root);
+  const home = path.join(root, "home");
+  const koedHome = path.join(root, "koed");
+  await mkdir(home);
+  await mkdir(koedHome);
+  const executablePath = path.join(root, "agy");
+  const assertionPath = path.join(root, "workspace");
+  await writeFile(
+    executablePath,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const mode = ${JSON.stringify(mode)};
+const prompt = ${JSON.stringify(prompt)};
+const id = "0e97cb78-0130-42e7-b3ce-569386f4f721";
+const arg = (key) => process.argv[process.argv.indexOf(key) + 1];
+const model = arg("--model");
+const agent = arg("--agent");
+const schema = JSON.parse(arg("--json-schema"));
+const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const cwd = process.cwd();
+const definition = fs.readFileSync(path.join(cwd, ".agents", "agents", agent, "agent.md"), "utf8");
+const deny = JSON.parse(arg("--settings")).permissions.deny;
+if (!definition.includes("tools: [finish]") || !deny.includes("mcp(*)") || !deny.includes("command(*)") || process.argv.join(" ").includes(prompt) || process.env.MEMORY_API_TOKEN) process.exit(7);
+fs.writeFileSync(${JSON.stringify(assertionPath)}, cwd);
+const input = readline.createInterface({input: process.stdin});
+if (mode === "hang") setInterval(() => {}, 1000);
+else write({event: "init", conversation_id: id, init: {cwd, agent, model: mode === "bad-init" ? "wrong-model" : model, permission_mode: "request-review", json_schema: schema}});
+input.on("line", (line) => {
+  if (mode === "bad-init" || JSON.parse(line).message.content !== prompt) process.exit(7);
+  if (mode === "tool") write({event: "step_update", step_update: {step_type: "tool", tool_name: "run_command", conversation_id: id}});
+  const directory = path.join(process.env.HOME, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs");
+  fs.mkdirSync(directory, {recursive: true});
+  fs.writeFileSync(path.join(directory, "transcript.jsonl"), JSON.stringify({source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", model: mode === "wrong-model" ? "fallback-model" : model}) + "\\n");
+  write({event: "result", result: {status: "SUCCESS", num_turns: 1, conversation_id: id, json_schema: schema, ...(mode === "text" ? {response: "E1"} : {structured_output: {ref: "E1"}}), usage: {total_tokens: 17, input_tokens: 14, output_tokens: 3}}});
+});`,
+    { mode: 0o700 }
+  );
+  return {
+    assertionPath,
+    executablePath,
+    home,
+    koedHome,
+    model,
+    schema,
+    prompt,
+    instructions: "Extract the evidence reference.",
+    timeoutMs: 5_000,
+    env: { ...process.env, MEMORY_API_TOKEN: "synthetic-do-not-forward" }
+  };
+};
+
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { recursive: true }))
+  );
+});
+
+describe.skipIf(process.platform === "win32")(
+  "Antigravity bounded native Memory Model",
+  () => {
+    it("returns the structured result and measured model usage, then removes the excluded workspace", async () => {
+      const options = await nativeFixture();
+      await expect(runAntigravityMemoryTask(options)).resolves.toMatchObject({
+        text: '{"ref":"E1"}',
+        model,
+        tokenUsage: { total: { totalTokens: 17 } }
+      });
+      const cwd = await readFile(options.assertionPath, "utf8");
+      expect(isAntigravityMemoryWorkspace(cwd)).toBe(true);
+      await expect(
+        readFile(
+          path.join(cwd, ".agents", "agents", "koed-memory-worker", "agent.md")
+        )
+      ).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it.each([
+      ["bad-init", "antigravity_memory_session_changed"],
+      ["tool", "antigravity_memory_unexpected_step"],
+      ["wrong-model", "antigravity_memory_model_mismatch"],
+      ["text", "antigravity_memory_protocol_failure"]
+    ])(
+      "rejects %s instead of returning a Memory Model result",
+      async (mode, reason) => {
+        await expect(
+          runAntigravityMemoryTask(await nativeFixture(mode))
+        ).rejects.toThrow(reason);
+      }
+    );
+
+    it("rejects a customized profile before starting the native process", async () => {
+      const options = await nativeFixture();
+      const config = path.join(options.home, ".gemini", "config");
+      await mkdir(config, { recursive: true });
+      await writeFile(path.join(config, "hooks.json"), '{"third-party":{}}');
+      await expect(runAntigravityMemoryTask(options)).rejects.toThrow(
+        "without third-party hooks or MCP servers"
+      );
+      await expect(readFile(options.assertionPath)).rejects.toMatchObject({
+        code: "ENOENT"
+      });
+    });
+
+    it("bounds a native process which never completes its handshake", async () => {
+      const options = await nativeFixture("hang");
+      await expect(
+        runAntigravityMemoryTask({ ...options, timeoutMs: 250 })
+      ).rejects.toThrow("antigravity_memory_timed_out");
+    });
+
+    it("cancels an in-flight native task and removes its workspace", async () => {
+      const options = await nativeFixture("hang");
+      const controller = new AbortController();
+      const monitor = watch(
+        path.dirname(options.assertionPath),
+        (event, name) => {
+          if (
+            event === "change" &&
+            name === path.basename(options.assertionPath)
+          )
+            controller.abort();
+        }
+      );
+      try {
+        await expect(
+          runAntigravityMemoryTask({ ...options, signal: controller.signal })
+        ).rejects.toThrow("antigravity_memory_canceled");
+        const cwd = await readFile(options.assertionPath, "utf8");
+        await expect(
+          readFile(
+            path.join(
+              cwd,
+              ".agents",
+              "agents",
+              "koed-memory-worker",
+              "agent.md"
+            )
+          )
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        monitor.close();
+      }
+    });
+  }
+);

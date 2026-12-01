@@ -7,14 +7,17 @@ import {
   type LocalAiClientReadModel
 } from "../ipc/local-ai-client-protocol.js";
 import { environmentDefaultFor } from "./local-ai-client-defaults.js";
+import { isSupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
 const objectValue = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 
-const provider = (value: unknown): "codex" | "claude" | "pi" | null =>
-  value === "codex" || value === "claude" || value === "pi" ? value : null;
+const provider = (value: unknown) =>
+  typeof value === "string" && isSupportedMemoryModelDriverId(value)
+    ? value
+    : null;
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value : null;

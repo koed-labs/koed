@@ -21,6 +21,7 @@ export const statusComponentKeys = [
   "codex",
   "claudeCode",
   "pi",
+  "antigravity",
   "lcmSummaryService",
   "upstreamBackends",
   "lastVerification"
@@ -91,6 +92,11 @@ export const componentDefinitions = {
     description:
       "Koed-owned local package registered in the active global Pi profile."
   },
+  antigravity: {
+    label: "Antigravity CLI configuration",
+    description:
+      "Koed MCP Server and Capture Hook configuration in Antigravity CLI."
+  },
   lcmSummaryService: {
     label: "LCM Summary Service",
     description: "Local background summarization service for memory nodes."
@@ -127,6 +133,10 @@ export type StatusCardActionCommand =
   | "check_pi"
   | "repair_pi"
   | "remove_pi"
+  | "setup_antigravity"
+  | "check_antigravity"
+  | "repair_antigravity"
+  | "remove_antigravity"
   | "setup_claude"
   | "check_claude"
   | "repair_claude"
@@ -367,6 +377,33 @@ export const statusCards = [
     ]
   },
   {
+    id: "antigravityIntegration",
+    title: "Antigravity CLI Integration",
+    role: "Connects the native CLI to Koed for Capture and Recall.",
+    impact:
+      "Antigravity CLI cannot Capture new Conversations or call Koed Recall until connected.",
+    componentKeys: ["antigravity"],
+    primaryAction: {
+      label: "Repair Antigravity CLI integration",
+      command: "repair_antigravity",
+      primary: true
+    },
+    secondaryActions: [
+      {
+        label: "Set up Antigravity CLI integration",
+        command: "setup_antigravity"
+      },
+      {
+        label: "Check Antigravity CLI integration",
+        command: "check_antigravity"
+      },
+      {
+        label: "Remove Antigravity CLI integration",
+        command: "remove_antigravity"
+      }
+    ]
+  },
+  {
     id: "claudeIntegration",
     title: "Claude Code Integration",
     role: "Configures Koed MCP recall and the Supported Capture Hook in Claude Code.",
@@ -450,6 +487,7 @@ const recoveryCardIdByComponent = {
   codex: "codexIntegration",
   claudeCode: "claudeIntegration",
   pi: "piIntegration",
+  antigravity: "antigravityIntegration",
   lcmSummaryService: "memoryProcessing",
   upstreamBackends: "teamBackend",
   lastVerification: "memoryProcessing"
@@ -480,6 +518,12 @@ export const recoveryActionForStatusComponent = (
     if (componentKey === "pi") {
       const setupAction = card.secondaryActions.find(
         (action) => action.command === "setup_pi"
+      );
+      if (setupAction) return setupAction;
+    }
+    if (componentKey === "antigravity") {
+      const setupAction = card.secondaryActions.find(
+        (action) => action.command === "setup_antigravity"
       );
       if (setupAction) return setupAction;
     }

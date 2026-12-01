@@ -635,24 +635,27 @@ function AiClientsSection({
   );
 }
 
+type PreferenceClientId = "codex" | "claude" | "pi" | "antigravity";
+
 const preferenceClients: readonly {
-  id: "codex" | "claude" | "pi";
+  id: PreferenceClientId;
   label: string;
 }[] = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
-  { id: "pi", label: "Pi" }
+  { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity CLI" }
 ];
 
 const flatClientStatus = (
-  id: "codex" | "claude" | "pi",
+  id: PreferenceClientId,
   status: KoedServerStatus | null
 ): (ComponentStatus & { configured: boolean }) | undefined =>
   id === "codex"
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.pi;
+      : status?.[id];
 
 function AiClientIntegrationsSection({
   statusStore
@@ -667,9 +670,9 @@ function AiClientIntegrationsSection({
   >({});
   const [pendingCommand, setPendingCommand] =
     useState<IntegrationMutationCommand | null>(null);
-  const [detailsClient, setDetailsClient] = useState<
-    "codex" | "claude" | "pi" | null
-  >(null);
+  const [detailsClient, setDetailsClient] = useState<PreferenceClientId | null>(
+    null
+  );
   const status = snapshot.status;
 
   useEffect(() => {
@@ -681,6 +684,7 @@ function AiClientIntegrationsSection({
       | "check_codex"
       | "check_claude"
       | "check_pi"
+      | "check_antigravity"
       | IntegrationMutationCommand
   ) => {
     setActionError(null);
@@ -857,6 +861,10 @@ function AiClientIntegrationsSection({
                       Claude Code profile configured. Run `claude auth login`,
                       then check or refresh capabilities. Claude Desktop sign-in
                       does not authenticate Claude Code.
+                    </>
+                  ) : id === "antigravity" ? (
+                    <>
+                      Run `agy` and sign in through the CLI, then check again.
                     </>
                   ) : (
                     <>

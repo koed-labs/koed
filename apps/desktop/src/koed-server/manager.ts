@@ -5262,7 +5262,9 @@ export const createKoedServerManager = ({
       | "setup-claude"
       | "repair-claude"
       | "setup-pi"
-      | "repair-pi",
+      | "repair-pi"
+      | "setup-antigravity"
+      | "repair-antigravity",
     startup = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
@@ -6552,8 +6554,11 @@ export const createKoedServerManager = ({
   };
 
   const runMutatingAiClient = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["setup" | "repair" | "remove", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity CLI",
+    args: [
+      "setup" | "repair" | "remove",
+      "codex" | "claude" | "pi" | "antigravity"
+    ]
   ) => {
     let result: unknown;
     if (createSupervisorInvocation && args[0] !== "remove") {
@@ -6563,7 +6568,9 @@ export const createKoedServerManager = ({
         | "setup-claude"
         | "repair-claude"
         | "setup-pi"
-        | "repair-pi";
+        | "repair-pi"
+        | "setup-antigravity"
+        | "repair-antigravity";
       if (desktopSupervisorNonce)
         result = await requestDesktopStatusRpc(action);
       else
@@ -6589,7 +6596,7 @@ export const createKoedServerManager = ({
       );
     }
     pendingStatus = null;
-    if (args[0] === "remove") return result;
+    if (args[0] === "remove" && args[1] !== "antigravity") return result;
     try {
       const capabilityRefresh = await refreshLocalAiRuntime({
         fetch: personalMemoryFetch,
@@ -6613,8 +6620,8 @@ export const createKoedServerManager = ({
   };
 
   const runAiClientCheck = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["check", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity CLI",
+    args: ["check", "codex" | "claude" | "pi" | "antigravity"]
   ) => {
     const refreshStartedAt = new Date().toISOString();
     let capabilitiesRefreshed = false;
@@ -6966,6 +6973,14 @@ export const createKoedServerManager = ({
       check_pi: () => runAiClientCheck("Pi", ["check", "pi"]),
       repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
+      setup_antigravity: () =>
+        runMutatingAiClient("Antigravity CLI", ["setup", "antigravity"]),
+      check_antigravity: () =>
+        runAiClientCheck("Antigravity CLI", ["check", "antigravity"]),
+      repair_antigravity: () =>
+        runMutatingAiClient("Antigravity CLI", ["repair", "antigravity"]),
+      remove_antigravity: () =>
+        runMutatingAiClient("Antigravity CLI", ["remove", "antigravity"]),
       setup_claude: () =>
         runMutatingAiClient("Claude Code", ["setup", "claude"]),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),

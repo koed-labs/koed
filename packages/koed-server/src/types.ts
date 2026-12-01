@@ -3,7 +3,8 @@ import type {
   EmbeddingStateSnapshot,
   HistoricalIngestionProgress,
   LocalAiClientFlowKey,
-  LocalAiClientRuntimeAssignment
+  LocalAiClientRuntimeAssignment,
+  SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
 
 export type KoedServerComponentState =
@@ -19,7 +20,7 @@ export interface KoedAiClientFlowReadiness extends KoedServerComponentStatus {
 }
 
 export interface KoedAiClientReadiness {
-  driverId: "codex" | "claude" | "pi";
+  driverId: SupportedMemoryModelDriverId;
   instanceId: string;
   displayName: string;
   installed: KoedServerComponentStatus;
@@ -32,7 +33,7 @@ export interface KoedAiClientReadiness {
 }
 
 export const aiClientReadinessUnknown = (
-  driverId: "codex" | "claude" | "pi",
+  driverId: SupportedMemoryModelDriverId,
   displayName: string,
   now: string
 ): KoedAiClientReadiness => ({
@@ -101,6 +102,10 @@ export interface KoedServerStatus {
     detected: boolean;
   };
   pi: KoedServerComponentStatus & { configured: boolean; detected: boolean };
+  antigravity?: KoedServerComponentStatus & {
+    configured: boolean;
+    detected?: boolean;
+  };
   /** Legacy provider-keyed readiness view. Kept for existing clients. */
   aiClients: Record<string, KoedAiClientReadiness>;
   /** Instance-keyed readiness view for multi-instance and flow assignments. */

@@ -887,7 +887,8 @@ export class MemoryToolExecutor {
         if (
           provider !== "codex" &&
           provider !== "claude" &&
-          provider !== "pi"
+          provider !== "pi" &&
+          provider !== "antigravity"
         ) {
           throw new Error(
             "Cannot attribute Memory Answer usage to an unknown worker"

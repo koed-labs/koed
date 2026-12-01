@@ -7,11 +7,16 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import {
+  AI_CLIENT_CONNECTION_IDS,
   readAiClientConnections,
   revokeAiClientConnection,
   type AiClientConnectionId,
   type AiClientConnectionsRecord
 } from "@koed-labs/shared/ai-client-connections";
+import {
+  checkAntigravityIntegration,
+  detectAntigravityCli
+} from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
 import { resolveActiveIntegrationApiToken } from "./credentials.js";
 import { loadRepoEnv, resolveApiUrl } from "./env-file.js";
@@ -154,7 +159,8 @@ const defaultDependencies = (): Required<KoedServerStatusDependencies> => ({
 const captureConnectionNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
-  pi: "Pi"
+  pi: "Pi",
+  antigravity: "Antigravity CLI"
 };
 
 // A configured integration is not consent: Koed reads the client's
@@ -1853,7 +1859,7 @@ const descriptorFor = (
 
 const snapshotFor = (
   readModel: CapabilitySnapshotReadModel | null,
-  driverId: "codex" | "claude" | "pi",
+  driverId: KoedAiClientReadiness["driverId"],
   now: string,
   preferredInstanceId?: string
 ): SelectedCapabilitySnapshot | null => {
@@ -2187,6 +2193,7 @@ export const inspectAiClientReadiness = (input: {
   codex: KoedServerStatus["codex"];
   claudeCode: KoedServerStatus["claudeCode"];
   pi: KoedServerStatus["pi"];
+  antigravity?: KoedServerStatus["antigravity"];
   captureHook?: KoedServerComponentStatus;
   codexTranscriptWatcher: KoedServerComponentStatus;
   claudeTranscriptWatcher: KoedServerComponentStatus;
@@ -2223,7 +2230,17 @@ export const inspectAiClientReadiness = (input: {
       displayName: "Pi",
       profile: input.pi,
       capture: input.piTranscriptWatcher ?? input.pi
-    }
+    },
+    ...(input.antigravity
+      ? [
+          {
+            driverId: "antigravity" as const,
+            displayName: "Antigravity CLI",
+            profile: input.antigravity,
+            capture: input.antigravity
+          }
+        ]
+      : [])
   ];
   return Object.fromEntries(
     clients.map(({ driverId, displayName, profile, capture }) => {
@@ -2321,7 +2338,8 @@ export const inspectAiClientReadiness = (input: {
       );
       const instanceId =
         snapshot?.instanceId ?? input.instanceId ?? `${driverId}.default`;
-      if (profileConfigured) {
+      // The verified Antigravity integration itself is its local registration.
+      if (profileConfigured && driverId !== "antigravity") {
         applyLocalRegistrationReadiness(
           synthesisDescriptor,
           { driverId, instanceId, displayName },
@@ -2341,11 +2359,11 @@ export const inspectAiClientReadiness = (input: {
       ] as const;
       const managedDescriptors = managedCapabilityIds.map((id) => {
         const descriptor =
-          driverId === "pi"
+          driverId === "pi" || driverId === "antigravity"
             ? unknownCapabilityDescriptor(
                 id,
                 "unsupported",
-                "Pi does not support Managed Conversation."
+                `${displayName} does not support Managed Conversation.`
               )
             : (descriptorFor(snapshot, id) ??
               unknownCapabilityDescriptor(
@@ -2355,6 +2373,7 @@ export const inspectAiClientReadiness = (input: {
               ));
         return staleDescriptor(
           driverId !== "pi" &&
+            driverId !== "antigravity" &&
             profileAuthentication !== "authenticated" &&
             snapshot?.stale !== true
             ? { ...descriptor, readiness: profileAuthentication }
@@ -2697,6 +2716,7 @@ export const evaluateAiClientReadiness = (
   ] as const;
   const missing = required.filter(
     (id) =>
+      !(readiness?.driverId === "antigravity" && id === "local_synthesis") &&
       !readiness?.capabilities.some(
         (capability) =>
           capability.id === id &&
@@ -3233,6 +3253,38 @@ export const collectKoedServerStatus = async (
       }),
     { state: "needs_attention", configured: false, detected: false }
   );
+  const antigravity = await inspectSafely<
+    NonNullable<KoedServerStatus["antigravity"]>
+  >(
+    "Antigravity CLI",
+    () => {
+      const result = checkAntigravityIntegration(paths.koedHome);
+      const detected = result.ok || detectAntigravityCli(runtimeEnvironment);
+      return {
+        state: result.ok
+          ? ("healthy" as const)
+          : result.clientVersion
+            ? ("needs_attention" as const)
+            : ("not_configured" as const),
+        configured: result.ok,
+        detected,
+        message: result.ok
+          ? "Antigravity CLI is configured."
+          : detected
+            ? result.error
+            : "Antigravity CLI was not found.",
+        action: detected
+          ? undefined
+          : "Install the official Antigravity CLI, then refresh status.",
+        details: { version: result.clientVersion ?? null }
+      };
+    },
+    {
+      state: "needs_attention",
+      configured: false,
+      message: "Antigravity CLI could not be inspected."
+    }
+  );
   // Status never connects an AI Client. When it positively sees that a
   // connected client's integration is gone or now serves another KOED_HOME,
   // it disconnects the client; an inspection that could not tell changes
@@ -3254,8 +3306,8 @@ export const collectKoedServerStatus = async (
       ? undefined
       : inspected.configured === true;
   };
-  const inspectedClients = { codex, claude: claudeCode, pi };
-  for (const id of Object.keys(inspectedClients) as AiClientConnectionId[]) {
+  const inspectedClients = { codex, claude: claudeCode, pi, antigravity };
+  for (const id of AI_CLIENT_CONNECTION_IDS) {
     const before = connectionsBefore?.clients[id];
     if (
       before?.connected === true &&
@@ -3281,6 +3333,7 @@ export const collectKoedServerStatus = async (
   const codexStatus = withCaptureConnection("codex", codex);
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
+  const antigravityStatus = withCaptureConnection("antigravity", antigravity);
   const captureHook = await inspectSafely(
     "Supported Capture Hook",
     () => inspectCaptureHook(runtimeEnvironment, paths, deps),
@@ -3466,6 +3519,7 @@ export const collectKoedServerStatus = async (
     codex: codexStatus,
     claudeCode: claudeCodeStatus,
     pi: piStatus,
+    antigravity: antigravityStatus,
     captureHook,
     codexTranscriptWatcher,
     claudeTranscriptWatcher,
@@ -3530,6 +3584,7 @@ export const collectKoedServerStatus = async (
     codex: codexStatus,
     claudeCode: claudeCodeStatus,
     pi: piStatus,
+    antigravity: antigravityStatus,
     aiClients,
     aiClientInstances,
     aiClientFlowReadiness,
@@ -3587,6 +3642,15 @@ export const collectKoedServerDoctor = async (
         ]
       : []),
     ["pi", "Pi configuration", status.pi],
+    ...(status.antigravity
+      ? [
+          [
+            "antigravity",
+            "Antigravity CLI configuration",
+            status.antigravity
+          ] as const
+        ]
+      : []),
     ["lcmSummaryService", "LCM Summary Service", status.lcmSummaryService],
     ...localAiClientFlowKeys.map(
       (flowKey) =>

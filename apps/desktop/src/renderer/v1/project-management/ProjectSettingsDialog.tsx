@@ -44,7 +44,7 @@ import {
 } from "./folder-hint-suggestion.js";
 import { recordingOriginWarning } from "./proposal-text.js";
 import { clientOf, type SuggestionRow } from "./use-folder-suggestions.js";
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
 const pages = [
   { id: "general", name: "General", Icon: Settings2 },
@@ -318,7 +318,7 @@ export function ProjectSettingsDialog({
   const facts = useMemo(() => {
     const map = new Map<
       string,
-      { client?: SupportedAiClientDriverId; latestAt?: string }
+      { client?: SupportedMemoryModelDriverId; latestAt?: string }
     >();
     for (const project of projects)
       for (const thread of project.threads)

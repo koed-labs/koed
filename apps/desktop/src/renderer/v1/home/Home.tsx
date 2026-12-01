@@ -20,6 +20,7 @@ import { Button, Spinner } from "@koed-labs/ui";
 import { Power } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
   type IntegrationMutationCommand
@@ -970,7 +971,7 @@ type Coin = {
 export type HomeConversation = {
   key: string;
   aliases: readonly string[];
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   projectIds: readonly string[];
 };
 
@@ -1065,7 +1066,7 @@ export type HomeLooseConversation = {
   aliases?: readonly string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
 };
 // A dragged coin must stay over a Kin this long before letting go adds its
 // conversation, so one flung across the stage doesn't add by accident.

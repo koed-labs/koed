@@ -266,7 +266,7 @@ process, MCP artifacts, and its local Personal API Token. In `external` runtime
 mode, core does not own a Local AI Runtime and does not require
 `MEMORY_API_TOKEN`; a missing, invalid, or revoked Personal API Token remains
 visible as Diagnostic Status without making the server unhealthy. Zero
-configured AI Clients is healthy core state. Codex, Claude Code, and Pi
+configured AI Clients is healthy core state. Codex, Claude Code, Pi, and Antigravity CLI
 configuration, authentication, Capture Hook, Transcript Watcher, and synthesis
 readiness remain client diagnostics. LCM Summary Service process health is
 reported separately from any assigned AI Client/model. Doctor prints all client
@@ -788,7 +788,7 @@ Packaged Desktop, headless local-personal startup, and repair commands all read 
   Team collaboration broker. It remains required for non-external runtimes when
   Team collaboration is disabled because Personal broker commands and
   subscriptions remain available.
-- `MEMORY_CURATED_REVIEW_PROVIDER`: local Curated Memory review provider. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_CURATED_REVIEW_PROVIDER`: local Curated Memory review provider. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_CURATED_REVIEW_AI_CLIENT_INSTANCE`: selected local AI Client instance for Curated Memory Review. Default `<provider>.default`.
 - `MEMORY_CURATED_REVIEW_MODEL`: model for the separate local Curated Memory reviewer. Default `gpt-5.6-luna` for Codex; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_CURATED_REVIEW_REASONING_EFFORT`: reasoning effort for Curated Memory review. Default `low` for Codex; `none` for Claude's default `haiku` model, which does not support an explicit reasoning-effort level.
@@ -1298,6 +1298,7 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_CODEX_APP_SERVER_BINARY`: explicit Codex executable override for nonstandard installations. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - `KOED_CLAUDE_CODE_EXECUTABLE`: optional absolute path to a separately installed Claude Code executable. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed validates the local installation; it never accepts an Anthropic API key or bundles Claude Code.
 - `KOED_PI_EXECUTABLE`: optional absolute path to separately installed Pi `0.84.2+`. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed canonicalizes and validates the installation, resolves Windows npm shims to a verified Node entry point, and reuses Pi-managed authentication; it never accepts Pi provider credentials or bundles Pi.
+- `KOED_ANTIGRAVITY_EXECUTABLE`: optional absolute path to separately installed Antigravity CLI `1.5.21+`. Otherwise Koed searches the absolute entries in `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The integration runs natively on Linux/WSL or macOS and uses sign-in through the CLI. See [Antigravity CLI integration](antigravity-cli-integration.md).
 - `KOED_CLAUDE_CODE_DISCOVERY_CACHE`: optional absolute local path for the owner-only confirmed installation record. Default `KOED_HOME/state/claude-code-installation.json`.
 - `KOED_AI_CLIENT_INSTANCE_REGISTRY`: optional absolute path to the owner-only
   local AI Client instance registry. Default
@@ -1309,7 +1310,7 @@ These values are copied into the AI Client configuration and are not consumed au
   executable paths, configuration homes, and account details are never exposed
   through browser-visible instance descriptors.
 - `KOED_MANAGED_CONVERSATION_CLAUDE_MODEL`: model used for Koed-managed Claude Conversations. Default `claude-haiku-4-5-20251001`.
-- `MEMORY_ANSWER_PROVIDER`: AI Client provider for MCP Memory Answer synthesis. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_ANSWER_PROVIDER`: AI Client provider for MCP Memory Answer synthesis. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_ANSWER_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_ANSWER_MODEL`: provider model for MCP Memory Answer synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_ANSWER_REASONING_EFFORT`: provider-supported reasoning effort. Default `low`.
@@ -1335,7 +1336,7 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_ANSWER_MAX_EVIDENCE_ITEMS`: maximum evidence items admitted to one Memory Answer prompt. Default `50`; valid range `1`–`200`.
 - `MEMORY_ANSWER_MAX_EVIDENCE_TOKENS`: local tokenizer limit for one helper-visible evidence working set, and independently for final selected support with its full reference metadata. Default `24000`; valid range `256`–`100000`. Compact observations do not relax the final support limit. Complete sources and event-context windows are omitted with navigation information rather than clipped.
 - `MEMORY_ANSWER_MAX_PROMPT_TOKENS`: shared local tokenizer budget for rendered Memory Answer prompts and complete-evidence tool observations across attempts. Default `48000`; valid range `512`–`200000`. This is an application budget, not the provider's native context limit or billing counter. See [evidence admission](durable-memory-answer.md#complete-evidence-admission).
-- `MEMORY_LCM_SUMMARY_PROVIDER`: AI Client provider for LCM Summary and session-title synthesis. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_LCM_SUMMARY_PROVIDER`: AI Client provider for LCM Summary and session-title synthesis. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_LCM_SUMMARY_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_LCM_SUMMARY_MODEL`: provider model for LCM Summary synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_LCM_SUMMARY_REASONING_EFFORT`: provider-supported reasoning effort. Default `low`.
@@ -1353,7 +1354,7 @@ These values are copied into the AI Client configuration and are not consumed au
 
 `koed-server` supervises one Local AI Runtime after its startup readiness check
 and local API Token resolution, and stops it before the API. The runtime owns
-Codex, Claude, and Pi Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
+Codex, Claude Code, Pi, and Antigravity CLI Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
 Memory Answer workers. If the API is still recovering, bounded watcher rescans
 keep retrying. Configure each supported AI Client to run its Supported Capture Hook for
 `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SubagentStart`, and
@@ -1363,7 +1364,8 @@ so the matching transcript frontier can release a page-ending fallback
 assistant record. Missing signals may delay that fallback but cannot create a
 permanent gap; repeated signals do not duplicate capture. The watcher discovers
 parent and child transcripts independently and preserves their provider
-identities and linkage from journaled JSONL.
+identities and linkage from journaled JSONL. [Antigravity CLI](antigravity-cli-integration.md)
+uses content-free wake hints and resolves each Conversation's Folder using its native ACP session list.
 
 Koed relies on the connected AI Client for Synthesis; backend LLM provider configuration and server-side synthesis are unsupported in this build.
 The Local AI Runtime is enabled by default in this build. It generates

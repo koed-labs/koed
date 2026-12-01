@@ -1,0 +1,148 @@
+import { createHash } from "node:crypto";
+import Fastify from "fastify";
+import { describe, expect, it, vi } from "vitest";
+import type { ApiRouteContext } from "../server/context.js";
+import { registerConversationSourceJournalRoutes } from "./conversation-source-journal-routes.js";
+
+const artifactId = "5b3a4444-e0e3-4bca-93a3-18b5980ee033";
+const sessionId = "65c86fa9-7eef-437c-b789-04bbad1a0199";
+const externalSessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
+const folder = "/projects/known-folder";
+const bytes = Buffer.from('{"content":"Synthetic capture payload"}\n');
+const digest = createHash("sha256").update(bytes).digest("hex");
+
+const registerPayload = {
+  sourceSession: {
+    externalSessionId,
+    sourceRuntime: "antigravity-cli",
+    captureMethod: "api",
+    cwd: folder,
+    idempotencyKey: externalSessionId,
+    metadata: {}
+  },
+  sourceKind: "antigravity",
+  externalSessionId,
+  sourceFingerprint: digest,
+  artifactFormat: "antigravity_cli_transcript_jsonl",
+  artifactFormatVersion: 1,
+  journalStartOffset: 0,
+  journalStartLine: 0,
+  liveStartOffset: 0,
+  liveStartLine: 0,
+  currentSourceLength: bytes.length,
+  sourceCreatedAt: "2026-12-01T10:02:32.000Z",
+  redactedSourceLabel: "transcript.jsonl"
+};
+
+const buildApp = ({ existing = false, paused = false } = {}) => {
+  const repository = {
+    getConversationSourceArtifactByProviderIdentity: vi
+      .fn()
+      .mockResolvedValue(
+        existing ? { id: artifactId, sessionId, externalSessionId } : null
+      ),
+    getConversationSourceArtifact: vi.fn().mockResolvedValue({
+      id: artifactId,
+      sessionId,
+      sourceKind: "antigravity",
+      externalSessionId
+    }),
+    getCapturedSession: vi
+      .fn()
+      .mockResolvedValue({ id: sessionId, cwd: folder }),
+    createCapturedSession: vi.fn(),
+    ensureConversationSourceArtifactForCapturedSession: vi.fn()
+  };
+  const resolveCapturePolicyForRequest = vi.fn().mockResolvedValue({
+    captureState: "enabled",
+    paused
+  });
+  const put = vi.fn();
+  const app = Fastify();
+  registerConversationSourceJournalRoutes(
+    app,
+    {
+      config: { deploymentProfile: "local_personal" },
+      rateLimit: { sourceJournal: async () => {} },
+      auth: { authenticateApiToken: async () => ({ id: "owner" }) },
+      requireRepository: () => repository,
+      capture: {
+        resolveCapturePolicyForRequest,
+        rejectUnsupportedCapturePolicy: vi.fn()
+      }
+    } as unknown as ApiRouteContext,
+    { provider: "filesystem", put, read: vi.fn() }
+  );
+  return { app, repository, resolveCapturePolicyForRequest, put };
+};
+
+describe("local Antigravity source Capture Policy", () => {
+  it("blocks registration and append for a paused Folder", async () => {
+    const { app, repository, resolveCapturePolicyForRequest, put } = buildApp({
+      paused: true
+    });
+    try {
+      const registration = await app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        payload: registerPayload
+      });
+      expect(registration.statusCode).toBe(409);
+      expect(resolveCapturePolicyForRequest).toHaveBeenNthCalledWith(
+        1,
+        repository,
+        { userId: "owner" },
+        { projectId: folder, threadId: externalSessionId }
+      );
+      const append = await app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
+        payload: {
+          expectedProviderOffset: 0,
+          expectedProviderLine: 0,
+          sourceEndOffset: bytes.length,
+          sourceEndLine: 1,
+          plaintextDigest: digest,
+          plaintextSize: bytes.length,
+          bytesBase64: bytes.toString("base64"),
+          currentSourceLength: bytes.length
+        }
+      });
+      expect(append.statusCode).toBe(409);
+      expect(resolveCapturePolicyForRequest).toHaveBeenNthCalledWith(
+        2,
+        repository,
+        { userId: "owner" },
+        { sessionId, threadId: externalSessionId }
+      );
+      expect(
+        repository.ensureConversationSourceArtifactForCapturedSession
+      ).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps a registered Conversation bound to its original Folder", async () => {
+    const { app, repository } = buildApp({ existing: true });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        payload: {
+          ...registerPayload,
+          sourceSession: {
+            ...registerPayload.sourceSession,
+            cwd: "/projects/different-folder"
+          }
+        }
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toBe("Antigravity source Folder changed");
+      expect(repository.createCapturedSession).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+});

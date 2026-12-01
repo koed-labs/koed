@@ -65,7 +65,8 @@ export const sourceRuntime = pgEnum("source_runtime", [
   "codex",
   "codex-cli",
   "claude-code",
-  "pi"
+  "pi",
+  "antigravity-cli"
 ]);
 export const captureMethod = pgEnum("capture_method", [
   "transcript",

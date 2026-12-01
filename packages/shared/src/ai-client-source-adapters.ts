@@ -1,3 +1,11 @@
+export const antigravityCliSourceAdapter = Object.freeze({
+  sourceKind: "antigravity",
+  sourceRuntime: "antigravity-cli",
+  artifactFormat: "antigravity_cli_transcript_jsonl",
+  artifactFormatVersion: 1,
+  sourceAdapterVersion: "antigravity-cli-transcript-v1"
+} as const);
+
 export const aiClientSourceAdapterRegistry = Object.freeze([
   Object.freeze({
     sourceKind: "codex",
@@ -40,7 +48,8 @@ export const aiClientSourceAdapterRegistry = Object.freeze([
     artifactFormat: "pi_session_jsonl",
     artifactFormatVersion: 1,
     sourceAdapterVersion: "pi-session-v1"
-  })
+  }),
+  antigravityCliSourceAdapter
 ] as const);
 
 export const privacyMaterializationSourceAdapters = Object.freeze([

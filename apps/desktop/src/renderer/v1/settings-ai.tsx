@@ -17,6 +17,7 @@ import {
 } from "./client-health.js";
 import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
+import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
 import { ConfirmAction, Group } from "./settings-controls.js";
 import { MemoryModelSettings } from "./MemoryModelSettings.js";
 import type { DesktopApi } from "../../types.js";
@@ -284,9 +285,13 @@ export function SettingsModels({
           label={pending.action}
           destructive={pending.action === "Disconnect"}
           description={
-            pending.action === "Disconnect"
-              ? "Remove the Koed integration from this AI Client’s local profile."
-              : "Configure the Koed integration in this AI Client’s local profile."
+            pending.id === "antigravity"
+              ? integrationConsentCopy[
+                  `${mutationCommands[pending.action]}_antigravity`
+                ].description
+              : pending.action === "Disconnect"
+                ? "Remove the Koed integration from this AI Client’s local profile."
+                : "Configure the Koed integration in this AI Client’s local profile."
           }
           close={() => setPending(null)}
           confirm={() => void runMutation()}
