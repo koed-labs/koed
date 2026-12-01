@@ -46,6 +46,9 @@ place in the cap. A Conversation's activity is the latest activity of any of its
 threads. A subagent whose parent thread is not a candidate counts as its own
 Conversation.
 
+When Koed resumes a saved import, it keeps the saved set of Conversations and
+uses the recorded activity of their threads to set the order.
+
 The watcher finishes its first discovery sweep before freezing the selection.
 This lets Koed find parents and subagents whose transcripts are older than
 30 days but belong to a recently active Conversation. Live capture activates

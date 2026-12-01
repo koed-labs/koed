@@ -738,6 +738,83 @@ describe("historical pass error codes", () => {
 });
 
 describe("provider-neutral historical batch scheduling", () => {
+  it("restores the priority of a saved Codex family without changing its import range", async () => {
+    const koedHome = temporaryDirectory();
+    const batchScheduler = createHistoricalBatchScheduler();
+    const parent = candidate({
+      id: "parent",
+      latestActivityAt: "2026-11-10T00:00:00.000Z"
+    });
+    const child = candidate({
+      id: "child",
+      latestActivityAt: "2026-11-30T00:00:00.000Z"
+    });
+    child.context.threadKind = "subagent";
+    child.context.parentThreadId = parent.sourceSessionId;
+    child.frontierOffset += 50;
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+    const saved = adapter
+      .selectCandidates([parent, child], new Date("2026-12-01T00:00:00.000Z"))
+      .map(({ conversationActivityAt: _priority, ...selection }) => selection);
+    mkdirSync(path.join(koedHome, "state"));
+    writeFileSync(
+      path.join(koedHome, "state", "codex-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        selectionFrozen: true,
+        selections: saved
+      })
+    );
+    const processed: string[] = [];
+    const processNextBatch: HistoricalProviderAdapter<unknown>["processNextBatch"] =
+      async ({ selection }) => {
+        processed.push(selection.candidateId);
+        return { state: "completed", selection };
+      };
+    const codex = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, processNextBatch },
+      koedHome,
+      retryMs: 60_000,
+      batchScheduler
+    });
+    const pi = startHistoricalIngestionCoordinator({
+      koedHome,
+      retryMs: 60_000,
+      batchScheduler,
+      adapter: {
+        aiClient: "pi",
+        candidateId: (id: string) => id,
+        selectCandidates: () => [
+          {
+            aiClient: "pi",
+            candidateId: "pi",
+            latestActivityAt: "2026-11-20T00:00:00.000Z",
+            frontierOffset: 10,
+            frontierLine: 1
+          }
+        ],
+        processNextBatch
+      }
+    });
+    try {
+      expect(codex.snapshot().selections).toEqual(
+        saved.map((selection) => ({
+          ...selection,
+          conversationActivityAt: child.latestActivityAt
+        }))
+      );
+      codex.offerCandidates([parent, child]);
+      pi.offerCandidates(["pi"]);
+      await vi.waitFor(() =>
+        expect(processed).toEqual(["parent", "child", "pi"])
+      );
+    } finally {
+      await Promise.all([codex.stop(), pi.stop()]);
+    }
+  });
+
   it.each([true, false])(
     "orders resumed work when discovery finishes within the startup window: %s",
     async (withinWindow) => {

@@ -792,6 +792,63 @@ const byNewestActivity = (
   right.latestActivityAt.localeCompare(left.latestActivityAt) ||
   left.sourceSessionId.localeCompare(right.sourceSessionId);
 
+const codexFamilyRoot = (
+  id: string,
+  parents: ReadonlyMap<string, string | undefined>
+): string => {
+  const visited = new Set([id]);
+  let current = id;
+  for (
+    let parent = parents.get(current);
+    parent && parents.has(parent) && !visited.has(parent);
+    parent = parents.get(current)
+  ) {
+    visited.add(parent);
+    current = parent;
+  }
+  return current;
+};
+
+const restoreCodexFamilyPriority = (
+  selections: HistoricalCandidateSelection[]
+): HistoricalCandidateSelection[] => {
+  if (
+    selections.every(
+      ({ conversationActivityAt }) => conversationActivityAt !== undefined
+    )
+  )
+    return selections;
+  const parents = new Map(
+    selections.map(({ candidateId, adapterState }) => [
+      candidateId,
+      adapterState?.threadKind === "subagent" &&
+      typeof adapterState.parentThreadId === "string"
+        ? adapterState.parentThreadId
+        : undefined
+    ])
+  );
+  const roots = new Map(
+    selections.map(({ candidateId }) => [
+      candidateId,
+      codexFamilyRoot(candidateId, parents)
+    ])
+  );
+  const latest = new Map<string, number>();
+  for (const selection of selections) {
+    const root = roots.get(selection.candidateId)!;
+    const activity = Date.parse(
+      selection.conversationActivityAt ?? selection.latestActivityAt
+    );
+    latest.set(root, Math.max(activity, latest.get(root) ?? -Infinity));
+  }
+  return selections.map((selection) => ({
+    ...selection,
+    conversationActivityAt: new Date(
+      latest.get(roots.get(selection.candidateId)!)!
+    ).toISOString()
+  }));
+};
+
 /**
  * Selects the newest Conversations, newest first. A subagent thread belongs to
  * the Conversation at the root of its parent chain: it is imported with that
@@ -819,23 +876,15 @@ export const selectCodexConversationFamilies = (
       byThread.set(candidate.sourceSessionId, candidate);
     }
   }
-  const rootOf = (candidate: CodexHistoricalCandidate): string => {
-    const visited = new Set([candidate.sourceSessionId]);
-    let current = candidate;
-    while (
-      current.context.threadKind === "subagent" &&
-      current.context.parentThreadId
-    ) {
-      const parent = byThread.get(current.context.parentThreadId);
-      if (!parent || visited.has(parent.sourceSessionId)) break;
-      visited.add(parent.sourceSessionId);
-      current = parent;
-    }
-    return current.sourceSessionId;
-  };
+  const parents = new Map(
+    [...byThread.values()].map(({ sourceSessionId, context }) => [
+      sourceSessionId,
+      context.threadKind === "subagent" ? context.parentThreadId : undefined
+    ])
+  );
   const families = new Map<string, CodexHistoricalCandidate[]>();
   for (const candidate of byThread.values()) {
-    const root = rootOf(candidate);
+    const root = codexFamilyRoot(candidate.sourceSessionId, parents);
     const members = families.get(root);
     if (members) members.push(candidate);
     else families.set(root, [candidate]);
@@ -917,6 +966,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
 
   return {
     aiClient: "codex",
+    restoreSelections: restoreCodexFamilyPriority,
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates(candidates, now) {
       return selectCodexConversationFamilies(candidates, now).map(

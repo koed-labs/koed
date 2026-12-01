@@ -38,6 +38,9 @@ export interface HistoricalProviderAdapter<Candidate> {
     candidates: readonly Candidate[],
     now: Date
   ): HistoricalCandidateSelection[];
+  restoreSelections?(
+    selections: HistoricalCandidateSelection[]
+  ): HistoricalCandidateSelection[];
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -270,6 +273,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
   let state = loadState(statePath);
+  if (input.adapter.restoreSelections) {
+    state.selections = input.adapter.restoreSelections(state.selections);
+  }
   const candidates = new Map<string, Candidate>();
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
