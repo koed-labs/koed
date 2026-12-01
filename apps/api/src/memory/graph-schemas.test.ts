@@ -94,7 +94,7 @@ describe("graph thread index response schema", () => {
     });
     expect(result.projects[0]!.directInclusions).toEqual([membership]);
   });
-  it.each(["pi", "antigravity-cli"])(
+  it.each(["pi", "antigravity-cli", "antigravity-app"])(
     "keeps %s as the source for captured Conversations",
     (sourceAiClient) => {
       const result = graphThreadIndexResponseSchema.parse({
