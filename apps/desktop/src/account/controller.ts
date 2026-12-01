@@ -28,7 +28,9 @@ const messages: Record<AccountMessageCode, string> = {
   sign_in_expired: "Sign-in expired. Try again when you are ready.",
   sign_in_failed: "Sign-in did not complete. Try again when you are ready.",
   email_updates_unconfirmed:
-    "Refresh your profile to confirm your email updates preference."
+    "Refresh your profile to confirm your email updates preference.",
+  email_updates_conflict:
+    "Review your current email preference and the notice before trying again."
 };
 
 export function createAccountController(input: {
@@ -357,13 +359,18 @@ export function createAccountController(input: {
             command.subscribed,
             snapshot.emailUpdates
           );
+          if (!current()) return;
+          const value = emailUpdates
+            ? { ...snapshot, emailUpdates }
+            : await profileApi.getProfile(
+                validated.session.accessToken,
+                snapshot.userId
+              );
           if (current())
             publish({
               busy: false,
-              details: {
-                status: "ready",
-                value: { ...snapshot, emailUpdates }
-              }
+              details: { status: "ready", value },
+              messageCode: emailUpdates ? null : "email_updates_conflict"
             });
         } catch {
           if (current())

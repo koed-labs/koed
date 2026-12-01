@@ -10,6 +10,8 @@ During sign-in, its menu shows browser instructions and a Cancel sign-in action.
 
 Choose **Create account** to start registration. With the HTTPS forwarder and account service configured, the browser shows an optional email updates checkbox before returning to Desktop. It starts unchecked. Select **Open Koed** to continue with either choice. A checked box applies to the newly created, verified account. Returning Users can change their preference in **Settings → Account**.
 
+If the email notice changes while Account Settings is open, opting in reloads the current wording. Review it and select the checkbox again to opt in. You can turn email updates off even if the wording has changed.
+
 Local Personal Memory remains available without sign-in and while offline.
 Sign-in does not upload Memory, change Memory ownership, rotate API Tokens, or enable Capture.
 It does not enroll a device or grant Team Membership, Workspace Access, rewards, or paid features.

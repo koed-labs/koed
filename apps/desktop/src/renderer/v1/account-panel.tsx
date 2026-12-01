@@ -137,7 +137,8 @@ export function AccountPanel({
   const message =
     currentNotification ||
     state.messageCode === "sign_out_complete" ||
-    state.messageCode === "email_updates_unconfirmed"
+    state.messageCode === "email_updates_unconfirmed" ||
+    state.messageCode === "email_updates_conflict"
       ? null
       : state.message;
   const notice = error || message;

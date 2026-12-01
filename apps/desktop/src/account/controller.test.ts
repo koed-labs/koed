@@ -285,6 +285,64 @@ describe("optional account lifecycle", () => {
     });
   });
 
+  it("reloads a conflicting notice and waits for a fresh opt-in", async () => {
+    const { controller, fetch } = await signedInWithEmailPreference();
+    const revised = {
+      ...details,
+      emailUpdates: {
+        ...details.emailUpdates,
+        noticeText: "Revised consent wording."
+      }
+    };
+    fetch
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(revised));
+    const toggle = (subscribed: boolean) =>
+      controller.command({
+        operation: "setEmailUpdates",
+        subscribed,
+        stateRevision: controller.current().revision
+      });
+    const conflict = await toggle(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      new URL("https://account.example.test/v1/account/profile"),
+      expect.not.objectContaining({ method: "PUT" })
+    );
+    expect(conflict).toMatchObject({
+      busy: false,
+      details: { status: "ready", value: revised },
+      messageCode: "email_updates_conflict"
+    });
+
+    const accepted = { ...revised.emailUpdates, subscribed: true, revision: 1 };
+    fetch.mockResolvedValueOnce(Response.json(accepted));
+    await toggle(true);
+    expect(fetch).toHaveBeenLastCalledWith(
+      new URL("https://account.example.test/v1/account/email-updates"),
+      expect.objectContaining({
+        body: JSON.stringify({
+          subscribed: true,
+          expectedRevision: 0,
+          email: accepted.email,
+          noticeVersion: accepted.noticeVersion,
+          noticeText: accepted.noticeText
+        })
+      })
+    );
+    fetch.mockResolvedValueOnce(
+      Response.json({ ...accepted, subscribed: false, revision: 2 })
+    );
+    await toggle(false);
+    expect(fetch).toHaveBeenLastCalledWith(
+      new URL("https://account.example.test/v1/account/email-updates"),
+      expect.objectContaining({
+        body: JSON.stringify({ subscribed: false, expectedRevision: 1 })
+      })
+    );
+  });
+
   it("keeps consent unconfirmed when the renewed session cannot be saved", async () => {
     const { controller, runtime, fetch, renewal } =
       await signedInWithEmailPreference();
@@ -381,7 +439,8 @@ describe("optional account lifecycle", () => {
           subscribed: true,
           expectedRevision: 0,
           email: first.emailUpdates.email,
-          noticeVersion: first.emailUpdates.noticeVersion
+          noticeVersion: first.emailUpdates.noticeVersion,
+          noticeText: first.emailUpdates.noticeText
         })
       })
     );

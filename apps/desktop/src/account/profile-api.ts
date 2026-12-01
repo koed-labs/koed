@@ -4,9 +4,14 @@ import {
   type AccountDetails
 } from "@koed-labs/shared/account";
 
+async function readJson(response: Response) {
+  if (!response.ok) throw new Error("Account profile unavailable");
+  return response.json();
+}
+
 export function createAccountProfileApi(origin: string) {
-  const request = async (path: string, accessToken: string, input?: object) => {
-    const response = await fetch(new URL(path, origin), {
+  const request = (path: string, accessToken: string, input?: object) =>
+    fetch(new URL(path, origin), {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         ...(input ? { "Content-Type": "application/json" } : {})
@@ -15,14 +20,10 @@ export function createAccountProfileApi(origin: string) {
       redirect: "error",
       signal: AbortSignal.timeout(5000)
     });
-    if (!response.ok) throw new Error("Account profile unavailable");
-    return response.json();
-  };
   return {
     async getProfile(accessToken: string, userId: string) {
-      const profile = accountDetailsSchema.parse(
-        await request("/v1/account/profile", accessToken)
-      );
+      const response = await request("/v1/account/profile", accessToken);
+      const profile = accountDetailsSchema.parse(await readJson(response));
       if (profile.userId !== userId)
         throw new Error("Unexpected account profile");
       return profile;
@@ -31,12 +32,17 @@ export function createAccountProfileApi(origin: string) {
       accessToken: string,
       current: AccountDetails["emailUpdates"]
     ) {
-      const updated = emailUpdatesPreferenceSchema.parse(
-        await request("/v1/account/signup-email-updates", accessToken, {
+      const response = await request(
+        "/v1/account/signup-email-updates",
+        accessToken,
+        {
           email: current.email,
           noticeVersion: current.noticeVersion,
           noticeText: current.noticeText
-        })
+        }
+      );
+      const updated = emailUpdatesPreferenceSchema.parse(
+        await readJson(response)
       );
       if (
         !updated.subscribed ||
@@ -51,14 +57,20 @@ export function createAccountProfileApi(origin: string) {
       subscribed: boolean,
       current: AccountDetails["emailUpdates"]
     ) {
+      const response = await request("/v1/account/email-updates", accessToken, {
+        subscribed,
+        expectedRevision: current.revision,
+        ...(subscribed
+          ? {
+              email: current.email,
+              noticeVersion: current.noticeVersion,
+              noticeText: current.noticeText
+            }
+          : {})
+      });
+      if (response.status === 409) return null;
       const updated = emailUpdatesPreferenceSchema.parse(
-        await request("/v1/account/email-updates", accessToken, {
-          subscribed,
-          expectedRevision: current.revision,
-          ...(subscribed
-            ? { email: current.email, noticeVersion: current.noticeVersion }
-            : {})
-        })
+        await readJson(response)
       );
       if (
         updated.subscribed !== subscribed ||

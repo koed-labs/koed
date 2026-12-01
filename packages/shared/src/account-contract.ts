@@ -152,7 +152,8 @@ export const accountMessageCodeSchema = z.enum([
   "browser_sign_out_failed",
   "sign_in_expired",
   "sign_in_failed",
-  "email_updates_unconfirmed"
+  "email_updates_unconfirmed",
+  "email_updates_conflict"
 ]);
 export type AccountMessageCode = z.infer<typeof accountMessageCodeSchema>;
 export const emailUpdatesPreferenceSchema = z
