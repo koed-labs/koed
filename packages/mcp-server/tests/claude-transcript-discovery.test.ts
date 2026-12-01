@@ -12,11 +12,61 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { listSubagents } from "@anthropic-ai/claude-agent-sdk";
 import { discoverClaudeHistoricalCandidates } from "../src/claude-historical-import.js";
+import { transcriptIndex } from "../src/claude-transcript-discovery.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
   listSubagents: vi.fn()
 }));
+
+it.each([
+  ["LF", "\n"],
+  ["CRLF", "\r\n"]
+])(
+  "counts the source bytes before activation with %s line endings",
+  async (_name, newline) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "koed-claude-offset-"));
+    try {
+      const transcript = path.join(root, "offset.jsonl");
+      const historicalMessage = {
+        uuid: "before-activation",
+        timestamp: "2026-08-11T12:00:00.000Z",
+        text: "Résumé"
+      };
+      // Put the CR and the LF in different chunks of the default file stream.
+      const padding =
+        64 * 1024 - 1 - Buffer.byteLength(JSON.stringify(historicalMessage));
+      const historicalRecord =
+        JSON.stringify({
+          ...historicalMessage,
+          text: historicalMessage.text + "x".repeat(padding)
+        }) + newline;
+      const liveMessage = {
+        uuid: "after-activation",
+        timestamp: "2026-08-11T12:01:00.000Z"
+      };
+      const liveRecord = JSON.stringify(liveMessage) + newline;
+      await writeFile(transcript, historicalRecord + liveRecord);
+
+      const index = await transcriptIndex(
+        transcript,
+        "2026-08-11T12:00:30.000Z"
+      );
+      expect(index).toMatchObject({
+        activationOffset: Buffer.byteLength(historicalRecord),
+        activationLine: 1,
+        activationTimestamp: liveMessage.timestamp,
+        lineCount: 2
+      });
+      const bytes = await readFile(transcript);
+      expect(bytes.subarray(index.activationOffset).toString("utf8")).toBe(
+        liveRecord
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+);
 
 it("selects automatic Claude history by the last complete timed record", async () => {
   const claudeHome = await mkdtemp(

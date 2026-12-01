@@ -41,6 +41,31 @@ const readPendingMessageId = async (
   }
 };
 
+async function* readCompleteTranscriptRecords(
+  transcriptPath: string,
+  completeBoundary: number
+): AsyncGenerator<Buffer> {
+  const input = createReadStream(transcriptPath, { end: completeBoundary - 1 });
+  let previousChunks: Buffer[] = [];
+  for await (const data of input) {
+    const chunk = data as Buffer;
+    let start = 0;
+    for (
+      let newline = chunk.indexOf(0x0a);
+      newline !== -1;
+      newline = chunk.indexOf(0x0a, start)
+    ) {
+      const suffix = chunk.subarray(start, newline + 1);
+      yield previousChunks.length > 0
+        ? Buffer.concat([...previousChunks, suffix])
+        : suffix;
+      previousChunks = [];
+      start = newline + 1;
+    }
+    if (start < chunk.length) previousChunks.push(chunk.subarray(start));
+  }
+}
+
 export const transcriptIndex = async (
   transcriptPath: string,
   activatedAt: string
@@ -71,12 +96,11 @@ export const transcriptIndex = async (
       lineCount: 0
     };
   }
-  const input = createReadStream(transcriptPath, {
-    encoding: "utf8",
-    end: completeBoundary - 1
-  });
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
-  for await (const line of lines) {
+  for await (const bytes of readCompleteTranscriptRecords(
+    transcriptPath,
+    completeBoundary
+  )) {
+    const line = bytes.toString("utf8");
     if (!line.trim()) {
       throw new Error("Claude transcript contains an empty complete record");
     }
@@ -97,8 +121,11 @@ export const transcriptIndex = async (
     } catch {
       throw new Error("Claude transcript contains a malformed complete record");
     }
-    byteOffset += Buffer.byteLength(line, "utf8") + 1;
+    byteOffset += bytes.length;
     lineNumber += 1;
+  }
+  if (byteOffset !== completeBoundary) {
+    throw new Error("claude_transcript_short_read");
   }
   return {
     timestamps,
