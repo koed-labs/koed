@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import type { RawConversationItemRequest } from "./conversation-source-types.js";
@@ -142,7 +142,7 @@ export const registerPiHistoricalTranscriptSource = async (
   if (identity.id !== signal.sourceSessionId)
     throw new Error("pi_historical_session_identity_mismatch");
   const file = fs.statSync(target);
-  const currentBoundary = completeTranscriptBoundary(target);
+  const currentBoundary = newlineTerminatedTranscriptBoundary(target);
   const boundary = options.frontierOffset ?? currentBoundary;
   if (
     !Number.isSafeInteger(boundary) ||
@@ -605,7 +605,7 @@ export const discoverPiHistoricalCandidates = async (
       signal.transcriptPath,
       env
     );
-    const frontierOffset = completeTranscriptBoundary(transcriptPath);
+    const frontierOffset = newlineTerminatedTranscriptBoundary(transcriptPath);
     const latestActivityAt = pending
       ? (signal.observedAt ?? new Date(0).toISOString())
       : await readLastTranscriptTimestamp(

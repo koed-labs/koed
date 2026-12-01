@@ -46,7 +46,7 @@ describe("Pi historical transcript registration", () => {
     temporaryDirectories.push(root);
     const sessions = path.join(root, "sessions");
     fs.mkdirSync(sessions);
-    const write = (activity: string, modifiedAt: string) => {
+    const write = (activity: string, modifiedAt: string, trailing = "") => {
       const id = randomUUID();
       const target = path.join(sessions, `${id}.jsonl`);
       fs.writeFileSync(
@@ -55,19 +55,29 @@ describe("Pi historical transcript registration", () => {
           line({
             type: "message",
             message: { timestamp: Date.parse(activity) }
-          })
+          }) +
+          trailing
       );
       fs.utimesSync(target, new Date(modifiedAt), new Date(modifiedAt));
       return id;
     };
     const older = write("2026-08-10T00:00:00Z", "2026-08-16T00:00:00Z");
     const newer = write("2026-08-15T00:00:00Z", "2026-08-01T00:00:00Z");
-    write("2026-06-01T00:00:00Z", "2026-08-17T00:00:00Z");
+    const trailing = JSON.stringify({
+      type: "message",
+      timestamp: "2026-08-17T00:00:00Z"
+    });
+    write("2026-06-01T00:00:00Z", "2026-08-17T00:00:00Z", trailing);
+    fs.appendFileSync(path.join(sessions, `${older}.jsonl`), trailing);
     const adapter = createPiHistoricalProviderAdapter({
       client: {} as MemoryApiClient,
       env: { PI_CODING_AGENT_DIR: root }
     });
     const candidates = await adapter.discoverCandidates!();
+    const olderPath = path.join(sessions, `${older}.jsonl`);
+    expect(
+      candidates.find((item) => item.sourceSessionId === older)?.frontierOffset
+    ).toBe(fs.statSync(olderPath).size - Buffer.byteLength(trailing));
     expect(
       adapter
         .selectCandidates(candidates, new Date("2026-08-17T12:00:00Z"))

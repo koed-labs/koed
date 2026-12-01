@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-import { completeTranscriptBoundary } from "./codex-transcript-journal.js";
+import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 import type { ClaudeWatcherState } from "./claude-transcript-types.js";
 
@@ -29,7 +29,7 @@ export const transcriptIndex = async (
   let activationLine = -1;
   let byteOffset = 0;
   let lineNumber = 0;
-  const completeBoundary = completeTranscriptBoundary(transcriptPath);
+  const completeBoundary = newlineTerminatedTranscriptBoundary(transcriptPath);
   if (completeBoundary === 0) {
     return {
       timestamps,
@@ -99,7 +99,7 @@ export const readClaudeTranscriptIdentity = async (
   ) {
     return null;
   }
-  const completeBoundary = completeTranscriptBoundary(transcriptPath);
+  const completeBoundary = newlineTerminatedTranscriptBoundary(transcriptPath);
   if (completeBoundary === 0) return null;
   const input = createReadStream(transcriptPath, {
     encoding: "utf8",

@@ -271,7 +271,8 @@ const nextCompleteSourceSegment = (
 
 export const completeTranscriptBoundary = (
   transcriptPath: string,
-  maxRecordBytes = 16 * 1024 * 1024
+  maxRecordBytes = 16 * 1024 * 1024,
+  framing: "json" | "newline" = "json"
 ): number => {
   const size = statSync(transcriptPath).size;
   if (size === 0) return 0;
@@ -289,6 +290,7 @@ export const completeTranscriptBoundary = (
       fs.readSync(descriptor, buffer, 0, length, start);
       const newline = buffer.lastIndexOf(0x0a);
       if (newline >= 0) {
+        if (framing === "newline") return start + newline + 1;
         const trailing = Buffer.concat([
           buffer.subarray(newline + 1),
           ...segments
@@ -313,6 +315,10 @@ export const completeTranscriptBoundary = (
     fs.closeSync(descriptor);
   }
 };
+
+export const newlineTerminatedTranscriptBoundary = (
+  transcriptPath: string
+): number => completeTranscriptBoundary(transcriptPath, undefined, "newline");
 
 export const countTranscriptLines = async (
   transcriptPath: string,

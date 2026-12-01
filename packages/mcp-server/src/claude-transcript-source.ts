@@ -18,7 +18,7 @@ import {
 
 import { MemoryApiClient, MemoryApiError } from "./index.js";
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
@@ -193,7 +193,9 @@ export const journalClaudeTranscript = async (input: {
   maxAppendBytes?: number;
 }): Promise<SourceArtifact> => {
   const file = await stat(input.transcriptPath);
-  const currentBoundary = completeTranscriptBoundary(input.transcriptPath);
+  const currentBoundary = newlineTerminatedTranscriptBoundary(
+    input.transcriptPath
+  );
   let completeBoundary = input.historicalFrontierOffset ?? currentBoundary;
   if (
     !Number.isSafeInteger(completeBoundary) ||
@@ -566,7 +568,7 @@ const claudeSourceComponents = async (input: {
   );
 
 export const discoverClaudeHistoricalComponentCandidates = async (
-  signal: ClaudeTranscriptWatcherSignal,
+  signal: ClaudeTranscriptWatcherSignal & { frontierOffset?: number },
   env: NodeJS.ProcessEnv = process.env,
   frontiers?: readonly ClaudeHistoricalComponentFrontier[]
 ): Promise<ClaudeHistoricalComponentCandidate[]> => {
@@ -594,7 +596,10 @@ export const discoverClaudeHistoricalComponentCandidates = async (
       );
       const frontierOffset =
         frozen?.frontierOffset ??
-        completeTranscriptBoundary(component.transcriptPath);
+        (component.componentId === "main"
+          ? signal.frontierOffset
+          : undefined) ??
+        newlineTerminatedTranscriptBoundary(component.transcriptPath);
       return {
         componentId: component.componentId,
         componentRole: component.role,
@@ -627,7 +632,7 @@ const sourceSetFingerprint = async (
           transcriptPath: component.transcriptPath,
           size: file.size,
           mtimeMs: file.mtimeMs,
-          completeBoundary: completeTranscriptBoundary(
+          completeBoundary: newlineTerminatedTranscriptBoundary(
             component.transcriptPath
           ),
           messageIds: component.messages.map((message) => message.uuid)
@@ -749,7 +754,7 @@ export const coordinateClaudeSuccessorGeneration = async (input: {
       const artifact = input.artifacts.get(component.componentId);
       return (
         !artifact ||
-        completeTranscriptBoundary(component.transcriptPath) >
+        newlineTerminatedTranscriptBoundary(component.transcriptPath) >
           artifact.providerCursorOffset
       );
     });

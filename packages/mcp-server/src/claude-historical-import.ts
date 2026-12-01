@@ -6,7 +6,7 @@ import {
   registerClaudeHistoricalTranscriptSources
 } from "./claude-transcript-watcher.js";
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
@@ -594,7 +594,9 @@ export const discoverClaudeHistoricalCandidates = async (
     : await discoverAllClaudeHistoricalTranscriptSignals(env);
   const preliminary: ClaudeHistoricalCandidate[] = [];
   for (const signal of signals) {
-    const frontierOffset = completeTranscriptBoundary(signal.transcriptPath);
+    const frontierOffset = newlineTerminatedTranscriptBoundary(
+      signal.transcriptPath
+    );
     // A frozen cohort uses its stored selection and only needs the source
     // descriptors reconstructed by candidate ID.
     const latestActivityAt = candidateIds

@@ -287,8 +287,9 @@ On first activation, Koed selects up to 50 Conversations for each connected AI
 Client. The selection covers Conversations active in the previous 30 days. It
 includes Conversations active exactly 30 days earlier. For Claude Code and Pi,
 Koed reads the main transcript from the end to find the last complete record
-with a valid timestamp. Koed skips Claude Code `api-request-blob` records when
-it looks for that timestamp.
+with a valid timestamp. A record must end with a newline to count toward
+activity or enter the saved import range. Koed skips Claude Code
+`api-request-blob` records when it looks for that timestamp.
 
 Koed retries temporary discovery failures before it saves the selection for
 each AI Client. On restart, Koed keeps the same Conversation IDs and import

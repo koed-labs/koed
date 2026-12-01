@@ -1,9 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { listSubagents } from "@anthropic-ai/claude-agent-sdk";
 import { discoverClaudeHistoricalCandidates } from "../src/claude-historical-import.js";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
+  listSubagents: vi.fn()
+}));
 
 it("selects automatic Claude history by the last complete timed record", async () => {
   const claudeHome = await mkdtemp(
@@ -47,11 +60,22 @@ it("selects automatic Claude history by the last complete timed record", async (
         { type: "last-prompt" }
       ],
       old,
-      `{"type":"assistant","timestamp":"${daysAgo(0).toISOString()}"`
+      JSON.stringify({ type: "assistant", timestamp: daysAgo(0) })
     );
     const expired = await writeTranscript(
       [{ type: "user", timestamp: old }],
-      recent
+      recent,
+      JSON.stringify({ type: "assistant", timestamp: daysAgo(0) })
+    );
+    const subagents = path.join(project, eligible, "subagents");
+    vi.mocked(listSubagents).mockImplementation(async (sessionId) =>
+      sessionId === eligible ? ["ab123"] : []
+    );
+    await mkdir(subagents, { recursive: true });
+    const auxiliary = '{"type":"assistant","agentId":"ab123"}\n';
+    await writeFile(
+      path.join(subagents, "agent-ab123.jsonl"),
+      `${auxiliary}{"type":"assistant"}`
     );
     await writeTranscript([{ type: "user" }], recent);
     const env = {
@@ -66,6 +90,15 @@ it("selects automatic Claude history by the last complete timed record", async (
       latestActivityAt: recent.toISOString(),
       frontierLine: 4
     });
+    const mainBytes = await readFile(path.join(project, `${eligible}.jsonl`));
+    expect(candidates[0]?.frontierOffset).toBe(mainBytes.lastIndexOf(0x0a) + 1);
+    expect(candidates[0]?.components).toContainEqual(
+      expect.objectContaining({
+        componentId: "subagent.ab123",
+        frontierOffset: Buffer.byteLength(auxiliary),
+        frontierLine: 1
+      })
+    );
     const frozen = await discoverClaudeHistoricalCandidates(env, [expired]);
     expect(frozen.map((candidate) => candidate.sourceSessionId)).toEqual([
       expired
