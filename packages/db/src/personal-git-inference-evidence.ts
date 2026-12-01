@@ -19,9 +19,16 @@ export const personalGitInferenceEvidenceJoins = `
     left join conversation_source_consumer_cursors history_cursor on history_cursor.artifact_id = a.id
       and history_cursor.consumer_kind = 'canonical_historical' and a.source_kind = 'claude-code'
     left join lateral (
+      -- Test the first raw user record. A later match cannot prove the start.
       select case when
-        i.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
+        i.personal_deleted_at is null
+        and i.source_event_type = 'user_message'
+        and i.raw_json #>> '{sourceRecord,message,role}' = 'user'
+        and i.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
+        and i.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
         and i.raw_json #> '{sourceRecord,isSidechain}' = 'false'::jsonb
+        and jsonb_typeof(i.raw_json #> '{sourceRecord,agentId}') is distinct from 'string'
+        and jsonb_typeof(i.raw_json #> '{sourceRecord,parentAgentId}') is distinct from 'string'
         and coalesce(i.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
         and i.raw_json #>> '{sourceRecord,cwd}' = s.cwd
         and i.raw_json #>> '{sourceRecord,timestamp}' =
@@ -30,16 +37,14 @@ export const personalGitInferenceEvidenceJoins = `
       from conversation_items i
       where a.source_kind = 'claude-code' and h.id is not null
         and i.owner_user_id = s.owner_user_id and i.session_id = s.id
-        and i.visibility = 'personal' and i.personal_deleted_at is null
+        and i.visibility = 'personal'
         and i.source_kind = 'claude-code' and i.source_transport = 'historical_import'
         and i.source_adapter_version = 'claude-code-transcript-v1'
-        and i.source_event_type = 'user_message' and i.import_observed_at is not null
+        and i.import_observed_at is not null
         and i.source_line_number >= 0 and i.source_line_number < history_cursor.source_line
         and i.metadata->>'historicalImportSourceId' = h.id::text
         and i.metadata->>'conversationSourceArtifactId' = a.id::text
         and i.raw_json #>> '{sourceRecord,type}' = 'user'
-        and i.raw_json #>> '{sourceRecord,message,role}' = 'user'
-        and i.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
       order by i.source_line_number, i.source_sequence nulls last, i.id
       limit 1
     ) claude on true

@@ -36,8 +36,10 @@ Koed Desktop records that Git Anchor itself when every one of these holds:
 
   For Codex, Koed reads the start time from the header of the original main
   transcript. For Claude Code, Koed uses the first user record that it imported
-  from the main transcript. That record must start the root Conversation.
-  Its working directory and session ID must match the Conversation.
+  from the main transcript. That record must start the Conversation. Its working
+  directory and session ID must match the Conversation. A subagent marker makes
+  the record ineligible. If the first user record fails these tests, Koed leaves
+  the Git Anchor unresolved.
 
 - Capture's remote-selection rules resolve the directory to one portable Git Anchor
   without a conflict (ADR 0064), and a Project already uses that Git Anchor.

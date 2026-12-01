@@ -511,7 +511,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
          source_adapter_version,live_start_offset,live_start_line,current_source_length,source_created_at,
          storage_provider,storage_prefix,origin_deployment_id,origin_device_id,origin_key_id,origin_public_key,redacted_source_label)
         values($1,$2,$3,$4,'origin_local','claude-code','claude-code',$5,repeat('a',64),'claude_session_jsonl',1,
-          'claude-code-transcript-v1',100,5,100,$6,'test',$4::uuid::text,'deployment','device','test-key',repeat('a',43),'session') returning id`,
+          'claude-code-transcript-v1',100,6,100,$6,'test',$4::uuid::text,'deployment','device','test-key',repeat('a',43),'session') returning id`,
         [
           actor.userId,
           session.id,
@@ -526,47 +526,49 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
     const importSourceId = (
       await pool.query<{ id: string }>(
         `insert into historical_import_sources(run_id,owner_user_id,artifact_id,ai_client,raw_ingested_record_count)
-         values($1,$2,$3,'claude',1) returning id`,
+         values($1,$2,$3,'claude',2) returning id`,
         [run.id, actor.userId, artifactId]
       )
     ).rows[0]!.id;
-    const uuid = randomUUID();
+    const userItem = (line: number, timestamp: string) => {
+      const uuid = randomUUID();
+      return {
+        sessionId: session.id,
+        sourceKind: "claude-code",
+        sourceAdapterVersion: "claude-code-transcript-v1",
+        sourceTransport: "historical_import",
+        externalSessionId,
+        externalItemId: `main:${uuid}:0`,
+        sourceRecordType: "session_message",
+        sourceEventType: "user_message",
+        sourceLineNumber: line,
+        sourceSequence: line * 1_000,
+        eventTime: timestamp,
+        importObservedAt: importedAt,
+        rawJson: {
+          sourceRecord: {
+            type: "user",
+            sessionId: externalSessionId,
+            cwd: portable.root,
+            uuid,
+            parentUuid: null,
+            isSidechain: false,
+            origin: { kind: "human" },
+            message: { role: "user", content: "Original prompt" },
+            timestamp
+          }
+        },
+        metadata: {
+          historicalImportSourceId: importSourceId,
+          conversationSourceArtifactId: artifactId
+        },
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      } as const;
+    };
+    const firstUserItem = userItem(4, nativeStart);
     const [item] = await repo.createConversationItems(actor, {
-      items: [
-        {
-          sessionId: session.id,
-          sourceKind: "claude-code",
-          sourceAdapterVersion: "claude-code-transcript-v1",
-          sourceTransport: "historical_import",
-          externalSessionId,
-          externalItemId: `main:${uuid}:0`,
-          sourceRecordType: "session_message",
-          sourceEventType: "user_message",
-          sourceLineNumber: 4,
-          sourceSequence: 4000,
-          eventTime: nativeStart,
-          importObservedAt: importedAt,
-          rawJson: {
-            sourceRecord: {
-              type: "user",
-              sessionId: externalSessionId,
-              cwd: portable.root,
-              uuid,
-              parentUuid: null,
-              isSidechain: false,
-              origin: { kind: "human" },
-              message: { role: "user", content: "Original prompt" },
-              timestamp: nativeStart
-            }
-          },
-          metadata: {
-            historicalImportSourceId: importSourceId,
-            conversationSourceArtifactId: artifactId
-          },
-          sourceHash: randomUUID(),
-          idempotencyKey: randomUUID()
-        }
-      ]
+      items: [firstUserItem, userItem(5, "2026-08-02T11:00:00.000Z")]
     });
     const evidence = async () =>
       (
@@ -581,7 +583,7 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
 
     await pool.query(
       `insert into conversation_source_consumer_cursors(artifact_id, consumer_kind, source_line, source_offset)
-       values ($1, 'canonical_historical', 5, 100)`,
+       values ($1, 'canonical_historical', 6, 100)`,
       [artifactId]
     );
     const basis = {
@@ -597,6 +599,44 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
       recordingDeviceProvenance: "assumed-local-import",
       importAuthority: basis
     });
+    for (const invalidStart of [
+      { sessionId: randomUUID() },
+      { agentId: "delegated-agent" },
+      { parentAgentId: "parent-agent" }
+    ]) {
+      await pool.query(
+        "update conversation_items set raw_json=$2 where id=$1",
+        [
+          item!.id,
+          {
+            sourceRecord: {
+              ...firstUserItem.rawJson.sourceRecord,
+              ...invalidStart
+            }
+          }
+        ]
+      );
+      expect(await evidence()).toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+    }
+    await pool.query("update conversation_items set raw_json=$2 where id=$1", [
+      item!.id,
+      firstUserItem.rawJson
+    ]);
+    await pool.query(
+      "update conversation_items set personal_deleted_at=now() where id=$1",
+      [item!.id]
+    );
+    expect(await evidence()).toMatchObject({
+      firstConversationAt: null,
+      gitInferenceEligibility: false
+    });
+    await pool.query(
+      "update conversation_items set personal_deleted_at=null where id=$1",
+      [item!.id]
+    );
     await repo.createCapturedSession(actor, {
       externalSessionId: randomUUID(),
       repositoryIdentity: portable
