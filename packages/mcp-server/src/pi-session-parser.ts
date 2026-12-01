@@ -23,16 +23,21 @@ const record = (value: unknown): JsonRecord =>
     : {};
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const validTimestamp = (value: unknown): string | undefined => {
+  if (typeof value !== "number" && typeof value !== "string") {
+    return undefined;
+  }
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
+};
 export const piSessionRecordTimestamp = (
   value: unknown
 ): string | undefined => {
   const entry = record(value);
-  const candidate = record(entry.message).timestamp ?? entry.timestamp;
-  if (typeof candidate !== "number" && typeof candidate !== "string") {
-    return undefined;
-  }
-  const time = new Date(candidate);
-  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
+  return (
+    validTimestamp(record(entry.message).timestamp) ??
+    validTimestamp(entry.timestamp)
+  );
 };
 const contentText = (value: unknown): string => {
   if (typeof value === "string") return value;
