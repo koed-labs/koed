@@ -5416,7 +5416,7 @@ export const createMemorySourceRepository = (
               oldest_at asc,
               oldest_id asc
           )
-        ), first_actionable_unit as (
+        ), first_actionable_unit as materialized (
           select * from ranked_units
           where not seal_parked and actionable_number = 1
         ), admitted_units as (

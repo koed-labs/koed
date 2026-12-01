@@ -92,10 +92,11 @@ them from the stored segment, including a pending assistant event together with
 the record that resolves it. Records without a timestamp wait for the next dated
 record even past the batch limits, so the importer reads on until one dates
 them and commits them together. The parsing budget starts after the initial
-journal read. The importer attempts the first complete record and checks one
-shared deadline before parsing further. If the deadline expires, it sends any
-prefix that already resolved and leaves the cursor before the remaining records. When
-a response item the parser still holds back supersedes an assistant event in
+journal read and pauses while the importer fetches further segments. The
+importer attempts the first complete record and checks one shared deadline
+before parsing further. If the deadline expires, it sends any resolved prefix
+and leaves the cursor before the remaining records. When a response item the
+parser still holds back supersedes an assistant event in
 the range, the importer names that preference with the range, and the API
 stores the event as the same observation an item batch would. Only if the API
 cannot import the range is the source skipped.

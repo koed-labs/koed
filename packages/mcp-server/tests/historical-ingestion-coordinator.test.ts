@@ -2145,6 +2145,56 @@ describe("Codex records that cannot fit an item batch", () => {
     });
   });
 
+  it("imports both messages when only the second journal read is slow", async () => {
+    const records = [
+      { message: "undated question", timestamp: undefined },
+      { message: "dated follow-up", timestamp: "2026-08-17T00:00:02.000Z" }
+    ].map(({ message, timestamp }) =>
+      Buffer.from(
+        `${JSON.stringify({
+          timestamp,
+          type: "event_msg",
+          payload: { type: "user_message", message }
+        })}\n`
+      )
+    );
+    const bytes = Buffer.concat(records);
+    const { client, source, selection } = seed(bytes);
+    client.seedSegments("artifact-huge", source, records);
+    let clock = 0;
+    const read = client.getConversationSourceSegmentContent.bind(client);
+    const contents = vi
+      .spyOn(client, "getConversationSourceSegmentContent")
+      .mockImplementationOnce(read)
+      .mockImplementationOnce(async (...args) => {
+        clock += 120;
+        return read(...args);
+      });
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: {
+        ...resolveCodexHistoricalIngestionConfig({}),
+        maxBatchRuntimeMs: 100
+      },
+      now: () => clock
+    });
+
+    await expect(
+      adapter.processNextBatch({ selection, runId: "run-huge" })
+    ).resolves.toMatchObject({ state: "progress" });
+    expect(contents).toHaveBeenCalledTimes(2);
+    expect(client.ingestCalls).toHaveLength(1);
+    expect(client.ingestCalls[0]?.input).toMatchObject({
+      expectedSourceOffset: 0,
+      sourceOffset: bytes.byteLength,
+      sourceLine: 2,
+      segmentIndex: 1,
+      items: [{ rawText: "undated question" }, { rawText: "dated follow-up" }]
+    });
+    expect(source.historicalCursorOffset).toBe(bytes.byteLength);
+    expect(source.historicalCursorLine).toBe(2);
+  });
+
   it("stops looking ahead when the runtime budget of the batch is spent", async () => {
     // Four undated records, one per segment: nothing in them resolves, so
     // every look-ahead step would read one more segment.

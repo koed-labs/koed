@@ -619,7 +619,8 @@ no progress. The first segment after it that can progress is admitted on the
 same terms, even when it exceeds a cap, so a turn that stays open does not
 block later work. Earlier waiting segments in the same Conversation thread
 are admitted with it, so a new user prompt can close them before it is
-processed. The waiting segment is still checked on every pass, so it
+processed. PostgreSQL computes the first actionable segment once per batch.
+The waiting segment is still checked on every pass, so it
 projects when its seal arrives or the turn goes stale. When a pass first marks
 a historical row as waiting, the Worker schedules a follow-up pass so later
 segments can progress in a quiet installation. Rows already marked as waiting

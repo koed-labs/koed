@@ -239,15 +239,10 @@ const parserState = (
   checkpoint: ReturnType<typeof parseTranscriptJournalBytes>["checkpoint"]
 ): TranscriptJournalParserState => transcriptJournalParserState(checkpoint);
 
-const verifiedSegmentBytes = async (
-  client: MemoryApiClient,
-  artifactId: string,
+const verifiedSegmentBytes = (
+  response: Record<string, unknown>,
   segment: SourceSegment
-): Promise<Buffer> => {
-  const response = await client.getConversationSourceSegmentContent(
-    artifactId,
-    segment.id
-  );
+): Buffer => {
   if (typeof response.bytesBase64 !== "string") {
     throw new Error("historical_segment_content_missing");
   }
@@ -570,9 +565,11 @@ const importNextBatch = async (input: {
   ) {
     throw new Error("historical_journal_segment_missing");
   }
-  const segmentBytes = await verifiedSegmentBytes(
-    input.client,
-    input.source.artifactId,
+  const segmentBytes = verifiedSegmentBytes(
+    await input.client.getConversationSourceSegmentContent(
+      input.source.artifactId,
+      segment.id
+    ),
     segment
   );
   const cursor = input.source.historicalCursorOffset;
@@ -589,7 +586,7 @@ const importNextBatch = async (input: {
   let boundedEnd = nextLineBoundary(available, input.config.maxBatchBytes);
   // The initial journal read cannot spend the parsing budget. Subsequent
   // look-ahead attempts all share the deadline set here.
-  const startedAt = now();
+  let startedAt = now();
   let batch: ReturnType<typeof buildCodexHistoricalBatch>;
   for (;;) {
     batch = buildCodexHistoricalBatch({
@@ -617,6 +614,7 @@ const importNextBatch = async (input: {
       ) {
         break;
       }
+      const readStartedAt = now();
       const following = await input.client.listConversationSourceSegments(
         input.source.artifactId,
         { afterOffset: availableEnd, limit: 1 }
@@ -627,11 +625,14 @@ const importNextBatch = async (input: {
       if (!nextSegment || nextSegment.sourceStartOffset !== availableEnd) {
         throw new Error("historical_journal_segment_missing");
       }
-      const nextBytes = await verifiedSegmentBytes(
-        input.client,
-        input.source.artifactId,
-        nextSegment
-      );
+      const nextContent =
+        await input.client.getConversationSourceSegmentContent(
+          input.source.artifactId,
+          nextSegment.id
+        );
+      // Preserve the time already used parsing and exclude the journal fetch.
+      startedAt += now() - readStartedAt;
+      const nextBytes = verifiedSegmentBytes(nextContent, nextSegment);
       if (now() - startedAt >= input.config.maxBatchRuntimeMs) break;
       const usable = nextBytes.subarray(
         0,
