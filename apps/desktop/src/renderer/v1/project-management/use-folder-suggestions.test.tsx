@@ -233,6 +233,42 @@ it("checks a historical Conversation after its first projected event", async () 
   }
 });
 
+it.each([false, true])(
+  "retries a missing hint when more events appear (request pending: %s)",
+  async (inFlight) => {
+    const ui = harness();
+    const [id] = ui.ids;
+    const first = pendingHints();
+    const found: PersonalFolderHint = {
+      ...hint(id!, 4),
+      kind: "repository",
+      tier: "medium",
+      repositoryKey: "gr_koed"
+    };
+    const folderHints = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue([found]);
+    const api = apiWith(folderHints);
+    try {
+      await ui.render(api, "owner-a", true, ui.ids, 1);
+      await tick(10);
+      if (!inFlight) await act(async () => first.resolve([hint(id!, 0)]));
+      await ui.render(api, "owner-a", true, ui.ids, 2);
+      if (inFlight) await act(async () => first.resolve([]));
+      await tick(30);
+      expect(folderHints).toHaveBeenCalledTimes(2);
+      expect(ui.current().hints.get(id!)).toEqual([found]);
+
+      await ui.render(api, "owner-a", true, ui.ids, 3);
+      await tick(30);
+      expect(folderHints).toHaveBeenCalledTimes(2);
+    } finally {
+      await ui.close();
+    }
+  }
+);
+
 it("reconciles pending work without replaying retained in-flight work", async () => {
   const ui = harness(52);
   const removedInFlight = ui.ids[0]!;

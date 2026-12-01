@@ -27,6 +27,7 @@ import { proposalResolvers } from "./proposal-resolvers.js";
 
 type Candidate = {
   sessionId: string;
+  eventCount: number;
   title: string;
   /** The AI Client that recorded the Conversation, for its logo. */
   client?: SupportedAiClientDriverId;
@@ -62,7 +63,8 @@ function startHintQueue(
   ) => void
 ) {
   const pending = new Set<string>();
-  const attempted = new Set<string>();
+  const attempted = new Map<string, { eventCount: number; missed: boolean }>();
+  let counts: ReadonlyMap<string, number> = new Map();
   let cancelled = false;
   let running = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -74,6 +76,15 @@ function startHintQueue(
       return;
     timer = setTimeout(() => void run(), Math.max(0, nextAt - Date.now()));
   };
+  const enqueueIfNeeded = (id: string, eventCount: number) => {
+    const previous = attempted.get(id);
+    if (!previous) pending.add(id);
+    // New events can arrive while the first check is in flight.
+    else if (previous.missed && eventCount > previous.eventCount) {
+      scan.cache.delete(id);
+      pending.add(id);
+    }
+  };
   const run = async () => {
     timer = undefined;
     if (isCancelled() || !pending.size) return;
@@ -82,7 +93,7 @@ function startHintQueue(
     for (const id of pending) {
       ids.push(id);
       pending.delete(id);
-      attempted.add(id);
+      attempted.set(id, { eventCount: counts.get(id)!, missed: false });
       if (ids.length === PERSONAL_FOLDER_HINT_BATCH_SIZE) break;
     }
     const batch = await loadFolderHints(scan.api, ids, {
@@ -91,17 +102,26 @@ function startHintQueue(
       isCancelled
     });
     if (isCancelled()) return;
+    for (const id of ids) {
+      attempted.get(id)!.missed = !batch
+        .get(id)
+        ?.some((hint) => hint.tier !== "none");
+      const eventCount = counts.get(id);
+      if (eventCount !== undefined) enqueueIfNeeded(id, eventCount);
+    }
     report(ids, batch);
     running = false;
     nextAt = Date.now() + scan.pauseMs;
     schedule();
   };
+  const reconcile = (nextCounts: ReadonlyMap<string, number>) => {
+    counts = nextCounts;
+    for (const id of pending) if (!counts.has(id)) pending.delete(id);
+    for (const [id, eventCount] of counts) enqueueIfNeeded(id, eventCount);
+    schedule();
+  };
   return {
-    reconcile(ids: ReadonlySet<string>) {
-      for (const id of pending) if (!ids.has(id)) pending.delete(id);
-      for (const id of ids) if (!attempted.has(id)) pending.add(id);
-      schedule();
-    },
+    reconcile,
     cancel() {
       cancelled = true;
       clearTimeout(timer);
@@ -109,7 +129,10 @@ function startHintQueue(
   };
 }
 
-function useHintScan(scan: HintScan | null, ids: ReadonlySet<string>) {
+function useHintScan(
+  scan: HintScan | null,
+  counts: ReadonlyMap<string, number>
+) {
   const queue = useRef<ReturnType<typeof startHintQueue>>(null);
   const [progress, setProgress] = useState<{
     scan: HintScan;
@@ -134,15 +157,15 @@ function useHintScan(scan: HintScan | null, ids: ReadonlySet<string>) {
     };
   }, [scan]);
   useLayoutEffect(() => {
-    queue.current?.reconcile(ids);
-  }, [scan, ids]);
+    queue.current?.reconcile(counts);
+  }, [scan, counts]);
   return useMemo(() => {
     const settled = progress?.scan === scan ? progress.settled : undefined;
     const hints = new Map<string, PersonalFolderHint[]>();
     let checked = 0;
     let loading = false;
     if (scan)
-      for (const id of ids) {
+      for (const id of counts.keys()) {
         if (!settled?.has(id)) loading = true;
         const batch = settled?.get(id);
         if (!batch) continue;
@@ -150,7 +173,7 @@ function useHintScan(scan: HintScan | null, ids: ReadonlySet<string>) {
         if (batch.length) hints.set(id, batch);
       }
     return { hints: hints.size ? hints : emptyHints, checked, loading };
-  }, [scan, ids, progress]);
+  }, [scan, counts, progress]);
 }
 
 /** Wait for the first projected event before caching a Conversation's hints.
@@ -169,6 +192,7 @@ export function suggestionCandidates(
         const client = clientOf(thread.sourceAiClient);
         seen.set(thread.sessionId, {
           sessionId: thread.sessionId,
+          eventCount: thread.eventCount,
           title: thread.name,
           ...(client ? { client } : {}),
           ...(thread.latestAt ? { latestAt: thread.latestAt } : {})
@@ -199,8 +223,8 @@ export function useFolderSuggestions(
 } {
   const { scopeKey, startDelayMs = 0, pauseMs = 0 } = options;
   const candidates = useMemo(() => suggestionCandidates(projects), [projects]);
-  const ids = useMemo(
-    () => new Set(candidates.map((item) => item.sessionId)),
+  const counts = useMemo(
+    () => new Map(candidates.map((item) => [item.sessionId, item.eventCount])),
     [candidates]
   );
   const cache =
@@ -218,7 +242,7 @@ export function useFolderSuggestions(
         : null,
     [api, cache, revision, scopeKey, startDelayMs, pauseMs]
   );
-  const { hints, checked, loading } = useHintScan(scan, ids);
+  const { hints, checked, loading } = useHintScan(scan, counts);
   const resolvers = useMemo(() => proposalResolvers(projects), [projects]);
   const rows = useMemo(() => {
     if (hints.size === 0) return [];

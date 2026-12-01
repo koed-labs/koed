@@ -12,6 +12,7 @@ const DEFAULT_TTL_MS = 30 * 60_000;
 export type FolderHintCache = {
   get(sessionId: string): PersonalFolderHint[] | undefined;
   set(sessionId: string, hints: PersonalFolderHint[]): void;
+  delete(sessionId: string): void;
   revision(): number;
   subscribe(listener: () => void): () => void;
   clear(): void;
@@ -39,6 +40,9 @@ export function createFolderHintCache(
     },
     set(sessionId, hints) {
       entries.set(sessionId, { at: now(), hints });
+    },
+    delete(sessionId) {
+      entries.delete(sessionId);
     },
     revision: () => revision,
     subscribe(listener) {
