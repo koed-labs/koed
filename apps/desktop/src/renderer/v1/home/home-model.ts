@@ -195,6 +195,8 @@ export const HOME_STUCK_MS = 10 * 60 * 1_000;
 export type HomeIngestion = {
   // Running, waiting, or retrying; stale and unknown runs do not hold Home here.
   active: boolean;
+  // History is paused because new live conversations are captured first.
+  livePriority: boolean;
   clients: HomeIngestionClient[];
   // Finished Conversations (completed or skipped) out of the selection; the
   // total is null until every listed client knows its selection.
@@ -230,13 +232,20 @@ export function homeIngestion(
       }
     ];
   });
+  const active = listed.some(
+    ({ lifecycle }) =>
+      lifecycle === "running" ||
+      lifecycle === "waiting" ||
+      lifecycle === "failed"
+  );
+  // The same admission decision the importer receives before each batch.
+  const admission = status.embeddingState?.historicalAdmission;
   return {
-    active: listed.some(
-      ({ lifecycle }) =>
-        lifecycle === "running" ||
-        lifecycle === "waiting" ||
-        lifecycle === "failed"
-    ),
+    active,
+    livePriority:
+      active &&
+      admission?.admitted === false &&
+      admission.reason === "live_projection_pressure",
     clients: listed,
     finished: listed.reduce(
       (sum, client) => sum + client.completed + client.skipped,
@@ -265,13 +274,35 @@ const clientLabels: Record<HomeClient["state"], string> = {
   attention: "Needs attention"
 };
 
+export const MODEL_UNAVAILABLE = "Memory Model unavailable";
+
+// What a keycap's pill says, and the reasons kept for its hover. An action
+// (Connect or Repair) takes the pill; otherwise a short state does.
+export const keycapPill = (client: HomeClient) => {
+  const action = client.state === "detected" || client.repairable === true;
+  const text = action
+    ? null
+    : client.state === "attention"
+      ? "Needs attention"
+      : client.modelProblem
+        ? MODEL_UNAVAILABLE
+        : null;
+  const reasons = [
+    client.state === "attention" ? client.label : null,
+    client.modelProblem && text !== MODEL_UNAVAILABLE ? MODEL_UNAVAILABLE : null
+  ].filter((reason): reason is string => !!reason);
+  return { action, text, reasons };
+};
+
 // Detected or configured AI Clients; a configured client stays listed even
 // when detection is unavailable. Health matches Settings via aiClientHealth.
 export function homeClients(
   status: KoedServerStatus | null,
   modelProblems: ReturnType<typeof savedMemoryModelProblems> = []
 ): HomeClient[] {
-  if (!status) return [];
+  // A stand-in status inspects no AI Client. Home keeps the last known
+  // keycaps instead, through settlingHomeClients.
+  if (!status || status.diagnostic) return [];
   return clients.flatMap(({ id, label: name }) => {
     const health = aiClientHealth(id, status);
     const modelProblem = modelProblems.some(({ provider }) => provider === id);
@@ -306,6 +337,20 @@ export function homeClients(
     ];
   });
 }
+
+// While Koed is stopped or restarting, the last known AI Clients stay on Home
+// dimmed and without a pill, until a real status reports their health.
+export const settlingHomeClients = (
+  previous: readonly HomeClient[]
+): HomeClient[] =>
+  previous.map((client) => ({
+    ...client,
+    state: "unsure",
+    label: clientLabels.unsure,
+    repairable: false,
+    modelProblem: false,
+    version: null
+  }));
 
 export type HomeProjectEntry = {
   id: string;

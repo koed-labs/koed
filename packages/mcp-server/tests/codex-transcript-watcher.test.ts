@@ -21,7 +21,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodexHistoricalCandidate } from "../src/codex-historical-ingestion.js";
+import {
+  selectCodexConversationFamilies,
+  type CodexHistoricalCandidate
+} from "../src/codex-historical-ingestion.js";
 import { CodexCompressedTranscriptReader } from "../src/codex-compressed-transcript.js";
 
 import { MemoryApiError } from "../src/index.js";
@@ -824,6 +827,61 @@ describe("Codex Transcript Watcher source journal", () => {
       })
     );
   });
+
+  it.each(["parent", "subagent"])(
+    "includes an older family member in the first historical offer when the %s is recent",
+    async (recentThread) => {
+      const root = temporaryDirectory();
+      const now = new Date();
+      const dayMs = 24 * 60 * 60 * 1_000;
+      for (const thread of ["parent", "subagent"]) {
+        const recent = thread === recentThread;
+        const activity = new Date(now.getTime() - (recent ? 1 : 90) * dayMs);
+        const record = sessionRecord(
+          thread,
+          "/fixture/project",
+          activity.toISOString()
+        );
+        const file = transcriptPath(
+          root,
+          recent ? "rollout-2-recent.jsonl" : "rollout-1-older.jsonl"
+        );
+        writeFileSync(
+          file,
+          line({
+            ...record,
+            payload: {
+              ...record.payload,
+              ...(thread === "subagent" ? { parent_thread_id: "parent" } : {})
+            }
+          })
+        );
+        utimesSync(file, activity, activity);
+      }
+      const offers: string[][] = [];
+      const watcher = trackedWatcher(
+        new FakeWatcherClient(),
+        watcherConfig(root, { maxFilesPerScan: 1 }),
+        {
+          offerCandidates(candidates) {
+            offers.push(
+              selectCodexConversationFamilies(candidates, now).map(
+                (candidate) => candidate.sourceSessionId
+              )
+            );
+          },
+          selectionFor: () => undefined
+        }
+      );
+
+      await watcher.scanNow();
+      expect(offers).toEqual([]);
+
+      await watcher.scanNow();
+      await watcher.scanNow();
+      expect(offers[0]).toEqual(["parent", "subagent"]);
+    }
+  );
 
   it("ingests a delayed compressed historical candidate after a plain replacement", async () => {
     const root = temporaryDirectory();
@@ -2772,7 +2830,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect([...client.artifacts.keys()]).toEqual(["metadata-healthy"]);
       expect(watcher.snapshot().lastErrorCode).toBe(failure);
       await watcher.scanNow();
-      // An oversized first page stays oversized, so its retries back off.
+      // An oversized thread read stays oversized, so its retries back off.
       expect(
         readThread.mock.calls.filter(([id]) => id === "metadata-broken")
       ).toHaveLength(failure === "codex_history_response_oversized" ? 1 : 2);

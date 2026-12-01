@@ -27,10 +27,37 @@ snapshots.
 
 The parser persists history mode and a subagent's own-history ordinal boundary
 in its consumer checkpoint, together with approval-helper classification when
-the native User Message establishes it. Inherited rows below that boundary remain raw
+the native User Message establishes it. Historical import stores the same fields
+and the last record ordinal with its own cursor, so a batch that starts after
+the session header resumes in the same mode. A cursor written before these
+fields were stored has no mode, and the rest of that source is imported as a
+legacy history. Inherited rows below that boundary remain raw
 evidence and do not become new child-thread Memory. Unknown completed-item
 types and invalid required identities block canonical processing rather than
 silently moving its cursor forward.
+
+## Historical Selection
+
+On first activation, automatic historical import selects at most the newest 50
+Codex Conversations active in the inclusive previous 30 days and imports them
+newest-first. A subagent thread belongs to the Conversation at the root of its
+parent chain. It is imported right after that Conversation and does not take a
+place in the cap. A Conversation's activity is the latest activity of any of its
+threads. A subagent whose parent thread is not a candidate counts as its own
+Conversation.
+
+The watcher finishes its first discovery sweep before freezing the selection.
+This lets Koed find parents and subagents whose transcripts are older than
+30 days but belong to a recently active Conversation. Live capture activates
+after the sweep.
+
+If the API rejects a batch as too large, Koed retries with a smaller batch at a
+boundary the parser has resolved. If the smallest batch is still too large,
+Koed asks the API to import that range directly from the Conversation Source
+Journal. When either path receives a known permanent rejection, such as an
+invalid canonical identity, Koed logs the reason and skips that source.
+Earlier imports and the original journal are preserved, and later Conversations
+can still import. Koed retries temporary or unrecognized errors.
 
 ## Compressed Sources
 
@@ -60,6 +87,20 @@ snapshots without stalling capture. Unused snapshots are
 evicted when space is needed. Historical import re-materializes each batch from
 the native source rather than retaining an evictable temporary filename. Each
 batch rechecks root confinement and source identity before consuming the snapshot.
+When the first records of a batch do not fit the batch limits, the importer
+names their range in the Conversation Source Journal and the local API imports
+them from the stored segment, including a pending assistant event together with
+the record that resolves it. Records without a timestamp wait for the next dated
+record even past the batch limits, so the importer reads on until one dates
+them and commits them together. The parsing budget starts after the initial
+journal read and pauses while the importer fetches further segments. The
+importer attempts the first complete record and checks one shared deadline
+before parsing further. If the deadline expires, it sends any resolved prefix
+and leaves the cursor before the remaining records. When a response item the
+parser still holds back supersedes an assistant event in
+the range, the importer names that preference with the range, and the API
+stores the event as the same observation an item batch would. Only if the API
+cannot import the range is the source skipped.
 On startup, bounded cleanup removes recognized owner-private cache directories
 from dead processes. Live-process directories and unknown contents are left
 alone. These permission checks are validated on Linux; Windows ACL behavior
@@ -86,14 +127,18 @@ An unavailable helper, wrong home/identity or missing current file leaves
 capture pending with a diagnostic. Metadata failures are bounded per Codex home
 per scan, so one unavailable home does not suppress capture from another.
 
-A metadata response line may be at most 1 MiB. Summary pages can still carry
-inline image data. If a successful response is larger, only that thread fails
-with `codex_history_response_oversized`. Koed discards the rest of the line
-without buffering it, up to 64 MiB, and keeps the connection open for other
-threads in the same home. The thread stays pending and retries with backoff,
-because its first native page does not shrink as the thread grows. An oversized
-line that Koed cannot match to a pending request, such as a notification or an
-error response, still closes the connection and fails the home for that scan.
+A metadata response line may be at most 1 MiB. Koed discards the rest of a
+larger line without buffering it, up to 64 MiB, and keeps the connection open
+for other threads in the same home. The one-turn summary page can carry inline
+image data from the first User Message. Koed only checks that Codex resolves
+that page and does not use its content. Koed accepts an oversized page after
+receiving its terminating newline. If the helper exits or the request times
+out before the newline, the metadata check fails. If a thread read exceeds
+1 MiB, only that thread fails with `codex_history_response_oversized`. The thread
+stays pending and retries with backoff, because the response does not shrink as the thread
+grows. An oversized line that Koed cannot match to a pending request, such as a
+notification or an error response, still closes the connection and fails the
+home for that scan.
 
 Koed does not read Codex's private SQLite schema directly. Configured roots in
 the standard `sessions` or `archived_sessions` layout resolve to their own Codex

@@ -1618,6 +1618,8 @@ export interface ConversationProjectionResult {
   rawItemsScanned: number;
   rawItemsProjected: number;
   rawItemsWaitingForAgentSeal: number;
+  /** Historical rows that this pass first marked as waiting for a seal. */
+  rawItemsNewlyWaitingForAgentSeal?: number;
   messagesCreated: number;
   toolEventsCreated: number;
   memoryEventsCreated: number;
