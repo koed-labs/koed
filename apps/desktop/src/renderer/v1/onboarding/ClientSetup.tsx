@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Terminal } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
   authenticationGuidance,
   clientCommand,
@@ -296,9 +296,9 @@ export function ClientSetup({
             >
               <label className="lp-client-card-top">
                 {client.id === "antigravity" ? (
-                  <Terminal
+                  <AiClientLogo
+                    id={client.id}
                     className="lp-client-icon lp-client-icon-antigravity"
-                    aria-hidden="true"
                   />
                 ) : (
                   <span

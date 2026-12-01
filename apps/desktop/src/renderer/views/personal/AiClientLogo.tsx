@@ -42,11 +42,18 @@ export const AI_CLIENT_LOGO_PATHS: Record<
 export const aiClientLogoViewBoxSize = (id: SupportedMemoryModelDriverId) =>
   id === "antigravity" ? 16 : 24;
 
-export function AiClientLogo({ id }: { id: SupportedMemoryModelDriverId }) {
+export function AiClientLogo({
+  id,
+  className
+}: {
+  id: SupportedMemoryModelDriverId;
+  className?: string;
+}) {
   const size = aiClientLogoViewBoxSize(id);
   return (
     <svg
       aria-hidden="true"
+      className={className}
       viewBox={`0 0 ${size} ${size}`}
       fill={id === "antigravity" ? "currentColor" : undefined}
     >

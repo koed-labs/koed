@@ -302,6 +302,11 @@ describe("desktop onboarding", () => {
     });
     await click("Next");
     expect(
+      container.querySelector(
+        '[data-provider="antigravity"] svg[viewBox="0 0 16 16"] path[d]'
+      )
+    ).not.toBeNull();
+    expect(
       container.querySelector<HTMLInputElement>(
         '[aria-label="Enable Antigravity CLI"]'
       )?.checked
