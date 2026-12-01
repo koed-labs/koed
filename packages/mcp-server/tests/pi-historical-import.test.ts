@@ -740,7 +740,7 @@ describe("Pi bounded historical record representation", () => {
       failureReason: null as string | null
     };
     const sources = [first, next];
-    const journals = new Map([
+    const journals = new Map<string, Buffer>([
       [first.artifactId, badBytes],
       [next.artifactId, nextBytes]
     ]);
