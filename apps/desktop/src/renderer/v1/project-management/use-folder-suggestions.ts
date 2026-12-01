@@ -35,7 +35,9 @@ type Candidate = {
   latestAt?: string;
 };
 
-export type SuggestionRow = Candidate & { proposal: FolderProposal };
+export type SuggestionRow = Omit<Candidate, "eventCount"> & {
+  proposal: FolderProposal;
+};
 
 export const clientOf = (
   source: PersonalDesktopProjectThread["sourceAiClient"] | undefined
@@ -246,17 +248,19 @@ export function useFolderSuggestions(
   const resolvers = useMemo(() => proposalResolvers(projects), [projects]);
   const rows = useMemo(() => {
     if (hints.size === 0) return [];
-    return candidates.flatMap((candidate): SuggestionRow[] => {
-      const evidence = hints.get(candidate.sessionId);
-      if (!evidence) return [];
-      const proposal = folderProposal(
-        evidence.filter(
-          (hint) => hint.kind === "repository" || api?.confirmFolderHint
-        ),
-        { ...resolvers, reviewBatch: true }
-      );
-      return proposal ? [{ ...candidate, proposal }] : [];
-    });
+    return candidates.flatMap(
+      ({ eventCount: _eventCount, ...row }): SuggestionRow[] => {
+        const evidence = hints.get(row.sessionId);
+        if (!evidence) return [];
+        const proposal = folderProposal(
+          evidence.filter(
+            (hint) => hint.kind === "repository" || api?.confirmFolderHint
+          ),
+          { ...resolvers, reviewBatch: true }
+        );
+        return proposal ? [{ ...row, proposal }] : [];
+      }
+    );
   }, [api, candidates, hints, resolvers]);
   return {
     rows,
