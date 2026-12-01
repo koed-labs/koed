@@ -54,9 +54,10 @@ after the sweep.
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
 boundary the parser has resolved. If the smallest batch is still too large,
 Koed asks the API to import that range directly from the Conversation Source
-Journal. If the API cannot import the range, Koed logs the reason and skips
-that source. Earlier imports and the original journal are preserved, and later
-Conversations can still import.
+Journal. When either path receives a known permanent rejection, such as an
+invalid canonical identity, Koed logs the reason and skips that source.
+Earlier imports and the original journal are preserved, and later Conversations
+can still import. Koed retries temporary or unrecognized errors.
 
 ## Compressed Sources
 

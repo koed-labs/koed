@@ -1611,6 +1611,8 @@ describe("bounded Codex historical batch failures", () => {
     return {
       client,
       source,
+      adapter,
+      selection,
       importNextBatch: (currentSelection = selection) =>
         adapter.processNextBatch({
           selection: currentSelection,
@@ -1755,6 +1757,134 @@ describe("bounded Codex historical batch failures", () => {
     expect(imported[0]).toBe("x".repeat(1_100_000));
     expect(imported[1]).toBe("next question");
   });
+
+  it("skips a permanently rejected journal range and imports the next Conversation", async () => {
+    const rejected = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const { client, source, adapter, selection } = seedImport(
+      rejected,
+      1,
+      resolveCodexHistoricalIngestionConfig({
+        MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "3800000"
+      })
+    );
+    const healthy = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:02.000Z",
+        type: "event_msg",
+        payload: { type: "user_message", message: "Import this Conversation" }
+      })}\n`
+    );
+    const next = {
+      ...selection,
+      candidateId: "next-session",
+      artifactId: "next-artifact",
+      frontierOffset: healthy.byteLength
+    };
+    client.seedSource(
+      next.artifactId,
+      {
+        ...source,
+        id: "next-source",
+        artifactId: next.artifactId,
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sourceSessionId: next.candidateId,
+        registrationFrontierOffset: healthy.byteLength
+      },
+      healthy
+    );
+    const failureReason = "canonical_identity_mismatch";
+    const ingest = vi
+      .spyOn(client, "ingestHistoricalImportBatch")
+      .mockRejectedValueOnce(
+        new MemoryApiError("Payload too large", { status: 413 })
+      )
+      .mockRejectedValueOnce(
+        new MemoryApiError("Invalid canonical identity", {
+          status: 400,
+          payload: { code: failureReason }
+        })
+      );
+    const onError = vi.fn();
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, selectCandidates: () => [selection, next] },
+      koedHome: temporaryDirectory(),
+      retryMs: 60_000,
+      onError
+    });
+    try {
+      coordinator.offerCandidates([]);
+      await vi.waitFor(() => {
+        expect(coordinator.selectionFor(selection.candidateId)).toMatchObject({
+          terminalState: "skipped"
+        });
+        expect(client.ingestCalls).toMatchObject([
+          {
+            sourceId: "next-source",
+            input: {
+              sourceOffset: healthy.byteLength,
+              items: [{ rawText: "Import this Conversation" }]
+            }
+          }
+        ]);
+      });
+      expect(onError).toHaveBeenCalledWith(failureReason);
+      expect(source.historicalCursorOffset).toBe(0);
+      expect(source.historicalCursorLine).toBe(0);
+      expect(client.transitionCalls[0]).toMatchObject({
+        sourceId: source.id,
+        expectedState: "importing",
+        state: "failed",
+        failureReason
+      });
+      expect(ingest.mock.calls.filter(([id]) => id === source.id)).toHaveLength(
+        2
+      );
+      expect(ingest.mock.calls[1]?.[1]).toMatchObject({
+        kind: "journal_range"
+      });
+    } finally {
+      await coordinator.stop();
+    }
+  });
+
+  it.each([
+    { status: 400, code: "unrecognized_error" },
+    { status: 503, code: "canonical_identity_mismatch" }
+  ])(
+    "retries a rejected journal range with $status $code",
+    async ({ status, code }) => {
+      const bytes = oversizedUserMessageRecord(
+        "2026-08-17T00:00:01.000Z",
+        2_048
+      );
+      const { client, source, importNextBatch } = seedImport(
+        bytes,
+        1,
+        resolveCodexHistoricalIngestionConfig({
+          MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES: "1024"
+        })
+      );
+      const error = new MemoryApiError(`Request failed with ${status}`, {
+        status,
+        payload: { code }
+      });
+      const ingest = vi
+        .spyOn(client, "ingestHistoricalImportBatch")
+        .mockRejectedValueOnce(error);
+
+      await expect(importNextBatch()).rejects.toBe(error);
+      expect(source.historicalCursorOffset).toBe(0);
+      expect(client.transitionCalls).toEqual([]);
+      await expect(importNextBatch()).resolves.toMatchObject({
+        state: "progress"
+      });
+      expect(ingest.mock.calls.map(([, input]) => input.kind)).toEqual([
+        "journal_range",
+        "journal_range"
+      ]);
+      expect(source.historicalCursorOffset).toBe(bytes.byteLength);
+    }
+  );
 
   it("skips a source when the smallest upload and its journal range are both rejected", async () => {
     const bytes = Buffer.from(

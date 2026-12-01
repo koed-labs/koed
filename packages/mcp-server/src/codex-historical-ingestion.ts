@@ -331,6 +331,19 @@ const skippableSourceReasons = new Set([
   ...rejectedHistoricalBatchCodes
 ]);
 
+const rejectedHistoricalBatchCode = (
+  error: MemoryApiError
+): string | undefined => {
+  if (error.status !== 400) return;
+  const payload = error.payload;
+  const code =
+    typeof payload === "object" && payload !== null && "code" in payload
+      ? payload.code
+      : undefined;
+  if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
+    return code;
+};
+
 type HistoricalBatchCheckpoint = {
   bytesConsumed: number;
   sourceLine: number;
@@ -678,15 +691,14 @@ const importNextBatch = async (input: {
         ...(assistantMessagePreference ? { assistantMessagePreference } : {})
       });
     } catch (error) {
+      if (!(error instanceof MemoryApiError)) throw error;
       // The API holds the record but cannot import it either. Report it the
       // way an unrepresentable record always was, so the source is skipped
       // and newer selections keep moving.
-      if (
-        error instanceof MemoryApiError &&
-        (error.status === 413 || error.status === 422)
-      ) {
+      if (error.status === 413 || error.status === 422)
         return oversizedRecordCode;
-      }
+      const code = rejectedHistoricalBatchCode(error);
+      if (code) return code;
       throw error;
     }
     return true;
@@ -739,15 +751,8 @@ const importNextBatch = async (input: {
         checkpoint = batch.prefixes[shorterPrefixCount]!;
         continue;
       }
-      if (error.status === 400) {
-        const payload = error.payload;
-        const code =
-          typeof payload === "object" && payload !== null && "code" in payload
-            ? payload.code
-            : undefined;
-        if (typeof code === "string" && rejectedHistoricalBatchCodes.has(code))
-          return code;
-      }
+      const code = rejectedHistoricalBatchCode(error);
+      if (code) return code;
       throw error;
     }
   }
