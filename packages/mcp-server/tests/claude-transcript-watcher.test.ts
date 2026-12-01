@@ -61,6 +61,7 @@ import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion
 import { discoverClaudeTranscriptSignals } from "../src/claude-transcript-discovery.js";
 import { registerClaudeHistoricalTranscriptSources } from "../src/claude-transcript-source.js";
 import { startClaudeTranscriptWatcher } from "../src/claude-transcript-watcher.js";
+import type { ClaudeWatcherState } from "../src/claude-transcript-types.js";
 import {
   claudeWatcherSignalDirectory,
   signalClaudeTranscriptWatcher
@@ -1408,10 +1409,15 @@ describe("Claude transcript watcher", () => {
     expect(state.cursors[`${sourceSessionId}\u0000main`]?.messageCount).toBe(1);
   });
 
-  it.each(["PostToolUse", "SessionEnd"])(
-    "captures the complete SDK prefix before the final newline arrives (%s)",
-    async (hookEventName) => {
-      const { claudeHome, sourceSessionId, transcriptPath } = fixture();
+  it.each([
+    ["PostToolUse", false],
+    ["SessionEnd", false],
+    ["Stop", true],
+    ["SessionEnd", true]
+  ] as const)(
+    "keeps a %s signal while the final record is incomplete (partial JSON: %s)",
+    async (hookEventName, partialJson) => {
+      const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();
       const user = {
         type: "user",
         uuid: randomUUID(),
@@ -1425,14 +1431,41 @@ describe("Claude transcript watcher", () => {
         message: { content: [{ type: "text", text: "Second message" }] }
       };
       const firstLine = `${JSON.stringify(user)}\n`;
-      fs.writeFileSync(transcriptPath, firstLine + JSON.stringify(assistant));
-      getSessionMessages.mockResolvedValue([user, assistant]);
+      const lastLine = `${JSON.stringify(assistant)}\n`;
+      const missingBytes = partialJson ? 4 : 1;
+      fs.writeFileSync(
+        transcriptPath,
+        firstLine + lastLine.slice(0, -missingBytes)
+      );
+      getSessionMessages.mockResolvedValue(
+        partialJson ? [user] : [user, assistant]
+      );
 
-      const state = {
-        version: 2 as const,
-        activatedAt: "2026-08-11T11:59:59.000Z",
-        cursors: {}
+      const env = {
+        CLAUDE_CONFIG_DIR: claudeHome,
+        KOED_HOME: path.join(root, "koed"),
+        MEMORY_CLAUDE_SOURCE_SET_QUIET_MS: "25",
+        MEMORY_CLAUDE_TRANSCRIPT_DEBOUNCE_MS: "5000",
+        MEMORY_CLAUDE_TRANSCRIPT_RETRY_BASE_MS: "30000"
       };
+      const statePath = path.join(
+        env.KOED_HOME,
+        "state",
+        "claude-transcript-watcher.json"
+      );
+      fs.mkdirSync(path.dirname(statePath), { recursive: true });
+      fs.writeFileSync(
+        statePath,
+        JSON.stringify({
+          version: 2,
+          activatedAt: "2026-08-11T11:59:59.000Z",
+          cursors: {}
+        })
+      );
+      const watcherState = (): ClaudeWatcherState =>
+        JSON.parse(fs.readFileSync(statePath, "utf8")) as ClaudeWatcherState;
+      const queuedSignals = () =>
+        fs.readdirSync(claudeWatcherSignalDirectory(env));
       const cursorKey = `${sourceSessionId}\u0000main`;
       const artifact = {
         id: randomUUID(),
@@ -1499,44 +1532,51 @@ describe("Claude transcript watcher", () => {
         finalizeConversationSourceArtifact: vi.fn(async () => ({})),
         finalizeConversationSourceSet: vi.fn(async () => ({}))
       };
-      const capture = () =>
-        processClaudeTranscriptSignal(
-          client as unknown as MemoryApiClient,
-          state,
-          {
-            sourceSessionId,
-            transcriptPath,
-            cwd: "/tmp/project",
-            hookEventName
-          },
-          {
-            CLAUDE_CONFIG_DIR: claudeHome,
-            MEMORY_CLAUDE_SOURCE_SET_QUIET_MS: "25"
-          }
-        );
-
-      await expect(capture()).resolves.toBe("waiting");
-      expect(projected).toEqual(["First message"]);
-      expect(state.cursors).toMatchObject({ [cursorKey]: { messageCount: 1 } });
-      expect(artifact.providerCursorOffset).toBe(Buffer.byteLength(firstLine));
-      expect(client.finalizeConversationSourceSet).not.toHaveBeenCalled();
-
-      fs.appendFileSync(transcriptPath, "\n");
-      await expect(capture()).resolves.toBe("complete");
-      expect(state.cursors).toMatchObject({ [cursorKey]: { messageCount: 2 } });
-      expect(artifact.providerCursorOffset).toBe(
-        fs.statSync(transcriptPath).size
+      const watcher = startClaudeTranscriptWatcher(
+        client as unknown as MemoryApiClient,
+        env
       );
-      if (hookEventName === "SessionEnd") {
+      try {
+        signalClaudeTranscriptWatcher(env, {
+          sourceSessionId,
+          transcriptPath,
+          cwd: "/tmp/project",
+          hookEventName
+        });
+        const [signalFile] = queuedSignals();
+        expect(signalFile).toMatch(/\.json$/);
+        await watcher.scanNow();
+        expect(projected).toEqual(["First message"]);
+        expect(queuedSignals()).toEqual([signalFile]);
+        expect(watcherState().cursors).toMatchObject({
+          [cursorKey]: { messageCount: 1 }
+        });
+        expect(artifact.providerCursorOffset).toBe(
+          Buffer.byteLength(firstLine)
+        );
+        expect(client.finalizeConversationSourceSet).not.toHaveBeenCalled();
+
+        fs.appendFileSync(transcriptPath, lastLine.slice(-missingBytes));
+        getSessionMessages.mockResolvedValue([user, assistant]);
+        await watcher.scanNow();
+        expect(queuedSignals()).toEqual([]);
+        await watcher.scanNow();
+        expect(watcherState().cursors).toMatchObject({
+          [cursorKey]: { messageCount: 2 }
+        });
+        expect(artifact.providerCursorOffset).toBe(
+          fs.statSync(transcriptPath).size
+        );
         expect(projected).toEqual([
           "First message",
           "Second message",
-          "turn_completed"
+          ...(hookEventName === "PostToolUse" ? [] : ["turn_completed"])
         ]);
-        expect(client.finalizeConversationSourceSet).toHaveBeenCalledTimes(1);
-      } else {
-        await capture();
-        expect(projected).toEqual(["First message", "Second message"]);
+        expect(client.finalizeConversationSourceSet).toHaveBeenCalledTimes(
+          hookEventName === "SessionEnd" ? 1 : 0
+        );
+      } finally {
+        await watcher.stop();
       }
     }
   );

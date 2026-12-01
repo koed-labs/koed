@@ -309,7 +309,7 @@ before it picks the next batch. A single record can exceed the page size up to
 the limit for one source record. For pending historical work, Projection
 uses the first import time for each Conversation. That time still sets the
 order after Projection processes the first page. Within a Conversation,
-Projection processes turns in source order. When turns share a timestamp,
+Projection orders turns by timestamp. When turns share a timestamp,
 Projection uses their recorded sequence.
 
 For every selected source component, the watcher and the Local AI Runtime
@@ -344,9 +344,9 @@ durable `canonical_live` cursor independently while selected pre-frontier bytes
 advance `canonical_historical`. History can therefore be paused, skipped,
 retried, or incomplete without delaying live append capture.
 
-The Claude Code watcher processes complete records while it waits for the final
-record to end with a newline. It saves its progress through the complete records.
-It keeps any turn or session end signal until the final record is complete.
+The Claude Code watcher processes complete records and saves its progress.
+If the final record ends mid-write or lacks a newline, the watcher keeps any
+turn or session end signal until that record is complete.
 When capture starts within a transcript, Koed counts every byte in each line
 ending so that the boundary falls between records.
 

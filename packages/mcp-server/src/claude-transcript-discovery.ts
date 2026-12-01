@@ -14,6 +14,7 @@ const componentCursorKey = (sessionId: string, componentId: string): string =>
 
 export interface ClaudeTranscriptIndex {
   timestamps: Map<string, string>;
+  hasUnterminatedTail: boolean;
   pendingMessageId: string | null;
   activationOffset: number;
   activationLine: number;
@@ -81,6 +82,7 @@ export const transcriptIndex = async (
     transcriptPath,
     sourceLength
   );
+  const hasUnterminatedTail = completeBoundary < sourceLength;
   const pendingMessageId = await readPendingMessageId(
     transcriptPath,
     completeBoundary,
@@ -89,6 +91,7 @@ export const transcriptIndex = async (
   if (completeBoundary === 0) {
     return {
       timestamps,
+      hasUnterminatedTail,
       pendingMessageId,
       activationOffset: 0,
       activationLine: 0,
@@ -129,6 +132,7 @@ export const transcriptIndex = async (
   }
   return {
     timestamps,
+    hasUnterminatedTail,
     pendingMessageId,
     activationOffset: Math.max(0, activationOffset),
     activationLine: Math.max(0, activationLine),

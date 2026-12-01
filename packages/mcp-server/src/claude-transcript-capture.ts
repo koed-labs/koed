@@ -51,7 +51,7 @@ export const processClaudeTranscriptSignal = async (
   });
   const mainIndex = await transcriptIndex(transcriptPath, state.activatedAt);
   if (mainCursor === 0 && mainIndex.activationTimestamp === null) {
-    return mainIndex.pendingMessageId === null ? "complete" : "waiting";
+    return mainIndex.hasUnterminatedTail ? "waiting" : "complete";
   }
   const activation = Date.parse(state.activatedAt);
   const initialArtifacts = new Map<string, SourceArtifact | null>();
@@ -104,7 +104,7 @@ export const processClaudeTranscriptSignal = async (
       component.componentId === "main"
         ? mainIndex
         : await transcriptIndex(component.transcriptPath, state.activatedAt);
-    waitingForNewline ||= index.pendingMessageId !== null;
+    waitingForNewline ||= index.hasUnterminatedTail;
     if (cursor === 0 && index.activationTimestamp === null) continue;
     const artifact = await journalClaudeTranscript({
       env,
