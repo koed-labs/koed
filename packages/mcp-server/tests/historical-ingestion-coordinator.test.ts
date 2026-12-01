@@ -26,6 +26,7 @@ import {
   type HistoricalProviderAdapter
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
+import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
   createClaudeHistoricalProviderAdapter,
@@ -831,6 +832,284 @@ describe("bounded Codex historical parsing", () => {
     ).toBe(true);
   });
 
+  it("builds a journal range into the items an item batch would carry", () => {
+    // A range is one unit of the batch builder. A deferred agent_message
+    // resolves together with the response_item that supersedes it, so that
+    // unit may hold more than one record.
+    const bytes = Buffer.from(
+      [
+        {
+          timestamp: "2026-08-17T00:00:02.000Z",
+          type: "event_msg",
+          payload: { type: "agent_message", message: "partial answer" }
+        },
+        {
+          timestamp: "2026-08-17T00:00:03.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            id: "resp-1",
+            content: [{ type: "output_text", text: "final answer" }]
+          }
+        }
+      ]
+        .map((record) => `${JSON.stringify(record)}\n`)
+        .join("")
+    );
+    // Resumed mid-import, with the state an earlier batch left behind.
+    const prior = {
+      lastEventTime: "2026-08-17T00:00:00.000Z",
+      assistantMessagePreference: "response_item" as const
+    };
+    const batch = buildCodexHistoricalBatch({
+      bytes,
+      absoluteStartOffset: 500,
+      lineIndexOffset: 7,
+      prior,
+      source,
+      selection: {
+        ...selection,
+        adapterState: { threadKind: "subagent", parentThreadId: "parent-1" }
+      },
+      config: {
+        maxBatchRows: 100,
+        maxBatchBytes: 100_000,
+        maxBatchRuntimeMs: 15_000,
+        maxJournalBytesPerBatch: 100_000
+      }
+    });
+    expect(batch.bytesConsumed).toBe(bytes.byteLength);
+    expect(batch.items.length).toBeGreaterThan(1);
+
+    const range = buildCodexHistoricalJournalRange({
+      bytes,
+      absoluteStartOffset: 500,
+      lineIndexOffset: 7,
+      prior,
+      sessionId: source.sessionId,
+      sourceSessionId: source.sourceSessionId,
+      sourceFingerprint: source.sourceFingerprint,
+      threadKind: "subagent",
+      parentThreadId: "parent-1"
+    });
+
+    expect(range.items).toEqual(batch.items);
+    expect(range.sourceLine).toBe(batch.sourceLine);
+    expect(range.parserState).toEqual(batch.parserState);
+    expect(range.resolvedOffset).toBe(500 + bytes.byteLength);
+  });
+
+  it("builds a resumed paginated range from the stored state as an item batch does", () => {
+    // What the historical cursor keeps between batches: the API stores only
+    // these parser-state fields. Both paths resume from them alone.
+    const prior = {
+      lastEventTime: "2026-10-07T00:00:00.000Z",
+      assistantMessagePreference: "response_item" as const
+    };
+    const threadId = "00000000-0000-4000-8000-000000000001";
+    const completedMessage = (id: string, ordinal: number) => ({
+      type: "event_msg",
+      timestamp: "2026-10-07T00:00:00.000Z",
+      ordinal,
+      payload: {
+        type: "item_completed",
+        thread_id: threadId,
+        turn_id: "turn-1",
+        item: {
+          type: "AgentMessage",
+          id,
+          content: [{ type: "Text", text: `text of ${id}` }]
+        },
+        completed_at_ms: Date.parse("2026-10-07T00:00:00.000Z")
+      }
+    });
+    const bytes = Buffer.from(
+      [completedMessage("first-agent", 2), completedMessage("second-agent", 4)]
+        .map((record) => `${JSON.stringify(record)}\n`)
+        .join("")
+    );
+    const paginatedSource = { ...source, sourceSessionId: threadId };
+
+    const batch = buildCodexHistoricalBatch({
+      bytes,
+      absoluteStartOffset: 300,
+      lineIndexOffset: 1,
+      prior,
+      source: paginatedSource,
+      selection: { ...selection, adapterState: { threadKind: "subagent" } },
+      config: {
+        maxBatchRows: 100,
+        maxBatchBytes: 100_000,
+        maxBatchRuntimeMs: 15_000,
+        maxJournalBytesPerBatch: 100_000
+      }
+    });
+    const range = buildCodexHistoricalJournalRange({
+      bytes,
+      absoluteStartOffset: 300,
+      lineIndexOffset: 1,
+      prior,
+      sessionId: paginatedSource.sessionId,
+      sourceSessionId: threadId,
+      sourceFingerprint: paginatedSource.sourceFingerprint,
+      threadKind: "subagent"
+    });
+
+    expect(batch.items).toHaveLength(2);
+    expect(range.items).toEqual(batch.items);
+    expect(range.sourceLine).toBe(batch.sourceLine);
+    expect(range.parserState).toEqual(batch.parserState);
+  });
+
+  describe("an undated record that is already at the byte cap", () => {
+    // A record without a timestamp waits for the next dated one, whatever
+    // the batch caps say.
+    const undated = `${JSON.stringify({
+      type: "event_msg",
+      payload: { type: "user_message", message: "remember ".repeat(200) }
+    })}\n`;
+    const dated = `${JSON.stringify({
+      timestamp: "2026-08-17T00:00:05.000Z",
+      type: "event_msg",
+      payload: { type: "user_message", message: "and this" }
+    })}\n`;
+    const config = {
+      maxBatchRows: 100,
+      maxBatchBytes: 1_000,
+      maxBatchRuntimeMs: 15_000,
+      maxJournalBytesPerBatch: 100_000
+    };
+
+    it("returns at once when no record in the window dates it", () => {
+      let clockCalls = 0;
+      const batch = buildCodexHistoricalBatch({
+        bytes: Buffer.from(undated),
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config,
+        now: () => clockCalls++
+      });
+
+      expect(batch.bytesConsumed).toBe(0);
+      expect(batch.journalRangeBytes).toBe(0);
+      // One clock tick per millisecond of budget: reparsing the same bytes
+      // until the budget ends would read the clock thousands of times.
+      expect(clockCalls).toBeLessThan(5);
+    });
+
+    it("is committed by journal range with the record that dates it", () => {
+      const bytes = Buffer.from(`${undated}${dated}`);
+      let clockCalls = 0;
+      const batch = buildCodexHistoricalBatch({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config,
+        now: () => clockCalls++
+      });
+
+      expect(batch.items).toEqual([]);
+      expect(batch.journalRangeBytes).toBe(bytes.byteLength);
+      // The API resolves the whole range from the stored bytes.
+      const range = buildCodexHistoricalJournalRange({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        sessionId: source.sessionId,
+        sourceSessionId: source.sourceSessionId,
+        sourceFingerprint: source.sourceFingerprint,
+        threadKind: "conversation"
+      });
+      expect(range.resolvedOffset).toBe(bytes.byteLength);
+      expect(range.items.map((item) => item.rawText)).toEqual([
+        "remember ".repeat(200),
+        "and this"
+      ]);
+    });
+  });
+
+  it("rebuilds a range cut before a held response item with the preference that item set", () => {
+    // A legacy history with no stored preference. The agent_message is dated,
+    // the response_item that supersedes it is not, so the parser sees the
+    // response and still holds it back. Together the two reach the byte cap,
+    // and the event alone does not fit an item batch.
+    const event = `${JSON.stringify({
+      timestamp: "2026-08-17T00:00:02.000Z",
+      type: "event_msg",
+      payload: { type: "agent_message", message: "answer ".repeat(900) }
+    })}\n`;
+    const response = `${JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        id: "resp-1",
+        content: [{ type: "output_text", text: "answer ".repeat(700) }]
+      }
+    })}\n`;
+    const later = `${JSON.stringify({
+      timestamp: "2026-08-17T00:00:09.000Z",
+      type: "event_msg",
+      payload: { type: "user_message", message: "thanks" }
+    })}\n`;
+    const limits = {
+      maxBatchRows: 100,
+      maxBatchBytes: 10_000,
+      maxBatchRuntimeMs: 15_000,
+      maxJournalBytesPerBatch: 100_000
+    };
+    const build = (bytes: Buffer, maxBatchBytes: number) =>
+      buildCodexHistoricalBatch({
+        bytes,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        prior: {},
+        source,
+        selection,
+        config: { ...limits, maxBatchBytes }
+      });
+
+    const batch = build(Buffer.from(`${event}${response}`), 10_000);
+    expect(batch.journalRangeBytes).toBe(Buffer.byteLength(event));
+    expect(batch.journalRangeAssistantMessagePreference).toBe("response_item");
+
+    // What an item batch carries for the event when the limits allow one.
+    const fitting = build(Buffer.from(`${event}${response}${later}`), 100_000);
+    const eventItems = fitting.items.filter(
+      (item) =>
+        item.sourceRecordType === "event_msg" &&
+        item.eventTime?.endsWith("02.000Z")
+    );
+    expect(eventItems).toMatchObject([
+      { observationOnly: true, projectionStatus: "raw_only" }
+    ]);
+
+    const range = buildCodexHistoricalJournalRange({
+      bytes: Buffer.from(event),
+      absoluteStartOffset: 0,
+      lineIndexOffset: 0,
+      prior: {
+        assistantMessagePreference: batch.journalRangeAssistantMessagePreference
+      },
+      sessionId: source.sessionId,
+      sourceSessionId: source.sourceSessionId,
+      sourceFingerprint: source.sourceFingerprint,
+      threadKind: "conversation"
+    });
+    expect(range.items).toEqual(eventItems);
+    expect(range.parserState).toMatchObject({
+      assistantMessagePreference: "response_item"
+    });
+  });
+
   it("yields on the row cap only after a complete record", () => {
     const lines = ["first", "second"].map((message, index) =>
       JSON.stringify({
@@ -1021,23 +1300,38 @@ class FakeHistoricalSourceClient {
     source: Record<string, unknown>,
     bytes: Buffer
   ): void {
+    this.seedSegments(artifactId, source, [bytes]);
+  }
+
+  // The journal as the API holds it: consecutive segments of whole records.
+  seedSegments(
+    artifactId: string,
+    source: Record<string, unknown>,
+    segments: Buffer[]
+  ): void {
     this.sourcesByArtifact.set(artifactId, source);
     this.sourcesById.set(source.id as string, source);
-    this.segmentsByArtifact.set(artifactId, [
-      {
-        segment: {
-          id: `${artifactId}-segment-0`,
-          segmentIndex: 0,
-          sourceStartOffset: 0,
-          sourceEndOffset: bytes.byteLength,
-          sourceStartLine: 0,
-          sourceEndLine: 1,
-          plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
-          plaintextSize: bytes.byteLength
-        },
-        bytes
-      }
-    ]);
+    let offset = 0;
+    this.segmentsByArtifact.set(
+      artifactId,
+      segments.map((bytes, segmentIndex) => {
+        const sourceStartOffset = offset;
+        offset += bytes.byteLength;
+        return {
+          segment: {
+            id: `${artifactId}-segment-${segmentIndex}`,
+            segmentIndex,
+            sourceStartOffset,
+            sourceEndOffset: offset,
+            sourceStartLine: 0,
+            sourceEndLine: 1,
+            plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
+            plaintextSize: bytes.byteLength
+          },
+          bytes
+        };
+      })
+    );
   }
 
   async lookupHistoricalImportSource(artifactId: string) {
@@ -1106,6 +1400,23 @@ class FakeHistoricalSourceClient {
   ) {
     this.ingestCalls.push({ sourceId, input });
     const source = this.sourcesById.get(sourceId)!;
+    if (input.kind === "journal_range") {
+      // The API reads the range itself; here it only moves the cursor.
+      const journal = Buffer.concat(
+        this.segmentsByArtifact
+          .get(source.artifactId as string)!
+          .map((entry) => entry.bytes)
+      );
+      const range = journal.subarray(
+        input.expectedSourceOffset as number,
+        input.sourceOffset as number
+      );
+      source.historicalCursorLine =
+        (source.historicalCursorLine as number) +
+        range.filter((byte) => byte === 0x0a).length;
+      source.historicalCursorOffset = input.sourceOffset;
+      return { source, itemCount: 1 };
+    }
     source.historicalCursorOffset = input.sourceOffset;
     source.historicalCursorLine = input.sourceLine;
     // The API stores and returns only the resume state it knows, so the fake
@@ -1126,11 +1437,10 @@ const oversizedUserMessageRecord = (timestamp: string): Buffer =>
     })}\n`
   );
 
-describe("bounded Codex historical batch failures", () => {
-  it("skips a source whose first record can never fit a batch instead of retrying it forever", async () => {
-    const bytes = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+describe("Codex records that cannot fit an item batch", () => {
+  const seed = (bytes: Buffer) => {
     const client = new FakeHistoricalSourceClient();
-    const source = {
+    const source: Record<string, unknown> = {
       id: "source-huge",
       runId: "run-huge",
       artifactId: "artifact-huge",
@@ -1143,18 +1453,179 @@ describe("bounded Codex historical batch failures", () => {
       state: "importing"
     };
     client.seedSource("artifact-huge", source, bytes);
-    const adapter = createCodexHistoricalProviderAdapter({
-      client: client as unknown as MemoryApiClient
-    });
-    const selection = {
-      aiClient: "codex",
-      candidateId: "session-huge",
-      artifactId: "artifact-huge",
-      frontierOffset: bytes.byteLength,
-      frontierLine: 1,
-      latestActivityAt: "2026-08-17T00:00:00.000Z",
-      adapterState: { threadKind: "conversation" }
+    return {
+      client,
+      source,
+      adapter: createCodexHistoricalProviderAdapter({
+        client: client as unknown as MemoryApiClient
+      }),
+      selection: {
+        aiClient: "codex",
+        candidateId: "session-huge",
+        artifactId: "artifact-huge",
+        frontierOffset: bytes.byteLength,
+        frontierLine: 1,
+        latestActivityAt: "2026-08-17T00:00:00.000Z",
+        adapterState: { threadKind: "subagent", parentThreadId: "parent-1" }
+      },
+      digest: createHash("sha256").update(bytes).digest("hex")
     };
+  };
+
+  it("commits a first record that cannot fit a batch by journal range", async () => {
+    const bytes = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const { client, adapter, selection, digest } = seed(bytes);
+
+    const first = await adapter.processNextBatch({
+      selection,
+      runId: "run-huge"
+    });
+
+    expect(first.state).toBe("progress");
+    expect(client.transitionCalls).toEqual([]);
+    // The record travels as a range of the stored journal, with the thread
+    // context the items depend on, and never as items.
+    expect(client.ingestCalls).toEqual([
+      {
+        sourceId: "source-huge",
+        input: {
+          kind: "journal_range",
+          expectedSourceOffset: 0,
+          sourceOffset: bytes.byteLength,
+          segmentIndex: 0,
+          lastVerifiedDigest: digest,
+          threadKind: "subagent",
+          parentThreadId: "parent-1"
+        }
+      }
+    ]);
+  });
+
+  it("commits a deferred event together with the oversized record that resolves it", async () => {
+    const eventMessage = `${JSON.stringify({
+      timestamp: "2026-08-17T00:00:01.000Z",
+      type: "event_msg",
+      payload: { type: "agent_message", message: "partial answer" }
+    })}\n`;
+    const responseItem = `${JSON.stringify({
+      timestamp: "2026-08-17T00:00:02.000Z",
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        id: "resp-1",
+        content: [{ type: "output_text", text: "y".repeat(1_100_000) }]
+      }
+    })}\n`;
+    const bytes = Buffer.from(`${eventMessage}${responseItem}`);
+    const { client, adapter, selection } = seed(bytes);
+
+    const first = await adapter.processNextBatch({
+      selection,
+      runId: "run-huge"
+    });
+
+    expect(first.state).toBe("progress");
+    expect(client.ingestCalls).toHaveLength(1);
+    // One range for both records: sending the event alone would commit it
+    // without the response item that supersedes it.
+    expect(client.ingestCalls[0]?.input).toMatchObject({
+      kind: "journal_range",
+      expectedSourceOffset: 0,
+      sourceOffset: bytes.byteLength
+    });
+  });
+
+  describe("when the journal splits a pending event from the record that resolves it", () => {
+    const eventMessage = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:01.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "partial answer" }
+      })}\n`
+    );
+    const responseItem = (text: string) =>
+      Buffer.from(
+        `${JSON.stringify({
+          timestamp: "2026-08-17T00:00:02.000Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            role: "assistant",
+            id: "resp-1",
+            content: [{ type: "output_text", text }]
+          }
+        })}\n`
+      );
+    // The event ends one segment; the record that resolves it starts the
+    // next, as happens when that record is larger than a segment target.
+    const seedSplit = (resolving: Buffer) => {
+      const fixture = seed(Buffer.concat([eventMessage, resolving]));
+      fixture.client.seedSegments("artifact-huge", fixture.source, [
+        eventMessage,
+        resolving
+      ]);
+      return fixture;
+    };
+
+    it("imports both as items when they fit a batch", async () => {
+      const resolving = responseItem("final answer");
+      const { client, adapter, selection } = seedSplit(resolving);
+
+      const first = await adapter.processNextBatch({
+        selection,
+        runId: "run-huge"
+      });
+
+      expect(first.state).toBe("progress");
+      expect(client.ingestCalls).toHaveLength(1);
+      const input = client.ingestCalls[0]!.input;
+      expect(input.kind).toBeUndefined();
+      // The batch ends in the second segment and names it.
+      expect(input).toMatchObject({
+        expectedSourceOffset: 0,
+        sourceOffset: eventMessage.byteLength + resolving.byteLength,
+        sourceLine: 2,
+        segmentIndex: 1,
+        lastVerifiedDigest: createHash("sha256").update(resolving).digest("hex")
+      });
+      expect(
+        (input.items as Array<Record<string, unknown>>).map(
+          (item) => item.rawText
+        )
+      ).toContain("final answer");
+    });
+
+    it("commits both by one journal range when they do not fit a batch", async () => {
+      const resolving = responseItem("y".repeat(1_100_000));
+      const { client, adapter, selection } = seedSplit(resolving);
+
+      const first = await adapter.processNextBatch({
+        selection,
+        runId: "run-huge"
+      });
+
+      expect(first.state).toBe("progress");
+      expect(client.ingestCalls).toHaveLength(1);
+      expect(client.ingestCalls[0]!.input).toMatchObject({
+        kind: "journal_range",
+        expectedSourceOffset: 0,
+        sourceOffset: eventMessage.byteLength + resolving.byteLength,
+        segmentIndex: 1,
+        lastVerifiedDigest: createHash("sha256").update(resolving).digest("hex")
+      });
+    });
+  });
+
+  it("skips the source when the API cannot import the journal range, instead of retrying forever", async () => {
+    const bytes = oversizedUserMessageRecord("2026-08-17T00:00:01.000Z");
+    const { client, adapter, selection } = seed(bytes);
+    vi.spyOn(client, "ingestHistoricalImportBatch").mockRejectedValue(
+      new MemoryApiError("Journal record holds too many items", {
+        status: 422,
+        payload: { code: "historical_import_journal_range_too_many_items" }
+      })
+    );
 
     const first = await adapter.processNextBatch({
       selection,
@@ -1162,7 +1633,6 @@ describe("bounded Codex historical batch failures", () => {
     });
 
     expect(first.state).toBe("skipped");
-    expect(client.ingestCalls).toEqual([]);
     expect(client.transitionCalls).toEqual([
       {
         sourceId: "source-huge",
@@ -1179,6 +1649,135 @@ describe("bounded Codex historical batch failures", () => {
       runId: "run-huge"
     });
     expect(second.state).toBe("skipped");
+    expect(client.ingestHistoricalImportBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the preference a held response item set when it cuts the range before it", async () => {
+    const event = Buffer.from(
+      `${JSON.stringify({
+        timestamp: "2026-08-17T00:00:02.000Z",
+        type: "event_msg",
+        payload: { type: "agent_message", message: "answer ".repeat(900) }
+      })}\n`
+    );
+    // Undated, so the parser sees it and still holds it back.
+    const response = Buffer.from(
+      `${JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "message",
+          role: "assistant",
+          id: "resp-1",
+          content: [{ type: "output_text", text: "answer ".repeat(700) }]
+        }
+      })}\n`
+    );
+    const { client, selection } = seed(Buffer.concat([event, response]));
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: {
+        maxBatchRows: 100,
+        maxBatchBytes: 10_000,
+        maxBatchRuntimeMs: 15_000,
+        maxJournalBytesPerBatch: 100_000
+      }
+    });
+
+    const first = await adapter.processNextBatch({
+      selection,
+      runId: "run-huge"
+    });
+
+    expect(first.state).toBe("progress");
+    expect(client.ingestCalls).toHaveLength(1);
+    expect(client.ingestCalls[0]!.input).toMatchObject({
+      kind: "journal_range",
+      expectedSourceOffset: 0,
+      sourceOffset: event.byteLength,
+      assistantMessagePreference: "response_item"
+    });
+  });
+
+  it("commits an undated record over the byte cap with the record that dates it", async () => {
+    // The undated record fills the first window alone and waits for a dated
+    // one, so the importer has to look past the byte cap to move at all.
+    const undated = Buffer.from(
+      `${JSON.stringify({
+        type: "event_msg",
+        payload: { type: "user_message", message: "remember ".repeat(200) }
+      })}\n`
+    );
+    const dated = ["and this", "and that"].map((message, index) =>
+      Buffer.from(
+        `${JSON.stringify({
+          timestamp: `2026-08-17T00:00:0${index + 5}.000Z`,
+          type: "event_msg",
+          payload: { type: "user_message", message }
+        })}\n`
+      )
+    );
+    const { client, selection } = seed(Buffer.concat([undated, ...dated]));
+    let clockCalls = 0;
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: {
+        maxBatchRows: 100,
+        maxBatchBytes: 1_000,
+        maxBatchRuntimeMs: 15_000,
+        maxJournalBytesPerBatch: 100_000
+      },
+      now: () => clockCalls++
+    });
+
+    const first = await adapter.processNextBatch({
+      selection,
+      runId: "run-huge"
+    });
+
+    expect(first.state).toBe("progress");
+    expect(client.ingestCalls).toHaveLength(1);
+    expect(client.ingestCalls[0]!.input).toMatchObject({
+      kind: "journal_range",
+      expectedSourceOffset: 0,
+      sourceOffset: undated.byteLength + dated[0]!.byteLength
+    });
+    // A clock that ticks once per read: no attempt ran to the end of the
+    // 15,000 tick budget.
+    expect(clockCalls).toBeLessThan(20);
+  });
+
+  it("stops looking ahead when the runtime budget of the batch is spent", async () => {
+    // Four undated records, one per segment: nothing in them resolves, so
+    // every look-ahead step would read one more segment.
+    const records = ["one", "two", "three", "four"].map((message) =>
+      Buffer.from(
+        `${JSON.stringify({
+          type: "event_msg",
+          payload: { type: "user_message", message }
+        })}\n`
+      )
+    );
+    const { client, source, selection } = seed(Buffer.concat(records));
+    client.seedSegments("artifact-huge", source, records);
+    const listSegments = vi.spyOn(client, "listConversationSourceSegments");
+    let clockCalls = 0;
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient,
+      config: {
+        maxBatchRows: 100,
+        maxBatchBytes: 100_000,
+        maxBatchRuntimeMs: 100,
+        maxJournalBytesPerBatch: 100_000
+      },
+      // The budget is spent by the time the first attempt returns.
+      now: () => (clockCalls++ === 0 ? 0 : 100)
+    });
+
+    await expect(
+      adapter.processNextBatch({ selection, runId: "run-huge" })
+    ).rejects.toThrow("historical_batch_made_no_progress");
+
+    expect(listSegments).toHaveBeenCalledTimes(1);
     expect(client.ingestCalls).toEqual([]);
   });
 });
