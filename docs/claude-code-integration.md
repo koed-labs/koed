@@ -215,7 +215,7 @@ Capture creates Personal Memory only and grants no Team or Workspace authority.
 
 On first activation, the Local AI Runtime automatically considers Claude
 Conversations active in the inclusive previous 30 days, selects at most the
-newest 50, and imports them oldest-first through the provider-neutral
+newest 50, and imports them newest-first through the provider-neutral
 historical-ingestion coordinator. Transcript discovery and historical import do
 not require Claude Code execution authentication and continue while Claude Code
 is signed out. The import includes the main transcript and
@@ -224,6 +224,21 @@ use the same historical-import orchestration boundary. Import registers the
 complete signed source journal, then processes only the range before the live
 activation frontier. It never treats pre-activation history as live capture and
 cannot write Team Memory.
+
+A transcript record can be too large to send as an import batch, for example a
+message with pasted screenshots. The Local AI Runtime then names the record's
+range in the Conversation Source Journal instead of sending its content, and the
+local API imports the complete record from the stored journal segment. Batches
+of several records that exceed the batch limits together are split at a record
+boundary. One record contributes at most 1,000 content blocks.
+
+The Local AI Runtime skips a source component and logs the reason if a record
+exceeds the journal's 16 MiB segment limit or the API rejects a journal record
+as invalid or finds too many items. Koed leaves the original transcript intact
+and the journal cursor stops at the oversized record. The Conversation's other
+components and later Conversations still import. If Koed stops during the skip,
+the next import pass resumes it. If Koed skips the main transcript, the
+Conversation stays open until its other components finish.
 
 ## Recall
 

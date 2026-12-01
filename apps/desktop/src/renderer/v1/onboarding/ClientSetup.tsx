@@ -248,6 +248,10 @@ export function ClientSetup({
       )}
       <div className="lp-client-list" aria-label="Available AI Clients">
         {clients.map((client) => {
+          const label =
+            client.id === "codex" && navigator.platform.startsWith("Mac")
+              ? "Codex (available in ChatGPT)"
+              : client.label;
           const observed = status?.aiClients?.[client.id];
           const found = scanned && clientDetected(client.id, status);
           const choosing = phase === "choose";
@@ -296,13 +300,13 @@ export function ClientSetup({
                   aria-hidden="true"
                 />
                 <span className="lp-client-name">
-                  <strong>{client.label}</strong>
+                  <strong>{label}</strong>
                   <small>{message ?? availability}</small>
                 </span>
                 {choosing ? (
                   <input
                     type="checkbox"
-                    aria-label={`Enable ${client.label}`}
+                    aria-label={`Enable ${label}`}
                     checked={selected.includes(client.id)}
                     disabled={busy || !found}
                     onChange={() =>
@@ -317,7 +321,7 @@ export function ClientSetup({
                   <span
                     className={`lp-connection-result is-${resultState ?? "skipped"}`}
                     role="img"
-                    aria-label={`${client.label}: ${success ? "connected" : failed ? "needs attention" : (resultState ?? "not selected")}`}
+                    aria-label={`${label}: ${success ? "connected" : failed ? "needs attention" : (resultState ?? "not selected")}`}
                   >
                     {result?.state === "connecting" ? (
                       <Spinner />
@@ -333,7 +337,7 @@ export function ClientSetup({
               </label>
               {detail && (
                 <details className="lp-client-details" key={detail}>
-                  <summary aria-label={`${client.label} connection details`}>
+                  <summary aria-label={`${label} connection details`}>
                     Details
                   </summary>
                   <p>{detail}</p>

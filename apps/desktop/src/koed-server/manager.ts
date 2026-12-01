@@ -405,6 +405,7 @@ const diagnosticStatus = ({
   return {
     ok: false,
     state,
+    diagnostic: true,
     error: message,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
@@ -675,6 +676,7 @@ const diagnosticStartupStatus = (message: string): KoedServerStartupStatus => {
   return {
     ok: false,
     state: "needs_attention",
+    diagnostic: true,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
     runtimeMode: "developer",

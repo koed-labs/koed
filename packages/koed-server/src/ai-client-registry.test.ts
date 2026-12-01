@@ -31,6 +31,8 @@ afterEach(() => {
 });
 
 describe("AI Client instance registry", () => {
+  const chatgptLauncher =
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
   const executableDependencies = (
     candidates: Record<string, "executable" | "not-executable">
   ) =>
@@ -52,10 +54,40 @@ describe("AI Client instance registry", () => {
       resolveCodexExecutablePath(
         { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
         executableDependencies({
-          "/opt/homebrew/bin/codex": "executable"
+          "/opt/homebrew/bin/codex": "executable",
+          [chatgptLauncher]: "executable"
         })
       )
     ).toBe("/opt/homebrew/bin/codex");
+  });
+
+  it.each([
+    chatgptLauncher,
+    `/Users/operator${chatgptLauncher}`,
+    "/Applications/ChatGPT.app/Contents/Resources/codex"
+  ])(
+    "finds the bundled Codex launcher at %s without a CLI install",
+    (launcher) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      expect(
+        resolveCodexExecutablePath(
+          { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+          executableDependencies({ [launcher]: "executable" })
+        )
+      ).toBe(launcher);
+    }
+  );
+
+  it("does not identify a ChatGPT app with no Codex launcher as Codex", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    expect(() =>
+      resolveCodexExecutablePath(
+        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+        executableDependencies({
+          "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "executable"
+        })
+      )
+    ).toThrow("AI Client executable was not found: codex");
   });
 
   it("finds Codex through the fnm default alias with a Finder-style PATH", () => {

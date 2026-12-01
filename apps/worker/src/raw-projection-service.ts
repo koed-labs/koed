@@ -21,6 +21,7 @@ interface ProjectionReport {
   projected: number;
   scanned: number;
   waitingForAgentSeal: number;
+  newlyWaitingForAgentSeal: number;
 }
 
 interface HistoricalAdmissionHealth {
@@ -91,7 +92,8 @@ const emptyProjectionReport = (): ProjectionReport => ({
   noProgressActors: 0,
   projected: 0,
   scanned: 0,
-  waitingForAgentSeal: 0
+  waitingForAgentSeal: 0,
+  newlyWaitingForAgentSeal: 0
 });
 
 const addProjectionResult = (
@@ -104,6 +106,8 @@ const addProjectionResult = (
   report.projected += result.rawItemsProjected;
   report.scanned += result.rawItemsScanned;
   report.waitingForAgentSeal += result.rawItemsWaitingForAgentSeal;
+  report.newlyWaitingForAgentSeal +=
+    result.rawItemsNewlyWaitingForAgentSeal ?? 0;
   if (result.rawItemsScanned > 0 && result.rawItemsProjected === 0) {
     report.noProgressActors += 1;
   }
@@ -432,6 +436,7 @@ export const createRawProjectionService = (
         continueImmediately:
           live.projected > 0 ||
           historical.report.projected > 0 ||
+          historical.report.newlyWaitingForAgentSeal > 0 ||
           rebuild.jobs > 0 ||
           historicalCompletion.sourcesCompleted > 0 ||
           historicalCompletion.runsCompleted > 0,

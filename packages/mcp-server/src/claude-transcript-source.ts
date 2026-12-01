@@ -149,24 +149,32 @@ const readRange = (sourcePath: string, start: number, end: number): Buffer => {
   }
 };
 
+const MAXIMUM_JOURNAL_SEGMENT_BYTES = 16 * 1024 * 1024;
+export const CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE =
+  "claude_transcript_record_too_large";
+
+class ClaudeTranscriptRecordTooLargeError extends Error {
+  constructor(readonly artifact: SourceArtifact) {
+    super(CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE);
+  }
+}
+
 const completeSegment = (
   sourcePath: string,
   start: number,
   end: number,
-  targetBytes = 16 * 1024 * 1024
-): Buffer => {
+  targetBytes = MAXIMUM_JOURNAL_SEGMENT_BYTES
+): Buffer | null => {
   const maximum = Math.min(end, start + targetBytes);
   const bytes = readRange(sourcePath, start, maximum);
   if (maximum === end) return bytes;
   const newline = bytes.lastIndexOf(0x0a);
   if (newline >= 0) return bytes.subarray(0, newline + 1);
-  const expandedEnd = Math.min(end, start + 16 * 1024 * 1024);
-  const expanded = readRange(sourcePath, start, expandedEnd);
+  const expandedEnd = Math.min(end, start + MAXIMUM_JOURNAL_SEGMENT_BYTES);
+  const expanded =
+    expandedEnd === maximum ? bytes : readRange(sourcePath, start, expandedEnd);
   const expandedNewline = expanded.indexOf(0x0a);
-  if (expandedNewline < 0) {
-    throw new Error("claude_transcript_record_too_large");
-  }
-  return expanded.subarray(0, expandedNewline + 1);
+  return expandedNewline < 0 ? null : expanded.subarray(0, expandedNewline + 1);
 };
 
 export const journalClaudeTranscript = async (input: {
@@ -333,6 +341,7 @@ export const journalClaudeTranscript = async (input: {
       completeBoundary,
       input.maxAppendBytes
     );
+    if (!bytes) throw new ClaudeTranscriptRecordTooLargeError(artifact);
     if (bytes.length === 0 || bytes.at(-1) !== 0x0a) {
       throw new Error("claude_journal_segment_incomplete");
     }
@@ -358,6 +367,12 @@ export const journalClaudeTranscript = async (input: {
   return artifact;
 };
 
+type RegisteredClaudeHistoricalSource = SourceArtifact & {
+  sourceComponentId: string;
+  registrationFrontierOffset: number;
+  registrationFailureReason?: typeof CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+};
+
 export const registerClaudeHistoricalTranscriptSources = async (
   client: MemoryApiClient,
   signal: ClaudeTranscriptWatcherSignal,
@@ -366,14 +381,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
     components?: readonly ClaudeHistoricalComponentFrontier[];
     maxBytesPerPass?: number;
   } = {}
-): Promise<
-  Array<
-    SourceArtifact & {
-      sourceComponentId: string;
-      registrationFrontierOffset: number;
-    }
-  >
-> => {
+): Promise<RegisteredClaudeHistoricalSource[]> => {
   const discovered = await discoverClaudeHistoricalComponentCandidates(
     signal,
     env,
@@ -408,12 +416,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
       })
     : discovered;
   let appendConsumed = false;
-  const registered: Array<
-    SourceArtifact & {
-      sourceComponentId: string;
-      registrationFrontierOffset: number;
-    }
-  > = [];
+  const registered: RegisteredClaudeHistoricalSource[] = [];
   for (const component of components) {
     const frontierLine =
       component.frontierLine >= 0
@@ -427,6 +430,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
       signal.sourceSessionId,
       component.componentId
     );
+    let registrationFailureReason: RegisteredClaudeHistoricalSource["registrationFailureReason"];
     const artifact = await journalClaudeTranscript({
       env,
       client,
@@ -450,6 +454,10 @@ export const registerClaudeHistoricalTranscriptSources = async (
             maxAppendBytes: appendConsumed ? 0 : options.maxBytesPerPass
           }
         : {})
+    }).catch((error: unknown) => {
+      if (!(error instanceof ClaudeTranscriptRecordTooLargeError)) throw error;
+      registrationFailureReason = CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+      return error.artifact;
     });
     if (
       artifact.providerCursorOffset >
@@ -461,7 +469,8 @@ export const registerClaudeHistoricalTranscriptSources = async (
       ...artifact,
       sourceComponentId: component.componentId,
       registrationFrontierOffset:
-        artifact.liveStartOffset ?? component.frontierOffset
+        artifact.liveStartOffset ?? component.frontierOffset,
+      ...(registrationFailureReason ? { registrationFailureReason } : {})
     });
   }
   return registered;
