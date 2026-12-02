@@ -63,7 +63,10 @@ const sessionListEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   XDG_CACHE_HOME: env.XDG_CACHE_HOME,
   XDG_STATE_HOME: env.XDG_STATE_HOME,
   XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
-  DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS
+  DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+  // Native API-key profiles require these even to start read-only ACP.
+  GEMINI_API_KEY: env.GEMINI_API_KEY,
+  GOOGLE_GEMINI_BASE_URL: env.GOOGLE_GEMINI_BASE_URL
 });
 
 export interface AntigravitySessionListOptions {

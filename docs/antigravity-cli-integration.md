@@ -39,7 +39,10 @@ working Folder to agree with the Capture Hook before writing Capture records.
 
 Koed begins retaining eligible new records only after connection. The watcher
 finds the native Conversation and Folder through the read-only ACP session
-list; ACP is not used to send prompts or run Conversations. Koed matches a
+list; ACP is not used to send prompts or run Conversations. For the CLI's
+Gemini API-key mode, make `GEMINI_API_KEY` and any configured
+`GOOGLE_GEMINI_BASE_URL` available to Koed's local runtime so the CLI can start
+for discovery. The CLI does not receive Koed's API Token. Koed matches a
 fully idle Stop to the same request and Folder scope observed before model
 invocation. It does not retain prompt text in these observations. Koed checks
 Capture Policy for every mounted Folder, and does not recover unobserved

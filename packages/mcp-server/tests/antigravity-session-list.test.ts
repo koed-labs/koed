@@ -125,6 +125,25 @@ describe.skipIf(process.platform === "win32")(
       );
     });
 
+    it("starts read-only ACP with the native Gemini API-key profile settings", async () => {
+      const options = await fakeAgy(`
+        if (process.env.GEMINI_API_KEY !== "fixture-gemini-key" ||
+            process.env.GOOGLE_GEMINI_BASE_URL !== "http://127.0.0.1:7777") process.exit(7);
+        write(id, {sessions: [{sessionId: "${sessionA}", cwd: "/project/alpha"}]});
+      `);
+      await expect(
+        listAntigravitySessionFolderMetadata({
+          ...options,
+          env: {
+            ...process.env,
+            GEMINI_API_KEY: "fixture-gemini-key",
+            GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:7777",
+            MEMORY_API_TOKEN: "synthetic-do-not-forward"
+          }
+        })
+      ).resolves.toEqual(new Map([[sessionA, { cwd: "/project/alpha" }]]));
+    });
+
     it("rejects a repeated cursor rather than treating incomplete metadata as authoritative", async () => {
       const options = await fakeAgy(
         'write(id, {sessions: [], nextCursor: "same-page"});'
