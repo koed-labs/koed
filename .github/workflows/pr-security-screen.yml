@@ -1,0 +1,56 @@
+name: PR security screen
+
+# Trusted base workflow. Never check out or run the PR head in this workflow.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  static-screen:
+    name: Static security advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Export changed Git blobs as data
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ && "$HEAD_SHA" =~ ^[a-f0-9]{40}$ && "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          repo="$RUNNER_TEMP/screen.git"
+          git init --bare --template= "$repo"
+          git -C "$repo" -c credential.helper= fetch --no-tags --no-recurse-submodules \
+            "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "$BASE" "+refs/pull/$PR_NUMBER/head:refs/review/head"
+          test "$(git -C "$repo" rev-parse refs/review/head)" = "$HEAD_SHA"
+          node .github/scripts/screen-pr-blobs.mjs "$repo" "$BASE" "$HEAD_SHA" "$RUNNER_TEMP/screen"
+      - name: Semgrep (advisory)
+        continue-on-error: true
+        shell: bash
+        run: |
+          docker run --rm --network none --memory 2g --cpus 2 --pids-limit 128 --cap-drop ALL \
+            --security-opt no-new-privileges \
+            -v "$RUNNER_TEMP/screen/head:/input:ro" \
+            -v "$PWD/.github/security/semgrep.yml:/rules.yml:ro" \
+            semgrep/semgrep@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062 \
+            semgrep scan --config /rules.yml --metrics off --disable-version-check --no-git-ignore /input \
+            2>&1 | LC_ALL=C awk 'NR <= 300 { gsub(/[^[:print:]]/, "?"); print "Scanner output: " substr($0, 1, 2000) } END { if (NR > 300) print "Scanner output truncated" }'
