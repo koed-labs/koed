@@ -117,6 +117,9 @@ the flag explicitly requests the capture and local-execution scopes needed by
 this helper. Add `--team-read` only when Team recall is wanted. Team execution
 also requires the backend to advertise version 2 of `memory.answerTasks` with
 Team support. Missing support fails explicitly rather than changing executors.
+With the Team grant, `memory_workspaces` lists Workspaces authorized by the
+connected backend and returns `remote` as their backend ID for Recall. It
+does not use Desktop enrollment or fall back to credentials from it.
 Deploy the backend and local helper from compatible releases: version 2 task
 completion sends a prepared final question, not a previously persisted question
 ID. Older helpers cannot service this completion contract.

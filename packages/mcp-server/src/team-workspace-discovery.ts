@@ -30,10 +30,46 @@ export interface DiscoveredTeamWorkspace {
   access: "read" | "write";
 }
 
-export interface TeamWorkspaceDiscovery {
+export type TeamWorkspaceDiscovery = {
   workspaces: DiscoveredTeamWorkspace[];
   unavailable_backends: Array<{ team_backend_id: string; reason: string }>;
-}
+};
+
+export const remoteTeamBackendId = "remote";
+
+const workspaceDiscovery = (
+  backendId: string,
+  payload: unknown
+): TeamWorkspaceDiscovery => ({
+  workspaces: teamContextSchema.parse(payload).workspaces.map((workspace) => ({
+    team_backend_id: backendId,
+    team_id: workspace.teamId,
+    team_name: workspace.teamName,
+    team_workspace_id: workspace.teamWorkspaceId,
+    team_workspace_name: workspace.teamWorkspaceName,
+    access: workspace.access
+  })),
+  unavailable_backends: []
+});
+
+export const discoverRemoteTeamWorkspaces = async (
+  client: Pick<MemoryApiClient, "teamContexts">,
+  backendId?: string,
+  signal?: AbortSignal
+): Promise<TeamWorkspaceDiscovery> => {
+  if (backendId && backendId !== remoteTeamBackendId) {
+    return {
+      workspaces: [],
+      unavailable_backends: [
+        { team_backend_id: backendId, reason: "backend_not_registered" }
+      ]
+    };
+  }
+  return workspaceDiscovery(
+    remoteTeamBackendId,
+    await client.teamContexts(signal)
+  );
+};
 
 /** Discovery uses the same enrolled local-edge custody and authority as Desktop.
  * Never forward the upstream credential or arbitrary upstream response fields.
@@ -82,24 +118,14 @@ export const discoverTeamWorkspaces = async (
         };
       }
       try {
-        const contexts = teamContextSchema.parse(
+        return workspaceDiscovery(
+          backend.id,
           await client.teamWorkspaceContexts(
             backend.id,
             credential.authorization,
             signal
           )
         );
-        return {
-          workspaces: contexts.workspaces.map((workspace) => ({
-            team_backend_id: backend.id,
-            team_id: workspace.teamId,
-            team_name: workspace.teamName,
-            team_workspace_id: workspace.teamWorkspaceId,
-            team_workspace_name: workspace.teamWorkspaceName,
-            access: workspace.access
-          })),
-          unavailable_backends: []
-        };
       } catch (error) {
         if (signal?.aborted)
           throw new Error("Koed memory request was cancelled", {

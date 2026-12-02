@@ -1417,6 +1417,10 @@ export class MemoryApiClient {
     );
   }
 
+  async teamContexts(signal?: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/team-context", undefined, { signal });
+  }
+
   async teamWorkspaceContexts(
     upstreamBackendId: string,
     authorization: string,
