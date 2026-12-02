@@ -46,6 +46,13 @@ source generation, frontier, and digest are returned as response headers. The
 caller is responsible for asking its AI Client to create a new Conversation
 from that snapshot. A fork snapshot cannot recover the owner's original values.
 
+For finalized Antigravity App and CLI artifacts, the filter builds
+`antigravity_sanitized_ndjson` from explicit user messages and visible model
+replies. It classifies each message's text. It does not copy native tools,
+hidden reasoning, system messages, or the harness's request metadata into the
+derivative. This format does not establish a native completed-turn boundary
+for fork export. The raw Personal journal is not changed.
+
 ## Authorization
 
 All reads fail closed unless the current request satisfies every one of these

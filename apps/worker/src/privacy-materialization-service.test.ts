@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -9,6 +9,9 @@ import type {
 } from "@koed-labs/db";
 import {
   allPrivacyLabelsPolicy,
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  antigravitySanitizedTeamSourceFormat,
   createLocalTestKeyEnvelopeEncryptionProvider,
   privacyContentPolicyHash,
   type PrivacyClassificationResponse,
@@ -306,6 +309,110 @@ const fixture = async (input?: {
 };
 
 describe("privacy materialization service", () => {
+  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+    "publishes only classified visible messages for $sourceKind",
+    async (adapter) => {
+      const context = await fixture();
+      try {
+        const createdAt = "2026-08-13T00:00:00.000Z";
+        const common = { status: "DONE", created_at: createdAt };
+        const records = [
+          {
+            ...common,
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            content:
+              "<USER_REQUEST>\nAsk alice@example.test\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nNATIVE_REQUEST_METADATA_CANARY\n</ADDITIONAL_METADATA>"
+          },
+          {
+            ...common,
+            step_index: 1,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            content: "SYSTEM_INSTRUCTIONS_CANARY"
+          },
+          {
+            ...common,
+            step_index: 2,
+            source: "MODEL",
+            type: "GENERIC",
+            content: "OPAQUE_TOOL_OUTPUT_CANARY"
+          },
+          {
+            ...common,
+            step_index: 3,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            content: "A visible reply.",
+            model: "NATIVE_MODEL_CANARY",
+            tool_calls: [
+              { name: "HIDDEN_TOOL_CANARY", args: "TOOL_PAYLOAD_CANARY" }
+            ],
+            thought: "INTERNAL_REASONING_CANARY"
+          },
+          {
+            ...common,
+            step_index: 4,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "ERROR",
+            content: "UNFINISHED_RESPONSE_CANARY"
+          }
+        ];
+        const segment = await writeSegment({
+          koedHome: context.koedHome,
+          bytes: Buffer.from(
+            records.map((record) => JSON.stringify(record)).join("\n") + "\n"
+          )
+        });
+        context.setSegments([segment]);
+        context.setTargets([{ ...targetFor(segment), ...adapter }]);
+        expect(await context.service.processOnce()).toEqual({
+          materialized: 1,
+          ready: 0,
+          unavailable: 0
+        });
+        expect(
+          context.classify.mock.calls.map(([fields]) =>
+            fields.map((field) => field.text)
+          )
+        ).toEqual([["Ask alice@example.test"], ["A visible reply."]]);
+        expect(context.storedArtifacts).toEqual([
+          expect.objectContaining({
+            format: antigravitySanitizedTeamSourceFormat,
+            metadata: expect.objectContaining({
+              includedRecordCount: 2,
+              droppedRecordCount: 3
+            }),
+            chunks: [
+              expect.objectContaining({
+                text:
+                  JSON.stringify({
+                    type: "message",
+                    actor: "user",
+                    createdAt,
+                    text: "Ask [PRIVATE_EMAIL]"
+                  }) + "\n"
+              }),
+              expect.objectContaining({
+                text:
+                  JSON.stringify({
+                    type: "message",
+                    actor: "assistant",
+                    createdAt,
+                    text: "A visible reply."
+                  }) + "\n"
+              })
+            ]
+          })
+        ]);
+      } finally {
+        await rm(context.koedHome, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("deliberately activates the pinned generation and all-eight secret policy", async () => {
     const labels = allPrivacyLabelsPolicy();
     const createContentPolicyVersion = vi.fn(async () => ({}));

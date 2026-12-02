@@ -131,6 +131,11 @@ export type {
   CodexTeamSourceDropReason,
   PreparedCodexTeamSourceRecord
 } from "./codex-team-source-privacy.js";
+export { parseAntigravityTranscriptMessage } from "./antigravity-transcript-message.js";
+export {
+  antigravitySanitizedTeamSourceFormat,
+  prepareAntigravityTeamSourceRecord
+} from "./antigravity-team-source-privacy.js";
 export {
   intersectSharedMemoryFidelityCeilings,
   sharedMemoryCeilingAuthorizes,

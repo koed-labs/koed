@@ -133,7 +133,8 @@ export const privacyMaterializationSourceAdapters = Object.freeze([
     sourceKind: "codex",
     artifactFormat: "codex_rollout_jsonl",
     artifactFormatVersion: 1
-  })
+  }),
+  ...antigravitySourceAdapters
 ] as const);
 
 export const isPrivacyMaterializationSourceAdapter = (candidate: {

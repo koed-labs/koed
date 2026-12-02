@@ -17,18 +17,20 @@ import type {
 import { privacySourceFrontierHash } from "@koed-labs/db";
 import {
   allPrivacyLabelsPolicy,
+  antigravitySanitizedTeamSourceFormat,
   assertConversationSourceReplicationJsonlSegment,
   calculateConversationSourceReplicationContentDigest,
   calculateConversationSourceReplicationManifestDigest,
   decryptEnvelopeToUtf8,
+  findAntigravitySourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   parseConversationSourceReplicationSegmentEnvelope,
   PINNED_PRIVACY_CLASSIFIER_GENERATION,
   PINNED_PRIVACY_CLASSIFIER_HASH,
+  prepareAntigravityTeamSourceRecord,
   prepareCodexTeamSourceRecord,
-  reconstructCodexTeamSourceRecord,
+  reconstructPrivacyTextFields,
   sanitizeTextWithPrivacySpans,
-  serializeCodexTeamSourceRecord,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider,
   type PrivacyClassifiedField,
@@ -410,6 +412,7 @@ const materializeTarget = async (
       "PrivacySourceFormatUnsupportedError"
     );
   }
+  const antigravity = findAntigravitySourceAdapter(target.sourceKind);
   const policy = await options.privacyRepository.resolveEffectiveContentPolicy({
     deploymentIdentityId,
     sourceOwnerUserId: target.ownerUserId,
@@ -523,10 +526,12 @@ const materializeTarget = async (
       if (recordCount > options.maxRecords) {
         throw new PrivacyMaterializationError("PrivacySourceRecordBoundsError");
       }
-      const prepared = prepareCodexTeamSourceRecord({
-        record: sourceRecord.record,
-        decodedSource: sourceRecord.decodedSource
-      });
+      const prepared = antigravity
+        ? prepareAntigravityTeamSourceRecord(sourceRecord.record)
+        : prepareCodexTeamSourceRecord({
+            record: sourceRecord.record,
+            decodedSource: sourceRecord.decodedSource
+          });
       if (prepared.disposition === "drop") {
         droppedRecordCount += 1;
         continue;
@@ -535,7 +540,7 @@ const materializeTarget = async (
         pendingStructural.push({
           sourceStartByte: sourceRecord.sourceStartByte,
           sourceEndByte: sourceRecord.sourceEndByte,
-          text: serializeCodexTeamSourceRecord(prepared.source)
+          text: `${JSON.stringify(prepared.source)}\n`
         });
         continue;
       }
@@ -545,18 +550,17 @@ const materializeTarget = async (
         prepared.fields,
         policy.labels
       );
-      const sanitized = serializeCodexTeamSourceRecord(
-        reconstructCodexTeamSourceRecord({
-          prepared,
-          fields: classified.fields
-        })
-      );
+      const sanitized = reconstructPrivacyTextFields({
+        source: prepared.source,
+        schema: prepared.schema,
+        fields: classified.fields
+      });
       chunks.push({
         classificationResultId: classified.resultId,
         sourceStartByte:
           pendingStructural[0]?.sourceStartByte ?? sourceRecord.sourceStartByte,
         sourceEndByte: sourceRecord.sourceEndByte,
-        text: `${pendingStructural.map((record) => record.text).join("")}${sanitized}`
+        text: `${pendingStructural.map((record) => record.text).join("")}${JSON.stringify(sanitized)}\n`
       });
       pendingStructural.length = 0;
     }
@@ -599,7 +603,9 @@ const materializeTarget = async (
     sourceFrontierCursor: target.sourceFrontierCursor,
     sourceSegmentCount: target.sourceSegmentCount,
     sourceClosureHash: target.sourceClosureHash,
-    format: "codex_sanitized_ndjson",
+    format: antigravity
+      ? antigravitySanitizedTeamSourceFormat
+      : "codex_sanitized_ndjson",
     formatVersion: 1,
     metadata: {
       version: 1,

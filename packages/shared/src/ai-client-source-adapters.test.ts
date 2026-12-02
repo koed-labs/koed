@@ -73,7 +73,7 @@ describe("AI-client source adapter registry", () => {
     ).toBe(true);
   });
 
-  it("limits Team source sanitization to the implemented Codex format", () => {
+  it("matches only implemented Team source sanitization format and version pairs", () => {
     expect(
       isPrivacyMaterializationSourceAdapter({
         sourceKind: "codex",
@@ -101,12 +101,26 @@ describe("AI-client source adapter registry", () => {
         artifactFormat: "antigravity_cli_transcript_jsonl",
         artifactFormatVersion: 1
       })
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isPrivacyMaterializationSourceAdapter({
         sourceKind: "antigravity-app",
         artifactFormat: "antigravity_app_transcript_jsonl",
         artifactFormatVersion: 1
+      })
+    ).toBe(true);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity-app",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 1
+      })
+    ).toBe(false);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 2
       })
     ).toBe(false);
   });

@@ -235,6 +235,12 @@ so an eligible reply cannot materialize a previously excluded request. This
 adapter does not authorize Team source materialization or direct hosted
 Antigravity Capture.
 
+An independently authorized [Team Conversation Source grant](team-conversation-source-sharing.md)
+may sanitize visible messages from a finalized Antigravity artifact. The
+Worker reuses the visible-message parser but retains only the filtered text
+and structural message fields in the separate Team derivative. A Capture
+grant alone does not authorize this operation.
+
 The [hosted Personal replication Worker](adr/0014-hosted-personal-source-replication.md)
 uses the same Antigravity parser for accepted live-only App and CLI source
 replicas. It materializes from the existing encrypted journal and advances
