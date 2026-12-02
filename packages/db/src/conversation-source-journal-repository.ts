@@ -1580,21 +1580,57 @@ export const createConversationSourceJournalRepository = (
         const lineRewound = rewrite.journalStartLine < parentLine;
         const offsetAdjacent = rewrite.journalStartOffset === parentOffset;
         const lineAdjacent = rewrite.journalStartLine === parentLine;
-        // Historical bytes stay local; a verified live generation may begin at
-        // the indexed parent's exact frontier without skipping provider bytes.
-        const separatesLocalHistory =
+        const adjacentAntigravityResume =
           antigravity !== undefined &&
           scope === undefined &&
-          Number(parent.journal_start_offset) <
-            Number(parent.live_start_offset) &&
-          parentOffset >= Number(parent.live_start_offset) &&
-          parentLine >= parent.live_start_line &&
           offsetAdjacent &&
           lineAdjacent &&
           rewrite.prefixDigest ===
             createHash("sha256")
               .update(JSON.stringify([rewrite.kind, parentOffset, parentLine]))
               .digest("hex");
+        // Historical bytes stay local; a verified live generation may begin at
+        // the indexed parent's exact frontier without skipping provider bytes.
+        const separatesLocalHistory =
+          adjacentAntigravityResume &&
+          Number(parent.journal_start_offset) <
+            Number(parent.live_start_offset) &&
+          parentOffset >= Number(parent.live_start_offset) &&
+          parentLine >= parent.live_start_line;
+        let resumesCompletedFrontier = false;
+        if (
+          adjacentAntigravityResume &&
+          !separatesLocalHistory &&
+          parent.current_journal_sequence >= 0
+        ) {
+          const {
+            rows: [last]
+          } = await client.query<{
+            signed_manifest: unknown;
+            content_digest: string;
+          }>(
+            `select signed_manifest, content_digest from conversation_source_segments
+              where artifact_id=$1 and segment_index=$2`,
+            [parent.id, parent.current_journal_sequence]
+          );
+          if (
+            last &&
+            last.content_digest === parent.closure_manifest?.chainHeadDigest
+          ) {
+            const manifest = parseConversationSourceReplicationManifest(
+              last.signed_manifest
+            );
+            const proof = manifest.antigravityCompletedTurn;
+            resumesCompletedFrontier =
+              proof !== undefined &&
+              proof.endOffset === parentOffset &&
+              proof.startOffset >= Number(parent.live_start_offset) &&
+              manifest.endItemCursor === parentLine &&
+              manifest.sourceGenerationId === parent.source_generation_id;
+          }
+        }
+        const adjacentResume =
+          changedScope || separatesLocalHistory || resumesCompletedFrontier;
         if (
           parent.source_kind !== (resumeSourceKind ?? "codex") ||
           parent.source_component_role !== "primary" ||
@@ -1617,7 +1653,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
               offsetRewound ||
-              (!changedScope && !separatesLocalHistory && offsetAdjacent) ||
+              (!adjacentResume && offsetAdjacent) ||
               rewrite.redactedSourceLabel !== undefined
             : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
           !Number.isSafeInteger(rewrite.journalStartLine) ||
@@ -1625,7 +1661,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartLine !== rewrite.liveStartLine ||
               lineRewound ||
-              (!changedScope && !separatesLocalHistory && lineAdjacent)
+              (!adjacentResume && lineAdjacent)
             : rewrite.journalStartLine >= rewrite.liveStartLine) ||
           !Number.isSafeInteger(rewrite.liveStartOffset) ||
           rewrite.liveStartOffset <= 0 ||
@@ -1654,18 +1690,23 @@ export const createConversationSourceJournalRepository = (
             "conversation_source_rewrite_invalid"
           );
         }
-        const cursor = await client.query<{ source_offset: string }>(
-          "select source_offset from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
+        const cursor = await client.query<{
+          source_offset: string;
+          source_line: number;
+        }>(
+          "select source_offset, source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
           [parent.id]
         );
         if (
-          (!captureResume || changedScope || separatesLocalHistory) &&
-          Number(
-            cursor.rows[0]?.source_offset ??
-              (changedScope || separatesLocalHistory
-                ? parent.live_start_offset
-                : NaN)
-          ) !== parentOffset
+          ((!captureResume || adjacentResume) &&
+            Number(
+              cursor.rows[0]?.source_offset ??
+                (changedScope || separatesLocalHistory
+                  ? parent.live_start_offset
+                  : NaN)
+            ) !== parentOffset) ||
+          (resumesCompletedFrontier &&
+            cursor.rows[0]?.source_line !== parentLine)
         )
           throw statusError(
             "Conversation source canonical capture is incomplete",

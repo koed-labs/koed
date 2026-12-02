@@ -623,6 +623,7 @@ export const captureAntigravityTranscript = async ({
     if (pendingHistory && historyAuthorized()) return true;
     if (!artifact) artifact = await registerSource(range.start);
     else if (
+      artifact.closureHash ||
       scopeChanged ||
       separatesLocalHistory ||
       range.start.offset > artifact.providerCursorOffset

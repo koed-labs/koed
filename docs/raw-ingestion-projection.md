@@ -276,6 +276,13 @@ segments without this field retain their original signatures and do not assert
 a completed frontier. Pair compatible origin and receiver builds for the new
 Antigravity proof; other source adapters do not send it.
 
+After a generation is explicitly finalized at that signed completed frontier,
+the next eligible turn can resume in a linked generation without changing the
+Conversation or its recorded Folder. At an adjacent frontier the server requires
+the canonical Capture cursor to have consumed the complete predecessor and
+requires both byte and line positions to match. It does not reopen the signed
+predecessor or add the new bytes to an existing snapshot.
+
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit
 history grant for that surface and Koed home. Appending before the live

@@ -252,6 +252,7 @@ const createFixture = async (surface: "cli" | "app") => {
         _id: string,
         input: {
           sourceGenerationId: string;
+          expectedParentClosureHash: string;
           sourceRewrite: ConversationSourceRewriteFrontier;
         }
       ) =>
@@ -1425,6 +1426,37 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(retained()).toBe(first + next);
         expect(projected()).toEqual(["Before pause", "After pause"]);
+      }));
+
+    it("continues an externally finalized completed journal at the next native turn", () =>
+      fixture(async ({ pass, file, client, retained, projected }) => {
+        const first = line({ index: 0, seconds: 2, text: "Shared turn" });
+        const next = line({
+          index: 1,
+          seconds: 3,
+          text: "Continuing the same Conversation"
+        });
+        await writeFile(file, first);
+        expect(await pass()).toBe(true);
+        const { artifact: previous } =
+          await client.finalizeConversationSourceArtifact();
+        await appendFile(file, next);
+        expect(await pass()).toBe(true);
+        const [parentId, successor] =
+          client.createConversationSourceSuccessorGeneration.mock.calls[0]!;
+        expect(parentId).toBe(previous?.id);
+        expect(successor.expectedParentClosureHash).toBe(previous?.closureHash);
+        expect(successor.sourceRewrite.journalStartOffset).toBe(
+          Buffer.byteLength(first)
+        );
+        expect(
+          client.finalizeConversationSourceArtifact
+        ).toHaveBeenCalledOnce();
+        expect(retained()).toBe(first + next);
+        expect(projected()).toEqual([
+          "Shared turn",
+          "Continuing the same Conversation"
+        ]);
       }));
 
     it("replays the verified segment after Projection failure without appending again", () =>
