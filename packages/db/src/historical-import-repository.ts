@@ -1450,6 +1450,34 @@ const ingestBatchRecord = (
     return { items, source: updated, policy, replayed: false };
   });
 
+export const wakeHistoricalImportForSessionProgress = async (
+  client: Pick<pg.PoolClient, "query">,
+  ownerUserId: string,
+  source: { sessionId: string } | { memoryEventId: string }
+): Promise<void> => {
+  // Send only a wakeup, and only after the caller's transaction commits.
+  await client.query(
+    `select pg_notify('koed_projection_work', 'historical_import_progress')
+      where exists (
+        select 1 from conversation_source_artifacts artifact
+        join historical_import_sources source
+          on source.artifact_id = artifact.id
+         and source.owner_user_id = artifact.owner_user_id
+        where artifact.owner_user_id = $1
+          and artifact.session_id = coalesce($2::uuid, (
+            select event.session_id from memory_events event
+            where event.id = $3::uuid and event.owner_user_id = $1
+          ))
+          and source.state = 'importing'
+      )`,
+    [
+      ownerUserId,
+      "sessionId" in source ? source.sessionId : null,
+      "memoryEventId" in source ? source.memoryEventId : null
+    ]
+  );
+};
+
 const listSourcesNeedingLcmFinalization = async (
   pool: pg.Pool
 ): Promise<

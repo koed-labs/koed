@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
+import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
 import {
   calculateConversationSourceReplicationContentDigest,
   calculateConversationSourceReplicationManifestDigest,
@@ -2486,26 +2487,49 @@ describeDb("journal-backed historical import repository", () => {
       projectedEventId
     );
     expect(embeddable).not.toBeNull();
-    await repo.replaceSourceEmbeddings({
-      source: embeddable!,
-      model: "qwen3-0.6b",
-      dimensions: 1024,
-      version: "qwen3-0.6b",
-      modelArtifactHash: "a".repeat(64),
-      tokenizer: "qwen3-embedding-0.6b-gguf",
-      inputTransform: "qwen3-retrieval-document-v1",
-      pooling: "last",
-      normalization: "l2",
-      chunks: [
-        {
-          vector: Array<number>(1024).fill(0.01),
-          chunkIndex: 0,
-          chunkCount: 1,
-          inputTokenCount: 4,
-          sourceText: "Durable historical memory"
-        }
-      ]
-    });
+    const expectProgressWake = async (write: () => Promise<unknown>) => {
+      const listener = await pool.connect();
+      const notified = vi.fn();
+      try {
+        await listener.query("listen koed_projection_work");
+        listener.on("notification", notified);
+        await write();
+        await vi.waitFor(() => {
+          expect(notified).toHaveBeenCalledWith(
+            expect.objectContaining({
+              channel: "koed_projection_work",
+              payload: "historical_import_progress"
+            })
+          );
+        });
+      } finally {
+        listener.off("notification", notified);
+        await listener.query("unlisten koed_projection_work");
+        listener.release();
+      }
+    };
+    await expectProgressWake(() =>
+      repo.replaceSourceEmbeddings({
+        source: embeddable!,
+        model: "qwen3-0.6b",
+        dimensions: 1024,
+        version: "qwen3-0.6b",
+        modelArtifactHash: "a".repeat(64),
+        tokenizer: "qwen3-embedding-0.6b-gguf",
+        inputTransform: "qwen3-retrieval-document-v1",
+        pooling: "last",
+        normalization: "l2",
+        chunks: [
+          {
+            vector: Array<number>(1024).fill(0.01),
+            chunkIndex: 0,
+            chunkCount: 1,
+            inputTokenCount: 4,
+            sourceText: "Durable historical memory"
+          }
+        ]
+      })
+    );
 
     // Both sources must wait on the sibling's outstanding historical Embedding.
     expect(await lcmCandidates()).toEqual([]);
@@ -2589,13 +2613,32 @@ describeDb("journal-backed historical import repository", () => {
 
     const summary = await repo.createMemoryNode(actor, {
       visibility: "personal",
-      summaryText: "Test historical summary",
-      summaryModel: "codex:test"
+      summaryText: "Pending historical summary"
     });
+    await pool.query("update memory_nodes set session_id = $2 where id = $1", [
+      summary.id,
+      fixture.sessionId
+    ]);
     await pool.query(
       `insert into memory_node_sources (memory_node_id, memory_event_id, source_order)
        values ($1, $2, 0), ($1, $3, 1), ($1, $4, 2)`,
       [summary.id, lcmEvent.id, siblingEvent.id, projectedEventId]
+    );
+    await expectProgressWake(() =>
+      repo.updateLcmNodeSummary({
+        nodeId: summary.id,
+        summaryText: "Test historical summary",
+        summaryModel: "codex:test",
+        summaryPromptVersion: "fixture",
+        summaryTokenEstimate: 4,
+        summaryStructuredJson: {
+          schema_version: LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
+          title: "Historical summary",
+          summary_text: "Test historical summary",
+          lexical_anchors: []
+        },
+        summaryStructuredSchemaVersion: LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION
+      })
     );
 
     await expect(repo.reconcileHistoricalImportCompletion()).resolves.toEqual({

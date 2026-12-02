@@ -899,6 +899,12 @@ a basename-style redacted label, stable fingerprint, and path-free detected
 Project fields. Historical routes are available only in `developer` and
 `local_personal` profiles and require owning User authentication.
 
+When a Personal Session has an importing source, committing an Embedding for
+one of its Memory Events or a Session LCM Summary wakes the existing Projection
+Worker to recheck Historical Import progress. The wakeup contains no Session,
+User, or content data. The Worker still uses the committed Projection,
+Embedding and LCM coverage to decide when the source can complete.
+
 Every historical-import HTTP 409 carries a machine-readable `code`. A rejected
 run or source transition reports one of three codes:
 

@@ -108,7 +108,10 @@ import {
   ownerVisibleApprovalPresentationSql,
   type ConversationPresentationPolicySnapshot
 } from "./conversation-presentation-policy.js";
-import { createHistoricalImportRepository } from "./historical-import-repository.js";
+import {
+  createHistoricalImportRepository,
+  wakeHistoricalImportForSessionProgress
+} from "./historical-import-repository.js";
 import { embeddingTableForDimensions } from "./embedding-coverage.js";
 import { createCollaborationRepository } from "./collaboration-repository.js";
 import { invalidateDerivedMemoryForMemoryEvents } from "./derived-memory-invalidation.js";
@@ -11049,6 +11052,17 @@ export const createMemorySourceRepository = (
           }
         }
 
+        if (
+          hydratedCurrentNode.visibility === "personal" &&
+          hydratedCurrentNode.owner_user_id &&
+          hydratedCurrentNode.session_id
+        ) {
+          await wakeHistoricalImportForSessionProgress(
+            client,
+            hydratedCurrentNode.owner_user_id,
+            { sessionId: hydratedCurrentNode.session_id }
+          );
+        }
         await client.query("commit");
       } catch (error) {
         await client.query("rollback");
@@ -11498,6 +11512,16 @@ export const createMemorySourceRepository = (
           await client.query(
             "select pg_notify('koed_pds_local_sync','embedding_ready')"
           );
+          if (
+            input.source.visibility === "personal" &&
+            input.source.ownerUserId
+          ) {
+            await wakeHistoricalImportForSessionProgress(
+              client,
+              input.source.ownerUserId,
+              { memoryEventId: input.source.sourceId }
+            );
+          }
         }
         await client.query("commit");
         return { ids, inserted: true };
