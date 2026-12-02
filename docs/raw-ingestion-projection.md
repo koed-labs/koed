@@ -253,7 +253,11 @@ the independent `remote_processing` cursor. This path is not a second Capture
 entry point or a Share Grant. Local Historical Import consent does not grant
 hosted replication: the Worker rejects a separate history component or a
 generation that includes a historical prefix before uploading or processing
-its bytes.
+its bytes. If Historical Import registered the main journal first, new
+verified live bytes begin in a separate signed successor generation. This
+keeps imported bytes local without blocking eligible live Capture. The
+successor keeps the original source creation date, so rolling the journal
+forward does not enroll an older Session in Personal Device Sync.
 
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit

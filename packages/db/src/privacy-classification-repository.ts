@@ -881,7 +881,7 @@ export const createPrivacyClassificationRepository = (
                  and candidate.source_component_id='main'
                  and candidate.source_component_role='primary'
                  and candidate.lifecycle='finalized'
-               order by candidate.source_created_at desc, candidate.id desc
+               order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
                limit 1
             ))
         )
@@ -1344,7 +1344,7 @@ export const createPrivacyClassificationRepository = (
                      and supported.artifact_format=candidate.artifact_format
                      and supported.artifact_format_version=candidate.artifact_format_version
                 )
-              order by candidate.source_created_at desc, candidate.id desc
+              order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
               limit 1
            ) artifact on true
            join lateral (
@@ -1462,7 +1462,7 @@ export const createPrivacyClassificationRepository = (
                      and candidate.source_component_id='main'
                      and candidate.source_component_role='primary'
                      and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.id desc
+                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
                    limit 1
                 ))
             )
@@ -2180,7 +2180,7 @@ export const createPrivacyClassificationRepository = (
                      and candidate.source_component_id='main'
                      and candidate.source_component_role='primary'
                      and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.id desc
+                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
                    limit 1
                 ))
               )
@@ -2577,7 +2577,7 @@ export const createPrivacyClassificationRepository = (
                      and candidate.source_component_id='main'
                      and candidate.source_component_role='primary'
                      and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.id desc
+                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
                    limit 1
                 ))
             )

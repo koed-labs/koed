@@ -903,7 +903,7 @@ describe("privacy classification repository", () => {
     expect(artifactSql).toContain("candidate.source_component_role='primary'");
     expect(artifactSql).toContain("candidate.lifecycle='finalized'");
     expect(artifactSql).toContain(
-      "order by candidate.source_created_at desc, candidate.id desc"
+      "order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc"
     );
   });
 

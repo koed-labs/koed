@@ -406,6 +406,14 @@ const assertSignedSegmentMetadata = (input: {
   }
 };
 
+const schedulesPersonalReplication = (row: ArtifactRow): boolean =>
+  row.replica_role === "origin_local" &&
+  (!findAntigravitySourceAdapter(row.source_kind) ||
+    (row.source_component_id === "main" &&
+      row.source_component_role === "primary" &&
+      Number(row.journal_start_offset) === Number(row.live_start_offset) &&
+      row.journal_start_line === row.live_start_line));
+
 const mapArtifact = (row: ArtifactRow): ConversationSourceArtifactRecord => ({
   id: row.id,
   ownerUserId: row.owner_user_id,
@@ -1090,7 +1098,7 @@ const ensureConversationSourceArtifactWithClient = async (
     }
     throw statusError("Conversation source identity conflict", 409);
   }
-  if (row.replica_role === "origin_local") {
+  if (schedulesPersonalReplication(row)) {
     const registration = await client.query(
       `insert into conversation_source_replication_outbox (
          owner_user_id, artifact_id, operation_kind, segment_id,
@@ -1572,6 +1580,21 @@ export const createConversationSourceJournalRepository = (
         const lineRewound = rewrite.journalStartLine < parentLine;
         const offsetAdjacent = rewrite.journalStartOffset === parentOffset;
         const lineAdjacent = rewrite.journalStartLine === parentLine;
+        // Historical bytes stay local; a verified live generation may begin at
+        // the indexed parent's exact frontier without skipping provider bytes.
+        const separatesLocalHistory =
+          antigravity !== undefined &&
+          scope === undefined &&
+          Number(parent.journal_start_offset) <
+            Number(parent.live_start_offset) &&
+          parentOffset >= Number(parent.live_start_offset) &&
+          parentLine >= parent.live_start_line &&
+          offsetAdjacent &&
+          lineAdjacent &&
+          rewrite.prefixDigest ===
+            createHash("sha256")
+              .update(JSON.stringify([rewrite.kind, parentOffset, parentLine]))
+              .digest("hex");
         if (
           parent.source_kind !== (resumeSourceKind ?? "codex") ||
           parent.source_component_role !== "primary" ||
@@ -1594,7 +1617,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
               offsetRewound ||
-              (!changedScope && offsetAdjacent) ||
+              (!changedScope && !separatesLocalHistory && offsetAdjacent) ||
               rewrite.redactedSourceLabel !== undefined
             : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
           !Number.isSafeInteger(rewrite.journalStartLine) ||
@@ -1602,7 +1625,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartLine !== rewrite.liveStartLine ||
               lineRewound ||
-              (!changedScope && lineAdjacent)
+              (!changedScope && !separatesLocalHistory && lineAdjacent)
             : rewrite.journalStartLine >= rewrite.liveStartLine) ||
           !Number.isSafeInteger(rewrite.liveStartOffset) ||
           rewrite.liveStartOffset <= 0 ||
@@ -1636,10 +1659,12 @@ export const createConversationSourceJournalRepository = (
           [parent.id]
         );
         if (
-          (!captureResume || changedScope) &&
+          (!captureResume || changedScope || separatesLocalHistory) &&
           Number(
             cursor.rows[0]?.source_offset ??
-              (changedScope ? parent.live_start_offset : NaN)
+              (changedScope || separatesLocalHistory
+                ? parent.live_start_offset
+                : NaN)
           ) !== parentOffset
         )
           throw statusError(
@@ -1739,7 +1764,9 @@ export const createConversationSourceJournalRepository = (
           currentSourceLength:
             input.sourceRewrite?.currentSourceLength ??
             Number(parent.provider_cursor_offset),
-          sourceCreatedAt: input.sourceCreatedAt,
+          sourceCreatedAt: findAntigravitySourceAdapter(parent.source_kind)
+            ? parent.source_created_at.toISOString()
+            : input.sourceCreatedAt,
           sourceModifiedAt: parent.source_modified_at?.toISOString(),
           storageProvider: input.storageProvider,
           storagePrefix: input.storagePrefix,
@@ -2053,8 +2080,9 @@ export const createConversationSourceJournalRepository = (
           input.sourceModifiedAt ?? null
         ]
       );
-      await client.query(
-        `insert into conversation_source_replication_outbox (
+      if (schedulesPersonalReplication(artifactRow)) {
+        await client.query(
+          `insert into conversation_source_replication_outbox (
            owner_user_id, artifact_id, operation_kind, segment_id,
            target_upstream_id, mode
          )
@@ -2072,14 +2100,15 @@ export const createConversationSourceJournalRepository = (
                  and artifact.source_created_at >= policy.effective_from
             )
          on conflict do nothing`,
-        [actor.userId, input.artifactId, segmentRow.id]
-      );
-      await notifyConversationSourceReplication(
-        client,
-        "upload",
-        nextArtifact.rows[0]!.source_generation_id,
-        nextArtifact.rows[0]!.logical_source_id
-      );
+          [actor.userId, input.artifactId, segmentRow.id]
+        );
+        await notifyConversationSourceReplication(
+          client,
+          "upload",
+          nextArtifact.rows[0]!.source_generation_id,
+          nextArtifact.rows[0]!.logical_source_id
+        );
+      }
       await client.query("commit");
       return {
         artifact: mapArtifact(nextArtifact.rows[0]!),
@@ -2265,7 +2294,7 @@ export const createConversationSourceJournalRepository = (
           "conversation_source_closure_conflict"
         );
       }
-      if (artifact.replica_role === "origin_local") {
+      if (schedulesPersonalReplication(artifact)) {
         await client.query(
           `insert into conversation_source_replication_outbox (
              owner_user_id, artifact_id, operation_kind, segment_id,

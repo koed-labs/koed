@@ -238,10 +238,12 @@ export const createAntigravityHistoricalProviderAdapter = ({
       let workspacePaths: readonly string[] | undefined;
       let fingerprint = antigravitySourceFingerprint(source, id, cwd);
       const main = await getAntigravitySourceArtifact(client, id, source);
+      const origin = main
+        ? await getAntigravitySourceArtifact(client, id, source, {
+            earliestJournalStart: true
+          })
+        : null;
       if (main && main.sourceFingerprint !== fingerprint) {
-        const origin = await getAntigravitySourceArtifact(client, id, source, {
-          earliestJournalStart: true
-        });
         const recorded = origin?.antigravityCaptureScope;
         if (!recorded || origin?.sessionId !== main.sessionId)
           return result(
@@ -266,13 +268,15 @@ export const createAntigravityHistoricalProviderAdapter = ({
       }
       // Keep the immutable live journal and its consumer cursor untouched.
       const backfill = Boolean(
-        main && main.journalStartOffset === main.liveStartOffset
+        main &&
+        main.journalStartOffset === main.liveStartOffset &&
+        (!origin || origin.journalStartOffset === origin.liveStartOffset)
       );
       let artifact = backfill
         ? await getAntigravitySourceArtifact(client, id, source, {
             sourceComponentId: antigravityHistoricalSourceComponent
           })
-        : main;
+        : (origin ?? main);
       if (
         artifact &&
         (artifact.sourceFingerprint !== fingerprint ||
@@ -337,11 +341,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
               "antigravity_historical_source_identity_changed"
             );
           if (!artifact && selection.frontierLine < 0) {
-            const earliest = backfill
-              ? await getAntigravitySourceArtifact(client, id, source, {
-                  earliestJournalStart: true
-                })
-              : null;
+            const earliest = backfill ? origin : null;
             if (
               backfill &&
               (!earliest || earliest.sessionId !== main?.sessionId)

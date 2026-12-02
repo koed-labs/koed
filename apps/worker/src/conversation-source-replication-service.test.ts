@@ -296,9 +296,14 @@ describe("conversation source replication materialization", () => {
       range: "live"
     },
     ...antigravitySourceAdapters.flatMap((source) =>
-      (["live", "historical-prefix", "history-component"] as const).map(
-        (range) => ({ ...source, range })
-      )
+      (
+        [
+          "live",
+          "live-successor",
+          "historical-prefix",
+          "history-component"
+        ] as const
+      ).map((range) => ({ ...source, range }))
     )
   ] as const)(
     "materializes eligible $sourceKind replicas with a $range range",
@@ -309,6 +314,17 @@ describe("conversation source replication materialization", () => {
       const sourceGenerationId = randomUUID();
       const keys = generateConversationSourceReplicationOriginKeyPair();
       const timestamp = "2026-07-27T03:00:00.000Z";
+      const liveOnly = range === "live" || range === "live-successor";
+      const startOffset = range === "live-successor" ? 512 : 0;
+      const startLine = range === "live-successor" ? 5 : 0;
+      const priorGenerationClosure =
+        range === "live-successor"
+          ? {
+              sourceGenerationId: randomUUID(),
+              contentDigest: digest(Buffer.from("local historical generation")),
+              closedAt: timestamp
+            }
+          : null;
       const records =
         source.sourceKind !== "codex"
           ? [
@@ -402,16 +418,16 @@ describe("conversation source replication materialization", () => {
           sourceGenerationId,
           originKeyId: keys.originKeyId,
           segmentIndex: 0,
-          startByteCursor: 0,
-          endByteCursor: bytes.byteLength,
-          startItemCursor: 0,
-          endItemCursor: records.length,
+          startByteCursor: startOffset,
+          endByteCursor: startOffset + bytes.byteLength,
+          startItemCursor: startLine,
+          endItemCursor: startLine + records.length,
           previousContentDigest: null,
           plaintextDigest,
           sourceFormat: source.artifactFormat,
           adapterVersion: source.sourceAdapterVersion,
           sourceCreatedAt: timestamp,
-          priorGenerationClosure: null
+          priorGenerationClosure
         },
         keys.privateKey
       );
@@ -449,20 +465,21 @@ describe("conversation source replication materialization", () => {
         replicaRole: "hosted_personal",
         externalSessionId: "replicated-thread",
         sourceFingerprint: digest(Buffer.from("replicated-thread")),
-        journalStartOffset: 0,
-        journalStartLine: 0,
-        liveStartOffset: range === "live" ? 0 : bytes.indexOf(10) + 1,
-        liveStartLine: range === "live" ? 0 : 1,
+        journalStartOffset: startOffset,
+        journalStartLine: startLine,
+        liveStartOffset: liveOnly ? startOffset : bytes.indexOf(10) + 1,
+        liveStartLine: liveOnly ? startLine : 1,
+        priorGenerationClosure,
         lifecycle: "active"
       } as ConversationSourceArtifactRecord;
       const segment = {
         id: randomUUID(),
         artifactId: artifact.id,
         segmentIndex: 0,
-        sourceStartOffset: 0,
-        sourceEndOffset: bytes.byteLength,
-        sourceStartLine: 0,
-        sourceEndLine: records.length,
+        sourceStartOffset: startOffset,
+        sourceEndOffset: startOffset + bytes.byteLength,
+        sourceStartLine: startLine,
+        sourceEndLine: startLine + records.length,
         plaintextDigest,
         ciphertextDigest: null,
         plaintextSize: bytes.byteLength,
@@ -508,7 +525,7 @@ describe("conversation source replication materialization", () => {
           .mockImplementation(({ direction }) =>
             Promise.resolve(
               direction === "materialize" ||
-                (range !== "live" && direction === "upload")
+                (!liveOnly && direction === "upload")
                 ? [{ userId: ownerUserId }]
                 : []
             )
@@ -557,7 +574,7 @@ describe("conversation source replication materialization", () => {
         }
       });
 
-      if (range !== "live") {
+      if (!liveOnly) {
         await expect(service.processOnce()).resolves.toEqual({
           uploaded: 0,
           restored: 0,
@@ -636,9 +653,9 @@ describe("conversation source replication materialization", () => {
         expect.objectContaining({
           artifactId: artifact.id,
           consumerKind: "remote_processing",
-          expectedSourceOffset: 0,
-          sourceOffset: bytes.byteLength,
-          sourceLine: records.length,
+          expectedSourceOffset: startOffset,
+          sourceOffset: startOffset + bytes.byteLength,
+          sourceLine: startLine + records.length,
           segmentIndex: 0,
           lastVerifiedDigest: plaintextDigest
         })

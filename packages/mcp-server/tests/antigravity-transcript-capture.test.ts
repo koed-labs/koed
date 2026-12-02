@@ -690,6 +690,64 @@ describe.skipIf(process.platform === "win32")(
             );
             capture.historyAuthorized = false;
             await pass(completeBytes);
+            const historyArtifactId = result.selection.artifactId;
+            const liveArtifact = (
+              await client.lookupConversationSourceArtifact()
+            ).artifact;
+            expect(liveArtifact).toMatchObject({
+              journalStartOffset: olderBytes,
+              liveStartOffset: olderBytes,
+              providerCursorOffset: completeBytes
+            });
+            expect(liveArtifact.id).not.toBe(historyArtifactId);
+            expect(
+              client.appendConversationSourceSegment.mock.calls.filter(
+                ([id]) => id === liveArtifact.id
+              )
+            ).toEqual([
+              [
+                liveArtifact.id,
+                expect.objectContaining({
+                  bytesBase64: Buffer.from(newer).toString("base64")
+                })
+              ]
+            ]);
+            expect(
+              (
+                await client.lookupConversationSourceArtifact({
+                  ...(alreadyCaptured
+                    ? { sourceComponentId: "history" }
+                    : { earliestJournalStart: true })
+                })
+              ).artifact.id
+            ).toBe(historyArtifactId);
+            if (!alreadyCaptured) {
+              expect(
+                client.createConversationSourceSuccessorGeneration
+              ).toHaveBeenCalledOnce();
+              const [parentId, input] =
+                client.createConversationSourceSuccessorGeneration.mock
+                  .calls[0]!;
+              expect(parentId).toBe(historyArtifactId);
+              expect(input.sourceRewrite).toMatchObject({
+                journalStartOffset: olderBytes,
+                liveStartOffset: olderBytes
+              });
+            }
+            currentGrant = consentId;
+            const [rescan] = adapter.selectCandidates([candidate!], new Date());
+            const resumed = await adapter.processNextBatch({
+              candidate,
+              selection: rescan!,
+              runId
+            });
+            expect(resumed).toMatchObject({
+              state: "completed",
+              selection: { artifactId: historyArtifactId }
+            });
+            expect(
+              historical.ingestHistoricalImportBatch
+            ).toHaveBeenCalledOnce();
             expect(retained()).toBe(
               alreadyCaptured
                 ? newer + older + olderReply

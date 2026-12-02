@@ -386,6 +386,9 @@ export const captureAntigravityTranscript = async ({
         )
       : current.sourceFingerprint) === fingerprint;
   const scopeChanged = Boolean(artifact && !matchesScope(artifact));
+  const separatesLocalHistory = Boolean(
+    artifact && artifact.journalStartOffset < artifact.liveStartOffset
+  );
   const pendingHistory =
     artifact && artifact.providerCursorOffset < artifact.liveStartOffset
       ? artifact
@@ -621,6 +624,7 @@ export const captureAntigravityTranscript = async ({
     if (!artifact) artifact = await registerSource(range.start);
     else if (
       scopeChanged ||
+      separatesLocalHistory ||
       range.start.offset > artifact.providerCursorOffset
     ) {
       if (!artifact.closureHash) {

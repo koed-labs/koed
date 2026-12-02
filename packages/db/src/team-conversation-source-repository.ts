@@ -358,7 +358,7 @@ const authorizedAccessFromSql = `
               and sibling.id <> candidate.id
          )
        )
-     order by candidate.source_created_at desc, candidate.id desc
+     order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
      limit 1
   ) artifact on true
   join teams team on team.id = source_grant.team_id
@@ -596,7 +596,7 @@ export const createTeamConversationSourceRepository = (
                    and sibling.id <> candidate.id
               )
             )
-          order by source_created_at desc, id desc
+          order by source_created_at desc, created_at desc, id desc
           limit 1
           for share`,
         [actor.userId, parentRow.local_session_id]

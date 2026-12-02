@@ -173,6 +173,7 @@ const createJournalFixture = async (
     aiClient?: "codex" | "pi";
     antigravity?: AntigravitySourceAdapter;
     legacyCaptureScope?: boolean;
+    historicalOnly?: boolean;
   }
 ): Promise<JournalFixture> => {
   const externalSessionId =
@@ -226,8 +227,9 @@ const createJournalFixture = async (
       artifactFormatVersion: 1,
       journalStartOffset: 0,
       journalStartLine: 0,
-      liveStartOffset: input.antigravity ? 0 : frontier,
-      liveStartLine: input.antigravity ? 0 : 2,
+      liveStartOffset:
+        input.antigravity && !input.historicalOnly ? 0 : frontier,
+      liveStartLine: input.antigravity && !input.historicalOnly ? 0 : 2,
       currentSourceLength: sourceLength,
       storageProvider: "test",
       storagePrefix: `artifact-${externalSessionId}`,
@@ -318,32 +320,59 @@ describeDb("journal-backed historical import repository", () => {
     {
       journalStartOffset: 128,
       antigravity: antigravityCliSourceAdapter,
+      historicalOnly: true
+    },
+    {
+      journalStartOffset: 128,
+      antigravity: antigravityAppSourceAdapter,
+      historicalOnly: true
+    },
+    {
+      journalStartOffset: 128,
+      antigravity: antigravityCliSourceAdapter,
       legacyCaptureScope: true
     }
   ])(
-    "creates a rewrite at byte $journalStartOffset without replacing its signed predecessor or Captured Session ($antigravity.sourceRuntime)",
-    async ({ journalStartOffset, antigravity, legacyCaptureScope }) => {
+    "creates a rewrite at byte $journalStartOffset without replacing its signed predecessor or Captured Session ($antigravity.sourceRuntime, history-only parent: $historicalOnly)",
+    async ({
+      journalStartOffset,
+      antigravity,
+      legacyCaptureScope,
+      historicalOnly
+    }) => {
       const piResume = journalStartOffset === 256;
       const repo = createMemorySourceRepository(pool);
       const owner = await repo.createUser({
         email: `rewrite-${randomUUID()}@example.com`
       });
+      const actor = { userId: owner.id };
+      const eligibleForSync = antigravity === antigravityCliSourceAdapter;
+      if (historicalOnly)
+        await repo.upsertPersonalSourceReplicationPolicy(actor, {
+          enabled: true,
+          targetUpstreamId: "fixture-hosted",
+          mode: "hosted_personal",
+          effectiveFrom: eligibleForSync
+            ? "2026-06-01T00:00:00.000Z"
+            : "2026-07-02T00:00:00.000Z"
+        });
       const fixture = await createJournalFixture(repo, {
         ownerId: owner.id,
         aiClient: piResume ? "pi" : "codex",
         antigravity,
-        legacyCaptureScope
+        legacyCaptureScope,
+        historicalOnly
       });
-      const actor = { userId: owner.id };
-      await repo.advanceConversationSourceConsumerCursor(actor, {
-        artifactId: fixture.artifactId,
-        consumerKind: "canonical_live",
-        expectedSourceOffset: antigravity ? 0 : fixture.frontier,
-        sourceOffset: fixture.frontier,
-        sourceLine: 2,
-        segmentIndex: fixture.segmentIndex,
-        lastVerifiedDigest: fixture.segmentDigest
-      });
+      if (!historicalOnly)
+        await repo.advanceConversationSourceConsumerCursor(actor, {
+          artifactId: fixture.artifactId,
+          consumerKind: "canonical_live",
+          expectedSourceOffset: antigravity ? 0 : fixture.frontier,
+          sourceOffset: fixture.frontier,
+          sourceLine: 2,
+          segmentIndex: fixture.segmentIndex,
+          lastVerifiedDigest: fixture.segmentDigest
+        });
       const parent = (
         await repo.finalizeConversationSourceArtifact(actor, {
           artifactId: fixture.artifactId,
@@ -395,7 +424,11 @@ describeDb("journal-backed historical import repository", () => {
         prefixDigest: digest("verified rewritten prefix"),
         currentSourceLength: 256
       };
-      if (antigravity) {
+      if (historicalOnly) {
+        sourceRewrite.prefixDigest = digest(
+          JSON.stringify([sourceRewrite.kind, journalStartOffset, 2])
+        );
+      } else if (antigravity) {
         const scope =
           antigravity === antigravityAppSourceAdapter
             ? { cwd: null }
@@ -440,7 +473,12 @@ describeDb("journal-backed historical import repository", () => {
         liveStartOffset: sourceRewrite.liveStartOffset,
         liveStartLine: sourceRewrite.liveStartLine,
         ...(antigravity
-          ? { antigravityCaptureScope: sourceRewrite.antigravityCaptureScope }
+          ? {
+              antigravityCaptureScope:
+                sourceRewrite.antigravityCaptureScope ??
+                parent.antigravityCaptureScope,
+              sourceCreatedAt: parent.sourceCreatedAt
+            }
           : {}),
         priorGenerationClosure: {
           sourceGenerationId: parent.sourceGenerationId,
@@ -519,13 +557,32 @@ describeDb("journal-backed historical import repository", () => {
         });
         expect(childSegment.artifact).toMatchObject({
           providerCursorOffset: journalStartOffset + 16,
-          antigravityCaptureScope: sourceRewrite.antigravityCaptureScope,
+          antigravityCaptureScope:
+            sourceRewrite.antigravityCaptureScope ??
+            parent.antigravityCaptureScope,
           sourceFingerprint: parent.sourceFingerprint
         });
         expect(
           (await repo.getConversationSourceArtifact(actor, parent.id))
             ?.closureHash
         ).toBe(parent.closureHash);
+        if (historicalOnly) {
+          const outbox = await pool.query(
+            `select artifact_id, operation_kind
+               from conversation_source_replication_outbox
+              where owner_user_id = $1
+              order by operation_kind::text`,
+            [owner.id]
+          );
+          expect(outbox.rows).toEqual(
+            eligibleForSync
+              ? [
+                  { artifact_id: child.id, operation_kind: "registration" },
+                  { artifact_id: child.id, operation_kind: "segment" }
+                ]
+              : []
+          );
+        }
       }
       await expect(
         repo.createConversationSourceSuccessorGeneration(actor, {
