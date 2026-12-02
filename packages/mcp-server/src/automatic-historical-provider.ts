@@ -203,6 +203,11 @@ export const isHistoricalRunClosed = (error: unknown): boolean =>
   error.status === 409 &&
   errorCode(error) === "historical_import_run_not_found";
 
+export const isHistoricalSourceFrontierConflict = (error: unknown): boolean =>
+  error instanceof MemoryApiError &&
+  error.status === 409 &&
+  errorCode(error) === "historical_import_frontier_conflict";
+
 export const createHistoricalSourceInOpenRun = async (
   client: MemoryApiClient,
   runId: string | undefined,
@@ -274,6 +279,7 @@ export const skipAutomaticHistoricalSource = async (
   source: { id: string; state: string },
   failureReason: string
 ): Promise<void> => {
+  if (source.state === "completed" || source.state === "skipped") return;
   if (source.state === "importing") {
     await client.transitionHistoricalImportSource(source.id, {
       expectedState: "importing",
@@ -282,8 +288,9 @@ export const skipAutomaticHistoricalSource = async (
     });
   }
   await client.transitionHistoricalImportSource(source.id, {
-    expectedState: "failed",
-    state: "skipped"
+    expectedState: source.state === "importing" ? "failed" : source.state,
+    state: "skipped",
+    failureReason
   });
 };
 

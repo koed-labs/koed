@@ -27,6 +27,7 @@ import {
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
+import * as codexJournal from "../src/codex-transcript-journal.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
   createClaudeHistoricalProviderAdapter,
@@ -295,30 +296,37 @@ describe("automatic historical ingestion selection", () => {
       client: {} as MemoryApiClient
     });
 
-    const ids = adapter
-      .selectCandidates(
-        [
-          candidate({ id: "quiet", latestActivityAt: "2026-08-10T00:00:00Z" }),
-          candidate({ id: "recent", latestActivityAt: "2026-08-15T00:00:00Z" }),
-          // Parent outside the window, kept alive by its subagent.
-          candidate({ id: "parent", latestActivityAt: "2026-07-01T00:00:00Z" }),
-          subagentCandidate({
-            id: "busy-child",
-            parent: "parent",
-            latestActivityAt: "2026-08-16T00:00:00Z"
-          }),
-          // Its parent is not a candidate, so it stands on its own.
-          subagentCandidate({
-            id: "orphan",
-            parent: "missing",
-            latestActivityAt: "2026-08-12T00:00:00Z"
-          })
-        ],
-        now
-      )
-      .map((entry) => entry.candidateId);
+    const selected = adapter.selectCandidates(
+      [
+        candidate({ id: "quiet", latestActivityAt: "2026-08-10T00:00:00Z" }),
+        candidate({ id: "recent", latestActivityAt: "2026-08-15T00:00:00Z" }),
+        // Parent outside the window, kept alive by its subagent.
+        candidate({ id: "parent", latestActivityAt: "2026-07-01T00:00:00Z" }),
+        subagentCandidate({
+          id: "busy-child",
+          parent: "parent",
+          latestActivityAt: "2026-08-16T00:00:00Z"
+        }),
+        // Its parent is not a candidate, so it stands on its own.
+        subagentCandidate({
+          id: "orphan",
+          parent: "missing",
+          latestActivityAt: "2026-08-12T00:00:00Z"
+        })
+      ],
+      now
+    );
 
-    expect(ids).toEqual(["parent", "busy-child", "recent", "orphan", "quiet"]);
+    expect(selected.map((entry) => entry.candidateId)).toEqual([
+      "parent",
+      "busy-child",
+      "recent",
+      "orphan",
+      "quiet"
+    ]);
+    expect(
+      selected.slice(0, 2).map((entry) => entry.conversationActivityAt)
+    ).toEqual(["2026-08-16T00:00:00Z", "2026-08-16T00:00:00Z"]);
   });
 
   it("breaks equal-activity ties by stable Conversation identity", () => {
@@ -730,6 +738,228 @@ describe("historical pass error codes", () => {
 });
 
 describe("provider-neutral historical batch scheduling", () => {
+  it("restores the priority of a saved Codex family without changing its import range", async () => {
+    const koedHome = temporaryDirectory();
+    const batchScheduler = createHistoricalBatchScheduler();
+    const parent = candidate({
+      id: "parent",
+      latestActivityAt: "2026-11-10T00:00:00.000Z"
+    });
+    const child = candidate({
+      id: "child",
+      latestActivityAt: "2026-11-30T00:00:00.000Z"
+    });
+    child.context.threadKind = "subagent";
+    child.context.parentThreadId = parent.sourceSessionId;
+    child.frontierOffset += 50;
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+    const saved = adapter
+      .selectCandidates([parent, child], new Date("2026-12-01T00:00:00.000Z"))
+      .map(({ conversationActivityAt: _priority, ...selection }) => selection);
+    mkdirSync(path.join(koedHome, "state"));
+    writeFileSync(
+      path.join(koedHome, "state", "codex-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        selectionFrozen: true,
+        selections: saved
+      })
+    );
+    const processed: string[] = [];
+    const processNextBatch: HistoricalProviderAdapter<unknown>["processNextBatch"] =
+      async ({ selection }) => {
+        processed.push(selection.candidateId);
+        return { state: "completed", selection };
+      };
+    const codex = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, processNextBatch },
+      koedHome,
+      retryMs: 60_000,
+      batchScheduler
+    });
+    const pi = startHistoricalIngestionCoordinator({
+      koedHome,
+      retryMs: 60_000,
+      batchScheduler,
+      adapter: {
+        aiClient: "pi",
+        candidateId: (id: string) => id,
+        selectCandidates: () => [
+          {
+            aiClient: "pi",
+            candidateId: "pi",
+            latestActivityAt: "2026-11-20T00:00:00.000Z",
+            frontierOffset: 10,
+            frontierLine: 1
+          }
+        ],
+        processNextBatch
+      }
+    });
+    try {
+      expect(codex.snapshot().selections).toEqual(
+        saved.map((selection) => ({
+          ...selection,
+          conversationActivityAt: child.latestActivityAt
+        }))
+      );
+      codex.offerCandidates([parent, child]);
+      pi.offerCandidates(["pi"]);
+      await vi.waitFor(() =>
+        expect(processed).toEqual(["parent", "child", "pi"])
+      );
+    } finally {
+      await Promise.all([codex.stop(), pi.stop()]);
+    }
+  });
+
+  it.each([true, false])(
+    "orders resumed work when discovery finishes within the startup window: %s",
+    async (withinWindow) => {
+      const koedHome = temporaryDirectory();
+      const batchScheduler = createHistoricalBatchScheduler(
+        withinWindow ? 1000 : 20
+      );
+      const processed: string[] = [];
+      const selection = (
+        aiClient: string,
+        latestActivityAt: string
+      ): HistoricalCandidateSelection => ({
+        aiClient,
+        candidateId: aiClient,
+        latestActivityAt,
+        frontierOffset: 10,
+        frontierLine: 1
+      });
+      const saved = selection("pi", "2026-08-17T00:00:00.000Z");
+      mkdirSync(path.join(koedHome, "state"));
+      writeFileSync(
+        path.join(koedHome, "state", "pi-historical-ingestion.json"),
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          selections: [saved]
+        })
+      );
+      let rediscover!: (ids: string[]) => void;
+      const discovery = new Promise<string[]>((resolve) => {
+        rediscover = resolve;
+      });
+      const start = (
+        frozen: HistoricalCandidateSelection,
+        discoverCandidates?: () => Promise<string[]>
+      ) =>
+        startHistoricalIngestionCoordinator({
+          koedHome,
+          retryMs: 60_000,
+          batchScheduler,
+          adapter: {
+            aiClient: frozen.aiClient,
+            discoverCandidates,
+            candidateId: (id: string) => id,
+            selectCandidates: () => [frozen],
+            async processNextBatch({ candidate, selection }) {
+              if (!candidate) return { state: "waiting", selection };
+              processed.push(candidate);
+              return { state: "completed", selection };
+            }
+          }
+        });
+      const pi = start(saved, () => discovery);
+      const codex = start(selection("codex", "2026-08-16T00:00:00.000Z"));
+      try {
+        codex.offerCandidates(["codex"]);
+        if (withinWindow) {
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          expect(processed).toEqual([]);
+        } else {
+          await vi.waitFor(() =>
+            expect(pi.snapshot().progress?.lastBatchState).toBe("waiting")
+          );
+          await vi.waitFor(() => expect(processed).toEqual(["codex"]));
+        }
+        rediscover(["pi"]);
+        await vi.waitFor(() =>
+          expect(processed).toEqual(
+            withinWindow ? ["pi", "codex"] : ["codex", "pi"]
+          )
+        );
+      } finally {
+        rediscover([]);
+        await Promise.all([pi.stop(), codex.stop()]);
+      }
+    }
+  );
+
+  it("imports the newest ready Conversation across providers at batch boundaries", async () => {
+    const batchScheduler = createHistoricalBatchScheduler();
+    const koedHome = temporaryDirectory();
+    const processed: string[] = [];
+    const start = (aiClient: string) =>
+      startHistoricalIngestionCoordinator({
+        koedHome,
+        batchScheduler,
+        retryMs: 60_000,
+        adapter: {
+          aiClient,
+          candidateId: (activity: string) => activity,
+          selectCandidates: (activities) =>
+            activities.map((activity) => ({
+              aiClient,
+              candidateId: activity,
+              latestActivityAt: activity,
+              frontierOffset: 10,
+              frontierLine: 1
+            })),
+          async processNextBatch({ selection }) {
+            processed.push(`${aiClient}:${selection.candidateId.slice(8, 10)}`);
+            return {
+              state: processed.length === 1 ? "progress" : "completed",
+              selection
+            };
+          }
+        }
+      });
+    const claude = start("claude");
+    const codex = start("codex");
+    const pi = start("pi");
+    try {
+      pi.offerCandidates(["2026-08-12T00:00:00.000Z"]);
+      claude.offerCandidates(["2026-08-14T00:00:00.000Z"]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(processed).toEqual([]);
+      codex.offerCandidates([
+        "2026-08-15T00:00:00.000Z",
+        "2026-08-13T00:00:00.000Z"
+      ]);
+      await vi.waitFor(() =>
+        expect(processed).toEqual([
+          "codex:15",
+          "codex:15",
+          "claude:14",
+          "codex:13",
+          "pi:12"
+        ])
+      );
+    } finally {
+      await Promise.all([claude.stop(), codex.stop(), pi.stop()]);
+    }
+  });
+
+  it("starts ready work after the bounded startup discovery window", async () => {
+    const scheduler = createHistoricalBatchScheduler(20);
+    const finishDiscovery = scheduler.waitForDiscovery?.();
+    try {
+      await expect(scheduler.runExclusive(async () => "ready")).resolves.toBe(
+        "ready"
+      );
+    } finally {
+      finishDiscovery?.();
+    }
+  });
+
   it("does not start a queued batch after stop", async () => {
     const scheduler = createHistoricalBatchScheduler();
     let release!: () => void;
@@ -763,8 +993,8 @@ describe("provider-neutral historical batch scheduling", () => {
       koedHome: temporaryDirectory(),
       retryMs: 60_000,
       batchScheduler: {
-        runExclusive(operation) {
-          const result = scheduler.runExclusive(operation);
+        runExclusive(operation, options) {
+          const result = scheduler.runExclusive(operation, options);
           queued();
           return result;
         }
@@ -772,9 +1002,9 @@ describe("provider-neutral historical batch scheduling", () => {
     });
     coordinator.offerCandidates([{ id: "queued" }]);
     await queuedSignal;
-    const stopping = coordinator.stop();
+    await coordinator.stop();
     release();
-    await Promise.all([first, stopping]);
+    await first;
     expect(processed).toEqual([]);
     expect(coordinator.snapshot().selections[0]?.terminalState).toBeUndefined();
   });
@@ -1445,6 +1675,10 @@ class FakeHistoricalSourceClient {
   ): void {
     this.sourcesByArtifact.set(artifactId, source);
     this.sourcesById.set(source.id as string, source);
+    this.seedJournal(artifactId, segments);
+  }
+
+  seedJournal(artifactId: string, segments: Buffer[]): void {
     let offset = 0;
     this.segmentsByArtifact.set(
       artifactId,
@@ -1562,6 +1796,298 @@ class FakeHistoricalSourceClient {
     return { source };
   }
 }
+
+describe("restarting Codex historical import between journal pages", () => {
+  it("lets Pi import while a newer Codex prefix cannot append a complete record", async () => {
+    const koedHome = temporaryDirectory();
+    const batchScheduler = createHistoricalBatchScheduler();
+    const latestActivityAt = "2026-08-17T00:00:00.000Z";
+    const client = new FakeHistoricalSourceClient();
+    const journal = vi
+      .spyOn(codexJournal, "journalCodexHistoricalPrefix")
+      .mockResolvedValue({
+        artifact: {
+          id: "partial-journal",
+          liveStartOffset: 100,
+          liveStartLine: 2,
+          providerCursorOffset: 40
+        } as codexJournal.ConversationSourceArtifact,
+        providerOffsetBefore: 40
+      });
+    const codex = startHistoricalIngestionCoordinator({
+      koedHome,
+      batchScheduler,
+      retryMs: 60_000,
+      now: () => new Date(latestActivityAt),
+      adapter: createCodexHistoricalProviderAdapter({
+        client: client as unknown as MemoryApiClient
+      })
+    });
+    const importPi: HistoricalProviderAdapter<string>["processNextBatch"] =
+      async ({ selection }) => ({ state: "completed", selection });
+    const pi = startHistoricalIngestionCoordinator({
+      koedHome,
+      batchScheduler,
+      retryMs: 60_000,
+      adapter: {
+        aiClient: "pi",
+        candidateId: (id: string) => id,
+        selectCandidates: () => [
+          {
+            aiClient: "pi",
+            candidateId: "older-pi",
+            latestActivityAt: "2026-08-16T00:00:00.000Z",
+            frontierOffset: 100,
+            frontierLine: 2
+          }
+        ],
+        processNextBatch: importPi
+      }
+    });
+    try {
+      codex.offerCandidates([
+        candidate({ id: "newer-codex", latestActivityAt })
+      ]);
+      pi.offerCandidates(["older-pi"]);
+      await vi.waitFor(() =>
+        expect(pi.selectionFor("older-pi")?.terminalState).toBe("completed")
+      );
+      expect(codex.snapshot().progress?.lastBatchState).toBe("waiting");
+      expect(codex.selectionFor("newer-codex")?.artifactId).toBe(
+        "partial-journal"
+      );
+      expect(journal).toHaveBeenCalledTimes(1);
+    } finally {
+      await Promise.all([codex.stop(), pi.stop()]);
+    }
+  });
+
+  it.each([
+    "unregistered",
+    "registered",
+    "replaced",
+    "registered-replaced-complete",
+    "unregistered-replaced",
+    "unregistered-complete",
+    "unregistered-later-boundary",
+    "registered-later-boundary"
+  ])(
+    "resumes a selection saved between journal pages (%s)",
+    async (scenario) => {
+      const alreadyRegistered =
+        scenario.startsWith("registered") || scenario === "replaced";
+      const completedDuringRepair = scenario === "registered-replaced-complete";
+      const replaced = scenario.endsWith("replaced") || completedDuringRepair;
+      const laterBoundary = scenario.endsWith("later-boundary");
+      const skipped = (replaced && !completedDuringRepair) || laterBoundary;
+      const journalComplete =
+        scenario === "unregistered-complete" || laterBoundary;
+      const koedHome = temporaryDirectory();
+      const client = new FakeHistoricalSourceClient();
+      const timestamp = "2026-08-17T00:00:00.000Z";
+      const record = (message: string) =>
+        Buffer.from(
+          `${JSON.stringify({
+            timestamp,
+            type: "event_msg",
+            payload: { type: "user_message", message }
+          })}\n`
+        );
+      const firstPage = record("First page");
+      const lastPage = record("Last page");
+      const liveRecord = record("Excluded live record");
+      const originalPages = laterBoundary
+        ? [firstPage, lastPage, liveRecord]
+        : [firstPage, lastPage];
+      const laterPage = record("Next Conversation");
+      const selection: HistoricalCandidateSelection = {
+        aiClient: "codex",
+        candidateId: "first-thread",
+        artifactId: "first-artifact",
+        frontierOffset: firstPage.length + lastPage.length,
+        frontierLine: 2,
+        latestActivityAt: timestamp
+      };
+      const next = {
+        ...selection,
+        candidateId: "next-thread",
+        artifactId: "next-artifact",
+        frontierOffset: laterPage.length,
+        frontierLine: 1
+      };
+      const source = {
+        id: "first-source",
+        runId: "run",
+        artifactId: selection.artifactId!,
+        sessionId: "11111111-1111-4111-8111-111111111111",
+        sourceSessionId: selection.candidateId,
+        sourceFingerprint: "a".repeat(64),
+        registrationFrontierOffset:
+          selection.frontierOffset + (laterBoundary ? liveRecord.length : 0),
+        historicalCursorLine: alreadyRegistered ? 1 : 0,
+        historicalCursorOffset: alreadyRegistered ? firstPage.length : 0,
+        state: alreadyRegistered ? "importing" : "discovered"
+      };
+      if (alreadyRegistered)
+        client.seedSegments(
+          source.artifactId,
+          source,
+          journalComplete ? originalPages : [firstPage]
+        );
+      else
+        client.seedJournal(
+          source.artifactId,
+          journalComplete ? originalPages : [firstPage]
+        );
+      client.seedSource(
+        next.artifactId,
+        {
+          ...source,
+          id: "next-source",
+          artifactId: next.artifactId,
+          sessionId: "22222222-2222-4222-8222-222222222222",
+          sourceSessionId: next.candidateId,
+          state: "importing",
+          registrationFrontierOffset: next.frontierOffset,
+          historicalCursorLine: 0,
+          historicalCursorOffset: 0
+        },
+        laterPage
+      );
+      const createHistoricalImportSource = vi.fn(
+        async (input: { maxFrontierOffset?: number }) => {
+          if (
+            input.maxFrontierOffset !== undefined &&
+            source.registrationFrontierOffset > input.maxFrontierOffset
+          ) {
+            throw new MemoryApiError("Cutoff exceeds saved selection", {
+              status: 409,
+              payload: { code: "historical_import_frontier_conflict" }
+            });
+          }
+          client.seedSegments(source.artifactId, source, originalPages);
+          return { source };
+        }
+      );
+      const backend = Object.assign(client, { createHistoricalImportSource });
+      const journal = vi
+        .spyOn(codexJournal, "journalCodexHistoricalPrefix")
+        .mockImplementation(async (input) => {
+          if (completedDuringRepair)
+            client.seedJournal(source.artifactId, [firstPage, lastPage]);
+          if (replaced || journalComplete)
+            throw new Error(
+              input.expectedArtifactId
+                ? codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
+                : "codex_rollout_rewrite_capture_incomplete"
+            );
+          client.seedJournal(source.artifactId, [firstPage, lastPage]);
+          return {
+            artifact: {
+              id: source.artifactId,
+              liveStartOffset: selection.frontierOffset,
+              liveStartLine: selection.frontierLine,
+              providerCursorOffset: selection.frontierOffset
+            } as codexJournal.ConversationSourceArtifact,
+            providerOffsetBefore: firstPage.length
+          };
+        });
+      if (scenario === "registered")
+        journal.mockRejectedValueOnce(
+          Object.assign(new Error("missing transcript"), { code: "ENOENT" })
+        );
+      const stateDir = path.join(koedHome, "state");
+      mkdirSync(stateDir);
+      writeFileSync(
+        path.join(stateDir, "codex-historical-ingestion.json"),
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          runCompleted: false,
+          runId: source.runId,
+          selections: [selection, next]
+        })
+      );
+      const onError = vi.fn();
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter: createCodexHistoricalProviderAdapter({
+          client: backend as unknown as MemoryApiClient
+        }),
+        koedHome,
+        retryMs: 10,
+        onError
+      });
+      try {
+        if (!journalComplete) {
+          await vi.waitFor(() =>
+            expect(coordinator.snapshot().progress?.lastBatchState).toBe(
+              "waiting"
+            )
+          );
+          expect(createHistoricalImportSource).not.toHaveBeenCalled();
+          expect(client.ingestCalls).toHaveLength(0);
+        }
+
+        coordinator.offerCandidates([
+          candidate({ id: selection.candidateId, latestActivityAt: timestamp })
+        ]);
+
+        await vi.waitFor(() =>
+          expect(coordinator.snapshot().runCompleted).toBe(true)
+        );
+        expect(
+          coordinator
+            .snapshot()
+            .selections.map(({ terminalState }) => terminalState)
+        ).toEqual([skipped ? "skipped" : "completed", "completed"]);
+        if (replaced && !completedDuringRepair) {
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
+          );
+          expect(
+            client.transitionCalls
+              .filter(({ sourceId }) => sourceId === source.id)
+              .map(({ state }) => state)
+          ).toEqual(alreadyRegistered ? ["failed", "skipped"] : []);
+        } else if (laterBoundary) {
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            codexJournal.CODEX_HISTORICAL_FRONTIER_CONFLICT
+          );
+          expect(source.state).toBe(
+            alreadyRegistered ? "skipped" : "discovered"
+          );
+        } else {
+          expect(onError).not.toHaveBeenCalled();
+        }
+        expect(createHistoricalImportSource).toHaveBeenCalledTimes(
+          alreadyRegistered || replaced ? 0 : 1
+        );
+        if (journalComplete) expect(journal).not.toHaveBeenCalled();
+        else
+          expect(journal).toHaveBeenCalledWith(
+            expect.objectContaining({ expectedArtifactId: source.artifactId })
+          );
+        expect(
+          client.ingestCalls.map(({ sourceId, input }) => [
+            sourceId,
+            input.expectedSourceOffset,
+            input.sourceOffset
+          ])
+        ).toEqual([
+          ...(!alreadyRegistered && !skipped
+            ? [[source.id, 0, firstPage.length]]
+            : []),
+          ...(!skipped
+            ? [[source.id, firstPage.length, selection.frontierOffset]]
+            : []),
+          ["next-source", 0, next.frontierOffset]
+        ]);
+      } finally {
+        await coordinator.stop();
+      }
+    }
+  );
+});
 
 const oversizedUserMessageRecord = (
   timestamp: string,
@@ -2132,7 +2658,12 @@ describe("Codex records that cannot fit an item batch", () => {
         state: "failed",
         failureReason: "historical_record_exceeds_batch_limit"
       },
-      { sourceId: "source-huge", expectedState: "failed", state: "skipped" }
+      {
+        sourceId: "source-huge",
+        expectedState: "failed",
+        state: "skipped",
+        failureReason: "historical_record_exceeds_batch_limit"
+      }
     ]);
 
     // A retry after the skip must not re-attempt the batch or throw again.
@@ -2574,7 +3105,8 @@ describe("resumed paginated Codex history", () => {
       {
         sourceId: "source-paginated",
         expectedState: "failed",
-        state: "skipped"
+        state: "skipped",
+        failureReason: "codex_transcript_invalid_ordinal"
       }
     ]);
   });
@@ -2663,7 +3195,8 @@ describe("resumed paginated Codex history", () => {
         {
           sourceId: "source-paginated",
           expectedState: "failed",
-          state: "skipped"
+          state: "skipped",
+          failureReason: "codex_transcript_invalid_ordinal"
         }
       ]);
     } finally {
@@ -2866,7 +3399,12 @@ describe("rejected Codex historical batches", () => {
         state: "failed",
         failureReason: code
       },
-      { sourceId: "source-rejected", expectedState: "failed", state: "skipped" }
+      {
+        sourceId: "source-rejected",
+        expectedState: "failed",
+        state: "skipped",
+        failureReason: code
+      }
     ]);
     expect(source.historicalCursorOffset).toBe(0);
     expect(await adapter.processNextBatch(input)).toMatchObject({

@@ -1,7 +1,5 @@
-import type { PersonalFolderHint } from "@koed-labs/shared";
+import type { PersonalFolderHint, PersonalGitContext } from "@koed-labs/shared";
 import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
-import type { DesktopProject } from "../../../project-memory-ui.js";
-import { repositoryTargetFor } from "./repository-project.js";
 
 /** Required checks. An assumed-local import leaves recording origin unavailable. */
 export const INFERRED_GIT_ANCHOR_CHECKS = [
@@ -50,7 +48,7 @@ export function inferredGitAnchorKey(
  * are skipped, never retried in a loop: the next refresh asks again. */
 export async function recordInferredGitAnchors(
   api: PersonalDesktopApi,
-  projects: readonly DesktopProject[],
+  targets: ReadonlyMap<string, PersonalGitContext>,
   hints: ReadonlyMap<string, readonly PersonalFolderHint[]>,
   scopeKey?: string,
   check: () => void = () => {}
@@ -79,8 +77,8 @@ export async function recordInferredGitAnchors(
       inferenceIntent === "assumed-local-import"
         ? { expectedScopeKey: scopeKey }
         : {};
-    const target = repositoryTargetFor(projects, key);
-    if (!target) continue;
+    const repository = targets.get(key);
+    if (!repository) continue;
     try {
       check();
       const { context } = await api.manageSourceContext({
@@ -112,7 +110,7 @@ export async function recordInferredGitAnchors(
         correction: {
           axis: "git",
           action: "set",
-          repository: target.repository,
+          repository,
           expectedVersion: version,
           inferenceIntent
         }
