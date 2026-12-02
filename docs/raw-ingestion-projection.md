@@ -432,8 +432,10 @@ logged. The same applies when the Codex parser refuses a record that contradicts
 the state the batch resumed from: `codex_transcript_invalid_ordinal`,
 `codex_transcript_history_mode_changed`, or
 `codex_transcript_history_boundary_changed`. Records the parser resolved before
-the refused one are imported first. Other errors, including other 400 responses and errors fetching
-source segments or content, propagate for retry.
+the refused one are imported first. If an interruption leaves the source in
+the failed state with one of these permanent failure reasons, the next pass
+finishes the skip. Other errors, including other 400 responses and errors
+fetching source segments or content, propagate for retry.
 
 Before each page,
 Koed compares cursor offset with bounded SHA-256 first/last prefix sentinels.
@@ -670,10 +672,21 @@ transport-chunk bytes before admission. Completed-turn segments remain atomic.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
-turn would block every later segment, even at the maximum caps. Runtime is
-an atomic-segment boundary rather than a strict wall-clock cancellation: Koed
-finishes an admitted segment, then yields before starting another segment after
-the deadline. Admission backlog counts exclude rows attached to invalidated or
+turn would block every later segment, even at the maximum caps. A segment that
+an earlier pass left waiting for an agent seal, with no rows added since, makes
+no progress. The first segment after it that can progress is admitted on the
+same terms, even when it exceeds a cap, so a turn that stays open does not
+block later work. Earlier waiting segments in the same Conversation thread
+are admitted with it, so a new user prompt can close them before it is
+processed. PostgreSQL computes the first actionable segment once per batch.
+The waiting segment is still checked on every pass, so it
+projects when its seal arrives or the turn goes stale. When a pass first marks
+a historical row as waiting, the Worker schedules a follow-up pass so later
+segments can progress in a quiet installation. Rows already marked as waiting
+do not schedule another pass. Runtime is
+an atomic-segment boundary. Koed finishes the current segment before yielding.
+If waiting segments use up the runtime budget, the first actionable segment
+still runs. Admission backlog counts exclude rows attached to invalidated or
 deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.

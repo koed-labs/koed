@@ -88,6 +88,42 @@ export const readHistoricalIngestionProgressRecord = (
   } as HistoricalIngestionProgressRecord;
 };
 
+const parentThreadId = (selection: Record<string, unknown>): unknown =>
+  record(selection.adapterState)
+    ? selection.adapterState.parentThreadId
+    : undefined;
+
+/**
+ * Groups selections into Conversations. A selected subagent thread belongs to
+ * the Conversation at the root of its selected parent chain, so it does not
+ * count as a Conversation of its own. Each group starts with its root.
+ */
+const selectedConversations = (
+  selections: Record<string, unknown>[]
+): Record<string, unknown>[][] => {
+  const byId = new Map<unknown, Record<string, unknown>>(
+    selections.map((selection) => [selection.candidateId, selection])
+  );
+  const rootOf = (selection: Record<string, unknown>) => {
+    const visited = new Set<unknown>([selection.candidateId]);
+    let current = selection;
+    for (;;) {
+      const parent = byId.get(parentThreadId(current));
+      if (!parent || visited.has(parent.candidateId)) return current;
+      visited.add(parent.candidateId);
+      current = parent;
+    }
+  };
+  const groups = new Map<unknown, Record<string, unknown>[]>();
+  for (const selection of selections) {
+    const root = rootOf(selection);
+    const group = groups.get(root.candidateId) ?? [root];
+    if (selection !== root) group.push(selection);
+    groups.set(root.candidateId, group);
+  }
+  return [...groups.values()];
+};
+
 /** Summarises one AI Client's coordinator state file for presentation. */
 export function summarizeHistoricalIngestionState(
   value: unknown,
@@ -101,15 +137,18 @@ export function summarizeHistoricalIngestionState(
   )
     return unknownProgress;
   const selections = value.selections.filter(record);
-  const completed = selections.filter(
-    ({ terminalState }) => terminalState === "completed"
+  const conversations = selectedConversations(selections);
+  const completed = conversations.filter(
+    (members) =>
+      members[0]!.terminalState === "completed" &&
+      members.every(({ terminalState }) => terminalState)
   ).length;
-  const skipped = selections.filter(
-    ({ terminalState }) => terminalState === "skipped"
+  const skipped = conversations.filter(
+    (members) => members[0]!.terminalState === "skipped"
   ).length;
   const progress = readHistoricalIngestionProgressRecord(value.progress);
   const base = {
-    selected: selections.length,
+    selected: conversations.length,
     completed,
     skipped,
     updatedAt: progress?.updatedAt ?? null,

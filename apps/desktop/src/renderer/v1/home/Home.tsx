@@ -1,4 +1,5 @@
 import {
+  cloneElement,
   useCallback,
   useEffect,
   useId,
@@ -9,6 +10,7 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject
 } from "react";
@@ -16,7 +18,13 @@ import {
   AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
 } from "@koed-labs/shared/historical-ingestion-progress";
-import { Button, Spinner } from "@koed-labs/ui";
+import {
+  Button,
+  Spinner,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger
+} from "@koed-labs/ui";
 import { Power } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
@@ -42,6 +50,8 @@ import {
   holdHomeOrder,
   homeHeat,
   rankHomeProjects,
+  keycapPill,
+  MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
   type HomeIngestionClient,
@@ -232,6 +242,49 @@ const useDismiss = (
   }, [open, root]);
 };
 
+// Long enough that sweeping the pointer across the keycaps doesn't flash
+// reasons, short enough that a deliberate hover still finds them.
+const HINT_DELAY_MS = 600;
+
+// A keycap pill only ever names its action or a short state; the reason
+// behind it waits for a deliberate hover or keyboard focus.
+function Hinted({
+  reasons,
+  disabled,
+  trigger,
+  children
+}: {
+  reasons: readonly string[];
+  disabled?: boolean;
+  trigger: ReactElement<{ children?: ReactNode }>;
+  children: ReactNode;
+}) {
+  const descriptionId = useId();
+  if (!reasons.length) return cloneElement(trigger, undefined, children);
+  return (
+    <Tooltip disabled={disabled}>
+      <TooltipTrigger
+        delay={HINT_DELAY_MS}
+        render={trigger}
+        aria-describedby={descriptionId}
+      >
+        {children}
+      </TooltipTrigger>
+      {/* The popup mounts only while open; this keeps the reason announced. */}
+      <span id={descriptionId} hidden>
+        {reasons.join(" ")}
+      </span>
+      <TooltipPopup className="max-w-72">
+        <span className="grid gap-1">
+          {reasons.map((reason) => (
+            <span key={reason}>{reason}</span>
+          ))}
+        </span>
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 // A detected client can be connected and a client needing attention
 // repaired, with the same consent step as Settings.
 const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
@@ -245,13 +298,16 @@ function ClientAction({
   client,
   statusStore,
   variant,
-  label
+  label,
+  reasons = []
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
-  // A pill under a keycap, a link in its small line, or a caption button.
-  variant: "pill" | "link" | "primary" | "secondary";
+  // A pill under a keycap or a caption button.
+  variant: "pill" | "primary" | "secondary";
   label?: string;
+  // Why the action is offered, shown on hover or focus.
+  reasons?: readonly string[];
 }) {
   const command = clientCommand(client);
   const [open, setOpen] = useState(false);
@@ -285,27 +341,34 @@ function ClientAction({
   };
   return (
     <span className="v1-home-client-action" ref={root}>
-      <button
-        type="button"
-        className={`v1-home-${variant}`}
-        data-repair={!connect || undefined}
-        disabled={busy}
-        aria-expanded={open}
-        aria-label={
-          label ? undefined : `${connect ? "Connect" : "Repair"} ${client.name}`
+      <Hinted
+        reasons={reasons}
+        disabled={open || error !== null}
+        trigger={
+          <button
+            type="button"
+            className={`v1-home-${variant}`}
+            data-repair={!connect || undefined}
+            disabled={busy}
+            aria-expanded={open}
+            aria-label={
+              label
+                ? undefined
+                : `${connect ? "Connect" : "Repair"} ${client.name}`
+            }
+            onClick={() => {
+              setError(null);
+              setOpen((value) => !value);
+            }}
+          />
         }
-        title={connect ? undefined : client.label}
-        onClick={() => {
-          setError(null);
-          setOpen((value) => !value);
-        }}
       >
         {busy
           ? connect
             ? "Connecting…"
             : "Repairing…"
           : (label ?? (connect ? "Connect" : "Repair"))}
-      </button>
+      </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
           <strong>{copy.title}</strong>
@@ -354,6 +417,39 @@ function ClientAction({
 
 type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
 
+function KeycapPill({
+  client,
+  statusStore
+}: {
+  client: HomeClient;
+  statusStore: DesktopStatusStore;
+}) {
+  const { action, text, reasons } = keycapPill(client);
+  if (action)
+    return (
+      <ClientAction
+        client={client}
+        statusStore={statusStore}
+        variant="pill"
+        reasons={reasons}
+      />
+    );
+  if (!text) return null;
+  return (
+    <Hinted
+      reasons={reasons}
+      trigger={
+        <span
+          className="v1-home-pill"
+          tabIndex={reasons.length ? 0 : undefined}
+        />
+      }
+    >
+      {text}
+    </Hinted>
+  );
+}
+
 function Keycaps({
   clients,
   statusStore,
@@ -377,39 +473,12 @@ function Keycaps({
             className="v1-home-keycap"
             data-client={client.id}
             aria-label={`Open ${client.name} in AI models`}
-            title={`${client.name} · ${client.label}${client.modelProblem ? " · Memory Model unavailable" : ""}`}
+            title={`${client.name} · ${client.label}${client.modelProblem ? ` · ${MODEL_UNAVAILABLE}` : ""}`}
             onClick={(event) => onOpen?.(client.id, event.currentTarget)}
           >
             <AiClientLogo id={client.id} />
           </button>
-          {client.state === "detected" ? (
-            <ClientAction
-              client={client}
-              statusStore={statusStore}
-              variant="pill"
-            />
-          ) : (
-            (client.state === "attention" || client.modelProblem) && (
-              <span className="v1-home-pill">
-                {client.state === "attention"
-                  ? client.label
-                  : "Memory Model unavailable"}
-              </span>
-            )
-          )}
-          {client.repairable && (
-            <small>
-              <ClientAction
-                client={client}
-                statusStore={statusStore}
-                variant="link"
-              />
-            </small>
-          )}
-          {client.modelProblem &&
-            (client.state === "attention" || client.state === "detected") && (
-              <small>Memory Model unavailable</small>
-            )}
+          <KeycapPill client={client} statusStore={statusStore} />
         </li>
       ))}
     </ul>
@@ -2034,7 +2103,28 @@ function IngestionProgress({
   );
 }
 
+// Live priority starts and stops with each burst of new conversation, so the
+// pill keeps the live state briefly instead of flickering between labels.
+export const LIVE_PRIORITY_HOLD_MS = 10_000;
+
+function useHeldLivePriority(livePriority: boolean): boolean {
+  const [held, setHeld] = useState(livePriority);
+  useEffect(() => {
+    if (livePriority) {
+      setHeld(true);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setHeld(false),
+      LIVE_PRIORITY_HOLD_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [livePriority]);
+  return livePriority || held;
+}
+
 function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
+  const live = useHeldLivePriority(ingestion.livePriority);
   const id = useId();
   const chip = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -2072,6 +2162,7 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
         ref={chip}
         type="button"
         className="v1-home-pill v1-home-history-chip"
+        data-live={live || undefined}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
@@ -2082,12 +2173,19 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
           }
         }}
       >
-        Importing history
+        <Spinner aria-hidden="true" role={undefined} strokeWidth={2.25} />
+        {live ? "Capturing live" : "Importing history"}
       </button>
       <div id={id} className="v1-home-history-detail" hidden={!open}>
         {open && (
           <>
             <IngestionProgress ingestion={ingestion} compact />
+            {live && (
+              <p className="v1-home-history-live">
+                New conversations are captured first. History continues when
+                they are saved.
+              </p>
+            )}
             <ul>
               {ingestion.clients.map((client) => (
                 <li key={client.id}>

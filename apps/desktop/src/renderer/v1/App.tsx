@@ -33,7 +33,8 @@ import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home } from "./home/Home.js";
 import { useHomeStartup } from "./home/use-home-startup.js";
-import { homeClients, homeProjectEntries } from "./home/home-model.js";
+import { homeProjectEntries } from "./home/home-model.js";
+import { useHomeClients } from "./home/use-home-clients.js";
 import "./app-layout.css";
 import "./app.css";
 import { ConversationPresentationContext } from "../conversation-presentation.js";
@@ -223,6 +224,10 @@ export function V1App({
     statusRevision,
     scopeKey,
     settingsOpen
+  );
+  const homeClientList = useHomeClients(
+    status,
+    savedMemoryModelProblems(modelRead, status)
   );
   useEffect(() => {
     if (healthyStatus) setHasHealthyStatus(true);
@@ -1310,10 +1315,7 @@ export function V1App({
               view={homeView}
               showStageHost={!window.koedDesktop?.kin}
               statusError={statusError}
-              clients={homeClients(
-                status,
-                savedMemoryModelProblems(modelRead, status)
-              )}
+              clients={homeClientList}
               onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
               entries={homeEntries}
               agent={agent}

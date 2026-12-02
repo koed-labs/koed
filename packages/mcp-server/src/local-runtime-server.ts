@@ -509,7 +509,8 @@ export const startDefaultLocalAiRuntimeServices = async (
         onError: (code) =>
           logger.warn(
             { aiClient, code },
-            "automatic historical ingestion pass failed"
+            // A failed pass or a skipped Conversation.
+            "automatic historical ingestion reported a problem"
           )
       });
     const watcherEnabled: Record<AiClientConnectionId, boolean> = {

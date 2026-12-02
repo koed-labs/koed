@@ -294,9 +294,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         allTerminal = false;
       }
       save();
-      // Selection order is chronological. Exhaust (or explicitly skip) the
-      // oldest raw range before admitting bytes from the next one. Semantic
-      // finalization may finish later and remains a downstream concern.
+      // Selection order is the adapter's order, newest Conversation first.
+      // Exhaust (or explicitly skip) one raw range before admitting bytes from
+      // the next one. Semantic finalization may finish later and remains a
+      // downstream concern.
       if (result.state === "progress" || result.state === "waiting") break;
     }
     if (stopped) return false;
