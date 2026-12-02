@@ -13872,6 +13872,22 @@ describeDb("memory repository visibility", () => {
       new Date("2026-08-10T00:01:00.000Z"),
       true
     );
+    const earlierPublication = {
+      shareGrantId: shareGrant.id,
+      sourceArtifactId: first.artifactId
+    };
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: member.id },
+        earlierPublication
+      )
+    ).resolves.toMatchObject({ artifact: { id: first.artifactId } });
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: outsider.id },
+        earlierPublication
+      )
+    ).resolves.toBeNull();
     await expect(
       repo.getTeamConversationSourceAccess(
         { userId: member.id },
@@ -13941,6 +13957,12 @@ describeDb("memory repository visibility", () => {
       maximumSegmentIndex: 0,
       version: 2
     });
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: member.id },
+        earlierPublication
+      )
+    ).resolves.toBeNull();
     await createArtifact(new Date("2026-08-10T00:02:00.000Z"));
     await expect(
       repo.getTeamConversationSourceAccess(

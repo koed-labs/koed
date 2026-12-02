@@ -283,6 +283,40 @@ export const createTeamConversationSourceService = (options: {
     });
   };
 
+  const matchAuthorizedPublication = async (
+    viewerId: string,
+    newestAccess: TeamConversationSourceAccessRecord,
+    manifest: PrivacySanitizedSourceManifest
+  ): Promise<TeamConversationSourceAccessRecord | null> => {
+    const { record } = manifest;
+    const { grant } = newestAccess;
+    if (
+      record.shareGrantId !== grant.shareGrantId ||
+      record.ownerUserId !== grant.ownerUserId ||
+      record.teamId !== grant.teamId ||
+      record.teamWorkspaceId !== grant.teamWorkspaceId
+    )
+      return null;
+    if (newestAccess.artifact.id === record.sourceArtifactId)
+      return newestAccess;
+    if (grant.mode !== "continuous") return null;
+    const access = await context
+      .requireRepository()
+      .getTeamConversationSourceAccess(
+        { userId: viewerId },
+        {
+          shareGrantId: grant.shareGrantId,
+          sourceArtifactId: record.sourceArtifactId
+        }
+      );
+    return access?.artifact.id === record.sourceArtifactId &&
+      access.grant.id === grant.id &&
+      access.grant.version === grant.version &&
+      access.grant.mode === "continuous"
+      ? access
+      : null;
+  };
+
   const readSanitizedChunk = async (input: {
     viewerId: string;
     shareGrantId: string;
@@ -462,7 +496,14 @@ export const createTeamConversationSourceService = (options: {
           client.viewer.id,
           client.shareGrantId
         );
-        if (!manifest) {
+        if (
+          !manifest ||
+          !(await matchAuthorizedPublication(
+            client.viewer.id,
+            access,
+            manifest
+          ))
+        ) {
           await closeForAuthorizationLoss(client);
           return;
         }
@@ -650,13 +691,18 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
-      if (manifest.record.sourceArtifactId !== access.artifact.id) {
+      const publishedAccess = await matchAuthorizedPublication(
+        viewer.id,
+        access,
+        manifest
+      );
+      if (!publishedAccess) {
         throw conflict("Conversation Source changed before manifest read");
       }
       const segments = manifest.chunks
         .filter((chunk) => chunk.chunkIndex > query.afterSegmentIndex)
         .slice(0, query.limit);
-      return safeManifest(access, manifest, segments);
+      return safeManifest(publishedAccess, manifest, segments);
     }
   );
 
@@ -692,6 +738,8 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
+      if (!(await matchAuthorizedPublication(viewer.id, access, manifest)))
+        throw notFound();
       const sanitized = await readSanitizedChunk({
         viewerId: viewer.id,
         shareGrantId: params.shareGrantId,
@@ -751,32 +799,19 @@ export const createTeamConversationSourceService = (options: {
       const input = teamConversationSourceForkSnapshotBodySchema.parse(
         request.body
       );
-      const first = await context
+      const access = await context
         .requireRepository()
         .getTeamConversationSourceAccess(
           { userId: viewer.id },
           { shareGrantId: params.shareGrantId }
         );
-      if (!first) {
+      if (!access) {
         await auditDenied({
           viewerId: viewer.id,
           shareGrantId: params.shareGrantId,
           operation: "fork_snapshot"
         });
         throw notFound();
-      }
-      if (
-        first.artifact.sourceGenerationId !== input.expectedSourceGenerationId
-      ) {
-        throw conflict("Conversation Source generation changed before export");
-      }
-      if (
-        first.artifact.journalStartOffset !== 0 ||
-        first.artifact.journalStartLine !== 0
-      ) {
-        throw conflict(
-          "Fork snapshot requires a complete Conversation Source Artifact"
-        );
       }
       const manifest = await readSanitizedManifest(
         viewer.id,
@@ -788,8 +823,29 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
-      if (manifest.record.sourceArtifactId !== first.artifact.id) {
+      const first = await matchAuthorizedPublication(
+        viewer.id,
+        access,
+        manifest
+      );
+      if (!first) {
         throw conflict("Conversation Source changed before export");
+      }
+      const expectedPublication =
+        "expectedSanitizedArtifactId" in input
+          ? manifest.record.id === input.expectedSanitizedArtifactId
+          : first.artifact.sourceGenerationId ===
+            input.expectedSourceGenerationId;
+      if (!expectedPublication) {
+        throw conflict("Conversation Source generation changed before export");
+      }
+      if (
+        first.artifact.journalStartOffset !== 0 ||
+        first.artifact.journalStartLine !== 0
+      ) {
+        throw conflict(
+          "Fork snapshot requires a complete Conversation Source Artifact"
+        );
       }
       const segments = manifest.chunks;
       if (segments.length > FORK_SNAPSHOT_MAX_SEGMENTS) {
@@ -919,6 +975,8 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
+      if (!(await matchAuthorizedPublication(viewer.id, access, manifest)))
+        throw notFound();
       if (clients.size >= STREAM_MAX_CLIENTS) {
         throw Object.assign(new Error("Too many source stream clients"), {
           statusCode: 503

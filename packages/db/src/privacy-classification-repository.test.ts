@@ -552,12 +552,7 @@ const grantReadFixture = async (
     } else if (sql.includes("from privacy_content_policies policy")) {
       rows = options.currentPolicy === false ? [] : [policyRow()];
     } else if (sql.includes("from privacy_sanitized_source_artifacts a")) {
-      const requestedId = values[4];
-      rows =
-        options.currentArtifact === false ||
-        (requestedId !== null && requestedId !== sanitizedArtifactId)
-          ? []
-          : [artifactRow];
+      rows = options.currentArtifact === false ? [] : [artifactRow];
     } else if (sql.includes("from privacy_sanitized_source_chunks")) {
       rows = chunks.map((chunk) => chunk.row);
     } else if (sql.includes("from encrypted_field_payloads")) {

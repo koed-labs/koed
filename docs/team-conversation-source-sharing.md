@@ -50,7 +50,11 @@ source plaintext. Clients fetch new sanitized segments through the segment
 route.
 
 Fork snapshots require a fresh browser session and return a bounded verified,
-sanitized NDJSON snapshot through a completed turn. Parent session, sanitized
+sanitized NDJSON snapshot through a completed turn. Send
+`expectedSanitizedArtifactId` from the authorized manifest's `artifact.id` to
+pin the exact publication without needing a raw source generation ID. If an
+update has replaced that publication, refresh the manifest before exporting.
+Parent session, sanitized
 source generation, frontier, and digest are returned as response headers. The
 caller is responsible for asking its AI Client to create a new Conversation
 from that snapshot. A fork snapshot cannot recover the owner's original values.
@@ -99,8 +103,11 @@ mismatched resources return no source content.
   digest.
 - Snapshot mode pins one sanitized frontier. Continuous mode classifies only
   newly committed immutable records and publishes a new sanitized generation
-  atomically. Classification or policy failure preserves the prior committed
-  frontier and leaves new Team material pending.
+  atomically. A prior ready derivative remains readable while a newer
+  generation is being prepared or a classification attempt fails, but only
+  while the same grant, source lineage, current classifier and privacy policy
+  still authorize it. Once a replacement is ready, an old artifact or chunk ID
+  cannot reopen the prior derivative.
 - The versioned content policy covers `account_number`, `private_address`,
   `private_email`, `private_person`, `private_phone`, `private_url`,
   `private_date`, and `secret`. Model spans are unioned with deterministic

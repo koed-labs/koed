@@ -94,7 +94,7 @@ export interface TeamConversationSourceRepository {
   ): Promise<TeamConversationSourceGrantRecord>;
   getTeamConversationSourceAccess(
     actor: ActorContext,
-    input: { shareGrantId: string }
+    input: { shareGrantId: string; sourceArtifactId?: string }
   ): Promise<TeamConversationSourceAccessRecord | null>;
   getTeamConversationSourceManifest(
     actor: ActorContext,
@@ -342,6 +342,20 @@ const authorizedAccessFromSql = `
        and candidate.source_component_role = 'primary'
        and (source_grant.mode = 'continuous'
          or candidate.source_generation_id = source_grant.source_generation_id)
+       and ($4::uuid is null or (
+         candidate.id = $4 and (
+           source_grant.mode = 'snapshot' or exists (
+             select 1 from conversation_source_artifacts anchor
+              where anchor.id = source_grant.artifact_id
+                and anchor.owner_user_id = source_grant.owner_user_id
+                and anchor.session_id = source_grant.session_id
+                and anchor.logical_source_id = source_grant.logical_source_id
+                and anchor.source_kind = candidate.source_kind
+                and (candidate.source_created_at, candidate.created_at, candidate.id)
+                 >= (anchor.source_created_at, anchor.created_at, anchor.id)
+           )
+         )
+       ))
        and ($3::uuid is null or exists (
          select 1
            from conversation_source_segments requested_segment
@@ -855,7 +869,7 @@ export const createTeamConversationSourceRepository = (
        ${authorizedAccessFromSql}
        ${authorizedAccessWhereSql}
        limit 1`,
-      [input.shareGrantId, actor.userId, null]
+      [input.shareGrantId, actor.userId, null, input.sourceArtifactId ?? null]
     );
     const row = result.rows[0];
     if (!row) return null;
@@ -880,7 +894,7 @@ export const createTeamConversationSourceRepository = (
          ${authorizedAccessFromSql}
          ${authorizedAccessWhereSql}
          limit 1`,
-        [input.shareGrantId, actor.userId, null]
+        [input.shareGrantId, actor.userId, null, null]
       );
       const row = access.rows[0];
       if (!row) {
@@ -995,7 +1009,7 @@ export const createTeamConversationSourceRepository = (
           or segment.segment_index <= source_grant.maximum_segment_index)
        ${authorizedAccessWhereSql}
        limit 1`,
-      [input.shareGrantId, actor.userId, input.segmentId]
+      [input.shareGrantId, actor.userId, input.segmentId, null]
     );
     const row = result.rows[0];
     if (!row) return null;

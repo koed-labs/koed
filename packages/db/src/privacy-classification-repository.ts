@@ -29,6 +29,7 @@ import {
   type EncryptedFieldSourceTable
 } from "./encrypted-payload-repository.js";
 import type { ActorContext } from "./types.js";
+import { workspaceSourceIsNotExcludedSql } from "./shared-memory-publication-authority-sql.js";
 
 const CLASSIFICATION_SOURCE: EncryptedFieldSourceTable =
   "privacy_classification_results";
@@ -817,6 +818,7 @@ export const createPrivacyClassificationRepository = (
           and workspace_access.disabled_at is null
         where source_grant.share_grant_id=$1
           and source_grant.lifecycle='active' and source_grant.revoked_at is null
+          and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
         limit 1`,
       [input.shareGrantId, input.actor.userId]
     );
@@ -862,9 +864,28 @@ export const createPrivacyClassificationRepository = (
         and source_grant.team_id=a.team_id
         and source_grant.team_workspace_id=a.team_workspace_id
         and source_grant.lifecycle='active' and source_grant.revoked_at is null
+       join conversation_source_artifacts candidate
+         on candidate.id=a.source_artifact_id
+        and candidate.owner_user_id=source_grant.owner_user_id
+        and candidate.session_id=source_grant.session_id
+        and candidate.logical_source_id=source_grant.logical_source_id
+        and candidate.source_component_id='main'
+        and candidate.source_component_role='primary'
+        and candidate.lifecycle='finalized'
+        and (candidate.source_set_finalized_at is not null or not exists (
+          select 1 from conversation_source_artifacts sibling
+           where sibling.owner_user_id=candidate.owner_user_id
+             and sibling.logical_source_id=candidate.logical_source_id
+             and sibling.source_generation_id=candidate.source_generation_id
+             and sibling.id<>candidate.id
+        ))
+       join conversation_source_artifacts anchor
+         on anchor.id=source_grant.artifact_id
+        and anchor.owner_user_id=source_grant.owner_user_id
+        and anchor.session_id=source_grant.session_id
+        and anchor.logical_source_id=source_grant.logical_source_id
       where a.classifier_generation_id=$2 and a.classifier_hash=$3
         and a.effective_policy_hash=$4
-        and ($5::uuid is null or a.id=$5)
         and a.status='ready' and a.invalidated_at is null
         and (
           (source_grant.mode='snapshot'
@@ -872,31 +893,25 @@ export const createPrivacyClassificationRepository = (
             and a.source_frontier_cursor=source_grant.maximum_source_offset
             and a.source_segment_count=source_grant.maximum_segment_index + 1)
           or (source_grant.mode='continuous'
-            and a.source_artifact_id=(
-              select candidate.id
-                from conversation_source_artifacts candidate
-               where candidate.owner_user_id=source_grant.owner_user_id
-                 and candidate.session_id=source_grant.session_id
-                 and candidate.logical_source_id=source_grant.logical_source_id
-                 and candidate.source_component_id='main'
-                 and candidate.source_component_role='primary'
-                 and candidate.lifecycle='finalized'
-               order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
-               limit 1
-            ))
+            and candidate.source_kind=anchor.source_kind
+            and (candidate.source_created_at, candidate.created_at, candidate.id)
+             >= (anchor.source_created_at, anchor.created_at, anchor.id))
         )
-      order by a.source_frontier_cursor desc, a.ready_at desc, a.id desc
+      order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc,
+               a.source_frontier_cursor desc, a.ready_at desc, a.id desc
       limit 1`,
       [
         input.shareGrantId,
         generation.id,
         generation.classifierHash,
-        effectivePolicy.effectivePolicyHash,
-        input.sanitizedArtifactId ?? null
+        effectivePolicy.effectivePolicyHash
       ]
     );
     if (!artifactResult.rows[0]) return null;
     const record = mapSanitizedArtifact(artifactResult.rows[0]);
+    // Select the current authorized publication before checking a supplied ID.
+    if (input.sanitizedArtifactId && record.id !== input.sanitizedArtifactId)
+      return null;
     if (!record.metadataBindingHash || !record.artifactBindingHash) {
       throw new PrivacyClassificationMismatchError(
         "Sanitized source artifact is missing ready-state bindings"
@@ -2478,125 +2493,12 @@ export const createPrivacyClassificationRepository = (
     async readLatestSanitizedSourceArtifactByGrant(input) {
       return withTransaction(async (client) => {
         await client.query("set transaction isolation level repeatable read");
-        const access = await client.query<Row>(
-          `select source_grant.owner_user_id, source_grant.team_id,
-                  source_grant.team_workspace_id
-             from team_conversation_source_grants source_grant
-             join team_memory_share_grants share_grant
-               on share_grant.id=source_grant.share_grant_id
-              and share_grant.owner_user_id=source_grant.owner_user_id
-              and share_grant.team_id=source_grant.team_id
-              and share_grant.team_workspace_id=source_grant.team_workspace_id
-              and share_grant.lifecycle='active' and share_grant.revoked_at is null
-              and share_grant.personal_deleted_at is null
-             join source_owner_representation_consents consent
-               on consent.id=share_grant.consent_id
-              and consent.state='active' and consent.revoked_at is null
-              and (consent.expires_at is null or consent.expires_at > now())
-             join teams team on team.id=source_grant.team_id
-              and team.lifecycle='active'
-              and team.entitlement_status in ('active','grace')
-             join team_workspaces workspace
-               on workspace.id=source_grant.team_workspace_id
-              and workspace.team_id=source_grant.team_id
-              and workspace.lifecycle='active' and workspace.archived_at is null
-             join team_memberships membership
-               on membership.team_id=source_grant.team_id
-              and membership.user_id=$2
-              and membership.status='enabled' and membership.disabled_at is null
-             join team_workspace_access_grants workspace_access
-               on workspace_access.team_workspace_id=source_grant.team_workspace_id
-              and workspace_access.team_id=source_grant.team_id
-              and workspace_access.user_id=$2
-              and workspace_access.access in ('read','write')
-              and workspace_access.disabled_at is null
-            where source_grant.share_grant_id=$1
-              and source_grant.lifecycle='active' and source_grant.revoked_at is null
-            limit 1`,
-          [input.shareGrantId, input.actor.userId]
+        const manifest = await readCurrentSanitizedManifestWithClient(
+          client,
+          input
         );
-        const authorized = access.rows[0];
-        if (!authorized) return null;
-        const ownerUserId = stringValue(authorized.owner_user_id);
-        const teamId = stringValue(authorized.team_id);
-        const teamWorkspaceId = stringValue(authorized.team_workspace_id);
-        const generationResult = await client.query<Row>(
-          "select * from privacy_classifier_generations where status='active' limit 1"
-        );
-        if (!generationResult.rows[0]) return null;
-        const generation = mapClassifierGeneration(generationResult.rows[0]);
-        const policyResult = await client.query<Row>(
-          `select policy.*
-             from privacy_content_policies policy
-             join deployment_identities deployment
-               on deployment.id=policy.deployment_identity_id
-              and deployment.locality='local' and deployment.disabled_at is null
-            where policy.status='active' and policy.effective_at <= now()
-              and (
-                (policy.scope='deployment' and policy.source_owner_user_id is null
-                  and policy.team_id is null and policy.team_workspace_id is null)
-                or (policy.scope='source_owner' and policy.source_owner_user_id=$1
-                  and policy.team_id is null and policy.team_workspace_id is null)
-                or (policy.scope='team' and policy.source_owner_user_id is null
-                  and policy.team_id=$2 and policy.team_workspace_id is null)
-                or (policy.scope='workspace' and policy.source_owner_user_id is null
-                  and policy.team_id=$2 and policy.team_workspace_id=$3)
-              )
-            order by policy.version desc`,
-          [ownerUserId, teamId, teamWorkspaceId]
-        );
-        const policies = policyResult.rows.map(mapPolicy);
-        if (!policies.some((policy) => policy.scope === "deployment")) {
-          return null;
-        }
-        const effectivePolicy = resolveMonotonicPrivacyPolicySet(policies);
-        const result = await client.query<Row>(
-          `${selectSanitizedArtifact}
-           join team_conversation_source_grants source_grant
-             on source_grant.share_grant_id=a.share_grant_id
-            and source_grant.share_grant_id=$1
-            and source_grant.owner_user_id=a.owner_user_id
-            and source_grant.team_id=a.team_id
-            and source_grant.team_workspace_id=a.team_workspace_id
-            and source_grant.lifecycle='active' and source_grant.revoked_at is null
-          where a.classifier_generation_id=$2 and a.classifier_hash=$3
-            and a.effective_policy_hash=$4
-            and a.status='ready' and a.invalidated_at is null
-            and (
-              (source_grant.mode='snapshot'
-                and a.source_artifact_id=source_grant.artifact_id
-                and a.source_frontier_cursor=source_grant.maximum_source_offset
-                and a.source_segment_count=source_grant.maximum_segment_index + 1)
-              or (source_grant.mode='continuous'
-                and a.source_artifact_id=(
-                  select candidate.id
-                    from conversation_source_artifacts candidate
-                   where candidate.owner_user_id=source_grant.owner_user_id
-                     and candidate.session_id=source_grant.session_id
-                     and candidate.logical_source_id=source_grant.logical_source_id
-                     and candidate.source_component_id='main'
-                     and candidate.source_component_role='primary'
-                     and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
-                   limit 1
-                ))
-            )
-          order by a.source_frontier_cursor desc, a.ready_at desc, a.id desc
-          limit 1`,
-          [
-            input.shareGrantId,
-            generation.id,
-            generation.classifierHash,
-            effectivePolicy.effectivePolicyHash
-          ]
-        );
-        if (!result.rows[0]) return null;
-        const record = mapSanitizedArtifact(result.rows[0]);
-        if (!record.metadataBindingHash || !record.artifactBindingHash) {
-          throw new PrivacyClassificationMismatchError(
-            "Sanitized source artifact is missing ready-state bindings"
-          );
-        }
+        if (!manifest) return null;
+        const { record } = manifest;
         const metadata =
           await decryptTeamEncryptedFieldAfterAuthorizationWithClient(
             client,
@@ -2614,101 +2516,29 @@ export const createPrivacyClassificationRepository = (
             "Encrypted sanitized source metadata is missing"
           );
         }
-        const chunkResult = await client.query<Row>(
-          `select id, artifact_id, classification_result_id, chunk_index,
-                source_start_byte, source_end_byte, sanitized_byte_length,
-                owner_chunk_fingerprint, payload_binding_hash
-           from privacy_sanitized_source_chunks
-          where artifact_id=$1 and invalidated_at is null
-          order by chunk_index asc`,
-          [record.id]
-        );
-        const chunks: DecryptedPrivacySanitizedSourceArtifact["chunks"] = [];
-        for (const row of chunkResult.rows) {
-          const chunk = mapSanitizedChunk(row);
-          const plaintext =
-            await decryptTeamEncryptedFieldAfterAuthorizationWithClient(
-              client,
-              input.provider,
-              {
-                sourceTable: SANITIZED_CHUNK_SOURCE,
-                sourceId: chunk.id,
-                sourceColumn: SANITIZED_CHUNK_COLUMN,
-                teamId: record.teamId,
-                teamWorkspaceId: record.teamWorkspaceId
-              }
-            );
-          if (typeof plaintext !== "string") {
-            throw new PrivacyClassificationUnavailableError(
-              "Encrypted sanitized source chunk is missing"
-            );
-          }
-          const expectedFingerprint = keyedHash(
-            key,
-            "privacy-sanitized-chunk",
-            record.ownerUserId,
-            canonicalJson({ chunkIndex: chunk.chunkIndex, text: plaintext })
-          );
-          const expectedBinding = bindingHash(
-            key,
-            record.ownerUserId,
-            "privacy-sanitized-chunk-binding",
-            {
-              artifactId: record.id,
-              id: chunk.id,
-              chunkIndex: chunk.chunkIndex,
-              classificationResultId: chunk.classificationResultId,
-              sourceStartByte: chunk.sourceStartByte,
-              sourceEndByte: chunk.sourceEndByte,
-              sanitizedByteLength: chunk.sanitizedByteLength,
-              ownerChunkFingerprint: chunk.ownerChunkFingerprint,
-              text: plaintext
-            }
-          );
-          if (
-            Buffer.byteLength(plaintext, "utf8") !==
-              chunk.sanitizedByteLength ||
-            !safeHashEqual(expectedFingerprint, chunk.ownerChunkFingerprint) ||
-            !safeHashEqual(expectedBinding, chunk.payloadBindingHash)
-          ) {
-            throw new PrivacyClassificationMismatchError(
-              "Sanitized source chunk binding mismatch"
-            );
-          }
-          chunks.push({ record: chunk, text: plaintext });
-        }
         const expectedMetadataBinding = bindingHash(
           key,
           record.ownerUserId,
           "privacy-sanitized-metadata",
           { shareGrantId: record.shareGrantId, metadata }
         );
-        const expectedArtifactBinding = bindingHash(
-          key,
-          record.ownerUserId,
-          "privacy-sanitized-artifact",
-          {
-            artifactId: record.id,
-            ownerManifestFingerprint: record.ownerManifestFingerprint,
-            metadataBindingHash: record.metadataBindingHash,
-            chunkBindings: chunks.map(
-              (chunk) => chunk.record.payloadBindingHash
-            )
-          }
-        );
-        const totalBytes = chunks.reduce(
-          (sum, chunk) => sum + chunk.record.sanitizedByteLength,
-          0
-        );
         if (
-          chunks.length !== record.chunkCount ||
-          totalBytes !== record.sanitizedByteCount ||
-          !safeHashEqual(expectedMetadataBinding, record.metadataBindingHash) ||
-          !safeHashEqual(expectedArtifactBinding, record.artifactBindingHash)
+          !record.metadataBindingHash ||
+          !safeHashEqual(expectedMetadataBinding, record.metadataBindingHash)
         ) {
           throw new PrivacyClassificationMismatchError(
             "Sanitized source artifact binding mismatch"
           );
+        }
+        const chunks: DecryptedPrivacySanitizedSourceArtifact["chunks"] = [];
+        for (const chunk of manifest.chunks) {
+          const text = await decryptSanitizedChunkWithClient(
+            client,
+            input.provider,
+            record,
+            chunk
+          );
+          chunks.push({ record: chunk, text });
         }
         return { record, metadata, chunks };
       });
