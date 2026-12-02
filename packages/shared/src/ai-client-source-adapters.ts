@@ -26,7 +26,7 @@ export type AntigravitySourceAdapter =
 export const antigravityHistoricalSourceComponent = "history";
 export const antigravityTurnCompletionEvent = "antigravity_turn_completed";
 
-export const antigravityAppWorkspacePathsSchema = z
+export const antigravityWorkspacePathsSchema = z
   .array(
     z
       .string()
@@ -39,17 +39,27 @@ export const antigravityAppWorkspacePathsSchema = z
     values.every((value, index) => index === 0 || values[index - 1]! < value)
   );
 
+export const antigravityWorkspaceMetadataSchema = z
+  .object({
+    antigravityWorkspacePaths: antigravityWorkspacePathsSchema.optional(),
+    antigravityAppWorkspacePaths: antigravityWorkspacePathsSchema.optional()
+  })
+  .refine(
+    ({ antigravityWorkspacePaths, antigravityAppWorkspacePaths }) =>
+      !antigravityWorkspacePaths || !antigravityAppWorkspacePaths
+  );
+
 export const antigravitySourceIdentity = (
   source: AntigravitySourceAdapter,
   externalSessionId: string,
   cwd: string | undefined,
-  appWorkspacePaths?: readonly string[]
+  workspacePaths?: readonly string[]
 ): string =>
   JSON.stringify([
     source.sourceAdapterVersion,
     externalSessionId,
     cwd ?? null,
-    ...(appWorkspacePaths ? [appWorkspacePaths] : [])
+    ...(workspacePaths ? [workspacePaths] : [])
   ]);
 
 export const findAntigravitySourceAdapter = (sourceKind: unknown) =>

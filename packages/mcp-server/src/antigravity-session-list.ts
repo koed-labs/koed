@@ -6,6 +6,10 @@ import { z } from "zod";
 const maxOutputBytes = 4 * 1024 * 1024;
 const maxPages = 16;
 const maxFolderLength = 4096;
+const absoluteFolder = z
+  .string()
+  .max(maxFolderLength)
+  .refine((value) => path.isAbsolute(value) && !value.includes("\0"));
 
 const responseSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -16,20 +20,35 @@ const responseSchema = z.object({
 const initializeSchema = z.object({
   protocolVersion: z.literal(1),
   agentCapabilities: z.object({
-    sessionCapabilities: z.object({ list: z.object({}) })
+    sessionCapabilities: z.object({
+      list: z.object({}),
+      additionalDirectories: z.object({}).optional()
+    })
   })
 });
 const sessionPageSchema = z.object({
   sessions: z.array(z.unknown()).max(2048),
   nextCursor: z.string().min(1).max(4096).nullable().optional()
 });
-const sessionSchema = z.object({
-  sessionId: z.uuid(),
-  cwd: z
-    .string()
-    .max(maxFolderLength)
-    .refine((value) => path.isAbsolute(value) && !value.includes("\0"))
-});
+const sessionIdentitySchema = z.object({ sessionId: z.uuid() });
+const sessionSchema = z
+  .object({
+    ...sessionIdentitySchema.shape,
+    cwd: absoluteFolder,
+    additionalDirectories: z.array(absoluteFolder).max(15).optional()
+  })
+  .refine(
+    ({ cwd, additionalDirectories }) =>
+      !additionalDirectories ||
+      (!additionalDirectories.includes(cwd) &&
+        new Set(additionalDirectories).size === additionalDirectories.length)
+  );
+
+export interface AntigravitySessionFolderMetadata {
+  cwd: string;
+  // Omission is not evidence of the mounted scope of a past turn.
+  additionalDirectories?: readonly string[];
+}
 
 const sessionListEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   HOME: env.HOME ?? homedir(),
@@ -57,13 +76,15 @@ export interface AntigravitySessionListOptions {
 }
 
 /** Read recorded Folder associations without loading or running a Conversation. */
-export const listAntigravitySessionFolders = async ({
+export const listAntigravitySessionFolderMetadata = async ({
   executablePath,
   cwd,
   env = process.env,
   signal,
   timeoutMs = 15_000
-}: AntigravitySessionListOptions): Promise<ReadonlyMap<string, string>> => {
+}: AntigravitySessionListOptions): Promise<
+  ReadonlyMap<string, AntigravitySessionFolderMetadata>
+> => {
   if (!path.isAbsolute(executablePath) || !path.isAbsolute(cwd)) {
     throw new Error("antigravity_session_list_requires_absolute_paths");
   }
@@ -74,12 +95,13 @@ export const listAntigravitySessionFolders = async ({
       env: sessionListEnvironment(env),
       stdio: ["pipe", "pipe", "ignore"]
     });
-    const folders = new Map<string, string>();
+    const folders = new Map<string, AntigravitySessionFolderMetadata>();
     const ambiguous = new Set<string>();
     const cursors = new Set<string>();
     let buffer = "";
     let bytes = 0;
     let expectedId = 1;
+    let advertisesAdditionalDirectories = false;
     let outcome: { error?: Error } | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -107,10 +129,14 @@ export const listAntigravitySessionFolders = async ({
       const parsed = responseSchema.safeParse(JSON.parse(line));
       if (!parsed.success || parsed.data.id !== expectedId) return;
       if (expectedId === 1) {
-        if (!initializeSchema.safeParse(parsed.data.result).success) {
+        const initialized = initializeSchema.safeParse(parsed.data.result);
+        if (!initialized.success) {
           finish(new Error("antigravity_session_list_unsupported"));
           return;
         }
+        advertisesAdditionalDirectories =
+          initialized.data.agentCapabilities.sessionCapabilities
+            .additionalDirectories !== undefined;
         expectedId++;
         send("session/list", {});
         return;
@@ -121,16 +147,39 @@ export const listAntigravitySessionFolders = async ({
         return;
       }
       for (const row of page.data.sessions) {
-        const session = sessionSchema.safeParse(row);
-        if (!session.success) continue;
-        const { sessionId, cwd: folder } = session.data;
+        const identity = sessionIdentitySchema.safeParse(row);
+        if (!identity.success) continue;
+        const { sessionId } = identity.data;
         if (ambiguous.has(sessionId)) continue;
+        const session = sessionSchema.safeParse(row);
+        if (!session.success) {
+          ambiguous.add(sessionId);
+          folders.delete(sessionId);
+          continue;
+        }
+        const { cwd, additionalDirectories } = session.data;
+        const metadata: AntigravitySessionFolderMetadata = {
+          cwd,
+          ...(additionalDirectories && advertisesAdditionalDirectories
+            ? { additionalDirectories: [...additionalDirectories].sort() }
+            : {})
+        };
         const existing = folders.get(sessionId);
-        if (existing !== undefined && existing !== folder) {
+        if (
+          (additionalDirectories && !advertisesAdditionalDirectories) ||
+          (existing &&
+            (existing.cwd !== cwd ||
+              existing.additionalDirectories?.length !==
+                metadata.additionalDirectories?.length ||
+              existing.additionalDirectories?.some(
+                (directory, index) =>
+                  directory !== metadata.additionalDirectories?.[index]
+              )))
+        ) {
           ambiguous.add(sessionId);
           folders.delete(sessionId);
         } else {
-          folders.set(sessionId, folder);
+          folders.set(sessionId, metadata);
         }
       }
       const cursor = page.data.nextCursor;
@@ -190,3 +239,14 @@ export const listAntigravitySessionFolders = async ({
     });
   });
 };
+
+// A current multi-Folder listing is not proof of the earlier mount scope.
+export const listAntigravityHistoricalSessionFolders = async (
+  options: AntigravitySessionListOptions
+): Promise<ReadonlyMap<string, string>> =>
+  new Map(
+    [...(await listAntigravitySessionFolderMetadata(options))].flatMap(
+      ([id, metadata]) =>
+        metadata.additionalDirectories?.length ? [] : [[id, metadata.cwd]]
+    )
+  );

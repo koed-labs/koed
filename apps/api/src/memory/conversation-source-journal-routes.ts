@@ -3,7 +3,7 @@ import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
 import { readAntigravityHistoricalImportConsent } from "@koed-labs/shared/ai-client-connections";
 import {
   antigravityAppSourceAdapter,
-  antigravityAppWorkspacePathsSchema,
+  antigravityWorkspaceMetadataSchema,
   antigravityHistoricalSourceComponent,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
@@ -25,7 +25,8 @@ import {
   type ConversationSourceSetClosureManifest,
   type DeviceBoundSourceSigner,
   type EncryptedPayloadEnvelope,
-  type ConversationSourceReplicationManifest
+  type ConversationSourceReplicationManifest,
+  type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ApiRouteContext } from "../server/context.js";
@@ -112,34 +113,36 @@ export const requireConversationSourceJournalSurface = async (
 const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-export const requireAntigravityAppWorkspaceIdentity = (
+export const requireAntigravityWorkspaceIdentity = (
+  source: AntigravitySourceAdapter,
   externalSessionId: string,
   fingerprint: string,
   session: { cwd?: string | null; metadata?: Record<string, unknown> }
 ): readonly string[] => {
-  const raw = session.metadata?.antigravityAppWorkspacePaths;
-  const paths = antigravityAppWorkspacePathsSchema.optional().safeParse(raw);
+  const metadata = antigravityWorkspaceMetadataSchema.safeParse(
+    session.metadata ?? {}
+  );
+  const paths =
+    metadata.data?.antigravityWorkspacePaths ??
+    metadata.data?.antigravityAppWorkspacePaths;
   const cwd = session.cwd ?? undefined;
   if (
-    !paths.success ||
-    (paths.data && (!cwd || !paths.data.includes(cwd))) ||
+    !metadata.success ||
+    (metadata.data.antigravityAppWorkspacePaths &&
+      source !== antigravityAppSourceAdapter) ||
+    (paths && (!cwd || !paths.includes(cwd))) ||
     fingerprint !==
       sha256(
         Buffer.from(
-          antigravitySourceIdentity(
-            antigravityAppSourceAdapter,
-            externalSessionId,
-            cwd,
-            paths.data
-          )
+          antigravitySourceIdentity(source, externalSessionId, cwd, paths)
         )
       )
   )
     throw Object.assign(
-      new Error("Antigravity App source Folder identity changed"),
+      new Error("Antigravity source Folder identity changed"),
       { statusCode: 409 }
     );
-  return paths.data ?? [];
+  return paths ?? [];
 };
 
 const decodeCanonicalBase64 = (encoded: string): Uint8Array => {
@@ -471,27 +474,24 @@ export const registerConversationSourceJournalRoutes = (
           statusCode: 409
         });
       }
-      const mountedFolders =
-        antigravity === antigravityAppSourceAdapter
-          ? requireAntigravityAppWorkspaceIdentity(
-              input.externalSessionId,
-              input.sourceFingerprint,
-              input.sourceSession
-            )
-          : [];
-      if (
-        existing &&
-        existingSession &&
-        antigravity === antigravityAppSourceAdapter
-      ) {
-        requireAntigravityAppWorkspaceIdentity(
+      const mountedFolders = antigravity
+        ? requireAntigravityWorkspaceIdentity(
+            antigravity,
+            input.externalSessionId,
+            input.sourceFingerprint,
+            input.sourceSession
+          )
+        : [];
+      if (sessionArtifact && existingSession && antigravity) {
+        requireAntigravityWorkspaceIdentity(
+          antigravity,
           input.externalSessionId,
-          existing.sourceFingerprint,
+          sessionArtifact.sourceFingerprint,
           existingSession
         );
-        if (input.sourceFingerprint !== existing.sourceFingerprint)
+        if (input.sourceFingerprint !== sessionArtifact.sourceFingerprint)
           throw Object.assign(
-            new Error("Antigravity App source Folder identity changed"),
+            new Error("Antigravity source Folder identity changed"),
             { statusCode: 409 }
           );
       }
@@ -856,9 +856,8 @@ export const registerConversationSourceJournalRoutes = (
           { statusCode: 404 }
         );
       }
-      const isAntigravity = Boolean(
-        findAntigravitySourceAdapter(artifact.sourceKind)
-      );
+      const antigravity = findAntigravitySourceAdapter(artifact.sourceKind);
+      const isAntigravity = Boolean(antigravity);
       if (isAntigravity && hosted)
         throw Object.assign(new Error("Antigravity capture is local-only"), {
           statusCode: 404
@@ -876,8 +875,9 @@ export const registerConversationSourceJournalRoutes = (
           threadId: artifact.externalSessionId,
           ...(!isAntigravity && session.cwd ? { projectId: session.cwd } : {})
         });
-        if (artifact.sourceKind === antigravityAppSourceAdapter.sourceKind) {
-          for (const projectId of requireAntigravityAppWorkspaceIdentity(
+        if (antigravity) {
+          for (const projectId of requireAntigravityWorkspaceIdentity(
+            antigravity,
             artifact.externalSessionId,
             artifact.sourceFingerprint,
             session
@@ -1212,9 +1212,8 @@ export const registerConversationSourceJournalRoutes = (
           new Error("Conversation source artifact not found"),
           { statusCode: 404 }
         );
-      const isAntigravity = Boolean(
-        findAntigravitySourceAdapter(parent.sourceKind)
-      );
+      const antigravity = findAntigravitySourceAdapter(parent.sourceKind);
+      const isAntigravity = Boolean(antigravity);
       if (isAntigravity && hosted)
         throw Object.assign(new Error("Antigravity capture is local-only"), {
           statusCode: 404
@@ -1269,11 +1268,9 @@ export const registerConversationSourceJournalRoutes = (
           throw Object.assign(new Error("Captured Session is unavailable"), {
             statusCode: 404
           });
-        if (
-          session &&
-          parent.sourceKind === antigravityAppSourceAdapter.sourceKind
-        ) {
-          for (const projectId of requireAntigravityAppWorkspaceIdentity(
+        if (session && antigravity) {
+          for (const projectId of requireAntigravityWorkspaceIdentity(
+            antigravity,
             parent.externalSessionId,
             parent.sourceFingerprint,
             session

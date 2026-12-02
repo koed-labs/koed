@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
-  antigravityAppWorkspacePathsSchema,
+  antigravityWorkspacePathsSchema,
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter
 } from "@koed-labs/shared";
@@ -36,7 +36,7 @@ const observationSchema = z
   .object({
     sessionId: z.uuid(),
     cwd: absolutePath.optional(),
-    workspacePaths: antigravityAppWorkspacePathsSchema.optional(),
+    workspacePaths: antigravityWorkspacePathsSchema.optional(),
     turn: antigravityObservedTurnSchema,
     revision: z.number().int().nonnegative()
   })
@@ -105,9 +105,8 @@ export const recordAntigravityCapture = async (
   ].sort();
   if (folder && !folders.includes(folder)) return false;
   if (folders.some(isAntigravityMemoryWorkspace)) return false;
-  // CLI capture has one recorded Folder from ACP. Do not publish a sync
-  // checkpoint for a scope that ACP cannot establish.
-  if (surface === "cli" && (!folder || folders.length !== 1)) return false;
+  // A CLI source must match its separately recorded ACP working Folder.
+  if (surface === "cli" && !folder) return false;
   if (parsed.data.hookEventName === "SessionStart") {
     if (!folder) return false;
     await resolveCaptureFolderObservation({

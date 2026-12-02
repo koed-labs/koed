@@ -39,7 +39,7 @@ import {
 } from "./antigravity-transcript.js";
 import { readLastTranscriptTimestampFromHandle } from "./transcript-activity.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
-import { listAntigravitySessionFolders } from "./antigravity-session-list.js";
+import { listAntigravityHistoricalSessionFolders } from "./antigravity-session-list.js";
 import { MemoryApiError, type MemoryApiClient } from "./index.js";
 
 const source = antigravityCliSourceAdapter;
@@ -106,7 +106,7 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
   consentId,
   readConsentId,
   signal,
-  discoverFolders = listAntigravitySessionFolders
+  discoverFolders = listAntigravityHistoricalSessionFolders
 }: {
   client: MemoryApiClient;
   home: string;
@@ -117,7 +117,7 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
   consentId: string;
   readConsentId: () => string | undefined;
   signal: AbortSignal;
-  discoverFolders?: typeof listAntigravitySessionFolders;
+  discoverFolders?: typeof listAntigravityHistoricalSessionFolders;
 }): HistoricalProviderAdapter<AntigravityHistoricalCandidate> => {
   if (!Number.isFinite(liveAfterMs))
     throw new Error("antigravity_historical_live_boundary_invalid");

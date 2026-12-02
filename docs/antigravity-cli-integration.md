@@ -33,17 +33,19 @@ through the client's normal approval flow.
 
 Google uses shared user-level customization files on some Antigravity surfaces.
 Connecting the CLI does not consent to App or IDE Capture. The CLI watcher
-only reads the CLI transcript directory and requires the native CLI's Folder
-association before writing Capture records.
+only reads the CLI transcript directory and requires the native CLI's recorded
+working Folder to agree with the Capture Hook before writing Capture records.
 
 Koed begins retaining eligible new records only after connection. The watcher
 finds the native Conversation and Folder through the read-only ACP session
-list; ACP is not used to send prompts or run Conversations. The Capture Hook
-wakes the watcher. A fully idle Stop can also identify a completed turn for
-Personal Device Sync if its Folder agrees with the native session list and
-Koed has consumed the exact observed transcript range from the journal.
-Capture follows the effective Capture Policy and starts a new source
-generation when resuming beyond excluded bytes. See [the source
+list; ACP is not used to send prompts or run Conversations. A fully idle Stop
+identifies the exact completed turn and its mounted Folders. Koed checks
+Capture Policy for every mounted Folder, and does not recover unobserved
+turns from the session list alone. When ACP reports additional Folders, they
+must agree with the hook. Personal Device Sync can use the completed
+turn once Koed has consumed that exact range from the signed journal.
+Capture starts a new source generation when resuming beyond excluded bytes.
+See [the source
 contract](raw-ingestion-projection.md#antigravity-cli-source-contract).
 For new Conversations, the startup hook records the Folder and any detected
 Git Anchor for grouping, when that Folder matches the native session list.
@@ -58,6 +60,7 @@ through the same Personal Historical Import pipeline as other AI Clients.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.
+Koed does not use a current multi-Folder listing as proof of older turn scope.
 Home shows import progress separately from live Capture. Use **Withdraw
 Historical Import access** to stop importing; this does not disconnect live
 Capture or remove already retained Memory.

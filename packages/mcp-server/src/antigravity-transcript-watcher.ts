@@ -1,11 +1,14 @@
-import { rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import { watchKoedLocalWork } from "@koed-labs/shared";
 import {
   listAntigravityCaptureSignals,
   readAntigravityCaptureSignal
 } from "./antigravity-capture-signals.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
-import { listAntigravitySessionFolders } from "./antigravity-session-list.js";
+import {
+  listAntigravitySessionFolderMetadata,
+  type AntigravitySessionFolderMetadata
+} from "./antigravity-session-list.js";
 import {
   captureAntigravityTranscript,
   type AntigravityCaptureConsent
@@ -15,6 +18,7 @@ import type { MemoryApiClient } from "./index.js";
 const filesystemRecoveryMs = 3_000;
 const sessionDiscoveryMs = 20_000;
 const hookDiscoveryMs = 2_000;
+const unassociatedSignalGraceMs = 120_000;
 const sessionsPerPass = 16;
 
 export const startAntigravityTranscriptWatcher = async ({
@@ -41,9 +45,10 @@ export const startAntigravityTranscriptWatcher = async ({
   const controller = new AbortController();
   const consent = () => (controller.signal.aborted ? null : readConsent());
   let active: Promise<void> | undefined;
-  let metadata: ReadonlyMap<string, string> = new Map();
+  let metadata: ReadonlyMap<string, AntigravitySessionFolderMetadata> =
+    new Map();
   let lastDiscovery = 0;
-  let next = 0;
+  let lastSuccessfulDiscovery = 0;
   let nextObserved = 0;
   let wakeRequested = false;
 
@@ -65,12 +70,14 @@ export const startAntigravityTranscriptWatcher = async ({
       lastDiscovery = Date.now();
       // Failed discovery invalidates stale Folder associations.
       metadata = new Map();
-      metadata = await listAntigravitySessionFolders({
+      lastSuccessfulDiscovery = 0;
+      metadata = await listAntigravitySessionFolderMetadata({
         executablePath,
         cwd: koedHome,
         env: { ...env, HOME: home },
         signal: controller.signal
       });
+      lastSuccessfulDiscovery = Date.now();
     }
     wakeRequested = false;
     const oldestByConversation = new Map<
@@ -98,13 +105,25 @@ export const startAntigravityTranscriptWatcher = async ({
           continue;
         }
         if (surface === "cli") {
-          const recordedFolder = metadata.get(observation.sessionId);
+          const source = metadata.get(observation.sessionId);
           // Never let the hook establish a CLI Conversation's Folder.
-          if (!recordedFolder) continue;
+          const mounted =
+            observation.workspacePaths ??
+            (observation.cwd ? [observation.cwd] : []);
+          const additional = source?.additionalDirectories;
           if (
-            recordedFolder !== observation.cwd ||
-            observation.workspacePaths
+            !source ||
+            (additional &&
+              (mounted.length !== additional.length + 1 ||
+                !additional.every((dir) => mounted.includes(dir))))
           ) {
+            // Let a fresh listing catch up without permanently filling the queue.
+            const queuedAt = (await lstat(file)).mtimeMs;
+            if (lastSuccessfulDiscovery >= queuedAt + unassociatedSignalGraceMs)
+              await rm(file, { force: true });
+            continue;
+          }
+          if (source.cwd !== observation.cwd) {
             await rm(file, { force: true });
             continue;
           }
@@ -148,33 +167,6 @@ export const startAntigravityTranscriptWatcher = async ({
           }))
         )
           await rm(file, { force: true });
-      } catch (error) {
-        reportCaptureError(error);
-      }
-    }
-    if (surface === "app") return;
-    const entries = [...metadata].filter(
-      ([id]) => !oldestByConversation.has(id)
-    );
-    for (
-      let remaining = Math.min(entries.length, sessionsPerPass);
-      remaining > 0;
-      remaining--
-    ) {
-      if (consent()?.revision !== current.revision) return;
-      const [externalSessionId, cwd] = entries[next % entries.length]!;
-      next = (next + 1) % entries.length;
-      if (isAntigravityMemoryWorkspace(cwd)) continue;
-      try {
-        await captureAntigravityTranscript({
-          client,
-          home,
-          koedHome,
-          cwd,
-          externalSessionId,
-          readConsent: consent,
-          historyAuthorized
-        });
       } catch (error) {
         reportCaptureError(error);
       }

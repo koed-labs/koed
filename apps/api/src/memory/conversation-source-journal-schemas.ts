@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
-  antigravityAppWorkspacePathsSchema,
+  antigravityWorkspaceMetadataSchema,
   antigravityHistoricalSourceComponent,
   antigravitySourceAdapters,
   findAntigravitySourceAdapter,
@@ -102,21 +102,22 @@ export const conversationSourceArtifactSchema = z
     const antigravity = findAntigravitySourceAdapter(value.sourceKind);
     const isApp = antigravity === antigravityAppSourceAdapter;
     const cwd = value.sourceSession.cwd;
+    const workspaceMetadata = antigravityWorkspaceMetadataSchema.safeParse(
+      value.sourceSession.metadata
+    );
+    const paths = workspaceMetadata.data;
     const workspacePaths =
-      value.sourceSession.metadata.antigravityAppWorkspacePaths;
-    const parsedPaths =
-      antigravityAppWorkspacePathsSchema.safeParse(workspacePaths);
+      paths?.antigravityWorkspacePaths ?? paths?.antigravityAppWorkspacePaths;
     if (
-      workspacePaths !== undefined &&
-      (!isApp ||
-        !parsedPaths.success ||
-        !cwd ||
-        !parsedPaths.data.includes(cwd))
+      !workspaceMetadata.success ||
+      (paths?.antigravityAppWorkspacePaths && !isApp) ||
+      (workspacePaths &&
+        (!antigravity || !cwd || !workspacePaths.includes(cwd)))
     ) {
       context.addIssue({
         code: "custom",
-        path: ["sourceSession", "metadata", "antigravityAppWorkspacePaths"],
-        message: "Antigravity App mounted Folder identity is invalid"
+        path: ["sourceSession", "metadata", "antigravityWorkspacePaths"],
+        message: "Antigravity mounted Folder identity is invalid"
       });
     }
     const isAntigravity =

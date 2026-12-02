@@ -168,20 +168,20 @@ describe("conversation source journal component schemas", () => {
       expect(
         conversationSourceArtifactSchema.safeParse(withoutFolder).success
       ).toBe(sourceKind === "antigravity-app");
-      const mounted = (antigravityAppWorkspacePaths: string[]) =>
+      const mounted = (antigravityWorkspacePaths: string[]) =>
         conversationSourceArtifactSchema.safeParse({
           ...input,
           sourceSession: {
             ...input.sourceSession,
             metadata: {
               ...input.sourceSession.metadata,
-              antigravityAppWorkspacePaths
+              antigravityWorkspacePaths
             }
           }
         });
       expect(
         mounted(["/projects/secondary", "/projects/synthetic"]).success
-      ).toBe(sourceKind === "antigravity-app");
+      ).toBe(true);
       expect(mounted(["/projects/other", "/projects/secondary"]).success).toBe(
         false
       );

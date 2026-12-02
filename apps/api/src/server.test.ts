@@ -7,6 +7,7 @@ import {
 } from "@koed-labs/shared/ai-client-connections";
 import {
   antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
   antigravitySourceIdentity,
   personalSelectionConsumerStartSchema
 } from "@koed-labs/shared";
@@ -15572,18 +15573,19 @@ describe("account and access flows", () => {
       ? randomUUID()
       : `${input.aiClient}-journal-range`;
     const cwd = antigravity ? "/projects/synthetic" : "project-journal-range";
-    const sourceFingerprint =
-      antigravity === "antigravity-app"
-        ? createHash("sha256")
-            .update(
-              antigravitySourceIdentity(
-                antigravityAppSourceAdapter,
-                externalSessionId,
-                cwd
-              )
+    const sourceFingerprint = antigravity
+      ? createHash("sha256")
+          .update(
+            antigravitySourceIdentity(
+              antigravity === "antigravity-app"
+                ? antigravityAppSourceAdapter
+                : antigravityCliSourceAdapter,
+              externalSessionId,
+              cwd
             )
-            .digest("hex")
-        : "c".repeat(64);
+          )
+          .digest("hex")
+      : "c".repeat(64);
     const artifactPayload = {
       sourceSession: {
         externalSessionId,

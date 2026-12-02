@@ -25,7 +25,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createAntigravityCliHistoricalProviderAdapter } from "../src/antigravity-historical-import.js";
-import { recordAntigravityCapture } from "../src/antigravity-capture-signals.js";
+import {
+  listAntigravityCaptureSignals,
+  recordAntigravityCapture
+} from "../src/antigravity-capture-signals.js";
 import * as antigravitySessionList from "../src/antigravity-session-list.js";
 import { captureAntigravityTranscript } from "../src/antigravity-transcript-capture.js";
 import { startAntigravityTranscriptWatcher } from "../src/antigravity-transcript-watcher.js";
@@ -275,11 +278,7 @@ const createFixture = async (surface: "cli" | "app") => {
       cwd,
       externalSessionId,
       surface,
-      observedTurn:
-        turn ??
-        (surface === "app"
-          ? await observeTurn(file, sourceEndOffset)
-          : undefined),
+      observedTurn: turn ?? (await observeTurn(file, sourceEndOffset)),
       readConsent: () => (capture.connected ? capture.consent : null),
       historyAuthorized: () => capture.historyAuthorized
     });
@@ -401,9 +400,10 @@ describe.skipIf(process.platform === "win32")(
               text: "live Conversation"
             });
             const olderBytes = Buffer.byteLength(older + olderReply);
+            const completeBytes = olderBytes + Buffer.byteLength(newer);
             await writeFile(file, older + olderReply + newer + '{"partial":');
             if (alreadyCaptured) {
-              expect(await pass()).toBe(true);
+              expect(await pass(completeBytes)).toBe(true);
               expect(projected()).toEqual(["live Conversation"]);
             }
             if (removeFolder) await rm(cwd, { recursive: true });
@@ -570,7 +570,7 @@ describe.skipIf(process.platform === "win32")(
               "antigravity_historical_consent_changed"
             );
             capture.historyAuthorized = false;
-            await pass();
+            await pass(completeBytes);
             expect(retained()).toBe(
               alreadyCaptured
                 ? newer + older + olderReply
@@ -731,64 +731,67 @@ describe.skipIf(process.platform === "win32")(
         expect(projected()).toEqual(["outside a Folder"]);
       }, "app"));
 
-    it("uses the newest Capture boundary across mounted App Folders", () =>
-      fixture(async ({ client, home, cwd, file, retained, projected }) => {
-        const other = path.join(home, "another-folder");
-        const folders = [cwd, other].sort();
-        const excluded = line({
-          index: 0,
-          seconds: 1,
-          text: "during the secondary pause"
-        });
-        const admitted = line({
-          index: 1,
-          seconds: 3,
-          text: "after the secondary pause"
-        });
-        const getEffectiveCapturePolicy = vi.fn(
-          async ({ projectId }: { projectId?: string }) => ({
-            policy: {
-              captureState: "enabled",
-              paused: false,
-              visibility: "personal",
-              captureNotBefore:
-                projectId === other
-                  ? new Date(Date.parse(consentAt) + 2_000).toISOString()
-                  : null
-            }
-          })
-        );
-        await writeFile(file, excluded + admitted);
-        const run = (observedTurn: AntigravityObservedTurn | undefined) =>
-          captureAntigravityTranscript({
-            client: {
-              ...client,
-              getEffectiveCapturePolicy
-            } as unknown as MemoryApiClient,
-            home,
-            koedHome: home,
-            cwd,
-            workspacePaths: folders,
-            externalSessionId,
-            surface: "app",
-            observedTurn,
-            readConsent: () => ({ revision: 1, updatedAt: consentAt })
+    it.each(["app", "cli"] as const)(
+      "uses the newest Capture boundary across mounted %s Folders",
+      (surface) =>
+        fixture(async ({ client, home, cwd, file, retained, projected }) => {
+          const other = path.join(home, "another-folder");
+          const folders = [cwd, other].sort();
+          const excluded = line({
+            index: 0,
+            seconds: 1,
+            text: "during the secondary pause"
           });
-        expect(
-          await run(await observeTurn(file, Buffer.byteLength(excluded)))
-        ).toBe(false);
-        expect(await run(await observeTurn(file))).toBe(true);
-        expect(
-          client.ensureConversationSourceArtifact.mock.calls[0]?.[0]
-        ).toMatchObject({
-          sourceSession: {
-            cwd,
-            metadata: { antigravityAppWorkspacePaths: folders }
-          }
-        });
-        expect(retained()).toBe(admitted);
-        expect(projected()).toEqual(["after the secondary pause"]);
-      }, "app"));
+          const admitted = line({
+            index: 1,
+            seconds: 3,
+            text: "after the secondary pause"
+          });
+          const getEffectiveCapturePolicy = vi.fn(
+            async ({ projectId }: { projectId?: string }) => ({
+              policy: {
+                captureState: "enabled",
+                paused: false,
+                visibility: "personal",
+                captureNotBefore:
+                  projectId === other
+                    ? new Date(Date.parse(consentAt) + 2_000).toISOString()
+                    : null
+              }
+            })
+          );
+          await writeFile(file, excluded + admitted);
+          const run = (observedTurn: AntigravityObservedTurn | undefined) =>
+            captureAntigravityTranscript({
+              client: {
+                ...client,
+                getEffectiveCapturePolicy
+              } as unknown as MemoryApiClient,
+              home,
+              koedHome: home,
+              cwd,
+              workspacePaths: folders,
+              externalSessionId,
+              surface,
+              observedTurn,
+              readConsent: () => ({ revision: 1, updatedAt: consentAt })
+            });
+          expect(
+            await run(await observeTurn(file, Buffer.byteLength(excluded)))
+          ).toBe(false);
+          expect(await run(await observeTurn(file))).toBe(true);
+          expect(
+            client.ensureConversationSourceArtifact.mock.calls[0]?.[0]
+          ).toMatchObject({
+            sourceSession: {
+              cwd,
+              metadata: { antigravityWorkspacePaths: folders }
+            }
+          });
+          expect(retained()).toBe(admitted);
+          expect(projected()).toEqual(["after the secondary pause"]);
+        }, surface)
+    );
 
     it("leaves an authorized historical prefix to its own writer and skips it after withdrawal", () =>
       fixture(
@@ -923,17 +926,24 @@ describe.skipIf(process.platform === "win32")(
             seconds: 1,
             text: "older observed turn"
           });
-          const later = line({
+          const unobserved = line({
             index: 1,
             seconds: 2,
+            text: "unobserved turn"
+          });
+          const later = line({
+            index: 2,
+            seconds: 3,
             text: "later observed turn"
           });
           const koedHome = path.join(home, "koed-runtime");
-          await writeFile(file, first + later);
+          const secondary = path.join(home, "secondary-folder");
+          await mkdir(secondary);
+          await writeFile(file, first + unobserved + later);
           const payload = {
             conversationId: externalSessionId,
             cwd,
-            workspacePaths: [cwd],
+            workspacePaths: [cwd, secondary],
             transcriptPath: await realpath(file),
             hookEventName: "Stop",
             fullyIdle: true
@@ -945,6 +955,18 @@ describe.skipIf(process.platform === "win32")(
           expect(
             await recordAntigravityCapture(koedHome, home, 1, payload, surface)
           ).toBe(true);
+          await appendFile(file, unobserved);
+          if (surface === "cli") {
+            expect(
+              await recordAntigravityCapture(
+                koedHome,
+                home,
+                1,
+                { ...payload, workspacePaths: [cwd] },
+                surface
+              )
+            ).toBe(true);
+          }
           await appendFile(file, later);
           if (surface === "cli") {
             expect(
@@ -963,8 +985,15 @@ describe.skipIf(process.platform === "win32")(
           }
           const onError = vi.fn();
           const list = vi
-            .spyOn(antigravitySessionList, "listAntigravitySessionFolders")
-            .mockResolvedValue(new Map([[externalSessionId, cwd]]));
+            .spyOn(
+              antigravitySessionList,
+              "listAntigravitySessionFolderMetadata"
+            )
+            .mockResolvedValue(
+              new Map([
+                [externalSessionId, { cwd, additionalDirectories: [secondary] }]
+              ])
+            );
           const watcher = await startAntigravityTranscriptWatcher({
             client: client as unknown as MemoryApiClient,
             executablePath: "/unused/app",
@@ -991,7 +1020,7 @@ describe.skipIf(process.platform === "win32")(
                     sourceEventType === antigravityTurnCompletionEvent
                 )
                 .map(({ externalItemId }) => externalItemId)
-            ).toEqual(["turn-complete:0:0", "turn-complete:1:1"]);
+            ).toEqual(["turn-complete:0:0", "turn-complete:2:2"]);
             expect(list).toHaveBeenCalledTimes(surface === "cli" ? 1 : 0);
             expect(onError).not.toHaveBeenCalled();
           } finally {
@@ -1001,8 +1030,60 @@ describe.skipIf(process.platform === "win32")(
         }, surface)
     );
 
+    it("keeps recent unassociated CLI signals but retires stale ones after native discovery", () =>
+      fixture(async ({ home, koedHome, cwd, file, client }) => {
+        await writeFile(
+          file,
+          line({ index: 0, seconds: 1, text: "New Conversation" })
+        );
+        const stop = {
+          conversationId: externalSessionId,
+          cwd,
+          workspacePaths: [cwd],
+          transcriptPath: file,
+          hookEventName: "Stop",
+          fullyIdle: true
+        };
+        expect(
+          await recordAntigravityCapture(koedHome, home, 1, stop, "cli")
+        ).toBe(true);
+        expect(
+          await recordAntigravityCapture(koedHome, home, 1, stop, "cli")
+        ).toBe(true);
+        const [stale, recent] = await listAntigravityCaptureSignals(
+          koedHome,
+          "cli"
+        );
+        const older = new Date(Date.now() - 180_000);
+        await utimes(stale!, older, older);
+        const list = vi
+          .spyOn(antigravitySessionList, "listAntigravitySessionFolderMetadata")
+          .mockResolvedValue(new Map());
+        const watcher = await startAntigravityTranscriptWatcher({
+          client: client as unknown as MemoryApiClient,
+          executablePath: "/unused/cli",
+          koedHome,
+          home,
+          env: {},
+          readConsent: () => ({ revision: 1, updatedAt: consentAt }),
+          onError: vi.fn()
+        });
+        try {
+          await watcher.scanNow();
+          await expect(
+            listAntigravityCaptureSignals(koedHome, "cli")
+          ).resolves.toEqual([recent]);
+          expect(
+            client.ensureConversationSourceArtifact
+          ).not.toHaveBeenCalled();
+        } finally {
+          await watcher.stop();
+          list.mockRestore();
+        }
+      }));
+
     it.each([false, true])(
-      "only marks exact CLI bytes when the watcher has read ahead (rewritten: %s)",
+      "only journals exact observed CLI bytes (rewritten: %s)",
       (rewritten) =>
         fixture(async ({ pass, file, client, projected }) => {
           const first =
@@ -1015,9 +1096,9 @@ describe.skipIf(process.platform === "win32")(
             });
           const next = line({ index: 2, seconds: 4, text: "newer turn" });
           await writeFile(file, first);
-          expect(await pass()).toBe(true);
+          const stop = await observeTurn(file);
+          expect(stop).toBeDefined();
           await appendFile(file, next);
-          expect(await pass()).toBe(true);
           const completions = () =>
             client.createConversationItems.mock.calls
               .flatMap(([{ items }]) => items)
@@ -1025,15 +1106,13 @@ describe.skipIf(process.platform === "win32")(
                 ({ sourceEventType }) =>
                   sourceEventType === antigravityTurnCompletionEvent
               );
-          expect(completions()).toHaveLength(0);
           if (rewritten)
             await writeFile(
               file,
               first.replace("observed reply", "modified reply") + next
             );
-          const stop = await observeTurn(file, Buffer.byteLength(first));
-          expect(stop).toBeDefined();
-          expect(await pass(undefined, stop)).toBe(false);
+          expect(await pass(undefined, stop)).toBe(!rewritten);
+          if (!rewritten) expect(await pass(undefined, stop)).toBe(false);
           expect(completions()).toMatchObject(
             rewritten
               ? []
@@ -1046,11 +1125,9 @@ describe.skipIf(process.platform === "win32")(
                   }
                 ]
           );
-          expect(projected()).toEqual([
-            "observed user",
-            "observed reply",
-            "newer turn"
-          ]);
+          expect(projected()).toEqual(
+            rewritten ? [] : ["observed user", "observed reply"]
+          );
         })
     );
     it("captures only newly eligible complete records and does not reread when disconnected", () =>
@@ -1072,6 +1149,9 @@ describe.skipIf(process.platform === "win32")(
         expect(await pass()).toBe(false);
         expect(client.lookupConversationSourceArtifact).not.toHaveBeenCalled();
         capture.connected = true;
+        expect(await pass()).toBe(false);
+        expect(retained()).toBe("");
+        await appendFile(file, third.slice(-3));
         expect(await pass()).toBe(true);
         expect(client.ensureConversationSourceArtifact).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -1079,9 +1159,6 @@ describe.skipIf(process.platform === "win32")(
             journalStartLine: 1
           })
         );
-        expect(retained()).toBe(second);
-        await appendFile(file, third.slice(-3));
-        expect(await pass()).toBe(true);
         expect(await pass()).toBe(false);
         expect(retained()).toBe(second + third);
         expect(projected()).toEqual(["After connection", "Visible reply"]);
@@ -1155,7 +1232,7 @@ describe.skipIf(process.platform === "win32")(
             assistant: true
           })
         );
-        expect(await pass()).toBe(true);
+        expect(await pass()).toBe(false);
         expect(projected()).toEqual(["Request before cutover"]);
       }));
 

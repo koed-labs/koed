@@ -15,6 +15,7 @@ import {
 } from "./antigravity-transcript-adapter.js";
 import {
   advanceAntigravityLinePosition,
+  isAntigravityTurnAfterBoundary,
   antigravityTranscriptBatchBytes,
   readAntigravityTranscriptRange,
   readVerifiedAntigravityTurn,
@@ -339,9 +340,9 @@ export const captureAntigravityTranscript = async ({
 }): Promise<boolean> => {
   const consent = readConsent();
   if (!consent) return false;
-  if (surface === "cli" && (!cwd || workspacePaths))
+  if (surface === "cli" && !cwd)
     throw new Error("antigravity_transcript_source_identity_invalid");
-  if (surface === "app" && !observedTurn) return false;
+  if (!observedTurn) return false;
   const source =
     surface === "app"
       ? antigravityAppSourceAdapter
@@ -360,10 +361,7 @@ export const captureAntigravityTranscript = async ({
     externalSessionId,
     source
   );
-  if (artifact && artifact.sourceFingerprint !== fingerprint) {
-    if (observedTurn) return false;
-    throw new Error("antigravity_transcript_source_identity_changed");
-  }
+  if (artifact && artifact.sourceFingerprint !== fingerprint) return false;
   const pendingHistory =
     artifact && artifact.providerCursorOffset < artifact.liveStartOffset
       ? artifact
@@ -433,25 +431,26 @@ export const captureAntigravityTranscript = async ({
   if (!file) return false;
   try {
     const observed = await file.stat();
-    const size = observedTurn?.endOffset ?? observed.size;
+    const size = observedTurn.endOffset;
     let position = {
       offset:
         pendingHistory?.liveStartOffset ?? artifact?.providerCursorOffset ?? 0,
       line: pendingHistory?.liveStartLine ?? artifact?.providerCursorLine ?? 0
     };
-    const turnBytes = observedTurn
-      ? await readVerifiedAntigravityTurn(file, observed.size, observedTurn)
-      : null;
-    if (observedTurn && !turnBytes) return false;
+    const turnBytes = await readVerifiedAntigravityTurn(
+      file,
+      observed.size,
+      observedTurn
+    );
     if (
-      size <= position.offset &&
-      (observedTurn || observed.size >= position.offset)
-    ) {
+      !turnBytes ||
+      !isAntigravityTurnAfterBoundary(turnBytes, captureNotBeforeMs)
+    )
+      return false;
+    if (size <= position.offset) {
       if (
         artifact &&
         !pendingHistory &&
-        observedTurn &&
-        turnBytes &&
         (await verifyConsumedTurn(client, artifact, observedTurn, turnBytes))
       ) {
         const turnInput = {
@@ -487,11 +486,7 @@ export const captureAntigravityTranscript = async ({
       return false;
     }
     if (artifact) await verifyAntigravityProviderEdge(client, file, artifact);
-    if (
-      surface === "app" &&
-      observedTurn &&
-      observedTurn.startOffset > position.offset
-    )
+    if (observedTurn.startOffset > position.offset)
       position = await advanceAntigravityLinePosition(
         file,
         position,
@@ -505,14 +500,10 @@ export const captureAntigravityTranscript = async ({
         size,
         position,
         captureNotBeforeMs,
-        ...(surface === "app" && observedTurn && turnBytes
-          ? {
-              observedTurn: {
-                startOffset: observedTurn.startOffset,
-                bytes: turnBytes
-              }
-            }
-          : {})
+        observedTurn: {
+          startOffset: observedTurn.startOffset,
+          bytes: turnBytes
+        }
       });
       if (range.bytes.length > 0) break;
       if (range.end.offset === position.offset) return false;
@@ -520,14 +511,8 @@ export const captureAntigravityTranscript = async ({
     } while (position.offset < size);
     if (range.bytes.length === 0) return false;
     const checked = await file.stat();
-    if (
-      checked.size !== observed.size ||
-      checked.mtimeMs !== observed.mtimeMs
-    ) {
-      if (surface === "app")
-        throw new Error("antigravity_transcript_changed_during_read");
-      return false;
-    }
+    if (checked.size !== observed.size || checked.mtimeMs !== observed.mtimeMs)
+      throw new Error("antigravity_transcript_changed_during_read");
     await requireAuthorization();
     if (pendingHistory && historyAuthorized()) return true;
     if (!artifact) {
@@ -549,7 +534,7 @@ export const captureAntigravityTranscript = async ({
             sourceKind: source.sourceKind,
             sourceAdapterVersion: source.sourceAdapterVersion,
             ...(workspacePaths
-              ? { antigravityAppWorkspacePaths: workspacePaths }
+              ? { antigravityWorkspacePaths: workspacePaths }
               : {})
           }
         },

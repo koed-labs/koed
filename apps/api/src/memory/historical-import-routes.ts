@@ -26,7 +26,7 @@ import { ZodError } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
 import {
   readConversationSourceSegmentBytes,
-  requireAntigravityAppWorkspaceIdentity,
+  requireAntigravityWorkspaceIdentity,
   requireAntigravityHistoricalImportConsent
 } from "./conversation-source-journal-routes.js";
 import {
@@ -169,19 +169,21 @@ const requireImportPolicy = async (
   };
   let mountedFolders: readonly string[] = [];
   let sessionId: string | undefined;
-  if (source.sourceKind === antigravityAppSourceAdapter.sourceKind) {
+  const antigravity = findAntigravitySourceAdapter(source.sourceKind);
+  if (antigravity) {
     const session = await repo.getCapturedSession({ userId }, source.sessionId);
     if (!session)
       throw Object.assign(new Error("Captured Session is unavailable"), {
         statusCode: 404
       });
-    mountedFolders = requireAntigravityAppWorkspaceIdentity(
+    mountedFolders = requireAntigravityWorkspaceIdentity(
+      antigravity,
       source.sourceSessionId,
       source.sourceFingerprint,
       session
     );
     sessionId = source.sessionId;
-    primary.projectId = undefined;
+    primary.projectId = session.cwd ?? undefined;
   }
   const scopes = [
     primary,

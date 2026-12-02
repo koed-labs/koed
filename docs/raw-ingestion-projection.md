@@ -182,25 +182,28 @@ payload. The journal uses the public `transcript.jsonl`, not the separate
 
 `koed setup antigravity` installs named entries in the native `hooks.json` and
 `mcp_config.json` files. Koed records the connection only after verifying those
-entries for the current `KOED_HOME`. The TypeScript Capture Hook queues a
-content-free local wake; the Local AI Runtime also performs bounded recovery
-if a hook is delayed or missed. A fully idle Stop can record a bounded byte
-range and digest for the last explicit turn. That signal does not establish
-Folder scope: its single canonical Folder must match the read-only ACP
-session association. To emit a completed-turn control for Personal Device
-Sync, the watcher compares the exact observed interval against verified
-journal segments and checks that the durable live cursor consumed it. This
-also works when normal CLI capture already read later data. Setup refuses to
-replace a same-name entry it
-does not own. Remove revokes Capture before touching the client configuration
-and retains previously captured Personal Memory.
+entries for the current `KOED_HOME`. A fully idle Stop records the mounted
+Folders and a bounded byte range and digest for the last explicit turn. The
+TypeScript Capture Hook does not store prompt or reply text. The watcher
+requires the hook's default Folder to match the independent ACP association,
+and uses the full native mount list for Capture Policy. An explicit ACP
+additional-directory list must agree with the hook; an omitted list does not
+establish a historical turn's scope. The Local AI Runtime
+can recover queued observations even if it missed a wake signal, but ACP
+does not authorize an unobserved interval. To emit a completed-turn control
+for Personal Device Sync, the watcher compares the exact observed interval
+against verified journal segments and checks that the durable live cursor
+consumed it. Setup refuses to replace a same-name entry it does not own.
+Remove revokes Capture before touching the client configuration and retains
+previously captured Personal Memory.
 
 The local journal requires an authoritative Folder and an enabled, unpaused
 Capture Policy at registration and append. Ordinary registration starts at the
 live frontier. Eligible live records must be
 strictly newer than both the current connection consent and the conservative
 Capture Policy boundary, which includes applicable policy mutations and expired
-pauses. A source gap becomes a successor generation starting after the skipped
+pauses. Capture drops an observed turn when its explicit request predates the
+boundary, even if a reply arrives later. A source gap becomes a successor generation starting after the skipped
 bytes; it does not overwrite prior signed evidence or retain the excluded span.
 The durable `canonical_live` cursor advances only after verified journal
 consumption. The last retained native segment is checked before extending the

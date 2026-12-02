@@ -131,6 +131,23 @@ export const readVerifiedAntigravityTurn = async (
   return turnDigest(bytes) === turn.digest ? bytes : null;
 };
 
+export const isAntigravityTurnAfterBoundary = (
+  bytes: Buffer,
+  captureNotBeforeMs: number
+): boolean => {
+  const newline = bytes.indexOf(10);
+  if (newline < 0) return false;
+  const record: unknown = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, newline))
+  );
+  const envelope = recordEnvelope.safeParse(record);
+  return (
+    envelope.success &&
+    Date.parse(envelope.data.created_at) > captureNotBeforeMs &&
+    parseAntigravityTranscriptMessage(record)?.actor === "user"
+  );
+};
+
 export const advanceAntigravityLinePosition = async (
   file: FileHandle,
   position: AntigravityTranscriptPosition,
@@ -154,7 +171,7 @@ export const advanceAntigravityLinePosition = async (
     offset += chunk.length;
   }
   if (end > position.offset && lastByte !== 10)
-    throw new Error("antigravity_app_turn_start_not_line_aligned");
+    throw new Error("antigravity_turn_start_not_line_aligned");
   return { offset: end, line };
 };
 
@@ -269,7 +286,7 @@ export const readAntigravityTranscriptRange = async ({
     observedTurn &&
     (relativeOffset < 0 || relativeOffset + length > observedTurn.bytes.length)
   )
-    throw new Error("antigravity_app_turn_range_mismatch");
+    throw new Error("antigravity_turn_range_mismatch");
   const buffer = observedTurn
     ? observedTurn.bytes.subarray(relativeOffset, relativeOffset + length)
     : await readBytes(file, position.offset, length);
