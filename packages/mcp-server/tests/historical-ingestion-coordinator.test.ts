@@ -1866,6 +1866,7 @@ describe("restarting Codex historical import between journal pages", () => {
     "unregistered",
     "registered",
     "replaced",
+    "registered-replaced-complete",
     "unregistered-replaced",
     "unregistered-complete",
     "unregistered-later-boundary",
@@ -1875,9 +1876,10 @@ describe("restarting Codex historical import between journal pages", () => {
     async (scenario) => {
       const alreadyRegistered =
         scenario.startsWith("registered") || scenario === "replaced";
-      const replaced = scenario.endsWith("replaced");
+      const completedDuringRepair = scenario === "registered-replaced-complete";
+      const replaced = scenario.endsWith("replaced") || completedDuringRepair;
       const laterBoundary = scenario.endsWith("later-boundary");
-      const skipped = replaced || laterBoundary;
+      const skipped = (replaced && !completedDuringRepair) || laterBoundary;
       const journalComplete =
         scenario === "unregistered-complete" || laterBoundary;
       const koedHome = temporaryDirectory();
@@ -1971,6 +1973,8 @@ describe("restarting Codex historical import between journal pages", () => {
       const journal = vi
         .spyOn(codexJournal, "journalCodexHistoricalPrefix")
         .mockImplementation(async (input) => {
+          if (completedDuringRepair)
+            client.seedJournal(source.artifactId, [firstPage, lastPage]);
           if (replaced || journalComplete)
             throw new Error(
               input.expectedArtifactId
@@ -2036,7 +2040,7 @@ describe("restarting Codex historical import between journal pages", () => {
             .snapshot()
             .selections.map(({ terminalState }) => terminalState)
         ).toEqual([skipped ? "skipped" : "completed", "completed"]);
-        if (replaced) {
+        if (replaced && !completedDuringRepair) {
           expect(onError).toHaveBeenCalledExactlyOnceWith(
             codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
           );

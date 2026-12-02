@@ -1269,6 +1269,17 @@ export const createCodexHistoricalProviderAdapter = (input: {
             }
           } catch (repairError) {
             if (journalRepairMustWait(repairError)) return waiting;
+            if (
+              repairError instanceof Error &&
+              repairError.message === CODEX_HISTORICAL_SOURCE_REPLACED &&
+              (await journalCoversFrontier(
+                input.client,
+                source.artifactId,
+                source.registrationFrontierOffset
+              ))
+            ) {
+              return { ...waiting, state: "progress" };
+            }
             batchError = repairError;
           }
         }
