@@ -698,10 +698,33 @@ const registerCreateSourceRoute = (
         antigravityHistoryConsentId
       );
       const repository = context.requireRepository();
-      const source = await repository.createHistoricalImportSource(
-        { userId: user.id },
-        input
-      );
+      const actor = { userId: user.id };
+      const { maxFrontierOffset, ...sourceInput } = input;
+      const artifact =
+        maxFrontierOffset === undefined
+          ? undefined
+          : await repository.getConversationSourceArtifact(
+              actor,
+              input.artifactId
+            );
+      // A source uses the artifact's immutable live start as its import cutoff.
+      if (
+        maxFrontierOffset !== undefined &&
+        artifact &&
+        artifact.liveStartOffset > maxFrontierOffset
+      ) {
+        throw Object.assign(
+          new Error("Historical import exceeds the saved cutoff"),
+          {
+            statusCode: 409,
+            code: "historical_import_frontier_conflict"
+          }
+        );
+      }
+      const source =
+        maxFrontierOffset !== undefined && !artifact
+          ? null
+          : await repository.createHistoricalImportSource(actor, sourceInput);
       if (!source) {
         // An open run means the artifact was the problem; a missing or closed
         // run tells the caller to start a new one.

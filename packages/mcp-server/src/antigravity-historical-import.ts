@@ -33,7 +33,11 @@ import {
   antigravityTranscriptMaximumBytes,
   readAntigravityHistoricalPrefix
 } from "./antigravity-transcript-range.js";
-import { openAntigravityTranscript } from "./antigravity-transcript.js";
+import {
+  openAntigravityTranscript,
+  parseAntigravityTranscriptMessage
+} from "./antigravity-transcript.js";
+import { readLastTranscriptTimestampFromHandle } from "./transcript-activity.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
 import { listAntigravitySessionFolders } from "./antigravity-session-list.js";
 import { MemoryApiError, type MemoryApiClient } from "./index.js";
@@ -153,16 +157,26 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
         if (!file) continue;
         try {
           const stat = await file.stat();
+          if (!stat.size || stat.size > antigravityTranscriptMaximumBytes)
+            continue;
+          const latestActivityAt = wanted
+            ? new Date(0).toISOString()
+            : await readLastTranscriptTimestampFromHandle(
+                file,
+                stat.size,
+                (record) =>
+                  parseAntigravityTranscriptMessage(record)?.eventTime,
+                { allowPartialTail: true, maximumScanBytes: 16 * 1024 * 1024 }
+              );
           if (
-            !stat.size ||
-            stat.size > antigravityTranscriptMaximumBytes ||
-            (!wanted && stat.mtimeMs < cutoff)
+            !latestActivityAt ||
+            (!wanted && Date.parse(latestActivityAt) < cutoff)
           )
             continue;
           candidates.push({
             sourceSessionId,
             cwd: folder,
-            latestActivityAt: stat.mtime.toISOString(),
+            latestActivityAt,
             frontierOffset: stat.size,
             fileId: fileId(stat)
           });
@@ -232,6 +246,12 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
           "skipped",
           selection,
           "antigravity_historical_source_identity_changed"
+        );
+      if (artifact && artifact.liveStartOffset > selection.frontierOffset)
+        return result(
+          "skipped",
+          selection,
+          "historical_import_frontier_conflict"
         );
       const policyAdmits = () =>
         automaticHistoricalPolicyAdmits(client, selection, main?.sessionId);
@@ -474,6 +494,7 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
           await createHistoricalSourceInOpenRun(client, runId, {
             artifactId: artifact.id,
             aiClient: source.sourceKind,
+            maxFrontierOffset: selection.frontierOffset,
             detectedProject: {
               cwd: selected.projectId,
               path: selected.projectId

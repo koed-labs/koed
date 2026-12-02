@@ -6,10 +6,12 @@ import {
   registerClaudeHistoricalTranscriptSources
 } from "./claude-transcript-watcher.js";
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
+  CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+  CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
   CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
   discoverClaudeHistoricalComponentCandidates,
   lookupClaudeArtifact,
@@ -17,6 +19,7 @@ import {
   type ClaudeHistoricalComponentFrontier
 } from "./claude-transcript-source.js";
 import {
+  claudeTranscriptRecordTimestamp,
   parseClaudeHistoricalImportBytes,
   type ClaudeTranscriptParserState
 } from "./claude-transcript-parser.js";
@@ -35,6 +38,7 @@ import type {
   HistoricalCandidateSelection,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
+import { readLastTranscriptTimestamp } from "./transcript-activity.js";
 
 export interface ClaudeHistoricalCandidate {
   sourceSessionId: string;
@@ -351,6 +355,8 @@ const moveNewSourceToImporting = async (
 // can resume.
 const UNIMPORTABLE_RECORD_CODES = new Set([
   CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
+  CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+  CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
   "historical_import_journal_range_invalid",
   "historical_import_journal_range_too_many_items",
   "claude_historical_record_exceeds_batch_limit",
@@ -438,6 +444,15 @@ export const importSelectedClaudeHistory = async (input: {
     for (const [artifactIndex, artifact] of artifacts.entries()) {
       let source = await lookupHistoricalSource(input.client, artifact.id);
       const resumed = source !== null;
+      const registrationFailure = artifact.registrationFailureReason;
+      const invalidFrontier =
+        registrationFailure === CLAUDE_HISTORICAL_FRONTIER_CONFLICT ||
+        registrationFailure === CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED;
+      if (!source && invalidFrontier) {
+        if (isPrimaryComponent(artifact)) primarySkipped = true;
+        diagnosticCodes.push(registrationFailure);
+        continue;
+      }
       if (!source) {
         const create = async () =>
           input.client.createHistoricalImportSource({
@@ -464,7 +479,7 @@ export const importSelectedClaudeHistory = async (input: {
           "claude_historical_source_missing"
         );
       }
-      if (!resumed || artifact.registrationFailureReason)
+      if (!resumed || (registrationFailure && !invalidFrontier))
         source = await moveNewSourceToImporting(input.client, source);
       runIds.add(source.runId);
       if (source.state === "completed") {
@@ -484,8 +499,11 @@ export const importSelectedClaudeHistory = async (input: {
         isUnimportableRecordCode(source.failureReason)
       )
         skipCode = source.failureReason;
-      if (source.state === "importing")
-        skipCode = artifact.registrationFailureReason;
+      if (
+        source.state === "importing" ||
+        (invalidFrontier && source.state !== "skipped")
+      )
+        skipCode = registrationFailure;
       let imported:
         | Awaited<ReturnType<typeof importClaudeHistoricalSource>>
         | undefined;
@@ -517,6 +535,9 @@ export const importSelectedClaudeHistory = async (input: {
         diagnosticCodes.push(skipCode);
       }
       if (source.state === "skipped" || skipCode) {
+        if (!skipCode && isUnimportableRecordCode(source.failureReason)) {
+          diagnosticCodes.push(source.failureReason);
+        }
         if (isPrimaryComponent(artifact)) primarySkipped = true;
         results.push({
           sourceComponentId: artifact.sourceComponentId,
@@ -590,13 +611,29 @@ export const discoverClaudeHistoricalCandidates = async (
   const signals = candidateIds
     ? await discoverClaudeHistoricalTranscriptSignals(candidateIds, env)
     : await discoverAllClaudeHistoricalTranscriptSignals(env);
-  const preliminary = signals.map((signal) => ({
-    sourceSessionId: signal.sourceSessionId,
-    transcriptPath: signal.transcriptPath,
-    cwd: signal.cwd,
-    latestActivityAt: signal.observedAt ?? new Date(0).toISOString(),
-    frontierOffset: completeTranscriptBoundary(signal.transcriptPath)
-  }));
+  const preliminary: ClaudeHistoricalCandidate[] = [];
+  for (const signal of signals) {
+    const frontierOffset = newlineTerminatedTranscriptBoundary(
+      signal.transcriptPath
+    );
+    // A frozen cohort uses its stored selection and only needs the source
+    // descriptors reconstructed by candidate ID.
+    const latestActivityAt = candidateIds
+      ? (signal.observedAt ?? new Date(0).toISOString())
+      : await readLastTranscriptTimestamp(
+          signal.transcriptPath,
+          frontierOffset,
+          claudeTranscriptRecordTimestamp
+        );
+    if (!latestActivityAt) continue;
+    preliminary.push({
+      sourceSessionId: signal.sourceSessionId,
+      transcriptPath: signal.transcriptPath,
+      cwd: signal.cwd,
+      latestActivityAt,
+      frontierOffset
+    });
+  }
   const selectedIds = candidateIds
     ? new Set(candidateIds)
     : new Set(
@@ -726,7 +763,9 @@ const componentFrontiersFromSelection = async (
         artifact.liveStartOffset < 0 ||
         artifact.liveStartOffset > component.frontierOffset
       ) {
-        throw new Error("claude_historical_frontier_conflict");
+        // Registration records the failure against this artifact and checks
+        // whether an existing import source still needs to be closed.
+        return component;
       }
       const transcriptPath =
         component.componentId === "main"

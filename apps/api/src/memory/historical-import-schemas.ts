@@ -89,6 +89,7 @@ export const createHistoricalImportSourceSchema = z
       antigravityAppSourceAdapter.sourceKind
     ]),
     antigravityHistoryConsentId: z.uuid().optional(),
+    maxFrontierOffset: boundedOffset.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
     sourceEventTo: z.string().datetime({ offset: true }).optional(),
     discoveredRecordCount: boundedCounter.optional(),

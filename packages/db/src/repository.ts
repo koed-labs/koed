@@ -455,6 +455,7 @@ const mapLcmGraphEvent = (row: {
 };
 
 const mapLcmGraphThreadRow = (row: {
+  historical_evidence_revision?: number | null;
   project_id: string;
   project_name: string;
   project_path: string | null;
@@ -507,6 +508,9 @@ const mapLcmGraphThreadRow = (row: {
     projectAssignmentSource: row.project_assignment_source,
     capturedProjectProvenance: row.captured_project_provenance ?? {},
     repositoryAssignment: row.repository_assignment,
+    ...(row.historical_evidence_revision != null
+      ? { historicalEvidenceRevision: row.historical_evidence_revision }
+      : {}),
     eventCount: Number(row.event_count),
     invalidatedCount: Number(row.invalidated_count),
     latestAt: row.latest_at.toISOString(),
@@ -5245,6 +5249,7 @@ export const createMemorySourceRepository = (
               'unknown-project'
             ) as boundary_project,
             coalesce(ci.event_time, ci.observed_at) as boundary_order_at,
+            ci.import_observed_at,
             ${turnCompleteSignalSql("ci")} as is_turn_complete_signal,
             ${turnCompleteSignalSql("ci")} as is_semantic_turn_complete_signal
           from conversation_items ci
@@ -5289,9 +5294,33 @@ export const createMemorySourceRepository = (
             )
             and ci.owner_user_id = $1
             and pds_session_recall_ready(ci.session_id)
+        ), pending_historical_sessions as (
+          select distinct session_id, visibility
+          from pending_items
+          where projection_work_class = 'historical_import_backfill'
+            and session_id is not null
+        ), historical_admissions as (
+          -- The first page still sets priority after Projection processes it.
+          select history.session_id, history.visibility,
+            min(history.import_observed_at) as first_admission_at
+          from pending_historical_sessions pending
+          join conversation_items history
+            on history.session_id = pending.session_id
+            and history.visibility = pending.visibility
+            and history.owner_user_id = $1
+          where history.import_observed_at is not null
+            and history.memory_excluded_at is null
+            and history.personal_deleted_at is null
+          group by history.session_id, history.visibility
         ), ordered_items as (
           select
-            *,
+            pending_items.*,
+            case when projection_work_class = 'historical_import_backfill'
+              then coalesce(historical_admissions.first_admission_at, min(import_observed_at) over (
+                partition by boundary_session, boundary_thread,
+                  boundary_project, projection_work_class
+              ))
+            end as historical_admission_at,
             coalesce(sum(is_turn_complete_signal::integer) over (
               partition by boundary_session, boundary_thread,
                 boundary_project, projection_work_class
@@ -5299,6 +5328,7 @@ export const createMemorySourceRepository = (
               rows between unbounded preceding and 1 preceding
             ), 0) as completed_scope_segment
           from pending_items
+          left join historical_admissions using (session_id, visibility)
         ), scoped_items as (
           select
             *,
@@ -5355,7 +5385,9 @@ export const createMemorySourceRepository = (
             boundary_thread,
             boundary_project,
             projection_work_class,
+            min(historical_admission_at) as historical_admission_at,
             min(boundary_order_at) as oldest_at,
+            min(source_sequence) as first_source_sequence,
             min(id::text) as oldest_id,
             count(*) as row_count,
             -- An earlier pass left every row waiting for an agent seal, and
@@ -5391,7 +5423,17 @@ export const createMemorySourceRepository = (
                 when 'live_capture_projection' then 0
                 else 1
               end,
+              historical_admission_at asc nulls last,
               oldest_at asc,
+              -- Source positions are local to a transcript scope.
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_session end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_thread end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_project end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then first_source_sequence end asc nulls last,
               oldest_id asc
           )
         ), first_actionable_unit as materialized (
@@ -8844,8 +8886,23 @@ export const createMemorySourceRepository = (
         )
         select ranked_threads.*, replica_origins.origin_device_id,
           local_memory.logical_memory_id,
+          committed_history.historical_evidence_revision,
           coalesce(source_bindings.source_references, '[]'::jsonb) as source_references
         from ranked_threads
+        left join lateral (
+          select max(cursor.source_line) as historical_evidence_revision
+          from conversation_source_artifacts artifact
+          join historical_import_sources history on history.artifact_id = artifact.id
+            and history.owner_user_id = artifact.owner_user_id
+            and history.ai_client = 'claude' and history.raw_ingested_record_count > 0
+          join conversation_source_consumer_cursors cursor on cursor.artifact_id = artifact.id
+            and cursor.consumer_kind = 'canonical_historical'
+          where $11::boolean and ranked_threads.source_ai_client = 'claude-code'
+            and artifact.owner_user_id = $1 and artifact.session_id = ranked_threads.session_id
+            and artifact.source_kind = 'claude-code' and artifact.source_component_role = 'primary'
+            and artifact.source_component_id = 'main' and artifact.prior_generation_closure is null
+            and artifact.replica_role = 'origin_local' and artifact.lifecycle in ('active', 'finalizing', 'finalized')
+        ) committed_history on true
         left join lateral (
           select jsonb_agg(jsonb_build_object(
             'sessionId', binding.id, 'logicalSessionId', binding.logical_session_id,
@@ -8915,6 +8972,9 @@ export const createMemorySourceRepository = (
           projectAssignmentSource: thread.projectAssignmentSource,
           capturedProjectProvenance: thread.capturedProjectProvenance,
           repositoryAssignment: thread.repositoryAssignment,
+          ...(thread.historicalEvidenceRevision !== undefined
+            ? { historicalEvidenceRevision: thread.historicalEvidenceRevision }
+            : {}),
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,

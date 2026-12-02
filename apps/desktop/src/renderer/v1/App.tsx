@@ -430,6 +430,19 @@ export function V1App({
     );
     if (active) void loadInventory({ silent: true });
   }, [loadInventory, profile?.onboarding.completed, status, statusRevision]);
+  const claudeHistoryCompletedAt =
+    status?.historicalIngestion?.claude?.lifecycle === "completed"
+      ? status.historicalIngestion.claude.lastProgressAt
+      : null;
+  useEffect(() => {
+    if (profile?.onboarding.completed && apiHealthy && claudeHistoryCompletedAt)
+      void loadInventory({ silent: true });
+  }, [
+    loadInventory,
+    profile?.onboarding.completed,
+    apiHealthy,
+    claudeHistoryCompletedAt
+  ]);
   // Change events can be missed while the window is in the background.
   useEffect(() => {
     if (status?.api.state !== "healthy") return;

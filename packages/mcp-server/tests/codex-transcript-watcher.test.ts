@@ -4,6 +4,7 @@ import {
   resolveKoedServerPaths
 } from "@koed-labs/server";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, {
   appendFileSync,
   mkdirSync,
@@ -26,6 +27,10 @@ import {
   type CodexHistoricalCandidate
 } from "../src/codex-historical-ingestion.js";
 import { CodexCompressedTranscriptReader } from "../src/codex-compressed-transcript.js";
+import {
+  ingestCodexTranscriptJournal,
+  journalCodexHistoricalPrefix
+} from "../src/codex-transcript-journal.js";
 
 import { MemoryApiError } from "../src/index.js";
 import {
@@ -42,7 +47,6 @@ import { signalCodexTranscriptWatcher } from "../src/codex-transcript-watcher-si
 import { recordCaptureHookFolder } from "../src/capture-hook.js";
 import type { CodexHistoryMetadataReader } from "../src/codex-history-metadata.js";
 import * as sharedRewritePolicy from "@koed-labs/shared";
-import { ingestCodexTranscriptJournal } from "../src/codex-transcript-journal.js";
 import {
   extractTranscriptSessionMetadata,
   parseTranscriptJournalBytes,
@@ -1963,6 +1967,97 @@ describe("Codex Transcript Watcher source journal", () => {
       client.segments.get(client.artifacts.get("prior-remote")!.id)
     ).toHaveLength(0);
   });
+
+  it.each([false, true])(
+    "journals an active Conversation without consuming its live tail (concurrent append: %s)",
+    async (concurrent) => {
+      const root = temporaryDirectory();
+      const transcript = transcriptPath(root);
+      const sourceSessionId = "active-history";
+      const prefix =
+        line(sessionRecord(sourceSessionId, root)) +
+        line(userRecord("Old prompt"));
+      const tail = line(userRecord("Live prompt"));
+      writeFileSync(transcript, prefix + tail);
+      const client = new FakeWatcherClient();
+      if (concurrent) {
+        const append = client.appendConversationSourceSegment.bind(client);
+        const bytes = Buffer.from(prefix + tail);
+        vi.spyOn(
+          client,
+          "appendConversationSourceSegment"
+        ).mockImplementationOnce(async (id, request) => {
+          expect(request.sourceEndOffset).toBe(Buffer.byteLength(prefix));
+          await append(id, {
+            ...request,
+            sourceEndOffset: bytes.length,
+            sourceEndLine: 3,
+            plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
+            plaintextSize: bytes.length,
+            bytesBase64: bytes.toString("base64")
+          });
+          throw new MemoryApiError(
+            "Conversation source segment replay conflict",
+            { status: 409 }
+          );
+        });
+      }
+      const input = {
+        client,
+        sourceSessionId,
+        sourceSession: {
+          externalSessionId: sourceSessionId,
+          sourceRuntime: "codex" as const,
+          captureMethod: "api" as const,
+          idempotencyKey: sourceSessionId,
+          metadata: {}
+        },
+        transcriptPath: transcript,
+        context: {
+          threadKind: "conversation" as const,
+          transcriptMetadata: {}
+        },
+        maxBytesPerBatch: 64 * 1024,
+        liveStartOffset: Buffer.byteLength(prefix),
+        liveStartLine: 2
+      };
+      const { artifact } = await journalCodexHistoricalPrefix(input);
+      expect(artifact.providerCursorOffset).toBe(
+        Buffer.byteLength(concurrent ? prefix + tail : prefix)
+      );
+      expect(client.itemBatches).toEqual([]);
+      expect(client.cursors.size).toBe(0);
+
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: "replaced-artifact"
+        })
+      ).rejects.toThrow("codex_historical_source_replaced");
+      expect(client.segments.get(artifact.id)).toHaveLength(1);
+
+      await ingestCodexTranscriptJournal(input);
+      expect(client.cursors.get(artifact.id)?.sourceOffset).toBe(
+        Buffer.byteLength(prefix + tail)
+      );
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "Live prompt"
+      ]);
+
+      const savedSegments = client.segments.get(artifact.id)?.length;
+      writeFileSync(
+        transcript,
+        (prefix + tail).replace("Live prompt", "Next prompt")
+      );
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: artifact.id
+        })
+      ).rejects.toThrow("codex_historical_source_replaced");
+      expect(client.segments.get(artifact.id)).toHaveLength(savedSegments!);
+    }
+  );
 
   it("commits exact source bytes before canonical rows and cursor", async () => {
     const root = temporaryDirectory();

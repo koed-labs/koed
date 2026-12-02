@@ -18,6 +18,7 @@ import {
   realpath,
   rm,
   symlink,
+  utimes,
   writeFile
 } from "node:fs/promises";
 import os from "node:os";
@@ -37,7 +38,7 @@ import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 
 const externalSessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
 const sessionId = "89ca91e9-8552-4db2-ad82-ff8590201cf5";
-const consentAt = "2026-12-01T10:02:32.000Z";
+const consentAt = new Date(Date.now() - 60_000).toISOString();
 type SourceStart = {
   sourceComponentId?: string;
   journalStartOffset: number;
@@ -326,6 +327,45 @@ const createFixture = async (surface: "cli" | "app") => {
 describe.skipIf(process.platform === "win32")(
   "Antigravity CLI Historical Import",
   () => {
+    it("selects recent native activity rather than filesystem recency or an incomplete tail", () =>
+      fixture(async ({ home, cwd, file }) => {
+        const consentId = randomUUID();
+        const older = new Date(Date.now() - 40 * 86_400_000);
+        const adapter = createAntigravityCliHistoricalProviderAdapter({
+          client: {} as MemoryApiClient,
+          home,
+          koedHome: home,
+          executablePath: "/not-executed/agy",
+          env: {},
+          liveAfterMs: Date.parse(consentAt),
+          consentId,
+          readConsentId: () => consentId,
+          signal: new AbortController().signal,
+          discoverFolders: async () => new Map([[externalSessionId, cwd]])
+        });
+        const current = line({ index: 0, seconds: -1, text: "Recent request" });
+        const incomplete = line({
+          index: 1,
+          seconds: 2,
+          text: "Incomplete tail"
+        }).slice(0, -1);
+        await writeFile(file, current + incomplete);
+        await utimes(file, older, older);
+        expect(await adapter.discoverCandidates!()).toMatchObject([
+          {
+            latestActivityAt: new Date(
+              Date.parse(consentAt) - 1_000
+            ).toISOString()
+          }
+        ]);
+        await writeFile(
+          file,
+          line({ index: 0, seconds: -40 * 86_400, text: "Stale request" }) +
+            incomplete
+        );
+        await expect(adapter.discoverCandidates!()).resolves.toEqual([]);
+      }));
+
     it.each([
       { alreadyCaptured: false, removeFolder: false },
       { alreadyCaptured: false, removeFolder: true },
@@ -512,6 +552,11 @@ describe.skipIf(process.platform === "win32")(
                 sourceOffset: olderBytes,
                 antigravityHistoryConsentId: consentId
               })
+            );
+            expect(
+              historical.createHistoricalImportSource
+            ).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ maxFrontierOffset: olderBytes })
             );
             expect(retained()).toBe(
               alreadyCaptured ? newer + older + olderReply : older + olderReply

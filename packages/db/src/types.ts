@@ -1230,6 +1230,7 @@ export interface LcmGraphEvent {
 }
 
 export interface LcmGraphThread {
+  historicalEvidenceRevision?: number;
   sourceReferences?: Array<{
     sessionId: string;
     logicalSessionId: string;
