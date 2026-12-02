@@ -10,6 +10,7 @@ import {
 import { canonicalize } from "json-canonicalize";
 import {
   resolveAiClientSourceAdapter,
+  type AntigravityCaptureScope,
   type AiClientSourceKind,
   type AiClientSourceRuntime
 } from "./ai-client-source-adapters.js";
@@ -29,7 +30,28 @@ export interface ConversationSourceRewriteFrontier {
   prefixDigest: string;
   currentSourceLength: number;
   redactedSourceLabel?: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
 }
+
+export const antigravityCaptureScopeRewriteDigest = (
+  frontier: Pick<
+    ConversationSourceRewriteFrontier,
+    "kind" | "journalStartOffset" | "journalStartLine"
+  >,
+  scope: AntigravityCaptureScope
+): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        "antigravity-capture-scope-v1",
+        frontier.kind,
+        frontier.journalStartOffset,
+        frontier.journalStartLine,
+        scope.cwd,
+        scope.workspacePaths ?? []
+      ])
+    )
+    .digest("hex");
 
 export const captureResumeRewriteSourceKind = (
   kind: ConversationSourceRewriteFrontier["kind"]

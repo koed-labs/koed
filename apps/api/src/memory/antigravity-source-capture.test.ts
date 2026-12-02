@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  antigravityCaptureScopeRewriteDigest,
+  conversationSourceRewriteGenerationId,
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   antigravitySourceIdentity
@@ -12,6 +14,7 @@ import { registerConversationSourceJournalRoutes } from "./conversation-source-j
 const artifactId = "5b3a4444-e0e3-4bca-93a3-18b5980ee033";
 const sessionId = "65c86fa9-7eef-437c-b789-04bbad1a0199";
 const externalSessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
+const parentGenerationId = "ddc3bbf0-24a7-4984-95ef-c106b63bcc18";
 const folder = "/projects/known-folder";
 const bytes = Buffer.from('{"content":"Synthetic capture payload"}\n');
 const digest = createHash("sha256").update(bytes).digest("hex");
@@ -103,6 +106,7 @@ const buildApp = ({
       sessionId,
       sourceKind: source.sourceKind,
       sourceFingerprint: source.sourceFingerprint,
+      sourceGenerationId: parentGenerationId,
       externalSessionId
     }),
     getCapturedSession: vi.fn().mockResolvedValue({
@@ -111,6 +115,9 @@ const buildApp = ({
       metadata: source.sourceSession.metadata
     }),
     createCapturedSession: vi.fn(),
+    createConversationSourceSuccessorGeneration: vi
+      .fn()
+      .mockResolvedValue({ artifact: {} }),
     ensureConversationSourceArtifactForCapturedSession: vi.fn()
   };
   const resolveCapturePolicyForRequest = vi.fn(
@@ -136,12 +143,182 @@ const buildApp = ({
         rejectUnsupportedCapturePolicy: vi.fn()
       }
     } as unknown as ApiRouteContext,
-    { provider: "filesystem", put, read: vi.fn() }
+    { provider: "filesystem", put, read: vi.fn() },
+    () => ({
+      deploymentId: "fixture-deployment",
+      deviceInstanceId: "fixture-device",
+      originKeyId: "fixture-key",
+      keyId: "fixture-key",
+      publicKey: "fixture-public-key",
+      sign: () => "fixture-signature"
+    })
   );
   return { app, repository, resolveCapturePolicyForRequest, put };
 };
 
 describe("local Antigravity source Capture Policy", () => {
+  it("returns the verified source scope for legacy origin journal recovery", async () => {
+    const mounts = [folder, "/projects/secondary"];
+    const source = sourceFor(antigravityCliSourceAdapter, folder, mounts);
+    const { app, repository } = buildApp({ source });
+    repository.getConversationSourceArtifactByProviderIdentity.mockResolvedValue(
+      {
+        id: artifactId,
+        sessionId,
+        sourceKind: source.sourceKind,
+        sourceFingerprint: source.sourceFingerprint,
+        externalSessionId,
+        replicaRole: "origin_local"
+      }
+    );
+    try {
+      const url = `/v1/conversation-source-artifacts/lookup?source_kind=${source.sourceKind}&external_session_id=${externalSessionId}`;
+      const verified = await app.inject({ method: "GET", url });
+      expect(verified.statusCode, verified.body).toBe(200);
+      expect(verified.json().artifact.antigravityCaptureScope).toEqual({
+        cwd: folder,
+        workspacePaths: mounts
+      });
+      repository.getCapturedSession.mockResolvedValueOnce({
+        id: sessionId,
+        cwd: folder,
+        metadata: {}
+      });
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(409);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([antigravityAppSourceAdapter, antigravityCliSourceAdapter])(
+    "$sourceRuntime enforces the persisted generation scope on appends",
+    async (adapter) => {
+      const secondary = "/projects/secondary";
+      const source = sourceFor(adapter, folder);
+      const { app, repository, resolveCapturePolicyForRequest, put } = buildApp(
+        {
+          source,
+          blockedFolder: secondary
+        }
+      );
+      repository.getConversationSourceArtifact.mockResolvedValueOnce({
+        id: artifactId,
+        sessionId,
+        sourceKind: adapter.sourceKind,
+        sourceFingerprint: source.sourceFingerprint,
+        externalSessionId,
+        antigravityCaptureScope: {
+          cwd: folder,
+          workspacePaths: [folder, secondary]
+        }
+      });
+      try {
+        const append = await app.inject({
+          method: "POST",
+          url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
+          payload: {
+            expectedProviderOffset: 0,
+            expectedProviderLine: 0,
+            sourceEndOffset: bytes.length,
+            sourceEndLine: 1,
+            plaintextDigest: digest,
+            plaintextSize: bytes.length,
+            bytesBase64: bytes.toString("base64"),
+            currentSourceLength: bytes.length
+          }
+        });
+        expect(append.statusCode).toBe(409);
+        expect(
+          resolveCapturePolicyForRequest.mock.calls.map(
+            ([, , scope]) => scope.projectId
+          )
+        ).toEqual([undefined, folder, secondary]);
+        expect(put).not.toHaveBeenCalled();
+      } finally {
+        await app.close();
+      }
+    }
+  );
+  it.each([antigravityAppSourceAdapter, antigravityCliSourceAdapter])(
+    "$sourceRuntime checks the new scope without using the removed secondary Folder",
+    async (adapter) => {
+      const blockedFolder = "/projects/secondary";
+      const added = "/projects/added";
+      const source = sourceFor(adapter, folder, [folder, blockedFolder]);
+      const { app, repository, resolveCapturePolicyForRequest } = buildApp({
+        source,
+        blockedFolder
+      });
+      const request = (workspacePaths: string[]) => {
+        const antigravityCaptureScope = { cwd: folder, workspacePaths };
+        const frontier = {
+          kind:
+            adapter === antigravityAppSourceAdapter
+              ? "antigravity_app_capture_resume"
+              : "antigravity_capture_resume",
+          journalStartOffset: bytes.length,
+          journalStartLine: 1,
+          liveStartOffset: bytes.length,
+          liveStartLine: 1,
+          currentSourceLength: bytes.length * 2
+        } as const;
+        const prefixDigest = antigravityCaptureScopeRewriteDigest(
+          frontier,
+          antigravityCaptureScope
+        );
+        return app.inject({
+          method: "POST",
+          url: `/v1/conversation-source-artifacts/${artifactId}/successor`,
+          payload: {
+            sourceGenerationId: conversationSourceRewriteGenerationId(
+              parentGenerationId,
+              prefixDigest
+            ),
+            expectedParentClosureHash: digest,
+            originKeyId: parentGenerationId,
+            sourceRewrite: {
+              ...frontier,
+              prefixDigest,
+              antigravityCaptureScope
+            }
+          }
+        });
+      };
+      try {
+        expect((await request([added, folder, blockedFolder])).statusCode).toBe(
+          409
+        );
+        expect(
+          repository.createConversationSourceSuccessorGeneration
+        ).not.toHaveBeenCalled();
+        resolveCapturePolicyForRequest.mockClear();
+        const accepted = await request([added, folder]);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(
+          resolveCapturePolicyForRequest.mock.calls.map(
+            ([, , scope]) => scope.projectId
+          )
+        ).toEqual([added, folder, undefined]);
+        expect(
+          repository.createConversationSourceSuccessorGeneration
+        ).toHaveBeenCalledWith(
+          { userId: "owner" },
+          expect.objectContaining({
+            parentArtifactId: artifactId,
+            sourceRewrite: expect.objectContaining({
+              antigravityCaptureScope: {
+                cwd: folder,
+                workspacePaths: [added, folder]
+              }
+            })
+          })
+        );
+      } finally {
+        await app.close();
+      }
+    }
+  );
+
   it("applies Conversation and global Policy to a no-Folder App Conversation", async () => {
     const { app, repository, resolveCapturePolicyForRequest } = buildApp({
       paused: true

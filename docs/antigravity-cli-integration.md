@@ -46,7 +46,9 @@ Capture Policy for every mounted Folder, and does not recover unobserved
 turns from the session list alone. When ACP reports additional Folders, they
 must agree with the hook. Personal Device Sync can use the completed
 turn once Koed has consumed that exact range from the signed journal.
-Capture starts a new source generation when resuming beyond excluded bytes.
+Capture starts a new source generation when mounted Folders change or
+Capture resumes beyond excluded bytes. The Conversation keeps its original
+identity.
 See [the source
 contract](raw-ingestion-projection.md#antigravity-cli-source-contract).
 For new Conversations, the startup hook records the Folder and any detected

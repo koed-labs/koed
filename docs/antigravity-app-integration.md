@@ -38,6 +38,8 @@ Capture uses completed-turn observations, not the rest of the transcript.
 A fully idle Stop must match the request and mounted Folders observed before
 model invocation. A later observation does not authorize missed turns or
 turns whose mounted scope changed during execution.
+A later eligible request with different mounts continues the same
+Conversation in a new signed journal generation.
 App Historical Import is not enabled. The documented App Conversation
 Management API exposes Project and environment IDs, not the recorded mount
 paths Koed needs to check Capture Policy. A current Project's Folders are not

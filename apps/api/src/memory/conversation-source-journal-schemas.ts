@@ -4,6 +4,7 @@ import {
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
   antigravityWorkspaceMetadataSchema,
+  antigravityCaptureScopeSchema,
   antigravityHistoricalSourceComponent,
   antigravitySourceAdapters,
   findAntigravitySourceAdapter,
@@ -285,6 +286,7 @@ export const conversationSourceSuccessorGenerationSchema = z
           .max(Number.MAX_SAFE_INTEGER),
         liveStartLine: z.number().int().positive().max(2_000_000_000),
         prefixDigest: digest,
+        antigravityCaptureScope: antigravityCaptureScopeSchema.optional(),
         redactedSourceLabel: z
           .string()
           .min(1)
@@ -307,6 +309,10 @@ export const conversationSourceSuccessorGenerationSchema = z
             : value.journalStartOffset < value.liveStartOffset &&
               value.journalStartLine < value.liveStartLine) &&
           value.liveStartOffset <= value.currentSourceLength &&
+          (value.antigravityCaptureScope === undefined ||
+            (value.kind === "antigravity_capture_resume" &&
+              value.antigravityCaptureScope.cwd !== null) ||
+            value.kind === "antigravity_app_capture_resume") &&
           (value.kind !== "codex_paginated_continuation" ||
             value.redactedSourceLabel !== undefined)
       )

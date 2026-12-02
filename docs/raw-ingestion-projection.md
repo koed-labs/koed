@@ -151,12 +151,18 @@ with an authorization from a later turn.
 
 The App shares the CLI's bounded range reader, Capture Policy checks,
 signed journal, Projection and Pause handling. A multi-Folder source keeps
-the native default working Folder as its recorded Folder. The complete
-mounted set remains part of its source identity for Capture Policy; it does
-not assign the Conversation to extra named Projects. Every mounted Folder
-must allow Personal Capture, the latest applicable Capture boundary wins,
-and the server rechecks the same set before appending signed bytes. A
-changed scope is not treated as a new identity for an existing journal.
+the original native default working Folder as its recorded Folder. The complete
+observed mount set belongs to the local journal generation, not Project
+membership or Conversation identity. Every mounted Folder and the
+Conversation's Capture Target must allow Personal Capture, the latest
+applicable boundary wins, and the server rechecks the generation's scope for
+each append. If a later request has a different permitted scope, the Watcher
+starts a signed successor at the verified native frontier, including an
+adjacent frontier when no bytes were excluded. It preserves the original
+Session, source fingerprint and prior signed bytes. The new generation ID
+binds a digest of the new scope; raw Folder paths stay local and are not
+included in replicated journal manifests. Earlier generations without an
+explicit scope still check their original fingerprint-bound Folder metadata.
 The App and CLI keep separate Capture consent and share one local MCP
 configuration entry. App Historical Import and hosted source journaling
 are not enabled here.

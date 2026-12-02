@@ -1,5 +1,6 @@
 import type {
   AiClientSourceRuntime,
+  AntigravityCaptureScope,
   FloatingKinActivity,
   FloatingKinEvidence,
   FloatingKinEvidenceRequest,
@@ -897,6 +898,7 @@ export interface ConversationSourceArtifactRecord {
   sourceRuntime: SourceRuntime;
   externalSessionId: string;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
   artifactFormat: string;
   artifactFormatVersion: number;
   sourceAdapterVersion: string;

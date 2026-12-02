@@ -26,18 +26,33 @@ export type AntigravitySourceAdapter =
 export const antigravityHistoricalSourceComponent = "history";
 export const antigravityTurnCompletionEvent = "antigravity_turn_completed";
 
+const antigravityFolderPathSchema = z
+  .string()
+  .max(4096)
+  .refine((value) => value.startsWith("/") && !value.includes("\0"));
+
 export const antigravityWorkspacePathsSchema = z
-  .array(
-    z
-      .string()
-      .max(4096)
-      .refine((value) => value.startsWith("/") && !value.includes("\0"))
-  )
+  .array(antigravityFolderPathSchema)
   .min(2)
   .max(16)
   .refine((values) =>
     values.every((value, index) => index === 0 || values[index - 1]! < value)
   );
+
+export const antigravityCaptureScopeSchema = z
+  .object({
+    cwd: antigravityFolderPathSchema.nullable(),
+    workspacePaths: antigravityWorkspacePathsSchema.optional()
+  })
+  .strict()
+  .refine(
+    ({ cwd, workspacePaths }) =>
+      !workspacePaths || (cwd !== null && workspacePaths.includes(cwd))
+  );
+
+export type AntigravityCaptureScope = z.infer<
+  typeof antigravityCaptureScopeSchema
+>;
 
 export const antigravityWorkspaceMetadataSchema = z
   .object({

@@ -7,6 +7,7 @@ import {
 } from "@koed-labs/server";
 import {
   antigravityTurnCompletionEvent,
+  type AntigravityCaptureScope,
   type ConversationSourceRewriteFrontier
 } from "@koed-labs/shared";
 import {
@@ -49,6 +50,7 @@ type SourceStart = {
   liveStartOffset: number;
   liveStartLine: number;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
 };
 type ArtifactFixture = SourceStart & {
   id: string;
@@ -215,8 +217,31 @@ const createFixture = async (surface: "cli" | "app") => {
         captureNotBefore: capture.captureNotBefore
       }
     })),
-    ensureConversationSourceArtifact: vi.fn(async (input: SourceStart) =>
-      addArtifact(input)
+    ensureConversationSourceArtifact: vi.fn(
+      async (
+        input: SourceStart & {
+          sourceSession?: {
+            cwd?: string;
+            metadata?: { antigravityWorkspacePaths?: string[] };
+          };
+        }
+      ) =>
+        addArtifact(
+          input.sourceSession
+            ? {
+                ...input,
+                antigravityCaptureScope: {
+                  cwd: input.sourceSession.cwd ?? null,
+                  ...(input.sourceSession.metadata?.antigravityWorkspacePaths
+                    ? {
+                        workspacePaths:
+                          input.sourceSession.metadata.antigravityWorkspacePaths
+                      }
+                    : {})
+                }
+              }
+            : input
+        )
     ),
     finalizeConversationSourceArtifact: vi.fn(async () => {
       artifacts.at(-1)!.closureHash = "a".repeat(64);
@@ -812,6 +837,77 @@ describe.skipIf(process.platform === "win32")(
         }, surface)
     );
 
+    it.each(["app", "cli"] as const)(
+      "retains allowed %s mount changes in one Conversation and skips the denied interval",
+      (surface) =>
+        fixture(async ({ client, home, cwd, file, retained, projected }) => {
+          const allowedFolder = path.join(home, "allowed");
+          const deniedFolder = path.join(home, "denied");
+          const allowedMounts = [cwd, allowedFolder].sort();
+          const expandedMounts = [...allowedMounts, deniedFolder].sort();
+          const getEffectiveCapturePolicy = vi.fn(
+            async ({ projectId }: { projectId?: string }) => ({
+              policy: {
+                captureState:
+                  projectId === deniedFolder ? "disabled" : "enabled",
+                paused: false,
+                visibility: "personal",
+                captureNotBefore: null
+              }
+            })
+          );
+          const run = async (workspacePaths?: string[]) =>
+            captureAntigravityTranscript({
+              client: {
+                ...client,
+                getEffectiveCapturePolicy
+              } as unknown as MemoryApiClient,
+              home,
+              koedHome: home,
+              cwd,
+              workspacePaths,
+              externalSessionId,
+              surface,
+              observedTurn: await observeTurn(file),
+              readConsent: () => ({ revision: 1, updatedAt: consentAt })
+            });
+          const turns = Array.from({ length: 4 }, (_, index) =>
+            line({ index, seconds: index + 1, text: `turn ${index}` })
+          );
+          await writeFile(file, turns[0]!);
+          expect(await run()).toBe(true);
+          const original = (await client.lookupConversationSourceArtifact())
+            .artifact;
+          await appendFile(file, turns[1]!);
+          expect(await run(allowedMounts)).toBe(true);
+          const mounted = (await client.lookupConversationSourceArtifact())
+            .artifact;
+          expect(mounted).toMatchObject({
+            sessionId: original.sessionId,
+            sourceFingerprint: original.sourceFingerprint,
+            journalStartOffset: Buffer.byteLength(turns[0]!),
+            antigravityCaptureScope: { cwd, workspacePaths: allowedMounts }
+          });
+          await appendFile(file, turns[2]!);
+          expect(await run(expandedMounts)).toBe(false);
+          await appendFile(file, turns[3]!);
+          expect(await run()).toBe(true);
+          const resumed = (await client.lookupConversationSourceArtifact())
+            .artifact;
+          expect(resumed).toMatchObject({
+            sessionId: original.sessionId,
+            sourceFingerprint: original.sourceFingerprint,
+            journalStartOffset: Buffer.byteLength(turns.slice(0, 3).join("")),
+            antigravityCaptureScope: { cwd }
+          });
+          expect(client.ensureConversationSourceArtifact).toHaveBeenCalledTimes(
+            1
+          );
+          expect(retained()).toBe(turns[0]! + turns[1]! + turns[3]!);
+          expect(projected()).toEqual(["turn 0", "turn 1", "turn 3"]);
+        }, surface)
+    );
+
     it("leaves an authorized historical prefix to its own writer and skips it after withdrawal", () =>
       fixture(
         async ({
@@ -1214,6 +1310,47 @@ describe.skipIf(process.platform === "win32")(
           client.createConversationItems.mock.calls[1]
         );
         expect(client.advanceConversationSourceCursor).toHaveBeenCalledTimes(1);
+      }));
+
+    it("recovers an interrupted mounted generation before advancing to a new scope", () =>
+      fixture(async ({ client, file, home, cwd, projected, retained }) => {
+        const secondary = path.join(home, "old-mount");
+        const first = line({ index: 0, seconds: 1, text: "Mounted request" });
+        const next = line({ index: 1, seconds: 2, text: "Later request" });
+        const run = async (workspacePaths?: string[]) =>
+          captureAntigravityTranscript({
+            client: client as unknown as MemoryApiClient,
+            home,
+            koedHome: home,
+            cwd,
+            workspacePaths,
+            externalSessionId,
+            observedTurn: await observeTurn(file),
+            readConsent: () => ({ revision: 1, updatedAt: consentAt })
+          });
+        await writeFile(file, first);
+        client.projectConversationItems.mockRejectedValueOnce(
+          new Error("interrupted")
+        );
+        await expect(run([secondary, cwd].sort())).rejects.toThrow(
+          "interrupted"
+        );
+        await appendFile(file, next);
+        expect(await run()).toBe(true);
+        expect(
+          client.createConversationSourceSuccessorGeneration
+        ).not.toHaveBeenCalled();
+        expect(retained()).toBe(first);
+        expect(await run()).toBe(true);
+        expect(
+          client.createConversationSourceSuccessorGeneration
+        ).toHaveBeenCalledTimes(1);
+        expect(projected()).toEqual([
+          "Mounted request",
+          "Mounted request",
+          "Later request"
+        ]);
+        expect(retained()).toBe(first + next);
       }));
 
     it("does not reconnect a post-boundary reply to a pre-boundary request", () =>

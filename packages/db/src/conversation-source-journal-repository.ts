@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   calculateConversationSourceClosureDigest,
   calculateConversationSourceSetClosureDigest,
@@ -17,6 +17,11 @@ import {
   decryptEnvelopeToUtf8,
   conversationSourceRewriteGenerationId,
   captureResumeRewriteSourceKind,
+  findAntigravitySourceAdapter,
+  antigravityCaptureScopeSchema,
+  antigravityCaptureScopeRewriteDigest,
+  antigravitySourceIdentity,
+  type AntigravityCaptureScope,
   type ConversationSourceRewriteFrontier,
   type ConversationSourceOriginKeyRegistration,
   type EncryptedPayloadEnvelope,
@@ -64,6 +69,7 @@ export interface EnsureConversationSourceArtifactInput {
   sourceRuntime: SourceRuntime;
   externalSessionId: string;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
   artifactFormat: string;
   artifactFormatVersion: number;
   sourceAdapterVersion: string;
@@ -163,6 +169,7 @@ type ArtifactRow = {
   source_runtime: SourceRuntime;
   external_session_id: string;
   source_fingerprint: string;
+  antigravity_capture_scope: AntigravityCaptureScope | null;
   artifact_format: string;
   artifact_format_version: number;
   source_adapter_version: string;
@@ -414,6 +421,9 @@ const mapArtifact = (row: ArtifactRow): ConversationSourceArtifactRecord => ({
   sourceRuntime: row.source_runtime,
   externalSessionId: row.external_session_id,
   sourceFingerprint: row.source_fingerprint,
+  ...(row.antigravity_capture_scope
+    ? { antigravityCaptureScope: row.antigravity_capture_scope }
+    : {}),
   artifactFormat: row.artifact_format,
   artifactFormatVersion: row.artifact_format_version,
   sourceAdapterVersion: row.source_adapter_version,
@@ -692,6 +702,7 @@ const ARTIFACT_COLUMNS = `
   content_framing,
   replica_role, source_kind, source_runtime, external_session_id, source_fingerprint,
   artifact_format, artifact_format_version, source_adapter_version, lifecycle,
+  antigravity_capture_scope,
   journal_start_offset, journal_start_line, live_start_offset, live_start_line,
   provider_cursor_offset, provider_cursor_line,
   current_source_length, current_journal_sequence, source_created_at,
@@ -713,7 +724,7 @@ const ARTIFACT_SELECT_COLUMNS = `
   artifact.source_runtime,
   artifact.source_fingerprint, artifact.artifact_format,
   artifact.artifact_format_version, artifact.source_adapter_version,
-  artifact.lifecycle,
+  artifact.lifecycle, artifact.antigravity_capture_scope,
   artifact.journal_start_offset, artifact.journal_start_line,
   artifact.live_start_offset, artifact.live_start_line,
   artifact.provider_cursor_offset, artifact.provider_cursor_line,
@@ -838,6 +849,16 @@ const ensureConversationSourceArtifactWithClient = async (
       "priorGenerationClosure"
     );
   }
+  if (
+    input.antigravityCaptureScope !== undefined &&
+    (!findAntigravitySourceAdapter(input.sourceKind) ||
+      input.replicaRole !== "origin_local" ||
+      (input.sourceKind === "antigravity" &&
+        !input.antigravityCaptureScope.cwd) ||
+      !antigravityCaptureScopeSchema.safeParse(input.antigravityCaptureScope)
+        .success)
+  )
+    throw statusError("Antigravity Capture scope is invalid", 409);
   if (!/^[A-Za-z0-9_-]{43}$/.test(input.originPublicKey)) {
     throw statusError("originPublicKey must be a raw Ed25519 public key", 400);
   }
@@ -919,13 +940,13 @@ const ensureConversationSourceArtifactWithClient = async (
           source_created_at, source_modified_at, storage_provider,
           storage_prefix, origin_deployment_id, origin_device_id, origin_key_id,
           origin_public_key, prior_generation_closure, redacted_source_label,
-          source_runtime
+          source_runtime, antigravity_capture_scope
         )
         select
           $1, s.id, $3, $4, $28, $29, $30, $31,
           $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
           $15, $12, $13, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
-          $26, $27
+          $26, $27, $32::jsonb
         from sessions s
         where s.id = $2
           and s.owner_user_id = $1
@@ -959,6 +980,8 @@ const ensureConversationSourceArtifactWithClient = async (
             excluded.external_session_id
           and conversation_source_artifacts.source_fingerprint =
             excluded.source_fingerprint
+          and conversation_source_artifacts.antigravity_capture_scope
+            is not distinct from excluded.antigravity_capture_scope
           and conversation_source_artifacts.artifact_format =
             excluded.artifact_format
           and conversation_source_artifacts.artifact_format_version =
@@ -1023,7 +1046,8 @@ const ensureConversationSourceArtifactWithClient = async (
         sourceComponentId,
         sourceComponentRole,
         parentSourceComponentId,
-        contentFraming
+        contentFraming,
+        input.antigravityCaptureScope ?? null
       ]
     );
   } catch (error) {
@@ -1524,6 +1548,30 @@ export const createConversationSourceJournalRepository = (
         const rewrite = input.sourceRewrite;
         const resumeSourceKind = captureResumeRewriteSourceKind(rewrite.kind);
         const captureResume = resumeSourceKind !== null;
+        const scope = rewrite.antigravityCaptureScope;
+        const antigravity = findAntigravitySourceAdapter(parent.source_kind);
+        const changedScope =
+          scope !== undefined &&
+          antigravity !== undefined &&
+          (parent.antigravity_capture_scope
+            ? !isDeepStrictEqual(scope, parent.antigravity_capture_scope)
+            : parent.source_fingerprint !==
+              createHash("sha256")
+                .update(
+                  antigravitySourceIdentity(
+                    antigravity,
+                    parent.external_session_id,
+                    scope.cwd ?? undefined,
+                    scope.workspacePaths
+                  )
+                )
+                .digest("hex"));
+        const parentOffset = Number(parent.provider_cursor_offset);
+        const parentLine = parent.provider_cursor_line;
+        const offsetRewound = rewrite.journalStartOffset < parentOffset;
+        const lineRewound = rewrite.journalStartLine < parentLine;
+        const offsetAdjacent = rewrite.journalStartOffset === parentOffset;
+        const lineAdjacent = rewrite.journalStartLine === parentLine;
         if (
           parent.source_kind !== (resumeSourceKind ?? "codex") ||
           parent.source_component_role !== "primary" ||
@@ -1545,15 +1593,16 @@ export const createConversationSourceJournalRepository = (
           rewrite.journalStartOffset < 0 ||
           (captureResume
             ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
-              rewrite.journalStartOffset <=
-                Number(parent.provider_cursor_offset) ||
+              offsetRewound ||
+              (!changedScope && offsetAdjacent) ||
               rewrite.redactedSourceLabel !== undefined
             : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
           !Number.isSafeInteger(rewrite.journalStartLine) ||
           rewrite.journalStartLine < 0 ||
           (captureResume
             ? rewrite.journalStartLine !== rewrite.liveStartLine ||
-              rewrite.journalStartLine <= parent.provider_cursor_line
+              lineRewound ||
+              (!changedScope && lineAdjacent)
             : rewrite.journalStartLine >= rewrite.liveStartLine) ||
           !Number.isSafeInteger(rewrite.liveStartOffset) ||
           rewrite.liveStartOffset <= 0 ||
@@ -1562,6 +1611,13 @@ export const createConversationSourceJournalRepository = (
           !Number.isSafeInteger(rewrite.currentSourceLength) ||
           rewrite.currentSourceLength < rewrite.liveStartOffset ||
           rewrite.currentSourceLength > 512 * 1024 * 1024 ||
+          (scope !== undefined &&
+            (!changedScope ||
+              !antigravityCaptureScopeSchema.safeParse(scope).success ||
+              (parent.source_kind === "antigravity" && scope.cwd === null) ||
+              offsetAdjacent !== lineAdjacent ||
+              rewrite.prefixDigest !==
+                antigravityCaptureScopeRewriteDigest(rewrite, scope))) ||
           !/^[a-f0-9]{64}$/.test(rewrite.prefixDigest) ||
           input.sourceGenerationId !==
             conversationSourceRewriteGenerationId(
@@ -1580,9 +1636,11 @@ export const createConversationSourceJournalRepository = (
           [parent.id]
         );
         if (
-          !captureResume &&
-          Number(cursor.rows[0]?.source_offset) !==
-            Number(parent.provider_cursor_offset)
+          (!captureResume || changedScope) &&
+          Number(
+            cursor.rows[0]?.source_offset ??
+              (changedScope ? parent.live_start_offset : NaN)
+          ) !== parentOffset
         )
           throw statusError(
             "Conversation source canonical capture is incomplete",
@@ -1614,6 +1672,11 @@ export const createConversationSourceJournalRepository = (
           replay.origin_device_id !== input.originDeviceId ||
           replay.origin_key_id !== input.originKeyId ||
           replay.origin_public_key !== input.originPublicKey ||
+          !isDeepStrictEqual(
+            replay.antigravity_capture_scope,
+            input.sourceRewrite?.antigravityCaptureScope ??
+              parent.antigravity_capture_scope
+          ) ||
           (input.sourceRewrite != null &&
             (Number(replay.journal_start_offset) !==
               input.sourceRewrite.journalStartOffset ||
@@ -1651,6 +1714,10 @@ export const createConversationSourceJournalRepository = (
           sourceRuntime: parent.source_runtime,
           externalSessionId: parent.external_session_id,
           sourceFingerprint: parent.source_fingerprint,
+          antigravityCaptureScope:
+            input.sourceRewrite?.antigravityCaptureScope ??
+            parent.antigravity_capture_scope ??
+            undefined,
           artifactFormat: parent.artifact_format,
           artifactFormatVersion: parent.artifact_format_version,
           sourceAdapterVersion:

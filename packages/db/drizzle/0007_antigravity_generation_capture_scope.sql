@@ -1,0 +1,1 @@
+ALTER TABLE "conversation_source_artifacts" ADD COLUMN "antigravity_capture_scope" jsonb;

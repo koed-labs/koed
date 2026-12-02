@@ -4,7 +4,10 @@ import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   antigravitySourceIdentity,
+  antigravityCaptureScopeSchema,
+  antigravityCaptureScopeRewriteDigest,
   conversationSourceRewriteGenerationId,
+  type AntigravityCaptureScope,
   type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -39,6 +42,7 @@ const artifactSchema = z.object({
   sourceGenerationId: z.uuid(),
   sourceComponentId: z.string().default("main"),
   sourceFingerprint: digest,
+  antigravityCaptureScope: antigravityCaptureScopeSchema.optional(),
   journalStartOffset: position,
   providerCursorOffset: position,
   providerCursorLine: position,
@@ -361,7 +365,20 @@ export const captureAntigravityTranscript = async ({
     externalSessionId,
     source
   );
-  if (artifact && artifact.sourceFingerprint !== fingerprint) return false;
+  const captureScope = {
+    cwd: cwd ?? null,
+    ...(workspacePaths ? { workspacePaths: [...workspacePaths] } : {})
+  };
+  const matchesScope = (current: Artifact) =>
+    (current.antigravityCaptureScope
+      ? antigravitySourceFingerprint(
+          source,
+          externalSessionId,
+          current.antigravityCaptureScope.cwd ?? undefined,
+          current.antigravityCaptureScope.workspacePaths
+        )
+      : current.sourceFingerprint) === fingerprint;
+  const scopeChanged = Boolean(artifact && !matchesScope(artifact));
   const pendingHistory =
     artifact && artifact.providerCursorOffset < artifact.liveStartOffset
       ? artifact
@@ -375,14 +392,14 @@ export const captureAntigravityTranscript = async ({
     )
       throw new Error("antigravity_capture_consent_changed");
   };
-  const getBoundary = async () => {
+  const getBoundary = async (scope: AntigravityCaptureScope = captureScope) => {
     requireConsent();
     let boundary = consentAt;
     const primary = artifact
       ? { sessionId: artifact.sessionId }
-      : { projectId: cwd, threadId: externalSessionId };
-    const mounted = (workspacePaths ?? [])
-      .filter((folder) => artifact || folder !== cwd)
+      : { projectId: scope.cwd ?? undefined, threadId: externalSessionId };
+    const mounted = (scope.workspacePaths ?? (scope.cwd ? [scope.cwd] : []))
+      .filter((folder) => artifact || folder !== scope.cwd)
       .map((projectId) => ({ ...primary, projectId }));
     for (const scope of [primary, ...mounted]) {
       const response = await client.getEffectiveCapturePolicy({
@@ -411,16 +428,33 @@ export const captureAntigravityTranscript = async ({
     if ((await getBoundary()) !== captureNotBeforeMs)
       throw new Error("antigravity_capture_policy_changed");
   };
-  const consume = (current: Artifact) =>
+  const consume = (
+    current: Artifact,
+    boundary = captureNotBeforeMs,
+    scope = captureScope
+  ) =>
     consumeJournal({
       client,
       artifact: current,
       externalSessionId,
       source,
-      captureNotBeforeMs,
-      requireAuthorization
+      captureNotBeforeMs: boundary,
+      requireAuthorization: async () => {
+        if ((await getBoundary(scope)) !== boundary)
+          throw new Error("antigravity_capture_policy_changed");
+      }
     });
-  if (artifact && (await consume(artifact))) return true;
+  if (artifact && !scopeChanged && (await consume(artifact))) return true;
+  if (artifact?.antigravityCaptureScope && scopeChanged && !pendingHistory) {
+    // A later turn must not project a prior segment under its new policy.
+    const previousScope = artifact.antigravityCaptureScope;
+    const previousBoundary = await getBoundary(previousScope);
+    if (
+      previousBoundary !== null &&
+      (await consume(artifact, previousBoundary, previousScope))
+    )
+      return true;
+  }
 
   requireConsent();
   const file = await openAntigravityTranscript(
@@ -450,6 +484,7 @@ export const captureAntigravityTranscript = async ({
     if (size <= position.offset) {
       if (
         artifact &&
+        !scopeChanged &&
         !pendingHistory &&
         (await verifyConsumedTurn(client, artifact, observedTurn, turnBytes))
       ) {
@@ -485,6 +520,8 @@ export const captureAntigravityTranscript = async ({
       }
       return false;
     }
+    if (scopeChanged && observedTurn.startOffset < position.offset)
+      return false;
     if (artifact) await verifyAntigravityProviderEdge(client, file, artifact);
     if (observedTurn.startOffset > position.offset)
       position = await advanceAntigravityLinePosition(
@@ -555,7 +592,10 @@ export const captureAntigravityTranscript = async ({
         redactedSourceLabel: "transcript.jsonl"
       });
       artifact = artifactSchema.parse(result.artifact);
-    } else if (range.start.offset > artifact.providerCursorOffset) {
+    } else if (
+      scopeChanged ||
+      range.start.offset > artifact.providerCursorOffset
+    ) {
       if (!artifact.closureHash) {
         artifact = artifactSchema.parse(
           (
@@ -573,9 +613,17 @@ export const captureAntigravityTranscript = async ({
         surface === "app"
           ? "antigravity_app_capture_resume"
           : "antigravity_capture_resume";
-      const prefixDigest = sha256(
-        JSON.stringify([kind, range.start.offset, range.start.line])
-      );
+      const frontier = {
+        kind,
+        journalStartOffset: range.start.offset,
+        journalStartLine: range.start.line,
+        liveStartOffset: range.start.offset,
+        liveStartLine: range.start.line,
+        currentSourceLength: size
+      } as const;
+      const prefixDigest = scopeChanged
+        ? antigravityCaptureScopeRewriteDigest(frontier, captureScope)
+        : sha256(JSON.stringify([kind, range.start.offset, range.start.line]));
       const sourceGenerationId = conversationSourceRewriteGenerationId(
         artifact.sourceGenerationId,
         prefixDigest
@@ -592,13 +640,11 @@ export const captureAntigravityTranscript = async ({
                 prefixDigest
               ),
               sourceRewrite: {
-                kind,
-                journalStartOffset: range.start.offset,
-                journalStartLine: range.start.line,
-                liveStartOffset: range.start.offset,
-                liveStartLine: range.start.line,
+                ...frontier,
                 prefixDigest,
-                currentSourceLength: size
+                ...(scopeChanged
+                  ? { antigravityCaptureScope: captureScope }
+                  : {})
               }
             }
           )
@@ -606,7 +652,7 @@ export const captureAntigravityTranscript = async ({
       );
     }
     if (
-      artifact.sourceFingerprint !== fingerprint ||
+      !matchesScope(artifact) ||
       artifact.closureHash ||
       artifact.providerCursorOffset !== range.start.offset ||
       artifact.providerCursorLine !== range.start.line

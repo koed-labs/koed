@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
 import { readAntigravityHistoricalImportConsent } from "@koed-labs/shared/ai-client-connections";
 import {
   antigravityAppSourceAdapter,
   antigravityWorkspaceMetadataSchema,
+  antigravityCaptureScopeSchema,
+  antigravityCaptureScopeRewriteDigest,
   antigravityHistoricalSourceComponent,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
@@ -26,7 +29,8 @@ import {
   type DeviceBoundSourceSigner,
   type EncryptedPayloadEnvelope,
   type ConversationSourceReplicationManifest,
-  type AntigravitySourceAdapter
+  type AntigravitySourceAdapter,
+  type AntigravityCaptureScope
 } from "@koed-labs/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ApiRouteContext } from "../server/context.js";
@@ -143,6 +147,44 @@ export const requireAntigravityWorkspaceIdentity = (
       { statusCode: 409 }
     );
   return paths ?? [];
+};
+
+const antigravityCaptureFolders = (scope: AntigravityCaptureScope) =>
+  scope.workspacePaths ?? (scope.cwd === null ? [] : [scope.cwd]);
+
+const requireAntigravityGenerationScope = (
+  adapter: AntigravitySourceAdapter,
+  artifact: {
+    externalSessionId: string;
+    sourceFingerprint: string;
+    antigravityCaptureScope?: AntigravityCaptureScope;
+  },
+  session: { cwd?: string | null; metadata?: Record<string, unknown> }
+): AntigravityCaptureScope => {
+  if (artifact.antigravityCaptureScope !== undefined) {
+    const result = antigravityCaptureScopeSchema.safeParse(
+      artifact.antigravityCaptureScope
+    );
+    if (
+      result.success &&
+      (adapter === antigravityAppSourceAdapter || result.data.cwd !== null)
+    )
+      return result.data;
+    throw Object.assign(
+      new Error("Antigravity generation Capture scope is invalid"),
+      { statusCode: 409 }
+    );
+  }
+  const paths = requireAntigravityWorkspaceIdentity(
+    adapter,
+    artifact.externalSessionId,
+    artifact.sourceFingerprint,
+    session
+  );
+  return {
+    cwd: session.cwd ?? null,
+    ...(paths.length ? { workspacePaths: [...paths] } : {})
+  };
 };
 
 const decodeCanonicalBase64 = (encoded: string): Uint8Array => {
@@ -602,6 +644,16 @@ export const registerConversationSourceJournalRoutes = (
         sourceGenerationId,
         replicaRole: "origin_local" as const,
         sourceRuntime: sourceSession.sourceRuntime,
+        ...(antigravity
+          ? {
+              antigravityCaptureScope: {
+                cwd: sourceSession.cwd ?? null,
+                ...(mountedFolders.length
+                  ? { workspacePaths: [...mountedFolders] }
+                  : {})
+              }
+            }
+          : {}),
         sourceAdapterVersion:
           input.sourceKind === "claude-code"
             ? "claude-code-transcript-v1"
@@ -811,9 +863,9 @@ export const registerConversationSourceJournalRoutes = (
       await requireConversationSourceJournalSurface(context, request);
       const user = await context.auth.authenticateApiToken(request);
       const input = conversationSourceArtifactLookupSchema.parse(request.query);
-      const artifact = await context
-        .requireRepository()
-        .getConversationSourceArtifactByProviderIdentity(
+      const repo = context.requireRepository();
+      const artifact =
+        await repo.getConversationSourceArtifactByProviderIdentity(
           { userId: user.id },
           {
             sourceKind: input.source_kind,
@@ -829,6 +881,32 @@ export const registerConversationSourceJournalRoutes = (
           new Error("Conversation source artifact not found"),
           { statusCode: 404 }
         );
+      }
+      const antigravity = findAntigravitySourceAdapter(artifact.sourceKind);
+      if (
+        !hosted &&
+        antigravity &&
+        artifact.replicaRole === "origin_local" &&
+        artifact.antigravityCaptureScope === undefined
+      ) {
+        const session = await repo.getCapturedSession(
+          { userId: user.id },
+          artifact.sessionId
+        );
+        if (!session)
+          throw Object.assign(new Error("Captured Session is unavailable"), {
+            statusCode: 404
+          });
+        return {
+          artifact: {
+            ...artifact,
+            antigravityCaptureScope: requireAntigravityGenerationScope(
+              antigravity,
+              artifact,
+              session
+            )
+          }
+        };
       }
       return { artifact };
     }
@@ -876,11 +954,8 @@ export const registerConversationSourceJournalRoutes = (
           ...(!isAntigravity && session.cwd ? { projectId: session.cwd } : {})
         });
         if (antigravity) {
-          for (const projectId of requireAntigravityWorkspaceIdentity(
-            antigravity,
-            artifact.externalSessionId,
-            artifact.sourceFingerprint,
-            session
+          for (const projectId of antigravityCaptureFolders(
+            requireAntigravityGenerationScope(antigravity, artifact, session)
           )) {
             await requireJournalCapturePolicy(user.id, {
               sessionId: artifact.sessionId,
@@ -1269,11 +1344,27 @@ export const registerConversationSourceJournalRoutes = (
             statusCode: 404
           });
         if (session && antigravity) {
-          for (const projectId of requireAntigravityWorkspaceIdentity(
+          const priorScope = requireAntigravityGenerationScope(
             antigravity,
-            parent.externalSessionId,
-            parent.sourceFingerprint,
+            parent,
             session
+          );
+          const updatedScope = input.sourceRewrite.antigravityCaptureScope;
+          if (
+            updatedScope &&
+            (isDeepStrictEqual(updatedScope, priorScope) ||
+              input.sourceRewrite.prefixDigest !==
+                antigravityCaptureScopeRewriteDigest(
+                  input.sourceRewrite,
+                  updatedScope
+                ))
+          )
+            throw Object.assign(
+              new Error("Antigravity scope transition identity is invalid"),
+              { statusCode: 409 }
+            );
+          for (const projectId of antigravityCaptureFolders(
+            updatedScope ?? priorScope
           )) {
             await requireJournalCapturePolicy(user.id, {
               sessionId: parent.sessionId,
