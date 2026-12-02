@@ -90,7 +90,8 @@ const targetFor = (segment: ConversationSourceSegmentRecord) => ({
   sourceSegmentCount: segment.segmentIndex + 1,
   throughSegmentIndex: segment.segmentIndex,
   headContentDigest: segment.contentDigest,
-  sourceClosureHash: null as string | null
+  sourceClosureHash: null as string | null,
+  needsCompletedTurnProof: false
 });
 
 const writeSegment = async (input: {
@@ -321,9 +322,14 @@ const fixture = async (input?: {
 };
 
 describe("privacy materialization service", () => {
-  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
-    "only adds a verified completed-turn marker to the finalized $sourceKind Team derivative",
-    async (adapter) => {
+  it.each([
+    { adapter: antigravityCliSourceAdapter, lifecycle: "finalized" },
+    { adapter: antigravityAppSourceAdapter, lifecycle: "finalized" },
+    { adapter: antigravityCliSourceAdapter, lifecycle: "active" },
+    { adapter: antigravityAppSourceAdapter, lifecycle: "active" }
+  ] as const)(
+    "verifies the completed turn in a $lifecycle $adapter.sourceKind Team publication",
+    async ({ adapter, lifecycle }) => {
       const context = await fixture();
       try {
         const createdAt = "2026-08-13T00:00:00.000Z";
@@ -353,7 +359,7 @@ describe("privacy materialization service", () => {
         });
         const keys = generateConversationSourceReplicationOriginKeyPair();
         const logicalSourceId = randomUUID();
-        const closureHash = "a".repeat(64);
+        const closureHash = lifecycle === "finalized" ? "a".repeat(64) : null;
         const artifact = {
           ...adapter,
           id: sourceArtifactId,
@@ -362,8 +368,11 @@ describe("privacy materialization service", () => {
           originKeyId: keys.originKeyId,
           originPublicKey: keys.publicKeyBase64url,
           closureHash,
-          lifecycle: "finalized",
+          lifecycle,
+          journalStartOffset: 0,
+          journalStartLine: 0,
           liveStartOffset: 0,
+          liveStartLine: 0,
           sessionId: randomUUID(),
           externalSessionId: randomUUID(),
           sourceFingerprint: "e".repeat(64)
@@ -413,7 +422,8 @@ describe("privacy materialization service", () => {
           {
             ...targetFor(signedSegment),
             ...adapter,
-            sourceClosureHash: closureHash
+            sourceClosureHash: closureHash,
+            needsCompletedTurnProof: lifecycle === "active"
           }
         ]);
         context.setSegments([

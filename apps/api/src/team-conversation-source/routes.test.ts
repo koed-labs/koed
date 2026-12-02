@@ -39,6 +39,7 @@ const buildFixture = async (options?: {
   authorizationRecheckMs?: number;
   mismatchedSanitizedArtifact?: boolean;
   pendingSuccessor?: boolean;
+  activeSuccessor?: boolean;
 }) => {
   const ids = {
     owner: randomUUID(),
@@ -103,7 +104,7 @@ const buildFixture = async (options?: {
     artifactFormat: "jsonl",
     artifactFormatVersion: 1,
     sourceAdapterVersion: "codex-transcript-v1",
-    lifecycle: "active",
+    lifecycle: "finalized",
     journalStartOffset: options?.completeArtifact === false ? 128 : 0,
     journalStartLine: options?.completeArtifact === false ? 2 : 0,
     liveStartOffset: 0,
@@ -135,7 +136,14 @@ const buildFixture = async (options?: {
     finalizedAt: null
   };
   const successor = options?.pendingSuccessor
-    ? { ...artifact, id: randomUUID(), sourceGenerationId: randomUUID() }
+    ? {
+        ...artifact,
+        id: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        lifecycle: options.activeSuccessor
+          ? ("active" as const)
+          : ("finalized" as const)
+      }
     : null;
   const koedHome = mkdtempSync(join(tmpdir(), "koed-team-source-route-"));
   const forkRecords = options?.forkRecords ?? [
@@ -1091,7 +1099,8 @@ describe("Team Conversation source routes", () => {
   it("keeps the authorized completed publication during successor classification", async () => {
     const fixture = await buildFixture({
       successfulFork: true,
-      pendingSuccessor: true
+      pendingSuccessor: true,
+      activeSuccessor: true
     });
     const url = `/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript`;
     try {
@@ -1127,6 +1136,12 @@ describe("Team Conversation source routes", () => {
         fixture.ids.sanitizedArtifact
       );
       expect((await fork()).statusCode).toBe(409);
+      const activeFork = await fixture.app.inject({
+        method: "POST",
+        url: `${url}/fork-snapshot`,
+        payload: { expectedSanitizedArtifactId: published.json().artifact.id }
+      });
+      expect(activeFork.statusCode).toBe(409);
       const stale = await fixture.app.inject({
         method: "GET",
         url: `${url}/segments/${fixture.ids.sanitizedChunk}`

@@ -3,6 +3,7 @@ import { requireWorkspaceSourceNotExcluded } from "./workspace-conversation-excl
 import type pg from "pg";
 import { isPrivacyMaterializationSourceAdapter } from "@koed-labs/shared";
 import { recordAuditEventWithClient } from "./audit-repository.js";
+import { activeAntigravityFrontierSql } from "./team-source-publication-frontier.js";
 import {
   finalizeTeamAntigravityFrontier,
   type TeamAntigravityClosureSigner
@@ -366,7 +367,9 @@ const authorizedAccessFromSql = `
             and requested_artifact.logical_source_id = candidate.logical_source_id
             and requested_artifact.source_generation_id = candidate.source_generation_id
        ))
-       and candidate.lifecycle = 'finalized'
+       and (candidate.lifecycle = 'finalized' or (
+         $4::uuid is not null and exists (${activeAntigravityFrontierSql})
+       ))
        and (
          candidate.source_set_finalized_at is not null
          or not exists (
@@ -411,7 +414,6 @@ const authorizedAccessWhereSql = `
     and share_grant.lifecycle = 'active' and share_grant.revoked_at is null
     and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
     and share_grant.personal_deleted_at is null
-    and artifact.lifecycle = 'finalized'
 `;
 
 const listVerifiedComponents = async (
@@ -877,7 +879,10 @@ export const createTeamConversationSourceRepository = (
     return {
       grant: mapGrant(row),
       artifact,
-      components: await listVerifiedComponents(pool, artifact)
+      components:
+        artifact.lifecycle === "finalized"
+          ? await listVerifiedComponents(pool, artifact)
+          : []
     };
   },
 

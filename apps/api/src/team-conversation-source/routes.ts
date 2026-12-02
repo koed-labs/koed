@@ -840,6 +840,7 @@ export const createTeamConversationSourceService = (options: {
         throw conflict("Conversation Source generation changed before export");
       }
       if (
+        first.artifact.lifecycle !== "finalized" ||
         first.artifact.journalStartOffset !== 0 ||
         first.artifact.journalStartLine !== 0
       ) {

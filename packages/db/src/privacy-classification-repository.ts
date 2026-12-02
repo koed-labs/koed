@@ -11,7 +11,6 @@ import {
   PRIVACY_REPLACEMENT_CONTRACT_VERSION,
   privacyClassificationFieldRequestSchema,
   privacyClassificationResponseSchema,
-  privacyMaterializationSourceAdapters,
   privacyClassifierHash,
   privacyContentPolicyHash,
   privacyDetectedSpanSchema,
@@ -29,6 +28,12 @@ import {
   type EncryptedFieldSourceTable
 } from "./encrypted-payload-repository.js";
 import type { ActorContext } from "./types.js";
+import {
+  activeAntigravityFrontierSql,
+  teamSourceAdapterValues,
+  teamSourcePublicationTargetSql,
+  teamSourceSetReadySql
+} from "./team-source-publication-frontier.js";
 import { workspaceSourceIsNotExcludedSql } from "./shared-memory-publication-authority-sql.js";
 
 const CLASSIFICATION_SOURCE: EncryptedFieldSourceTable =
@@ -215,6 +220,7 @@ export interface PrivacySourceMaterializationTarget {
   throughSegmentIndex: number;
   headContentDigest: string;
   sourceClosureHash: string | null;
+  needsCompletedTurnProof: boolean;
 }
 
 export class PrivacyClassificationConflictError extends Error {
@@ -871,22 +877,20 @@ export const createPrivacyClassificationRepository = (
         and candidate.logical_source_id=source_grant.logical_source_id
         and candidate.source_component_id='main'
         and candidate.source_component_role='primary'
-        and candidate.lifecycle='finalized'
-        and (candidate.source_set_finalized_at is not null or not exists (
-          select 1 from conversation_source_artifacts sibling
-           where sibling.owner_user_id=candidate.owner_user_id
-             and sibling.logical_source_id=candidate.logical_source_id
-             and sibling.source_generation_id=candidate.source_generation_id
-             and sibling.id<>candidate.id
-        ))
+        and ${teamSourceSetReadySql("candidate")}
        join conversation_source_artifacts anchor
          on anchor.id=source_grant.artifact_id
         and anchor.owner_user_id=source_grant.owner_user_id
         and anchor.session_id=source_grant.session_id
         and anchor.logical_source_id=source_grant.logical_source_id
+       left join lateral (${activeAntigravityFrontierSql}) stop on true
       where a.classifier_generation_id=$2 and a.classifier_hash=$3
         and a.effective_policy_hash=$4
         and a.status='ready' and a.invalidated_at is null
+        and (candidate.lifecycle='finalized' or (
+          a.source_frontier_cursor<=stop.source_end_offset
+          and a.source_segment_count<=stop.segment_index+1
+        ))
         and (
           (source_grant.mode='snapshot'
             and a.source_artifact_id=source_grant.artifact_id
@@ -1293,20 +1297,7 @@ export const createPrivacyClassificationRepository = (
       const result = await pool.query<Row>(
         `select source_grant.share_grant_id, source_grant.owner_user_id,
                 source_grant.team_id, source_grant.team_workspace_id,
-                source_grant.mode, artifact.id as source_artifact_id,
-                artifact.source_kind, artifact.artifact_format,
-                artifact.artifact_format_version,
-                frontier.source_frontier_cursor,
-                frontier.source_segment_count,
-                frontier.through_segment_index,
-                frontier.head_content_digest,
-                case
-                  when artifact.lifecycle='finalized'
-                   and frontier.source_frontier_cursor=artifact.provider_cursor_offset
-                   and frontier.through_segment_index=artifact.current_journal_sequence
-                  then artifact.closure_hash
-                  else null
-                end as source_closure_hash
+                source_grant.mode, frontier.*
            from team_conversation_source_grants source_grant
            join team_memory_share_grants share_grant
              on share_grant.id=source_grant.share_grant_id
@@ -1340,61 +1331,13 @@ export const createPrivacyClassificationRepository = (
             and workspace_access.access='write'
             and workspace_access.can_share_owned_memory=true
             and workspace_access.disabled_at is null
-           join lateral (
-             select candidate.*
-               from conversation_source_artifacts candidate
-              where candidate.owner_user_id=source_grant.owner_user_id
-                and candidate.session_id=source_grant.session_id
-                and candidate.logical_source_id=source_grant.logical_source_id
-                and candidate.source_component_id='main'
-                and candidate.source_component_role='primary'
-                and (source_grant.mode='continuous'
-                  or candidate.id=source_grant.artifact_id)
-                and candidate.lifecycle='finalized'
-                and exists (
-                  select 1
-                    from unnest($2::text[], $3::text[], $4::integer[])
-                      supported(source_kind, artifact_format, artifact_format_version)
-                   where supported.source_kind=candidate.source_kind
-                     and supported.artifact_format=candidate.artifact_format
-                     and supported.artifact_format_version=candidate.artifact_format_version
-                )
-              order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
-              limit 1
-           ) artifact on true
-           join lateral (
-             select count(*)::integer as source_segment_count,
-                    max(segment.segment_index)::integer as through_segment_index,
-                    max(segment.source_end_offset)::bigint as source_frontier_cursor,
-                    (array_agg(segment.content_digest
-                      order by segment.segment_index desc))[1] as head_content_digest
-               from conversation_source_segments segment
-              where segment.artifact_id=artifact.id
-                and (source_grant.mode='continuous' or (
-                  segment.segment_index <= source_grant.maximum_segment_index
-                  and segment.source_end_offset <= source_grant.maximum_source_offset
-                ))
-           ) frontier on frontier.source_segment_count > 0
+           join lateral (${teamSourcePublicationTargetSql(2)}) frontier on true
           where source_grant.lifecycle='active'
             and source_grant.revoked_at is null
-            and (source_grant.mode='continuous' or (
-              frontier.through_segment_index=source_grant.maximum_segment_index
-              and frontier.source_frontier_cursor=source_grant.maximum_source_offset
-            ))
+            and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
           order by source_grant.updated_at, source_grant.share_grant_id
           limit $1`,
-        [
-          input.limit,
-          privacyMaterializationSourceAdapters.map(
-            (adapter) => adapter.sourceKind
-          ),
-          privacyMaterializationSourceAdapters.map(
-            (adapter) => adapter.artifactFormat
-          ),
-          privacyMaterializationSourceAdapters.map(
-            (adapter) => adapter.artifactFormatVersion
-          )
-        ]
+        [input.limit, ...teamSourceAdapterValues]
       );
       return result.rows.map((row) => ({
         shareGrantId: stringValue(row.share_grant_id),
@@ -1402,7 +1345,7 @@ export const createPrivacyClassificationRepository = (
         teamId: stringValue(row.team_id),
         teamWorkspaceId: stringValue(row.team_workspace_id),
         mode: stringValue(row.mode) as "snapshot" | "continuous",
-        sourceArtifactId: stringValue(row.source_artifact_id),
+        sourceArtifactId: stringValue(row.artifact_id),
         sourceKind: stringValue(row.source_kind),
         artifactFormat: stringValue(row.artifact_format),
         artifactFormatVersion: numberValue(row.artifact_format_version),
@@ -1410,7 +1353,8 @@ export const createPrivacyClassificationRepository = (
         sourceSegmentCount: numberValue(row.source_segment_count),
         throughSegmentIndex: numberValue(row.through_segment_index),
         headContentDigest: stringValue(row.head_content_digest),
-        sourceClosureHash: nullableString(row.source_closure_hash)
+        sourceClosureHash: nullableString(row.source_closure_hash),
+        needsCompletedTurnProof: row.needs_completed_turn_proof === true
       }));
     },
 
@@ -1462,24 +1406,12 @@ export const createPrivacyClassificationRepository = (
             and a.team_workspace_id=$3 and a.classifier_hash=$4
             and a.effective_policy_hash=$5 and a.source_frontier_hash=$6
             and a.status='ready' and a.invalidated_at is null
-            and (
-              (source_grant.mode='snapshot'
-                and a.source_artifact_id=source_grant.artifact_id
-                and a.source_frontier_cursor=source_grant.maximum_source_offset
-                and a.source_segment_count=source_grant.maximum_segment_index + 1)
-              or (source_grant.mode='continuous'
-                and a.source_artifact_id=(
-                  select candidate.id
-                    from conversation_source_artifacts candidate
-                   where candidate.owner_user_id=source_grant.owner_user_id
-                     and candidate.session_id=source_grant.session_id
-                     and candidate.logical_source_id=source_grant.logical_source_id
-                     and candidate.source_component_id='main'
-                     and candidate.source_component_role='primary'
-                     and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
-                   limit 1
-                ))
+            and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
+            and exists (
+              select 1 from lateral (${teamSourcePublicationTargetSql(9)}) frontier
+               where frontier.artifact_id=a.source_artifact_id
+                 and frontier.source_frontier_cursor=a.source_frontier_cursor
+                 and frontier.source_segment_count=a.source_segment_count
             )
           limit 1`,
         [
@@ -1490,7 +1422,8 @@ export const createPrivacyClassificationRepository = (
           input.effectivePolicyHash,
           input.sourceFrontierHash,
           input.actor.userId,
-          input.shareGrantId
+          input.shareGrantId,
+          ...teamSourceAdapterValues
         ]
       );
       return result.rows[0] ? mapSanitizedArtifact(result.rows[0]) : null;
@@ -2119,17 +2052,23 @@ export const createPrivacyClassificationRepository = (
             "Sanitized source policy is no longer current"
           );
         }
+        // Serialize publications for this grant before taking the current frontier.
+        await client.query(
+          `select 1 from team_conversation_source_grants
+            where share_grant_id=$1 and owner_user_id=$2 for update`,
+          [input.shareGrantId, input.actor.userId]
+        );
         const authority = await client.query<Row>(
           `
             select
               g.id as classifier_generation_id,
-              source.closure_hash,
+              frontier.source_closure_hash,
               coalesce(frontier.source_frontier_cursor, 0)::bigint as source_frontier_cursor,
               coalesce(frontier.source_segment_count, 0)::integer as source_segment_count,
               frontier.head_content_digest
             from conversation_source_artifacts source
             join privacy_classifier_generations g
-              on g.classifier_hash=$6 and g.status in ('active','retired')
+              on g.classifier_hash=$6 and g.status='active'
             join team_conversation_source_grants source_grant
               on source_grant.share_grant_id=$7
              and source_grant.owner_user_id=source.owner_user_id
@@ -2164,44 +2103,13 @@ export const createPrivacyClassificationRepository = (
              and workspace_access.disabled_at is null
              and workspace_access.access='write'
              and workspace_access.can_share_owned_memory=true
-            left join lateral (
-              select
-                count(*)::integer as source_segment_count,
-                max(segment.source_end_offset)::bigint as source_frontier_cursor,
-                (array_agg(segment.content_digest order by segment.segment_index desc))[1]
-                  as head_content_digest
-              from conversation_source_segments segment
-              where segment.artifact_id=source.id
-                and (source_grant.mode='continuous' or (
-                  segment.segment_index <= source_grant.maximum_segment_index
-                  and segment.source_end_offset <= source_grant.maximum_source_offset
-                ))
-            ) frontier on true
+            join lateral (${teamSourcePublicationTargetSql(8)}) frontier
+              on frontier.artifact_id=source.id
+            join users source_owner on source_owner.id=source_grant.owner_user_id
+              and source_owner.disabled_at is null and source_owner.deleted_at is null
             where source.id=$2 and source.owner_user_id=$1
-              and source.source_component_id='main'
-              and source.source_component_role='primary'
-              and source.lifecycle='finalized'
-              and (
-                (source_grant.mode='snapshot'
-                  and source.id=source_grant.artifact_id
-                  and frontier.source_frontier_cursor=source_grant.maximum_source_offset
-                  and frontier.source_segment_count=source_grant.maximum_segment_index + 1)
-                or (source_grant.mode='continuous' and source.id=(
-                  select candidate.id
-                    from conversation_source_artifacts candidate
-                   where candidate.owner_user_id=source_grant.owner_user_id
-                     and candidate.session_id=source_grant.session_id
-                     and candidate.logical_source_id=source_grant.logical_source_id
-                     and candidate.source_component_id='main'
-                     and candidate.source_component_role='primary'
-                     and candidate.lifecycle='finalized'
-                   order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
-                   limit 1
-                ))
-              )
-              and ($5::text is null or (
-                source.lifecycle='finalized' and source.closure_hash=$5
-              ))
+              and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
+              and ($5::text is null or frontier.source_closure_hash=$5)
             limit 1
           `,
           [
@@ -2211,7 +2119,8 @@ export const createPrivacyClassificationRepository = (
             input.teamWorkspaceId,
             input.sourceClosureHash ?? null,
             input.classifierHash,
-            input.shareGrantId
+            input.shareGrantId,
+            ...teamSourceAdapterValues
           ]
         );
         if (!authority.rows[0]) {

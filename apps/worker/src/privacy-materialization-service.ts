@@ -576,9 +576,9 @@ const materializeTarget = async (
   const frontier = segments.at(-1)!;
   if (
     antigravity &&
-    target.sourceClosureHash &&
-    chunks.length > 0 &&
-    frontier.signedManifest?.antigravityCompletedTurn
+    (target.needsCompletedTurnProof ||
+      (target.sourceClosureHash &&
+        frontier.signedManifest?.antigravityCompletedTurn))
   ) {
     const artifact =
       await options.sourceRepository.getConversationSourceArtifact(
@@ -589,16 +589,29 @@ const materializeTarget = async (
       manifest: frontier.signedManifest,
       signature: frontier.originSignature
     });
-    const proof = signed.manifest.antigravityCompletedTurn!;
+    const proof = signed.manifest.antigravityCompletedTurn;
     const invalidCompletion = () =>
       new PrivacyMaterializationError("PrivacySourceCompletionBindingError");
     if (
       !artifact ||
-      artifact.lifecycle !== "finalized" ||
+      !proof ||
+      (artifact.lifecycle !== "finalized" && artifact.lifecycle !== "active") ||
       artifact.sourceKind !== target.sourceKind ||
-      artifact.closureHash !== target.sourceClosureHash ||
+      (target.needsCompletedTurnProof &&
+        (artifact.journalStartOffset !== artifact.liveStartOffset ||
+          artifact.journalStartLine !== artifact.liveStartLine ||
+          segments[0]?.sourceStartOffset !== artifact.liveStartOffset ||
+          segments[0]?.sourceStartLine !== artifact.liveStartLine)) ||
+      (target.sourceClosureHash &&
+        (artifact.lifecycle !== "finalized" ||
+          artifact.closureHash !== target.sourceClosureHash)) ||
       proof.startOffset < artifact.liveStartOffset ||
       proof.endOffset !== target.sourceFrontierCursor ||
+      signed.manifest.endByteCursor !== frontier.sourceEndOffset ||
+      signed.manifest.endItemCursor !== frontier.sourceEndLine ||
+      signed.manifest.segmentIndex !== frontier.segmentIndex ||
+      signed.manifest.sourceFormat !== artifact.artifactFormat ||
+      signed.manifest.adapterVersion !== artifact.sourceAdapterVersion ||
       signed.manifest.logicalSourceId !== artifact.logicalSourceId ||
       signed.manifest.sourceGenerationId !== artifact.sourceGenerationId ||
       signed.manifest.originKeyId !== artifact.originKeyId ||
@@ -640,11 +653,12 @@ const materializeTarget = async (
       !buildAntigravityTurnCompletion({ ...turn, rawCursorState: parserState })
     )
       throw invalidCompletion();
-    pendingStructural.push({
-      sourceStartByte: frontier.sourceEndOffset,
-      sourceEndByte: frontier.sourceEndOffset,
-      text: `${JSON.stringify({ type: antigravityTurnCompletionEvent, role: "system" })}\n`
-    });
+    if (chunks.length > 0)
+      pendingStructural.push({
+        sourceStartByte: frontier.sourceEndOffset,
+        sourceEndByte: frontier.sourceEndOffset,
+        text: `${JSON.stringify({ type: antigravityTurnCompletionEvent, role: "system" })}\n`
+      });
   }
   if (pendingStructural.length > 0 && chunks.length > 0) {
     const trailing = chunks.at(-1)!;

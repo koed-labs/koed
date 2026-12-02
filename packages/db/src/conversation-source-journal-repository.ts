@@ -2814,7 +2814,7 @@ export const createConversationSourceJournalRepository = (
 
   async advanceConversationSourceConsumerCursor(actor, input) {
     const result = await pool.query<CursorRow>(
-      `insert into conversation_source_consumer_cursors (
+      `with advanced as (insert into conversation_source_consumer_cursors (
          artifact_id, consumer_kind, segment_index, source_offset,
          source_line, last_verified_digest, parser_state
        )
@@ -2865,7 +2865,35 @@ export const createConversationSourceJournalRepository = (
        where conversation_source_consumer_cursors.source_offset = $9
          and excluded.source_offset >
            conversation_source_consumer_cursors.source_offset
-       returning ${CURSOR_COLUMNS}`,
+       returning ${CURSOR_COLUMNS})
+       select advanced.*,
+         case when exists (
+           select 1 from conversation_source_artifacts artifact
+           join conversation_source_segments stop on stop.artifact_id=artifact.id
+           where artifact.id=advanced.artifact_id
+             and artifact.lifecycle='active'
+             and artifact.source_kind in ('antigravity','antigravity-app')
+             and artifact.prior_generation_closure is not null
+             and exists (
+               select 1 from team_conversation_source_grants grant_row
+                where grant_row.owner_user_id=artifact.owner_user_id
+                  and grant_row.session_id=artifact.session_id
+                  and grant_row.logical_source_id=artifact.logical_source_id
+                  and grant_row.mode='continuous' and grant_row.lifecycle='active'
+                  and grant_row.revoked_at is null
+             )
+             and (
+               (artifact.replica_role='origin_local' and advanced.consumer_kind='canonical_live')
+               or (artifact.replica_role='hosted_personal' and advanced.consumer_kind='remote_processing')
+             )
+             and stop.segment_index<=advanced.segment_index
+             and stop.source_end_offset>$9
+             and stop.source_end_offset<=advanced.source_offset
+             and stop.source_end_line<=advanced.source_line
+             and stop.signed_manifest ? 'antigravityCompletedTurn'
+         ) then pg_notify('koed_conversation_source_replication', '{"reason":"materialize"}')
+         end as team_publication_wake
+       from advanced`,
       [
         actor.userId,
         input.artifactId,
