@@ -120,6 +120,8 @@ import {
 } from "@koed-labs/shared";
 import {
   discoverProjectMetadata,
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction,
   listProjectMetadata,
   loadRepoEnv,
   resolveKoedHome,
@@ -5268,7 +5270,8 @@ export const createKoedServerManager = ({
       | "setup-antigravity"
       | "setup-antigravity-app"
       | "repair-antigravity-app"
-      | "repair-antigravity",
+      | "repair-antigravity"
+      | AntigravityPreferenceAction,
     startup = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
@@ -6557,6 +6560,48 @@ export const createKoedServerManager = ({
     return hardwareAccelerationState();
   };
 
+  const runPrivateAiClientAction = (
+    action: Parameters<typeof requestDesktopStatusRpc>[0]
+  ): Promise<unknown> =>
+    desktopSupervisorNonce
+      ? requestDesktopStatusRpc(action)
+      : withLifecycleOperation(async () => {
+          if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
+          const session = await openStoppedManagementSession();
+          try {
+            return await requestSupervisor(
+              session,
+              "status",
+              action,
+              { startup: false },
+              330_000
+            );
+          } finally {
+            session.child.kill("SIGTERM");
+          }
+        });
+
+  const runAntigravityPreference = async (
+    action: AntigravityPreferenceAction
+  ) => {
+    const result = createSupervisorInvocation
+      ? await runPrivateAiClientAction(action)
+      : changeAntigravityPreference(resolveKoedHome(environment), action);
+    if (!resultOk(result))
+      throw new Error(
+        resultMessage(result, "The Antigravity setting could not be updated.")
+      );
+    pendingStatus = null;
+    if (action.endsWith("memory-profile"))
+      await refreshLocalAiRuntime({
+        fetch: personalMemoryFetch,
+        koedHome: resolveKoedHome(environment),
+        driverId: "antigravity"
+      }).catch(() => undefined);
+    pendingStatus = null;
+    return result;
+  };
+
   const runMutatingAiClient = async (
     client:
       | "Codex"
@@ -6582,24 +6627,7 @@ export const createKoedServerManager = ({
         | "setup-antigravity-app"
         | "repair-antigravity-app"
         | "repair-antigravity";
-      if (desktopSupervisorNonce)
-        result = await requestDesktopStatusRpc(action);
-      else
-        result = await withLifecycleOperation(async () => {
-          if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
-          const session = await openStoppedManagementSession();
-          try {
-            return await requestSupervisor(
-              session,
-              "status",
-              action,
-              { startup: false },
-              330_000
-            );
-          } finally {
-            session.child.kill("SIGTERM");
-          }
-        });
+      result = await runPrivateAiClientAction(action);
     } else result = await runJson(args, 120_000);
     if (!resultOk(result)) {
       throw new Error(
@@ -6993,6 +7021,14 @@ export const createKoedServerManager = ({
         runMutatingAiClient("Antigravity CLI", ["repair", "antigravity"]),
       remove_antigravity: () =>
         runMutatingAiClient("Antigravity CLI", ["remove", "antigravity"]),
+      enable_antigravity_history: () =>
+        runAntigravityPreference("enable-antigravity-history"),
+      disable_antigravity_history: () =>
+        runAntigravityPreference("disable-antigravity-history"),
+      enable_antigravity_memory_profile: () =>
+        runAntigravityPreference("enable-antigravity-memory-profile"),
+      disable_antigravity_memory_profile: () =>
+        runAntigravityPreference("disable-antigravity-memory-profile"),
       "setup_antigravity-app": () =>
         runMutatingAiClient("Antigravity App", ["setup", "antigravity-app"]),
       "check_antigravity-app": () =>

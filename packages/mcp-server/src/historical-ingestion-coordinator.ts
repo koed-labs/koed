@@ -70,6 +70,7 @@ export const createHistoricalBatchScheduler = (): HistoricalBatchScheduler => {
 
 export interface HistoricalIngestionCoordinatorState {
   version: number;
+  selectionScope?: string;
   selectionFrozen: boolean;
   runCompleted: boolean;
   runId?: string;
@@ -118,7 +119,10 @@ const validSelection = (
   );
 };
 
-const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
+const loadState = (
+  statePath: string,
+  selectionScope?: string
+): HistoricalIngestionCoordinatorState => {
   try {
     const value = JSON.parse(readFileSync(statePath, "utf8")) as Record<
       string,
@@ -126,6 +130,7 @@ const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
     >;
     if (
       value.version !== STATE_VERSION ||
+      value.selectionScope !== selectionScope ||
       typeof value.selectionFrozen !== "boolean" ||
       (value.runCompleted !== undefined &&
         typeof value.runCompleted !== "boolean") ||
@@ -138,6 +143,7 @@ const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
     const progress = readHistoricalIngestionProgressRecord(value.progress);
     return {
       version: STATE_VERSION,
+      ...(selectionScope === undefined ? {} : { selectionScope }),
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
       ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
@@ -186,7 +192,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   adapter: HistoricalProviderAdapter<Candidate>;
   koedHome: string;
   retryMs: number;
+  discoveryRetryMs?: number;
   batchScheduler?: HistoricalBatchScheduler;
+  selectionScope?: string;
   now?: () => Date;
   onError?: (code: string) => void;
 }): HistoricalIngestionCoordinatorHandle<Candidate> => {
@@ -195,7 +203,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     "state",
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
-  let state = loadState(statePath);
+  let state = loadState(statePath, input.selectionScope);
   const candidates = new Map<string, Candidate>();
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
@@ -354,6 +362,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       const previousState = state;
       state = {
         version: STATE_VERSION,
+        ...(input.selectionScope === undefined
+          ? {}
+          : { selectionScope: input.selectionScope }),
         selectionFrozen: true,
         runCompleted: false,
         selections: input.adapter.selectCandidates(
@@ -420,7 +431,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       })
       .finally(() => {
         discovery = null;
-        scheduleDiscovery(input.retryMs);
+        scheduleDiscovery(input.discoveryRetryMs ?? input.retryMs);
       });
   };
   discover();

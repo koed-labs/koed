@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isAiClientConnected,
-  readAiClientConnections
+  readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
+  readAntigravityLiveCaptureConsent
 } from "@koed-labs/shared/ai-client-connections";
 const setup = vi.hoisted(() => ({
   home: "",
@@ -18,6 +20,8 @@ vi.mock("./claude-setup.js", () => ({ setupClaude: setup.claude }));
 vi.mock("./pi-setup.js", () => ({ setupPi: setup.pi }));
 vi.mock("./antigravity-integration.js", () => ({
   setupAntigravity: setup.antigravity,
+  configureAntigravityMemoryProfile: (_home: string, enabled: boolean) =>
+    enabled ? { loginCommand: "agy acp --login" } : null,
   detectAntigravityCli: () => true,
   checkAntigravityIntegration: () => ({ ok: setup.verified })
 }));
@@ -47,7 +51,7 @@ afterEach(() => {
 });
 
 const runSetup = async (action: string) => {
-  setup.home = mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
+  setup.home ||= mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
   const capability = {} as never;
   const environment = {
     KOED_HOME: setup.home,
@@ -74,6 +78,53 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
+  it("authorizes earlier CLI Conversations separately from live Capture", async () => {
+    const denied = await runSetup("enable-antigravity-history");
+    expect(denied.send.mock.calls[0]?.[0]).toMatchObject({
+      error: "Connect or repair Antigravity CLI before changing this setting."
+    });
+    await runSetup("setup-antigravity");
+    const live = readAntigravityLiveCaptureConsent(setup.home, "antigravity");
+    expect(live).not.toBeNull();
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+    ).toBeNull();
+    const enabled = await runSetup("enable-antigravity-history");
+    expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, historyAuthorized: true }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+    ).not.toBeNull();
+    expect(
+      readAntigravityLiveCaptureConsent(setup.home, "antigravity")
+    ).toEqual(live);
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity-app")
+    ).toBeNull();
+    const disabled = await runSetup("disable-antigravity-history");
+    expect(disabled.send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, historyAuthorized: false }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+    ).toBeNull();
+    expect(
+      readAntigravityLiveCaptureConsent(setup.home, "antigravity")
+    ).toEqual(live);
+  });
+
+  it("issues the native sign-in command through the private Desktop authority", async () => {
+    await runSetup("setup-antigravity");
+    const profile = await runSetup("enable-antigravity-memory-profile");
+    expect(profile.send.mock.calls[0]?.[0]).toMatchObject({
+      result: {
+        ok: true,
+        privateMemoryProfileSelected: true,
+        loginCommand: "agy acp --login"
+      }
+    });
+  });
   it.each([true, false])(
     "registers the native CLI with packaged authority and verified consent only (ok=%s)",
     async (verified) => {

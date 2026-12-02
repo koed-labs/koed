@@ -52,12 +52,14 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   client,
   koedHome,
   run,
-  verify
+  verify,
+  historicalImport
 }: {
   client: AiClientConnectionId;
   koedHome: string;
   run: () => Promise<R>;
   verify: (koedHome: string) => Promise<boolean>;
+  historicalImport?: true;
 }): Promise<R> => {
   const name = clientNames[client];
   const revision = noteAiClientConnectionRevision(koedHome, client);
@@ -81,7 +83,9 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
     );
   let granted = false;
   try {
-    granted = grantAiClientConnection(koedHome, client, revision);
+    granted = grantAiClientConnection(koedHome, client, revision, undefined, {
+      historicalImport
+    });
   } catch (error) {
     return failed(
       result,

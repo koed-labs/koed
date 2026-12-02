@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { parseAntigravityTranscriptSegment } from "../src/antigravity-transcript-adapter.js";
+import {
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  safeHistoricalCursorParserState
+} from "@koed-labs/shared";
+import {
+  buildAntigravityHistoricalJournalRange,
+  parseAntigravityTranscriptSegment
+} from "../src/antigravity-transcript-adapter.js";
 
 const inputs = {
   absoluteStartOffset: 0,
@@ -93,6 +101,66 @@ describe("Antigravity Conversation source Projection input", () => {
       "New reply"
     ]);
   });
+
+  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+    "resumes signed historical ranges using the live source identity for $sourceKind",
+    (source) => {
+      const prefix = jsonl(user(0, "Original request \u00e9"));
+      const suffix = jsonl(
+        { ...assistant(1, "Private output"), type: "GENERIC" },
+        assistant(2, "Original reply")
+      );
+      const first = buildAntigravityHistoricalJournalRange({
+        ...inputs,
+        source,
+        bytes: prefix,
+        prior: {}
+      });
+      const second = buildAntigravityHistoricalJournalRange({
+        ...inputs,
+        source,
+        absoluteStartOffset: prefix.length,
+        lineIndexOffset: first.sourceLine,
+        bytes: suffix,
+        prior: safeHistoricalCursorParserState({
+          ...first.parserState,
+          privateText: "Not parser state"
+        }),
+        maximumItems: 1
+      });
+      const live = parseAntigravityTranscriptSegment({
+        ...inputs,
+        source,
+        bytes: Buffer.concat([prefix, suffix])
+      });
+      expect(first.items).toHaveLength(1);
+      expect(second.items).toHaveLength(1);
+      expect(second.items[0]).toMatchObject({
+        externalTurnId: "step:0",
+        canonicalItemKey: live.items[1]!.canonicalItemKey,
+        sourceHash: live.items[1]!.sourceHash,
+        idempotencyKey: live.items[1]!.idempotencyKey,
+        projectionVersion: source.sourceAdapterVersion,
+        rawText: "Original reply",
+        metadata: {
+          transcriptByteOffset: prefix.length + suffix.indexOf(10) + 1,
+          transcriptSourceLineNumber: 2
+        }
+      });
+      expect(second.items[0]!.idempotencyKey).toBe(
+        `${source.sourceRuntime}:${inputs.externalSessionId}:step:2`
+      );
+      expect(second.sourceLine).toBe(3);
+      expect(() =>
+        buildAntigravityHistoricalJournalRange({
+          ...inputs,
+          source,
+          bytes: Buffer.concat([prefix, suffix]),
+          maximumItems: 1
+        })
+      ).toThrow("antigravity_transcript_too_many_items");
+    }
+  );
 
   it("rejects a partial record or a record that walks semantic position backward", () => {
     expect(() =>

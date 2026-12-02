@@ -35,6 +35,7 @@ import {
   decryptEncryptedJsonPackage,
   decryptEnvelopeToUtf8,
   fetchBoundedJsonObject,
+  findAntigravitySourceAdapter,
   inspectDeviceIdentityAtKoedHome,
   parseConversationSourceReplicationSegmentEnvelope,
   parseSignedConversationSourceClosureManifest,
@@ -65,6 +66,7 @@ import {
   type TranscriptJournalParserState
 } from "@koed-labs/mcp-server/codex-transcript-parser";
 import { parseClaudeTranscriptJournalBytes } from "@koed-labs/mcp-server/claude-transcript-parser";
+import { parseAntigravityTranscriptSegment } from "@koed-labs/mcp-server/antigravity-transcript-adapter";
 import type { Logger } from "pino";
 
 const maxSegmentBytes = 16 * 1024 * 1024;
@@ -132,6 +134,26 @@ class SourceReplicationError extends Error {
 
 const sha256 = (value: string | Uint8Array): string =>
   createHash("sha256").update(value).digest("hex");
+
+const antigravityLiveReplicaAdapter = (
+  artifact: ConversationSourceArtifactRecord
+) => {
+  const source = findAntigravitySourceAdapter(artifact.sourceKind);
+  if (!source) return undefined;
+  assertSupportedAiClientSourceAdapter(artifact);
+  if (
+    artifact.sourceComponentId !== "main" ||
+    artifact.sourceComponentRole !== "primary" ||
+    artifact.journalStartOffset !== artifact.liveStartOffset ||
+    artifact.journalStartLine !== artifact.liveStartLine
+  )
+    throw new SourceReplicationError(
+      "SourceReplicationAntigravityHistoryUnavailable",
+      "Local Antigravity Historical Import is not a hosted source grant",
+      false
+    );
+  return source;
+};
 
 const sourceDescriptor = (
   artifact: ConversationSourceArtifactRecord,
@@ -789,6 +811,7 @@ export const createConversationSourceReplicationService = (options: {
       >
     >[number]
   ): Promise<void> => {
+    antigravityLiveReplicaAdapter(claim.artifact);
     const registration = await publishConversationSourceGenerationRegistration({
       repository: options.repository,
       koedHome: options.koedHome,
@@ -964,6 +987,7 @@ export const createConversationSourceReplicationService = (options: {
   ): Promise<boolean> => {
     const provider = options.envelopeEncryptionProvider;
     if (!provider) return false;
+    const antigravity = antigravityLiveReplicaAdapter(artifact);
     const sourceSession = await options.repository.getCapturedSession(
       actor,
       artifact.sessionId
@@ -1336,37 +1360,51 @@ export const createConversationSourceReplicationService = (options: {
           prior: cursor?.parserState as { currentTurnId?: string } | undefined
         })
       : null;
-    const codexParsed = claudeSource
-      ? null
-      : parseTranscriptJournalBytes({
+    const antigravityParsed = antigravity
+      ? parseAntigravityTranscriptSegment({
           bytes: materializedBytes,
           absoluteStartOffset: startOffset,
           lineIndexOffset: startLine,
-          prior: {
+          capturedSessionId: artifact.sessionId,
+          externalSessionId: artifact.externalSessionId,
+          sourceFingerprint: artifact.sourceFingerprint,
+          source: antigravity,
+          prior: cursor?.parserState
+        })
+      : null;
+    const codexParsed =
+      claudeSource || antigravity
+        ? null
+        : parseTranscriptJournalBytes({
+            bytes: materializedBytes,
+            absoluteStartOffset: startOffset,
+            lineIndexOffset: startLine,
+            prior: {
+              ...(history
+                ? {
+                    historyMode: history.historyMode,
+                    ...(history.subagentHistoryStartOrdinal !== null
+                      ? {
+                          subagentHistoryStartOrdinal:
+                            history.subagentHistoryStartOrdinal
+                        }
+                      : {})
+                  }
+                : {}),
+              ...parserState(cursor?.parserState)
+            },
             ...(history
               ? {
-                  historyMode: history.historyMode,
-                  ...(history.subagentHistoryStartOrdinal !== null
-                    ? {
-                        subagentHistoryStartOrdinal:
-                          history.subagentHistoryStartOrdinal
-                      }
-                    : {})
+                  context: {
+                    threadKind: history.threadKind,
+                    transcriptSessionId: history.externalThreadId,
+                    transcriptMetadata: {}
+                  }
                 }
-              : {}),
-            ...parserState(cursor?.parserState)
-          },
-          ...(history
-            ? {
-                context: {
-                  threadKind: history.threadKind,
-                  transcriptSessionId: history.externalThreadId,
-                  transcriptMetadata: {}
-                }
-              }
-            : {})
-        });
-    const checkpoint = (claudeParsed ?? codexParsed)!.checkpoint;
+              : {})
+          });
+    const checkpoint = (antigravityParsed ?? claudeParsed ?? codexParsed)!
+      .checkpoint;
     if (checkpoint.offset <= startOffset) return false;
     const transcriptContext = codexParsed
       ? extractTranscriptSessionMetadata(codexParsed.records)
@@ -1414,6 +1452,7 @@ export const createConversationSourceReplicationService = (options: {
       );
     }
     const items =
+      antigravityParsed?.items ??
       claudeParsed?.items ??
       buildCodexTranscriptConversationItems({
         records: codexParsed!.records,
@@ -1440,6 +1479,7 @@ export const createConversationSourceReplicationService = (options: {
       segmentIndex: containing.segmentIndex,
       lastVerifiedDigest: containing.plaintextDigest,
       parserState:
+        antigravityParsed?.parserState ??
         claudeParsed?.parserState ??
         transcriptJournalParserState(codexParsed!.checkpoint)
     });

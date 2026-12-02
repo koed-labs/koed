@@ -17,19 +17,38 @@ pnpm koed check antigravity-app --json
 ```
 
 Use `koed` instead of `pnpm koed` with an installed Control Plane.
-Connect adds a Capture Hook and registers Koed's MCP Server in Google's
+Connect adds Capture Hooks and registers Koed's MCP Server in Google's
 shared local configuration. It does not grant tool permissions or change
 your Google sign-in. Restart the App after connecting if it has not reloaded
 the configuration. Approve tool use through the App's normal flow.
+For an existing App connection, rerun setup to enable recording the original
+Folder and Git Anchor for new Conversations.
 
-Capture starts with new eligible work in a single local Folder. The App
-reports the Folder at the end of a completed turn; Koed reads only the
-matching public transcript and applies the active Capture Policy. No-Folder
-and multi-Folder Conversations are not captured in this version. Existing
-history, App and Koed running on different operating systems, and the
-standalone Antigravity IDE are not supported by this setup.
+Capture starts with new eligible work. Koed reads only the matching public
+transcript and applies Capture Policy. If the App reports no mounted Folder,
+Koed records no Folder. If the App reports multiple mounted Folders, Koed
+uses the App's default working Folder as the recorded Folder, but Capture
+must be permitted for every mounted Folder. Koed does not turn those
+Folders into named Projects. Folder and Git Anchor grouping use the identity
+observed at Conversation startup when available. Koed does not infer an
+original identity from an old Conversation's current Folder.
+Native no-Folder and multi-Folder validation
+is pending; only the single-Folder path has been exercised in the App.
+Capture uses completed-turn observations, not the rest of the transcript.
+A later observation does not authorize missed or changed turns.
+App Historical Import is not enabled. The documented App Conversation
+Management API exposes Project and environment IDs, not the recorded mount
+paths Koed needs to check Capture Policy. A current Project's Folders are not
+evidence of what a past Conversation had mounted. App and Koed running on
+different operating systems, and the standalone Antigravity IDE, are not
+supported by this setup.
 
 Use Koed's existing MCP Recall tools and a configured Koed Memory Model.
+If a call to `memory_answer` uses `delivery_mode="non_blocking"`, keep its
+`task_id` and call `memory_answer_result` to collect it or
+`memory_answer_cancel` to cancel it. The App does not receive a follow-up
+message from Koed. See [asynchronous Memory Answers](async-memory-answer.md).
+
 The App itself does not provide a Koed Memory Model or let Koed start a
 managed Conversation. To select Antigravity for Memory synthesis, connect
 the [Antigravity CLI](antigravity-cli-integration.md) separately.

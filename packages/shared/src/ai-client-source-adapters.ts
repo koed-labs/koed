@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const antigravityCliSourceAdapter = Object.freeze({
   sourceKind: "antigravity",
   sourceRuntime: "antigravity-cli",
@@ -20,6 +22,35 @@ export const antigravitySourceAdapters = [
 ] as const;
 export type AntigravitySourceAdapter =
   (typeof antigravitySourceAdapters)[number];
+
+export const antigravityHistoricalSourceComponent = "history";
+export const antigravityTurnCompletionEvent = "antigravity_turn_completed";
+
+export const antigravityAppWorkspacePathsSchema = z
+  .array(
+    z
+      .string()
+      .max(4096)
+      .refine((value) => value.startsWith("/") && !value.includes("\0"))
+  )
+  .min(2)
+  .max(16)
+  .refine((values) =>
+    values.every((value, index) => index === 0 || values[index - 1]! < value)
+  );
+
+export const antigravitySourceIdentity = (
+  source: AntigravitySourceAdapter,
+  externalSessionId: string,
+  cwd: string | undefined,
+  appWorkspacePaths?: readonly string[]
+): string =>
+  JSON.stringify([
+    source.sourceAdapterVersion,
+    externalSessionId,
+    cwd ?? null,
+    ...(appWorkspacePaths ? [appWorkspacePaths] : [])
+  ]);
 
 export const findAntigravitySourceAdapter = (sourceKind: unknown) =>
   antigravitySourceAdapters.find(

@@ -1,10 +1,13 @@
 import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import {
   isAiClientConnected,
+  readAntigravityHistoricalImportConsent,
+  revokeAntigravityHistoricalImportConsent,
   readAiClientConnections
 } from "@koed-labs/shared/ai-client-connections";
 import {
   checkAntigravityIntegration,
+  configureAntigravityMemoryProfile,
   removeAntigravity,
   setupAntigravity
 } from "./antigravity-integration.js";
@@ -46,12 +49,14 @@ export const runIntegrationCommand = async (
   const koedHome = () => resolvePaths(process.env).koedHome;
   const connectAfter = <R extends { ok: boolean; koedHome: string }>(
     client: AiClientConnectionId,
-    run: () => Promise<R>
+    run: () => Promise<R>,
+    historicalImport?: true
   ) =>
     connectAiClientAfterSetup({
       client,
       koedHome: koedHome(),
       run,
+      historicalImport,
       verify: (home) =>
         verifyAiClientIntegration(client, home, process.env, collectStatus)
     });
@@ -62,8 +67,32 @@ export const runIntegrationCommand = async (
       subcommand === "antigravity-app"
     ) {
       const home = koedHome();
+      if (options.importHistory && options.withoutHistory)
+        throw new Error(
+          "Use only one of --import-history or --without-history."
+        );
+      if (options.memoryModelProfile && options.withoutMemoryModelProfile)
+        throw new Error("Use only one Memory Model profile option.");
+      if (
+        options.withoutHistory &&
+        (options.memoryModelProfile || options.withoutMemoryModelProfile)
+      )
+        throw new Error(
+          "Withdraw history authorization and change the Memory Model profile in separate commands."
+        );
       const surface = subcommand === "antigravity-app" ? "app" : "cli";
       const label = surface === "app" ? "Antigravity App" : "Antigravity CLI";
+      if (command === "setup" && options.withoutHistory) {
+        revokeAntigravityHistoricalImportConsent(home, subcommand);
+        if (wantsJson)
+          printJson(stdout, {
+            ok: true,
+            koedHome: home,
+            historyAuthorized: false
+          });
+        else stdout.write(`${label} history authorization withdrawn.\n`);
+        return 0;
+      }
       const result =
         command === "check"
           ? (() => {
@@ -87,18 +116,44 @@ export const runIntegrationCommand = async (
                 koedHome: home,
                 remove: () => removeAntigravity(home, surface)
               })
-            : await connectAfter(subcommand, () =>
-                setupAntigravity(
-                  process.env,
-                  dependencies.desktopRuntimeCapability,
-                  surface
-                )
+            : await connectAfter(
+                subcommand,
+                () =>
+                  setupAntigravity(
+                    process.env,
+                    dependencies.desktopRuntimeCapability,
+                    surface
+                  ),
+                command === "setup" && options.importHistory ? true : undefined
               );
-      if (wantsJson) printJson(stdout, result);
-      else
+      const historyAuthorized = Boolean(
+        readAntigravityHistoricalImportConsent(home, subcommand)
+      );
+      const memoryModelProfile =
+        result.ok &&
+        command === "setup" &&
+        surface === "cli" &&
+        (options.memoryModelProfile || options.withoutMemoryModelProfile)
+          ? configureAntigravityMemoryProfile(
+              home,
+              Boolean(options.memoryModelProfile)
+            )
+          : undefined;
+      if (wantsJson)
+        printJson(stdout, { ...result, historyAuthorized, memoryModelProfile });
+      else {
         stdout.write(
           `${result.ok ? `${label} ${command} completed.` : "error" in result ? String(result.error) : `${label} ${command} failed.`}\n`
         );
+        if (memoryModelProfile)
+          stdout.write(
+            `Sign in directly with Antigravity in the private Memory Model profile:\n${memoryModelProfile.loginCommand}\n`
+          );
+        else if (memoryModelProfile === null)
+          stdout.write(
+            "Private Antigravity Memory Model profile deselected. Its files were retained.\n"
+          );
+      }
       return result.ok ? 0 : 1;
     }
 

@@ -96,6 +96,7 @@ import {
   type SemanticBundleSealReason
 } from "./conversation-semantic-projection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
+import { conversationSourceRuntime } from "./conversation-source-runtime.js";
 import { createConversationSourceJournalRepository } from "./conversation-source-journal-repository.js";
 import { createConversationPresentationRepository } from "./conversation-presentation-repository.js";
 import {
@@ -530,31 +531,6 @@ const stringField = (
 ): string | null => {
   const field = value[key];
   return typeof field === "string" && field.trim() ? field : null;
-};
-
-const conversationSourceRuntime = (
-  sourceKind: string,
-  metadata?: Record<string, unknown> | null
-): SourceRuntime => {
-  if (sourceKind === "antigravity") return "antigravity-cli";
-  if (sourceKind === "antigravity-app") return "antigravity-app";
-  const explicit = metadata ? stringField(metadata, "sourceRuntime") : null;
-  if (
-    explicit === "codex" ||
-    explicit === "codex-cli" ||
-    explicit === "claude-code" ||
-    explicit === "pi"
-  ) {
-    return explicit;
-  }
-  if (
-    sourceKind === "codex-cli" ||
-    sourceKind === "claude-code" ||
-    sourceKind === "pi"
-  ) {
-    return sourceKind;
-  }
-  return "codex";
 };
 
 const stringFromNestedField = (

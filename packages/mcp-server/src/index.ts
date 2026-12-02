@@ -640,6 +640,7 @@ export class MemoryApiClient {
       sourceKind: AiClientSourceKind;
       externalSessionId: string;
       sourceComponentId?: string;
+      earliestJournalStart?: boolean;
     },
     options?: { signal?: AbortSignal; runtimeAuthorization?: string }
   ): Promise<Record<string, unknown>> {
@@ -648,6 +649,8 @@ export class MemoryApiClient {
       external_session_id: input.externalSessionId,
       source_component_id: input.sourceComponentId ?? "main"
     });
+    if (input.earliestJournalStart)
+      params.set("earliest_journal_start", "true");
     return this.request(
       "GET",
       `/v1/conversation-source-artifacts/lookup?${params.toString()}`,

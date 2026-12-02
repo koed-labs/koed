@@ -6,6 +6,10 @@ import {
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
 import { setupAntigravity } from "./antigravity-integration.js";
+import {
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction
+} from "./antigravity-preferences.js";
 import { persistDoctorVerification } from "./cli-service-output.js";
 import {
   resolveDesktopRuntimeOwner,
@@ -31,6 +35,13 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const antigravityPreference = (action: AntigravityPreferenceAction) =>
+    Promise.resolve().then(() =>
+      changeAntigravityPreference(
+        resolveKoedServerPaths(options.environment).koedHome,
+        action
+      )
+    );
   // Setup and repair connect the AI Client only once verified for this
   // KOED_HOME; status checks never connect one.
   const connect = <R extends { ok: boolean; koedHome: string }>(
@@ -113,7 +124,15 @@ export const createDesktopStatusRpcHandler = (options: {
     "repair-antigravity-app": () =>
       connect("antigravity-app", () =>
         setupAntigravity(options.environment, options.capability, "app")
-      )
+      ),
+    "enable-antigravity-history": () =>
+      antigravityPreference("enable-antigravity-history"),
+    "disable-antigravity-history": () =>
+      antigravityPreference("disable-antigravity-history"),
+    "enable-antigravity-memory-profile": () =>
+      antigravityPreference("enable-antigravity-memory-profile"),
+    "disable-antigravity-memory-profile": () =>
+      antigravityPreference("disable-antigravity-memory-profile")
   };
   return (message) => {
     if (!message || typeof message !== "object" || Array.isArray(message))

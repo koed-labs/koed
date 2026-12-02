@@ -10,6 +10,9 @@ import {
   grantAiClientConnection,
   isAiClientConnected,
   readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
+  readAntigravityLiveCaptureConsent,
+  revokeAntigravityHistoricalImportConsent,
   revokeAiClientConnection
 } from "./ai-client-connections.js";
 
@@ -77,6 +80,63 @@ describe("AI Client connections", () => {
     const noted = aiClientConnectionRevision(koedHome, "pi");
     revokeAiClientConnection(koedHome, "pi");
     expect(grantAiClientConnection(koedHome, "pi", noted)).toBe(false);
+  });
+
+  it("keeps old Antigravity connections live-only and isolates each surface's history grant", () => {
+    const koedHome = home();
+    const first = new Date("2026-11-25T00:00:00Z");
+    const second = new Date("2026-12-01T00:00:00Z");
+    expect(grantAiClientConnection(koedHome, "antigravity", 0, first)).toBe(
+      true
+    );
+    expect(grantAiClientConnection(koedHome, "antigravity-app", 0, first)).toBe(
+      true
+    );
+    const live = readAntigravityLiveCaptureConsent(koedHome, "antigravity");
+    expect(
+      readAntigravityHistoricalImportConsent(koedHome, "antigravity")
+    ).toBeNull();
+    expect(
+      grantAiClientConnection(koedHome, "antigravity", 1, second, {
+        historicalImport: true
+      })
+    ).toBe(true);
+    expect(
+      readAntigravityHistoricalImportConsent(koedHome, "antigravity")
+    ).toMatchObject({
+      grantedAt: second.toISOString()
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+    ).toBeNull();
+    expect(readAntigravityLiveCaptureConsent(koedHome, "antigravity")).toEqual(
+      live
+    );
+
+    const setupRevision = aiClientConnectionRevision(koedHome, "antigravity");
+    revokeAntigravityHistoricalImportConsent(koedHome, "antigravity");
+    expect(
+      readAntigravityHistoricalImportConsent(koedHome, "antigravity")
+    ).toBeNull();
+    expect(readAntigravityLiveCaptureConsent(koedHome, "antigravity")).toEqual(
+      live
+    );
+    expect(
+      grantAiClientConnection(koedHome, "antigravity", setupRevision, second, {
+        historicalImport: true
+      })
+    ).toBe(false);
+
+    const current = aiClientConnectionRevision(koedHome, "antigravity");
+    expect(
+      grantAiClientConnection(koedHome, "antigravity", current, second, {
+        historicalImport: true
+      })
+    ).toBe(true);
+    revokeAiClientConnection(koedHome, "antigravity");
+    expect(
+      readAntigravityHistoricalImportConsent(koedHome, "antigravity")
+    ).toBeNull();
   });
 
   it("lets concurrent setups of a connected client both succeed", () => {

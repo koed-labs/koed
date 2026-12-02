@@ -1,11 +1,11 @@
 # Antigravity CLI Integration
 
 Install the official Antigravity CLI separately and sign in through Google in
-the CLI. Koed does not bundle the executable or store Google's credentials.
+the CLI. Koed does not bundle the executable or read Google's credentials.
 Use Antigravity CLI 1.5.21 or newer, on the same native Linux/WSL or macOS system
 as Koed. Use the separate [Antigravity App integration](antigravity-app-integration.md)
-for App Capture. IDE Capture, Windows-to-WSL integration, and Historical Import
-are not enabled by CLI setup.
+for App Capture. IDE Capture and Windows-to-WSL integration are not enabled
+by CLI setup. Historical Import requires separate consent.
 
 ## Connect a Local CLI
 
@@ -39,15 +39,43 @@ association before writing Capture records.
 Koed begins retaining eligible new records only after connection. The watcher
 finds the native Conversation and Folder through the read-only ACP session
 list; ACP is not used to send prompts or run Conversations. The Capture Hook
-only wakes the watcher. Capture follows the effective Capture Policy and starts
-a new source generation when resuming beyond excluded bytes. See [the source
+wakes the watcher. A fully idle Stop can also identify a completed turn for
+Personal Device Sync if its Folder agrees with the native session list and
+Koed has consumed the exact observed transcript range from the journal.
+Capture follows the effective Capture Policy and starts a new source
+generation when resuming beyond excluded bytes. See [the source
 contract](raw-ingestion-projection.md#antigravity-cli-source-contract).
+For new Conversations, the startup hook records the Folder and any detected
+Git Anchor for grouping, when that Folder matches the native session list.
+Koed does not infer an original identity for an older Conversation from the
+current filesystem.
+
+## Historical Import
+
+Open the Antigravity CLI actions menu under **Settings > AI models** and choose
+**Allow Historical Import**. Koed checks eligible earlier CLI Conversations
+through the same Personal Historical Import pipeline as other AI Clients.
+If a recorded Folder has since been removed, Koed can still import the
+Conversation under that original path. It does not follow a symlink that
+redirects the recorded Folder elsewhere.
+Home shows import progress separately from live Capture. Use **Withdraw
+Historical Import access** to stop importing; this does not disconnect live
+Capture or remove already retained Memory.
+
+From the CLI, use `koed setup antigravity --import-history` or
+`koed setup antigravity --without-history`. Plain connect and repair do not
+authorize earlier Conversations.
 
 ## Recall with a Local Memory Model
 
 MCP registers the existing Koed Recall tools. Antigravity can request Recall
-using any configured Koed Memory Answer model. To have Antigravity also
-synthesize the answer, select **Antigravity CLI** in Desktop's **Memory Model**
+using any configured Koed Memory Answer model. For non-blocking Recall, use
+`memory_answer` with `delivery_mode="non_blocking"`, then keep the returned
+`task_id`. Call `memory_answer_result` with that ID when the answer is needed,
+or `memory_answer_cancel` if it is no longer needed. Koed does not push a
+follow-up message to the CLI. See [asynchronous Memory Answers](async-memory-answer.md).
+
+To use Antigravity for Answer Synthesis, select **Antigravity CLI** in Desktop's **Memory Model**
 settings and choose one of the reported models. Koed uses that model for Memory
 Answers, LCM Summaries, session titles, and Curated Memory reviews. Selecting
 the Memory Model does not enable managed Antigravity Conversations in Koed.
@@ -78,14 +106,37 @@ Antigravity MCP configuration and do not grant access to other tools or
 Conversations. LCM Summaries, session titles and Curated Memory reviews
 do not receive follow-up retrieval tools.
 
-Antigravity synthesis requires a clean signed-in CLI profile: user hooks, MCP
-servers, rules, skills, agents or plugins can change what the harness runs, so
-Koed rejects those profiles for synthesis. That limitation does not prevent
-ordinary Capture or calling the MCP tools with another configured Memory
-Model. Koed does not Capture its private synthesis worker Conversations;
-Antigravity may still retain them in its own profile. Evidence admitted to the
-worker is sent through the selected Antigravity model under the User's Google
-account, just as other Memory Models send admitted context to their provider.
+Antigravity synthesis requires a clean signed-in CLI profile. If your normal
+profile has user hooks, MCP servers, rules, skills, agents or plugins, you can
+keep them and configure a separate Koed Memory Model profile instead:
+
+In the Antigravity CLI actions menu, choose **Set up private Memory Model
+profile**. After confirmation, copy the sign-in command and run it in your
+terminal. Once signed in, use **Check again** before selecting a model. From
+the CLI, the equivalent setup is:
+
+```bash
+pnpm koed setup antigravity --memory-model-profile
+```
+
+Run the sign-in command printed by Koed. It calls
+[Antigravity's native sign-in](https://antigravity.google/docs/ide/extensions/acp/)
+in the private profile; you can use the same Google account. Koed does not copy
+credentials, hooks, or settings from your normal profile. Capture and Recall
+from your normal profile stay connected. The private Memory Model is
+unavailable until Antigravity can report its signed-in model catalog. Koed
+does not switch to the ordinary profile or choose a replacement model if
+the private profile is unavailable.
+
+Choose **Deselect private profile** or use
+`pnpm koed setup antigravity --without-memory-model-profile` to stop using
+the private profile. Removing the CLI integration also deselects it.
+Neither action deletes its native sign-in or work history. The normal
+profile still has to be clean if you choose it for synthesis. Koed does not
+Capture its private synthesis worker Conversations; Antigravity may retain
+them in its own profile. Evidence admitted to the worker is sent through
+the selected Antigravity model under the signed-in account, just as other
+Memory Models send admitted context to their provider.
 
 ## Repair or Disconnect
 

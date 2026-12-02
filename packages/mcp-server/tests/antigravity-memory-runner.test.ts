@@ -2,8 +2,20 @@ import { watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import {
+  configureAntigravityMemoryProfile,
+  readAntigravityCaptureRegistration,
+  readAntigravityMemoryProfileHome,
+  removeAntigravity,
+  setupAntigravity
+} from "@koed-labs/server";
+import { grantAiClientConnection } from "@koed-labs/shared/ai-client-connections";
 import { afterEach, describe, expect, it } from "vitest";
-import { runAntigravityMemoryTask } from "../src/antigravity-memory-runner.js";
+import {
+  discoverAntigravityMemoryModels,
+  resolveAntigravityMemoryConnection,
+  runAntigravityMemoryTask
+} from "../src/antigravity-memory-runner.js";
 import { isAntigravityMemoryWorkspace } from "../src/antigravity-memory-workspace.js";
 
 const roots: string[] = [];
@@ -33,6 +45,18 @@ const path = require("node:path");
 const readline = require("node:readline");
 const mode = ${JSON.stringify(mode)};
 const prompt = ${JSON.stringify(prompt)};
+if (process.argv[2] === "--version") {
+  console.log("1.5.22");
+  process.exit(0);
+}
+if (process.argv[2] === "models") {
+  if (!fs.existsSync(path.join(process.env.HOME, "native-sign-in"))) {
+    console.error("Authentication required: hidden test profile data");
+    process.exit(1);
+  }
+  console.log("gemini-4-hydrogen-low\tGemini 4 Hydrogen Low");
+  process.exit(0);
+}
 const id = "0e97cb78-0130-42e7-b3ce-569386f4f721";
 const arg = (key) => process.argv[process.argv.indexOf(key) + 1];
 const model = arg("--model");
@@ -123,11 +147,102 @@ describe.skipIf(process.platform === "win32")(
       });
     });
 
+    it("uses independent sign-in and synthesis for a configured private profile", async () => {
+      const options = await nativeFixture();
+      const fakeRepo = path.join(
+        path.dirname(options.executablePath),
+        "source"
+      );
+      const dist = path.join(fakeRepo, "packages", "mcp-server", "dist");
+      await mkdir(dist, { recursive: true });
+      await writeFile(path.join(dist, "cli.js"), "");
+      await writeFile(path.join(dist, "capture-hook.js"), "");
+      const config = path.join(options.home, ".gemini", "config");
+      await mkdir(config, { recursive: true });
+      const hooks = path.join(config, "hooks.json");
+      await writeFile(hooks, '{"third-party":{}}');
+      const env = {
+        ...options.env,
+        HOME: options.home,
+        KOED_HOME: options.koedHome,
+        KOED_REPO_ROOT: fakeRepo,
+        KOED_ANTIGRAVITY_EXECUTABLE: options.executablePath,
+        MEMORY_NODE_COMMAND: process.execPath
+      };
+      expect((await setupAntigravity(env)).ok).toBe(true);
+      expect(grantAiClientConnection(options.koedHome, "antigravity", 0)).toBe(
+        true
+      );
+      const before = await readFile(hooks, "utf8");
+      const captureHome = readAntigravityCaptureRegistration(
+        options.koedHome
+      )?.home;
+      const setup = configureAntigravityMemoryProfile(options.koedHome, true);
+      expect(setup?.loginCommand).toContain("acp --login");
+      const privateHome = readAntigravityMemoryProfileHome(options.koedHome)!;
+      expect(privateHome).not.toBe(captureHome);
+      const signIn = path.join(privateHome, "native-sign-in");
+      await writeFile(
+        path.join(options.home, "native-sign-in"),
+        "ordinary synthetic sign-in"
+      );
+      await expect(discoverAntigravityMemoryModels(env)).rejects.toThrow(
+        "Sign in to the private Antigravity Memory Model profile"
+      );
+      await writeFile(signIn, "independent synthetic sign-in");
+      await expect(discoverAntigravityMemoryModels(env)).resolves.toMatchObject(
+        {
+          home: privateHome,
+          isolated: true,
+          synthesisReady: true,
+          models: new Map([[model, "Gemini 4 Hydrogen Low"]])
+        }
+      );
+      await expect(
+        runAntigravityMemoryTask({
+          ...options,
+          ...resolveAntigravityMemoryConnection(env)
+        })
+      ).resolves.toMatchObject({ text: '{"ref":"E1"}', model });
+      expect(await readFile(hooks, "utf8")).toBe(before);
+      expect(readAntigravityCaptureRegistration(options.koedHome)?.home).toBe(
+        captureHome
+      );
+      expect(
+        configureAntigravityMemoryProfile(options.koedHome, false)
+      ).toBeNull();
+      expect(resolveAntigravityMemoryConnection(env).home).toBe(captureHome);
+      configureAntigravityMemoryProfile(options.koedHome, true);
+      expect(removeAntigravity(options.koedHome).ok).toBe(true);
+      expect(readAntigravityMemoryProfileHome(options.koedHome)).toBeNull();
+      expect(await readFile(signIn, "utf8")).toBe(
+        "independent synthetic sign-in"
+      );
+    });
+
     it("bounds a native process which never completes its handshake", async () => {
       const options = await nativeFixture("hang");
       await expect(
         runAntigravityMemoryTask({ ...options, timeoutMs: 250 })
       ).rejects.toThrow("antigravity_memory_timed_out");
+    });
+
+    it("does not send the worker prompt when the profile changes before native init", async () => {
+      const options = await nativeFixture();
+      let profileChecks = 0;
+      await expect(
+        runAntigravityMemoryTask({
+          ...options,
+          verifyProfile: () => {
+            if (++profileChecks > 1)
+              throw new Error("antigravity_memory_connection_changed");
+          }
+        })
+      ).rejects.toThrow("antigravity_memory_connection_changed");
+      expect(profileChecks).toBe(2);
+      await expect(
+        readFile(path.join(options.home, ".gemini", "antigravity-cli", "brain"))
+      ).rejects.toMatchObject({ code: "ENOENT" });
     });
 
     it("cancels an in-flight native task and removes its workspace", async () => {

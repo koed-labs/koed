@@ -758,6 +758,13 @@ The publisher uses durable capture evidence rather than a hook notification or
 process exit. Current boundaries are Pi's canonical terminal assistant record,
 Codex transcript `task_complete`/`turn_aborted` or app-server
 `turn/completed`, and Claude Code's journalled `turn_completed` frontier.
+For Antigravity App and CLI, a fully idle observation is not sufficient on
+its own: Capture verifies the exact native range against the journal and
+checks that the durable consumer cursor consumed it before writing a
+canonical, contentless `antigravity_turn_completed` item. For CLI, the
+observation must agree with a single Folder from the native session list.
+Antigravity checkpoints must carry the matching source kind, runtime, and
+adapter version.
 Publication chooses the latest completed prefix, so several turns may be
 coalesced into one checkpoint; content after the latest completed boundary is
 excluded. Capture Policy and Personal Sync Policy still apply, and only

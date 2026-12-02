@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
+import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
 import { requestKoedLocalWork } from "@koed-labs/shared";
 import {
   observeCaptureFolder,
@@ -9,7 +9,7 @@ import {
   readAntigravityCaptureRegistration,
   resolveKoedServerPaths
 } from "@koed-labs/server";
-import { recordAntigravityAppCapture } from "./antigravity-app-capture-signals.js";
+import { recordAntigravityCapture } from "./antigravity-capture-signals.js";
 import { isConversationDirectory } from "./conversation-directory.js";
 import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
 
@@ -197,13 +197,21 @@ export const recordCaptureHookFolder = async (
 
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
-  if (args.includes("--source=antigravity-app")) {
+  const antigravitySurface = args.includes("--source=antigravity-app")
+    ? "app"
+    : args.includes("--source=antigravity")
+      ? "cli"
+      : undefined;
+  if (antigravitySurface) {
     const environment = captureHookEnvironment(process.env, args);
     const { koedHome } = resolveKoedServerPaths(environment);
+    const consent = readAntigravityLiveCaptureConsent(
+      koedHome,
+      antigravitySurface === "app" ? "antigravity-app" : "antigravity"
+    );
+    let observed = false;
     try {
-      const consent =
-        readAiClientConnections(koedHome)?.clients["antigravity-app"];
-      if (!consent?.connected) process.stdin.resume();
+      if (!consent) process.stdin.resume();
       else {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -214,39 +222,28 @@ const main = async (): Promise<void> => {
         }
         const registration = readAntigravityCaptureRegistration(
           koedHome,
-          "app"
+          antigravitySurface
         );
-        if (
-          registration &&
-          size <= 1024 * 1024 &&
-          (await recordAntigravityAppCapture(
+        if (registration && size <= 1024 * 1024)
+          observed = await recordAntigravityCapture(
             koedHome,
             registration.home,
             consent.revision,
-            JSON.parse(Buffer.concat(chunks).toString("utf8"))
-          ))
-        )
-          await requestKoedLocalWork(koedHome, "antigravity-app-transcript");
+            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            antigravitySurface,
+            environment
+          );
       }
     } catch {
-      // Capture must not interfere with the App, or log content from its hook.
+      // Capture must not interfere with Antigravity or log its hook content.
     }
-    process.stdout.write("{}\n");
-    return;
-  }
-  if (args.includes("--source=antigravity")) {
-    // Antigravity closes stdin after the hook request. Koed does not use any
-    // content or file paths in it; the signal only wakes independent capture.
-    process.stdin.resume();
-    const environment = captureHookEnvironment(process.env, args);
-    const { koedHome } = resolveKoedServerPaths(environment);
-    try {
-      if (readAiClientConnections(koedHome)?.clients.antigravity?.connected) {
-        await requestKoedLocalWork(koedHome, "antigravity-transcript");
-      }
-    } catch {
-      // The independent watcher recovers if the local wake cannot be written.
-    }
+    if (consent && (observed || antigravitySurface === "cli"))
+      await requestKoedLocalWork(
+        koedHome,
+        antigravitySurface === "app"
+          ? "antigravity-app-transcript"
+          : "antigravity-transcript"
+      ).catch(() => undefined);
     process.stdout.write("{}\n");
     return;
   }

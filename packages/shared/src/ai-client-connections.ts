@@ -40,7 +40,16 @@ export interface AiClientConnectionEntry {
   connected: boolean;
   revision: number;
   updatedAt: string;
+  liveCaptureRevision?: number;
+  historicalImport?: { id: string; grantedAt: string };
 }
+
+export type AntigravityConnectionId = "antigravity" | "antigravity-app";
+
+export const isAntigravityConnectionId = (
+  id: AiClientConnectionId
+): id is AntigravityConnectionId =>
+  id === "antigravity" || id === "antigravity-app";
 
 export interface AiClientConnectionsRecord {
   version: 2;
@@ -56,9 +65,29 @@ type Parsed =
   | { kind: "invalid" }
   | { kind: "valid"; record: AiClientConnectionsRecord };
 
-const parseEntry = (value: unknown): AiClientConnectionEntry | null => {
+const parseEntry = (
+  value: unknown,
+  id: AiClientConnectionId
+): AiClientConnectionEntry | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const entry = value as Record<string, unknown>;
+  const history =
+    entry.historicalImport &&
+    typeof entry.historicalImport === "object" &&
+    !Array.isArray(entry.historicalImport)
+      ? (entry.historicalImport as Record<string, unknown>)
+      : undefined;
+  const validHistory =
+    isAntigravityConnectionId(id) &&
+    entry.connected === true &&
+    typeof history?.id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      history.id
+    ) &&
+    typeof history.grantedAt === "string" &&
+    Number.isFinite(Date.parse(history.grantedAt))
+      ? { id: history.id, grantedAt: history.grantedAt }
+      : undefined;
   return typeof entry.connected === "boolean" &&
     Number.isSafeInteger(entry.revision) &&
     (entry.revision as number) >= 0 &&
@@ -66,7 +95,15 @@ const parseEntry = (value: unknown): AiClientConnectionEntry | null => {
     ? {
         connected: entry.connected,
         revision: entry.revision as number,
-        updatedAt: entry.updatedAt
+        updatedAt: entry.updatedAt,
+        ...(isAntigravityConnectionId(id) &&
+        typeof entry.liveCaptureRevision === "number" &&
+        Number.isSafeInteger(entry.liveCaptureRevision) &&
+        entry.liveCaptureRevision > 0 &&
+        entry.liveCaptureRevision <= (entry.revision as number)
+          ? { liveCaptureRevision: entry.liveCaptureRevision }
+          : {}),
+        ...(validHistory ? { historicalImport: validHistory } : {})
       }
     : null;
 };
@@ -96,7 +133,7 @@ const parse = (koedHome: string): Parsed => {
     for (const id of AI_CLIENT_CONNECTION_IDS) {
       const raw = (value.clients as Record<string, unknown>)[id];
       if (raw === undefined) continue;
-      const entry = parseEntry(raw);
+      const entry = parseEntry(raw, id);
       if (!entry) return { kind: "invalid" };
       clients[id] = entry;
     }
@@ -121,6 +158,25 @@ export const isAiClientConnected = (
   record: AiClientConnectionsRecord | null,
   id: AiClientConnectionId
 ): boolean => record?.clients[id]?.connected === true;
+
+export const readAntigravityHistoricalImportConsent = (
+  koedHome: string,
+  id: AntigravityConnectionId
+): NonNullable<AiClientConnectionEntry["historicalImport"]> | null =>
+  readAiClientConnections(koedHome)?.clients[id]?.historicalImport ?? null;
+
+export const readAntigravityLiveCaptureConsent = (
+  koedHome: string,
+  id: AntigravityConnectionId
+): { revision: number; updatedAt: string } | null => {
+  const entry = readAiClientConnections(koedHome)?.clients[id];
+  return entry?.connected
+    ? {
+        revision: entry.liveCaptureRevision ?? entry.revision,
+        updatedAt: entry.updatedAt
+      }
+    : null;
+};
 
 /**
  * The revision a setup must note before it changes the client's integration.
@@ -186,8 +242,9 @@ const change = (
   id: AiClientConnectionId,
   decide: (
     current: AiClientConnectionEntry | undefined,
-    readable: boolean
-  ) => boolean | null,
+    readable: boolean,
+    updatedAt: string
+  ) => Omit<AiClientConnectionEntry, "revision"> | null,
   now: Date
 ): boolean =>
   withConnectionsLock(koedHome, () => {
@@ -197,18 +254,17 @@ const change = (
         ? parsed.record
         : { version: 2, updatedAt: now.toISOString(), clients: {} };
     const current = record.clients[id];
-    const connected = decide(current, parsed.kind !== "invalid");
-    if (connected === null) return false;
     const updatedAt = now.toISOString();
+    const next = decide(current, parsed.kind !== "invalid", updatedAt);
+    if (next === null) return false;
     write(koedHome, {
       version: 2,
       updatedAt,
       clients: {
         ...record.clients,
         [id]: {
-          connected,
-          revision: (current?.revision ?? 0) + 1,
-          updatedAt
+          ...next,
+          revision: (current?.revision ?? 0) + 1
         }
       }
     });
@@ -224,28 +280,71 @@ export const grantAiClientConnection = (
   koedHome: string,
   id: AiClientConnectionId,
   expectedRevision: number,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options?: { historicalImport?: true }
 ): boolean => {
+  const historicalImport = options?.historicalImport;
+  if (historicalImport !== undefined && !isAntigravityConnectionId(id))
+    throw new Error("This AI Client does not use separate historical consent.");
   let granted = false;
   change(
     koedHome,
     id,
-    (current, readable) => {
+    (current, readable, updatedAt) => {
       if (!readable)
         throw new Error(
           "The AI Client connection record could not be read; the AI Client was not connected."
         );
-      if (current?.connected === true) {
+      if (current?.connected === true && historicalImport === undefined) {
         granted = true;
         return null;
       }
       if ((current?.revision ?? 0) !== expectedRevision) return null;
       granted = true;
-      return true;
+      if (current?.connected && historicalImport && current.historicalImport)
+        return null;
+      return {
+        connected: true,
+        // Granting or withdrawing history must not move the live frontier.
+        updatedAt: current?.connected ? current.updatedAt : updatedAt,
+        ...(current?.connected
+          ? {
+              liveCaptureRevision:
+                current.liveCaptureRevision ?? current.revision
+            }
+          : {}),
+        ...(historicalImport
+          ? { historicalImport: { id: randomUUID(), grantedAt: updatedAt } }
+          : {})
+      };
     },
     now
   );
   return granted;
+};
+
+/** Withdraw history without disconnecting Capture, even if the CLI is unavailable. */
+export const revokeAntigravityHistoricalImportConsent = (
+  koedHome: string,
+  id: AntigravityConnectionId,
+  now: Date = new Date()
+): void => {
+  change(
+    koedHome,
+    id,
+    (current, readable, updatedAt) =>
+      !readable
+        ? null
+        : current?.connected
+          ? {
+              connected: true,
+              updatedAt: current.updatedAt,
+              liveCaptureRevision:
+                current.liveCaptureRevision ?? current.revision
+            }
+          : { connected: false, updatedAt },
+    now
+  );
 };
 
 /**
@@ -264,10 +363,11 @@ export const revokeAiClientConnection = (
   change(
     koedHome,
     id,
-    (current) => {
-      if (options.ifRevision === undefined) return false;
+    (current, _readable, updatedAt) => {
+      const disconnected = { connected: false, updatedAt };
+      if (options.ifRevision === undefined) return disconnected;
       if (current?.connected !== true) return null;
-      return (current.revision ?? 0) === options.ifRevision ? false : null;
+      return current.revision === options.ifRevision ? disconnected : null;
     },
     options.now ?? new Date()
   );

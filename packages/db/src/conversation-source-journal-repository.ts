@@ -1150,6 +1150,7 @@ export interface ConversationSourceJournalRepository {
       sourceKind: string;
       externalSessionId: string;
       sourceComponentId?: string;
+      earliestJournalStart?: boolean;
     }
   ): Promise<ConversationSourceArtifactRecord | null>;
   getConversationSourceArtifactByGeneration(
@@ -1736,7 +1737,11 @@ export const createConversationSourceJournalRepository = (
           and source_component_id = $4
           and replica_role = 'origin_local'
           and lifecycle <> 'deleted'
-        order by created_at desc, id desc
+        order by ${
+          input.earliestJournalStart
+            ? "journal_start_offset asc, journal_start_line asc, created_at asc, id asc"
+            : "created_at desc, id desc"
+        }
         limit 1`,
       [
         actor.userId,

@@ -9,6 +9,7 @@ import {
 import {
   AI_CLIENT_CONNECTION_IDS,
   readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
   revokeAiClientConnection,
   type AiClientConnectionId,
   type AiClientConnectionsRecord
@@ -16,7 +17,8 @@ import {
 import {
   checkAntigravityIntegration,
   detectAntigravityApp,
-  detectAntigravityCli
+  detectAntigravityCli,
+  readAntigravityMemoryProfileHome
 } from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
 import { resolveActiveIntegrationApiToken } from "./credentials.js";
@@ -76,7 +78,8 @@ import {
   type EmbeddingStateSnapshot,
   type LocalAiClientDefault,
   type LocalAiClientFlowKey,
-  type LocalAiClientRuntimeAssignment
+  type LocalAiClientRuntimeAssignment,
+  type SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
 import type {
   KoedServerComponentState,
@@ -178,7 +181,14 @@ const captureConnectionStatus = <
   const captureConnected = connections?.clients[id]?.connected === true;
   const details = {
     ...((component.details as Record<string, unknown> | undefined) ?? {}),
-    captureConnected
+    captureConnected,
+    ...(id === "antigravity"
+      ? {
+          historyAuthorized:
+            captureConnected &&
+            Boolean(connections?.clients.antigravity?.historicalImport)
+        }
+      : {})
   };
   if (captureConnected || component.configured !== true)
     return { ...component, details };
@@ -1766,14 +1776,14 @@ const readinessForState = (
 type CapabilitySnapshotReadModel = {
   instances: Array<{
     instanceId: string;
-    driverId: "codex" | "claude" | "pi";
+    driverId: SupportedMemoryModelDriverId;
     displayName: string;
     configIdentityHash?: string | null;
     enabled?: boolean;
   }>;
   settings?: Array<{
     flowKey: LocalAiClientFlowKey;
-    provider: "codex" | "claude" | "pi";
+    provider: SupportedMemoryModelDriverId;
     aiClientInstanceId: string;
     model: string;
     reasoningEffort: string;
@@ -1996,7 +2006,23 @@ const localSynthesisReadiness = (
   return current;
 };
 
-const historicalIngestionClients = ["codex", "claude", "pi"] as const;
+const historicalIngestionClients = [
+  "codex",
+  "claude",
+  "pi",
+  "antigravity"
+] as const;
+
+const matchesAntigravityHistoryGrant = (koedHome: string, state: unknown) => {
+  const grant = readAntigravityHistoricalImportConsent(koedHome, "antigravity");
+  return Boolean(
+    grant &&
+    state &&
+    typeof state === "object" &&
+    "selectionScope" in state &&
+    state.selectionScope === grant.id
+  );
+};
 
 // Reads the coordinator's own state files; never starts or changes ingestion.
 export const inspectHistoricalIngestion = (
@@ -2008,7 +2034,7 @@ export const inspectHistoricalIngestion = (
 ): KoedServerStatus["historicalIngestion"] => {
   const now = deps.now().getTime();
   return Object.fromEntries(
-    historicalIngestionClients.map((client) => {
+    historicalIngestionClients.flatMap((client) => {
       const file = resolve(
         paths.koedHome,
         "state",
@@ -2021,7 +2047,12 @@ export const inspectHistoricalIngestion = (
       } catch {
         value = undefined;
       }
-      return [client, summarizeHistoricalIngestionState(value, now)];
+      if (
+        client === "antigravity" &&
+        !matchesAntigravityHistoryGrant(paths.koedHome, value)
+      )
+        return [];
+      return [[client, summarizeHistoricalIngestionState(value, now)]];
     })
   ) as KoedServerStatus["historicalIngestion"];
 };
@@ -2072,6 +2103,11 @@ async function lookupHistoricalActivity(
             )
           )
         ) as { selectionFrozen?: unknown; selections?: unknown };
+        if (
+          client === "antigravity" &&
+          !matchesAntigravityHistoryGrant(input.koedHome, state)
+        )
+          continue;
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
@@ -2311,28 +2347,38 @@ export const inspectAiClientReadiness = (input: {
           input.mcpServer.message ?? "MCP Recall profile check completed."
         );
       const mcpDescriptor =
-        profileAuthentication === "unauthenticated"
-          ? {
-              ...discoveredMcpDescriptor,
-              readiness: "unauthenticated" as const
-            }
-          : profileAuthentication === "unknown"
+        driverId === "antigravity" &&
+        details.privateMemoryProfile === "selected"
+          ? capabilityDescriptor(
+              "mcp_recall",
+              "supported",
+              profileConfigured && input.mcpServer.state === "healthy"
+                ? "unknown"
+                : "not_ready",
+              "The private Memory Model profile does not verify sign-in for the connected Antigravity CLI."
+            )
+          : profileAuthentication === "unauthenticated"
             ? {
                 ...discoveredMcpDescriptor,
-                readiness: "unknown" as const,
-                diagnostics: [
-                  ...discoveredMcpDescriptor.diagnostics,
-                  {
-                    code: "authentication_state_unknown",
-                    message: `${displayName} authentication is unknown; MCP Recall cannot be admitted.`,
-                    severity: "warning" as const
-                  }
-                ]
+                readiness: "unauthenticated" as const
               }
-            : overlayUnknownProfileReadiness(
-                discoveredMcpDescriptor,
-                mcpFallback
-              );
+            : profileAuthentication === "unknown"
+              ? {
+                  ...discoveredMcpDescriptor,
+                  readiness: "unknown" as const,
+                  diagnostics: [
+                    ...discoveredMcpDescriptor.diagnostics,
+                    {
+                      code: "authentication_state_unknown",
+                      message: `${displayName} authentication is unknown; MCP Recall cannot be admitted.`,
+                      severity: "warning" as const
+                    }
+                  ]
+                }
+              : overlayUnknownProfileReadiness(
+                  discoveredMcpDescriptor,
+                  mcpFallback
+                );
       const synthesisDescriptor = localSynthesisReadiness(
         snapshot,
         descriptorFor(snapshot, "local_synthesis"),
@@ -3262,6 +3308,14 @@ export const collectKoedServerStatus = async (
     () => {
       const result = checkAntigravityIntegration(paths.koedHome);
       const detected = result.ok || detectAntigravityCli(runtimeEnvironment);
+      let privateMemoryProfile: "selected" | "not_selected" | "invalid";
+      try {
+        privateMemoryProfile = readAntigravityMemoryProfileHome(paths.koedHome)
+          ? "selected"
+          : "not_selected";
+      } catch {
+        privateMemoryProfile = "invalid";
+      }
       return {
         state: result.ok
           ? ("healthy" as const)
@@ -3278,7 +3332,7 @@ export const collectKoedServerStatus = async (
         action: detected
           ? undefined
           : "Install the official Antigravity CLI, then refresh status.",
-        details: { version: result.clientVersion ?? null }
+        details: { version: result.clientVersion ?? null, privateMemoryProfile }
       };
     },
     {
@@ -3590,8 +3644,8 @@ export const collectKoedServerStatus = async (
       : null;
   if (activity)
     for (const client of historicalIngestionClients) {
-      if (activity[client])
-        historicalIngestion[client].activity = activity[client];
+      const progress = historicalIngestion[client];
+      if (progress && activity[client]) progress.activity = activity[client];
     }
   const statusWithoutState = {
     ok: false,

@@ -161,6 +161,42 @@ describe("conversation source journal component schemas", () => {
           external_session_id: externalSessionId
         })
       ).toMatchObject({ source_kind: sourceKind });
+      const withoutFolder = {
+        ...input,
+        sourceSession: { ...input.sourceSession, cwd: undefined }
+      };
+      expect(
+        conversationSourceArtifactSchema.safeParse(withoutFolder).success
+      ).toBe(sourceKind === "antigravity-app");
+      const mounted = (antigravityAppWorkspacePaths: string[]) =>
+        conversationSourceArtifactSchema.safeParse({
+          ...input,
+          sourceSession: {
+            ...input.sourceSession,
+            metadata: {
+              ...input.sourceSession.metadata,
+              antigravityAppWorkspacePaths
+            }
+          }
+        });
+      expect(
+        mounted(["/projects/secondary", "/projects/synthetic"]).success
+      ).toBe(sourceKind === "antigravity-app");
+      expect(mounted(["/projects/other", "/projects/secondary"]).success).toBe(
+        false
+      );
+      const history = {
+        ...input,
+        antigravityHistoryConsentId: "e2577a7e-5481-452f-bc57-8f4c2f9eae60",
+        liveStartOffset: 50,
+        liveStartLine: 1,
+        currentSourceLength: 100
+      };
+      expect(conversationSourceArtifactSchema.parse(history)).toMatchObject({
+        journalStartOffset: 0,
+        liveStartOffset: 50,
+        antigravityHistoryConsentId: history.antigravityHistoryConsentId
+      });
       for (const bad of [
         { ...input, sourceKind: "pi" },
         { ...input, contentFraming: "immutable_blob" },
@@ -177,7 +213,6 @@ describe("conversation source journal component schemas", () => {
                 : "antigravity-cli"
           }
         },
-        { ...input, sourceSession: { ...input.sourceSession, cwd: undefined } },
         {
           ...input,
           sourceSession: { ...input.sourceSession, cwd: "relative" }

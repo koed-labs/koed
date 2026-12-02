@@ -107,6 +107,8 @@ Provider adapters map native transcript records into canonical source item
 types while retaining their adapter identity. Canonical `function_call` and
 `function_call_output` items, rather than
 lower-level MCP or patch lifecycle telemetry, are eligible for semantic policy.
+Turn creation and Projection resolve the recorded AI Client through the same
+mapping. App and CLI records keep their distinct Antigravity source runtimes.
 
 ## Pi Session Adapter
 
@@ -134,20 +136,39 @@ Antigravity App uses `sourceKind=antigravity-app`,
 and `sourceAdapterVersion=antigravity-app-transcript-v1`. This preserves the
 native Conversation ID without mixing App and CLI records.
 
-After explicit App connection, Koed's Capture Hook accepts a fully idle
-`Stop` for a native session with exactly one local workspace Folder. The
-hook checks that the reported working directory resolves to that Folder
-and that the reported transcript belongs to the App's documented store.
-It queues only the session ID, resolved Folder, consent revision, and observed
-public transcript length. The Transcript Watcher opens only the canonical
-public `transcript.jsonl`, never a hook-provided path or the full internal
-transcript. It caps each pass at the observed completed turn boundary.
+After explicit App connection, Koed's Capture Hook takes a fully idle
+`Stop` observation. An empty native working directory with an empty mount
+list records no Folder. Otherwise the working directory must resolve to
+one of the reported local Folders. The hook checks that the transcript
+belongs to the App's documented store and queues only its native
+Conversation ID, Folder scope, consent revision, and the byte range and
+digest of the last explicit completed turn. It does not queue prompt text.
+The Transcript Watcher opens only the canonical public `transcript.jsonl`,
+never a hook-provided path or the full internal transcript. It verifies the
+observed bytes, processes queued turns in native order within a Conversation,
+and uses a signed successor across unobserved gaps rather than filling them
+with an authorization from a later turn.
 
 The App shares the CLI's bounded range reader, Capture Policy checks,
-signed journal, Projection and Pause handling. The App and CLI keep
-separate Capture consent and share one local MCP configuration entry.
-Unbound or multi-Folder sessions, Historical Import and hosted source
-journaling are not supported for the App.
+signed journal, Projection and Pause handling. A multi-Folder source keeps
+the native default working Folder as its recorded Folder. The complete
+mounted set remains part of its source identity for Capture Policy; it does
+not assign the Conversation to extra named Projects. Every mounted Folder
+must allow Personal Capture, the latest applicable Capture boundary wins,
+and the server rechecks the same set before appending signed bytes. A
+changed scope is not treated as a new identity for an existing journal.
+The App and CLI keep separate Capture consent and share one local MCP
+configuration entry. App Historical Import and hosted source journaling
+are not enabled here.
+
+Both surfaces use the shared source-time Folder registry for grouping.
+The native `SessionStart` hook records the identity of the default Folder
+and any detected Git Anchor without retaining prompt text. The watcher
+uses that evidence only for the same source kind, Conversation ID, and
+recorded path. The path without a startup observation still applies
+Capture Policy, but does not by itself establish a Folder incarnation or
+Git Anchor. Historical Import can read a previously recorded observation;
+it does not inspect today's checkout to create a new original assignment.
 
 ## Antigravity CLI Source Contract
 
@@ -163,13 +184,20 @@ payload. The journal uses the public `transcript.jsonl`, not the separate
 `mcp_config.json` files. Koed records the connection only after verifying those
 entries for the current `KOED_HOME`. The TypeScript Capture Hook queues a
 content-free local wake; the Local AI Runtime also performs bounded recovery
-if a hook is delayed or missed. Setup refuses to replace a same-name entry it
+if a hook is delayed or missed. A fully idle Stop can record a bounded byte
+range and digest for the last explicit turn. That signal does not establish
+Folder scope: its single canonical Folder must match the read-only ACP
+session association. To emit a completed-turn control for Personal Device
+Sync, the watcher compares the exact observed interval against verified
+journal segments and checks that the durable live cursor consumed it. This
+also works when normal CLI capture already read later data. Setup refuses to
+replace a same-name entry it
 does not own. Remove revokes Capture before touching the client configuration
 and retains previously captured Personal Memory.
 
 The local journal requires an authoritative Folder and an enabled, unpaused
-Capture Policy at registration and append. Registration starts at the live
-frontier, not a Historical Import frontier. Eligible native records must be
+Capture Policy at registration and append. Ordinary registration starts at the
+live frontier. Eligible live records must be
 strictly newer than both the current connection consent and the conservative
 Capture Policy boundary, which includes applicable policy mutations and expired
 pauses. A source gap becomes a successor generation starting after the skipped
@@ -183,8 +211,45 @@ reasoning or tool records. The Personal source journal and semantic Projection
 remain distinct: exact eligible source records are provenance, not searchable
 by default. A turn association is discarded when its Capture boundary changes,
 so an eligible reply cannot materialize a previously excluded request. This
-adapter does not authorize Team source materialization or
-hosted Antigravity capture.
+adapter does not authorize Team source materialization or direct hosted
+Antigravity Capture.
+
+The [hosted Personal replication Worker](adr/0014-hosted-personal-source-replication.md)
+uses the same Antigravity parser for accepted live-only App and CLI source
+replicas. It materializes from the existing encrypted journal and advances
+the independent `remote_processing` cursor. This path is not a second Capture
+entry point or a Share Grant. Local Historical Import consent does not grant
+hosted replication: the Worker rejects a separate history component or a
+generation that includes a historical prefix before uploading or processing
+its bytes.
+
+The local Historical Import API can register a separate, earlier journal
+frontier for either Antigravity source kind only with the current explicit
+history grant for that surface and Koed home. Appending before the live
+frontier also requires the grant and cannot cross the frontier. Import reads
+verified journal ranges using the artifact's parser and rechecks the grant
+before ingesting items. The historical cursor stores only the positions
+needed to recover message and turn identity across batches. Withdrawing
+history does not change the live consent boundary; the watcher may skip an
+unwritten historical prefix through a successor generation and continue at
+or after the live frontier. Existing live connections grant no history by
+default.
+
+With explicit consent, the CLI uses Antigravity's read-only ACP session
+listing to associate native Conversations with their recorded Folders.
+The import uses the original canonical path for Capture Policy, even when
+the Folder was removed. It rejects non-canonical paths and paths redirected
+by symlinks instead of assigning the Conversation to a new location.
+The shared Historical Import coordinator freezes a recent selection and
+bounds each pass through the usual Capture Policy and admission checks.
+The CLI imports only complete records at or before the live Capture
+boundary; later records stay with the live watcher. For an existing
+live-only journal, the importer writes a separate, signed history component
+on the same Captured Session. Its range ends no later than the earliest
+registered main journal start, including across live successor generations.
+It never rewrites the live journal or advances its cursor. The history
+component accepts only earlier, explicitly authorized bytes. The standalone
+App does not have a qualified historical discovery path yet.
 
 ## Current Codex Adapters
 

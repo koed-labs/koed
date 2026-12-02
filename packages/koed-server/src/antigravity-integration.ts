@@ -48,6 +48,7 @@ const registrationSchema = z
       .regex(/^\d+\.\d+\.\d+$/)
       .optional(),
     surface: z.enum(["cli", "app"]).default("cli"),
+    startupFolderHook: z.literal(true).optional(),
     node: absolutePath,
     electronAsNode: z.boolean(),
     mcp: absolutePath,
@@ -164,6 +165,109 @@ const profileDirectory = (home: string, create = false) => {
 };
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+const memoryProfileSelection = z.object({ version: z.literal(1) }).strict();
+
+const memoryProfileConfigDir = (koedHome: string) => {
+  try {
+    const config = path.join(realpathSync(koedHome), "config");
+    const state = lstatSync(config);
+    if (
+      !state.isDirectory() ||
+      state.uid !== process.getuid?.() ||
+      state.mode & 0o022
+    )
+      throw new Error(
+        "Koed configuration must be owned by the current User and not writable by others."
+      );
+    return config;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+};
+const memoryProfileSelectionPath = (config: string) =>
+  path.join(config, "antigravity-memory-profile.json");
+
+const privateMemoryProfileHome = (config: string, create = false) => {
+  // Keep native credential state with the other AI Client profiles, not
+  // alongside the Koed configuration record that selects this profile.
+  const integrations = path.join(path.dirname(config), "integrations");
+  if (create) mkdirSync(integrations, { recursive: true, mode: 0o700 });
+  const parent = lstatSync(integrations);
+  if (
+    !parent.isDirectory() ||
+    parent.uid !== process.getuid?.() ||
+    parent.mode & 0o022
+  )
+    throw new Error(
+      "Koed integrations must be owned by the current User and not writable by others."
+    );
+  const home = path.join(integrations, "antigravity-memory");
+  if (create) mkdirSync(home, { recursive: true, mode: 0o700 });
+  const state = lstatSync(home);
+  if (
+    !state.isDirectory() ||
+    state.uid !== process.getuid?.() ||
+    state.mode & 0o077
+  )
+    throw new Error(
+      "Antigravity Memory Model profile must be a private directory owned by the current User."
+    );
+  return home;
+};
+
+export const readAntigravityMemoryProfileHome = (
+  koedHome: string
+): string | null => {
+  if (!["darwin", "linux"].includes(process.platform)) return null;
+  const selection = readSnapshot(
+    memoryProfileSelectionPath(path.join(koedHome, "config"))
+  );
+  if (selection.text === null) return null;
+  const config = memoryProfileConfigDir(koedHome);
+  if (!config) throw new Error("Antigravity Memory Model profile disappeared.");
+  memoryProfileSelection.parse(selection.value);
+  return privateMemoryProfileHome(config);
+};
+
+export const configureAntigravityMemoryProfile = (
+  koedHome: string,
+  enabled: boolean
+) => {
+  if (!enabled) {
+    // Antigravity owns its login and work history. Changing the selection
+    // must not delete or inspect either.
+    const file = memoryProfileSelectionPath(path.join(koedHome, "config"));
+    try {
+      lstatSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+    const config = memoryProfileConfigDir(koedHome);
+    if (config) rmSync(memoryProfileSelectionPath(config), { force: true });
+    return null;
+  }
+  const config = memoryProfileConfigDir(koedHome);
+  const registration = readAntigravityCaptureRegistration(koedHome);
+  if (!registration || !config)
+    throw new Error("Connect Antigravity CLI first.");
+  const home = privateMemoryProfileHome(config, true);
+  if (home === registration.home)
+    throw new Error(
+      "Use a separate Antigravity Memory Model profile, not the Capture profile."
+    );
+  assertAntigravityMemoryProfile(koedHome, home);
+  save(
+    memoryProfileSelectionPath(config),
+    JSON.stringify({ version: 1 }) + "\n"
+  );
+  return {
+    loginCommand: `(cd ${shellQuote(home)} && HOME=${shellQuote(home)} ${shellQuote(registration.executablePath)} acp --login)`
+  };
+};
+
 const nativeEntries = (registration: Registration) => {
   const { node, hook, koedHome, mcp, electronAsNode, surface } = registration;
   const source =
@@ -173,7 +277,12 @@ const nativeEntries = (registration: Registration) => {
   return {
     hooks:
       surface === "app"
-        ? { Stop: [entry] }
+        ? {
+            ...(registration.startupFolderHook
+              ? { SessionStart: [entry] }
+              : {}),
+            Stop: [entry]
+          }
         : {
             SessionStart: [entry],
             PostToolUse: [{ matcher: ".*", hooks: [entry] }],
@@ -510,6 +619,7 @@ export const setupAntigravity = async (
     executablePath,
     ...(clientVersion ? { clientVersion } : {}),
     surface,
+    ...(surface === "app" ? { startupFolderHook: true } : {}),
     node,
     electronAsNode:
       node === process.execPath && Boolean(process.versions.electron),
@@ -574,6 +684,7 @@ export const removeAntigravity = (
   koedHome: string,
   surface: AntigravitySurface = "cli"
 ) => {
+  if (surface === "cli") configureAntigravityMemoryProfile(koedHome, false);
   const stored = readSnapshot(registrationPath(koedHome, surface));
   const registration = registrationFrom(stored, koedHome, surface);
   if (!registration) return { ok: true, koedHome };

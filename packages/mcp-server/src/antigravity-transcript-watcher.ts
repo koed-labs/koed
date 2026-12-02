@@ -1,9 +1,9 @@
 import { rm } from "node:fs/promises";
 import { watchKoedLocalWork } from "@koed-labs/shared";
 import {
-  listAntigravityAppCaptureSignals,
-  readAntigravityAppCaptureSignal
-} from "./antigravity-app-capture-signals.js";
+  listAntigravityCaptureSignals,
+  readAntigravityCaptureSignal
+} from "./antigravity-capture-signals.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
 import { listAntigravitySessionFolders } from "./antigravity-session-list.js";
 import {
@@ -25,6 +25,7 @@ export const startAntigravityTranscriptWatcher = async ({
   home,
   surface = "cli",
   readConsent,
+  historyAuthorized,
   onError
 }: {
   client: MemoryApiClient;
@@ -34,6 +35,7 @@ export const startAntigravityTranscriptWatcher = async ({
   home: string;
   surface?: "app" | "cli";
   readConsent: () => AntigravityCaptureConsent | null;
+  historyAuthorized?: () => boolean;
   onError: (code: string) => void;
 }): Promise<{ scanNow(): Promise<void>; stop(): Promise<void> }> => {
   const controller = new AbortController();
@@ -42,6 +44,7 @@ export const startAntigravityTranscriptWatcher = async ({
   let metadata: ReadonlyMap<string, string> = new Map();
   let lastDiscovery = 0;
   let next = 0;
+  let nextObserved = 0;
   let wakeRequested = false;
 
   const reportCaptureError = (error: unknown) => {
@@ -57,40 +60,8 @@ export const startAntigravityTranscriptWatcher = async ({
   const pass = async () => {
     const current = consent();
     if (!current) return;
-    if (surface === "app") {
-      const files = await listAntigravityAppCaptureSignals(koedHome);
-      const start = next;
-      next =
-        (next + Math.min(files.length, sessionsPerPass)) %
-        Math.max(files.length, 1);
-      for (let i = 0; i < Math.min(files.length, sessionsPerPass); i++) {
-        if (consent()?.revision !== current.revision) return;
-        const file = files[(start + i) % files.length]!;
-        try {
-          const observation = await readAntigravityAppCaptureSignal(file);
-          if (
-            !observation ||
-            observation.revision !== current.revision ||
-            isAntigravityMemoryWorkspace(observation.cwd) ||
-            !(await captureAntigravityTranscript({
-              client,
-              home,
-              cwd: observation.cwd,
-              externalSessionId: observation.sessionId,
-              sourceEndOffset: observation.sourceEndOffset,
-              surface,
-              readConsent: consent
-            }))
-          )
-            await rm(file, { force: true });
-        } catch (error) {
-          reportCaptureError(error);
-        }
-      }
-      return;
-    }
     const refresh = wakeRequested ? hookDiscoveryMs : sessionDiscoveryMs;
-    if (Date.now() - lastDiscovery >= refresh) {
+    if (surface === "cli" && Date.now() - lastDiscovery >= refresh) {
       lastDiscovery = Date.now();
       // Failed discovery invalidates stale Folder associations.
       metadata = new Map();
@@ -102,7 +73,89 @@ export const startAntigravityTranscriptWatcher = async ({
       });
     }
     wakeRequested = false;
-    const entries = Array.from(metadata);
+    const oldestByConversation = new Map<
+      string,
+      {
+        file: string;
+        observation: NonNullable<
+          Awaited<ReturnType<typeof readAntigravityCaptureSignal>>
+        >;
+      }
+    >();
+    for (const file of await listAntigravityCaptureSignals(koedHome, surface)) {
+      if (consent()?.revision !== current.revision) return;
+      try {
+        const observation = await readAntigravityCaptureSignal(file);
+        if (
+          !observation ||
+          observation.revision !== current.revision ||
+          (
+            observation.workspacePaths ??
+            (observation.cwd ? [observation.cwd] : [])
+          ).some(isAntigravityMemoryWorkspace)
+        ) {
+          await rm(file, { force: true });
+          continue;
+        }
+        if (surface === "cli") {
+          const recordedFolder = metadata.get(observation.sessionId);
+          // Never let the hook establish a CLI Conversation's Folder.
+          if (!recordedFolder) continue;
+          if (
+            recordedFolder !== observation.cwd ||
+            observation.workspacePaths
+          ) {
+            await rm(file, { force: true });
+            continue;
+          }
+        }
+        const oldest = oldestByConversation.get(observation.sessionId);
+        if (
+          !oldest ||
+          observation.turn.endOffset < oldest.observation.turn.endOffset
+        )
+          oldestByConversation.set(observation.sessionId, {
+            file,
+            observation
+          });
+      } catch (error) {
+        reportCaptureError(error);
+      }
+    }
+    // Never let a later queued turn move the cursor past an earlier one.
+    const queued = [...oldestByConversation.values()];
+    for (
+      let count = Math.min(queued.length, sessionsPerPass);
+      count > 0;
+      count--
+    ) {
+      if (consent()?.revision !== current.revision) return;
+      const { file, observation } = queued[nextObserved % queued.length]!;
+      nextObserved = (nextObserved + 1) % queued.length;
+      try {
+        if (
+          !(await captureAntigravityTranscript({
+            client,
+            home,
+            koedHome,
+            cwd: observation.cwd,
+            workspacePaths: observation.workspacePaths,
+            externalSessionId: observation.sessionId,
+            observedTurn: observation.turn,
+            surface,
+            readConsent: consent,
+            historyAuthorized
+          }))
+        )
+          await rm(file, { force: true });
+      } catch (error) {
+        reportCaptureError(error);
+      }
+    }
+    if (surface === "app") return;
+    const entries = [...metadata].filter(
+      ([id]) => !oldestByConversation.has(id)
+    );
     for (
       let remaining = Math.min(entries.length, sessionsPerPass);
       remaining > 0;
@@ -116,9 +169,11 @@ export const startAntigravityTranscriptWatcher = async ({
         await captureAntigravityTranscript({
           client,
           home,
+          koedHome,
           cwd,
           externalSessionId,
-          readConsent: consent
+          readConsent: consent,
+          historyAuthorized
         });
       } catch (error) {
         reportCaptureError(error);

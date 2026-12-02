@@ -1486,6 +1486,67 @@ describe("status state aggregation", () => {
     });
   });
 
+  it("keeps CLI Capture separate from a signed-out private Antigravity Memory Model profile", () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const clients = inspectAiClientReadiness({
+      codex: { ...healthy(), configured: true },
+      claudeCode: {
+        ...notConfigured("Claude Code not configured."),
+        configured: false,
+        detected: false
+      },
+      pi: {
+        ...notConfigured("Pi not configured."),
+        configured: false,
+        detected: false
+      },
+      antigravity: {
+        ...healthy(),
+        configured: true,
+        detected: true,
+        details: { captureConnected: true, privateMemoryProfile: "selected" }
+      },
+      codexTranscriptWatcher: healthy(),
+      claudeTranscriptWatcher: notConfigured(
+        "Claude Transcript Watcher not configured."
+      ),
+      mcpServer: healthy(),
+      localAiRuntime: healthy(),
+      capabilityReadModel: {
+        instances: [
+          {
+            instanceId: "antigravity.default",
+            driverId: "antigravity",
+            displayName: "Antigravity CLI"
+          }
+        ],
+        capabilitySnapshots: [
+          {
+            instanceId: "antigravity.default",
+            clientVersion: "1.5.22",
+            authenticationState: "unauthenticated",
+            healthState: "unavailable",
+            models: [],
+            capabilities: { descriptors: {} },
+            observedAt: now,
+            expiresAt: "2026-01-01T00:10:00.000Z"
+          }
+        ]
+      },
+      now
+    });
+    const capabilities = clients.antigravity?.capabilities;
+    expect(
+      capabilities?.find(({ id }) => id === "automatic_capture")?.readiness
+    ).toBe("ready");
+    expect(capabilities?.find(({ id }) => id === "mcp_recall")?.readiness).toBe(
+      "unknown"
+    );
+    expect(
+      capabilities?.find(({ id }) => id === "local_synthesis")?.readiness
+    ).toBe("unauthenticated");
+  });
+
   it("reports every AI Client instance without removing provider readiness", async () => {
     const baseInput: Parameters<typeof inspectAiClientReadiness>[0] = {
       codex: { ...healthy(), configured: true },

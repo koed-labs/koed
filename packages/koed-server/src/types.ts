@@ -123,7 +123,8 @@ export interface KoedServerStatus {
   historicalIngestion: Record<
     "codex" | "claude" | "pi",
     HistoricalIngestionProgress
-  >;
+  > &
+    Partial<Record<"antigravity", HistoricalIngestionProgress>>;
   /**
    * Content-free Diagnostic Status; null when the API could not report it,
    * omitted when the deployment does not offer it.

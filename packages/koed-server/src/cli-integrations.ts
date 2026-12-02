@@ -17,6 +17,10 @@ export interface IntegrationOptions {
   deferredRecall?: boolean;
   blockingRecall?: boolean;
   backgroundRecall?: boolean;
+  importHistory?: boolean;
+  withoutHistory?: boolean;
+  memoryModelProfile?: boolean;
+  withoutMemoryModelProfile?: boolean;
   capabilitiesRefreshedSince?: string;
   includeStatus?: boolean;
 }
@@ -73,6 +77,19 @@ export const registerIntegrationCommands = (
           "--background-recall",
           "Opt in to 500 ms background recall for main-Conversation MCP calls"
         );
+      if (
+        operation === "setup" &&
+        (client === "antigravity" || client === "antigravity-app")
+      )
+        command
+          .option(
+            "--import-history",
+            "Authorize import of eligible earlier Conversations"
+          )
+          .option(
+            "--without-history",
+            "Withdraw permission to import earlier Conversations"
+          );
       if (operation === "check")
         command
           .option(
@@ -82,6 +99,16 @@ export const registerIntegrationCommands = (
           .option(
             "--include-status",
             "Include complete service status in the result"
+          );
+      if (operation === "setup" && client === "antigravity")
+        command
+          .option(
+            "--memory-model-profile",
+            "Use a private Antigravity CLI profile for Koed Memory Models"
+          )
+          .option(
+            "--without-memory-model-profile",
+            "Stop using the private Memory Model profile without deleting it"
           );
       command.action(async (options: Omit<IntegrationOptions, "client">) => {
         complete(

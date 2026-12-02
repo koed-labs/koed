@@ -4,7 +4,14 @@ import type {
   HistoricalImportSourceRecord,
   MemorySourceRepository
 } from "@koed-labs/db";
-import { safeHistoricalCursorParserState } from "@koed-labs/shared";
+import {
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  findAntigravitySourceAdapter,
+  safeHistoricalCursorParserState,
+  type AntigravitySourceAdapter
+} from "@koed-labs/shared";
+import { buildAntigravityHistoricalJournalRange } from "@koed-labs/mcp-server/antigravity-transcript-adapter";
 import { parseClaudeHistoricalImportBytes } from "@koed-labs/mcp-server/claude-transcript-parser";
 import {
   buildCodexHistoricalJournalRange,
@@ -17,7 +24,11 @@ import {
 import type { FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
-import { readConversationSourceSegmentBytes } from "./conversation-source-journal-routes.js";
+import {
+  readConversationSourceSegmentBytes,
+  requireAntigravityAppWorkspaceIdentity,
+  requireAntigravityHistoricalImportConsent
+} from "./conversation-source-journal-routes.js";
 import {
   createFilesystemConversationSourceStorage,
   type ConversationSourceStorage
@@ -152,25 +163,47 @@ const requireImportPolicy = async (
   userId: string,
   source: HistoricalImportSourceRecord
 ) => {
-  const policy = await context.capture.resolveCapturePolicyForRequest(
-    repo,
-    { userId },
-    {
-      projectId: policyProjectId(source),
-      threadId: source.sourceSessionId
-    }
-  );
-  if (
-    policy.visibility !== "personal" ||
-    policy.captureState !== "enabled" ||
-    policy.paused
-  ) {
-    throw Object.assign(
-      new Error("Historical import blocked by effective Capture Policy"),
-      { statusCode: 409, code: "historical_import_capture_policy_blocked" }
+  const primary = {
+    projectId: policyProjectId(source),
+    threadId: source.sourceSessionId
+  };
+  let mountedFolders: readonly string[] = [];
+  let sessionId: string | undefined;
+  if (source.sourceKind === antigravityAppSourceAdapter.sourceKind) {
+    const session = await repo.getCapturedSession({ userId }, source.sessionId);
+    if (!session)
+      throw Object.assign(new Error("Captured Session is unavailable"), {
+        statusCode: 404
+      });
+    mountedFolders = requireAntigravityAppWorkspaceIdentity(
+      source.sourceSessionId,
+      source.sourceFingerprint,
+      session
     );
+    sessionId = source.sessionId;
+    primary.projectId = undefined;
   }
-  return policy;
+  const scopes = [
+    primary,
+    ...mountedFolders.map((projectId) => ({ ...primary, projectId }))
+  ];
+  for (const scope of scopes) {
+    const policy = await context.capture.resolveCapturePolicyForRequest(
+      repo,
+      { userId },
+      sessionId ? { ...scope, sessionId } : scope
+    );
+    if (
+      policy.visibility !== "personal" ||
+      policy.captureState !== "enabled" ||
+      policy.paused
+    ) {
+      throw Object.assign(
+        new Error("Historical import blocked by effective Capture Policy"),
+        { statusCode: 409, code: "historical_import_capture_policy_blocked" }
+      );
+    }
+  }
 };
 
 type HistoricalBatchInput = ReturnType<
@@ -283,7 +316,37 @@ const codexJournalRangeAdapter: JournalRangeAdapter = {
     /malformed complete JSONL record/.test(error.message)
 };
 
+const antigravityJournalRangeAdapter = (
+  adapter: AntigravitySourceAdapter
+): JournalRangeAdapter => ({
+  severalRecords: true,
+  checkRequest: refuseCodexContext,
+  build({ bytes, absoluteStartOffset, source }) {
+    return buildAntigravityHistoricalJournalRange({
+      bytes,
+      absoluteStartOffset,
+      lineIndexOffset: source.historicalCursorLine,
+      capturedSessionId: source.sessionId,
+      externalSessionId: source.sourceSessionId,
+      sourceFingerprint: source.sourceFingerprint,
+      source: adapter,
+      prior: source.historicalCursorParserState,
+      maximumItems: JOURNAL_RANGE_MAXIMUM_ITEMS
+    });
+  },
+  rejectsRecord: (error) =>
+    error instanceof SyntaxError ||
+    (error instanceof TypeError &&
+      (error as NodeJS.ErrnoException).code ===
+        "ERR_ENCODING_INVALID_ENCODED_DATA") ||
+    error.message.startsWith("antigravity_transcript_")
+});
+
 const journalRangeAdapters: Record<string, JournalRangeAdapter> = {
+  [antigravityCliSourceAdapter.sourceAdapterVersion]:
+    antigravityJournalRangeAdapter(antigravityCliSourceAdapter),
+  [antigravityAppSourceAdapter.sourceAdapterVersion]:
+    antigravityJournalRangeAdapter(antigravityAppSourceAdapter),
   // Legacy and paginated Codex histories share one importer.
   "codex-transcript-v1": codexJournalRangeAdapter,
   "codex-transcript-v2": codexJournalRangeAdapter,
@@ -507,10 +570,13 @@ const journalRangeBatch = async (
       historicalImportJournalRangeItemSchema.parse(item)
     );
   } catch (error) {
-    // The Claude parser stops at the item limit before it builds anything.
+    // These parsers stop at the item limit instead of building a larger batch.
     if (
       error instanceof Error &&
-      error.message === "claude_transcript_too_many_items"
+      [
+        "claude_transcript_too_many_items",
+        "antigravity_transcript_too_many_items"
+      ].includes(error.message)
     ) {
       throw journalRangeTooManyItems();
     }
@@ -624,7 +690,13 @@ const registerCreateSourceRoute = (
     async (request) => {
       requireLocalImportSurface(context);
       const user = await context.auth.authenticate(request);
-      const input = createHistoricalImportSourceSchema.parse(request.body);
+      const { antigravityHistoryConsentId, ...input } =
+        createHistoricalImportSourceSchema.parse(request.body);
+      requireAntigravityHistoricalImportConsent(
+        context.config.koedHome,
+        input.aiClient,
+        antigravityHistoryConsentId
+      );
       const repository = context.requireRepository();
       const source = await repository.createHistoricalImportSource(
         { userId: user.id },
@@ -760,7 +832,18 @@ const ingestHistoricalBatch = async (
 ) => {
   const repo = context.requireRepository();
   const source = await requireSource(repo, userId, sourceId);
-  const input =
+  const checkConsent = () =>
+    requireAntigravityHistoricalImportConsent(
+      context.config.koedHome,
+      source.sourceKind,
+      request.antigravityHistoryConsentId
+    );
+  checkConsent();
+  if (findAntigravitySourceAdapter(source.sourceKind) && !("kind" in request))
+    throw journalRangeInvalid(
+      "Antigravity Historical Import requires a verified journal range"
+    );
+  const { antigravityHistoryConsentId: _historyConsent, ...input } =
     "kind" in request
       ? await journalRangeBatch(
           context,
@@ -771,6 +854,7 @@ const ingestHistoricalBatch = async (
           request
         )
       : request;
+  checkConsent();
   return repo.ingestHistoricalImportBatch(
     { userId },
     {

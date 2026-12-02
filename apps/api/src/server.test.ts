@@ -1,5 +1,15 @@
 import { memoryModelFlowKeys } from "@koed-labs/shared/ai-client-flow-defaults";
-import { personalSelectionConsumerStartSchema } from "@koed-labs/shared";
+import {
+  grantAiClientConnection,
+  isAntigravityConnectionId,
+  readAntigravityHistoricalImportConsent,
+  revokeAntigravityHistoricalImportConsent
+} from "@koed-labs/shared/ai-client-connections";
+import {
+  antigravityAppSourceAdapter,
+  antigravitySourceIdentity,
+  personalSelectionConsumerStartSchema
+} from "@koed-labs/shared";
 import type {
   PersonalProjectRule,
   PersonalSelectionConsumerSelection
@@ -3007,10 +3017,17 @@ const createFakeRepository = () => {
             (artifact) =>
               artifact.ownerUserId === actor.userId &&
               artifact.sourceKind === input.sourceKind &&
-              artifact.externalSessionId === input.externalSessionId
+              artifact.externalSessionId === input.externalSessionId &&
+              artifact.sourceComponentId ===
+                (input.sourceComponentId ?? "main") &&
+              artifact.lifecycle !== "deleted"
           )
           .sort((left, right) =>
-            right.sourceCreatedAt.localeCompare(left.sourceCreatedAt)
+            input.earliestJournalStart
+              ? left.journalStartOffset - right.journalStartOffset ||
+                left.journalStartLine - right.journalStartLine ||
+                left.createdAt.localeCompare(right.createdAt)
+              : right.createdAt.localeCompare(left.createdAt)
           )[0] ?? null
       );
     },
@@ -15440,7 +15457,7 @@ describe("account and access flows", () => {
 
   // A queued historical source over one journal segment, ready for batches.
   const startJournalRangeImport = async (input: {
-    aiClient: "codex" | "pi";
+    aiClient: "codex" | "pi" | "antigravity" | "antigravity-app";
     sourceRuntime: string;
     sourceKind: string;
     artifactFormat: string;
@@ -15448,6 +15465,7 @@ describe("account and access flows", () => {
     lines: Buffer[];
     /** Lines per journal segment; one segment for all lines by default. */
     segmentLineCounts?: number[];
+    attachToLive?: boolean;
   }) => {
     const repository = createFakeRepository();
     const sourceSigningKey = generateKeyPairSync("ed25519");
@@ -15509,41 +15527,122 @@ describe("account and access flows", () => {
     const journalDigest = createHash("sha256")
       .update(journalBytes)
       .digest("hex");
-    const externalSessionId = `${input.aiClient}-journal-range`;
-    const sourceFingerprint = "c".repeat(64);
-    const artifactResponse = await app.inject({
-      method: "POST",
-      url: "/v1/conversation-source-artifacts",
-      headers,
-      payload: {
-        sourceSession: {
-          externalSessionId,
-          sourceRuntime: input.sourceRuntime,
-          captureMethod: "api",
-          cwd: "project-journal-range",
-          idempotencyKey: `journal-session:${externalSessionId}`,
-          metadata: {
-            projectId: "project-journal-range",
-            ...input.sessionMetadata
-          }
-        },
-        sourceKind: input.sourceKind,
+    const antigravity = isAntigravityConnectionId(input.aiClient)
+      ? input.aiClient
+      : undefined;
+    const koedHome = isolatedDefaultKoedHome!;
+    if (antigravity) {
+      expect(
+        grantAiClientConnection(koedHome, antigravity, 0, undefined, {
+          historicalImport: true
+        })
+      ).toBe(true);
+    }
+    const consent = antigravity
+      ? {
+          antigravityHistoryConsentId: readAntigravityHistoricalImportConsent(
+            koedHome,
+            antigravity
+          )!.id
+        }
+      : {};
+    const externalSessionId = antigravity
+      ? randomUUID()
+      : `${input.aiClient}-journal-range`;
+    const cwd = antigravity ? "/projects/synthetic" : "project-journal-range";
+    const sourceFingerprint =
+      antigravity === "antigravity-app"
+        ? createHash("sha256")
+            .update(
+              antigravitySourceIdentity(
+                antigravityAppSourceAdapter,
+                externalSessionId,
+                cwd
+              )
+            )
+            .digest("hex")
+        : "c".repeat(64);
+    const artifactPayload = {
+      sourceSession: {
         externalSessionId,
-        sourceFingerprint,
-        artifactFormat: input.artifactFormat,
-        artifactFormatVersion: 1,
-        journalStartOffset: 0,
-        journalStartLine: 0,
-        liveStartOffset: journalLength,
-        liveStartLine: input.lines.length,
-        currentSourceLength: journalLength,
-        sourceCreatedAt: "2026-08-17T00:00:00.000Z",
-        redactedSourceLabel: "Journal range session"
-      }
+        sourceRuntime: input.sourceRuntime,
+        captureMethod: "api",
+        cwd,
+        idempotencyKey: `journal-session:${externalSessionId}`,
+        metadata: {
+          projectId: "project-journal-range",
+          ...input.sessionMetadata
+        }
+      },
+      sourceKind: input.sourceKind,
+      externalSessionId,
+      sourceFingerprint,
+      artifactFormat: input.artifactFormat,
+      artifactFormatVersion: 1,
+      journalStartOffset: 0,
+      journalStartLine: 0,
+      liveStartOffset: journalLength,
+      liveStartLine: input.lines.length,
+      currentSourceLength: journalLength,
+      sourceCreatedAt: "2026-08-17T00:00:00.000Z",
+      redactedSourceLabel: "Journal range session"
+    };
+    const register = (payload: object) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        headers,
+        payload
+      });
+    const liveArtifact = input.attachToLive
+      ? jsonBody<{ artifact: ConversationSourceArtifactRecord }>(
+          await register({
+            ...artifactPayload,
+            journalStartOffset: journalLength,
+            journalStartLine: input.lines.length
+          })
+        ).artifact
+      : undefined;
+    const component = liveArtifact
+      ? {
+          sourceComponentId: "history",
+          sourceComponentRole: "auxiliary",
+          parentSourceComponentId: "main"
+        }
+      : {};
+    if (liveArtifact) {
+      const overlap = await register({
+        ...artifactPayload,
+        ...consent,
+        ...component,
+        liveStartOffset: journalLength + 1,
+        liveStartLine: input.lines.length + 1,
+        currentSourceLength: journalLength + 1
+      });
+      expect(overlap.statusCode).toBe(409);
+      expect(overlap.json()).toMatchObject({
+        code: "antigravity_historical_frontier_conflict"
+      });
+    }
+    const artifactResponse = await register({
+      ...artifactPayload,
+      ...consent,
+      ...component
     });
     expect(artifactResponse.statusCode, artifactResponse.body).toBe(200);
-    const artifactId = jsonBody<{ artifact: { id: string } }>(artifactResponse)
-      .artifact.id;
+    const historyArtifact = jsonBody<{
+      artifact: ConversationSourceArtifactRecord;
+    }>(artifactResponse).artifact;
+    const artifactId = historyArtifact.id;
+    if (liveArtifact) {
+      expect(historyArtifact).toMatchObject({
+        sessionId: liveArtifact.sessionId,
+        logicalSourceId: liveArtifact.logicalSourceId,
+        sourceComponentId: "history",
+        parentSourceComponentId: "main"
+      });
+      expect(artifactId).not.toBe(liveArtifact.id);
+    }
     const segmentDigests: string[] = [];
     let segmentOffset = 0;
     let segmentLine = 0;
@@ -15564,13 +15663,44 @@ describe("account and access flows", () => {
           plaintextDigest: digest,
           plaintextSize: bytes.byteLength,
           bytesBase64: bytes.toString("base64"),
-          currentSourceLength: journalLength
+          currentSourceLength: journalLength,
+          ...consent
         }
       });
       expect(segmentResponse.statusCode, segmentResponse.body).toBe(200);
       segmentDigests.push(digest);
       segmentOffset += bytes.byteLength;
       segmentLine += lineCount;
+    }
+    if (liveArtifact) {
+      const live = Buffer.from('{"content":"separate live record"}\n');
+      const append = (id: string) =>
+        app.inject({
+          method: "POST",
+          headers,
+          url: `/v1/conversation-source-artifacts/${id}/segments`,
+          payload: {
+            expectedProviderOffset: journalLength,
+            expectedProviderLine: input.lines.length,
+            sourceEndOffset: journalLength + live.length,
+            sourceEndLine: input.lines.length + 1,
+            plaintextDigest: createHash("sha256").update(live).digest("hex"),
+            plaintextSize: live.length,
+            bytesBase64: live.toString("base64"),
+            currentSourceLength: journalLength + live.length
+          }
+        });
+      const deniedLiveAppend = await append(artifactId);
+      expect(deniedLiveAppend.statusCode).toBe(409);
+      const liveAppend = await append(liveArtifact.id);
+      expect(liveAppend.statusCode, liveAppend.body).toBe(200);
+      expect(liveAppend.json()).toMatchObject({
+        artifact: {
+          id: liveArtifact.id,
+          liveStartOffset: journalLength,
+          providerCursorOffset: journalLength + live.length
+        }
+      });
     }
     const sourceResponse = await app.inject({
       method: "POST",
@@ -15580,7 +15710,8 @@ describe("account and access flows", () => {
         runId,
         artifactId,
         aiClient: input.aiClient,
-        detectedProject: { projectId: "project-journal-range" }
+        detectedProject: { projectId: "project-journal-range" },
+        ...consent
       }
     });
     expect(sourceResponse.statusCode, sourceResponse.body).toBe(200);
@@ -15613,6 +15744,8 @@ describe("account and access flows", () => {
       journalDigest,
       segmentDigests,
       journalLength,
+      koedHome,
+      consent,
       postBatch: (payload: Record<string, unknown>) =>
         app.inject({
           method: "POST",
@@ -15624,6 +15757,112 @@ describe("account and access flows", () => {
   };
   const journalJson = <T>(value: T): T =>
     JSON.parse(JSON.stringify(value)) as T;
+
+  it.each([
+    [
+      "antigravity",
+      "antigravity-cli",
+      "antigravity_cli_transcript_jsonl",
+      false
+    ],
+    [
+      "antigravity",
+      "antigravity-cli",
+      "antigravity_cli_transcript_jsonl",
+      true
+    ],
+    [
+      "antigravity-app",
+      "antigravity-app",
+      "antigravity_app_transcript_jsonl",
+      false
+    ],
+    [
+      "antigravity-app",
+      "antigravity-app",
+      "antigravity_app_transcript_jsonl",
+      true
+    ]
+  ] as const)(
+    "imports signed %s history only while the matching grant is valid (%s, %s, attached=%s)",
+    async (aiClient, sourceRuntime, artifactFormat, attachToLive) => {
+      const timestamp = "2026-08-17T00:00:01.000Z";
+      const lines = [
+        {
+          step_index: 0,
+          created_at: timestamp,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          content: "<USER_REQUEST>\nA synthetic question\n</USER_REQUEST>"
+        },
+        {
+          step_index: 1,
+          created_at: timestamp,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "A synthetic reply."
+        }
+      ].map((event) => Buffer.from(`${JSON.stringify(event)}\n`));
+      const {
+        app,
+        forwardedBatches,
+        postBatch,
+        journalDigest,
+        journalLength,
+        consent,
+        koedHome
+      } = await startJournalRangeImport({
+        aiClient,
+        sourceKind: aiClient,
+        sourceRuntime,
+        artifactFormat,
+        attachToLive,
+        lines
+      });
+      try {
+        const range = {
+          kind: "journal_range",
+          segmentIndex: 0,
+          lastVerifiedDigest: journalDigest
+        };
+        const first = {
+          ...range,
+          expectedSourceOffset: 0,
+          sourceOffset: lines[0]!.length
+        };
+        const denied = await postBatch(first);
+        expect(denied.statusCode).toBe(409);
+        expect(denied.json()).toMatchObject({
+          code: "antigravity_historical_consent_required"
+        });
+        const one = await postBatch({ ...first, ...consent });
+        expect(one.statusCode, one.body).toBe(200);
+        const second = {
+          ...range,
+          expectedSourceOffset: lines[0]!.length,
+          sourceOffset: journalLength,
+          ...consent
+        };
+        const two = await postBatch(second);
+        expect(two.statusCode, two.body).toBe(200);
+        expect(forwardedBatches).toHaveLength(2);
+        expect(forwardedBatches[1]?.items).toMatchObject([
+          {
+            externalTurnId: "step:0",
+            rawText: "A synthetic reply.",
+            sourceKind: aiClient
+          }
+        ]);
+        revokeAntigravityHistoricalImportConsent(koedHome, aiClient);
+        expect((await postBatch(second)).statusCode).toBe(409);
+        expect(forwardedBatches).toHaveLength(2);
+      } finally {
+        await app.close();
+      }
+    }
+  );
 
   it.each([
     ["a legacy", undefined, "codex-transcript-v1"],

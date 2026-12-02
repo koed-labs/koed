@@ -137,7 +137,10 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         expect(await setupAntigravity(env)).toMatchObject({ ok: true });
         expect(JSON.parse(await readFile(hooksPath, "utf8"))).toMatchObject({
           koed: {},
-          "koed-app": {}
+          "koed-app": {
+            SessionStart: [expect.any(Object)],
+            Stop: [expect.any(Object)]
+          }
         });
         expect(removeAntigravity(koedHome, "app").ok).toBe(true);
         expect(checkAntigravityIntegration(koedHome).ok).toBe(true);
@@ -148,6 +151,41 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         expect(JSON.parse(await readFile(mcpPath, "utf8"))).toEqual({
           mcpServers: {}
         });
+      }));
+
+    it("repairs App startup metadata without dropping old Stop capture or user settings", () =>
+      profileFixture(async ({ env, koedHome, hooksPath }) => {
+        const appEnv = {
+          ...env,
+          KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE
+        };
+        await setupAntigravity(appEnv, undefined, "app");
+        const file = path.join(koedHome, "config", "antigravity-app.json");
+        const registration = readAntigravityCaptureRegistration(
+          koedHome,
+          "app"
+        )!;
+        delete registration.startupFolderHook;
+        await writeFile(file, JSON.stringify(registration));
+        const hooks = JSON.parse(await readFile(hooksPath, "utf8")) as Record<
+          string,
+          Record<string, unknown>
+        >;
+        const old = hooks["koed-app"]!;
+        delete old.SessionStart;
+        const user = { Stop: [{ command: "user-local-capture" }] };
+        hooks.user = user;
+        await writeFile(hooksPath, JSON.stringify(hooks));
+        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(true);
+        await expect(
+          setupAntigravity(appEnv, undefined, "app")
+        ).resolves.toMatchObject({ ok: true });
+        const repaired = JSON.parse(
+          await readFile(hooksPath, "utf8")
+        ) as Record<string, Record<string, unknown>>;
+        expect(repaired["koed-app"]?.SessionStart).toHaveLength(1);
+        expect(repaired["koed-app"]?.Stop).toEqual(old.Stop);
+        expect(repaired.user).toEqual(user);
       }));
 
     it("keeps MCP configuration independent when the clients have separate profiles", () =>

@@ -3,6 +3,8 @@ import { isAbsolute } from "node:path";
 import {
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
+  antigravityAppWorkspacePathsSchema,
+  antigravityHistoricalSourceComponent,
   antigravitySourceAdapters,
   findAntigravitySourceAdapter,
   captureResumeRewriteSourceKind,
@@ -75,6 +77,7 @@ export const conversationSourceArtifactSchema = z
     journalStartLine: boundedLine,
     liveStartOffset: boundedOffset,
     liveStartLine: boundedLine,
+    antigravityHistoryConsentId: z.uuid().optional(),
     currentSourceLength: boundedOffset,
     sourceCreatedAt: z.string().datetime({ offset: true }),
     sourceModifiedAt: z.string().datetime({ offset: true }).optional(),
@@ -97,6 +100,25 @@ export const conversationSourceArtifactSchema = z
       });
     }
     const antigravity = findAntigravitySourceAdapter(value.sourceKind);
+    const isApp = antigravity === antigravityAppSourceAdapter;
+    const cwd = value.sourceSession.cwd;
+    const workspacePaths =
+      value.sourceSession.metadata.antigravityAppWorkspacePaths;
+    const parsedPaths =
+      antigravityAppWorkspacePathsSchema.safeParse(workspacePaths);
+    if (
+      workspacePaths !== undefined &&
+      (!isApp ||
+        !parsedPaths.success ||
+        !cwd ||
+        !parsedPaths.data.includes(cwd))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceSession", "metadata", "antigravityAppWorkspacePaths"],
+        message: "Antigravity App mounted Folder identity is invalid"
+      });
+    }
     const isAntigravity =
       !!antigravity ||
       antigravitySourceAdapters.some(
@@ -107,25 +129,32 @@ export const conversationSourceArtifactSchema = z
       value.sourceSession.sourceRuntime === antigravity.sourceRuntime &&
       value.artifactFormat === antigravity.artifactFormat &&
       value.contentFraming === "jsonl" &&
-      value.sourceComponentRole === "primary" &&
-      value.journalStartOffset === value.liveStartOffset &&
-      value.journalStartLine === value.liveStartLine &&
+      (value.sourceComponentRole === "primary" ||
+        (value.sourceComponentId === antigravityHistoricalSourceComponent &&
+          value.parentSourceComponentId === "main" &&
+          value.antigravityHistoryConsentId !== undefined)) &&
+      (value.antigravityHistoryConsentId
+        ? value.journalStartOffset < value.liveStartOffset &&
+          value.journalStartLine < value.liveStartLine
+        : value.journalStartOffset === value.liveStartOffset &&
+          value.journalStartLine === value.liveStartLine) &&
       z.uuid().safeParse(value.externalSessionId).success &&
-      !!value.sourceSession.cwd &&
-      isAbsolute(value.sourceSession.cwd) &&
-      !value.sourceSession.cwd.includes("\0");
+      (cwd === undefined ? isApp : isAbsolute(cwd) && !cwd.includes("\0"));
     const validSourceTuple = isAntigravity
       ? validAntigravity
-      : value.contentFraming === "immutable_blob" ||
-        (value.sourceKind === "codex" &&
-          value.artifactFormat === "codex_rollout_jsonl" &&
-          ["codex", "codex-cli"].includes(value.sourceSession.sourceRuntime)) ||
-        (value.sourceKind === "claude-code" &&
-          value.artifactFormat === "claude_session_jsonl" &&
-          value.sourceSession.sourceRuntime === "claude-code") ||
-        (value.sourceKind === "pi" &&
-          value.artifactFormat === "pi_session_jsonl" &&
-          value.sourceSession.sourceRuntime === "pi");
+      : !value.antigravityHistoryConsentId &&
+        (value.contentFraming === "immutable_blob" ||
+          (value.sourceKind === "codex" &&
+            value.artifactFormat === "codex_rollout_jsonl" &&
+            ["codex", "codex-cli"].includes(
+              value.sourceSession.sourceRuntime
+            )) ||
+          (value.sourceKind === "claude-code" &&
+            value.artifactFormat === "claude_session_jsonl" &&
+            value.sourceSession.sourceRuntime === "claude-code") ||
+          (value.sourceKind === "pi" &&
+            value.artifactFormat === "pi_session_jsonl" &&
+            value.sourceSession.sourceRuntime === "pi"));
     if (!validSourceTuple) {
       context.addIssue({
         code: "custom",
@@ -164,7 +193,8 @@ export const conversationSourceArtifactLookupSchema = z
   .object({
     source_kind: sourceKind,
     external_session_id: z.string().min(1).max(1024),
-    source_component_id: sourceComponentId.default("main")
+    source_component_id: sourceComponentId.default("main"),
+    earliest_journal_start: z.literal("true").optional()
   })
   .strict();
 
@@ -196,6 +226,7 @@ export const conversationSourceSegmentAppendSchema = z
     plaintextDigest: digest,
     plaintextSize: z.number().int().positive().max(maximumSegmentBytes),
     bytesBase64: z.string().min(1).max(maximumSegmentBase64Bytes),
+    antigravityHistoryConsentId: z.uuid().optional(),
     currentSourceLength: boundedOffset,
     sourceModifiedAt: z.string().datetime({ offset: true }).optional()
   })

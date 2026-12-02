@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
+import { readAntigravityHistoricalImportConsent } from "@koed-labs/shared/ai-client-connections";
 import {
+  antigravityAppSourceAdapter,
+  antigravityAppWorkspacePathsSchema,
+  antigravityHistoricalSourceComponent,
+  antigravitySourceIdentity,
   findAntigravitySourceAdapter,
   captureResumeRewriteSourceKind,
   calculateConversationSourceRootDigest,
@@ -47,6 +52,36 @@ const localProfiles = new Set(["developer", "local_personal"]);
 const MAXIMUM_SEGMENT_BYTES = 16 * 1024 * 1024;
 const MAXIMUM_SEGMENT_BASE64_BYTES = Math.ceil(MAXIMUM_SEGMENT_BYTES / 3) * 4;
 
+export const requireAntigravityHistoricalImportConsent = (
+  koedHome: string,
+  sourceKind: string,
+  consentId: string | undefined
+): void => {
+  const source = findAntigravitySourceAdapter(sourceKind);
+  if (!source) {
+    if (consentId)
+      throw Object.assign(
+        new Error(
+          "Antigravity history authorization does not apply to this source"
+        ),
+        { statusCode: 400 }
+      );
+    return;
+  }
+  if (
+    !consentId ||
+    readAntigravityHistoricalImportConsent(koedHome, source.sourceKind)?.id !==
+      consentId
+  )
+    throw Object.assign(
+      new Error("Antigravity Historical Import is not authorized"),
+      {
+        statusCode: 409,
+        code: "antigravity_historical_consent_required"
+      }
+    );
+};
+
 export const requireConversationSourceJournalSurface = async (
   context: ApiRouteContext,
   request: FastifyRequest
@@ -76,6 +111,36 @@ export const requireConversationSourceJournalSurface = async (
 
 const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
+
+export const requireAntigravityAppWorkspaceIdentity = (
+  externalSessionId: string,
+  fingerprint: string,
+  session: { cwd?: string | null; metadata?: Record<string, unknown> }
+): readonly string[] => {
+  const raw = session.metadata?.antigravityAppWorkspacePaths;
+  const paths = antigravityAppWorkspacePathsSchema.optional().safeParse(raw);
+  const cwd = session.cwd ?? undefined;
+  if (
+    !paths.success ||
+    (paths.data && (!cwd || !paths.data.includes(cwd))) ||
+    fingerprint !==
+      sha256(
+        Buffer.from(
+          antigravitySourceIdentity(
+            antigravityAppSourceAdapter,
+            externalSessionId,
+            cwd,
+            paths.data
+          )
+        )
+      )
+  )
+    throw Object.assign(
+      new Error("Antigravity App source Folder identity changed"),
+      { statusCode: 409 }
+    );
+  return paths.data ?? [];
+};
 
 const decodeCanonicalBase64 = (encoded: string): Uint8Array => {
   if (
@@ -325,6 +390,20 @@ export const registerConversationSourceJournalRoutes = (
         });
       }
       const repo = context.requireRepository();
+      const historicalComponent =
+        isAntigravity &&
+        input.sourceComponentId === antigravityHistoricalSourceComponent;
+      const primaryIdentity = {
+        sourceKind: input.sourceKind,
+        externalSessionId: input.externalSessionId,
+        sourceComponentId: "main"
+      };
+      const historyParent = historicalComponent
+        ? await repo.getConversationSourceArtifactByProviderIdentity(
+            { userId: user.id },
+            primaryIdentity
+          )
+        : null;
       const existing =
         await repo.getConversationSourceArtifactByProviderIdentity(
           { userId: user.id },
@@ -334,10 +413,51 @@ export const registerConversationSourceJournalRoutes = (
             sourceComponentId: input.sourceComponentId
           }
         );
-      const existingSession = existing
-        ? await repo.getCapturedSession({ userId: user.id }, existing.sessionId)
+      if (historicalComponent) {
+        const earliest =
+          historyParent &&
+          (await repo.getConversationSourceArtifactByProviderIdentity(
+            { userId: user.id },
+            { ...primaryIdentity, earliestJournalStart: true }
+          ));
+        if (
+          !historyParent ||
+          !earliest ||
+          earliest.logicalSourceId !== historyParent.logicalSourceId ||
+          earliest.sessionId !== historyParent.sessionId ||
+          earliest.sourceFingerprint !== historyParent.sourceFingerprint ||
+          historyParent.sourceFingerprint !== input.sourceFingerprint ||
+          input.liveStartOffset > earliest.journalStartOffset ||
+          input.liveStartLine > earliest.journalStartLine ||
+          (input.liveStartOffset === earliest.journalStartOffset) !==
+            (input.liveStartLine === earliest.journalStartLine) ||
+          (existing &&
+            (existing.sessionId !== historyParent.sessionId ||
+              existing.logicalSourceId !== historyParent.logicalSourceId ||
+              existing.sourceFingerprint !== input.sourceFingerprint ||
+              existing.liveStartOffset !== input.liveStartOffset ||
+              existing.liveStartLine !== input.liveStartLine ||
+              existing.journalStartOffset !== input.journalStartOffset ||
+              existing.journalStartLine !== input.journalStartLine))
+        )
+          throw Object.assign(
+            new Error(
+              "Antigravity history overlaps or does not match the existing source journal"
+            ),
+            {
+              statusCode: 409,
+              code: "antigravity_historical_frontier_conflict"
+            }
+          );
+      }
+      const sessionArtifact = existing ?? historyParent;
+      const existingSession = sessionArtifact
+        ? await repo.getCapturedSession(
+            { userId: user.id },
+            sessionArtifact.sessionId
+          )
         : null;
-      if (existing && !existingSession) {
+      if (sessionArtifact && !existingSession) {
         throw Object.assign(new Error("Captured Session is unavailable"), {
           statusCode: 404
         });
@@ -345,20 +465,44 @@ export const registerConversationSourceJournalRoutes = (
       if (
         isAntigravity &&
         existingSession &&
-        existingSession.cwd !== input.sourceSession.cwd
+        (existingSession.cwd ?? undefined) !== input.sourceSession.cwd
       ) {
         throw Object.assign(new Error("Antigravity source Folder changed"), {
           statusCode: 409
         });
       }
+      const mountedFolders =
+        antigravity === antigravityAppSourceAdapter
+          ? requireAntigravityAppWorkspaceIdentity(
+              input.externalSessionId,
+              input.sourceFingerprint,
+              input.sourceSession
+            )
+          : [];
+      if (
+        existing &&
+        existingSession &&
+        antigravity === antigravityAppSourceAdapter
+      ) {
+        requireAntigravityAppWorkspaceIdentity(
+          input.externalSessionId,
+          existing.sourceFingerprint,
+          existingSession
+        );
+        if (input.sourceFingerprint !== existing.sourceFingerprint)
+          throw Object.assign(
+            new Error("Antigravity App source Folder identity changed"),
+            { statusCode: 409 }
+          );
+      }
       const guardedPolicy =
         hosted || isAntigravity
           ? await requireJournalCapturePolicy(
               user.id,
-              existing
+              sessionArtifact
                 ? {
-                    sessionId: existing.sessionId,
-                    threadId: existing.externalSessionId,
+                    sessionId: sessionArtifact.sessionId,
+                    threadId: sessionArtifact.externalSessionId,
                     ...(!isAntigravity && existingSession?.cwd
                       ? { projectId: existingSession.cwd }
                       : {})
@@ -369,6 +513,14 @@ export const registerConversationSourceJournalRoutes = (
                   }
             )
           : undefined;
+      for (const projectId of mountedFolders) {
+        if (!sessionArtifact && projectId === input.sourceSession.cwd) continue;
+        await requireJournalCapturePolicy(user.id, {
+          sessionId: sessionArtifact?.sessionId,
+          threadId: input.externalSessionId,
+          projectId
+        });
+      }
       const policy =
         guardedPolicy ??
         (await context.capture.resolveCapturePolicyForRequest(
@@ -386,7 +538,15 @@ export const registerConversationSourceJournalRoutes = (
           { statusCode: 409 }
         );
       }
+      if (input.antigravityHistoryConsentId)
+        requireAntigravityHistoricalImportConsent(
+          context.config.koedHome,
+          input.sourceKind,
+          input.antigravityHistoryConsentId
+        );
       if (existing) {
+        if (historicalComponent)
+          return { session: existingSession, artifact: existing };
         const session = await repo.createCapturedSession(
           { userId: user.id },
           input.sourceSession
@@ -404,9 +564,14 @@ export const registerConversationSourceJournalRoutes = (
         )
         .digest("hex")
         .slice(0, 24);
-      const { sourceSession, ...artifactInput } = input;
+      const {
+        sourceSession,
+        antigravityHistoryConsentId: _historyConsent,
+        ...artifactInput
+      } = input;
       const primaryArtifact =
-        input.sourceComponentRole === "auxiliary"
+        historyParent ??
+        (input.sourceComponentRole === "auxiliary"
           ? await repo.getConversationSourceArtifactByProviderIdentity(
               { userId: user.id },
               {
@@ -415,7 +580,7 @@ export const registerConversationSourceJournalRoutes = (
                 sourceComponentId: input.parentSourceComponentId ?? "main"
               }
             )
-          : null;
+          : null);
       if (input.sourceComponentRole === "auxiliary" && !primaryArtifact) {
         throw Object.assign(
           new Error("Conversation source parent component not found"),
@@ -456,10 +621,12 @@ export const registerConversationSourceJournalRoutes = (
       };
       const result = primaryArtifact
         ? {
-            session: await repo.getCapturedSession(
-              { userId: user.id },
-              primaryArtifact.sessionId
-            ),
+            session:
+              existingSession ??
+              (await repo.getCapturedSession(
+                { userId: user.id },
+                primaryArtifact.sessionId
+              )),
             artifact: await repo.ensureConversationSourceArtifact(
               { userId: user.id },
               { ...artifact, sessionId: primaryArtifact.sessionId }
@@ -651,7 +818,10 @@ export const registerConversationSourceJournalRoutes = (
           {
             sourceKind: input.source_kind,
             externalSessionId: input.external_session_id,
-            sourceComponentId: input.source_component_id
+            sourceComponentId: input.source_component_id,
+            ...(input.earliest_journal_start
+              ? { earliestJournalStart: true }
+              : {})
           }
         );
       if (!artifact) {
@@ -706,6 +876,63 @@ export const registerConversationSourceJournalRoutes = (
           threadId: artifact.externalSessionId,
           ...(!isAntigravity && session.cwd ? { projectId: session.cwd } : {})
         });
+        if (artifact.sourceKind === antigravityAppSourceAdapter.sourceKind) {
+          for (const projectId of requireAntigravityAppWorkspaceIdentity(
+            artifact.externalSessionId,
+            artifact.sourceFingerprint,
+            session
+          )) {
+            await requireJournalCapturePolicy(user.id, {
+              sessionId: artifact.sessionId,
+              threadId: artifact.externalSessionId,
+              projectId
+            });
+          }
+        }
+      }
+      const historicalRange =
+        isAntigravity &&
+        input.expectedProviderOffset < artifact.liveStartOffset;
+      if (
+        isAntigravity &&
+        artifact.sourceComponentId === antigravityHistoricalSourceComponent &&
+        !historicalRange
+      )
+        throw Object.assign(
+          new Error(
+            "Antigravity historical component does not accept live source bytes"
+          ),
+          {
+            statusCode: 409,
+            code: "antigravity_historical_frontier_conflict"
+          }
+        );
+      if (historicalRange) {
+        requireAntigravityHistoricalImportConsent(
+          context.config.koedHome,
+          artifact.sourceKind,
+          input.antigravityHistoryConsentId
+        );
+        if (
+          input.sourceEndOffset > artifact.liveStartOffset ||
+          input.sourceEndLine > artifact.liveStartLine ||
+          (input.sourceEndOffset === artifact.liveStartOffset) !==
+            (input.sourceEndLine === artifact.liveStartLine)
+        )
+          throw Object.assign(
+            new Error("Antigravity history cannot cross the live frontier"),
+            {
+              statusCode: 409,
+              code: "antigravity_historical_frontier_conflict"
+            }
+          );
+      } else if (input.antigravityHistoryConsentId) {
+        throw Object.assign(
+          new Error(
+            "History authorization applies only before the Antigravity live frontier"
+          ),
+          { statusCode: 400 }
+        );
       }
       if (
         artifact.contentFraming === "immutable_blob" &&
@@ -851,6 +1078,12 @@ export const registerConversationSourceJournalRoutes = (
       };
       const contentDigest =
         calculateConversationSourceReplicationContentDigest(signedManifest);
+      if (historicalRange)
+        requireAntigravityHistoricalImportConsent(
+          context.config.koedHome,
+          artifact.sourceKind,
+          input.antigravityHistoryConsentId
+        );
       const encryptionEnvelope = hosted
         ? await context.encryption.envelopeEncryptionProvider!.encrypt({
             plaintext: JSON.stringify({
@@ -1036,6 +1269,22 @@ export const registerConversationSourceJournalRoutes = (
           throw Object.assign(new Error("Captured Session is unavailable"), {
             statusCode: 404
           });
+        if (
+          session &&
+          parent.sourceKind === antigravityAppSourceAdapter.sourceKind
+        ) {
+          for (const projectId of requireAntigravityAppWorkspaceIdentity(
+            parent.externalSessionId,
+            parent.sourceFingerprint,
+            session
+          )) {
+            await requireJournalCapturePolicy(user.id, {
+              sessionId: parent.sessionId,
+              threadId: parent.externalSessionId,
+              projectId
+            });
+          }
+        }
         const policy = await context.capture.resolveCapturePolicyForRequest(
           repo,
           { userId: user.id },

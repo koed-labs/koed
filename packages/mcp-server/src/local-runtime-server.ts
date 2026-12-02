@@ -1,5 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readAntigravityCaptureRegistration } from "@koed-labs/server";
+import {
+  readAntigravityCaptureRegistration,
+  readAntigravityMemoryProfileHome
+} from "@koed-labs/server";
 import { resolveCaptureFolderObservation } from "./capture-repository-context.js";
 import {
   chmodSync,
@@ -31,13 +34,15 @@ import {
 } from "./codex-historical-ingestion.js";
 import {
   createHistoricalBatchScheduler,
-  startHistoricalIngestionCoordinator
+  startHistoricalIngestionCoordinator,
+  type HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
 import { createClaudeHistoricalProviderAdapter } from "./claude-historical-import.js";
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
+import { createAntigravityCliHistoricalProviderAdapter } from "./antigravity-historical-import.js";
 import { PiKinLiveness, piKinSignalSchema } from "./pi-kin-liveness.js";
 import {
   startAiClientCapabilityPublisher,
@@ -69,6 +74,8 @@ import {
   AI_CLIENT_CONNECTION_IDS,
   isAiClientConnected,
   readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
+  readAntigravityLiveCaptureConsent,
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
 import { logger } from "./logger.js";
@@ -390,6 +397,7 @@ export interface LocalAiRuntimeServiceDependencies {
   startAntigravityTranscriptWatcher?: typeof startAntigravityTranscriptWatcher;
   createClaudeHistoricalProviderAdapter?: typeof createClaudeHistoricalProviderAdapter;
   createPiHistoricalProviderAdapter?: typeof createPiHistoricalProviderAdapter;
+  createAntigravityCliHistoricalProviderAdapter?: typeof createAntigravityCliHistoricalProviderAdapter;
   startAiClientCapabilityPublisher?: typeof startAiClientCapabilityPublisher;
   recoverPendingDesktopAsks?: (
     apiClient: MemoryApiClient
@@ -416,6 +424,7 @@ const defaultServiceDependencies: LocalAiRuntimeServiceDependencies = {
   startAntigravityTranscriptWatcher,
   createClaudeHistoricalProviderAdapter,
   createPiHistoricalProviderAdapter,
+  createAntigravityCliHistoricalProviderAdapter,
   startAiClientCapabilityPublisher,
   recoverPendingDesktopAsks: (apiClient) =>
     apiClient.recoverPendingDesktopAsks(),
@@ -451,7 +460,11 @@ export const startDefaultLocalAiRuntimeServices = async (
     typeof startCuratedMemoryReviewService
   > | null = null;
   // Each connected AI Client's Transcript Watcher and automatic history.
-  const captures = new Map<AiClientConnectionId, { stop(): Promise<void> }>();
+  type CaptureHandle = {
+    stop(): Promise<void>;
+    refreshHistory?(): Promise<void>;
+  };
+  const captures = new Map<AiClientConnectionId, CaptureHandle>();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
@@ -495,17 +508,20 @@ export const startDefaultLocalAiRuntimeServices = async (
     // so independently resumed AI Clients cannot produce historical batches
     // concurrently.
     const historicalBatchScheduler = createHistoricalBatchScheduler();
-    const startHistory = (
+    const startHistory = <Candidate>(
       aiClient: AiClientConnectionId,
-      adapter: Parameters<
-        typeof startHistoricalIngestionCoordinator
-      >[0]["adapter"]
+      adapter: HistoricalProviderAdapter<Candidate>,
+      options?: Pick<
+        Parameters<typeof startHistoricalIngestionCoordinator>[0],
+        "selectionScope" | "discoveryRetryMs"
+      >
     ) =>
       startHistoricalIngestionCoordinator({
         adapter,
         koedHome,
         retryMs: 1_000,
         batchScheduler: historicalBatchScheduler,
+        ...options,
         onError: (code) =>
           logger.warn(
             { aiClient, code },
@@ -526,31 +542,92 @@ export const startDefaultLocalAiRuntimeServices = async (
     };
     const startCapture = async (
       aiClient: AiClientConnectionId
-    ): Promise<{ stop(): Promise<void> } | null> => {
+    ): Promise<CaptureHandle | null> => {
       if (aiClient === "antigravity" || aiClient === "antigravity-app") {
         const surface = aiClient === "antigravity-app" ? "app" : "cli";
+        let history:
+          | {
+              consentId: string;
+              stop: () => Promise<void>;
+            }
+          | undefined;
+        const stopHistory = async () => {
+          const previous = history;
+          history = undefined;
+          await previous?.stop();
+        };
+        const readConsentId = () =>
+          readAntigravityHistoricalImportConsent(koedHome, aiClient)?.id;
+        const readLiveConsent = () =>
+          readAntigravityLiveCaptureConsent(koedHome, aiClient);
+        const activeHistory = () =>
+          history?.consentId === readConsentId() ? history : undefined;
         try {
           const registration = readAntigravityCaptureRegistration(
             koedHome,
             surface
           );
           if (!registration) return null;
-          return await dependencies.startAntigravityTranscriptWatcher!({
-            client: backgroundClient,
-            executablePath: registration.executablePath,
-            home: registration.home,
-            surface,
-            koedHome,
-            env: environment,
-            readConsent: () => {
-              const entry =
-                readAiClientConnections(koedHome)?.clients[aiClient];
-              return entry?.connected ? entry : null;
-            },
-            onError: (code) =>
-              logger.warn({ aiClient, code }, "Antigravity capture unavailable")
-          });
+          const createAdapter =
+            historicalEnabled && surface === "cli"
+              ? dependencies.createAntigravityCliHistoricalProviderAdapter
+              : undefined;
+          const refreshHistory = async () => {
+            if (!createAdapter) return;
+            const consentId = readConsentId();
+            if (history && history.consentId !== consentId) await stopHistory();
+            const live = readLiveConsent();
+            if (!consentId || !live || history) return;
+            const controller = new AbortController();
+            const handle = startHistory(
+              aiClient,
+              createAdapter({
+                client: backgroundClient,
+                home: registration.home,
+                koedHome,
+                executablePath: registration.executablePath,
+                env: environment,
+                liveAfterMs: Date.parse(live.updatedAt),
+                consentId,
+                readConsentId,
+                signal: controller.signal
+              }),
+              { selectionScope: consentId, discoveryRetryMs: 20_000 }
+            );
+            history = {
+              consentId,
+              stop: async () => {
+                controller.abort();
+                await handle.stop();
+              }
+            };
+          };
+          await refreshHistory();
+          const watcher = await dependencies.startAntigravityTranscriptWatcher!(
+            {
+              client: backgroundClient,
+              executablePath: registration.executablePath,
+              home: registration.home,
+              surface,
+              koedHome,
+              env: environment,
+              readConsent: readLiveConsent,
+              historyAuthorized: () => Boolean(activeHistory()),
+              onError: (code) =>
+                logger.warn(
+                  { aiClient, code },
+                  "Antigravity capture unavailable"
+                )
+            }
+          );
+          return {
+            refreshHistory,
+            stop: async () => {
+              await Promise.all([watcher.stop(), stopHistory()]);
+            }
+          };
         } catch {
+          await stopHistory();
           logger.warn({ aiClient }, "Antigravity capture could not start");
           return null;
         }
@@ -627,11 +704,24 @@ export const startDefaultLocalAiRuntimeServices = async (
     // Server records connections when it checks integrations; follow that
     // record so connecting or disconnecting takes effect without a restart.
     let antigravityConnectionRevision: number | undefined;
+    let antigravityProfileState: "default" | "isolated" | "invalid" = "default";
     const reconcileCaptures = async () => {
       const connections = readAiClientConnections(koedHome);
       const revision = connections?.clients.antigravity?.revision;
-      if (revision !== antigravityConnectionRevision) {
+      let profile: typeof antigravityProfileState;
+      try {
+        profile = readAntigravityMemoryProfileHome(koedHome)
+          ? "isolated"
+          : "default";
+      } catch {
+        profile = "invalid";
+      }
+      if (
+        revision !== antigravityConnectionRevision ||
+        profile !== antigravityProfileState
+      ) {
         antigravityConnectionRevision = revision;
+        antigravityProfileState = profile;
         void capabilityPublisher?.refresh("antigravity").catch((error) => {
           logger.warn({ err: error }, "Antigravity capability refresh failed");
         });
@@ -651,6 +741,8 @@ export const startDefaultLocalAiRuntimeServices = async (
           captures.delete(aiClient);
           await running.stop();
           logger.info({ aiClient }, "AI Client capture stopped");
+        } else if (wanted) {
+          await running?.refreshHistory?.();
         }
       }
     };

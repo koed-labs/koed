@@ -30,6 +30,9 @@
       "@koed-labs/mcp-server/pi-session-parser": [
         "./packages/mcp-server/src/pi-session-parser.ts"
       ],
+      "@koed-labs/mcp-server/antigravity-transcript-adapter": [
+        "./packages/mcp-server/src/antigravity-transcript-adapter.ts"
+      ],
       "@koed-labs/mcp-server/runtime-contracts": [
         "./packages/mcp-server/src/runtime-contracts.ts"
       ],

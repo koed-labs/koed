@@ -33,6 +33,33 @@ const mutationCommands = {
   Disconnect: "remove"
 } as const;
 const loginCommand = "claude auth login";
+const antigravityPreferences = {
+  enable_antigravity_history: {
+    title: "Allow Antigravity CLI Historical Import?",
+    label: "Allow import",
+    description:
+      "Koed can read eligible earlier Antigravity CLI Conversations as Personal Memory. This is separate from live Capture."
+  },
+  disable_antigravity_history: {
+    title: "Withdraw Antigravity CLI Historical Import access?",
+    label: "Withdraw access",
+    description:
+      "Koed will stop importing earlier Conversations. Live Capture and already retained Memory will stay in place."
+  },
+  enable_antigravity_memory_profile: {
+    title: "Use a private Antigravity Memory Model profile?",
+    label: "Use private profile",
+    description:
+      "Antigravity sign-in is separate for this profile. Koed will leave your normal CLI settings and Capture unchanged."
+  },
+  disable_antigravity_memory_profile: {
+    title: "Deselect the private Antigravity profile?",
+    label: "Deselect profile",
+    description:
+      "Koed will stop using this private profile without deleting its native sign-in or Conversations."
+  }
+} as const;
+type AntigravityPreference = keyof typeof antigravityPreferences;
 const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
 
@@ -51,6 +78,9 @@ export function SettingsModels({
 }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPreference, setPendingPreference] =
+    useState<AntigravityPreference | null>(null);
+  const [antigravityLogin, setAntigravityLogin] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     action: Mutation;
     id: ClientId;
@@ -96,17 +126,40 @@ export function SettingsModels({
           result.message ??
             "AI Client integration did not complete successfully."
         );
+      if (pending.id === "antigravity" && pending.action === "Disconnect")
+        setAntigravityLogin(null);
       picker.reread();
     } catch (cause) {
       setActionError(errorText(cause));
     }
   };
-  const copyLogin = async () => {
+  const runAntigravityPreference = async (command: AntigravityPreference) => {
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await statusStore.run<{
+        ok?: boolean;
+        loginCommand?: string;
+      }>(command, { operatorConsented: true });
+      if (result?.ok !== true)
+        throw new Error("The Antigravity setting could not be updated.");
+      if (command === "enable_antigravity_memory_profile") {
+        setAntigravityLogin(result.loginCommand ?? null);
+        picker.reread();
+      } else if (command === "disable_antigravity_memory_profile") {
+        setAntigravityLogin(null);
+        picker.reread();
+      }
+    } catch (cause) {
+      setActionError(errorText(cause));
+    }
+  };
+  const copyLogin = async (command: string) => {
     setActionError(null);
     try {
       const clipboard = window.koedDesktop?.clipboard;
       if (!clipboard) throw new Error("Clipboard is unavailable.");
-      await clipboard.writeText(loginCommand);
+      await clipboard.writeText(command);
       setNotice("Login command copied.");
     } catch (cause) {
       setActionError(errorText(cause));
@@ -138,6 +191,14 @@ export function SettingsModels({
             !registration &&
             id === "claude" &&
             clientSignedOut(id, picker.confirmedRead, snapshot.status);
+          const antigravityDetails =
+            id === "antigravity"
+              ? snapshot.status?.antigravity?.details
+              : undefined;
+          const historyAuthorized =
+            antigravityDetails?.historyAuthorized === true;
+          const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
+          const privateProfileSelected = privateMemoryProfile === "selected";
           const change = (action: Mutation) =>
             setPending({ action, id, label });
           return (
@@ -164,6 +225,8 @@ export function SettingsModels({
                         ? "Local AI Client"
                         : "Client unavailable on this device"}
                   {health.version && " · " + health.version}
+                  {historyAuthorized && " · History access granted"}
+                  {privateProfileSelected && " · Private Memory Model profile"}
                 </small>
               </div>
               <Badge variant={health.connected ? "outline" : "neutral"}>
@@ -216,6 +279,48 @@ export function SettingsModels({
                   <DropdownMenuItem onClick={() => void runCheck(id)}>
                     Check again
                   </DropdownMenuItem>
+                  {id === "antigravity" &&
+                    (health.captureReady || historyAuthorized) && (
+                      <DropdownMenuItem
+                        onClick={() =>
+                          setPendingPreference(
+                            historyAuthorized
+                              ? "disable_antigravity_history"
+                              : "enable_antigravity_history"
+                          )
+                        }
+                      >
+                        {historyAuthorized
+                          ? "Withdraw Historical Import access"
+                          : "Allow Historical Import"}
+                      </DropdownMenuItem>
+                    )}
+                  {id === "antigravity" && health.captureReady && (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        setPendingPreference(
+                          "enable_antigravity_memory_profile"
+                        )
+                      }
+                    >
+                      {privateProfileSelected
+                        ? "Sign in again to private profile"
+                        : "Set up private Memory Model profile"}
+                    </DropdownMenuItem>
+                  )}
+                  {id === "antigravity" &&
+                    (privateProfileSelected ||
+                      privateMemoryProfile === "invalid") && (
+                      <DropdownMenuItem
+                        onClick={() =>
+                          setPendingPreference(
+                            "disable_antigravity_memory_profile"
+                          )
+                        }
+                      >
+                        Deselect private profile
+                      </DropdownMenuItem>
+                    )}
                   {repairable && (
                     <DropdownMenuItem onClick={() => change("Repair")}>
                       Repair integration
@@ -250,7 +355,7 @@ export function SettingsModels({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => void copyLogin()}
+                          onClick={() => void copyLogin(loginCommand)}
                         >
                           Copy command
                         </Button>
@@ -267,6 +372,19 @@ export function SettingsModels({
                   </div>
                 </div>
               )}
+              {id === "antigravity" &&
+                health.configured &&
+                antigravityLogin && (
+                  <div className="client-model-note">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void copyLogin(antigravityLogin)}
+                    >
+                      Copy sign-in command
+                    </Button>
+                  </div>
+                )}
             </div>
           );
         })}
@@ -295,6 +413,13 @@ export function SettingsModels({
           }
           close={() => setPending(null)}
           confirm={() => void runMutation()}
+        />
+      )}
+      {pendingPreference && (
+        <ConfirmAction
+          {...antigravityPreferences[pendingPreference]}
+          close={() => setPendingPreference(null)}
+          confirm={() => void runAntigravityPreference(pendingPreference)}
         />
       )}
     </>

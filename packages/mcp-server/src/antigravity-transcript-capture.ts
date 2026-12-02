@@ -3,14 +3,22 @@ import type { FileHandle } from "node:fs/promises";
 import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
+  antigravitySourceIdentity,
   conversationSourceRewriteGenerationId,
   type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import { z } from "zod";
-import { parseAntigravityTranscriptSegment } from "./antigravity-transcript-adapter.js";
+import { antigravityCaptureRegistrationContext } from "./capture-repository-context.js";
 import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "./antigravity-transcript-adapter.js";
+import {
+  advanceAntigravityLinePosition,
   antigravityTranscriptBatchBytes,
-  readAntigravityTranscriptRange
+  readAntigravityTranscriptRange,
+  readVerifiedAntigravityTurn,
+  type AntigravityObservedTurn
 } from "./antigravity-transcript-range.js";
 import {
   openAntigravityTranscript,
@@ -28,6 +36,7 @@ const artifactSchema = z.object({
   id: z.uuid(),
   sessionId: z.uuid(),
   sourceGenerationId: z.uuid(),
+  sourceComponentId: z.string().default("main"),
   sourceFingerprint: digest,
   journalStartOffset: position,
   providerCursorOffset: position,
@@ -62,6 +71,8 @@ const policySchema = z.object({
   captureNotBefore: z.string().datetime({ offset: true }).nullable()
 });
 type Artifact = z.infer<typeof artifactSchema>;
+type Segment = z.infer<typeof segmentSchema>;
+export const antigravitySourceArtifactSchema = artifactSchema;
 const sha256 = (value: Uint8Array | string): string =>
   createHash("sha256").update(value).digest("hex");
 
@@ -70,15 +81,27 @@ export interface AntigravityCaptureConsent {
   updatedAt: string;
 }
 
-const getArtifact = async (
+export const antigravitySourceFingerprint = (
+  source: AntigravitySourceAdapter,
+  externalSessionId: string,
+  cwd: string | undefined,
+  workspacePaths?: readonly string[]
+) =>
+  sha256(
+    antigravitySourceIdentity(source, externalSessionId, cwd, workspacePaths)
+  );
+
+export const getAntigravitySourceArtifact = async (
   client: MemoryApiClient,
   externalSessionId: string,
-  source: AntigravitySourceAdapter
+  source: AntigravitySourceAdapter,
+  options?: { sourceComponentId?: string; earliestJournalStart?: boolean }
 ) => {
   try {
     const result = await client.lookupConversationSourceArtifact({
       sourceKind: source.sourceKind,
-      externalSessionId
+      externalSessionId,
+      ...options
     });
     return artifactSchema.parse(result.artifact);
   } catch (error) {
@@ -99,7 +122,81 @@ const findSegment = async (
   return z.array(segmentSchema).parse(result.segments)[0];
 };
 
-const verifyProviderEdge = async (
+const readJournalSegment = async (
+  client: MemoryApiClient,
+  artifactId: string,
+  segment: Segment
+) => {
+  const data = await client.getConversationSourceSegmentContent(
+    artifactId,
+    segment.id
+  );
+  const bytes = Buffer.from(
+    z
+      .string()
+      .max(Math.ceil(antigravityTranscriptBatchBytes / 3) * 4)
+      .parse(data.bytesBase64),
+    "base64"
+  );
+  if (
+    bytes.length !== segment.plaintextSize ||
+    bytes.length !== segment.sourceEndOffset - segment.sourceStartOffset ||
+    sha256(bytes) !== segment.plaintextDigest
+  )
+    throw new Error("antigravity_journal_segment_digest_mismatch");
+  return bytes;
+};
+
+const verifyConsumedTurn = async (
+  client: MemoryApiClient,
+  artifact: Artifact,
+  turn: AntigravityObservedTurn,
+  nativeBytes: Buffer
+) => {
+  if (artifact.liveStartOffset > turn.startOffset) return false;
+  const { cursor } = await client.getConversationSourceCursor(
+    artifact.id,
+    "canonical_live"
+  );
+  const consumed = cursorSchema.nullable().parse(cursor);
+  if (!consumed || consumed.sourceOffset < turn.endOffset) return false;
+  // The CLI watcher can journal later records before it receives the Stop.
+  // Verify the observed interval rather than relying on the latest parser state.
+  let offset = turn.startOffset;
+  let remainingBytes = nativeBytes.length + 2 * antigravityTranscriptBatchBytes;
+  while (offset < turn.endOffset) {
+    const segment = await findSegment(client, artifact.id, offset);
+    if (
+      !segment ||
+      segment.sourceStartOffset > offset ||
+      segment.sourceEndOffset <= offset ||
+      segment.sourceEndOffset > artifact.providerCursorOffset ||
+      segment.plaintextSize > remainingBytes
+    )
+      return false;
+    const bytes = await readJournalSegment(client, artifact.id, segment);
+    const end = Math.min(turn.endOffset, segment.sourceEndOffset);
+    if (
+      !bytes
+        .subarray(
+          offset - segment.sourceStartOffset,
+          end - segment.sourceStartOffset
+        )
+        .equals(
+          nativeBytes.subarray(
+            offset - turn.startOffset,
+            end - turn.startOffset
+          )
+        )
+    )
+      return false;
+    remainingBytes -= bytes.length;
+    offset = end;
+  }
+  return true;
+};
+
+export const verifyAntigravityProviderEdge = async (
   client: MemoryApiClient,
   file: FileHandle,
   artifact: Artifact
@@ -173,22 +270,7 @@ const consumeJournal = async ({
     segment.sourceEndOffset > artifact.providerCursorOffset
   )
     throw new Error("antigravity_journal_cursor_mismatch");
-  const data = await client.getConversationSourceSegmentContent(
-    artifact.id,
-    segment.id
-  );
-  const bytes = Buffer.from(
-    z
-      .string()
-      .max(Math.ceil(antigravityTranscriptBatchBytes / 3) * 4)
-      .parse(data.bytesBase64),
-    "base64"
-  );
-  if (
-    bytes.length !== segment.plaintextSize ||
-    sha256(bytes) !== segment.plaintextDigest
-  )
-    throw new Error("antigravity_journal_segment_digest_mismatch");
+  const bytes = await readJournalSegment(client, artifact.id, segment);
   const parsed = parseAntigravityTranscriptSegment({
     bytes,
     absoluteStartOffset: offset,
@@ -235,22 +317,31 @@ const consumeJournal = async ({
 export const captureAntigravityTranscript = async ({
   client,
   home,
+  koedHome,
   cwd,
+  workspacePaths,
   externalSessionId,
   surface = "cli",
-  sourceEndOffset,
-  readConsent
+  observedTurn,
+  readConsent,
+  historyAuthorized = () => false
 }: {
   client: MemoryApiClient;
   home: string;
-  cwd: string;
+  koedHome: string;
+  cwd?: string;
+  workspacePaths?: readonly string[];
   externalSessionId: string;
   surface?: AntigravityTranscriptSurface;
-  sourceEndOffset?: number;
+  observedTurn?: AntigravityObservedTurn;
   readConsent: () => AntigravityCaptureConsent | null;
+  historyAuthorized?: () => boolean;
 }): Promise<boolean> => {
   const consent = readConsent();
   if (!consent) return false;
+  if (surface === "cli" && (!cwd || workspacePaths))
+    throw new Error("antigravity_transcript_source_identity_invalid");
+  if (surface === "app" && !observedTurn) return false;
   const source =
     surface === "app"
       ? antigravityAppSourceAdapter
@@ -258,12 +349,25 @@ export const captureAntigravityTranscript = async ({
   const consentAt = Date.parse(consent.updatedAt);
   if (!Number.isFinite(consentAt))
     throw new Error("antigravity_capture_consent_invalid");
-  const fingerprint = sha256(
-    JSON.stringify([source.sourceAdapterVersion, externalSessionId, cwd])
+  const fingerprint = antigravitySourceFingerprint(
+    source,
+    externalSessionId,
+    cwd,
+    workspacePaths
   );
-  let artifact = await getArtifact(client, externalSessionId, source);
-  if (artifact && artifact.sourceFingerprint !== fingerprint)
+  let artifact = await getAntigravitySourceArtifact(
+    client,
+    externalSessionId,
+    source
+  );
+  if (artifact && artifact.sourceFingerprint !== fingerprint) {
+    if (observedTurn) return false;
     throw new Error("antigravity_transcript_source_identity_changed");
+  }
+  const pendingHistory =
+    artifact && artifact.providerCursorOffset < artifact.liveStartOffset
+      ? artifact
+      : undefined;
 
   const requireConsent = () => {
     const current = readConsent();
@@ -275,27 +379,36 @@ export const captureAntigravityTranscript = async ({
   };
   const getBoundary = async () => {
     requireConsent();
-    const response = await client.getEffectiveCapturePolicy({
-      includeCaptureBoundary: true,
-      ...(artifact
-        ? { sessionId: artifact.sessionId }
-        : { projectId: cwd, threadId: externalSessionId })
-    });
-    const policy = policySchema.parse(response.policy);
-    requireConsent();
-    return policy.captureState === "enabled" &&
-      !policy.paused &&
-      policy.visibility === "personal"
-      ? Math.max(
-          consentAt,
-          policy.captureNotBefore === null
-            ? -Infinity
-            : Date.parse(policy.captureNotBefore)
-        )
-      : null;
+    let boundary = consentAt;
+    const primary = artifact
+      ? { sessionId: artifact.sessionId }
+      : { projectId: cwd, threadId: externalSessionId };
+    const mounted = (workspacePaths ?? [])
+      .filter((folder) => artifact || folder !== cwd)
+      .map((projectId) => ({ ...primary, projectId }));
+    for (const scope of [primary, ...mounted]) {
+      const response = await client.getEffectiveCapturePolicy({
+        includeCaptureBoundary: true,
+        ...scope
+      });
+      const policy = policySchema.parse(response.policy);
+      requireConsent();
+      if (
+        policy.captureState !== "enabled" ||
+        policy.paused ||
+        policy.visibility !== "personal"
+      )
+        return null;
+      if (policy.captureNotBefore !== null)
+        boundary = Math.max(boundary, Date.parse(policy.captureNotBefore));
+    }
+    return boundary;
   };
   const captureNotBeforeMs = await getBoundary();
   if (captureNotBeforeMs === null) return false;
+  // Preserve a completed-turn signal while the history writer owns the
+  // journal prefix. On withdrawal, resume strictly at or after the live frontier.
+  if (pendingHistory && historyAuthorized()) return true;
   const requireAuthorization = async () => {
     if ((await getBoundary()) !== captureNotBeforeMs)
       throw new Error("antigravity_capture_policy_changed");
@@ -320,14 +433,70 @@ export const captureAntigravityTranscript = async ({
   if (!file) return false;
   try {
     const observed = await file.stat();
-    const size = Math.min(observed.size, sourceEndOffset ?? observed.size);
+    const size = observedTurn?.endOffset ?? observed.size;
     let position = {
-      offset: artifact?.providerCursorOffset ?? 0,
-      line: artifact?.providerCursorLine ?? 0
+      offset:
+        pendingHistory?.liveStartOffset ?? artifact?.providerCursorOffset ?? 0,
+      line: pendingHistory?.liveStartLine ?? artifact?.providerCursorLine ?? 0
     };
-    if (observed.size >= position.offset && size <= position.offset)
+    const turnBytes = observedTurn
+      ? await readVerifiedAntigravityTurn(file, observed.size, observedTurn)
+      : null;
+    if (observedTurn && !turnBytes) return false;
+    if (
+      size <= position.offset &&
+      (observedTurn || observed.size >= position.offset)
+    ) {
+      if (
+        artifact &&
+        !pendingHistory &&
+        observedTurn &&
+        turnBytes &&
+        (await verifyConsumedTurn(client, artifact, observedTurn, turnBytes))
+      ) {
+        const turnInput = {
+          bytes: turnBytes,
+          capturedSessionId: artifact.sessionId,
+          externalSessionId,
+          source
+        };
+        const { parserState } = parseAntigravityTranscriptSegment({
+          ...turnInput,
+          absoluteStartOffset: observedTurn.startOffset,
+          lineIndexOffset: 0,
+          sourceFingerprint: artifact.sourceFingerprint,
+          captureNotBeforeMs
+        });
+        const completion = buildAntigravityTurnCompletion({
+          ...turnInput,
+          rawCursorState: parserState
+        });
+        if (completion) {
+          const label =
+            surface === "app" ? "Antigravity App" : "Antigravity CLI";
+          await requireAuthorization();
+          const persisted = await persistRawConversationItems(
+            client,
+            [completion],
+            label
+          );
+          await requireAuthorization();
+          await projectRawConversationItems(client, persisted, label);
+        }
+      }
       return false;
-    if (artifact) await verifyProviderEdge(client, file, artifact);
+    }
+    if (artifact) await verifyAntigravityProviderEdge(client, file, artifact);
+    if (
+      surface === "app" &&
+      observedTurn &&
+      observedTurn.startOffset > position.offset
+    )
+      position = await advanceAntigravityLinePosition(
+        file,
+        position,
+        observedTurn.startOffset
+      );
     let range;
     do {
       requireConsent();
@@ -335,7 +504,15 @@ export const captureAntigravityTranscript = async ({
         file,
         size,
         position,
-        captureNotBeforeMs
+        captureNotBeforeMs,
+        ...(surface === "app" && observedTurn && turnBytes
+          ? {
+              observedTurn: {
+                startOffset: observedTurn.startOffset,
+                bytes: turnBytes
+              }
+            }
+          : {})
       });
       if (range.bytes.length > 0) break;
       if (range.end.offset === position.offset) return false;
@@ -352,6 +529,7 @@ export const captureAntigravityTranscript = async ({
       return false;
     }
     await requireAuthorization();
+    if (pendingHistory && historyAuthorized()) return true;
     if (!artifact) {
       const result = await client.ensureConversationSourceArtifact({
         sourceSession: {
@@ -359,11 +537,20 @@ export const captureAntigravityTranscript = async ({
           sourceRuntime: source.sourceRuntime,
           captureMethod: "api",
           cwd,
+          ...antigravityCaptureRegistrationContext(
+            koedHome,
+            source.sourceKind,
+            externalSessionId,
+            cwd
+          ),
           idempotencyKey: `${source.sourceRuntime}:${externalSessionId}`,
           sourceHash: fingerprint,
           metadata: {
             sourceKind: source.sourceKind,
-            sourceAdapterVersion: source.sourceAdapterVersion
+            sourceAdapterVersion: source.sourceAdapterVersion,
+            ...(workspacePaths
+              ? { antigravityAppWorkspacePaths: workspacePaths }
+              : {})
           }
         },
         sourceKind: source.sourceKind,

@@ -1423,6 +1423,18 @@ const antigravityDriver: AiClientDriver = {
     );
     const result = await runAntigravityMemoryTask({
       ...connection,
+      verifyProfile: () => {
+        const active = resolveAntigravityMemoryConnection(
+          config.env,
+          config.aiClientInstanceId
+        );
+        if (
+          active.home !== connection.home ||
+          active.executablePath !== connection.executablePath ||
+          active.isolated !== connection.isolated
+        )
+          throw new Error("antigravity_memory_connection_changed");
+      },
       model: config.model,
       instructions: [config.systemPrompt, config.developerInstructions]
         .filter(Boolean)
@@ -1478,7 +1490,7 @@ const antigravityDriver: AiClientDriver = {
                     {
                       code: "antigravity_profile_customized",
                       message:
-                        "Antigravity synthesis requires a clean signed-in CLI profile.",
+                        "Antigravity synthesis requires a clean signed-in CLI profile. For a customized profile, use setup antigravity --memory-model-profile.",
                       severity: "warning"
                     }
                   ]

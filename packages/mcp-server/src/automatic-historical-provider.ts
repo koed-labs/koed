@@ -94,12 +94,15 @@ export const historicalObjectValue = objectValue;
 
 export const automaticHistoricalPolicyAdmits = async (
   client: MemoryApiClient,
-  selection: HistoricalCandidateSelection
+  selection: HistoricalCandidateSelection,
+  sessionId?: string
 ): Promise<boolean> => {
   const response = await client.effectiveCapturePolicy({
-    ...(typeof selection.adapterState?.projectId === "string"
-      ? { projectId: selection.adapterState.projectId }
-      : {}),
+    ...(sessionId
+      ? { sessionId }
+      : typeof selection.adapterState?.projectId === "string"
+        ? { projectId: selection.adapterState.projectId }
+        : {}),
     threadId: selection.candidateId
   });
   const policy = objectValue<Record<string, unknown>>(

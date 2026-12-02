@@ -194,7 +194,10 @@ export function clientModelLimitation(
   const label = clients.find((client) => client.id === provider)!.label;
   const profile = status?.aiClients?.[provider];
   if (clientSignedOut(provider, read, status, instanceId))
-    return signedOutReason(provider, label);
+    return provider === "antigravity" &&
+      status?.antigravity?.details?.privateMemoryProfile === "selected"
+      ? "The private Antigravity Memory Model profile is signed out."
+      : signedOutReason(provider, label);
   const target =
     instanceId ??
     profile?.instanceId ??

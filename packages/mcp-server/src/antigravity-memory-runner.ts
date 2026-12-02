@@ -14,6 +14,7 @@ import {
   assertAntigravityMemoryProfile,
   checkAntigravityIntegration,
   readAntigravityCaptureRegistration,
+  readAntigravityMemoryProfileHome,
   resolveKoedServerPaths
 } from "@koed-labs/server";
 import {
@@ -104,6 +105,7 @@ export interface AntigravityMemoryRunOptions {
   signal?: AbortSignal;
   timeoutMs: number;
   tools?: AntigravityMemoryTools;
+  verifyProfile?: () => void;
 }
 
 export const resolveAntigravityMemoryConnection = (
@@ -122,9 +124,15 @@ export const resolveAntigravityMemoryConnection = (
     throw new Error(
       "Connect or repair Antigravity CLI in this Koed home first."
     );
+  const privateHome = readAntigravityMemoryProfileHome(koedHome);
+  if (privateHome === registration.home)
+    throw new Error(
+      "Antigravity Capture and the private Memory Model profile must not use the same home."
+    );
   return {
     koedHome,
-    home: registration.home,
+    home: privateHome ?? registration.home,
+    isolated: privateHome !== null,
     executablePath: registration.executablePath,
     clientVersion: registration.clientVersion
   };
@@ -159,19 +167,35 @@ export const discoverAntigravityMemoryModels = async (
     // Catalog discovery submits no prompt. A customized profile may still
     // support Capture and Recall with another Memory Model.
   }
-  const { stdout } = await execFileAsync(
-    connection.executablePath,
-    ["models"],
-    {
-      cwd: home,
-      env: nativeMemoryEnvironment(home, env),
-      timeout: 10_000,
-      maxBuffer: 64 * 1024,
-      encoding: "utf8"
+  const catalog = await execFileAsync(connection.executablePath, ["models"], {
+    cwd: home,
+    env: nativeMemoryEnvironment(home, env),
+    timeout: 10_000,
+    maxBuffer: 64 * 1024,
+    encoding: "utf8"
+  }).then(
+    ({ stdout }) => ({ stdout }),
+    (error: unknown) => {
+      const stderr =
+        typeof error === "object" && error !== null && "stderr" in error
+          ? error.stderr
+          : undefined;
+      // Provider diagnostics can include account data. Publish only our own messages.
+      const requiresSignIn =
+        typeof stderr === "string" &&
+        /sign(?:ed)? in|log(?:ged)? in|login|authenticat/i.test(stderr);
+      return {
+        error: requiresSignIn
+          ? connection.isolated
+            ? "Sign in to the private Antigravity Memory Model profile using the command from setup antigravity --memory-model-profile."
+            : "Sign in directly through Antigravity CLI to list its Memory Models."
+          : "Antigravity CLI could not list its Memory Models."
+      };
     }
   );
+  if ("error" in catalog) throw new Error(catalog.error);
   const models = new Map<string, string>();
-  for (const line of stdout.trim().split(/\r?\n/)) {
+  for (const line of catalog.stdout.trim().split(/\r?\n/)) {
     const [id, label, extra] = line.split("\t");
     if (!id || !modelSlug.test(id) || !label?.trim() || extra !== undefined)
       continue;
@@ -190,6 +214,9 @@ const rejectInheritedWorkspaceCustomizations = async (cwd: string) => {
     for (const name of [
       ".git",
       ".agents",
+      ".agent",
+      "_agents",
+      "_agent",
       ".gemini",
       "AGENTS.md",
       "GEMINI.md"
@@ -282,6 +309,7 @@ const runNative = async (
         )
           throw new Error("antigravity_memory_session_changed");
         assertAntigravityMemoryProfile(options.koedHome, home);
+        options.verifyProfile?.();
         conversationId = z.uuid().parse(event.conversation_id);
         initialized = true;
         child.stdin.end(
@@ -419,6 +447,7 @@ export const runAntigravityMemoryTask = async (
   )
     throw new Error("antigravity_memory_invalid_configuration");
   options.signal?.throwIfAborted();
+  options.verifyProfile?.();
   const home = assertAntigravityMemoryProfile(options.koedHome, options.home);
   const cwd = await mkdtemp(
     path.join(await realpath(os.tmpdir()), antigravityMemoryWorkspacePrefix)
@@ -478,6 +507,7 @@ export const runAntigravityMemoryTask = async (
     if (timeoutMs <= 0) throw new Error("antigravity_memory_timed_out");
     const result = await runNative({ ...options, timeoutMs }, home, cwd);
     options.signal?.throwIfAborted();
+    options.verifyProfile?.();
     await verifyExecutionModel(home, result.conversation_id, options.model);
     const usage = result.usage;
     const total = usage

@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  antigravityAppSourceAdapter,
+  antigravitySourceIdentity
+} from "@koed-labs/shared";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { ApiRouteContext } from "../server/context.js";
@@ -34,29 +38,76 @@ const registerPayload = {
   redactedSourceLabel: "transcript.jsonl"
 };
 
-const buildApp = ({ existing = false, paused = false } = {}) => {
+const appSource = (cwd?: string, workspacePaths?: string[]) => ({
+  ...registerPayload,
+  sourceKind: antigravityAppSourceAdapter.sourceKind,
+  artifactFormat: antigravityAppSourceAdapter.artifactFormat,
+  sourceFingerprint: createHash("sha256")
+    .update(
+      antigravitySourceIdentity(
+        antigravityAppSourceAdapter,
+        externalSessionId,
+        cwd,
+        workspacePaths
+      )
+    )
+    .digest("hex"),
+  sourceSession: {
+    ...registerPayload.sourceSession,
+    sourceRuntime: antigravityAppSourceAdapter.sourceRuntime,
+    cwd,
+    metadata: workspacePaths
+      ? { antigravityAppWorkspacePaths: workspacePaths }
+      : {}
+  }
+});
+
+const buildApp = ({
+  existing = false,
+  paused = false,
+  blockedFolder,
+  source = registerPayload
+}: {
+  existing?: boolean;
+  paused?: boolean;
+  blockedFolder?: string;
+  source?: ReturnType<typeof appSource> | typeof registerPayload;
+} = {}) => {
   const repository = {
-    getConversationSourceArtifactByProviderIdentity: vi
-      .fn()
-      .mockResolvedValue(
-        existing ? { id: artifactId, sessionId, externalSessionId } : null
-      ),
+    getConversationSourceArtifactByProviderIdentity: vi.fn().mockResolvedValue(
+      existing
+        ? {
+            id: artifactId,
+            sessionId,
+            externalSessionId,
+            sourceFingerprint: source.sourceFingerprint
+          }
+        : null
+    ),
     getConversationSourceArtifact: vi.fn().mockResolvedValue({
       id: artifactId,
       sessionId,
-      sourceKind: "antigravity",
+      sourceKind: source.sourceKind,
+      sourceFingerprint: source.sourceFingerprint,
       externalSessionId
     }),
-    getCapturedSession: vi
-      .fn()
-      .mockResolvedValue({ id: sessionId, cwd: folder }),
+    getCapturedSession: vi.fn().mockResolvedValue({
+      id: sessionId,
+      cwd: source.sourceSession.cwd,
+      metadata: source.sourceSession.metadata
+    }),
     createCapturedSession: vi.fn(),
     ensureConversationSourceArtifactForCapturedSession: vi.fn()
   };
-  const resolveCapturePolicyForRequest = vi.fn().mockResolvedValue({
-    captureState: "enabled",
-    paused
-  });
+  const resolveCapturePolicyForRequest = vi.fn(
+    async (_repo, _actor, input: { projectId?: string }) => ({
+      captureState:
+        blockedFolder && input.projectId === blockedFolder
+          ? "disabled"
+          : "enabled",
+      paused
+    })
+  );
   const put = vi.fn();
   const app = Fastify();
   registerConversationSourceJournalRoutes(
@@ -77,6 +128,91 @@ const buildApp = ({ existing = false, paused = false } = {}) => {
 };
 
 describe("local Antigravity source Capture Policy", () => {
+  it("applies Conversation and global Policy to a no-Folder App Conversation", async () => {
+    const { app, repository, resolveCapturePolicyForRequest } = buildApp({
+      paused: true
+    });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        payload: appSource()
+      });
+      expect(response.statusCode).toBe(409);
+      expect(resolveCapturePolicyForRequest).toHaveBeenCalledExactlyOnceWith(
+        repository,
+        { userId: "owner" },
+        { projectId: undefined, threadId: externalSessionId }
+      );
+      expect(repository.createCapturedSession).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("blocks both registration and append when any mounted App Folder is disabled", async () => {
+    const secondary = "/projects/secondary";
+    const source = appSource(folder, [folder, secondary]);
+    const { app, repository, resolveCapturePolicyForRequest, put } = buildApp({
+      source,
+      blockedFolder: secondary
+    });
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        payload: source
+      });
+      expect(response.statusCode).toBe(409);
+      const append = await app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
+        payload: {
+          expectedProviderOffset: 0,
+          expectedProviderLine: 0,
+          sourceEndOffset: bytes.length,
+          sourceEndLine: 1,
+          plaintextDigest: digest,
+          plaintextSize: bytes.length,
+          bytesBase64: bytes.toString("base64"),
+          currentSourceLength: bytes.length
+        }
+      });
+      expect(append.statusCode).toBe(409);
+      expect(
+        resolveCapturePolicyForRequest.mock.calls.map(
+          ([, , scope]) => scope.projectId
+        )
+      ).toEqual([folder, secondary, undefined, folder, secondary]);
+      expect(repository.createCapturedSession).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      // Scope metadata remains bound to the registered journal identity.
+      repository.getCapturedSession.mockResolvedValueOnce({
+        id: sessionId,
+        cwd: folder,
+        metadata: {}
+      });
+      const mismatched = await app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
+        payload: {
+          expectedProviderOffset: 0,
+          expectedProviderLine: 0,
+          sourceEndOffset: bytes.length,
+          sourceEndLine: 1,
+          plaintextDigest: digest,
+          plaintextSize: bytes.length,
+          bytesBase64: bytes.toString("base64"),
+          currentSourceLength: bytes.length
+        }
+      });
+      expect(mismatched.statusCode).toBe(409);
+      expect(put).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("blocks registration and append for a paused Folder", async () => {
     const { app, repository, resolveCapturePolicyForRequest, put } = buildApp({
       paused: true

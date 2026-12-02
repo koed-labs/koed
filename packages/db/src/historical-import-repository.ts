@@ -1188,7 +1188,9 @@ const createSourceRecord = (
         and artifact.lifecycle = 'active'
         and (($4 = 'codex' and artifact.source_kind = 'codex')
           or ($4 = 'claude' and artifact.source_kind = 'claude-code')
-          or ($4 = 'pi' and artifact.source_kind = 'pi'))
+          or ($4 = 'pi' and artifact.source_kind = 'pi')
+          or ($4 = 'antigravity' and artifact.source_kind = 'antigravity')
+          or ($4 = 'antigravity-app' and artifact.source_kind = 'antigravity-app'))
        where run.id = $2 and run.owner_user_id = $1
          and run.state in ('discovered', 'eligible', 'queued', 'importing', 'paused')
        on conflict (owner_user_id, artifact_id)

@@ -554,6 +554,88 @@ describe("V1Settings", () => {
   };
 
   it.each([
+    [
+      false,
+      "Allow Historical Import",
+      "Allow import",
+      "enable_antigravity_history"
+    ],
+    [
+      true,
+      "Withdraw Historical Import access",
+      "Withdraw access",
+      "disable_antigravity_history"
+    ]
+  ])(
+    "changes Antigravity CLI History only after confirmation (previously authorized=%s)",
+    async (authorized, label, confirm, command) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: { captureConnected: true, historyAuthorized: authorized }
+          }
+        } as never
+      };
+      await render("ai");
+      const choose = async () => {
+        await clickButton("Antigravity CLI actions");
+        await act(async () =>
+          [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+            .find((item) => item.textContent === label)!
+            .click()
+        );
+      };
+      await choose();
+      await clickButton("Cancel");
+      expect(run).not.toHaveBeenCalled();
+      await choose();
+      expect(run).not.toHaveBeenCalled();
+      await clickButton(confirm);
+      expect(run).toHaveBeenCalledExactlyOnceWith(command, {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it("provides a native Antigravity sign-in command for an explicitly selected private profile", async () => {
+    const writeText = vi.fn(async () => {});
+    window.koedDesktop = { invoke: vi.fn(), clipboard: { writeText } } as never;
+    snapshot = {
+      ...snapshot,
+      status: {
+        antigravity: {
+          configured: true,
+          detected: true,
+          state: "healthy",
+          details: { captureConnected: true }
+        }
+      } as never
+    };
+    run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
+    await render("ai");
+    await clickButton("Antigravity CLI actions");
+    await act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .find(
+          (item) => item.textContent === "Set up private Memory Model profile"
+        )!
+        .click()
+    );
+    expect(run).not.toHaveBeenCalled();
+    await clickButton("Use private profile");
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      "enable_antigravity_memory_profile",
+      { operatorConsented: true }
+    );
+    await clickButton("Copy sign-in command");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+  });
+
+  it.each([
     ["claude", "claudeCode", "Claude Code", "consent"],
     ["pi", "pi", "Pi", "consent"],
     ["codex", "codex", "Codex", "hook"],
