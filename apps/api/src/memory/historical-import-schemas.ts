@@ -80,6 +80,7 @@ export const createHistoricalImportSourceSchema = z
     runId: z.string().uuid(),
     artifactId: z.string().uuid(),
     aiClient: z.enum(["codex", "claude", "pi"]),
+    maxFrontierOffset: boundedOffset.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
     sourceEventTo: z.string().datetime({ offset: true }).optional(),
     discoveredRecordCount: boundedCounter.optional(),

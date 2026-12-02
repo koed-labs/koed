@@ -481,6 +481,264 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 
+  it.each([
+    ["historical import", false, {}, true],
+    ["live capture first", true, {}, true],
+    ["whole seconds", false, { timestamp: "2026-08-01T10:20:30Z" }, true],
+    [
+      "offset timestamp",
+      false,
+      { timestamp: "2026-08-01T06:20:30-04:00" },
+      true
+    ],
+    ["impossible date", false, { timestamp: "2026-02-30T10:20:30Z" }, false],
+    ["different instant", false, { timestamp: "2026-08-01T10:20:31Z" }, false],
+    ["different session", false, { sessionId: randomUUID() }, false],
+    ["subagent", false, { agentId: "delegated-agent" }, false],
+    ["parent agent", false, { parentAgentId: "parent-agent" }, false],
+    ["non-root record", false, { parentUuid: "prior-turn" }, false]
+  ] as const)(
+    "uses committed Claude start evidence (%s)",
+    async (_name, capturedLiveFirst, rawStart, eligible) => {
+      const repo = createMemorySourceRepository(pool, options);
+      const actor = {
+        userId: (
+          await repo.createUser({ email: `${randomUUID()}@example.test` })
+        ).id
+      };
+      const externalSessionId = randomUUID();
+      const nativeStart = "2026-08-01T10:20:30.000Z";
+      const importedAt = "2026-08-06T00:00:00.000Z";
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: "claude-code",
+        cwd: portable.root,
+        repositoryIdentity: {
+          ...unresolved,
+          root: null,
+          branch: null,
+          reason: "probe_ambiguous",
+          checkoutId: null,
+          originatingDeviceId: "historical_unknown_device"
+        }
+      });
+      const artifactId = (
+        await pool.query<{ id: string }>(
+          `insert into conversation_source_artifacts
+        (owner_user_id,session_id,logical_source_id,source_generation_id,replica_role,source_kind,
+         source_runtime,external_session_id,source_fingerprint,artifact_format,artifact_format_version,
+         source_adapter_version,live_start_offset,live_start_line,current_source_length,source_created_at,
+         storage_provider,storage_prefix,origin_deployment_id,origin_device_id,origin_key_id,origin_public_key,redacted_source_label)
+        values($1,$2,$3,$4,'origin_local','claude-code','claude-code',$5,repeat('a',64),'claude_session_jsonl',1,
+          'claude-code-transcript-v1',100,6,100,$6,'test',$4::uuid::text,'deployment','device','test-key',repeat('a',43),'session') returning id`,
+          [
+            actor.userId,
+            session.id,
+            randomUUID(),
+            randomUUID(),
+            externalSessionId,
+            importedAt
+          ]
+        )
+      ).rows[0]!.id;
+      const run = await repo.createHistoricalImportRun(actor);
+      const importSourceId = (
+        await pool.query<{ id: string }>(
+          `insert into historical_import_sources(run_id,owner_user_id,artifact_id,ai_client,raw_ingested_record_count)
+         values($1,$2,$3,'claude',2) returning id`,
+          [run.id, actor.userId, artifactId]
+        )
+      ).rows[0]!.id;
+      const userItem = (line: number, timestamp: string) => {
+        const uuid = randomUUID();
+        return {
+          sessionId: session.id,
+          sourceKind: "claude-code",
+          sourceAdapterVersion: "claude-code-transcript-v1",
+          sourceTransport: "historical_import",
+          externalSessionId,
+          externalItemId: `main:${uuid}:0`,
+          sourceRecordType: "session_message",
+          sourceEventType: "user_message",
+          sourceLineNumber: line,
+          sourceSequence: line * 1_000,
+          eventTime: timestamp,
+          importObservedAt: importedAt,
+          rawJson: {
+            sourceRecord: {
+              type: "user",
+              sessionId: externalSessionId,
+              cwd: portable.root,
+              uuid,
+              parentUuid: null,
+              isSidechain: false,
+              origin: { kind: "human" },
+              message: { role: "user", content: "Original prompt" },
+              timestamp
+            }
+          },
+          metadata: {
+            historicalImportSourceId: importSourceId,
+            conversationSourceArtifactId: artifactId
+          },
+          sourceHash: randomUUID(),
+          idempotencyKey: randomUUID()
+        } as const;
+      };
+      const firstUserItem = userItem(4, nativeStart);
+      const historicalStart = {
+        ...firstUserItem,
+        rawJson: {
+          sourceRecord: {
+            ...firstUserItem.rawJson.sourceRecord,
+            ...rawStart
+          }
+        }
+      };
+      if (capturedLiveFirst) {
+        await repo.createMemoryEvent(actor, {
+          sessionId: session.id,
+          projectId: "live-first",
+          actor: "user",
+          visibility: "personal",
+          eventType: "captured",
+          rawEventType: "user_message",
+          content: "Original prompt",
+          idempotencyKey: randomUUID()
+        });
+        await repo.createConversationItems(actor, {
+          items: [
+            {
+              ...firstUserItem,
+              sourceTransport: "transcript",
+              importObservedAt: undefined,
+              metadata: {}
+            }
+          ]
+        });
+      }
+      const [item] = await repo.createConversationItems(actor, {
+        items: [historicalStart, userItem(5, "2026-08-02T11:00:00.000Z")]
+      });
+      expect(item?.sourceTransport).toBe(
+        capturedLiveFirst ? "transcript" : "historical_import"
+      );
+      const evidence = async () =>
+        (
+          await repo.getPersonalFolderHintEvidence(actor, {
+            sessionIds: [session.id]
+          })
+        ).evidence[0];
+      expect(await evidence()).toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+      const inventoryThread = async () =>
+        (
+          await repo.listLcmGraphThreads(actor, {
+            groupBySession: true,
+            inventoryOrder: true
+          })
+        )
+          .flatMap((project) => project.threads)
+          .find((thread) => thread.sessionId === session.id);
+      if (capturedLiveFirst) {
+        const thread = await inventoryThread();
+        expect(thread?.eventCount).toBe(1);
+        expect(thread?.historicalEvidenceRevision).toBeUndefined();
+      }
+
+      await pool.query(
+        `insert into conversation_source_consumer_cursors(artifact_id, consumer_kind, source_line, source_offset)
+       values ($1, 'canonical_historical', 6, 100)`,
+        [artifactId]
+      );
+      if (capturedLiveFirst)
+        expect(await inventoryThread()).toMatchObject({
+          eventCount: 1,
+          historicalEvidenceRevision: 6
+        });
+      if (!eligible) {
+        expect(await evidence()).toMatchObject({
+          firstConversationAt: null,
+          gitInferenceEligibility: false
+        });
+        return;
+      }
+      const basis = {
+        artifactId,
+        importSourceId,
+        deploymentId: "deployment",
+        deviceId: "device",
+        startedAt: "2026-08-01T10:20:30.000000Z"
+      };
+      expect(await evidence()).toMatchObject({
+        firstConversationAt: nativeStart,
+        gitInferenceEligibility: true,
+        recordingDeviceProvenance: "assumed-local-import",
+        importAuthority: basis
+      });
+      await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        repositoryIdentity: portable
+      });
+      const project = await repo.createNamedPersonalProject(actor, {
+        name: "Claude Project"
+      });
+      await repo.addPersonalProjectRepositoryRule(actor, project.projectId, {
+        expectedVersion: project.version,
+        repository: portable
+      });
+      const preview = (
+        await repo.previewPersonalSourceCorrection(actor, session.id, {
+          axis: "git",
+          action: "set",
+          expectedVersion: 1,
+          repository: portable,
+          inferenceIntent: "assumed-local-import",
+          localImportBasis: basis
+        })
+      ).preview;
+
+      await pool.query(
+        "update conversation_items set personal_deleted_at=now() where id=$1",
+        [item!.id]
+      );
+      expect(await evidence()).toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+      await expect(
+        repo.applyPersonalSourceCorrection(
+          actor,
+          session.id,
+          preview.reviewId,
+          {
+            expectedVersion: 1
+          }
+        )
+      ).rejects.toMatchObject({ statusCode: 409 });
+
+      await pool.query(
+        "update conversation_items set personal_deleted_at=null where id=$1",
+        [item!.id]
+      );
+      await repo.applyPersonalSourceCorrection(
+        actor,
+        session.id,
+        preview.reviewId,
+        {
+          expectedVersion: 1
+        }
+      );
+      expect(await evidence()).toMatchObject({
+        gitAnchorKnown: true,
+        gitInferenceEligibility: false,
+        gitRevision: 2
+      });
+    }
+  );
+
   it("reports known Git Anchors from effective identity without invalidating a mixed batch", async () => {
     const repo = createMemorySourceRepository(pool, options);
     const actor = {

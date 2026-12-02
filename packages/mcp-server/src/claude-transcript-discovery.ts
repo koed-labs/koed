@@ -3,8 +3,9 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { text } from "node:stream/consumers";
 
-import { completeTranscriptBoundary } from "./codex-transcript-journal.js";
+import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 import type { ClaudeWatcherState } from "./claude-transcript-types.js";
 
@@ -13,10 +14,57 @@ const componentCursorKey = (sessionId: string, componentId: string): string =>
 
 export interface ClaudeTranscriptIndex {
   timestamps: Map<string, string>;
+  hasUnterminatedTail: boolean;
+  pendingMessageId: string | null;
   activationOffset: number;
   activationLine: number;
   activationTimestamp: string | null;
   lineCount: number;
+}
+
+const readPendingMessageId = async (
+  transcriptPath: string,
+  completeBoundary: number,
+  sourceLength: number
+): Promise<string | null> => {
+  if (completeBoundary >= sourceLength) return null;
+  const tail = await text(
+    createReadStream(transcriptPath, {
+      start: completeBoundary,
+      end: sourceLength - 1
+    })
+  );
+  try {
+    const entry = JSON.parse(tail) as { uuid?: unknown } | null;
+    return typeof entry?.uuid === "string" ? entry.uuid : null;
+  } catch {
+    return null;
+  }
+};
+
+async function* readCompleteTranscriptRecords(
+  transcriptPath: string,
+  completeBoundary: number
+): AsyncGenerator<Buffer> {
+  const input = createReadStream(transcriptPath, { end: completeBoundary - 1 });
+  let previousChunks: Buffer[] = [];
+  for await (const data of input) {
+    const chunk = data as Buffer;
+    let start = 0;
+    for (
+      let newline = chunk.indexOf(0x0a);
+      newline !== -1;
+      newline = chunk.indexOf(0x0a, start)
+    ) {
+      const suffix = chunk.subarray(start, newline + 1);
+      yield previousChunks.length > 0
+        ? Buffer.concat([...previousChunks, suffix])
+        : suffix;
+      previousChunks = [];
+      start = newline + 1;
+    }
+    if (start < chunk.length) previousChunks.push(chunk.subarray(start));
+  }
 }
 
 export const transcriptIndex = async (
@@ -29,22 +77,33 @@ export const transcriptIndex = async (
   let activationLine = -1;
   let byteOffset = 0;
   let lineNumber = 0;
-  const completeBoundary = completeTranscriptBoundary(transcriptPath);
+  const sourceLength = (await stat(transcriptPath)).size;
+  const completeBoundary = newlineTerminatedTranscriptBoundary(
+    transcriptPath,
+    sourceLength
+  );
+  const hasUnterminatedTail = completeBoundary < sourceLength;
+  const pendingMessageId = await readPendingMessageId(
+    transcriptPath,
+    completeBoundary,
+    sourceLength
+  );
   if (completeBoundary === 0) {
     return {
       timestamps,
+      hasUnterminatedTail,
+      pendingMessageId,
       activationOffset: 0,
       activationLine: 0,
       activationTimestamp: null,
       lineCount: 0
     };
   }
-  const input = createReadStream(transcriptPath, {
-    encoding: "utf8",
-    end: completeBoundary - 1
-  });
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
-  for await (const line of lines) {
+  for await (const bytes of readCompleteTranscriptRecords(
+    transcriptPath,
+    completeBoundary
+  )) {
+    const line = bytes.toString("utf8");
     if (!line.trim()) {
       throw new Error("Claude transcript contains an empty complete record");
     }
@@ -65,11 +124,16 @@ export const transcriptIndex = async (
     } catch {
       throw new Error("Claude transcript contains a malformed complete record");
     }
-    byteOffset += Buffer.byteLength(line, "utf8") + 1;
+    byteOffset += bytes.length;
     lineNumber += 1;
+  }
+  if (byteOffset !== completeBoundary) {
+    throw new Error("claude_transcript_short_read");
   }
   return {
     timestamps,
+    hasUnterminatedTail,
+    pendingMessageId,
     activationOffset: Math.max(0, activationOffset),
     activationLine: Math.max(0, activationLine),
     activationTimestamp:
@@ -99,7 +163,7 @@ export const readClaudeTranscriptIdentity = async (
   ) {
     return null;
   }
-  const completeBoundary = completeTranscriptBoundary(transcriptPath);
+  const completeBoundary = newlineTerminatedTranscriptBoundary(transcriptPath);
   if (completeBoundary === 0) return null;
   const input = createReadStream(transcriptPath, {
     encoding: "utf8",

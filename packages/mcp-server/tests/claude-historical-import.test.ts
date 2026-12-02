@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import {
@@ -7,6 +10,7 @@ import {
   importSelectedClaudeHistory
 } from "../src/claude-historical-import.js";
 import { parseClaudeHistoricalImportBytes } from "../src/claude-transcript-parser.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 
 const watcherMocks = vi.hoisted(() => ({
   discover: vi.fn(),
@@ -19,6 +23,104 @@ vi.mock("../src/claude-transcript-watcher.js", () => ({
 }));
 
 describe("Claude historical import", () => {
+  it("skips a later artifact boundary and continues with the next Conversation", async () => {
+    const koedHome = await mkdtemp(
+      path.join(tmpdir(), "koed-claude-conflict-")
+    );
+    const now = new Date("2026-08-17T12:00:00.000Z");
+    const candidates = ["conflict", "next"].map((sourceSessionId, index) => ({
+      sourceSessionId,
+      transcriptPath: `/private/${sourceSessionId}.jsonl`,
+      cwd: "/work/project",
+      latestActivityAt: new Date(now.getTime() - index * 1000).toISOString(),
+      frontierOffset: 100,
+      frontierLine: 1
+    }));
+    watcherMocks.discover
+      .mockResolvedValueOnce([candidates[0]])
+      .mockResolvedValueOnce([candidates[1]]);
+    watcherMocks.register
+      .mockResolvedValueOnce([
+        {
+          id: "conflict-artifact",
+          sourceComponentId: "main",
+          providerCursorOffset: 200,
+          registrationFrontierOffset: 200,
+          registrationFailureReason: "claude_historical_frontier_conflict"
+        }
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: "next-artifact",
+          sourceComponentId: "main",
+          providerCursorOffset: 100,
+          registrationFrontierOffset: 100
+        }
+      ]);
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: {
+          visibility: "personal",
+          captureState: "enabled",
+          paused: false
+        }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupHistoricalImportSource: async (artifactId: string) => {
+        if (artifactId === "conflict-artifact")
+          throw new MemoryApiError("not found", { status: 404 });
+        return {
+          source: { id: "next-source", runId: "run", state: "completed" }
+        };
+      },
+      transitionHistoricalImportRun: async () => ({ run: { id: "run" } }),
+      lookupConversationSourceArtifact: vi.fn(
+        async ({ externalSessionId }: { externalSessionId: string }) => {
+          if (externalSessionId === "next")
+            throw new MemoryApiError("not found", { status: 404 });
+          return {
+            artifact: {
+              id: "conflict-artifact",
+              liveStartOffset: 200,
+              liveStartLine: 2
+            }
+          };
+        }
+      )
+    } as unknown as MemoryApiClient;
+    const onError = vi.fn();
+    const adapter = createClaudeHistoricalProviderAdapter({ client, env: {} });
+    const coordinator = startHistoricalIngestionCoordinator({
+      adapter: { ...adapter, discoverCandidates: undefined },
+      koedHome,
+      now: () => now,
+      retryMs: 60_000,
+      onError
+    });
+    try {
+      coordinator.offerCandidates(candidates);
+      await vi.waitFor(() =>
+        expect(watcherMocks.register).toHaveBeenCalledWith(
+          client,
+          expect.objectContaining({ sourceSessionId: "next" }),
+          expect.anything(),
+          expect.anything()
+        )
+      );
+      expect(coordinator.selectionFor("conflict")?.terminalState).toBe(
+        "skipped"
+      );
+      expect(coordinator.selectionFor("next")?.terminalState).toBe("completed");
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        "claude_historical_frontier_conflict"
+      );
+    } finally {
+      await coordinator.stop();
+      await rm(koedHome, { recursive: true, force: true });
+      watcherMocks.register.mockClear();
+    }
+  });
+
   it("uses the frozen component frontier and yields while journaling is incomplete", async () => {
     const sourceSessionId = randomUUID();
     const artifactId = randomUUID();
@@ -918,7 +1020,8 @@ describe("Claude historical import", () => {
       const skip = {
         sourceId: mainSourceId,
         expectedState: "failed",
-        state: "skipped"
+        state: "skipped",
+        failureReason
       };
       expect(transitions).toEqual([
         {
@@ -1176,6 +1279,76 @@ describe("Claude historical import", () => {
   });
   const itemsOf = (batch: Record<string, unknown> | undefined) =>
     (batch?.items ?? []) as Array<Record<string, unknown>>;
+
+  it.each([
+    { label: "shared item batch", padding: 0, kinds: ["items"] },
+    {
+      label: "standalone item batch",
+      padding: 600_000,
+      kinds: ["items", "items", "items"]
+    },
+    {
+      label: "journal range",
+      padding: 3_600_000,
+      kinds: ["items", "journal_range", "items"]
+    }
+  ])(
+    "advances past a raw-only API request blob in a $label",
+    async ({ padding, kinds }) => {
+      const turnId = randomUUID();
+      const prompt = "Check the import";
+      const api = journalApi({
+        records: [
+          userRecord(turnId, [{ type: "text", text: prompt }]),
+          {
+            type: "api-request-blob",
+            hash: "request-1",
+            message: {
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                { type: "text", text: "Tool loaded." },
+                { type: "tool_result", content: "x".repeat(padding) }
+              ]
+            }
+          },
+          assistantRecord("Import checked")
+        ]
+      });
+
+      const result = await importClaudeHistoricalSource({
+        client: api.client,
+        source: api.source()
+      });
+
+      expect(result).toMatchObject({
+        batchCount: kinds.length,
+        itemCount: 2,
+        exhausted: true
+      });
+      expect(api.batches.map((batch) => batch.kind ?? "items")).toEqual(kinds);
+      expect(api.batches.flatMap(itemsOf)).toMatchObject([
+        {
+          sourceEventType: "user_message",
+          rawText: prompt,
+          eventTime: "2026-08-11T12:00:01.000Z",
+          sourceLineNumber: 0
+        },
+        {
+          sourceEventType: "agent_message",
+          rawJson: { contentBlock: "Import checked" },
+          externalTurnId: turnId,
+          eventTime: "2026-08-11T12:00:02.000Z",
+          sourceLineNumber: 2
+        }
+      ]);
+      expect(api.source()).toMatchObject({
+        historicalCursorOffset: api.lineEnd(2),
+        historicalCursorLine: 3,
+        historicalCursorParserState: { currentTurnId: turnId }
+      });
+    }
+  );
 
   it("commits a record too large to upload by journal range, one batch per pass", async () => {
     const pastedImageTurn = randomUUID();

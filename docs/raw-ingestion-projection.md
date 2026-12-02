@@ -283,29 +283,34 @@ progress. A headless remote runtime never connects a client when it starts;
 its descriptor alone does not restart capture after a removal. Stopping keeps the coordinator's
 state, so a client that is connected again resumes its frozen cohort.
 
-The first successful bounded full discovery cycle establishes activation and
-freezes an automatic-history cohort for each connected supported AI Client.
-Codex, Claude Code, and Pi each discover their own source-of-truth transcripts;
-the provider-neutral coordinators select Conversations by latest source
-activity in the inclusive previous 30 days, cap each provider cohort at the
-newest 50, and process selected pre-frontier ranges in chronological order. A
-Conversation that began earlier remains eligible when its latest activity is
-inside the window. Transient discovery failures retry without freezing an
-incomplete cohort. After restart, an incomplete frozen cohort rediscovers local
-source descriptors only to rehydrate its already selected Conversation IDs;
-rediscovery cannot add candidates or expand persisted frontiers. On shutdown,
-the coordinator waits for an active ingestion pass but not outstanding
-discovery; late discovery results and errors are ignored and no retry is
-scheduled. If a live watcher registered the artifact before automatic discovery, its earlier
-immutable activation frontier narrows the frozen selection and remains
-authoritative. Provider-local
-cursor state and run completion are isolated under `KOED_HOME`, so one
-unavailable AI Client does not block another. Raw producer operations share one
-runtime lease across providers even though their discovery and durable retry
-state remain independent. Each lease may append only one configured complete
-Conversation Source Journal page before yielding; a single complete source
-record may exceed the target page size up to the source-record ceiling. These
-product bounds are fixed, not silently expanded by configuration.
+On first activation, Koed selects up to 50 Conversations for each connected AI
+Client. The selection covers Conversations active in the previous 30 days. It
+includes Conversations active exactly 30 days earlier. For Claude Code and Pi,
+Koed reads the main transcript from the end to find the last complete record
+with a valid timestamp. A record must end with a newline to count toward
+activity or enter the saved import range. Koed skips Claude Code
+`api-request-blob` records when it looks for that timestamp.
+
+Koed retries temporary discovery failures before it saves the selection for
+each AI Client. On restart, Koed keeps the same Conversation IDs and import
+limits. On shutdown, Koed waits for the active import pass to finish. It
+discards any discovery results that arrive after shutdown starts. Each AI
+Client keeps its import progress under `KOED_HOME`.
+
+At startup, when one AI Client is ready to import, Koed gives the others up to
+one second to finish discovery. This includes saved imports that need to find
+their transcripts after a restart. After each batch, Koed picks the most recent
+Conversation that is ready across all AI Clients. Codex subagents use their
+parent Conversation's activity time for this order. An AI Client that needs to
+retry leaves the other clients free to import.
+
+Koed appends up to one page of records to the Conversation Source Journal
+before it picks the next batch. A single record can exceed the page size up to
+the limit for one source record. For pending historical work, Projection
+uses the first import time for each Conversation. That time still sets the
+order after Projection processes the first page. Within a Conversation,
+Projection orders turns by timestamp. When turns share a timestamp,
+Projection uses their recorded sequence.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a
@@ -313,14 +318,20 @@ path-free boundary for its main and auxiliary components; Codex and Pi persist
 their primary boundary. Whichever producer wins registration writes one
 artifact with journal start zero and an immutable `live_start_offset`. If the
 watcher registered first and the transcript advanced before discovery, the
-coordinator narrows its selection to that earlier artifact boundary. A later
-artifact boundary than the frozen selection remains a conflict because it
-would classify post-selection bytes as history. The coordinator skips that
-Conversation and logs the conflict code instead of retrying it on every pass,
-so it cannot hold back newer selections. This closes the old gap where
-an unchanged baseline source existed only in watcher-local state. Local source
-paths remain transient discovery inputs and do not enter the coordinator's
-durable state or canonical identity. Unselected baseline sources retain the
+coordinator narrows its selection to that earlier artifact boundary. If the
+artifact boundary comes after the saved import boundary, the coordinator skips
+that Conversation and logs a conflict. This keeps newer records out of
+historical import and lets the next Conversation proceed. If a saved Claude
+Code or Pi range ends within a record, Koed uses the previous complete record
+before it registers the source. If the source already has an invalid boundary,
+Koed skips it and logs the reason. When Pi resumes a registered import, Koed
+checks the last byte of the saved range in the journal. If that byte is inside
+a record, Koed saves the skip reason for that source. After a restart, Koed can
+find the Pi source even if the local state lacks its artifact ID. For a
+registered Claude Code source with an invalid boundary, Koed saves the skip
+before it moves to the next source. Koed uses local paths
+to find the transcripts. It saves the selection and the source identity without
+those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex
 watcher also keeps each deferred frontier per Conversation, so growth still
 registers from that frontier after Codex replaces a plain transcript with its
@@ -333,6 +344,12 @@ complete record. Post-frontier ranges, including restart recovery, advance the
 durable `canonical_live` cursor independently while selected pre-frontier bytes
 advance `canonical_historical`. History can therefore be paused, skipped,
 retried, or incomplete without delaying live append capture.
+
+The Claude Code watcher processes complete records and saves its progress.
+If the final record ends mid-write or lacks a newline, the watcher keeps any
+turn or session end signal until that record is complete.
+When capture starts within a transcript, Koed counts every byte in each line
+ending so that the boundary falls between records.
 
 The automatic historical coordinator for each AI Client keeps its selection in
 `KOED_HOME/state/<client>-historical-ingestion.json`, with a `progress` record
@@ -675,12 +692,13 @@ verified journal segment (`kind: "journal_range"`), for records the Local AI
 Runtime cannot send as a batch. The API reads the range from the Conversation
 Source Artifact, builds the raw records with that AI Client's parser, and
 commits them with the parser state, counters, and historical checkpoint in the
-one batch transaction. A Claude Code or Pi range covers exactly one record. A
-Codex range covers the records that resolve together and carries their thread
-kind. It also carries the assistant message preference when a response item
-outside the range, which the importer's parser still holds back, decided how
-the assistant events in the range are stored. Anything else is rejected without
-a write.
+one batch transaction. A Claude Code or Pi range covers exactly one record.
+For a Claude Code `api-request-blob` range, the API advances the checkpoint and
+leaves the record in the journal. The API creates zero Conversation Items for
+that record. A Codex range covers the records that resolve together and carries
+their thread kind. It also carries the assistant message preference when a
+response item outside the range affects how the API stores assistant events.
+The API rejects other ranges before it writes any data.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only

@@ -137,7 +137,7 @@ export const startClaudeTranscriptWatcher = (
   const scan = (discover: boolean): Promise<void> => {
     discoverPending ||= discover;
     if (running) return running;
-    let failed = false;
+    let needsRetry = false;
     running = (async () => {
       do {
         const includeDiscovery = discoverPending;
@@ -179,16 +179,21 @@ export const startClaudeTranscriptWatcher = (
         }
         for (const pending of signalled) {
           try {
-            await processClaudeTranscriptSignal(
+            const result = await processClaudeTranscriptSignal(
               client,
               state,
               pending.signal,
               env
             );
             persistState(env, state);
+            if (result === "waiting") {
+              needsRetry = true;
+              retryNeedsDiscovery ||= pending.target === undefined;
+              continue;
+            }
             if (pending.target) unlinkSync(pending.target);
           } catch (error) {
-            failed = true;
+            needsRetry = true;
             retryNeedsDiscovery ||= pending.target === undefined;
             console.error(
               `Claude transcript capture failed: ${
@@ -200,7 +205,7 @@ export const startClaudeTranscriptWatcher = (
       } while (discoverPending);
     })().finally(() => {
       running = null;
-      if (failed) {
+      if (needsRetry) {
         scheduleRetry();
       } else {
         retryAttempt = 0;

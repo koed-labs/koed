@@ -46,10 +46,27 @@ place in the cap. A Conversation's activity is the latest activity of any of its
 threads. A subagent whose parent thread is not a candidate counts as its own
 Conversation.
 
+When Koed resumes a saved import, it keeps the saved set of Conversations and
+uses the recorded activity of their threads to set the order.
+
 The watcher finishes its first discovery sweep before freezing the selection.
 This lets Koed find parents and subagents whose transcripts are older than
 30 days but belong to a recently active Conversation. Live capture activates
 after the sweep.
+
+You can continue a Codex Conversation while Koed imports its history. If live
+capture is active, Koed captures new records from the Conversation while it
+imports the earlier records.
+
+When Koed resumes an import, it uses the saved Conversation Source Journal if
+it contains the full range. Koed skips the import if the journal's registered
+cutoff comes after the saved selection. If Koed needs more records, it resumes
+from the last saved record in the original transcript.
+If the next record is incomplete, other AI Clients can import while Codex
+waits for a complete record.
+If Codex replaces the transcript during recovery, Koed checks the original
+journal again. If that journal still lacks records from the saved range, Koed
+keeps the records it saved and continues with the next Conversation.
 
 If the API rejects a batch as too large, Koed retries with a smaller batch at a
 boundary the parser has resolved. If the smallest batch is still too large,
