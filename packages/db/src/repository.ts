@@ -1,4 +1,8 @@
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
+import {
+  antigravityTurnCompletionSql,
+  isAntigravityTurnCompletion
+} from "./antigravity-turn-completion.js";
 import { personalSharingToolMetadata } from "./personal-sharing-tool-metadata.js";
 import {
   personalOwnerIdSchema,
@@ -1429,6 +1433,7 @@ const classifyConversationItemProjection = (
 };
 
 const conversationItemTurnCompleteSealReason = (row: {
+  source_kind: string;
   source_adapter_version?: string;
   source_transport?: string;
   source_event_type: string | null;
@@ -1452,6 +1457,7 @@ const conversationItemTurnCompleteSealReason = (row: {
     (row.source_adapter_version === "pi-session-v1" &&
       stringField(row.metadata ?? {}, "semanticControl") ===
         "turn_completed") ||
+    isAntigravityTurnCompletion(row) ||
     (row.source_transport === "pds_relay" &&
       ["pds_session_closed", "pds_turn_completed"].includes(
         row.source_event_type ?? ""
@@ -1499,6 +1505,8 @@ const turnCompleteSignalSql = (alias: string): string => `
     or
     (${alias}.source_adapter_version = 'pi-session-v1'
       and coalesce(${alias}.metadata ->> 'semanticControl' = 'turn_completed', false))
+    or
+    ${antigravityTurnCompletionSql(alias)}
     or
     (${alias}.source_transport = 'pds_relay'
       and ${alias}.source_event_type in ('pds_session_closed', 'pds_turn_completed'))

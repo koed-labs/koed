@@ -1,10 +1,7 @@
 import { preparePersonalSourceContextSnapshot } from "./personal-source-context-export.js";
 import {
-  antigravitySourceAdapters,
-  antigravityTurnCompletionEvent,
   canonicalizePdsJson,
   encodePdsPersonalSourceContextSnapshot,
-  findAntigravitySourceAdapter,
   type PersonalSourceContextSnapshot
 } from "@koed-labs/shared";
 import { lockPersonalSourceContextOwner } from "./personal-source-binding-state.js";
@@ -41,6 +38,10 @@ import {
 } from "./conversation-item-repository.js";
 import type { ConversationItemInput } from "./types.js";
 import { invalidateDerivedMemoryForMemoryEvents } from "./derived-memory-invalidation.js";
+import {
+  antigravityTurnCompletionSql,
+  isAntigravityTurnCompletion
+} from "./antigravity-turn-completion.js";
 
 export type PdsMaterializationState =
   | "pending"
@@ -2707,19 +2708,12 @@ export interface PdsCheckpointPublicationInput {
   }>;
 }
 
-const antigravityCompletionSources = antigravitySourceAdapters
-  .map(
-    ({ sourceKind, sourceAdapterVersion }) =>
-      `(ci.source_kind='${sourceKind}' and ci.source_adapter_version='${sourceAdapterVersion}')`
-  )
-  .join(" or ");
 const pdsCompletionSql = `
   (ci.source_adapter_version='pi-session-v1' and ci.metadata->>'semanticControl'='turn_completed')
   or (ci.source_adapter_version='codex-transcript-v1' and ci.source_event_type in ('task_complete','turn_aborted'))
   or (ci.source_adapter_version='codex-app-server-conversation-v1' and ci.source_event_type='turn/completed')
   or (ci.source_adapter_version='claude-code-hook-signal-v1' and ci.source_event_type='turn_completed')
-  or (ci.source_event_type='${antigravityTurnCompletionEvent}'
-    and ci.metadata->>'semanticControl'='turn_completed' and (${antigravityCompletionSources}))`;
+  or ${antigravityTurnCompletionSql("ci")}`;
 
 const pdsItemCompletesTurn = (item: {
   raw_json: unknown;
@@ -2728,12 +2722,8 @@ const pdsItemCompletesTurn = (item: {
   source_kind: string;
   metadata: unknown;
 }): boolean => {
-  const antigravity = findAntigravitySourceAdapter(item.source_kind);
   return (
-    (antigravity !== undefined &&
-      item.source_adapter_version === antigravity.sourceAdapterVersion &&
-      item.source_event_type === antigravityTurnCompletionEvent &&
-      asRecord(item.metadata).semanticControl === "turn_completed") ||
+    isAntigravityTurnCompletion(item) ||
     (item.source_adapter_version === "pi-session-v1" &&
       asRecord(item.metadata).semanticControl === "turn_completed") ||
     (item.source_adapter_version === "codex-transcript-v1" &&

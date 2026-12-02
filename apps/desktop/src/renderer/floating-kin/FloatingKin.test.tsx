@@ -276,6 +276,8 @@ describe("Floating Kin", () => {
   it.each([
     ["Codex", "codex", "2026-11-18T12:00:17.000Z"],
     ["Claude Code", "claude-code", "2026-11-18T12:00:17.000Z"],
+    ["Antigravity App", "antigravity-app", undefined],
+    ["Antigravity CLI", "antigravity-cli", undefined],
     ["Pi", "pi", "2026-11-18T12:00:12.000Z"],
     ["Pi", "pi", undefined]
   ] as const)(
@@ -434,7 +436,9 @@ describe("Floating Kin", () => {
     expect(mount.textContent).toContain("Loading captured context…");
     await click("Summarize conversation");
     const status = mount.querySelector('[role="dialog"] [role="status"]')!;
-    expect(status.textContent).toContain("require a ready Codex or Pi");
+    expect(status.textContent).toContain(
+      "require a ready Codex, Pi or Antigravity CLI assignment"
+    );
     expect(status.classList.contains("fk-visually-hidden")).toBe(false);
   });
 

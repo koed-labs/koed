@@ -111,7 +111,12 @@ async function resolveAssignment(
         reasoningEffort,
         timeoutMs
       } = setting;
-      if (provider !== "codex" && provider !== "claude" && provider !== "pi")
+      if (
+        provider !== "codex" &&
+        provider !== "claude" &&
+        provider !== "pi" &&
+        provider !== "antigravity"
+      )
         return null;
       const instance = resolveConfiguredLocalAiClientInstance({
         instanceId: aiClientInstanceId,
@@ -204,7 +209,12 @@ async function synthesize(
       sources[0]!.occurredAt
     ),
     truncated: evidence.truncated,
-    client: config.provider === "claude" ? "claude-code" : config.provider,
+    client:
+      config.provider === "claude"
+        ? "claude-code"
+        : config.provider === "antigravity"
+          ? "antigravity-cli"
+          : config.provider,
     model: result.model,
     effort: config.reasoningEffort || null
   });

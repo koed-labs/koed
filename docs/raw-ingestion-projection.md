@@ -259,6 +259,12 @@ keeps imported bytes local without blocking eligible live Capture. The
 successor keeps the original source creation date, so rolling the journal
 forward does not enroll an older Session in automatic hosted Personal replication.
 
+The native Capture path emits a contentless completion item only when it can
+verify the observed Stop range against the consumed journal. Projection uses
+the normalized item to seal pending visible assistant messages. Device Sync
+and Floating Kin recognize the same marker. A visible reply alone does not
+establish native completion.
+
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit
 history grant for that surface and Koed home. Appending before the live
