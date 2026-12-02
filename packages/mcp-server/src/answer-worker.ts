@@ -36,6 +36,7 @@ import {
   type CodexThreadTokenUsage
 } from "./codex-app-server-runner.js";
 import {
+  aiClientDriverFor,
   aiClientExecutionIdentity,
   claudeAgentSdkEffort,
   claudeAgentSdkExecutableOptions,
@@ -46,7 +47,10 @@ import {
   type AiClientProvider,
   type AiClientTransport
 } from "./ai-client-runner.js";
-import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
+import {
+  AntigravityMemoryProviderError,
+  resolveAntigravityMemoryConnection
+} from "./antigravity-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -3548,6 +3552,7 @@ const runCodexWithRetries = async (
   );
   let lastErrorMessage: string | undefined;
   let lastProviderFailureCode: string | undefined;
+  let lastAntigravityProviderError: AntigravityMemoryProviderError | undefined;
   for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
     if (attempt > 1 && !canStartAttempt()) {
       break;
@@ -3576,6 +3581,11 @@ const runCodexWithRetries = async (
       return { run, validated };
     } catch (error) {
       lastErrorMessage = errorMessage(error);
+      lastAntigravityProviderError =
+        config.provider === "antigravity" &&
+        error instanceof AntigravityMemoryProviderError
+          ? error
+          : undefined;
       const providerFailure =
         error && typeof error === "object"
           ? (error as {
@@ -3657,11 +3667,11 @@ const runCodexWithRetries = async (
     }
   }
 
-  const workerName = config.provider === "pi" ? "Pi" : "Codex";
+  const workerName = aiClientDriverFor(config.provider).displayName;
   const message = lastErrorMessage
     ? `${workerName} memory answer failed after retry attempts: ${lastErrorMessage}`
     : `${workerName} memory answer failed after retry attempts`;
-  throw Object.assign(new Error(message), {
+  throw Object.assign(lastAntigravityProviderError ?? new Error(message), {
     appServerExecutions: attempts,
     ...(lastProviderFailureCode
       ? { memoryAnswerTaskErrorCode: lastProviderFailureCode }
@@ -5931,13 +5941,16 @@ export const answerWithMemoryWorker = async (
       retrievalIncomplete,
       exhaustedBudgets
     );
-    const displayMessage = workerFailureDisplayMessage(
-      config.provider,
-      workerErrorMessage,
-      failureKind,
-      exhaustedBudgets,
-      providerFailureCode
-    );
+    const displayMessage =
+      error instanceof AntigravityMemoryProviderError
+        ? error.message
+        : workerFailureDisplayMessage(
+            config.provider,
+            workerErrorMessage,
+            failureKind,
+            exhaustedBudgets,
+            providerFailureCode
+          );
     const incompleteAnswer: StructuredMemoryAnswer | undefined =
       failureKind === "validation" ||
       retrievalIncomplete ||

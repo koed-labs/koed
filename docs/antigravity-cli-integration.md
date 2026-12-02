@@ -122,6 +122,11 @@ Evidence Bundle. When more evidence is needed, the worker can call the same
 the original request's authorization and budgets to both stages and validates
 citations against evidence delivered to the worker.
 
+When Antigravity rejects a Memory Model request, Koed reports a short reason
+when the CLI supplies a recognized error status. For example, it can report a
+rate limit or exhausted quota. Koed does not copy the CLI's raw diagnostic
+text or wait beyond the workflow's timeout for native retries.
+
 Those retrieval tools are available only inside the Memory Answer attempt,
 through a private loopback MCP server. They are not added to the user's
 Antigravity MCP configuration and do not grant access to other tools or

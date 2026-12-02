@@ -45,6 +45,7 @@ import {
 } from "../src/memory-question-answer-persistence.js";
 import { loadPrompt } from "../src/prompt-loader.js";
 import { aiClientDriverFor } from "../src/ai-client-runner.js";
+import { AntigravityMemoryProviderError } from "../src/antigravity-memory-runner.js";
 
 afterEach(() => {
   sdk.query.mockReset();
@@ -492,6 +493,51 @@ const runPromptBudgetRegression = (
   );
 
 describe("memory answer worker", () => {
+  it("returns a sanitized Antigravity provider failure without publishing a citation", async () => {
+    const diagnostic = "private native error payload";
+    const failure = new AntigravityMemoryProviderError(
+      `AGY_ERROR: ${JSON.stringify({
+        status: "RESOURCE_EXHAUSTED",
+        error_code: 429,
+        code_kind: "http",
+        short_error: diagnostic
+      })}`
+    );
+    const run = vi
+      .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
+      .mockRejectedValue(failure);
+    try {
+      const response = await answerWithMemoryWorker(payload, {
+        client: {
+          search: async () => ({ hits: [] }),
+          expand: async () => ({})
+        },
+        searchDomain: "session",
+        sessionId: "1fbd6e1a-0594-4928-be6c-deca3499a874",
+        responseDetail: "internal",
+        config: {
+          ...resolveMemoryAnswerWorkerConfig({}),
+          provider: "antigravity",
+          aiClientInstanceId: "antigravity.default",
+          model: "gemini-4-hydrogen-low",
+          maxAttempts: 1
+        }
+      });
+      expect(run).toHaveBeenCalledOnce();
+      expect(response.markdown).toBe(
+        "Antigravity is rate limited or has exhausted its quota."
+      );
+      expect(response.localMemoryWorker).toMatchObject({
+        provider: "antigravity",
+        usedFallback: true
+      });
+      expect(response.evidenceBundle?.evidence).toEqual([]);
+      expect(JSON.stringify(response)).not.toContain(diagnostic);
+    } finally {
+      run.mockRestore();
+    }
+  });
+
   it.each([1, 900])(
     "uses Koed's existing follow-up retrieval and validates native citation index %i",
     async (index) => {

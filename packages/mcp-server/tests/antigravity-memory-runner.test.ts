@@ -74,6 +74,17 @@ else write({event: "init", conversation_id: id, init: {cwd, agent, model: mode =
 input.on("line", (line) => {
   if (mode === "bad-init" || JSON.parse(line).message.content !== prompt) process.exit(7);
   if (mode === "tool") write({event: "step_update", step_update: {step_type: "tool", tool_name: "run_command", conversation_id: id}});
+  if (mode.startsWith("provider-")) {
+    const rejected = mode === "provider-rejected";
+    const status = rejected ? "INVALID_ARGUMENT" : "RESOURCE_EXHAUSTED";
+    if (mode === "provider-oversized-diagnostics") console.error("x".repeat(16 * 1024));
+    if (mode !== "provider-unknown") {
+      console.error("AGY_ERROR: " + JSON.stringify({status, error_code: rejected ? 400 : 429, code_kind: "http", short_error: "private fixture diagnostic"}));
+    } else console.error("AGY_ERROR: not-json");
+    write({event: "result", result: {status: "ERROR", num_turns: 1, conversation_id: mode === "provider-wrong-session" ? "d52b6816-7cc6-41aa-a341-86db11a85daa" : id, json_schema: schema, error: "private fixture error"}});
+    process.exitCode = mode === "provider-success-exit" ? 0 : 3;
+    return;
+  }
   const directory = path.join(process.env.HOME, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs");
   fs.mkdirSync(directory, {recursive: true});
   fs.writeFileSync(path.join(directory, "transcript.jsonl"), JSON.stringify({source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", model: mode === "wrong-model" ? "fallback-model" : model}) + "\\n");
@@ -131,6 +142,31 @@ describe.skipIf(process.platform === "win32")(
         await expect(
           runAntigravityMemoryTask(await nativeFixture(mode))
         ).rejects.toThrow(reason);
+      }
+    );
+
+    it.each([
+      ["provider-rejected", "Antigravity rejected the Memory Model request."],
+      [
+        "provider-quota",
+        "Antigravity is rate limited or has exhausted its quota."
+      ],
+      [
+        "provider-unknown",
+        "Antigravity could not complete the Memory Model request."
+      ],
+      [
+        "provider-oversized-diagnostics",
+        "Antigravity could not complete the Memory Model request."
+      ],
+      ["provider-wrong-session", "antigravity_memory_invalid_result"],
+      ["provider-success-exit", "antigravity_memory_no_structured_result"]
+    ])(
+      "reports %s without publishing native diagnostic text",
+      async (mode, message) => {
+        await expect(
+          runAntigravityMemoryTask(await nativeFixture(mode))
+        ).rejects.toMatchObject({ message });
       }
     );
 

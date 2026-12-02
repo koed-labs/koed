@@ -38,6 +38,7 @@ const agentName = "koed-memory-worker";
 const modelSlug = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 const execFileAsync = promisify(execFile);
 const maxBytes = 4 * 1024 * 1024;
+const maxDiagnosticBytes = 16 * 1024;
 const maxPromptBytes = 2 * 1024 * 1024;
 const nativeToolName = (name: string) =>
   `mcp_${antigravityMemoryToolServer}_${name}`;
@@ -62,12 +63,14 @@ const nativeSettings = (tools: AntigravityMemoryTools | undefined) =>
     }
   });
 const tokenCount = z.number().int().nonnegative().optional();
-const resultSchema = z.object({
-  status: z.literal("SUCCESS"),
+const resultIdentitySchema = z.object({
   num_turns: z.literal(1),
   conversation_id: z.uuid(),
+  json_schema: z.record(z.string(), z.unknown())
+});
+const resultSchema = resultIdentitySchema.extend({
+  status: z.literal("SUCCESS"),
   structured_output: z.record(z.string(), z.unknown()),
-  json_schema: z.record(z.string(), z.unknown()),
   usage: z
     .object({
       input_tokens: tokenCount,
@@ -78,6 +81,54 @@ const resultSchema = z.object({
     })
     .optional()
 });
+const failedResultSchema = resultIdentitySchema.extend({
+  status: z.literal("ERROR")
+});
+const terminalSchema = z.discriminatedUnion("status", [
+  resultSchema,
+  failedResultSchema
+]);
+const nativeDiagnosticPrefix = "AGY_ERROR: ";
+const nativeDiagnosticSchema = z.object({
+  status: z.string(),
+  error_code: z.number().int(),
+  code_kind: z.enum(["http", "grpc"])
+});
+const nativeFailureMessage = (stderr: string) => {
+  const fallback = "Antigravity could not complete the Memory Model request.";
+  const diagnostic = stderr
+    .split(/\r?\n/)
+    .reverse()
+    .find((line) => line.startsWith(nativeDiagnosticPrefix));
+  if (!diagnostic) return fallback;
+  try {
+    const parsed = nativeDiagnosticSchema.parse(
+      JSON.parse(diagnostic.slice(nativeDiagnosticPrefix.length))
+    );
+    switch (parsed.status) {
+      case "RESOURCE_EXHAUSTED":
+        return "Antigravity is rate limited or has exhausted its quota.";
+      case "UNAUTHENTICATED":
+        return "Antigravity could not authenticate the selected Memory Model profile.";
+      case "PERMISSION_DENIED":
+        return "Antigravity denied access to the selected Memory Model.";
+      case "INVALID_ARGUMENT":
+        return "Antigravity rejected the Memory Model request.";
+      case "UNAVAILABLE":
+        return "Antigravity's model service is unavailable.";
+      default:
+        return fallback;
+    }
+  } catch {
+    return fallback;
+  }
+};
+export class AntigravityMemoryProviderError extends Error {
+  constructor(stderr: string) {
+    super(nativeFailureMessage(stderr));
+    this.name = "AntigravityMemoryProviderError";
+  }
+}
 const eventSchema = z.object({ event: z.string() }).passthrough();
 const initSchema = z.object({
   agent: z.literal(agentName),
@@ -266,14 +317,16 @@ const runNative = async (
     const child = spawn(options.executablePath, args, {
       cwd,
       env: nativeMemoryEnvironment(home, options.env ?? process.env),
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       detached: true
     });
     let initialized = false;
     let conversationId: string | undefined;
     let buffer = "";
     let bytes = 0;
-    let result: Result | undefined;
+    let diagnostics = "";
+    let diagnosticBytes = 0;
+    let result: z.infer<typeof terminalSchema> | undefined;
     let failure: string | undefined;
     let killTimer: NodeJS.Timeout | undefined;
     const killGroup = (signal: NodeJS.Signals) => {
@@ -325,7 +378,7 @@ const runNative = async (
         )
           throw new Error("antigravity_memory_unexpected_step");
       } else if (event.event === "result") {
-        const terminal = resultSchema.parse(event.result);
+        const terminal = terminalSchema.parse(event.result);
         if (
           !initialized ||
           result ||
@@ -361,6 +414,19 @@ const runNative = async (
         }
       }
     });
+    // Native diagnostics may include prompt or account data. Only parse the
+    // bounded status field after a verified failed result; never forward text.
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      if (diagnosticBytes > maxDiagnosticBytes) return;
+      diagnosticBytes += Buffer.byteLength(chunk);
+      diagnostics =
+        diagnosticBytes <= maxDiagnosticBytes ? diagnostics + chunk : "";
+    });
+    child.stderr.on("error", () => {
+      diagnostics = "";
+      diagnosticBytes = maxDiagnosticBytes + 1;
+    });
     child.on("error", () => fail("antigravity_memory_unavailable"));
     child.stdin.on("error", () => fail("antigravity_memory_unavailable"));
     child.stdout.on("error", () => fail("antigravity_memory_unavailable"));
@@ -368,9 +434,13 @@ const runNative = async (
       clearTimeout(timeout);
       clearTimeout(killTimer);
       options.signal?.removeEventListener("abort", abort);
-      if (failure || code !== 0 || !result || buffer.trim()) {
-        reject(new Error(failure ?? "antigravity_memory_no_structured_result"));
-      } else resolve(result);
+      if (failure) reject(new Error(failure));
+      else if (!result || buffer.trim())
+        reject(new Error("antigravity_memory_no_structured_result"));
+      else if (code === 3 && result.status === "ERROR")
+        reject(new AntigravityMemoryProviderError(diagnostics));
+      else if (code === 0 && result.status === "SUCCESS") resolve(result);
+      else reject(new Error("antigravity_memory_no_structured_result"));
     });
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
