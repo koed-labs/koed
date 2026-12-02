@@ -535,10 +535,14 @@ export const startDefaultLocalAiRuntimeServices = async (
       claude: claudeWatcherEnabled,
       pi: piWatcherEnabled,
       antigravity:
-        environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
+        (environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" ||
+          environment.MEMORY_ANTIGRAVITY_TRANSCRIPT_WATCHER_ENABLED ===
+            "true") &&
         Boolean(dependencies.startAntigravityTranscriptWatcher),
       "antigravity-app":
-        environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
+        (environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" ||
+          environment.MEMORY_ANTIGRAVITY_APP_TRANSCRIPT_WATCHER_ENABLED ===
+            "true") &&
         Boolean(dependencies.startAntigravityTranscriptWatcher)
     };
     const startCapture = async (

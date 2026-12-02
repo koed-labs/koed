@@ -13,8 +13,11 @@ import {
   runDbMigrations
 } from "@koed-labs/db";
 import {
+  antigravitySourceAdapters,
+  antigravitySourceIdentity,
   createLocalTestKeyEnvelopeEncryptionProvider,
-  exportConversationSourceReplicationPublicKey
+  exportConversationSourceReplicationPublicKey,
+  type AntigravitySourceAdapter
 } from "@koed-labs/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApiRouteContext } from "../server/context.js";
@@ -164,20 +167,34 @@ describe.skipIf(!databaseUrl)(
       await admin.end();
     }, 30_000);
 
-    const sourcePayload = () => {
+    const sourcePayload = (source?: AntigravitySourceAdapter) => {
       const externalSessionId = randomUUID();
+      const cwd = "/fixture/current";
+      const workspacePaths = [cwd, "/fixture/secondary"];
       return {
         sourceSession: {
           externalSessionId,
-          sourceRuntime: "codex",
+          sourceRuntime: source?.sourceRuntime ?? "codex",
           captureMethod: "api",
           idempotencyKey: externalSessionId,
-          metadata: {}
+          ...(source ? { cwd } : {}),
+          metadata: source ? { antigravityWorkspacePaths: workspacePaths } : {}
         },
-        sourceKind: "codex",
+        sourceKind: source?.sourceKind ?? "codex",
         externalSessionId,
-        sourceFingerprint: "a".repeat(64),
-        artifactFormat: "codex_rollout_jsonl",
+        sourceFingerprint: source
+          ? createHash("sha256")
+              .update(
+                antigravitySourceIdentity(
+                  source,
+                  externalSessionId,
+                  cwd,
+                  workspacePaths
+                )
+              )
+              .digest("hex")
+          : "a".repeat(64),
+        artifactFormat: source?.artifactFormat ?? "codex_rollout_jsonl",
         artifactFormatVersion: 1,
         journalStartOffset: 0,
         journalStartLine: 0,
@@ -188,77 +205,152 @@ describe.skipIf(!databaseUrl)(
         redactedSourceLabel: "Authorized future source"
       };
     };
-    const create = (token: string) =>
+    const create = (
+      token: string,
+      payload: ReturnType<typeof sourcePayload> & {
+        antigravityHistoryConsentId?: string;
+      } = sourcePayload()
+    ) =>
       app.inject({
         method: "POST",
         url: "/v1/conversation-source-artifacts",
         headers: { authorization: `Bearer ${token}` },
-        payload: sourcePayload()
+        payload
       });
 
-    it("persists encrypted signed segments and reads only for the source owner", async () => {
-      const created = await create(ownerToken);
-      expect(created.statusCode).toBe(200);
-      const artifact = created.json().artifact as {
-        id: string;
-        storageProvider: string;
-      };
-      expect(artifact.storageProvider).toBe("envelope_db");
-      const bytes = Buffer.from(
-        `${JSON.stringify({ type: "session_meta", payload: { id: "synthetic-future-source" } })}\n`
-      );
-      const response = await app.inject({
-        method: "POST",
-        url: `/v1/conversation-source-artifacts/${artifact.id}/segments`,
-        headers: { authorization: `Bearer ${ownerToken}` },
-        payload: {
-          expectedProviderOffset: 0,
-          expectedProviderLine: 0,
-          sourceEndOffset: bytes.length,
-          sourceEndLine: 1,
-          plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
-          plaintextSize: bytes.length,
-          bytesBase64: bytes.toString("base64"),
-          currentSourceLength: bytes.length
+    it.each([
+      { label: "Codex", source: undefined },
+      ...antigravitySourceAdapters.map((source) => ({
+        label: source.sourceRuntime,
+        source
+      }))
+    ])(
+      "persists encrypted signed $label segments and reads only for the source owner",
+      async ({ source }) => {
+        const created = await create(ownerToken, sourcePayload(source));
+        expect(created.statusCode).toBe(200);
+        const artifact = created.json().artifact as {
+          id: string;
+          storageProvider: string;
+        };
+        expect(artifact.storageProvider).toBe("envelope_db");
+        const record = source
+          ? {
+              step_index: 0,
+              type: "USER_INPUT",
+              source: "USER_EXPLICIT",
+              status: "DONE",
+              created_at: new Date().toISOString(),
+              content: "<USER_REQUEST>\nSynthetic live source\n</USER_REQUEST>"
+            }
+          : {
+              type: "session_meta",
+              payload: { id: "synthetic-future-source" }
+            };
+        const bytes = Buffer.from(`${JSON.stringify(record)}\n`);
+        const response = await app.inject({
+          method: "POST",
+          url: `/v1/conversation-source-artifacts/${artifact.id}/segments`,
+          headers: { authorization: `Bearer ${ownerToken}` },
+          payload: {
+            expectedProviderOffset: 0,
+            expectedProviderLine: 0,
+            sourceEndOffset: bytes.length,
+            sourceEndLine: 1,
+            plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
+            plaintextSize: bytes.length,
+            bytesBase64: bytes.toString("base64"),
+            currentSourceLength: bytes.length
+          }
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        const segment = response.json().segment as {
+          id: string;
+          storageProvider: string;
+        };
+        expect(segment.storageProvider).toBe("envelope_db");
+        const persisted = await pool.query(
+          "select storage_provider,encryption_envelope,ciphertext_digest from conversation_source_segments where id=$1",
+          [segment.id]
+        );
+        expect(persisted.rows[0]).toMatchObject({
+          storage_provider: "envelope_db",
+          ciphertext_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          encryption_envelope: { ciphertext: expect.any(String) }
+        });
+        const encryptedBytes = Buffer.from(
+          persisted.rows[0].encryption_envelope.ciphertext,
+          "base64"
+        );
+        expect(encryptedBytes.includes(bytes)).toBe(false);
+        const contentUrl = `/v1/conversation-source-artifacts/${artifact.id}/segments/${segment.id}/content`;
+        const ownRead = await app.inject({
+          method: "GET",
+          url: contentUrl,
+          headers: { authorization: `Bearer ${ownerToken}` }
+        });
+        expect(ownRead.statusCode, ownRead.body).toBe(200);
+        expect(Buffer.from(ownRead.json().bytesBase64, "base64")).toEqual(
+          bytes
+        );
+        const denied = await app.inject({
+          method: "GET",
+          url: contentUrl,
+          headers: { authorization: `Bearer ${otherToken}` }
+        });
+        expect(denied.statusCode).toBe(404);
+        expect(storage.put).not.toHaveBeenCalled();
+        expect(storage.read).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(antigravitySourceAdapters)(
+      "requires delegated Capture and refuses Historical Import for $sourceRuntime",
+      async (source) => {
+        const payload = sourcePayload(source);
+        expect((await create(readToken, payload)).statusCode).toBe(403);
+        expect((await create(personalToken, payload)).statusCode).toBe(403);
+        const history = await create(ownerToken, {
+          ...payload,
+          antigravityHistoryConsentId: randomUUID(),
+          liveStartOffset: 32,
+          liveStartLine: 1,
+          currentSourceLength: 32
+        });
+        expect(history.statusCode, history.body).toBe(409);
+        expect(history.json()).toMatchObject({
+          code: "antigravity_hosted_history_unavailable"
+        });
+        const policy = vi.mocked(
+          context.capture.resolveCapturePolicyForRequest
+        );
+        const allowed = await policy(
+          repo,
+          { userId: owner },
+          { projectId: "/fixture/current" }
+        );
+        try {
+          policy.mockImplementation(async (_repo, _actor, target) => ({
+            ...allowed,
+            captureState:
+              target.projectId === "/fixture/secondary" ? "disabled" : "enabled"
+          }));
+          const denied = await create(ownerToken, payload);
+          expect(denied.statusCode, denied.body).toBe(409);
+          expect(
+            await repo.getConversationSourceArtifactByProviderIdentity(
+              { userId: owner },
+              {
+                externalSessionId: payload.externalSessionId,
+                sourceKind: source.sourceKind
+              }
+            )
+          ).toBeNull();
+        } finally {
+          policy.mockResolvedValue(allowed);
         }
-      });
-      expect(response.statusCode, response.body).toBe(200);
-      const segment = response.json().segment as {
-        id: string;
-        storageProvider: string;
-      };
-      expect(segment.storageProvider).toBe("envelope_db");
-      const persisted = await pool.query(
-        "select storage_provider,encryption_envelope,ciphertext_digest from conversation_source_segments where id=$1",
-        [segment.id]
-      );
-      expect(persisted.rows[0]).toMatchObject({
-        storage_provider: "envelope_db",
-        ciphertext_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
-        encryption_envelope: { ciphertext: expect.any(String) }
-      });
-      const encryptedBytes = Buffer.from(
-        persisted.rows[0].encryption_envelope.ciphertext,
-        "base64"
-      );
-      expect(encryptedBytes.includes(bytes)).toBe(false);
-      const contentUrl = `/v1/conversation-source-artifacts/${artifact.id}/segments/${segment.id}/content`;
-      const ownRead = await app.inject({
-        method: "GET",
-        url: contentUrl,
-        headers: { authorization: `Bearer ${ownerToken}` }
-      });
-      expect(ownRead.statusCode, ownRead.body).toBe(200);
-      expect(Buffer.from(ownRead.json().bytesBase64, "base64")).toEqual(bytes);
-      const denied = await app.inject({
-        method: "GET",
-        url: contentUrl,
-        headers: { authorization: `Bearer ${otherToken}` }
-      });
-      expect(denied.statusCode).toBe(404);
-      expect(storage.put).not.toHaveBeenCalled();
-      expect(storage.read).not.toHaveBeenCalled();
-    });
+      }
+    );
 
     it("retains the recorded repository assignment while replay records a capture conflict", async () => {
       const payload = sourcePayload();

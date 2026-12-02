@@ -117,6 +117,30 @@ export const requireConversationSourceJournalSurface = async (
 const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
+const requireHostedAntigravityLiveJournal = (
+  source: {
+    sourceComponentId: string;
+    sourceComponentRole: string;
+    journalStartOffset: number;
+    journalStartLine: number;
+    liveStartOffset: number;
+    liveStartLine: number;
+  },
+  historyConsent?: string
+): void => {
+  if (
+    source.sourceComponentId !== "main" ||
+    source.sourceComponentRole !== "primary" ||
+    source.journalStartOffset !== source.liveStartOffset ||
+    source.journalStartLine !== source.liveStartLine ||
+    historyConsent !== undefined
+  )
+    throw Object.assign(
+      new Error("Hosted Antigravity Capture accepts only future live source"),
+      { statusCode: 409, code: "antigravity_hosted_history_unavailable" }
+    );
+};
+
 export const requireAntigravityWorkspaceIdentity = (
   source: AntigravitySourceAdapter,
   externalSessionId: string,
@@ -436,11 +460,11 @@ export const registerConversationSourceJournalRoutes = (
       const input = conversationSourceArtifactSchema.parse(request.body);
       const antigravity = findAntigravitySourceAdapter(input.sourceKind);
       const isAntigravity = Boolean(antigravity);
-      if (isAntigravity && hosted) {
-        throw Object.assign(new Error("Antigravity capture is local-only"), {
-          statusCode: 404
-        });
-      }
+      if (isAntigravity && hosted)
+        requireHostedAntigravityLiveJournal(
+          input,
+          input.antigravityHistoryConsentId
+        );
       const repo = context.requireRepository();
       const historicalComponent =
         isAntigravity &&
@@ -945,9 +969,10 @@ export const registerConversationSourceJournalRoutes = (
       const antigravity = findAntigravitySourceAdapter(artifact.sourceKind);
       const isAntigravity = Boolean(antigravity);
       if (isAntigravity && hosted)
-        throw Object.assign(new Error("Antigravity capture is local-only"), {
-          statusCode: 404
-        });
+        requireHostedAntigravityLiveJournal(
+          artifact,
+          input.antigravityHistoryConsentId
+        );
       if (hosted || isAntigravity) {
         const session = await context
           .requireRepository()
@@ -1305,10 +1330,7 @@ export const registerConversationSourceJournalRoutes = (
         );
       const antigravity = findAntigravitySourceAdapter(parent.sourceKind);
       const isAntigravity = Boolean(antigravity);
-      if (isAntigravity && hosted)
-        throw Object.assign(new Error("Antigravity capture is local-only"), {
-          statusCode: 404
-        });
+      if (isAntigravity && hosted) requireHostedAntigravityLiveJournal(parent);
       if (
         isAntigravity &&
         (!input.sourceRewrite ||

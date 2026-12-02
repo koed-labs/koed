@@ -37,6 +37,12 @@ describe("headless remote Local AI Runtime", () => {
           "true"
         );
         expect(environment.MEMORY_PI_TRANSCRIPT_WATCHER_ENABLED).toBe("false");
+        expect(environment.MEMORY_ANTIGRAVITY_TRANSCRIPT_WATCHER_ENABLED).toBe(
+          "true"
+        );
+        expect(
+          environment.MEMORY_ANTIGRAVITY_APP_TRANSCRIPT_WATCHER_ENABLED
+        ).toBe("false");
         await apiClient.accessCheck();
         return {
           executor: {
@@ -52,14 +58,15 @@ describe("headless remote Local AI Runtime", () => {
         version: 1,
         backendUrl: "https://memory.example",
         credentialRef: "config/remote-mcp-credentials.json",
-        harnesses: ["codex", "claude"],
+        harnesses: ["codex", "claude", "antigravity"],
         futureCaptureOnly: true
       },
       authorizationProvider,
       environment: {
         KOED_HOME: home,
         MEMORY_API_TOKEN: "local-secret",
-        MEMORY_HISTORICAL_IMPORT_ENABLED: "true"
+        MEMORY_HISTORICAL_IMPORT_ENABLED: "true",
+        MEMORY_ANTIGRAVITY_APP_TRANSCRIPT_WATCHER_ENABLED: "true"
       },
       serviceFactory
     });

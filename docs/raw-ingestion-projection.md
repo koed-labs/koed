@@ -164,7 +164,9 @@ binds a digest of the new scope; raw Folder paths stay local and are not
 included in replicated journal manifests. Earlier generations without an
 explicit scope still check their original fingerprint-bound Folder metadata.
 The App and CLI keep separate Capture consent and share one local MCP
-configuration entry. Direct hosted source journaling is not enabled here.
+configuration entry. In the opt-in [headless remote setup](headless-remote-mcp.md),
+the same journal rules apply to future live Capture using delegated OAuth and
+encrypted hosted storage. Remote Historical Import is disabled.
 App Historical Import discovers candidates only under the documented public
 transcript root. A separately authorized App import can keep a Conversation
 whose historical Folder is unknown without claiming it ran with no mounts.
@@ -237,8 +239,8 @@ reasoning or tool records. The Personal source journal and semantic Projection
 remain distinct: exact eligible source records are provenance, not searchable
 by default. A turn association is discarded when its Capture boundary changes,
 so an eligible reply cannot materialize a previously excluded request. This
-adapter does not authorize Team source materialization or direct hosted
-Antigravity Capture.
+parser does not grant Team source access or hosted capture authority. The
+headless path requires a separate, current delegated `koed:capture` grant.
 
 An independently authorized [Team Conversation Source grant](team-conversation-source-sharing.md)
 may sanitize visible messages from a finalized Antigravity artifact. The
