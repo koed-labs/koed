@@ -65,6 +65,7 @@ export const personalProjectsData = (
             ? { repositoryAssignment: thread.repositoryAssignment }
             : {}),
           presentation: thread.presentation,
+          historicalEvidenceRevision: thread.historicalEvidenceRevision,
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,

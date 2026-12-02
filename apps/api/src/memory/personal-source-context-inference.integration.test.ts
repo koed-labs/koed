@@ -15,7 +15,6 @@ import {
   type PersonalDesktopApi
 } from "@koed-labs/shared/personal-desktop";
 import { preparePersonalSourceContextSnapshot } from "../../../../packages/db/src/personal-source-context-export.js";
-import type { DesktopProject } from "../../../desktop/src/project-memory-ui.js";
 import { recordInferredGitAnchors } from "../../../desktop/src/renderer/v1/project-management/infer-git-anchor.js";
 import type { ApiRouteContext } from "../server/context.js";
 import { registerPersonalSourceContextRoutes } from "./personal-source-context-routes.js";
@@ -244,23 +243,7 @@ describe.skipIf(!databaseUrl)(
             );
           };
           const api = { manageSourceContext } as PersonalDesktopApi;
-          const projects: DesktopProject[] = [
-            {
-              id: project.projectId,
-              name: "Inference target",
-              repository,
-              path: null,
-              threads: [],
-              eventCount: 0,
-              catalogued: false,
-              discoveredAt: null,
-              lastSeenAt: null,
-              localProjectId: null,
-              branch: null,
-              remoteDisplay: null,
-              isWorktree: false
-            }
-          ];
+          const targets = new Map([[repository.key, repository]]);
           const hint = personalFolderHintSchema.parse({
             sessionId: source.id,
             kind: "repository",
@@ -323,7 +306,7 @@ describe.skipIf(!databaseUrl)(
           expect(
             await recordInferredGitAnchors(
               api,
-              projects,
+              targets,
               new Map([[source.id, [hint]]]),
               scope
             )
