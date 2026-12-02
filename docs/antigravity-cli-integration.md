@@ -66,9 +66,17 @@ Pass those variables to the process that starts Koed, not just to the shell
 that opens Antigravity. A saved Memory Answer assignment takes precedence.
 Koed does not change the default provider or substitute another model. Choose
 the native model ID, including its reasoning tier when Antigravity lists tiers
-as distinct models. The Antigravity worker sees the bounded Evidence Bundle
-from the existing scoped first pass, without action tools or model-driven
-follow-up retrieval. Koed validates returned references against that bundle.
+as distinct models. Memory Answers start with Koed's scoped first-pass
+Evidence Bundle. When more evidence is needed, the worker can call the same
+`scan`, `search`, and `expand` tools as other Memory Models. Koed applies
+the original request's authorization and budgets to both stages and validates
+citations against evidence delivered to the worker.
+
+Those retrieval tools are available only inside the Memory Answer attempt,
+through a private loopback MCP server. They are not added to the user's
+Antigravity MCP configuration and do not grant access to other tools or
+Conversations. LCM Summaries, session titles and Curated Memory reviews
+do not receive follow-up retrieval tools.
 
 Antigravity synthesis requires a clean signed-in CLI profile: user hooks, MCP
 servers, rules, skills, agents or plugins can change what the harness runs, so

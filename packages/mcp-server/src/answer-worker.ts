@@ -699,13 +699,10 @@ export const resolveMemoryAnswerWorkerConfig = (
       6,
       { min: 1, max: 50 }
     ),
-    maxExpansions:
-      provider === "antigravity"
-        ? 0
-        : Math.min(
-            50,
-            Math.max(0, integerEnv(env, "MEMORY_ANSWER_MAX_EXPANSIONS", 5))
-          ),
+    maxExpansions: Math.min(
+      50,
+      Math.max(0, integerEnv(env, "MEMORY_ANSWER_MAX_EXPANSIONS", 5))
+    ),
     maxCandidates: parsePositiveInteger(
       resolveEnvValue(env, "MEMORY_ANSWER_MAX_CANDIDATES"),
       50,
@@ -5319,10 +5316,12 @@ const runDynamicToolMemoryAnswer = async (
           clientName: "koed-memory-answer-worker",
           systemPrompt: koedMemoryAnswerBaseInstructions,
           developerInstructions: [
-            "Koed has already run scoped retrieval and supplied the evidence below. No retrieval or action tools are available in this run. Do not try to call them.",
-            "Return the requested structure through finish. Refer to supporting evidence by its supplied evidence_index. Never invent an evidence index. When the supplied evidence does not answer the question and more retrieval could help, report insufficient and explain what is missing."
+            koedMemoryAnswerDeveloperInstructions,
+            "Koed's scan, search and expand tools are provided by the private MCP server. Return the requested structure through the native finish tool."
           ].join("\n"),
           signal: options.signal,
+          dynamicTools: dynamicToolSpecs(),
+          dynamicToolHandler,
           outputSchema: antigravityMemoryAnswerOutputSchema
         },
         remaining
@@ -5711,19 +5710,12 @@ export const answerWithMemoryWorker = async (
     options.evaluationController
   );
   assertMemoryAnswerEvaluationPayload(payload, evaluation);
-  if (config.provider === "antigravity" && !evaluation.scriptedFirstPass) {
-    throw new Error(
-      "Antigravity Memory Answers require Koed's first-pass retrieval."
-    );
-  }
   const retrievalMode =
     evaluation.retrievalVariant !== "production"
       ? `retrieval_arena_${evaluation.retrievalVariant}`
-      : config.provider === "antigravity"
-        ? "scripted_first_pass_only"
-        : evaluation.scriptedFirstPass
-          ? "scripted_first_pass_with_worker_follow_up"
-          : "worker_directed_retrieval_without_scripted_first_pass";
+      : evaluation.scriptedFirstPass
+        ? "scripted_first_pass_with_worker_follow_up"
+        : "worker_directed_retrieval_without_scripted_first_pass";
   const promptTokens = countTokensForModel(
     queryFromPayload(payload) +
       "\n" +

@@ -492,19 +492,34 @@ const runPromptBudgetRegression = (
   );
 
 describe("memory answer worker", () => {
-  it.each([0, 900])(
-    "uses Koed's existing evidence validation for native citation index %i",
+  it.each([1, 900])(
+    "uses Koed's existing follow-up retrieval and validates native citation index %i",
     async (index) => {
       const model = "gemini-4-hydrogen-low";
       const run = vi
         .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
         .mockImplementation(async (prompt, config) => {
           expect(prompt).toContain("Gemini embeddings are acceptable");
-          expect(config.dynamicToolHandler).toBeUndefined();
+          expect(prompt).not.toContain("Follow-up approval code");
+          expect(config.dynamicTools?.map(({ name }) => name)).toEqual([
+            "scan",
+            "search",
+            "expand"
+          ]);
+          const observed = await config.dynamicToolHandler!({
+            threadId: "antigravity-fixture",
+            turnId: "antigravity-fixture",
+            callId: "search",
+            namespace: config.dynamicTools![1]!.namespace,
+            tool: "search",
+            arguments: { stage: "leaf_search", query: "approval code" }
+          });
+          expect(observed.success).toBe(true);
+          expect(observed.text).toContain("Follow-up approval code");
           return {
             model,
             text: JSON.stringify({
-              ...answerObject("Gemini embeddings are acceptable."),
+              ...answerObject("Follow-up approval code is FIXTURE-938."),
               evidence: [{ evidence_index: index }]
             })
           };
@@ -512,7 +527,23 @@ describe("memory answer worker", () => {
       try {
         const response = await answerWithMemoryWorker(payload, {
           client: {
-            search: async () => ({ hits: [] }),
+            search: async (input) => ({
+              hits:
+                input.query === "approval code"
+                  ? [
+                      {
+                        nodeId: "follow-up-node",
+                        sourceId: "follow-up-source",
+                        visibility: "personal",
+                        summaryText: "Follow-up approval code is FIXTURE-938.",
+                        citation: {
+                          nodeId: "follow-up-node",
+                          visibility: "personal"
+                        }
+                      }
+                    ]
+                  : []
+            }),
             expand: async () => ({})
           },
           searchDomain: "session",
@@ -531,16 +562,16 @@ describe("memory answer worker", () => {
         expect(response.localMemoryWorker).toMatchObject({
           provider: "antigravity",
           transport: "antigravity_cli",
-          usedFallback: index !== 0
+          usedFallback: index !== 1
         });
         expect(response.evidenceBundle?.evidence).toHaveLength(
-          index === 0 ? 1 : 0
+          index === 1 ? 1 : 0
         );
         expect(response.evidenceBundle?.retrieval).toMatchObject({
           mode:
-            index === 0
-              ? "scripted_first_pass_only"
-              : "scripted_first_pass_only_failed"
+            index === 1
+              ? "scripted_first_pass_with_worker_follow_up"
+              : "scripted_first_pass_with_worker_follow_up_failed"
         });
       } finally {
         run.mockRestore();

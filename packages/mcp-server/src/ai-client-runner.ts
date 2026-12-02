@@ -1411,11 +1411,11 @@ const antigravityDriver: AiClientDriver = {
   async runJsonTask(prompt, config, timeoutMs) {
     if (
       !config.outputSchema ||
-      config.dynamicTools?.length ||
-      config.dynamicToolHandler
+      Boolean(config.dynamicTools?.length) !==
+        Boolean(config.dynamicToolHandler)
     )
       throw new Error(
-        "Antigravity Memory Models require a structured task without action tools."
+        "Antigravity Memory Models require structured output and paired tool definitions and handler."
       );
     const connection = resolveAntigravityMemoryConnection(
       config.env,
@@ -1431,7 +1431,15 @@ const antigravityDriver: AiClientDriver = {
       prompt,
       env: config.env,
       signal: config.signal,
-      timeoutMs
+      timeoutMs,
+      ...(config.dynamicTools?.length && config.dynamicToolHandler
+        ? {
+            tools: {
+              specs: config.dynamicTools,
+              invoke: config.dynamicToolHandler
+            }
+          }
+        : {})
     });
     try {
       config.validateOutput?.(JSON.parse(result.text));
