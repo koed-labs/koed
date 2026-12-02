@@ -49,7 +49,7 @@ const nativeSettings = (tools: AntigravityMemoryTools | undefined) =>
         "write_file(*)",
         "read_url(*)",
         "execute_url(*)",
-        ...(tools ? [] : ["mcp(*)"])
+        tools ? "mcp(koed/*)" : "mcp(*)"
       ],
       ...(tools
         ? {
