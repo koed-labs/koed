@@ -50,8 +50,14 @@ For finalized Antigravity App and CLI artifacts, the filter builds
 `antigravity_sanitized_ndjson` from explicit user messages and visible model
 replies. It classifies each message's text. It does not copy native tools,
 hidden reasoning, system messages, or the harness's request metadata into the
-derivative. This format does not establish a native completed-turn boundary
-for fork export. The raw Personal journal is not changed.
+derivative. When the finalized frontier has a signed Antigravity Stop range,
+the Worker verifies the exact retained turn bytes and writes a contentless
+completion marker into the derivative. The marker contains no raw bytes,
+native metadata, or range digest. Fork export still requires a complete
+generation starting at byte and line zero and ending at that verified marker.
+Legacy Antigravity artifacts without the signed range remain readable under
+the same grant but cannot be exported as completed-turn fork snapshots. The
+raw Personal journal is not changed.
 
 ## Authorization
 

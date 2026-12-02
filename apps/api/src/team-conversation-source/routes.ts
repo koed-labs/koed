@@ -7,7 +7,12 @@ import type {
   PrivacySanitizedSourceManifest,
   TeamConversationSourceAccessRecord
 } from "@koed-labs/db";
-import type { EnvelopeEncryptionProvider } from "@koed-labs/shared";
+import {
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent,
+  findAntigravitySourceAdapter,
+  type EnvelopeEncryptionProvider
+} from "@koed-labs/shared";
 import { defaultFreshAuthenticationMaxAgeMs } from "@koed-labs/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -110,7 +115,10 @@ const safeManifest = (
   segments: segments.map(safeSegment)
 });
 
-const isCompletedTurnBoundary = (bytes: Uint8Array): boolean => {
+const isCompletedTurnBoundary = (
+  bytes: Uint8Array,
+  format: string
+): boolean => {
   const lines = Buffer.from(bytes)
     .toString("utf8")
     .split("\n")
@@ -127,6 +135,12 @@ const isCompletedTurnBoundary = (bytes: Uint8Array): boolean => {
       return false;
     }
     const record = records.at(-1) as Record<string, unknown>;
+    if (format === antigravitySanitizedTeamSourceFormat)
+      return (
+        record.type === antigravityTurnCompletionEvent &&
+        record.role === "system" &&
+        Object.keys(record).length === 2
+      );
     if (record.method === "turn/completed") return true;
     const payload = record.payload;
     const payloadType =
@@ -807,7 +821,20 @@ export const createTeamConversationSourceService = (options: {
         chunks.push(bytes);
       }
       const snapshot = Buffer.concat(chunks);
-      if (!isCompletedTurnBoundary(snapshot)) {
+      const antigravity = Boolean(
+        findAntigravitySourceAdapter(first.artifact.sourceKind)
+      );
+      if (
+        antigravity !==
+          (manifest.record.format === antigravitySanitizedTeamSourceFormat) ||
+        (antigravity &&
+          segments.at(-1)?.sourceEndByte !==
+            manifest.record.sourceFrontierCursor)
+      )
+        throw conflict(
+          "Fork snapshot does not match its sanitized source frontier"
+        );
+      if (!isCompletedTurnBoundary(snapshot, manifest.record.format)) {
         throw conflict("Fork snapshot must end at a completed turn boundary");
       }
       const snapshotDigest = sha256(snapshot);

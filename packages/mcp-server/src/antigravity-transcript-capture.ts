@@ -700,6 +700,10 @@ export const captureAntigravityTranscript = async ({
           plaintextDigest: sha256(range.bytes),
           plaintextSize: range.bytes.length,
           bytesBase64: range.bytes.toString("base64"),
+          ...(range.end.offset === observedTurn.endOffset &&
+          artifact.liveStartOffset <= observedTurn.startOffset
+            ? { antigravityCompletedTurn: observedTurn }
+            : {}),
           currentSourceLength: size,
           sourceModifiedAt: observed.mtime.toISOString()
         })

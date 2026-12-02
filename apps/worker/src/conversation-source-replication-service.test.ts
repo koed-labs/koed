@@ -300,6 +300,8 @@ describe("conversation source replication materialization", () => {
         [
           "live",
           "live-successor",
+          "completed-turn",
+          "invalid-completion",
           "historical-prefix",
           "history-component"
         ] as const
@@ -314,7 +316,10 @@ describe("conversation source replication materialization", () => {
       const sourceGenerationId = randomUUID();
       const keys = generateConversationSourceReplicationOriginKeyPair();
       const timestamp = "2026-07-27T03:00:00.000Z";
-      const liveOnly = range === "live" || range === "live-successor";
+      const hasCompletion =
+        range === "completed-turn" || range === "invalid-completion";
+      const liveOnly =
+        range === "live" || range === "live-successor" || hasCompletion;
       const startOffset = range === "live-successor" ? 512 : 0;
       const startLine = range === "live-successor" ? 5 : 0;
       const priorGenerationClosure =
@@ -426,6 +431,18 @@ describe("conversation source replication materialization", () => {
           plaintextDigest,
           sourceFormat: source.artifactFormat,
           adapterVersion: source.sourceAdapterVersion,
+          ...(hasCompletion
+            ? {
+                antigravityCompletedTurn: {
+                  startOffset,
+                  endOffset: startOffset + bytes.length,
+                  digest:
+                    range === "completed-turn"
+                      ? plaintextDigest
+                      : "f".repeat(64)
+                }
+              }
+            : {}),
           sourceCreatedAt: timestamp,
           priorGenerationClosure
         },
@@ -458,6 +475,8 @@ describe("conversation source replication materialization", () => {
         sessionId,
         logicalSourceId,
         sourceGenerationId,
+        originKeyId: keys.originKeyId,
+        originPublicKey: keys.publicKeyBase64url,
         sourceComponentId,
         sourceComponentRole,
         parentSourceComponentId,
@@ -599,6 +618,21 @@ describe("conversation source replication materialization", () => {
         expect(advanceConversationSourceConsumerCursor).not.toHaveBeenCalled();
         return;
       }
+      if (range === "invalid-completion") {
+        await expect(service.processOnce()).resolves.toMatchObject({
+          materialized: 0
+        });
+        expect(recordConversationSourceConsumerFailure).toHaveBeenCalledWith(
+          { userId: ownerUserId },
+          expect.objectContaining({
+            errorCode: "SourceReplicationAntigravityCompletionError",
+            retryAt: null
+          })
+        );
+        expect(createConversationItems).not.toHaveBeenCalled();
+        expect(advanceConversationSourceConsumerCursor).not.toHaveBeenCalled();
+        return;
+      }
       await expect(service.processOnce()).resolves.toEqual({
         uploaded: 0,
         restored: 0,
@@ -620,7 +654,17 @@ describe("conversation source replication materialization", () => {
             externalTurnId: "step:0",
             externalItemId: "step:2",
             rawText: "Replicated."
-          }
+          },
+          ...(range === "completed-turn"
+            ? [
+                {
+                  sourceKind: source.sourceKind,
+                  externalTurnId: "step:0",
+                  externalItemId: "turn-complete:0:2",
+                  sourceEventType: "antigravity_turn_completed"
+                }
+              ]
+            : [])
         ]);
       }
       expect(createCapturedSession).toHaveBeenCalledWith(

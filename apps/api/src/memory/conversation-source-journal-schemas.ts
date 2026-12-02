@@ -6,6 +6,7 @@ import {
   antigravityWorkspaceMetadataSchema,
   antigravityCaptureScopeSchema,
   antigravityHistoricalSourceComponent,
+  antigravityObservedTurnSchema,
   antigravitySourceAdapters,
   findAntigravitySourceAdapter,
   captureResumeRewriteSourceKind,
@@ -228,6 +229,7 @@ export const conversationSourceSegmentAppendSchema = z
     plaintextDigest: digest,
     plaintextSize: z.number().int().positive().max(maximumSegmentBytes),
     bytesBase64: z.string().min(1).max(maximumSegmentBase64Bytes),
+    antigravityCompletedTurn: antigravityObservedTurnSchema.optional(),
     antigravityHistoryConsentId: z.uuid().optional(),
     currentSourceLength: boundedOffset,
     sourceModifiedAt: z.string().datetime({ offset: true }).optional()

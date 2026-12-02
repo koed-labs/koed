@@ -305,6 +305,84 @@ describe.skipIf(!databaseUrl)(
     );
 
     it.each(antigravitySourceAdapters)(
+      "signs a verified $sourceRuntime completion across two encrypted segments",
+      async (source) => {
+        const response = await create(ownerToken, sourcePayload(source));
+        expect(response.statusCode, response.body).toBe(200);
+        const { id } = response.json<{ artifact: { id: string } }>().artifact;
+        const [first, second] = [
+          {
+            step_index: 0,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: "<USER_REQUEST>\nRequest\n</USER_REQUEST>"
+          },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            source: "MODEL",
+            content: "Reply"
+          }
+        ].map((record) =>
+          Buffer.from(
+            JSON.stringify({
+              ...record,
+              status: "DONE",
+              created_at: new Date().toISOString()
+            }) + "\n"
+          )
+        );
+        const end = first!.length + second!.length;
+        const digest = (bytes: Uint8Array) =>
+          createHash("sha256").update(bytes).digest("hex");
+        const append = (
+          bytes: Buffer,
+          start: number,
+          line: number,
+          proof?: { startOffset: number; endOffset: number; digest: string }
+        ) =>
+          app.inject({
+            method: "POST",
+            url: `/v1/conversation-source-artifacts/${id}/segments`,
+            headers: { authorization: `Bearer ${ownerToken}` },
+            payload: {
+              expectedProviderOffset: start,
+              expectedProviderLine: line,
+              sourceEndOffset: start + bytes.length,
+              sourceEndLine: line + 1,
+              plaintextSize: bytes.length,
+              plaintextDigest: digest(bytes),
+              bytesBase64: bytes.toString("base64"),
+              currentSourceLength: end,
+              ...(proof ? { antigravityCompletedTurn: proof } : {})
+            }
+          });
+        expect((await append(first!, 0, 0)).statusCode).toBe(200);
+        const proof = {
+          startOffset: 0,
+          endOffset: end,
+          digest: digest(Buffer.concat([first!, second!]))
+        };
+        const invalid = await append(second!, first!.length, 1, {
+          ...proof,
+          digest: "f".repeat(64)
+        });
+        expect(invalid.statusCode, invalid.body).toBe(409);
+        expect(invalid.json()).toMatchObject({
+          code: "antigravity_completion_frontier_mismatch"
+        });
+        const accepted = await append(second!, first!.length, 1, proof);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(accepted.json()).toMatchObject({
+          segment: { signedManifest: { antigravityCompletedTurn: proof } }
+        });
+        const replay = await append(second!, first!.length, 1, proof);
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ replayed: true });
+      }
+    );
+
+    it.each(antigravitySourceAdapters)(
       "requires delegated Capture and refuses Historical Import for $sourceRuntime",
       async (source) => {
         const payload = sourcePayload(source);

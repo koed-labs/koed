@@ -1,35 +1,20 @@
 import { createHash } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
+import {
+  antigravityObservedTurnMaximumBytes as observedTurnMaximumBytes,
+  antigravityObservedTurnSchema,
+  antigravityTranscriptMaximumBytes,
+  type AntigravityObservedTurn
+} from "@koed-labs/shared";
 import { z } from "zod";
 import { parseAntigravityTranscriptMessage } from "./antigravity-transcript.js";
 
 export const antigravityTranscriptBatchBytes = 4 * 1024 * 1024;
-export const antigravityTranscriptMaximumBytes = 512 * 1024 * 1024;
-const observedTurnMaximumBytes = 16 * 1024 * 1024;
-
-export const antigravityObservedTurnSchema = z
-  .object({
-    startOffset: z
-      .number()
-      .int()
-      .nonnegative()
-      .max(antigravityTranscriptMaximumBytes),
-    endOffset: z
-      .number()
-      .int()
-      .positive()
-      .max(antigravityTranscriptMaximumBytes),
-    digest: z.string().regex(/^[a-f0-9]{64}$/)
-  })
-  .strict()
-  .refine(
-    ({ startOffset, endOffset }) =>
-      endOffset > startOffset &&
-      endOffset - startOffset <= observedTurnMaximumBytes
-  );
-export type AntigravityObservedTurn = z.infer<
-  typeof antigravityObservedTurnSchema
->;
+export {
+  antigravityObservedTurnSchema,
+  antigravityTranscriptMaximumBytes,
+  type AntigravityObservedTurn
+};
 
 const recordEnvelope = z.object({
   created_at: z.string().datetime({ offset: true }),

@@ -42,12 +42,14 @@ import {
   parseSignedConversationSourceSetClosureManifest,
   parseConversationSourceOriginKeyRegistration,
   parseConversationSourceReplicationSourceDescriptor,
+  readAttestedAntigravityTurn,
   readLocalEdgeUpstreamRegistry,
   readUpstreamCredentialAuthorization,
   upstreamAdvertisesCapability,
   upstreamApiUrl,
   upstreamBackendById,
   verifyConversationSourceReplicationManifestForAcceptance,
+  verifyConversationSourceReplicationManifestSignature,
   type ConversationSourceOriginKeyRegistration,
   type ConversationSourceReplicationSourceDescriptor,
   type EncryptedJsonPackage,
@@ -66,7 +68,10 @@ import {
   type TranscriptJournalParserState
 } from "@koed-labs/mcp-server/codex-transcript-parser";
 import { parseClaudeTranscriptJournalBytes } from "@koed-labs/mcp-server/claude-transcript-parser";
-import { parseAntigravityTranscriptSegment } from "@koed-labs/mcp-server/antigravity-transcript-adapter";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "@koed-labs/mcp-server/antigravity-transcript-adapter";
 import type { Logger } from "pino";
 
 const maxSegmentBytes = 16 * 1024 * 1024;
@@ -453,10 +458,16 @@ const readSourceSegment = async (
       false
     );
   }
-  const envelope = await atRestSegment(
-    options.envelopeEncryptionProvider,
-    segment
-  );
+  return (
+    await readHostedSourceSegment(options.envelopeEncryptionProvider, segment)
+  ).bytes;
+};
+
+const readHostedSourceSegment = async (
+  provider: EnvelopeEncryptionProvider,
+  segment: ConversationSourceSegmentRecord
+) => {
+  const envelope = await atRestSegment(provider, segment);
   const manifest = envelope.signedManifest.manifest;
   if (
     manifest.segmentIndex !== segment.segmentIndex ||
@@ -491,7 +502,7 @@ const readSourceSegment = async (
       false
     );
   }
-  return bytes;
+  return { bytes, signedManifest: envelope.signedManifest };
 };
 
 const replicationPackage = async (input: {
@@ -1334,15 +1345,27 @@ export const createConversationSourceReplicationService = (options: {
     );
     if (segments.length === 0) return false;
     const chunks: Uint8Array[] = [];
+    const verifiedSegments = new Map<
+      string,
+      Awaited<ReturnType<typeof readHostedSourceSegment>>
+    >();
     let total = 0;
     for (const segment of segments) {
-      const envelope = await atRestSegment(provider, segment);
-      const full = Buffer.from(envelope.plaintextBytes, "base64url");
+      const hosted = antigravity
+        ? await readHostedSourceSegment(provider, segment)
+        : null;
+      const full =
+        hosted?.bytes ??
+        Buffer.from(
+          (await atRestSegment(provider, segment)).plaintextBytes,
+          "base64url"
+        );
       const sliceStart = Math.max(0, startOffset - segment.sourceStartOffset);
       const chunk = full.subarray(sliceStart);
       total += chunk.byteLength;
       if (total > maxMaterializationBytes) break;
       chunks.push(chunk);
+      if (hosted) verifiedSegments.set(segment.id, hosted);
     }
     if (chunks.length === 0) return false;
     const materializedBytes = Buffer.concat(chunks);
@@ -1465,6 +1488,86 @@ export const createConversationSourceReplicationService = (options: {
         threadKind:
           history?.threadKind ?? transcriptContext?.threadKind ?? "conversation"
       });
+    if (antigravity) {
+      const invalidCompletion = () =>
+        new SourceReplicationError(
+          "SourceReplicationAntigravityCompletionError",
+          "Antigravity completion does not match its signed live frontier",
+          false
+        );
+      for (const segment of segments) {
+        const verified = verifiedSegments.get(segment.id);
+        const proof =
+          verified?.signedManifest.manifest.antigravityCompletedTurn;
+        if (!verified || !proof || proof.endOffset > checkpoint.offset)
+          continue;
+        const { signedManifest } = verified;
+        if (
+          proof.startOffset < artifact.liveStartOffset ||
+          signedManifest.manifest.logicalSourceId !==
+            artifact.logicalSourceId ||
+          signedManifest.manifest.sourceGenerationId !==
+            artifact.sourceGenerationId ||
+          signedManifest.manifest.originKeyId !== artifact.originKeyId ||
+          !verifyConversationSourceReplicationManifestSignature(
+            signedManifest,
+            artifact.originPublicKey
+          )
+        )
+          throw invalidCompletion();
+        const bytes = await readAttestedAntigravityTurn(
+          proof,
+          async (offset) => {
+            const matching =
+              segments.find(
+                (candidate) =>
+                  candidate.sourceStartOffset <= offset &&
+                  candidate.sourceEndOffset > offset
+              ) ??
+              (
+                await options.repository.listConversationSourceSegments(actor, {
+                  artifactId: artifact.id,
+                  afterOffset: offset,
+                  limit: 1
+                })
+              )[0];
+            if (
+              !matching ||
+              matching.artifactId !== artifact.id ||
+              matching.sourceEndOffset > proof.endOffset
+            )
+              return null;
+            const stored =
+              verifiedSegments.get(matching.id) ??
+              (await readHostedSourceSegment(provider, matching));
+            return {
+              startOffset: matching.sourceStartOffset,
+              endOffset: matching.sourceEndOffset,
+              bytes: stored.bytes
+            };
+          }
+        );
+        if (!bytes) throw invalidCompletion();
+        const turn = {
+          bytes,
+          capturedSessionId: artifact.sessionId,
+          externalSessionId: artifact.externalSessionId,
+          source: antigravity
+        };
+        const { parserState } = parseAntigravityTranscriptSegment({
+          ...turn,
+          absoluteStartOffset: proof.startOffset,
+          lineIndexOffset: 0,
+          sourceFingerprint: artifact.sourceFingerprint
+        });
+        const completion = buildAntigravityTurnCompletion({
+          ...turn,
+          rawCursorState: parserState
+        });
+        if (!completion) throw invalidCompletion();
+        items.push(completion);
+      }
+    }
     if (items.length > 0) {
       await options.repository.createConversationItems(actor, {
         items: items as ConversationItemInput[]

@@ -4,6 +4,13 @@ export * from "./personal-inventory-classification.js";
 export * from "./personal-folder-execution-id.js";
 export { PRIVACY_CLASSIFICATION_STREAM_TYPE } from "./privacy-classification-transport.js";
 export {
+  antigravityObservedTurnMaximumBytes,
+  antigravityObservedTurnSchema,
+  antigravityTranscriptMaximumBytes,
+  readAttestedAntigravityTurn,
+  type AntigravityObservedTurn
+} from "./antigravity-signed-turn.js";
+export {
   readPiToolProvenance,
   resolvePiToolProvenance,
   type PiToolProvenance

@@ -18,6 +18,7 @@ import { privacySourceFrontierHash } from "@koed-labs/db";
 import {
   allPrivacyLabelsPolicy,
   antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent,
   assertConversationSourceReplicationJsonlSegment,
   calculateConversationSourceReplicationContentDigest,
   calculateConversationSourceReplicationManifestDigest,
@@ -25,18 +26,25 @@ import {
   findAntigravitySourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   parseConversationSourceReplicationSegmentEnvelope,
+  parseSignedConversationSourceReplicationManifest,
   PINNED_PRIVACY_CLASSIFIER_GENERATION,
   PINNED_PRIVACY_CLASSIFIER_HASH,
   prepareAntigravityTeamSourceRecord,
   prepareCodexTeamSourceRecord,
+  readAttestedAntigravityTurn,
   reconstructPrivacyTextFields,
   sanitizeTextWithPrivacySpans,
+  verifyConversationSourceReplicationManifestSignature,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider,
   type PrivacyClassifiedField,
   type PrivacyLabelPolicy,
   type PrivacyServiceClient
 } from "@koed-labs/shared";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "@koed-labs/mcp-server/antigravity-transcript-adapter";
 import {
   createNotificationDrainController,
   type NotificationDrainPool
@@ -67,7 +75,7 @@ export interface PrivacyMaterializationServiceOptions {
   privacyRepository: PrivacyClassificationRepository;
   sourceRepository: Pick<
     MemorySourceRepository,
-    "listConversationSourceSegmentsByIndex"
+    "listConversationSourceSegmentsByIndex" | "getConversationSourceArtifact"
   >;
   privacyService: PrivacyServiceClient;
   sourceEnvelopeEncryptionProvider?: EnvelopeEncryptionProvider;
@@ -564,6 +572,79 @@ const materializeTarget = async (
       });
       pendingStructural.length = 0;
     }
+  }
+  const frontier = segments.at(-1)!;
+  if (
+    antigravity &&
+    target.sourceClosureHash &&
+    chunks.length > 0 &&
+    frontier.signedManifest?.antigravityCompletedTurn
+  ) {
+    const artifact =
+      await options.sourceRepository.getConversationSourceArtifact(
+        { userId: target.ownerUserId },
+        target.sourceArtifactId
+      );
+    const signed = parseSignedConversationSourceReplicationManifest({
+      manifest: frontier.signedManifest,
+      signature: frontier.originSignature
+    });
+    const proof = signed.manifest.antigravityCompletedTurn!;
+    const invalidCompletion = () =>
+      new PrivacyMaterializationError("PrivacySourceCompletionBindingError");
+    if (
+      !artifact ||
+      artifact.lifecycle !== "finalized" ||
+      artifact.sourceKind !== target.sourceKind ||
+      artifact.closureHash !== target.sourceClosureHash ||
+      proof.startOffset < artifact.liveStartOffset ||
+      proof.endOffset !== target.sourceFrontierCursor ||
+      signed.manifest.logicalSourceId !== artifact.logicalSourceId ||
+      signed.manifest.sourceGenerationId !== artifact.sourceGenerationId ||
+      signed.manifest.originKeyId !== artifact.originKeyId ||
+      calculateConversationSourceReplicationContentDigest(signed) !==
+        frontier.contentDigest ||
+      !verifyConversationSourceReplicationManifestSignature(
+        signed,
+        artifact.originPublicKey
+      )
+    )
+      throw invalidCompletion();
+    const bytes = await readAttestedAntigravityTurn(proof, async (offset) => {
+      const segment = segments.find(
+        (entry) =>
+          entry.sourceStartOffset <= offset && entry.sourceEndOffset > offset
+      );
+      return segment
+        ? {
+            startOffset: segment.sourceStartOffset,
+            endOffset: segment.sourceEndOffset,
+            bytes: await readSourceSegment(options, target, segment)
+          }
+        : null;
+    });
+    if (!bytes) throw invalidCompletion();
+    const turn = {
+      bytes,
+      capturedSessionId: artifact.sessionId,
+      externalSessionId: artifact.externalSessionId,
+      source: antigravity
+    };
+    const { parserState } = parseAntigravityTranscriptSegment({
+      ...turn,
+      absoluteStartOffset: proof.startOffset,
+      lineIndexOffset: 0,
+      sourceFingerprint: artifact.sourceFingerprint
+    });
+    if (
+      !buildAntigravityTurnCompletion({ ...turn, rawCursorState: parserState })
+    )
+      throw invalidCompletion();
+    pendingStructural.push({
+      sourceStartByte: frontier.sourceEndOffset,
+      sourceEndByte: frontier.sourceEndOffset,
+      text: `${JSON.stringify({ type: antigravityTurnCompletionEvent, role: "system" })}\n`
+    });
   }
   if (pendingStructural.length > 0 && chunks.length > 0) {
     const trailing = chunks.at(-1)!;

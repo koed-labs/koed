@@ -10,6 +10,7 @@ import {
   antigravityHistoricalSourceComponent,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
+  readAttestedAntigravityTurn,
   captureResumeRewriteSourceKind,
   calculateConversationSourceRootDigest,
   calculateConversationSourceComponentSetDigest,
@@ -1075,6 +1076,26 @@ export const registerConversationSourceJournalRoutes = (
               input.plaintextDigest,
               input.sourceEndLine - input.expectedProviderLine
             );
+      const completedTurn = input.antigravityCompletedTurn;
+      const invalidCompletion = () =>
+        Object.assign(
+          new Error(
+            "Antigravity completion does not match the live journal frontier"
+          ),
+          {
+            statusCode: 409,
+            code: "antigravity_completion_frontier_mismatch"
+          }
+        );
+      if (
+        completedTurn &&
+        (!antigravity ||
+          historicalRange ||
+          artifact.sourceComponentId !== "main" ||
+          completedTurn.startOffset < artifact.liveStartOffset ||
+          completedTurn.endOffset !== input.sourceEndOffset)
+      )
+        throw invalidCompletion();
       if (
         input.expectedProviderOffset < artifact.providerCursorOffset ||
         input.expectedProviderLine < artifact.providerCursorLine
@@ -1095,7 +1116,12 @@ export const registerConversationSourceJournalRoutes = (
           existing.sourceStartLine === input.expectedProviderLine &&
           existing.sourceEndLine === input.sourceEndLine &&
           existing.plaintextDigest === input.plaintextDigest &&
-          existing.plaintextSize === input.plaintextSize
+          existing.plaintextSize === input.plaintextSize &&
+          (!completedTurn ||
+            isDeepStrictEqual(
+              completedTurn,
+              existing.signedManifest?.antigravityCompletedTurn
+            ))
         ) {
           return {
             artifact,
@@ -1134,6 +1160,40 @@ export const registerConversationSourceJournalRoutes = (
         );
       }
       const segmentIndex = artifact.currentJournalSequence + 1;
+      if (completedTurn) {
+        const verified = await readAttestedAntigravityTurn(
+          completedTurn,
+          async (offset) => {
+            if (offset >= input.expectedProviderOffset)
+              return {
+                startOffset: input.expectedProviderOffset,
+                endOffset: input.sourceEndOffset,
+                bytes
+              };
+            const [segment] = await context
+              .requireRepository()
+              .listConversationSourceSegments(
+                { userId: user.id },
+                { artifactId, afterOffset: offset, limit: 1 }
+              );
+            if (
+              !segment ||
+              segment.sourceEndOffset > input.expectedProviderOffset
+            )
+              return null;
+            return {
+              startOffset: segment.sourceStartOffset,
+              endOffset: segment.sourceEndOffset,
+              bytes: await readConversationSourceSegmentBytes(
+                context,
+                sourceStorage,
+                segment
+              )
+            };
+          }
+        );
+        if (!verified) throw invalidCompletion();
+      }
       const [previous] =
         segmentIndex === 0
           ? []
@@ -1179,6 +1239,7 @@ export const registerConversationSourceJournalRoutes = (
         plaintextDigest: input.plaintextDigest,
         sourceFormat: artifact.artifactFormat,
         adapterVersion: artifact.sourceAdapterVersion,
+        ...(completedTurn ? { antigravityCompletedTurn: completedTurn } : {}),
         sourceCreatedAt: artifact.sourceCreatedAt,
         priorGenerationClosure:
           artifact.priorGenerationClosure as ConversationSourceReplicationManifest["priorGenerationClosure"]

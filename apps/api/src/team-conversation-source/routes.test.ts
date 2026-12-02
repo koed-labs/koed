@@ -12,6 +12,10 @@ import type {
   TeamConversationSourceGrantRecord,
   UserRecord
 } from "@koed-labs/db";
+import {
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent
+} from "@koed-labs/shared";
 import Fastify, { type FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -29,6 +33,7 @@ const buildFixture = async (options?: {
   completeArtifact?: boolean;
   streaming?: boolean;
   successfulFork?: boolean;
+  antigravityFork?: boolean;
   forkRecords?: string[];
   listenerConnectGate?: Promise<void>;
   authorizationRecheckMs?: number;
@@ -90,8 +95,8 @@ const buildFixture = async (options?: {
     parentSourceComponentId: null,
     contentFraming: "jsonl",
     replicaRole: "origin_local",
-    sourceKind: "codex",
-    sourceRuntime: "codex",
+    sourceKind: options?.antigravityFork ? "antigravity" : "codex",
+    sourceRuntime: options?.antigravityFork ? "antigravity-cli" : "codex",
     externalSessionId: "redacted-external-session",
     sourceFingerprint: "a".repeat(64),
     artifactFormat: "jsonl",
@@ -182,7 +187,9 @@ const buildFixture = async (options?: {
     artifactBindingHash: "6".repeat(64),
     chunkCount: 1,
     sanitizedByteCount: forkBytes.byteLength,
-    format: "codex_sanitized_ndjson",
+    format: options?.antigravityFork
+      ? antigravitySanitizedTeamSourceFormat
+      : "codex_sanitized_ndjson",
     formatVersion: 1,
     status: "ready",
     failureCode: null,
@@ -981,6 +988,56 @@ describe("Team Conversation source routes", () => {
     await fixture.app.close();
     fixture.cleanup();
   });
+
+  it.each([
+    {
+      ending: { type: antigravityTurnCompletionEvent, role: "system" },
+      status: 200
+    },
+    {
+      ending: { type: "message", actor: "assistant", text: "Done." },
+      status: 409
+    },
+    {
+      ending: { type: "event_msg", payload: { type: "task_complete" } },
+      status: 409
+    },
+    {
+      ending: {
+        type: antigravityTurnCompletionEvent,
+        role: "system",
+        note: "arbitrary"
+      },
+      status: 409
+    }
+  ])(
+    "forks only an Antigravity derivative ending in the verified structural marker ($status)",
+    async ({ ending, status }) => {
+      const fixture = await buildFixture({
+        successfulFork: true,
+        antigravityFork: true,
+        forkRecords: [
+          JSON.stringify({ type: "message", actor: "user", text: "Question." }),
+          JSON.stringify(ending)
+        ]
+      });
+      try {
+        const response = await fixture.app.inject({
+          method: "POST",
+          url: `/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript/fork-snapshot`,
+          payload: { expectedSourceGenerationId: fixture.ids.generation }
+        });
+        expect(response.statusCode, response.body).toBe(status);
+        if (status === 200)
+          expect(response.rawPayload).toEqual(fixture.forkBytes);
+        else expect(fixture.auditActions).toEqual([]);
+      } finally {
+        await fixture.service.close();
+        await fixture.app.close();
+        fixture.cleanup();
+      }
+    }
+  );
 
   it("rejects a fork manifest from a different source artifact", async () => {
     const fixture = await buildFixture({

@@ -1433,6 +1433,8 @@ describe.skipIf(process.platform === "win32")(
           file,
           line({ index: 0, seconds: 2, text: "A durable request" })
         );
+        const turn = await observeTurn(file);
+        expect(turn).toBeDefined();
         client.projectConversationItems.mockRejectedValueOnce(
           new Error("test interruption")
         );
@@ -1440,6 +1442,11 @@ describe.skipIf(process.platform === "win32")(
         expect(client.advanceConversationSourceCursor).not.toHaveBeenCalled();
         expect(await pass()).toBe(true);
         expect(client.appendConversationSourceSegment).toHaveBeenCalledTimes(1);
+        expect(
+          client.appendConversationSourceSegment.mock.calls[0]?.[1]
+        ).toMatchObject({
+          antigravityCompletedTurn: turn
+        });
         expect(client.createConversationItems.mock.calls[0]).toEqual(
           client.createConversationItems.mock.calls[1]
         );

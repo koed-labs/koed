@@ -267,6 +267,15 @@ the normalized item to seal pending visible assistant messages. Device Sync
 and Floating Kin recognize the same marker. A visible reply alone does not
 establish native completion.
 
+The segment ending at an Antigravity Stop now carries its bounded byte range
+and digest in the signed manifest. The journal API verifies the range,
+including earlier segments of the same generation, before signing it. The
+hosted receiver rechecks the signature, stored bytes, and the completed
+native turn before emitting the same contentless control item. Older Antigravity
+segments without this field retain their original signatures and do not assert
+a completed frontier. Pair compatible origin and receiver builds for the new
+Antigravity proof; other source adapters do not send it.
+
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit
 history grant for that surface and Koed home. Appending before the live

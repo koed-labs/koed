@@ -9,11 +9,16 @@ import {
 } from "node:crypto";
 import { canonicalize } from "json-canonicalize";
 import {
+  antigravitySourceAdapters,
   resolveAiClientSourceAdapter,
   type AntigravityCaptureScope,
   type AiClientSourceKind,
   type AiClientSourceRuntime
 } from "./ai-client-source-adapters.js";
+import {
+  antigravityObservedTurnSchema,
+  type AntigravityObservedTurn
+} from "./antigravity-signed-turn.js";
 import type { RecipientPublicKeyMaterial } from "./envelope-encryption.js";
 
 export interface ConversationSourceRewriteFrontier {
@@ -171,6 +176,7 @@ export interface ConversationSourceReplicationManifest extends ConversationSourc
   adapterVersion: string;
   sourceCreatedAt: string;
   priorGenerationClosure: ConversationSourcePriorGenerationClosure | null;
+  antigravityCompletedTurn?: AntigravityObservedTurn;
 }
 
 export interface SignedConversationSourceReplicationManifest {
@@ -526,7 +532,10 @@ export const parseConversationSourceReplicationManifest = (
       "sourceFormat",
       "adapterVersion",
       "sourceCreatedAt",
-      "priorGenerationClosure"
+      "priorGenerationClosure",
+      ...(Object.hasOwn(manifest, "antigravityCompletedTurn")
+        ? ["antigravityCompletedTurn"]
+        : [])
     ],
     "Conversation source replication manifest"
   );
@@ -582,8 +591,31 @@ export const parseConversationSourceReplicationManifest = (
     ),
     priorGenerationClosure: parsePriorGenerationClosure(
       manifest.priorGenerationClosure
-    )
+    ),
+    ...(Object.hasOwn(manifest, "antigravityCompletedTurn")
+      ? {
+          antigravityCompletedTurn: antigravityObservedTurnSchema.parse(
+            manifest.antigravityCompletedTurn
+          )
+        }
+      : {})
   };
+
+  if (
+    parsed.antigravityCompletedTurn &&
+    (parsed.antigravityCompletedTurn.endOffset !== parsed.endByteCursor ||
+      parsed.endByteCursor <= parsed.startByteCursor ||
+      parsed.contentFraming !== "jsonl" ||
+      parsed.sourceComponentId !== "main" ||
+      !antigravitySourceAdapters.some(
+        (source) =>
+          parsed.sourceFormat === source.artifactFormat &&
+          parsed.adapterVersion === source.sourceAdapterVersion
+      ))
+  )
+    throw new TypeError(
+      "Antigravity completion must bind to its signed native segment frontier"
+    );
 
   if (parsed.endByteCursor < parsed.startByteCursor) {
     throw new TypeError(
