@@ -21,8 +21,8 @@ Connect adds Capture Hooks and registers Koed's MCP Server in Google's
 shared local configuration. It does not grant tool permissions or change
 your Google sign-in. Restart the App after connecting if it has not reloaded
 the configuration. Approve tool use through the App's normal flow.
-For an existing App connection, rerun setup to enable recording the original
-Folder and Git Anchor for new Conversations.
+Rerun setup if an older draft connection is missing the startup or
+request-scope hook.
 
 Capture starts with new eligible work. Koed reads only the matching public
 transcript and applies Capture Policy. If the App reports no mounted Folder,
@@ -35,7 +35,9 @@ original identity from an old Conversation's current Folder.
 Native no-Folder and multi-Folder validation
 is pending; only the single-Folder path has been exercised in the App.
 Capture uses completed-turn observations, not the rest of the transcript.
-A later observation does not authorize missed or changed turns.
+A fully idle Stop must match the request and mounted Folders observed before
+model invocation. A later observation does not authorize missed turns or
+turns whose mounted scope changed during execution.
 App Historical Import is not enabled. The documented App Conversation
 Management API exposes Project and environment IDs, not the recorded mount
 paths Koed needs to check Capture Policy. A current Project's Folders are not
@@ -44,6 +46,9 @@ different operating systems, and the standalone Antigravity IDE, are not
 supported by this setup.
 
 Use Koed's existing MCP Recall tools and a configured Koed Memory Model.
+The native pre-tool hook supplies the Conversation identity for Project
+Recall without changing Antigravity's tool approval. Koed uses recorded
+Project membership, including when the Conversation has several Folders.
 If a call to `memory_answer` uses `delivery_mode="non_blocking"`, keep its
 `task_id` and call `memory_answer_result` to collect it or
 `memory_answer_cancel` to cancel it. The App does not receive a follow-up

@@ -49,6 +49,7 @@ const registrationSchema = z
       .optional(),
     surface: z.enum(["cli", "app"]).default("cli"),
     startupFolderHook: z.literal(true).optional(),
+    invocationScopeHook: z.literal(true).optional(),
     node: absolutePath,
     electronAsNode: z.boolean(),
     mcp: absolutePath,
@@ -274,6 +275,17 @@ const nativeEntries = (registration: Registration) => {
     surface === "app" ? "--source=antigravity-app" : "--source=antigravity";
   const command = `${electronAsNode ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[node, hook, source, "--koed-home", koedHome].map(shellQuote).join(" ")}`;
   const entry = { command, timeout: 2 };
+  const invocationScope = registration.invocationScopeHook
+    ? {
+        PreInvocation: [entry],
+        PreToolUse: [
+          {
+            matcher: "^(call_mcp_tool|mcp_koed_memory_answer)$",
+            hooks: [{ ...entry, command: `${command} --antigravity-recall` }]
+          }
+        ]
+      }
+    : {};
   return {
     hooks:
       surface === "app"
@@ -281,10 +293,12 @@ const nativeEntries = (registration: Registration) => {
             ...(registration.startupFolderHook
               ? { SessionStart: [entry] }
               : {}),
+            ...invocationScope,
             Stop: [entry]
           }
         : {
             SessionStart: [entry],
+            ...invocationScope,
             PostToolUse: [{ matcher: ".*", hooks: [entry] }],
             Stop: [entry]
           },
@@ -440,6 +454,7 @@ export const checkAntigravityIntegration = (
       ? sibling
       : null;
   const ok =
+    registration.invocationScopeHook === true &&
     isDeepStrictEqual(
       readSnapshot(path.join(profile, "hooks.json")).value[hookKey(surface)],
       entries.hooks
@@ -620,6 +635,7 @@ export const setupAntigravity = async (
     ...(clientVersion ? { clientVersion } : {}),
     surface,
     ...(surface === "app" ? { startupFolderHook: true } : {}),
+    invocationScopeHook: true,
     node,
     electronAsNode:
       node === process.execPath && Boolean(process.versions.electron),

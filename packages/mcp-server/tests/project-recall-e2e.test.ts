@@ -170,9 +170,14 @@ describe.skipIf(!databaseUrl)(
       if (home) rmSync(home, { recursive: true, force: true });
     });
 
-    it.each(["missing", "reused"] as const)(
-      "recovers %s-folder history through organization, recalls a nonrecursive union, and retains exclusions and original facts",
-      async (folderLifetime) => {
+    it.each([
+      ["missing", "codex-cli"],
+      ["reused", "codex-cli"],
+      ["missing", "antigravity-cli"],
+      ["reused", "antigravity-app"]
+    ] as const)(
+      "recovers %s-folder history and recalls an owner-checked Project union for %s",
+      async (folderLifetime, sourceRuntime) => {
         const repo = createMemorySourceRepository(pool, repositoryOptions);
         const capturedPath = join(home, randomUUID(), "original-checkout");
         const identity = async () => {
@@ -230,7 +235,7 @@ describe.skipIf(!databaseUrl)(
         ) => {
           const session = await repo.createCapturedSession(actor, {
             externalSessionId,
-            sourceRuntime: "codex-cli",
+            sourceRuntime,
             importObservedAt: new Date().toISOString(),
             cwd: capturedPath
           });
@@ -357,7 +362,7 @@ describe.skipIf(!databaseUrl)(
         });
         const resolution = await client.resolvePersonalProjectRecall({
           externalSessionId: nativeId,
-          sourceRuntime: "codex-cli"
+          sourceRuntime
         });
         expect(resolution.sessionId).toBe(caller.session.id);
         expect(
@@ -387,7 +392,7 @@ describe.skipIf(!databaseUrl)(
             await request(
               "POST",
               "/v1/personal/projects/resolve-recall",
-              { externalSessionId: nativeId, sourceRuntime: "codex-cli" },
+              { externalSessionId: nativeId, sourceRuntime },
               foreign.token
             )
           ).statusCode
@@ -433,17 +438,21 @@ describe.skipIf(!databaseUrl)(
           {},
           { answerWithMemoryWorker: synthesize }
         );
-        let activeSessionId = caller.session.id;
+        let activeSession = caller.session;
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
         const mcpServer = serveStdio(
           (context) =>
             createKoedMcpServer(context, {
               environment: {},
-              callerContextResolver: () => ({
-                cwd: home,
-                conversation: { sessionId: activeSessionId }
-              }),
+              ...(sourceRuntime === "codex-cli"
+                ? {
+                    callerContextResolver: () => ({
+                      cwd: home,
+                      conversation: { sessionId: activeSession.id }
+                    })
+                  }
+                : {}),
               runtimeClient: {
                 capabilities: async () => ({
                   protocolVersion: 1,
@@ -480,7 +489,14 @@ describe.skipIf(!databaseUrl)(
             arguments: {
               query: "decision",
               search_domain: "project",
-              response_detail: "with_evidence"
+              response_detail: "with_evidence",
+              ...(sourceRuntime === "codex-cli"
+                ? {}
+                : {
+                    conversation_id: activeSession.externalSessionId,
+                    conversation_source: sourceRuntime,
+                    conversation_cwd: null
+                  })
             }
           });
         const answer = await ask();
@@ -528,16 +544,13 @@ describe.skipIf(!databaseUrl)(
             }
           }
         });
-        for (const unavailable of [
-          empty.session.id,
-          foreignSource.session.id
-        ]) {
-          activeSessionId = unavailable;
+        for (const unavailable of [empty.session, foreignSource.session]) {
+          activeSession = unavailable;
           const searchesBefore = observed.length;
           expect((await ask()).isError).toBe(true);
           expect(observed).toHaveLength(searchesBefore);
         }
-        activeSessionId = caller.session.id;
+        activeSession = caller.session;
 
         await organize(intended.session.id, [
           { projectId: a!.projectId, direct: false, excluded: true },

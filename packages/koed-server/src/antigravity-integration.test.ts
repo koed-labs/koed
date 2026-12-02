@@ -139,6 +139,8 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           koed: {},
           "koed-app": {
             SessionStart: [expect.any(Object)],
+            PreInvocation: [expect.any(Object)],
+            PreToolUse: [expect.any(Object)],
             Stop: [expect.any(Object)]
           }
         });
@@ -153,7 +155,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         });
       }));
 
-    it("repairs App startup metadata without dropping old Stop capture or user settings", () =>
+    it("repairs App scope hooks without replacing Stop or user settings", () =>
       profileFixture(async ({ env, koedHome, hooksPath }) => {
         const appEnv = {
           ...env,
@@ -166,6 +168,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           "app"
         )!;
         delete registration.startupFolderHook;
+        delete registration.invocationScopeHook;
         await writeFile(file, JSON.stringify(registration));
         const hooks = JSON.parse(await readFile(hooksPath, "utf8")) as Record<
           string,
@@ -173,10 +176,12 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         >;
         const old = hooks["koed-app"]!;
         delete old.SessionStart;
+        delete old.PreInvocation;
+        delete old.PreToolUse;
         const user = { Stop: [{ command: "user-local-capture" }] };
         hooks.user = user;
         await writeFile(hooksPath, JSON.stringify(hooks));
-        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(true);
+        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(false);
         await expect(
           setupAntigravity(appEnv, undefined, "app")
         ).resolves.toMatchObject({ ok: true });
@@ -184,6 +189,8 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           await readFile(hooksPath, "utf8")
         ) as Record<string, Record<string, unknown>>;
         expect(repaired["koed-app"]?.SessionStart).toHaveLength(1);
+        expect(repaired["koed-app"]?.PreInvocation).toHaveLength(1);
+        expect(repaired["koed-app"]?.PreToolUse).toHaveLength(1);
         expect(repaired["koed-app"]?.Stop).toEqual(old.Stop);
         expect(repaired.user).toEqual(user);
       }));

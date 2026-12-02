@@ -183,8 +183,11 @@ payload. The journal uses the public `transcript.jsonl`, not the separate
 `koed setup antigravity` installs named entries in the native `hooks.json` and
 `mcp_config.json` files. Koed records the connection only after verifying those
 entries for the current `KOED_HOME`. A fully idle Stop records the mounted
-Folders and a bounded byte range and digest for the last explicit turn. The
-TypeScript Capture Hook does not store prompt or reply text. The watcher
+Folders and a bounded byte range and digest for the last explicit turn. For
+both App and CLI, it must match the consent revision, request digest and
+mounted scope observed before model invocation. If later invocations of that
+request report a different scope, the stop does not authorize its bytes.
+The TypeScript Capture Hook does not store prompt or reply text. The watcher
 requires the hook's default Folder to match the independent ACP association,
 and uses the full native mount list for Capture Policy. An explicit ACP
 additional-directory list must agree with the hook; an omitted list does not

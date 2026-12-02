@@ -68,10 +68,13 @@ const turnDigest = (bytes: Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
 
 /** A Stop observation vouches for its last explicit turn, not older turns. */
-export const observeAntigravityTurn = async (
+export const observeAntigravityTurnWithRequest = async (
   file: FileHandle,
   size: number
-): Promise<AntigravityObservedTurn | null> => {
+): Promise<{
+  turn: AntigravityObservedTurn;
+  requestDigest: string;
+} | null> => {
   if (size < 1 || size > antigravityTranscriptMaximumBytes) return null;
   const maximum = Math.min(size, observedTurnMaximumBytes + 1);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -101,9 +104,12 @@ export const observeAntigravityTurn = async (
         )
           return null;
         return {
-          startOffset: start + offset,
-          endOffset: size,
-          digest: turnDigest(tail.subarray(offset))
+          turn: {
+            startOffset: start + offset,
+            endOffset: size,
+            digest: turnDigest(tail.subarray(offset))
+          },
+          requestDigest: turnDigest(tail.subarray(offset, end))
         };
       }
       end = previousNewline;
@@ -112,6 +118,12 @@ export const observeAntigravityTurn = async (
     length = Math.min(maximum, length * 2);
   }
 };
+
+export const observeAntigravityTurn = async (
+  file: FileHandle,
+  size: number
+): Promise<AntigravityObservedTurn | null> =>
+  (await observeAntigravityTurnWithRequest(file, size))?.turn ?? null;
 
 export const readVerifiedAntigravityTurn = async (
   file: FileHandle,

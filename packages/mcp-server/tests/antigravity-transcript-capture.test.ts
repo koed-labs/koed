@@ -109,6 +109,25 @@ const observeTurn = async (file: string, end?: number) => {
   }
 };
 
+const recordObservedStop = async (
+  koedHome: string,
+  home: string,
+  revision: number,
+  payload: Record<string, unknown>,
+  surface: "app" | "cli"
+) => {
+  expect(
+    await recordAntigravityCapture(
+      koedHome,
+      home,
+      revision,
+      { ...payload, hookEventName: "PreInvocation", invocationNum: 0 },
+      surface
+    )
+  ).toBe(true);
+  return recordAntigravityCapture(koedHome, home, revision, payload, surface);
+};
+
 const fixture = async (
   use: (context: Awaited<ReturnType<typeof createFixture>>) => Promise<void>,
   surface: "cli" | "app" = "cli"
@@ -939,7 +958,7 @@ describe.skipIf(process.platform === "win32")(
           const koedHome = path.join(home, "koed-runtime");
           const secondary = path.join(home, "secondary-folder");
           await mkdir(secondary);
-          await writeFile(file, first + unobserved + later);
+          await writeFile(file, first);
           const payload = {
             conversationId: externalSessionId,
             cwd,
@@ -949,16 +968,12 @@ describe.skipIf(process.platform === "win32")(
             fullyIdle: true
           };
           expect(
-            await recordAntigravityCapture(koedHome, home, 1, payload, surface)
-          ).toBe(true);
-          await writeFile(file, first);
-          expect(
-            await recordAntigravityCapture(koedHome, home, 1, payload, surface)
+            await recordObservedStop(koedHome, home, 1, payload, surface)
           ).toBe(true);
           await appendFile(file, unobserved);
           if (surface === "cli") {
             expect(
-              await recordAntigravityCapture(
+              await recordObservedStop(
                 koedHome,
                 home,
                 1,
@@ -968,21 +983,9 @@ describe.skipIf(process.platform === "win32")(
             ).toBe(true);
           }
           await appendFile(file, later);
-          if (surface === "cli") {
-            expect(
-              await recordAntigravityCapture(
-                koedHome,
-                home,
-                1,
-                {
-                  ...payload,
-                  cwd: home,
-                  workspacePaths: [home]
-                },
-                surface
-              )
-            ).toBe(true);
-          }
+          expect(
+            await recordObservedStop(koedHome, home, 1, payload, surface)
+          ).toBe(true);
           const onError = vi.fn();
           const list = vi
             .spyOn(
@@ -1044,9 +1047,9 @@ describe.skipIf(process.platform === "win32")(
           hookEventName: "Stop",
           fullyIdle: true
         };
-        expect(
-          await recordAntigravityCapture(koedHome, home, 1, stop, "cli")
-        ).toBe(true);
+        expect(await recordObservedStop(koedHome, home, 1, stop, "cli")).toBe(
+          true
+        );
         expect(
           await recordAntigravityCapture(koedHome, home, 1, stop, "cli")
         ).toBe(true);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   realpath,
@@ -22,6 +23,18 @@ const recordAppCapture = (
   revision: number,
   payload: unknown
 ) => recordAntigravityCapture(koedHome, home, revision, payload, "app");
+const recordAppInvocation = (
+  koedHome: string,
+  home: string,
+  revision: number,
+  payload: Record<string, unknown>,
+  invocationNum = 0
+) =>
+  recordAppCapture(koedHome, home, revision, {
+    ...payload,
+    hookEventName: "PreInvocation",
+    invocationNum
+  });
 
 const sessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
 const transcript = `${JSON.stringify({
@@ -89,10 +102,14 @@ describe.skipIf(process.platform === "win32")(
     it("records the native identity, Folder, consent revision and byte proof without prompt text", () =>
       withApp(async ({ home, koedHome, cwd, logs, payload }) => {
         await writeFile(path.join(logs, "transcript.jsonl"), transcript);
+        expect(await recordAppInvocation(koedHome, home, 3, payload)).toBe(
+          true
+        );
         expect(await recordAppCapture(koedHome, home, 3, payload)).toBe(true);
         const signals = await listAntigravityCaptureSignals(koedHome, "app");
         expect(signals).toHaveLength(1);
         expect(await readAntigravityCaptureSignal(signals[0]!)).toEqual({
+          scopeVersion: 1,
           sessionId,
           cwd,
           revision: 3,
@@ -104,20 +121,18 @@ describe.skipIf(process.platform === "win32")(
       withApp(async ({ home, koedHome, cwd, logs, payload }) => {
         const other = path.join(home, "secondary");
         await mkdir(other);
-        await writeFile(path.join(logs, "transcript.jsonl"), transcript);
-        expect(
-          await recordAppCapture(koedHome, home, 3, {
-            ...payload,
-            cwd: "",
-            workspacePaths: []
-          })
-        ).toBe(true);
-        expect(
-          await recordAppCapture(koedHome, home, 3, {
-            ...payload,
-            workspacePaths: [cwd, other, cwd]
-          })
-        ).toBe(true);
+        const source = path.join(logs, "transcript.jsonl");
+        await writeFile(source, transcript);
+        const empty = { ...payload, cwd: "", workspacePaths: [] };
+        expect(await recordAppInvocation(koedHome, home, 3, empty)).toBe(true);
+        expect(await recordAppCapture(koedHome, home, 3, empty)).toBe(true);
+        const second = transcript.replace('"step_index":0', '"step_index":1');
+        await appendFile(source, second);
+        const multiple = { ...payload, workspacePaths: [cwd, other, cwd] };
+        expect(await recordAppInvocation(koedHome, home, 3, multiple)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 3, multiple)).toBe(true);
         const observations = await Promise.all(
           (await listAntigravityCaptureSignals(koedHome, "app")).map(
             readAntigravityCaptureSignal
@@ -125,17 +140,52 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(observations).toEqual(
           expect.arrayContaining([
-            { sessionId, revision: 3, turn },
+            { scopeVersion: 1, sessionId, revision: 3, turn },
             {
+              scopeVersion: 1,
               sessionId,
               cwd,
               workspacePaths: [other, cwd],
               revision: 3,
-              turn
+              turn: {
+                startOffset: Buffer.byteLength(transcript),
+                endOffset: Buffer.byteLength(transcript + second),
+                digest: createHash("sha256").update(second).digest("hex")
+              }
             }
           ])
         );
         expect(observations).toHaveLength(2);
+      }));
+
+    it("drops a request if its scope changed even when the original scope returned", () =>
+      withApp(async ({ home, koedHome, cwd, logs, payload }) => {
+        const other = path.join(home, "secondary");
+        await mkdir(other);
+        await writeFile(path.join(logs, "transcript.jsonl"), transcript);
+        expect(await recordAppCapture(koedHome, home, 3, payload)).toBe(false);
+        expect(await recordAppInvocation(koedHome, home, 3, payload)).toBe(
+          true
+        );
+        expect(
+          await recordAppInvocation(
+            koedHome,
+            home,
+            3,
+            {
+              ...payload,
+              workspacePaths: [other, cwd]
+            },
+            1
+          )
+        ).toBe(true);
+        expect(await recordAppInvocation(koedHome, home, 3, payload, 2)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 3, payload)).toBe(false);
+        expect(await listAntigravityCaptureSignals(koedHome, "app")).toEqual(
+          []
+        );
       }));
 
     it("does not route unbound, non-App, or unverified sources", () =>
@@ -171,6 +221,28 @@ describe.skipIf(process.platform === "win32")(
         expect(await listAntigravityCaptureSignals(koedHome, "app")).toEqual(
           []
         );
+      }));
+
+    it("requires the first invocation under the current Capture consent", () =>
+      withApp(async ({ home, koedHome, logs, payload }) => {
+        const source = path.join(logs, "transcript.jsonl");
+        await writeFile(source, transcript);
+        expect(await recordAppInvocation(koedHome, home, 3, payload)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 4, payload)).toBe(false);
+        expect(await recordAppInvocation(koedHome, home, 4, payload, 1)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 4, payload)).toBe(false);
+        await appendFile(
+          source,
+          transcript.replace('"step_index":0', '"step_index":1')
+        );
+        expect(await recordAppInvocation(koedHome, home, 4, payload)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 4, payload)).toBe(true);
       }));
   }
 );

@@ -10,6 +10,21 @@ const transcriptRoots = {
 } as const;
 export type AntigravityTranscriptSurface = keyof typeof transcriptRoots;
 
+export const antigravityTranscriptLogsPath = (
+  home: string,
+  sessionId: string,
+  surface: AntigravityTranscriptSurface
+) =>
+  path.join(
+    home,
+    ".gemini",
+    transcriptRoots[surface],
+    "brain",
+    sessionId,
+    ".system_generated",
+    "logs"
+  );
+
 const stepSchema = z.object({
   step_index: z.number().int().nonnegative().max(2_147_483_647),
   source: z.string(),
@@ -43,13 +58,7 @@ export const openAntigravityTranscript = async (
     return null;
   try {
     const target = path.join(
-      await realpath(home),
-      ".gemini",
-      transcriptRoots[surface],
-      "brain",
-      sessionId,
-      ".system_generated",
-      "logs",
+      antigravityTranscriptLogsPath(await realpath(home), sessionId, surface),
       "transcript.jsonl"
     );
     if ((await realpath(target)) !== target) return null;

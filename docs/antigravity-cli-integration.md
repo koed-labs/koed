@@ -30,6 +30,7 @@ in the Antigravity user profile, and records Capture consent for the active
 Koed home. It refuses to overwrite a `koed` entry that it cannot identify as
 its own. It does not add permission grants to Antigravity. Approve MCP tool use
 through the client's normal approval flow.
+Rerun setup if an older draft connection is missing the request-scope hook.
 
 Google uses shared user-level customization files on some Antigravity surfaces.
 Connecting the CLI does not consent to App or IDE Capture. The CLI watcher
@@ -38,8 +39,9 @@ working Folder to agree with the Capture Hook before writing Capture records.
 
 Koed begins retaining eligible new records only after connection. The watcher
 finds the native Conversation and Folder through the read-only ACP session
-list; ACP is not used to send prompts or run Conversations. A fully idle Stop
-identifies the exact completed turn and its mounted Folders. Koed checks
+list; ACP is not used to send prompts or run Conversations. Koed matches a
+fully idle Stop to the same request and Folder scope observed before model
+invocation. It does not retain prompt text in these observations. Koed checks
 Capture Policy for every mounted Folder, and does not recover unobserved
 turns from the session list alone. When ACP reports additional Folders, they
 must agree with the hook. Personal Device Sync can use the completed
@@ -77,6 +79,11 @@ using any configured Koed Memory Answer model. For non-blocking Recall, use
 `task_id`. Call `memory_answer_result` with that ID when the answer is needed,
 or `memory_answer_cancel` if it is no longer needed. Koed does not push a
 follow-up message to the CLI. See [asynchronous Memory Answers](async-memory-answer.md).
+
+For Project Recall, the native pre-tool hook supplies the current Conversation
+identity. Koed checks membership using the captured Conversation and does not
+select a Project from the MCP process's working directory. This hook does not
+approve tool use or change the native permission flow.
 
 To use Antigravity for Answer Synthesis, select **Antigravity CLI** in Desktop's **Memory Model**
 settings and choose one of the reported models. Koed uses that model for Memory

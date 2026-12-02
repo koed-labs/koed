@@ -36,6 +36,7 @@ export {
   setupAntigravity
 } from "./antigravity-integration.js";
 export { removeClaude, setupClaude } from "./claude-setup.js";
+export { withFileLock } from "./file-lock.js";
 export {
   changeAntigravityPreference,
   type AntigravityPreferenceAction

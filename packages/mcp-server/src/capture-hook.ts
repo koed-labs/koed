@@ -10,6 +10,7 @@ import {
   resolveKoedServerPaths
 } from "@koed-labs/server";
 import { recordAntigravityCapture } from "./antigravity-capture-signals.js";
+import { antigravityRecallHookOutput } from "./antigravity-recall-hook.js";
 import { isConversationDirectory } from "./conversation-directory.js";
 import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
 
@@ -73,6 +74,20 @@ const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
   } catch {
     return {};
   }
+};
+
+const readAntigravityHookPayload = async (): Promise<unknown> => {
+  const limit = 1024 * 1024;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.from(chunk as Uint8Array);
+    size += bytes.length;
+    if (size <= limit) chunks.push(bytes);
+  }
+  return size <= limit
+    ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    : undefined;
 };
 
 /** Native hooks supply the Conversation identity before each recall call. */
@@ -205,6 +220,24 @@ const main = async (): Promise<void> => {
   if (antigravitySurface) {
     const environment = captureHookEnvironment(process.env, args);
     const { koedHome } = resolveKoedServerPaths(environment);
+    if (args.includes("--antigravity-recall")) {
+      let output: Record<string, unknown> = { decision: "allow" };
+      try {
+        const registration = readAntigravityCaptureRegistration(
+          koedHome,
+          antigravitySurface
+        );
+        output = antigravityRecallHookOutput(
+          await readAntigravityHookPayload(),
+          registration?.home,
+          antigravitySurface
+        );
+      } catch {
+        // Leave malformed input to the native permission flow.
+      }
+      process.stdout.write(JSON.stringify(output) + "\n");
+      return;
+    }
     const consent = readAntigravityLiveCaptureConsent(
       koedHome,
       antigravitySurface === "app" ? "antigravity-app" : "antigravity"
@@ -213,23 +246,17 @@ const main = async (): Promise<void> => {
     try {
       if (!consent) process.stdin.resume();
       else {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        for await (const chunk of process.stdin) {
-          const bytes = Buffer.from(chunk as Uint8Array);
-          size += bytes.length;
-          if (size <= 1024 * 1024) chunks.push(bytes);
-        }
+        const payload = await readAntigravityHookPayload();
         const registration = readAntigravityCaptureRegistration(
           koedHome,
           antigravitySurface
         );
-        if (registration && size <= 1024 * 1024)
+        if (registration && payload !== undefined)
           observed = await recordAntigravityCapture(
             koedHome,
             registration.home,
             consent.revision,
-            JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            payload,
             antigravitySurface,
             environment
           );
