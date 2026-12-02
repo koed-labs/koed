@@ -56,9 +56,12 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
 
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { processClaudeTranscriptSignal } from "../src/claude-transcript-capture.js";
+import { createClaudeHistoricalProviderAdapter } from "../src/claude-historical-import.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 import { discoverClaudeTranscriptSignals } from "../src/claude-transcript-discovery.js";
 import { registerClaudeHistoricalTranscriptSources } from "../src/claude-transcript-source.js";
 import { startClaudeTranscriptWatcher } from "../src/claude-transcript-watcher.js";
+import type { ClaudeWatcherState } from "../src/claude-transcript-types.js";
 import {
   claudeWatcherSignalDirectory,
   signalClaudeTranscriptWatcher
@@ -103,9 +106,14 @@ const fixture = () => {
 };
 
 describe("Claude transcript watcher", () => {
-  it.each(["/tmp/project", "relative/project", undefined])(
-    "pins component frontiers and uses only a valid recorded folder (%s)",
-    async (recordedCwd) => {
+  it.each([
+    ["/tmp/project", false],
+    ["relative/project", false],
+    [undefined, false],
+    ["/tmp/project", true]
+  ] as const)(
+    "pins component frontiers and uses a valid recorded folder (%s, legacy boundary: %s)",
+    async (recordedCwd, legacyBoundary) => {
       const { claudeHome, sourceSessionId, transcriptPath } = fixture();
       const agentId = "bounded-history";
       const subagentDirectory = path.join(
@@ -137,14 +145,21 @@ describe("Claude transcript watcher", () => {
       fs.writeFileSync(subagentPath, auxiliaryHistory);
       const mainFrontier = Buffer.byteLength(mainHistory);
       const auxiliaryFrontier = Buffer.byteLength(auxiliaryHistory);
-      fs.appendFileSync(
-        transcriptPath,
-        historicalRecord(randomUUID(), "assistant")
+      const mainTail = historicalRecord(randomUUID(), "assistant").slice(0, -1);
+      const auxiliaryTail = historicalRecord(randomUUID(), "assistant").slice(
+        0,
+        -1
       );
-      fs.appendFileSync(
-        subagentPath,
-        historicalRecord(randomUUID(), "assistant")
-      );
+      fs.appendFileSync(transcriptPath, mainTail);
+      fs.appendFileSync(subagentPath, auxiliaryTail);
+      const savedMain = legacyBoundary
+        ? fs.statSync(transcriptPath).size
+        : mainFrontier;
+      const savedAuxiliary = legacyBoundary
+        ? fs.statSync(subagentPath).size
+        : auxiliaryFrontier;
+      fs.appendFileSync(transcriptPath, "\n");
+      fs.appendFileSync(subagentPath, "\n");
       listSubagents.mockResolvedValue([agentId]);
 
       const artifacts = new Map<string, Record<string, unknown>>();
@@ -175,7 +190,8 @@ describe("Claude transcript watcher", () => {
             providerCursorOffset: 0,
             providerCursorLine: 0,
             journalStartOffset: 0,
-            liveStartOffset: input.liveStartOffset
+            liveStartOffset: input.liveStartOffset,
+            liveStartLine: input.liveStartLine
           };
           artifacts.set(componentId, artifact);
           return { artifact };
@@ -196,51 +212,68 @@ describe("Claude transcript watcher", () => {
         }
       } as unknown as MemoryApiClient;
 
-      const registered = await registerClaudeHistoricalTranscriptSources(
-        client,
-        {
-          sourceSessionId,
-          transcriptPath,
-          cwd: "/caller/unrelated-project",
-          hookEventName: "HistoricalImport"
-        },
-        {
-          CLAUDE_CONFIG_DIR: claudeHome,
-          KOED_HOME: path.join(claudeHome, "koed")
-        },
-        {
-          components: [
-            {
-              componentId: "main",
-              componentRole: "primary",
-              parentComponentId: null,
-              frontierOffset: mainFrontier,
-              frontierLine: 3
-            },
-            {
-              componentId: `subagent.${agentId}`,
-              componentRole: "auxiliary",
-              parentComponentId: "main",
-              frontierOffset: auxiliaryFrontier,
-              frontierLine: 1
-            }
-          ],
-          maxBytesPerPass: 1_024
-        }
-      );
+      const register = () =>
+        registerClaudeHistoricalTranscriptSources(
+          client,
+          {
+            sourceSessionId,
+            transcriptPath,
+            cwd: "/caller/unrelated-project",
+            hookEventName: "HistoricalImport"
+          },
+          {
+            CLAUDE_CONFIG_DIR: claudeHome,
+            KOED_HOME: path.join(claudeHome, "koed")
+          },
+          {
+            components: [
+              {
+                componentId: "main",
+                componentRole: "primary",
+                parentComponentId: null,
+                frontierOffset: savedMain,
+                frontierLine: 3
+              },
+              {
+                componentId: `subagent.${agentId}`,
+                componentRole: "auxiliary",
+                parentComponentId: "main",
+                frontierOffset: savedAuxiliary,
+                frontierLine: 1
+              }
+            ],
+            maxBytesPerPass: 1_024
+          }
+        );
+      const registered = await register();
 
       expect(appended).toEqual(["main"]);
       expect(artifacts.get("main")).toMatchObject({
-        liveStartOffset: mainFrontier
+        liveStartOffset: mainFrontier,
+        liveStartLine: 3
       });
       expect(artifacts.get(`subagent.${agentId}`)).toMatchObject({
         liveStartOffset: auxiliaryFrontier,
+        liveStartLine: 1,
         providerCursorOffset: 0
       });
       expect(registered[0]?.providerCursorOffset).toBeLessThan(mainFrontier);
       expect(
         registered.map((artifact) => artifact.registrationFrontierOffset)
       ).toEqual([mainFrontier, auxiliaryFrontier]);
+      if (legacyBoundary) {
+        artifacts.set("main", {
+          ...artifacts.get("main"),
+          providerCursorOffset: 0,
+          liveStartOffset: savedMain
+        });
+        const resumed = await register();
+        expect(resumed[0]).toMatchObject({
+          sourceComponentId: "main",
+          registrationFailureReason: "claude_historical_frontier_unterminated"
+        });
+        expect(appended).toEqual(["main", `subagent.${agentId}`]);
+      }
     }
   );
 
@@ -322,6 +355,198 @@ describe("Claude transcript watcher", () => {
 
     expect(registered[0]?.registrationFrontierOffset).toBe(activationFrontier);
     expect(appendConversationSourceSegment).not.toHaveBeenCalled();
+  });
+
+  it("settles an existing Claude source with an invalid CRLF boundary after restart", async () => {
+    const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();
+    const nextId = randomUUID();
+    const nextPath = path.join(path.dirname(transcriptPath), `${nextId}.jsonl`);
+    const record = (sessionId: string, timestamp: string) =>
+      `${JSON.stringify({
+        sessionId,
+        uuid: randomUUID(),
+        type: "user",
+        cwd: "/tmp/project",
+        timestamp
+      })}\r\n`;
+    const timestamp = "2026-08-17T00:00:00.000Z";
+    const earlier = record(sourceSessionId, "2026-08-16T00:00:00.000Z");
+    const original = earlier + record(sourceSessionId, timestamp);
+    const next = record(nextId, "2026-08-15T00:00:00.000Z");
+    fs.writeFileSync(transcriptPath, original);
+    fs.writeFileSync(nextPath, next);
+    const koedHome = path.join(root, "koed");
+    const stateDir = path.join(koedHome, "state");
+    fs.mkdirSync(stateDir, { recursive: true });
+    const statePath = path.join(stateDir, "claude-historical-ingestion.json");
+    const entries = [
+      {
+        candidateId: sourceSessionId,
+        artifactId: "original",
+        sourceId: "first-source",
+        bytes: original,
+        frontierOffset: Buffer.byteLength(earlier) - 1,
+        frontierLine: 1,
+        lines: 2,
+        latestActivityAt: timestamp,
+        state: "importing",
+        failureReason: null as string | null
+      },
+      {
+        candidateId: nextId,
+        artifactId: "next",
+        sourceId: "next-source",
+        bytes: next,
+        frontierOffset: Buffer.byteLength(next),
+        frontierLine: 1,
+        lines: 1,
+        latestActivityAt: "2026-08-15T00:00:00.000Z",
+        state: "completed",
+        failureReason: null as string | null
+      }
+    ];
+    const runId = randomUUID();
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        runId,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections: entries.map(
+          ({
+            candidateId,
+            frontierOffset,
+            frontierLine,
+            latestActivityAt
+          }) => ({
+            aiClient: "claude",
+            candidateId,
+            frontierOffset,
+            frontierLine,
+            latestActivityAt
+          })
+        )
+      })
+    );
+    let interruptSkip = true;
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: { visibility: "personal", captureState: "enabled" }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupConversationSourceArtifact: async ({
+        externalSessionId
+      }: {
+        externalSessionId: string;
+      }) => {
+        const entry = entries.find(
+          (entry) => entry.candidateId === externalSessionId
+        )!;
+        return {
+          artifact: {
+            id: entry.artifactId,
+            providerCursorOffset: Buffer.byteLength(entry.bytes),
+            providerCursorLine: entry.lines,
+            journalStartOffset: 0,
+            liveStartOffset: entry.frontierOffset,
+            liveStartLine: entry.frontierLine
+          }
+        };
+      },
+      listConversationSourceSegments: async (artifactId: string) => {
+        const entry = entries.find((entry) => entry.artifactId === artifactId)!;
+        return {
+          segments: [
+            {
+              sourceStartOffset: 0,
+              sourceEndOffset: Buffer.byteLength(entry.bytes),
+              plaintextSize: Buffer.byteLength(entry.bytes),
+              plaintextDigest: createHash("sha256")
+                .update(entry.bytes)
+                .digest("hex")
+            }
+          ]
+        };
+      },
+      lookupHistoricalImportSource: async (artifactId: string) => {
+        const entry = entries.find((entry) => entry.artifactId === artifactId)!;
+        return {
+          source: {
+            id: entry.sourceId,
+            runId,
+            state: entry.state,
+            failureReason: entry.failureReason
+          }
+        };
+      },
+      transitionHistoricalImportSource: async (
+        sourceId: string,
+        input: { expectedState: string; state: string; failureReason?: string }
+      ) => {
+        const entry = entries.find((entry) => entry.sourceId === sourceId)!;
+        expect(entry.state).toBe(input.expectedState);
+        if (input.state === "skipped" && interruptSkip)
+          throw new Error("interrupted skip");
+        entry.state = input.state;
+        entry.failureReason = input.failureReason ?? null;
+        return {
+          source: {
+            id: entry.sourceId,
+            runId,
+            state: entry.state,
+            failureReason: entry.failureReason
+          }
+        };
+      },
+      transitionHistoricalImportRun: vi.fn(async () => {
+        expect(entries.map(({ state }) => state)).toEqual([
+          "skipped",
+          "completed"
+        ]);
+      })
+    };
+    const start = () =>
+      startHistoricalIngestionCoordinator({
+        adapter: createClaudeHistoricalProviderAdapter({
+          client: client as unknown as MemoryApiClient,
+          env: { CLAUDE_CONFIG_DIR: claudeHome, KOED_HOME: koedHome }
+        }),
+        koedHome,
+        retryMs: 60_000
+      });
+    const initial = start();
+    try {
+      await vi.waitFor(() => expect(entries[0]?.state).toBe("failed"));
+      expect(
+        initial.selectionFor(sourceSessionId)?.terminalState
+      ).toBeUndefined();
+      expect(client.transitionHistoricalImportRun).not.toHaveBeenCalled();
+    } finally {
+      await initial.stop();
+    }
+    interruptSkip = false;
+    const resumed = start();
+    try {
+      await vi.waitFor(() =>
+        expect(resumed.snapshot().runCompleted).toBe(true)
+      );
+      expect(resumed.selectionFor(sourceSessionId)?.terminalState).toBe(
+        "skipped"
+      );
+      expect(resumed.selectionFor(nextId)?.terminalState).toBe("completed");
+      expect(entries[0]?.failureReason).toBe(
+        "claude_historical_frontier_unterminated"
+      );
+      expect(
+        client.transitionHistoricalImportRun
+      ).toHaveBeenCalledExactlyOnceWith(runId, {
+        expectedState: "importing",
+        state: "completed"
+      });
+    } finally {
+      await resumed.stop();
+    }
   });
 
   it("retains failed signal work and converges after a transient API outage", async () => {
@@ -1183,6 +1408,178 @@ describe("Claude transcript watcher", () => {
     );
     expect(state.cursors[`${sourceSessionId}\u0000main`]?.messageCount).toBe(1);
   });
+
+  it.each([
+    ["PostToolUse", false],
+    ["SessionEnd", false],
+    ["Stop", true],
+    ["SessionEnd", true]
+  ] as const)(
+    "keeps a %s signal while the final record is incomplete (partial JSON: %s)",
+    async (hookEventName, partialJson) => {
+      const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();
+      const user = {
+        type: "user",
+        uuid: randomUUID(),
+        timestamp: "2026-08-11T12:00:00.000Z",
+        message: { content: [{ type: "text", text: "First message" }] }
+      };
+      const assistant = {
+        type: "assistant",
+        uuid: randomUUID(),
+        timestamp: "2026-08-11T12:00:01.000Z",
+        message: { content: [{ type: "text", text: "Second message" }] }
+      };
+      const firstLine = `${JSON.stringify(user)}\n`;
+      const lastLine = `${JSON.stringify(assistant)}\n`;
+      const missingBytes = partialJson ? 4 : 1;
+      fs.writeFileSync(
+        transcriptPath,
+        firstLine + lastLine.slice(0, -missingBytes)
+      );
+      getSessionMessages.mockResolvedValue(
+        partialJson ? [user] : [user, assistant]
+      );
+
+      const env = {
+        CLAUDE_CONFIG_DIR: claudeHome,
+        KOED_HOME: path.join(root, "koed"),
+        MEMORY_CLAUDE_SOURCE_SET_QUIET_MS: "25",
+        MEMORY_CLAUDE_TRANSCRIPT_DEBOUNCE_MS: "5000",
+        MEMORY_CLAUDE_TRANSCRIPT_RETRY_BASE_MS: "30000"
+      };
+      const statePath = path.join(
+        env.KOED_HOME,
+        "state",
+        "claude-transcript-watcher.json"
+      );
+      fs.mkdirSync(path.dirname(statePath), { recursive: true });
+      fs.writeFileSync(
+        statePath,
+        JSON.stringify({
+          version: 2,
+          activatedAt: "2026-08-11T11:59:59.000Z",
+          cursors: {}
+        })
+      );
+      const watcherState = (): ClaudeWatcherState =>
+        JSON.parse(fs.readFileSync(statePath, "utf8")) as ClaudeWatcherState;
+      const queuedSignals = () =>
+        fs.readdirSync(claudeWatcherSignalDirectory(env));
+      const cursorKey = `${sourceSessionId}\u0000main`;
+      const artifact = {
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        sourceComponentId: "main",
+        providerCursorOffset: 0,
+        providerCursorLine: 0,
+        journalStartOffset: 0
+      };
+      let registered = false;
+      const segments: Array<{
+        sourceStartOffset: number;
+        sourceEndOffset: number;
+        plaintextDigest: string;
+        plaintextSize: number;
+      }> = [];
+      const projected: string[] = [];
+      const client = {
+        async lookupConversationSourceArtifact() {
+          if (!registered)
+            throw new MemoryApiError("not found", { status: 404 });
+          return { artifact };
+        },
+        async ensureConversationSourceArtifact() {
+          registered = true;
+          return { artifact };
+        },
+        async appendConversationSourceSegment(
+          _id: string,
+          input: {
+            sourceEndOffset: number;
+            sourceEndLine: number;
+            plaintextDigest: string;
+            plaintextSize: number;
+          }
+        ) {
+          segments.push({
+            sourceStartOffset: artifact.providerCursorOffset,
+            ...input
+          });
+          artifact.providerCursorOffset = input.sourceEndOffset;
+          artifact.providerCursorLine = input.sourceEndLine;
+          return { artifact };
+        },
+        async listConversationSourceSegments() {
+          return { segments: segments.slice(-1) };
+        },
+        async createConversationItems(input: {
+          items: Array<{ rawText?: string; sourceEventType: string }>;
+        }) {
+          return {
+            items: input.items.map((item) => ({
+              id: item.rawText ?? item.sourceEventType
+            }))
+          };
+        },
+        async projectConversationItems(input: {
+          conversationItemIds: string[];
+        }) {
+          projected.push(...input.conversationItemIds);
+          return {};
+        },
+        finalizeConversationSourceArtifact: vi.fn(async () => ({})),
+        finalizeConversationSourceSet: vi.fn(async () => ({}))
+      };
+      const watcher = startClaudeTranscriptWatcher(
+        client as unknown as MemoryApiClient,
+        env
+      );
+      try {
+        signalClaudeTranscriptWatcher(env, {
+          sourceSessionId,
+          transcriptPath,
+          cwd: "/tmp/project",
+          hookEventName
+        });
+        const [signalFile] = queuedSignals();
+        expect(signalFile).toMatch(/\.json$/);
+        await watcher.scanNow();
+        expect(projected).toEqual(["First message"]);
+        expect(queuedSignals()).toEqual([signalFile]);
+        expect(watcherState().cursors).toMatchObject({
+          [cursorKey]: { messageCount: 1 }
+        });
+        expect(artifact.providerCursorOffset).toBe(
+          Buffer.byteLength(firstLine)
+        );
+        expect(client.finalizeConversationSourceSet).not.toHaveBeenCalled();
+
+        fs.appendFileSync(transcriptPath, lastLine.slice(-missingBytes));
+        getSessionMessages.mockResolvedValue([user, assistant]);
+        await watcher.scanNow();
+        expect(queuedSignals()).toEqual([]);
+        await watcher.scanNow();
+        expect(watcherState().cursors).toMatchObject({
+          [cursorKey]: { messageCount: 2 }
+        });
+        expect(artifact.providerCursorOffset).toBe(
+          fs.statSync(transcriptPath).size
+        );
+        expect(projected).toEqual([
+          "First message",
+          "Second message",
+          ...(hookEventName === "PostToolUse" ? [] : ["turn_completed"])
+        ]);
+        expect(client.finalizeConversationSourceSet).toHaveBeenCalledTimes(
+          hookEventName === "SessionEnd" ? 1 : 0
+        );
+      } finally {
+        await watcher.stop();
+      }
+    }
+  );
 
   it("waits for the provider transcript timestamp instead of inventing one", async () => {
     const { claudeHome, sourceSessionId, transcriptPath } = fixture();

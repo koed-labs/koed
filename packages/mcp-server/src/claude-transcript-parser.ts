@@ -36,11 +36,16 @@ const text = (block: JsonRecord): string => {
     .join("\n");
 };
 
-const eventTime = (entry: JsonRecord): string | undefined =>
-  typeof entry.timestamp === "string" &&
-  Number.isFinite(Date.parse(entry.timestamp))
-    ? new Date(entry.timestamp).toISOString()
-    : undefined;
+export const claudeTranscriptRecordTimestamp = (
+  value: unknown
+): string | undefined => {
+  const { type, timestamp } = record(value);
+  if (type === "api-request-blob" || typeof timestamp !== "string") {
+    return undefined;
+  }
+  const time = Date.parse(timestamp);
+  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+};
 
 export const parseClaudeTranscriptJournalBytes = (input: {
   bytes: Uint8Array;
@@ -73,12 +78,16 @@ export const parseClaudeTranscriptJournalBytes = (input: {
     } catch {
       throw new Error("claude_transcript_malformed_record");
     }
+    const type = typeof entry.type === "string" ? entry.type : "unknown";
+    // Claude stores API request snapshots alongside the original transcript
+    // messages. The source journal already retains the bytes of each snapshot.
+    if (type === "api-request-blob") return;
     const lineIndex = input.lineIndexOffset + localLineIndex;
     const uuid =
       typeof entry.uuid === "string" && entry.uuid.length > 0
         ? entry.uuid
         : `line:${lineIndex}`;
-    const type = typeof entry.type === "string" ? entry.type : "unknown";
+    const timestamp = claudeTranscriptRecordTimestamp(entry);
     const message = record(entry.message);
     const role = typeof message.role === "string" ? message.role : type;
     const content: unknown[] = Array.isArray(message.content)
@@ -187,8 +196,8 @@ export const parseClaudeTranscriptJournalBytes = (input: {
         sourceEventType: transcriptType,
         sourceLineNumber: lineIndex,
         sourceSequence: lineIndex * 1_000 + blockIndex,
-        eventTime: eventTime(entry),
-        observedAt: eventTime(entry),
+        eventTime: timestamp,
+        observedAt: timestamp,
         rawJson,
         ...(rawText ? { rawText } : {}),
         sourceHash: sha256(rawJson),
