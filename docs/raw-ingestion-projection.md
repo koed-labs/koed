@@ -167,6 +167,15 @@ The App and CLI keep separate Capture consent and share one local MCP
 configuration entry. App Historical Import and hosted source journaling
 are not enabled here.
 
+For a first-turn Project Recall, the Local AI Runtime can register the
+Session and an empty journal frontier before Stop. The pre-tool hook must
+agree with the native first request and its pre-invocation mount scope. The
+Runtime revalidates the observation, consent revision, and Capture Policy
+for every mounted Folder. The CLI also checks the independent ACP working
+Folder. Registration does not append a segment, project a message, or
+change the existing owner-checked Project membership resolver. The usual
+verified Stop path is still required for Capture.
+
 Both surfaces use the shared source-time Folder registry for grouping.
 The native `SessionStart` hook records the identity of the default Folder
 and any detected Git Anchor without retaining prompt text. The watcher

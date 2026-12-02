@@ -220,6 +220,10 @@ const main = async (): Promise<void> => {
   if (antigravitySurface) {
     const environment = captureHookEnvironment(process.env, args);
     const { koedHome } = resolveKoedServerPaths(environment);
+    const consent = readAntigravityLiveCaptureConsent(
+      koedHome,
+      antigravitySurface === "app" ? "antigravity-app" : "antigravity"
+    );
     if (args.includes("--antigravity-recall")) {
       let output: Record<string, unknown> = { decision: "allow" };
       try {
@@ -227,21 +231,26 @@ const main = async (): Promise<void> => {
           koedHome,
           antigravitySurface
         );
+        const payload = await readAntigravityHookPayload();
         output = antigravityRecallHookOutput(
-          await readAntigravityHookPayload(),
+          payload,
           registration?.home,
           antigravitySurface
         );
+        if (registration && consent && output.overwrite)
+          await recordAntigravityCapture(
+            koedHome,
+            registration.home,
+            consent.revision,
+            payload,
+            antigravitySurface
+          );
       } catch {
         // Leave malformed input to the native permission flow.
       }
       process.stdout.write(JSON.stringify(output) + "\n");
       return;
     }
-    const consent = readAntigravityLiveCaptureConsent(
-      koedHome,
-      antigravitySurface === "app" ? "antigravity-app" : "antigravity"
-    );
     let observed = false;
     try {
       if (!consent) process.stdin.resume();

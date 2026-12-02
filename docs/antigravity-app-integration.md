@@ -51,6 +51,11 @@ Use Koed's existing MCP Recall tools and a configured Koed Memory Model.
 The native pre-tool hook supplies the Conversation identity for Project
 Recall without changing Antigravity's tool approval. Koed uses recorded
 Project membership, including when the Conversation has several Folders.
+If a new Conversation calls Recall on its first turn, Koed can register it
+for Project lookup after checking the native request and every mounted
+Folder against current consent and Capture Policy. It does not retain the
+turn until a matching, fully idle Stop. A Conversation with no available
+Project does not fall back to Global Recall.
 If a call to `memory_answer` uses `delivery_mode="non_blocking"`, keep its
 `task_id` and call `memory_answer_result` to collect it or
 `memory_answer_cancel` to cancel it. The App does not receive a follow-up

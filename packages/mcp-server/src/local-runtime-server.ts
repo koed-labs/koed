@@ -43,6 +43,7 @@ import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityCliHistoricalProviderAdapter } from "./antigravity-historical-import.js";
+import { LocalRecallMemoryApiClient } from "./local-recall-client.js";
 import { PiKinLiveness, piKinSignalSchema } from "./pi-kin-liveness.js";
 import {
   startAiClientCapabilityPublisher,
@@ -856,7 +857,11 @@ export const startLocalAiRuntime = async ({
 }: StartLocalAiRuntimeOptions = {}): Promise<LocalAiRuntimeHandle> => {
   const koedHome = resolveKoedHome(environment);
   const registrationPath = localRuntimeRegistrationPath(koedHome);
-  const apiClient = new MemoryApiClient(config);
+  const apiClient = new LocalRecallMemoryApiClient(
+    config,
+    koedHome,
+    environment
+  );
   const services = await serviceFactory({ apiClient, environment, koedHome });
   const executor = services.executor;
   const maxActiveAnswers = positiveInteger(

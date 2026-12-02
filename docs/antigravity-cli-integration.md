@@ -86,6 +86,11 @@ For Project Recall, the native pre-tool hook supplies the current Conversation
 identity. Koed checks membership using the captured Conversation and does not
 select a Project from the MCP process's working directory. This hook does not
 approve tool use or change the native permission flow.
+On the first turn of a new Conversation, Koed can register the Conversation
+for Project lookup after the native pre-tool observation matches the start
+of the request, the independent ACP working Folder, and current consent and
+Capture Policy. No messages are retained until a matching, fully idle Stop.
+If there is no available Project, Koed does not select Global Recall instead.
 
 To use Antigravity for Answer Synthesis, select **Antigravity CLI** in Desktop's **Memory Model**
 settings and choose one of the reported models. Koed uses that model for Memory

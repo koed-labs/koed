@@ -313,7 +313,8 @@ const createFixture = async (surface: "cli" | "app") => {
   };
   const pass = async (
     sourceEndOffset?: number,
-    turn?: AntigravityObservedTurn
+    turn?: AntigravityObservedTurn,
+    registerOnly?: () => boolean
   ) =>
     captureAntigravityTranscript({
       client: client as unknown as MemoryApiClient,
@@ -324,7 +325,8 @@ const createFixture = async (surface: "cli" | "app") => {
       surface,
       observedTurn: turn ?? (await observeTurn(file, sourceEndOffset)),
       readConsent: () => (capture.connected ? capture.consent : null),
-      historyAuthorized: () => capture.historyAuthorized
+      historyAuthorized: () => capture.historyAuthorized,
+      registerOnly
     });
   const retained = () =>
     [...journal.values()]
@@ -366,6 +368,68 @@ const createFixture = async (surface: "cli" | "app") => {
     registerHistoryFrontier
   };
 };
+
+describe.skipIf(process.platform === "win32")(
+  "first-turn Antigravity Recall",
+  () => {
+    it.each(["app", "cli"] as const)(
+      "registers a %s Conversation without retaining its unfinished turn",
+      (surface) =>
+        fixture(async ({ client, file, pass, retained, projected }) => {
+          const request = line({
+            index: 0,
+            seconds: 1,
+            text: "Synthetic first request"
+          });
+          await writeFile(file, request);
+          expect(await pass(undefined, undefined, () => true)).toBe(true);
+          expect(client.ensureConversationSourceArtifact).toHaveBeenCalledTimes(
+            1
+          );
+          expect(retained()).toBe("");
+          expect(projected()).toEqual([]);
+          const reply = line({
+            index: 1,
+            seconds: 2,
+            text: "Synthetic reply",
+            assistant: true
+          });
+          await appendFile(file, reply);
+          await pass();
+          expect(client.ensureConversationSourceArtifact).toHaveBeenCalledTimes(
+            1
+          );
+          expect(retained()).toBe(request + reply);
+          expect(projected()).toEqual([
+            "Synthetic first request",
+            "Synthetic reply"
+          ]);
+        }, surface)
+    );
+
+    it("never reserves a newer turn ahead of an earlier queued Capture", () =>
+      fixture(async ({ client, file, pass }) => {
+        const first = line({ index: 0, seconds: 1, text: "Earlier request" });
+        const second = line({ index: 1, seconds: 3, text: "Second request" });
+        await writeFile(file, first + second);
+        expect(await pass(undefined, undefined, () => true)).toBe(false);
+        expect(client.ensureConversationSourceArtifact).not.toHaveBeenCalled();
+      }));
+
+    it("does not register while paused or when the pre-tool observation is withdrawn", () =>
+      fixture(async ({ client, capture, file, pass }) => {
+        await writeFile(
+          file,
+          line({ index: 0, seconds: 1, text: "Synthetic first request" })
+        );
+        capture.paused = true;
+        expect(await pass(undefined, undefined, () => true)).toBe(false);
+        capture.paused = false;
+        expect(await pass(undefined, undefined, () => false)).toBe(false);
+        expect(client.ensureConversationSourceArtifact).not.toHaveBeenCalled();
+      }));
+  }
+);
 
 describe.skipIf(process.platform === "win32")(
   "Antigravity CLI Historical Import",

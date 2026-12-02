@@ -59,6 +59,7 @@ const hookSchema = z.discriminatedUnion("hookEventName", [
     hookEventName: z.literal("PreInvocation"),
     invocationNum: z.number().int().nonnegative()
   }),
+  hookIdentity.extend({ hookEventName: z.literal("PreToolUse") }),
   hookIdentity.extend({
     hookEventName: z.literal("Stop"),
     fullyIdle: z.literal(true)
@@ -70,12 +71,24 @@ const signalDirectory = (
 ) => path.join(koedHome, "runtime", `antigravity-${surface}-capture`);
 const signalName = /^[a-f0-9-]{36}\.json$/;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const invocationScopeFile = (
+  koedHome: string,
+  surface: AntigravityTranscriptSurface,
+  conversationId: string
+) =>
+  path.join(
+    koedHome,
+    "runtime",
+    `antigravity-${surface}-invocations`,
+    `${conversationId}.json`
+  );
 const invocationScopeSchema = z.object({
   revision: z.number().int().nonnegative(),
   requestDigest: digest,
   requestOffset: z.number().int().nonnegative(),
   scopeDigest: digest,
-  conflicted: z.boolean()
+  conflicted: z.boolean(),
+  recall: observationSchema.optional()
 });
 type InvocationScope = z.infer<typeof invocationScopeSchema>;
 
@@ -100,7 +113,7 @@ const readInvocationScope = (file: string) => {
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
     );
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 1024) return null;
+    if (!stat.isFile() || stat.size > 96 * 1024) return null;
     return invocationScopeSchema.parse(JSON.parse(readFileSync(fd, "utf8")));
   } catch {
     return null;
@@ -108,6 +121,15 @@ const readInvocationScope = (file: string) => {
     if (fd !== undefined) closeSync(fd);
   }
 };
+
+const invocationMatches = (
+  previous: InvocationScope | null,
+  next: InvocationScope
+): previous is InvocationScope =>
+  previous !== null &&
+  previous.revision === next.revision &&
+  previous.requestOffset === next.requestOffset &&
+  previous.requestDigest === next.requestDigest;
 
 const recordInvocationScope = (
   file: string,
@@ -123,19 +145,39 @@ const recordInvocationScope = (
           previous.requestOffset > next.requestOffset))
     )
       return;
-    const sameRequest =
-      previous?.revision === next.revision &&
-      previous.requestOffset === next.requestOffset &&
-      previous.requestDigest === next.requestDigest;
-    const scope = sameRequest
+    const scope = invocationMatches(previous, next)
       ? {
           ...previous,
           conflicted:
-            previous.conflicted || previous.scopeDigest !== next.scopeDigest
+            previous.conflicted || previous.scopeDigest !== next.scopeDigest,
+          ...(previous.scopeDigest !== next.scopeDigest
+            ? { recall: undefined }
+            : {})
         }
       : { ...next, conflicted: invocationNum !== 0 };
     writeCaptureMetadata(file, scope);
   });
+
+export const readAntigravityRecallObservation = (
+  koedHome: string,
+  surface: AntigravityTranscriptSurface,
+  conversationId: string,
+  revision: number
+) => {
+  if (!z.uuid().safeParse(conversationId).success) return null;
+  const state = readInvocationScope(
+    invocationScopeFile(koedHome, surface, conversationId)
+  );
+  return !state ||
+    state.conflicted ||
+    state.revision !== revision ||
+    !state.recall ||
+    state.recall.sessionId !== conversationId ||
+    state.recall.revision !== revision ||
+    state.recall.turn.startOffset !== state.requestOffset
+    ? null
+    : state.recall;
+};
 
 export const recordAntigravityCapture = async (
   koedHome: string,
@@ -220,12 +262,7 @@ export const recordAntigravityCapture = async (
       .digest("hex"),
     conflicted: false
   };
-  const scopeFile = path.join(
-    koedHome,
-    "runtime",
-    `antigravity-${surface}-invocations`,
-    `${conversationId}.json`
-  );
+  const scopeFile = invocationScopeFile(koedHome, surface, conversationId);
   if (parsed.data.hookEventName === "PreInvocation") {
     recordInvocationScope(
       scopeFile,
@@ -234,27 +271,43 @@ export const recordAntigravityCapture = async (
     );
     return true;
   }
+  const recall = parsed.data.hookEventName === "PreToolUse";
   const directory = signalDirectory(koedHome, surface);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!recall) await mkdir(directory, { recursive: true, mode: 0o700 });
   return withFileLock(scopeFile, () => {
     const observedScope = readInvocationScope(scopeFile);
     if (
-      !observedScope ||
+      !invocationMatches(observedScope, invocationScope) ||
       observedScope.conflicted ||
-      observedScope.revision !== invocationScope.revision ||
-      observedScope.requestOffset !== invocationScope.requestOffset ||
-      observedScope.requestDigest !== invocationScope.requestDigest ||
       observedScope.scopeDigest !== invocationScope.scopeDigest
-    )
+    ) {
+      if (recall && invocationMatches(observedScope, invocationScope))
+        writeCaptureMetadata(scopeFile, {
+          ...observedScope,
+          conflicted: true,
+          recall: undefined
+        });
       return false;
-    writeCaptureMetadata(path.join(directory, `${randomUUID()}.json`), {
-      scopeVersion: 1,
+    }
+    if (recall && turn.startOffset !== 0) return false;
+    const proof = {
+      scopeVersion: 1 as const,
       sessionId: conversationId,
       cwd: folder,
       ...(folders.length > 1 ? { workspacePaths: folders } : {}),
       revision,
       turn
-    });
+    };
+    if (recall)
+      writeCaptureMetadata(scopeFile, { ...observedScope, recall: proof });
+    else {
+      writeCaptureMetadata(path.join(directory, `${randomUUID()}.json`), proof);
+      if (observedScope.recall)
+        writeCaptureMetadata(scopeFile, {
+          ...observedScope,
+          recall: undefined
+        });
+    }
     return true;
   });
 };

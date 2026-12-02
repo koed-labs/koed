@@ -329,7 +329,8 @@ export const captureAntigravityTranscript = async ({
   surface = "cli",
   observedTurn,
   readConsent,
-  historyAuthorized = () => false
+  historyAuthorized = () => false,
+  registerOnly
 }: {
   client: MemoryApiClient;
   home: string;
@@ -341,12 +342,17 @@ export const captureAntigravityTranscript = async ({
   observedTurn?: AntigravityObservedTurn;
   readConsent: () => AntigravityCaptureConsent | null;
   historyAuthorized?: () => boolean;
+  /** Verify that the local pre-tool observation is still current before registration. */
+  registerOnly?: () => boolean;
 }): Promise<boolean> => {
   const consent = readConsent();
   if (!consent) return false;
   if (surface === "cli" && !cwd)
     throw new Error("antigravity_transcript_source_identity_invalid");
   if (!observedTurn) return false;
+  // Only a native first request can establish an empty origin without
+  // skipping an earlier completed turn waiting in the Capture queue.
+  if (registerOnly && observedTurn.startOffset !== 0) return false;
   const source =
     surface === "app"
       ? antigravityAppSourceAdapter
@@ -365,6 +371,7 @@ export const captureAntigravityTranscript = async ({
     externalSessionId,
     source
   );
+  if (registerOnly && artifact) return true;
   const captureScope = {
     cwd: cwd ?? null,
     ...(workspacePaths ? { workspacePaths: [...workspacePaths] } : {})
@@ -466,6 +473,47 @@ export const captureAntigravityTranscript = async ({
   try {
     const observed = await file.stat();
     const size = observedTurn.endOffset;
+    const registerSource = async (start: { offset: number; line: number }) => {
+      const result = await client.ensureConversationSourceArtifact({
+        sourceSession: {
+          externalSessionId,
+          sourceRuntime: source.sourceRuntime,
+          captureMethod: "api",
+          cwd,
+          ...antigravityCaptureRegistrationContext(
+            koedHome,
+            source.sourceKind,
+            externalSessionId,
+            cwd
+          ),
+          idempotencyKey: `${source.sourceRuntime}:${externalSessionId}`,
+          sourceHash: fingerprint,
+          metadata: {
+            sourceKind: source.sourceKind,
+            sourceAdapterVersion: source.sourceAdapterVersion,
+            ...(workspacePaths
+              ? { antigravityWorkspacePaths: workspacePaths }
+              : {})
+          }
+        },
+        sourceKind: source.sourceKind,
+        externalSessionId,
+        sourceFingerprint: fingerprint,
+        artifactFormat: source.artifactFormat,
+        artifactFormatVersion: source.artifactFormatVersion,
+        journalStartOffset: start.offset,
+        journalStartLine: start.line,
+        liveStartOffset: start.offset,
+        liveStartLine: start.line,
+        currentSourceLength: size,
+        sourceCreatedAt: new Date(
+          observed.birthtimeMs || observed.mtimeMs
+        ).toISOString(),
+        sourceModifiedAt: observed.mtime.toISOString(),
+        redactedSourceLabel: "transcript.jsonl"
+      });
+      return artifactSchema.parse(result.artifact);
+    };
     let position = {
       offset:
         pendingHistory?.liveStartOffset ?? artifact?.providerCursorOffset ?? 0,
@@ -478,9 +526,27 @@ export const captureAntigravityTranscript = async ({
     );
     if (
       !turnBytes ||
-      !isAntigravityTurnAfterBoundary(turnBytes, captureNotBeforeMs)
+      !isAntigravityTurnAfterBoundary(
+        turnBytes,
+        captureNotBeforeMs,
+        Boolean(registerOnly)
+      )
     )
       return false;
+    // Keep the same signed frontier as completed Capture, but do not append,
+    // project or publish any bytes until a verified Stop is processed.
+    if (registerOnly) {
+      await requireAuthorization();
+      const checked = await file.stat();
+      if (
+        checked.size !== observed.size ||
+        checked.mtimeMs !== observed.mtimeMs ||
+        !registerOnly()
+      )
+        return false;
+      await registerSource({ offset: 0, line: 0 });
+      return true;
+    }
     if (size <= position.offset) {
       if (
         artifact &&
@@ -552,47 +618,8 @@ export const captureAntigravityTranscript = async ({
       throw new Error("antigravity_transcript_changed_during_read");
     await requireAuthorization();
     if (pendingHistory && historyAuthorized()) return true;
-    if (!artifact) {
-      const result = await client.ensureConversationSourceArtifact({
-        sourceSession: {
-          externalSessionId,
-          sourceRuntime: source.sourceRuntime,
-          captureMethod: "api",
-          cwd,
-          ...antigravityCaptureRegistrationContext(
-            koedHome,
-            source.sourceKind,
-            externalSessionId,
-            cwd
-          ),
-          idempotencyKey: `${source.sourceRuntime}:${externalSessionId}`,
-          sourceHash: fingerprint,
-          metadata: {
-            sourceKind: source.sourceKind,
-            sourceAdapterVersion: source.sourceAdapterVersion,
-            ...(workspacePaths
-              ? { antigravityWorkspacePaths: workspacePaths }
-              : {})
-          }
-        },
-        sourceKind: source.sourceKind,
-        externalSessionId,
-        sourceFingerprint: fingerprint,
-        artifactFormat: source.artifactFormat,
-        artifactFormatVersion: source.artifactFormatVersion,
-        journalStartOffset: range.start.offset,
-        journalStartLine: range.start.line,
-        liveStartOffset: range.start.offset,
-        liveStartLine: range.start.line,
-        currentSourceLength: size,
-        sourceCreatedAt: new Date(
-          observed.birthtimeMs || observed.mtimeMs
-        ).toISOString(),
-        sourceModifiedAt: observed.mtime.toISOString(),
-        redactedSourceLabel: "transcript.jsonl"
-      });
-      artifact = artifactSchema.parse(result.artifact);
-    } else if (
+    if (!artifact) artifact = await registerSource(range.start);
+    else if (
       scopeChanged ||
       range.start.offset > artifact.providerCursorOffset
     ) {

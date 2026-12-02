@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import {
   listAntigravityCaptureSignals,
   readAntigravityCaptureSignal,
+  readAntigravityRecallObservation,
   recordAntigravityCapture
 } from "../src/antigravity-capture-signals.js";
 
@@ -99,6 +100,58 @@ const withApp = async (
 describe.skipIf(process.platform === "win32")(
   "Antigravity App Capture observation",
   () => {
+    it("makes the current pre-tool observation available without queuing a completed turn", () =>
+      withApp(async ({ home, koedHome, cwd, logs, payload }) => {
+        await writeFile(path.join(logs, "transcript.jsonl"), transcript);
+        const beforeTool = { ...payload, hookEventName: "PreToolUse" };
+        expect(await recordAppCapture(koedHome, home, 3, beforeTool)).toBe(
+          false
+        );
+        expect(await recordAppInvocation(koedHome, home, 3, payload)).toBe(
+          true
+        );
+        expect(await recordAppCapture(koedHome, home, 3, beforeTool)).toBe(
+          true
+        );
+        expect(
+          readAntigravityRecallObservation(koedHome, "app", sessionId, 3)
+        ).toMatchObject({ cwd, turn });
+        expect(
+          readAntigravityRecallObservation(koedHome, "app", sessionId, 4)
+        ).toBeNull();
+        expect(await listAntigravityCaptureSignals(koedHome, "app")).toEqual(
+          []
+        );
+        expect(await recordAppCapture(koedHome, home, 3, payload)).toBe(true);
+        expect(
+          readAntigravityRecallObservation(koedHome, "app", sessionId, 3)
+        ).toBeNull();
+        expect(
+          await listAntigravityCaptureSignals(koedHome, "app")
+        ).toHaveLength(1);
+      }));
+
+    it("withholds Recall and Capture when the tool observes additional mounts after request start", () =>
+      withApp(async ({ home, koedHome, cwd, logs, payload }) => {
+        const additional = path.join(home, "secondary");
+        await mkdir(additional);
+        await writeFile(path.join(logs, "transcript.jsonl"), transcript);
+        expect(await recordAppInvocation(koedHome, home, 3, payload)).toBe(
+          true
+        );
+        expect(
+          await recordAppCapture(koedHome, home, 3, {
+            ...payload,
+            hookEventName: "PreToolUse",
+            workspacePaths: [cwd, additional]
+          })
+        ).toBe(false);
+        expect(await recordAppCapture(koedHome, home, 3, payload)).toBe(false);
+        expect(
+          readAntigravityRecallObservation(koedHome, "app", sessionId, 3)
+        ).toBeNull();
+      }));
+
     it("records the native identity, Folder, consent revision and byte proof without prompt text", () =>
       withApp(async ({ home, koedHome, cwd, logs, payload }) => {
         await writeFile(path.join(logs, "transcript.jsonl"), transcript);

@@ -145,7 +145,8 @@ export const readVerifiedAntigravityTurn = async (
 
 export const isAntigravityTurnAfterBoundary = (
   bytes: Buffer,
-  captureNotBeforeMs: number
+  captureNotBeforeMs: number,
+  firstRequest = false
 ): boolean => {
   const newline = bytes.indexOf(10);
   if (newline < 0) return false;
@@ -153,10 +154,12 @@ export const isAntigravityTurnAfterBoundary = (
     new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, newline))
   );
   const envelope = recordEnvelope.safeParse(record);
+  const message = parseAntigravityTranscriptMessage(record);
   return (
     envelope.success &&
     Date.parse(envelope.data.created_at) > captureNotBeforeMs &&
-    parseAntigravityTranscriptMessage(record)?.actor === "user"
+    message?.actor === "user" &&
+    (!firstRequest || message.stepIndex === 0)
   );
 };
 
