@@ -6891,6 +6891,15 @@ export const createMemorySourceRepository = (
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
         if (!presentationOnly) {
+          const staleMs = projectionAgentTurnStaleMs();
+          for (const bundle of pendingAgentBundles.values()) {
+            const lastActivity = pendingAgentLatestActivityTime(bundle);
+            if (lastActivity)
+              result.nextAgentSealAtMs = Math.min(
+                result.nextAgentSealAtMs ?? Infinity,
+                lastActivity.getTime() + staleMs
+              );
+          }
           // Count only rows whose waiting mark was set by this pass.
           const marks = await pool.query<{ newly_waiting: number }>(
             `

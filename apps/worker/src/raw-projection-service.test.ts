@@ -416,6 +416,46 @@ const createHistoricalService = (
 };
 
 describe("raw Projection historical priority", () => {
+  it("wakes a quiet Worker at the first pending agent seal deadline", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = createHistoricalService();
+    repository.listConversationProjectionActors.mockImplementation(
+      async ({ workClass }) =>
+        workClass === "historical_import_backfill"
+          ? [{ userId: "historical-user" }]
+          : []
+    );
+    repository.projectPendingConversationItems
+      .mockResolvedValueOnce({
+        ...projectionResult([]),
+        rawItemsScanned: 1,
+        rawItemsWaitingForAgentSeal: 1,
+        nextAgentSealAtMs: Date.now() + 10_000
+      })
+      .mockResolvedValueOnce(
+        historicalProjectionResult("historical_import_backfill")
+      )
+      .mockResolvedValue(projectionResult([]));
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(repository.projectPendingConversationItems).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledWith({ userId: "historical-user" }, [
+        expect.objectContaining({
+          eventId: "historical_import_backfill-event"
+        })
+      ]);
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("continues historical Projection after a turn first starts waiting for its seal", async () => {
     const { service, repository, options } = createHistoricalService();
     repository.listConversationProjectionActors.mockImplementation(

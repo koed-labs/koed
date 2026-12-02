@@ -30085,7 +30085,8 @@ describeDb("memory repository visibility", () => {
 
   it("seals incomplete agent bundles during stale catch-up", async () => {
     const previousStaleMs = process.env.MEMORY_AGENT_TURN_STALE_MS;
-    process.env.MEMORY_AGENT_TURN_STALE_MS = "1";
+    const staleWindowMs = 24 * 60 * 60_000;
+    process.env.MEMORY_AGENT_TURN_STALE_MS = String(staleWindowMs);
     try {
       const alice = await repo.createUser({
         email: `alice-projection-stale-agent-${randomUUID()}@example.com`
@@ -30155,6 +30156,16 @@ describeDb("memory repository visibility", () => {
         }
       );
 
+      const waiting = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { limit: 10 }
+      );
+      expect(waiting.rawItemsWaitingForAgentSeal).toBe(2);
+      expect(waiting.nextAgentSealAtMs).toBe(
+        Date.parse(staleEventTime) + staleWindowMs
+      );
+
+      process.env.MEMORY_AGENT_TURN_STALE_MS = "1";
       const projection = await repo.projectPendingConversationItems(
         { userId: alice.id },
         { limit: 10 }

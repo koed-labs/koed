@@ -721,7 +721,11 @@ themselves seal an incomplete turn. Journal consumption may continue
 creating idempotent `messages` and `tool_events` while leaving an incomplete
 agent bundle pending until one of those seal conditions arrives. The stale
 catch-up timeout is based on the newest source item in the pending bundle, so an
-active long turn does not seal merely because its first item is old. If adding
+active long turn does not seal merely because its first item is old. The Worker
+schedules a one-shot recheck for the earliest pending deadline so a quiet
+installation does not require another Conversation to finish this work. The
+next pass still checks the actual latest activity and all normal admission
+rules. If adding
 the next complete source item would cross
 `MEMORY_EVENT_MAX_TOKENS`, projection seals the current bundle and rolls the
 overflowing item into the next `agent_turn` bundle. `MEMORY_EVENT_MAX_TOKENS` is

@@ -1626,6 +1626,8 @@ export interface ConversationProjectionResult {
   rawItemsWaitingForAgentSeal: number;
   /** Historical rows that this pass first marked as waiting for a seal. */
   rawItemsNewlyWaitingForAgentSeal?: number;
+  /** Earliest stale-seal deadline for an agent bundle left pending by this pass. */
+  nextAgentSealAtMs?: number;
   messagesCreated: number;
   toolEventsCreated: number;
   memoryEventsCreated: number;
