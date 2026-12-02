@@ -65,8 +65,8 @@ for (let i = 0; i < entries.length - 1; i += 2) {
     skipped++;
     continue;
   }
-  const size = Number(git("cat-file", "-s", newBlob));
-  if (size > 1024 * 1024 || total + size > 32 * 1024 * 1024 || i / 2 >= 1000) {
+  const size = i / 2 < 1000 ? Number(git("cat-file", "-s", newBlob)) : Infinity;
+  if (size > 1024 * 1024 || total + size > 32 * 1024 * 1024) {
     console.log(`Not scanned: screening budget exceeded for ${safe(path)}`);
     skipped++;
     continue;
@@ -84,6 +84,10 @@ for (let i = 0; i < entries.length - 1; i += 2) {
   }
   writeFileSync(join(headDir, name), blob, { flag: "wx", mode: 0o644 });
 }
+writeFileSync(join(output, "skipped"), `${skipped}\n`, {
+  flag: "wx",
+  mode: 0o644
+});
 console.log(
   `Screening coverage: ${skipped} changed head entries not exported; deleted entries are inventory only.`
 );
