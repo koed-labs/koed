@@ -61,6 +61,11 @@ backlog, the worker may promote only held turns whose matching transcript
 the crash and concurrent-reader recovery path without weakening the terminal
 evidence boundary.
 
+Projected Memory Event revisions include their canonical source identities as
+well as the content hashes. Two Conversations with identical text must keep
+separate Memory Events and source links. Replaying a Conversation still uses
+its existing projection idempotency key.
+
 Each Projection pass computes the complete session and canonical-item advisory
 lock set for its selected batch, sorts and deduplicates each group, acquires all
 session locks before any canonical-item lock, and acquires every lock before

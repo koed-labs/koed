@@ -34517,6 +34517,84 @@ describeDb("memory repository visibility", () => {
     expect(mismatchedRetry.id).toBe(first.id);
   });
 
+  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+    "retains separate projected source links for identical $sourceKind replies across Conversations",
+    async (adapter) => {
+      const owner = await repo.createUser({
+        email: `identical-replies-${randomUUID()}@example.test`
+      });
+      const actor = { userId: owner.id };
+      const reply = "The same native reply in two Conversations.";
+      const sessionIds = [];
+      for (const suffix of ["first", "second"]) {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: adapter.sourceRuntime
+        });
+        sessionIds.push(session.id);
+        await repo.createConversationItems(actor, {
+          items: [
+            { actor: "user", text: `Start the ${suffix} Conversation.` },
+            { actor: "agent", text: reply },
+            { actor: "user", text: `Continue the ${suffix} Conversation.` }
+          ].map(({ actor: itemActor, text }, sequence) => {
+            const event =
+              itemActor === "user" ? "user_message" : "agent_message";
+            const rawJson = { type: event, role: itemActor, text };
+            const externalTurnId = sequence < 2 ? "step:0" : "step:2";
+            return {
+              sessionId: session.id,
+              sourceKind: adapter.sourceKind,
+              sourceAdapterVersion: adapter.sourceAdapterVersion,
+              sourceTransport: "transcript" as const,
+              externalSessionId,
+              externalThreadId: externalSessionId,
+              externalTurnId,
+              externalItemId: `step:${sequence}`,
+              sourceRecordType: event,
+              sourceEventType: event,
+              sourceSequence: sequence,
+              eventTime: new Date(
+                Date.UTC(2026, 3, 1, 12, 0, sequence)
+              ).toISOString(),
+              rawJson,
+              rawText: text,
+              sourceHash: createHash("sha256")
+                .update(JSON.stringify(rawJson))
+                .digest("hex"),
+              idempotencyKey: `${adapter.sourceRuntime}:${externalSessionId}:step:${sequence}`,
+              metadata: { actor: itemActor, transcriptType: event }
+            };
+          })
+        });
+        await repo.projectPendingConversationItems(actor, { limit: 10 });
+      }
+
+      const { rows } = await pool.query<{
+        session_id: string;
+        contributing_session_ids: string[];
+      }>(
+        `select me.session_id, array_agg(ci.session_id) as contributing_session_ids
+           from memory_events me
+           join memory_event_sources mes on mes.memory_event_id = me.id
+           join conversation_items ci on ci.id = mes.conversation_item_id
+          where me.owner_user_id = $1 and me.payload->>'content' = $2
+          group by me.id`,
+        [owner.id, reply]
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          sessionIds.map((id) => ({
+            session_id: id,
+            contributing_session_ids: [id]
+          }))
+        )
+      );
+    }
+  );
+
   it("deduplicates capture within each owner while preserving independent private histories", async () => {
     const alice = await repo.createUser({
       email: `alice-hidden-duplicate-${randomUUID()}@example.com`

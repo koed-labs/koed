@@ -3783,6 +3783,7 @@ const rebuiltSemanticMemoryEventsFromSources = async (
           projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
           rebuiltFromMemoryEventId: input.memoryEventId,
           unitType,
+          sourceIdentities: chunk.sourceIdentities,
           sourceHashes: chunk.sourceHashes,
           content: chunk.content,
           embeddingContent,
@@ -5896,6 +5897,7 @@ export const createMemorySourceRepository = (
                 JSON.stringify({
                   projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
                   unitType,
+                  sourceIdentities: chunk.sourceIdentities,
                   sourceHashes: chunk.sourceHashes,
                   content: chunk.content,
                   embeddingContent,
