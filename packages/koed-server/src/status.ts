@@ -182,11 +182,11 @@ const captureConnectionStatus = <
   const details = {
     ...((component.details as Record<string, unknown> | undefined) ?? {}),
     captureConnected,
-    ...(id === "antigravity"
+    ...(id === "antigravity" || id === "antigravity-app"
       ? {
           historyAuthorized:
             captureConnected &&
-            Boolean(connections?.clients.antigravity?.historicalImport)
+            Boolean(connections?.clients[id]?.historicalImport)
         }
       : {})
   };

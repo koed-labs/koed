@@ -101,6 +101,10 @@ export const effectivePolicyQuerySchema = z.object({
   includeCaptureBoundary: z
     .literal("1")
     .transform(() => true)
+    .optional(),
+  requireUniformProjectCapture: z
+    .literal("1")
+    .transform(() => true)
     .optional()
 });
 

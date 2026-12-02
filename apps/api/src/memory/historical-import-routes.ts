@@ -190,11 +190,20 @@ const requireImportPolicy = async (
     ...mountedFolders.map((projectId) => ({ ...primary, projectId }))
   ];
   for (const scope of scopes) {
-    const policy = await context.capture.resolveCapturePolicyForRequest(
-      repo,
-      { userId },
-      sessionId ? { ...scope, sessionId } : scope
-    );
+    const policy = antigravity
+      ? await repo.getEffectiveCapturePolicy(
+          { userId },
+          {
+            ...scope,
+            sessionId,
+            requireUniformProjectCapture: true
+          }
+        )
+      : await context.capture.resolveCapturePolicyForRequest(
+          repo,
+          { userId },
+          scope
+        );
     if (
       policy.visibility !== "personal" ||
       policy.captureState !== "enabled" ||

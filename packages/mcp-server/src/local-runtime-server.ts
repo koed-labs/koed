@@ -42,7 +42,7 @@ import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
-import { createAntigravityCliHistoricalProviderAdapter } from "./antigravity-historical-import.js";
+import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
 import { LocalRecallMemoryApiClient } from "./local-recall-client.js";
 import { PiKinLiveness, piKinSignalSchema } from "./pi-kin-liveness.js";
 import {
@@ -398,7 +398,7 @@ export interface LocalAiRuntimeServiceDependencies {
   startAntigravityTranscriptWatcher?: typeof startAntigravityTranscriptWatcher;
   createClaudeHistoricalProviderAdapter?: typeof createClaudeHistoricalProviderAdapter;
   createPiHistoricalProviderAdapter?: typeof createPiHistoricalProviderAdapter;
-  createAntigravityCliHistoricalProviderAdapter?: typeof createAntigravityCliHistoricalProviderAdapter;
+  createAntigravityHistoricalProviderAdapter?: typeof createAntigravityHistoricalProviderAdapter;
   startAiClientCapabilityPublisher?: typeof startAiClientCapabilityPublisher;
   recoverPendingDesktopAsks?: (
     apiClient: MemoryApiClient
@@ -425,7 +425,7 @@ const defaultServiceDependencies: LocalAiRuntimeServiceDependencies = {
   startAntigravityTranscriptWatcher,
   createClaudeHistoricalProviderAdapter,
   createPiHistoricalProviderAdapter,
-  createAntigravityCliHistoricalProviderAdapter,
+  createAntigravityHistoricalProviderAdapter,
   startAiClientCapabilityPublisher,
   recoverPendingDesktopAsks: (apiClient) =>
     apiClient.recoverPendingDesktopAsks(),
@@ -569,10 +569,9 @@ export const startDefaultLocalAiRuntimeServices = async (
             surface
           );
           if (!registration) return null;
-          const createAdapter =
-            historicalEnabled && surface === "cli"
-              ? dependencies.createAntigravityCliHistoricalProviderAdapter
-              : undefined;
+          const createAdapter = historicalEnabled
+            ? dependencies.createAntigravityHistoricalProviderAdapter
+            : undefined;
           const refreshHistory = async () => {
             if (!createAdapter) return;
             const consentId = readConsentId();
@@ -587,6 +586,7 @@ export const startDefaultLocalAiRuntimeServices = async (
                 home: registration.home,
                 koedHome,
                 executablePath: registration.executablePath,
+                surface,
                 env: environment,
                 liveAfterMs: Date.parse(live.updatedAt),
                 consentId,

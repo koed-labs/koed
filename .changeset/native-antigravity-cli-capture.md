@@ -2,7 +2,7 @@
 "@koed-labs/koed": minor
 ---
 
-Connect the native Antigravity CLI and standalone Antigravity App to Koed's Personal Memory. Each optional integration registers Koed's MCP Server and captures eligible new Conversations after separate consent. Connecting does not import older Conversations. CLI Users can opt into Historical Import separately. Koed does not bundle either client.
+Connect the native Antigravity CLI and standalone Antigravity App to Koed's Personal Memory. Each optional integration registers Koed's MCP Server and captures eligible new Conversations after separate consent. Connecting does not import older Conversations. Users can opt into Historical Import separately for either client. Koed pauses historical work when it cannot verify that the Capture Policy allows it. Koed does not bundle either client.
 
 For live Capture, Koed checks all observed Folders and keeps the same Conversation when its mount set changes between requests. A new Conversation can look up its recorded Project on the first turn without retaining unfinished messages.
 

@@ -1,5 +1,11 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
+import {
+  lstat,
+  open,
+  opendir,
+  realpath,
+  type FileHandle
+} from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 export { parseAntigravityTranscriptMessage } from "@koed-labs/shared";
@@ -11,16 +17,18 @@ const transcriptRoots = {
 } as const;
 export type AntigravityTranscriptSurface = keyof typeof transcriptRoots;
 
+const antigravityBrainPath = (
+  home: string,
+  surface: AntigravityTranscriptSurface
+) => path.join(home, ".gemini", transcriptRoots[surface], "brain");
+
 export const antigravityTranscriptLogsPath = (
   home: string,
   sessionId: string,
   surface: AntigravityTranscriptSurface
 ) =>
   path.join(
-    home,
-    ".gemini",
-    transcriptRoots[surface],
-    "brain",
+    antigravityBrainPath(home, surface),
     sessionId,
     ".system_generated",
     "logs"
@@ -30,6 +38,32 @@ const missingTranscript = (error: unknown) =>
   ["ENOENT", "ENOTDIR", "ELOOP"].includes(
     (error as NodeJS.ErrnoException).code ?? ""
   );
+
+export const listAntigravityTranscriptSessionIds = async (
+  home: string,
+  surface: AntigravityTranscriptSurface,
+  signal: AbortSignal
+): Promise<string[]> => {
+  if (!path.isAbsolute(home)) return [];
+  try {
+    const brain = antigravityBrainPath(await realpath(home), surface);
+    if ((await realpath(brain)) !== brain) return [];
+    const ids: string[] = [];
+    const dir = await opendir(brain);
+    let inspected = 0;
+    for await (const entry of dir) {
+      signal.throwIfAborted();
+      if (++inspected > 4_000)
+        throw new Error("antigravity_historical_directory_limit");
+      if (entry.isDirectory() && nativeSessionId.safeParse(entry.name).success)
+        ids.push(entry.name);
+    }
+    return ids;
+  } catch (error) {
+    if (missingTranscript(error)) return [];
+    throw error;
+  }
+};
 
 /** The watcher selects a known file, never a path supplied by a hook. */
 export const openAntigravityTranscript = async (

@@ -164,8 +164,13 @@ binds a digest of the new scope; raw Folder paths stay local and are not
 included in replicated journal manifests. Earlier generations without an
 explicit scope still check their original fingerprint-bound Folder metadata.
 The App and CLI keep separate Capture consent and share one local MCP
-configuration entry. App Historical Import and hosted source journaling
-are not enabled here.
+configuration entry. Direct hosted source journaling is not enabled here.
+App Historical Import discovers candidates only under the documented public
+transcript root. A separately authorized App import can keep a Conversation
+whose historical Folder is unknown without claiming it ran with no mounts.
+The CLI uses its recorded default Folder for grouping. Neither client infers
+the complete past mount set; historical registration, append, and Projection
+all stop if a restrictive Folder policy could change the authorization.
 
 For a first-turn Project Recall, the Local AI Runtime can register the
 Session and an empty journal frontier before Stop. The pre-tool hook must

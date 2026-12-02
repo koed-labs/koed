@@ -404,13 +404,20 @@ export const registerConversationSourceJournalRoutes = (
       : createFilesystemConversationSourceStorage(context.config.koedHome));
   const requireJournalCapturePolicy = async (
     userId: string,
-    input: { sessionId?: string; projectId?: string; threadId?: string }
+    input: { sessionId?: string; projectId?: string; threadId?: string },
+    requireUniformProjectCapture = false
   ) => {
-    const policy = await context.capture.resolveCapturePolicyForRequest(
-      context.requireRepository(),
-      { userId },
-      input
-    );
+    const repo = context.requireRepository();
+    const policy = requireUniformProjectCapture
+      ? await repo.getEffectiveCapturePolicy(
+          { userId },
+          { ...input, requireUniformProjectCapture }
+        )
+      : await context.capture.resolveCapturePolicyForRequest(
+          repo,
+          { userId },
+          input
+        );
     context.capture.rejectUnsupportedCapturePolicy(policy);
     if (policy.captureState !== "enabled" || policy.paused) {
       throw Object.assign(
@@ -552,7 +559,8 @@ export const registerConversationSourceJournalRoutes = (
                 : {
                     projectId: input.sourceSession.cwd,
                     threadId: input.externalSessionId
-                  }
+                  },
+              isAntigravity && Boolean(input.antigravityHistoryConsentId)
             )
           : undefined;
       for (const projectId of mountedFolders) {
@@ -987,6 +995,14 @@ export const registerConversationSourceJournalRoutes = (
           context.config.koedHome,
           artifact.sourceKind,
           input.antigravityHistoryConsentId
+        );
+        await requireJournalCapturePolicy(
+          user.id,
+          {
+            sessionId: artifact.sessionId,
+            threadId: artifact.externalSessionId
+          },
+          true
         );
         if (
           input.sourceEndOffset > artifact.liveStartOffset ||

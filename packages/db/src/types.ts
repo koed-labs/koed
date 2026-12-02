@@ -2652,6 +2652,7 @@ export interface MemorySourceRepository
       threadId?: string;
       sessionId?: string;
       includeCaptureBoundary?: boolean;
+      requireUniformProjectCapture?: boolean;
     }
   ): Promise<EffectiveCapturePolicy>;
   listCapturePolicies(

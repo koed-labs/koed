@@ -129,6 +129,10 @@ export const createDesktopStatusRpcHandler = (options: {
       antigravityPreference("enable-antigravity-history"),
     "disable-antigravity-history": () =>
       antigravityPreference("disable-antigravity-history"),
+    "enable-antigravity-app-history": () =>
+      antigravityPreference("enable-antigravity-app-history"),
+    "disable-antigravity-app-history": () =>
+      antigravityPreference("disable-antigravity-app-history"),
     "enable-antigravity-memory-profile": () =>
       antigravityPreference("enable-antigravity-memory-profile"),
     "disable-antigravity-memory-profile": () =>

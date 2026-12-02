@@ -211,6 +211,8 @@ describe("desktop IPC command registry", () => {
         "setup_pi",
         "enable_antigravity_history",
         "disable_antigravity_history",
+        "enable_antigravity_app_history",
+        "disable_antigravity_app_history",
         "enable_antigravity_memory_profile",
         "disable_antigravity_memory_profile",
         "repair_pi",

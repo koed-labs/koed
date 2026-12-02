@@ -78,41 +78,47 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
-  it("authorizes earlier CLI Conversations separately from live Capture", async () => {
-    const denied = await runSetup("enable-antigravity-history");
-    expect(denied.send.mock.calls[0]?.[0]).toMatchObject({
-      error: "Connect or repair Antigravity CLI before changing this setting."
-    });
-    await runSetup("setup-antigravity");
-    const live = readAntigravityLiveCaptureConsent(setup.home, "antigravity");
-    expect(live).not.toBeNull();
-    expect(
-      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
-    ).toBeNull();
-    const enabled = await runSetup("enable-antigravity-history");
-    expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
-      result: { ok: true, historyAuthorized: true }
-    });
-    expect(
-      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
-    ).not.toBeNull();
-    expect(
-      readAntigravityLiveCaptureConsent(setup.home, "antigravity")
-    ).toEqual(live);
-    expect(
-      readAntigravityHistoricalImportConsent(setup.home, "antigravity-app")
-    ).toBeNull();
-    const disabled = await runSetup("disable-antigravity-history");
-    expect(disabled.send.mock.calls[0]?.[0]).toMatchObject({
-      result: { ok: true, historyAuthorized: false }
-    });
-    expect(
-      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
-    ).toBeNull();
-    expect(
-      readAntigravityLiveCaptureConsent(setup.home, "antigravity")
-    ).toEqual(live);
-  });
+  it.each([
+    ["antigravity", "antigravity-app", "Antigravity CLI"],
+    ["antigravity-app", "antigravity", "Antigravity App"]
+  ] as const)(
+    "authorizes %s history independently of live Capture and the other client",
+    async (client, other, label) => {
+      const denied = await runSetup(`enable-${client}-history`);
+      expect(denied.send.mock.calls[0]?.[0]).toMatchObject({
+        error: `Connect or repair ${label} before changing this setting.`
+      });
+      await runSetup(`setup-${client}`);
+      const live = readAntigravityLiveCaptureConsent(setup.home, client);
+      expect(live).not.toBeNull();
+      expect(
+        readAntigravityHistoricalImportConsent(setup.home, client)
+      ).toBeNull();
+      const enabled = await runSetup(`enable-${client}-history`);
+      expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
+        result: { ok: true, historyAuthorized: true }
+      });
+      expect(
+        readAntigravityHistoricalImportConsent(setup.home, client)
+      ).not.toBeNull();
+      expect(readAntigravityLiveCaptureConsent(setup.home, client)).toEqual(
+        live
+      );
+      expect(
+        readAntigravityHistoricalImportConsent(setup.home, other)
+      ).toBeNull();
+      const disabled = await runSetup(`disable-${client}-history`);
+      expect(disabled.send.mock.calls[0]?.[0]).toMatchObject({
+        result: { ok: true, historyAuthorized: false }
+      });
+      expect(
+        readAntigravityHistoricalImportConsent(setup.home, client)
+      ).toBeNull();
+      expect(readAntigravityLiveCaptureConsent(setup.home, client)).toEqual(
+        live
+      );
+    }
+  );
 
   it("issues the native sign-in command through the private Desktop authority", async () => {
     await runSetup("setup-antigravity");

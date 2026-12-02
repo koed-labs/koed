@@ -117,7 +117,12 @@ describe.skipIf(process.platform === "win32")(
       );
       await expect(
         listAntigravityHistoricalSessionFolders(options)
-      ).resolves.toEqual(new Map([[sessionB, "/project/beta"]]));
+      ).resolves.toEqual(
+        new Map([
+          [sessionA, "/project/alpha"],
+          [sessionB, "/project/beta"]
+        ])
+      );
     });
 
     it("rejects a repeated cursor rather than treating incomplete metadata as authoritative", async () => {

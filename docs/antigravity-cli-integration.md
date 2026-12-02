@@ -64,7 +64,9 @@ through the same Personal Historical Import pipeline as other AI Clients.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.
-Koed does not use a current multi-Folder listing as proof of older turn scope.
+Koed does not use a current listing as proof of every Folder mounted in an
+older Conversation. It uses the recorded working Folder for grouping and
+waits if a restrictive Folder policy could apply to another mount.
 Home shows import progress separately from live Capture. Use **Withdraw
 Historical Import access** to stop importing; this does not disconnect live
 Capture or remove already retained Memory.

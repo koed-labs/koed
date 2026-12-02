@@ -7025,6 +7025,10 @@ export const createKoedServerManager = ({
         runAntigravityPreference("enable-antigravity-history"),
       disable_antigravity_history: () =>
         runAntigravityPreference("disable-antigravity-history"),
+      enable_antigravity_app_history: () =>
+        runAntigravityPreference("enable-antigravity-app-history"),
+      disable_antigravity_app_history: () =>
+        runAntigravityPreference("disable-antigravity-app-history"),
       enable_antigravity_memory_profile: () =>
         runAntigravityPreference("enable-antigravity-memory-profile"),
       disable_antigravity_memory_profile: () =>

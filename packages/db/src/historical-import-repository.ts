@@ -1,5 +1,8 @@
 import type pg from "pg";
-import { safeHistoricalCursorParserState } from "@koed-labs/shared";
+import {
+  findAntigravitySourceAdapter,
+  safeHistoricalCursorParserState
+} from "@koed-labs/shared";
 import { createDb } from "./connection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
 import { currentEmbeddingConfig } from "./embedding-coverage.js";
@@ -994,7 +997,10 @@ const requireImportPolicy = async (
     createDb(client as unknown as pg.Pool)
   ).getEffectiveCapturePolicy(actor, {
     projectId: projectPolicyId(source),
-    threadId: source.sourceSessionId
+    threadId: source.sourceSessionId,
+    ...(findAntigravitySourceAdapter(source.sourceKind)
+      ? { sessionId: source.sessionId, requireUniformProjectCapture: true }
+      : {})
   });
   if (
     policy.visibility !== "personal" ||

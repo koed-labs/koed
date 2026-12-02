@@ -40,12 +40,19 @@ model invocation. A later observation does not authorize missed turns or
 turns whose mounted scope changed during execution.
 A later eligible request with different mounts continues the same
 Conversation in a new signed journal generation.
-App Historical Import is not enabled. The documented App Conversation
-Management API exposes Project and environment IDs, not the recorded mount
-paths Koed needs to check Capture Policy. A current Project's Folders are not
-evidence of what a past Conversation had mounted. App and Koed running on
-different operating systems, and the standalone Antigravity IDE, are not
-supported by this setup.
+App and Koed running on different operating systems, and the standalone
+Antigravity IDE, are not supported by this setup.
+
+In the Antigravity App actions menu under **Settings > AI models**, choose
+**Allow Historical Import** to import eligible earlier App Conversations from
+the documented public transcript store. This permission is separate from live
+Capture and CLI history. Koed does not reconstruct mounts from a current App
+Project. When the original Folder is unknown, an imported Conversation has
+no inferred Folder assignment. Historical Import waits while Personal Capture
+is disabled or a restrictive Folder policy could apply to an unknown mount.
+Withdraw access from the same menu or use
+`koed setup antigravity-app --without-history`. An Operator can opt in with
+`koed setup antigravity-app --import-history`.
 
 Use Koed's existing MCP Recall tools and a configured Koed Memory Model.
 The native pre-tool hook supplies the Conversation identity for Project

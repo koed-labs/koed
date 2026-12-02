@@ -25,7 +25,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createAntigravityCliHistoricalProviderAdapter } from "../src/antigravity-historical-import.js";
+import { createAntigravityHistoricalProviderAdapter } from "../src/antigravity-historical-import.js";
 import {
   listAntigravityCaptureSignals,
   recordAntigravityCapture
@@ -432,13 +432,13 @@ describe.skipIf(process.platform === "win32")(
 );
 
 describe.skipIf(process.platform === "win32")(
-  "Antigravity CLI Historical Import",
+  "Antigravity Historical Import",
   () => {
     it("selects recent native activity rather than filesystem recency or an incomplete tail", () =>
       fixture(async ({ home, cwd, file }) => {
         const consentId = randomUUID();
         const older = new Date(Date.now() - 40 * 86_400_000);
-        const adapter = createAntigravityCliHistoricalProviderAdapter({
+        const adapter = createAntigravityHistoricalProviderAdapter({
           client: {} as MemoryApiClient,
           home,
           koedHome: home,
@@ -474,12 +474,14 @@ describe.skipIf(process.platform === "win32")(
       }));
 
     it.each([
-      { alreadyCaptured: false, removeFolder: false },
-      { alreadyCaptured: false, removeFolder: true },
-      { alreadyCaptured: true, removeFolder: false }
-    ])(
-      "imports a bounded prefix (already captured: $alreadyCaptured, removed Folder: $removeFolder)",
-      ({ alreadyCaptured, removeFolder }) =>
+      { surface: "cli", alreadyCaptured: false, removeFolder: false },
+      { surface: "cli", alreadyCaptured: false, removeFolder: true },
+      { surface: "cli", alreadyCaptured: true, removeFolder: false },
+      { surface: "app", alreadyCaptured: false, removeFolder: false },
+      { surface: "app", alreadyCaptured: true, removeFolder: false }
+    ] as const)(
+      "imports a bounded $surface prefix (already captured: $alreadyCaptured, removed Folder: $removeFolder)",
+      ({ surface, alreadyCaptured, removeFolder }) =>
         fixture(
           async ({
             client,
@@ -564,13 +566,17 @@ describe.skipIf(process.platform === "win32")(
                 }
               )
             };
-            const adapter = createAntigravityCliHistoricalProviderAdapter({
+            const discoverFolders = vi.fn(
+              async () => new Map([[externalSessionId, cwd]])
+            );
+            const adapter = createAntigravityHistoricalProviderAdapter({
               client: {
                 ...client,
                 ...historical
               } as unknown as MemoryApiClient,
               home,
               koedHome: home,
+              surface,
               executablePath: "/not-executed/agy",
               env: {},
               // Reconnecting must not reinterpret a journaled turn as history.
@@ -579,13 +585,15 @@ describe.skipIf(process.platform === "win32")(
               consentId,
               readConsentId: () => currentGrant,
               signal: new AbortController().signal,
-              discoverFolders: async () => new Map([[externalSessionId, cwd]])
+              discoverFolders
             });
             const [candidate] = await adapter.discoverCandidates!();
             expect(candidate).toMatchObject({
               sourceSessionId: externalSessionId,
-              cwd
+              cwd: surface === "app" ? undefined : cwd
             });
+            if (surface === "app")
+              expect(discoverFolders).not.toHaveBeenCalled();
             const [selection] = adapter.selectCandidates(
               [candidate!],
               new Date()
@@ -597,6 +605,9 @@ describe.skipIf(process.platform === "win32")(
               runId
             });
             expect(paused.state).toBe("waiting");
+            expect(historical.effectiveCapturePolicy).toHaveBeenCalledWith(
+              expect.objectContaining({ requireUniformProjectCapture: "1" })
+            );
             expect(historical.historicalImportAdmission).not.toHaveBeenCalled();
             expect(
               client.ensureConversationSourceArtifact
@@ -685,7 +696,8 @@ describe.skipIf(process.platform === "win32")(
                 : older + olderReply + newer
             );
             expect(projected()).toEqual(["live Conversation"]);
-          }
+          },
+          surface
         )
     );
     it("rejects a historical Folder redirected after discovery", () =>
@@ -695,7 +707,7 @@ describe.skipIf(process.platform === "win32")(
           line({ index: 0, seconds: -1, text: "older turn" })
         );
         const consentId = randomUUID();
-        const adapter = createAntigravityCliHistoricalProviderAdapter({
+        const adapter = createAntigravityHistoricalProviderAdapter({
           client: {
             ...client,
             effectiveCapturePolicy: client.getEffectiveCapturePolicy,

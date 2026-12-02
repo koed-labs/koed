@@ -1,6 +1,17 @@
 import { memoryModelFlowKeys } from "@koed-labs/shared/ai-client-flow-defaults";
 import { readPersonalCaptureTarget } from "./personal-capture-target-state.js";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql
+} from "drizzle-orm";
 import { auditEventValues } from "./audit-repository.js";
 import type { KoedDb } from "./connection.js";
 import {
@@ -448,6 +459,7 @@ export const createSettingsRepository = (db: KoedDb) => ({
       threadId?: string;
       sessionId?: string;
       includeCaptureBoundary?: boolean;
+      requireUniformProjectCapture?: boolean;
     } = {}
   ): Promise<EffectiveCapturePolicy> {
     const sessionRows = input.sessionId
@@ -522,6 +534,29 @@ export const createSettingsRepository = (db: KoedDb) => ({
     const global = policies.find((policy) => policy.targetType === "global");
     const effective = policies[0] ?? null;
     const now = Date.now();
+    // An old source can lack a complete mount list. In that case no
+    // restrictive Project override may be hidden behind a missing path.
+    const restrictedUnknownProject =
+      input.requireUniformProjectCapture &&
+      ((global?.captureState != null && global.captureState !== "enabled") ||
+        (global?.visibility != null && global.visibility !== "personal") ||
+        (
+          await db
+            .select({ id: capturePolicies.id })
+            .from(capturePolicies)
+            .where(
+              and(
+                eq(capturePolicies.ownerUserId, actor.userId),
+                eq(capturePolicies.targetType, "project"),
+                or(
+                  ne(capturePolicies.captureState, "enabled"),
+                  ne(capturePolicies.visibility, "personal"),
+                  gt(capturePolicies.pauseUntil, new Date(now))
+                )
+              )
+            )
+            .limit(1)
+        ).length !== 0);
     const pauseTimes = policies
       .map((policy) => policy.pauseUntil)
       .filter((value): value is string => Boolean(value));
@@ -575,7 +610,7 @@ export const createSettingsRepository = (db: KoedDb) => ({
 
     return {
       captureState:
-        paused || captureTarget?.blocked
+        paused || captureTarget?.blocked || restrictedUnknownProject
           ? "disabled"
           : (effective?.captureState ?? global?.captureState ?? "enabled"),
       visibility: effective?.visibility ?? global?.visibility ?? "personal",

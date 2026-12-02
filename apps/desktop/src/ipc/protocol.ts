@@ -18,6 +18,8 @@ export const desktopCommandNames = [
   "remove_antigravity",
   "enable_antigravity_history",
   "disable_antigravity_history",
+  "enable_antigravity_app_history",
+  "disable_antigravity_app_history",
   "enable_antigravity_memory_profile",
   "disable_antigravity_memory_profile",
   "setup_antigravity-app",

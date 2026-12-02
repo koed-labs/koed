@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import {
+  antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   antigravityHistoricalSourceComponent,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
@@ -34,18 +35,19 @@ import {
   readAntigravityHistoricalPrefix
 } from "./antigravity-transcript-range.js";
 import {
+  listAntigravityTranscriptSessionIds,
   openAntigravityTranscript,
-  parseAntigravityTranscriptMessage
+  parseAntigravityTranscriptMessage,
+  type AntigravityTranscriptSurface
 } from "./antigravity-transcript.js";
 import { readLastTranscriptTimestampFromHandle } from "./transcript-activity.js";
 import { isAntigravityMemoryWorkspace } from "./antigravity-memory-workspace.js";
 import { listAntigravityHistoricalSessionFolders } from "./antigravity-session-list.js";
 import { MemoryApiError, type MemoryApiClient } from "./index.js";
 
-const source = antigravityCliSourceAdapter;
 const position = z.number().int().nonnegative();
 const selectionState = z.object({
-  projectId: z.string(),
+  projectId: z.string().optional(),
   fileId: z.string(),
   scanOffset: position.optional(),
   scanLine: position.optional()
@@ -90,13 +92,13 @@ const hasUnredirectedRecordedFolder = async (
 
 interface AntigravityHistoricalCandidate {
   sourceSessionId: string;
-  cwd: string;
+  cwd?: string;
   latestActivityAt: string;
   frontierOffset: number;
   fileId: string;
 }
 
-export const createAntigravityCliHistoricalProviderAdapter = ({
+export const createAntigravityHistoricalProviderAdapter = ({
   client,
   home,
   koedHome,
@@ -106,6 +108,7 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
   consentId,
   readConsentId,
   signal,
+  surface = "cli",
   discoverFolders = listAntigravityHistoricalSessionFolders
 }: {
   client: MemoryApiClient;
@@ -117,8 +120,13 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
   consentId: string;
   readConsentId: () => string | undefined;
   signal: AbortSignal;
+  surface?: AntigravityTranscriptSurface;
   discoverFolders?: typeof listAntigravityHistoricalSessionFolders;
 }): HistoricalProviderAdapter<AntigravityHistoricalCandidate> => {
+  const source =
+    surface === "app"
+      ? antigravityAppSourceAdapter
+      : antigravityCliSourceAdapter;
   if (!Number.isFinite(liveAfterMs))
     throw new Error("antigravity_historical_live_boundary_invalid");
   const maximumBatchBytes = resolveAutomaticHistoricalJournalBatchBytes(env);
@@ -134,25 +142,35 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
     candidateId: (candidate) => candidate.sourceSessionId,
     async discoverCandidates(candidateIds) {
       requireConsent();
-      const folders = await discoverFolders({
-        executablePath,
-        cwd: koedHome,
-        env: { ...env, HOME: home },
-        signal
-      });
+      const folders: Iterable<[string, string | undefined]> =
+        surface === "app"
+          ? (
+              candidateIds ??
+              (await listAntigravityTranscriptSessionIds(home, surface, signal))
+            ).map((id) => [id, undefined])
+          : await discoverFolders({
+              executablePath,
+              cwd: koedHome,
+              env: { ...env, HOME: home },
+              signal
+            });
       const wanted = candidateIds && new Set(candidateIds);
       const cutoff = Date.now() - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 86_400_000;
       const candidates: AntigravityHistoricalCandidate[] = [];
       for (const [sourceSessionId, folder] of folders) {
         requireConsent();
         if (wanted && !wanted.has(sourceSessionId)) continue;
-        if (isAntigravityMemoryWorkspace(folder)) continue;
-        if (!(await hasUnredirectedRecordedFolder(folder))) continue;
+        if (
+          folder &&
+          (isAntigravityMemoryWorkspace(folder) ||
+            !(await hasUnredirectedRecordedFolder(folder)))
+        )
+          continue;
         requireConsent();
         const file = await openAntigravityTranscript(
           home,
           sourceSessionId,
-          "cli"
+          surface
         );
         if (!file) continue;
         try {
@@ -216,18 +234,36 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
       requireConsent();
       const selected = selectionState.parse(selection.adapterState);
       const id = selection.candidateId;
-      const fingerprint = antigravitySourceFingerprint(
-        source,
-        id,
-        selected.projectId
-      );
+      let cwd = selected.projectId;
+      let workspacePaths: readonly string[] | undefined;
+      let fingerprint = antigravitySourceFingerprint(source, id, cwd);
       const main = await getAntigravitySourceArtifact(client, id, source);
-      if (main && main.sourceFingerprint !== fingerprint)
-        return result(
-          "skipped",
-          selection,
-          "antigravity_historical_source_identity_changed"
+      if (main && main.sourceFingerprint !== fingerprint) {
+        const origin = await getAntigravitySourceArtifact(client, id, source, {
+          earliestJournalStart: true
+        });
+        const recorded = origin?.antigravityCaptureScope;
+        if (!recorded || origin?.sessionId !== main.sessionId)
+          return result(
+            "skipped",
+            selection,
+            "antigravity_historical_source_identity_changed"
+          );
+        cwd = recorded.cwd ?? undefined;
+        workspacePaths = recorded.workspacePaths;
+        fingerprint = antigravitySourceFingerprint(
+          source,
+          id,
+          cwd,
+          workspacePaths
         );
+        if (main.sourceFingerprint !== fingerprint)
+          return result(
+            "skipped",
+            selection,
+            "antigravity_historical_source_identity_changed"
+          );
+      }
       // Keep the immutable live journal and its consumer cursor untouched.
       const backfill = Boolean(
         main && main.journalStartOffset === main.liveStartOffset
@@ -254,7 +290,12 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
           "historical_import_frontier_conflict"
         );
       const policyAdmits = () =>
-        automaticHistoricalPolicyAdmits(client, selection, main?.sessionId);
+        automaticHistoricalPolicyAdmits(
+          client,
+          selection,
+          main?.sessionId,
+          true
+        );
       if (
         !(await policyAdmits()) ||
         !(await automaticHistoricalAdmission(client)).admitted
@@ -270,14 +311,19 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
         if (
           candidate.cwd !== selected.projectId ||
           candidate.fileId !== selected.fileId ||
-          !(await hasUnredirectedRecordedFolder(selected.projectId))
+          (selected.projectId !== undefined &&
+            !(await hasUnredirectedRecordedFolder(selected.projectId))) ||
+          (cwd !== undefined &&
+            (isAntigravityMemoryWorkspace(cwd) ||
+              !(await hasUnredirectedRecordedFolder(cwd)))) ||
+          workspacePaths?.some(isAntigravityMemoryWorkspace)
         )
           return result(
             "skipped",
             selection,
             "antigravity_historical_source_identity_changed"
           );
-        const file = await openAntigravityTranscript(home, id, "cli");
+        const file = await openAntigravityTranscript(home, id, surface);
         if (!file) return result("waiting");
         try {
           const observed = await file.stat();
@@ -345,18 +391,21 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
                     externalSessionId: id,
                     sourceRuntime: source.sourceRuntime,
                     captureMethod: "api",
-                    cwd: selected.projectId,
+                    cwd,
                     ...antigravityCaptureRegistrationContext(
                       koedHome,
                       source.sourceKind,
                       id,
-                      selected.projectId
+                      cwd
                     ),
                     idempotencyKey: `${source.sourceRuntime}:${id}`,
                     sourceHash: fingerprint,
                     metadata: {
                       sourceKind: source.sourceKind,
-                      sourceAdapterVersion: source.sourceAdapterVersion
+                      sourceAdapterVersion: source.sourceAdapterVersion,
+                      ...(workspacePaths
+                        ? { antigravityWorkspacePaths: workspacePaths }
+                        : {})
                     }
                   },
                   sourceKind: source.sourceKind,
@@ -495,10 +544,7 @@ export const createAntigravityCliHistoricalProviderAdapter = ({
             artifactId: artifact.id,
             aiClient: source.sourceKind,
             maxFrontierOffset: selection.frontierOffset,
-            detectedProject: {
-              cwd: selected.projectId,
-              path: selected.projectId
-            },
+            detectedProject: cwd ? { cwd, path: cwd } : {},
             ...consent
           })
         ).runId;

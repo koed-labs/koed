@@ -15478,6 +15478,71 @@ describe("account and access flows", () => {
     await app.close();
   });
 
+  it.skipIf(!process.env.DATABASE_URL)(
+    "blocks unresolved historical Folder scope for any restrictive Project policy of the authenticated owner",
+    async () => {
+      const pool = createDbPool();
+      const repo = createMemorySourceRepository(pool);
+      try {
+        const owner = await repo.createUser({
+          email: `history-owner-${randomUUID()}@example.test`
+        });
+        const other = await repo.createUser({
+          email: `history-other-${randomUUID()}@example.test`
+        });
+        const actor = { userId: owner.id };
+        const primary = "/fixtures/native-primary";
+        const unseen = "/fixtures/restricted-mount";
+        const uniform = {
+          projectId: primary,
+          requireUniformProjectCapture: true
+        };
+        await repo.upsertCapturePolicy(
+          { userId: other.id },
+          {
+            targetType: "project",
+            projectId: unseen,
+            captureState: "disabled"
+          }
+        );
+        await expect(
+          repo.getEffectiveCapturePolicy(actor, uniform)
+        ).resolves.toMatchObject({ captureState: "enabled" });
+        await repo.upsertCapturePolicy(actor, {
+          targetType: "project",
+          projectId: unseen,
+          captureState: "disabled"
+        });
+        await expect(
+          repo.getEffectiveCapturePolicy(actor, uniform)
+        ).resolves.toMatchObject({ captureState: "disabled" });
+        await expect(
+          repo.getEffectiveCapturePolicy(actor, { projectId: primary })
+        ).resolves.toMatchObject({ captureState: "enabled" });
+        await repo.upsertCapturePolicy(actor, {
+          targetType: "project",
+          projectId: unseen,
+          captureState: "enabled",
+          pauseUntil: new Date(Date.now() + 60_000).toISOString()
+        });
+        await expect(
+          repo.getEffectiveCapturePolicy(actor, uniform)
+        ).resolves.toMatchObject({ captureState: "disabled" });
+        await repo.upsertCapturePolicy(actor, {
+          targetType: "project",
+          projectId: unseen,
+          captureState: "enabled",
+          pauseUntil: null
+        });
+        await expect(
+          repo.getEffectiveCapturePolicy(actor, uniform)
+        ).resolves.toMatchObject({ captureState: "enabled" });
+      } finally {
+        await pool.end();
+      }
+    }
+  );
+
   // A queued historical source over one journal segment, ready for batches.
   const startJournalRangeImport = async (input: {
     aiClient: "codex" | "pi" | "antigravity" | "antigravity-app";
@@ -15489,6 +15554,7 @@ describe("account and access flows", () => {
     /** Lines per journal segment; one segment for all lines by default. */
     segmentLineCounts?: number[];
     attachToLive?: boolean;
+    withoutRecordedFolder?: boolean;
   }) => {
     const repository = createFakeRepository();
     const sourceSigningKey = generateKeyPairSync("ed25519");
@@ -15572,7 +15638,11 @@ describe("account and access flows", () => {
     const externalSessionId = antigravity
       ? randomUUID()
       : `${input.aiClient}-journal-range`;
-    const cwd = antigravity ? "/projects/synthetic" : "project-journal-range";
+    const cwd = input.withoutRecordedFolder
+      ? undefined
+      : antigravity
+        ? "/projects/synthetic"
+        : "project-journal-range";
     const sourceFingerprint = antigravity
       ? createHash("sha256")
           .update(
@@ -15843,6 +15913,7 @@ describe("account and access flows", () => {
         sourceRuntime,
         artifactFormat,
         attachToLive,
+        withoutRecordedFolder: aiClient === "antigravity-app" && !attachToLive,
         lines
       });
       try {

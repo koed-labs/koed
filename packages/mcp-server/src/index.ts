@@ -836,6 +836,7 @@ export class MemoryApiClient {
     projectId?: string;
     threadId?: string;
     sessionId?: string;
+    requireUniformProjectCapture?: "1";
   }): Promise<Record<string, unknown>> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(input)) {

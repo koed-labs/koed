@@ -555,24 +555,44 @@ describe("V1Settings", () => {
 
   it.each([
     [
+      "antigravity",
+      "Antigravity CLI",
       false,
       "Allow Historical Import",
       "Allow import",
       "enable_antigravity_history"
     ],
     [
+      "antigravity",
+      "Antigravity CLI",
       true,
       "Withdraw Historical Import access",
       "Withdraw access",
       "disable_antigravity_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity App",
+      false,
+      "Allow Historical Import",
+      "Allow import",
+      "enable_antigravity_app_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity App",
+      true,
+      "Withdraw Historical Import access",
+      "Withdraw access",
+      "disable_antigravity_app_history"
     ]
   ])(
-    "changes Antigravity CLI History only after confirmation (previously authorized=%s)",
-    async (authorized, label, confirm, command) => {
+    "changes %s History only after confirmation (%s, previously authorized=%s)",
+    async (key, clientLabel, authorized, label, confirm, command) => {
       snapshot = {
         ...snapshot,
         status: {
-          antigravity: {
+          [String(key)]: {
             configured: true,
             detected: true,
             state: "healthy",
@@ -582,7 +602,7 @@ describe("V1Settings", () => {
       };
       await render("ai");
       const choose = async () => {
-        await clickButton("Antigravity CLI actions");
+        await clickButton(`${clientLabel} actions`);
         await act(async () =>
           [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
             .find((item) => item.textContent === label)!

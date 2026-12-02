@@ -240,13 +240,13 @@ export const listAntigravitySessionFolderMetadata = async ({
   });
 };
 
-// A current multi-Folder listing is not proof of the earlier mount scope.
+// This is only the recorded working Folder used for grouping. Historical
+// Capture Policy is checked independently because this may omit past mounts.
 export const listAntigravityHistoricalSessionFolders = async (
   options: AntigravitySessionListOptions
 ): Promise<ReadonlyMap<string, string>> =>
   new Map(
-    [...(await listAntigravitySessionFolderMetadata(options))].flatMap(
-      ([id, metadata]) =>
-        metadata.additionalDirectories?.length ? [] : [[id, metadata.cwd]]
+    [...(await listAntigravitySessionFolderMetadata(options))].map(
+      ([id, metadata]) => [id, metadata.cwd]
     )
   );
