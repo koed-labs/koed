@@ -35,6 +35,7 @@ import {
 import { rawConversationTransportItems } from "./raw-conversation-items.js";
 import type {
   HistoricalCandidateSelection,
+  HistoricalProviderBatchResult,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
 import { readLastTranscriptTimestamp } from "./transcript-activity.js";
@@ -108,6 +109,18 @@ const readRange = (target: string, start: number, end: number): Buffer => {
 
 const PI_HISTORICAL_FRONTIER_UNTERMINATED =
   "pi_historical_frontier_unterminated";
+const PI_HISTORICAL_FRONTIER_CONFLICT = "pi_historical_frontier_conflict";
+
+class PiHistoricalRegistrationBoundaryError extends Error {
+  constructor(
+    readonly diagnosticCode:
+      | typeof PI_HISTORICAL_FRONTIER_CONFLICT
+      | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED,
+    readonly artifactId: string
+  ) {
+    super(diagnosticCode);
+  }
+}
 
 const nextCompleteJournalSegment = (
   target: string,
@@ -227,16 +240,25 @@ export const registerPiHistoricalTranscriptSource = async (
     registrationFrontierOffset < 0 ||
     registrationFrontierOffset > file.size
   ) {
-    throw new Error("pi_historical_frontier_conflict");
+    throw new PiHistoricalRegistrationBoundaryError(
+      PI_HISTORICAL_FRONTIER_CONFLICT,
+      artifact.id
+    );
   }
   if (
     newlineTerminatedTranscriptBoundary(target, registrationFrontierOffset) !==
     registrationFrontierOffset
   ) {
-    throw new Error(PI_HISTORICAL_FRONTIER_UNTERMINATED);
+    throw new PiHistoricalRegistrationBoundaryError(
+      PI_HISTORICAL_FRONTIER_UNTERMINATED,
+      artifact.id
+    );
   }
   if (registrationFrontierOffset > boundary)
-    throw new Error("pi_historical_frontier_conflict");
+    throw new PiHistoricalRegistrationBoundaryError(
+      PI_HISTORICAL_FRONTIER_CONFLICT,
+      artifact.id
+    );
   const registrationFrontierLine =
     typeof artifact.liveStartLine === "number" &&
     Number.isSafeInteger(artifact.liveStartLine) &&
@@ -678,20 +700,34 @@ export const createPiHistoricalProviderAdapter = (input: {
   };
   const maxJournalBytesPerPass =
     resolveAutomaticHistoricalJournalBatchBytes(env);
-  const skipUnterminatedSource = async (
+  const terminalSourceResult = (
+    source: HistoricalSource | null,
+    selection: HistoricalCandidateSelection,
+    fallbackDiagnostic?: string
+  ): HistoricalProviderBatchResult | null => {
+    if (source?.state !== "completed" && source?.state !== "skipped")
+      return null;
+    const diagnosticCode = source.failureReason ?? fallbackDiagnostic;
+    return {
+      state: source.state,
+      selection,
+      runId: source.runId,
+      ...(source.state === "skipped" && diagnosticCode
+        ? { diagnosticCode }
+        : {})
+    };
+  };
+  const skipSourceForBoundary = async (
     source: HistoricalSource,
-    selection: HistoricalCandidateSelection
+    selection: HistoricalCandidateSelection,
+    diagnosticCode: string
   ) => {
-    await skipAutomaticHistoricalSource(
-      input.client,
-      source,
-      PI_HISTORICAL_FRONTIER_UNTERMINATED
-    );
+    await skipAutomaticHistoricalSource(input.client, source, diagnosticCode);
     return {
       state: "skipped" as const,
       selection,
       runId: source.runId,
-      diagnosticCode: PI_HISTORICAL_FRONTIER_UNTERMINATED
+      diagnosticCode
     };
   };
   return {
@@ -726,16 +762,8 @@ export const createPiHistoricalProviderAdapter = (input: {
             currentSelection.artifactId
           )
         : null;
-      if (source?.state === "completed" || source?.state === "skipped") {
-        return {
-          state: source.state,
-          selection: currentSelection,
-          runId: source.runId,
-          ...(source.state === "skipped" && source.failureReason
-            ? { diagnosticCode: source.failureReason }
-            : {})
-        };
-      }
+      const settled = terminalSourceResult(source, currentSelection);
+      if (settled) return settled;
       // The shared scheduler keeps this decision and the resulting producer
       // work under one lease. Check before artifact registration as that step
       // can append raw transcript segments of its own.
@@ -768,21 +796,35 @@ export const createPiHistoricalProviderAdapter = (input: {
             }
           );
         } catch (error) {
-          // Live capture started after this Conversation was selected. Its
-          // history stays a conflict (post-selection bytes are never history),
-          // but the Conversation is skipped so it can't hold back every newer
-          // selection on every pass.
-          if (
-            !(error instanceof Error) ||
-            (error.message !== "pi_historical_frontier_conflict" &&
-              error.message !== PI_HISTORICAL_FRONTIER_UNTERMINATED)
-          )
+          if (!(error instanceof PiHistoricalRegistrationBoundaryError))
             throw error;
+          // Source creation may have committed before the coordinator saved the artifact ID.
+          currentSelection = {
+            ...currentSelection,
+            artifactId: error.artifactId
+          };
+          const existingSource = await lookupHistoricalSource(
+            input.client,
+            error.artifactId
+          );
+          const recovered = terminalSourceResult(
+            existingSource,
+            currentSelection,
+            error.diagnosticCode
+          );
+          if (recovered) return recovered;
+          if (existingSource) {
+            return skipSourceForBoundary(
+              existingSource,
+              currentSelection,
+              error.diagnosticCode
+            );
+          }
           return {
             state: "skipped",
             selection: currentSelection,
             ...(runId ? { runId } : {}),
-            diagnosticCode: error.message
+            diagnosticCode: error.diagnosticCode
           };
         }
         currentSelection = {
@@ -801,30 +843,38 @@ export const createPiHistoricalProviderAdapter = (input: {
       }
       const artifactId = currentSelection.artifactId!;
       source ??= await lookupHistoricalSource(input.client, artifactId);
-      let activeRunId = source?.runId ?? runId;
       if (!source) {
-        activeRunId = (
-          await createHistoricalSourceInOpenRun(input.client, activeRunId, {
+        const created = await createHistoricalSourceInOpenRun(
+          input.client,
+          runId,
+          {
             artifactId,
             aiClient: "pi",
             detectedProject: {
               path: candidate.cwd,
               cwd: candidate.cwd
             }
-          })
-        ).runId;
+          }
+        );
         return {
           state: "progress",
           selection: currentSelection,
-          runId: activeRunId
+          runId: created.runId
         };
       }
-      activeRunId = source.runId;
+      const activeRunId = source.runId;
+      const recovered = terminalSourceResult(source, currentSelection);
+      if (recovered) return recovered;
       if (
         source.state === "failed" &&
-        source.failureReason === PI_HISTORICAL_FRONTIER_UNTERMINATED
+        (source.failureReason === PI_HISTORICAL_FRONTIER_UNTERMINATED ||
+          source.failureReason === PI_HISTORICAL_FRONTIER_CONFLICT)
       ) {
-        return skipUnterminatedSource(source, currentSelection);
+        return skipSourceForBoundary(
+          source,
+          currentSelection,
+          source.failureReason
+        );
       }
       if (["paused", "failed"].includes(source.state)) {
         return {
@@ -861,7 +911,11 @@ export const createPiHistoricalProviderAdapter = (input: {
           error.message !== PI_HISTORICAL_FRONTIER_UNTERMINATED
         )
           throw error;
-        return skipUnterminatedSource(source, currentSelection);
+        return skipSourceForBoundary(
+          source,
+          currentSelection,
+          PI_HISTORICAL_FRONTIER_UNTERMINATED
+        );
       }
       if (progressed) {
         return {

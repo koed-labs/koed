@@ -326,9 +326,10 @@ Code or Pi range ends within a record, Koed uses the previous complete record
 before it registers the source. If the source already has an invalid boundary,
 Koed skips it and logs the reason. When Pi resumes a registered import, Koed
 checks the last byte of the saved range in the journal. If that byte is inside
-a record, Koed saves the skip reason for that source. For a registered Claude
-Code source with an invalid boundary, Koed saves the skip before it moves to
-the next source. Koed uses local paths
+a record, Koed saves the skip reason for that source. After a restart, Koed can
+find the Pi source even if the local state lacks its artifact ID. For a
+registered Claude Code source with an invalid boundary, Koed saves the skip
+before it moves to the next source. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex
