@@ -319,7 +319,8 @@
 .v1-nav-project > svg:first-child {
   width: 10px;
 }
-.v1-nav-project > span {
+/* The name, not the Kin: without WebGL2 the Kin is a span too. */
+.v1-nav-project > span:not(.v1-pixelkin) {
   flex: 1;
   min-width: 0;
   overflow: hidden;
