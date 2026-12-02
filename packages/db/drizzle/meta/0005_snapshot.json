@@ -1,5 +1,5 @@
 {
-  "id": "7c835b65-4b66-442d-ac07-df9d674855a6",
+  "id": "4bafd13f-e23b-4f57-bd64-0a6001d88450",
   "prevId": "59500da8-4003-40dd-a10b-6127a1eada57",
   "version": "7",
   "dialect": "postgresql",
@@ -6653,6 +6653,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "antigravity_capture_scope": {
+          "name": "antigravity_capture_scope",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         },
         "lifecycle": {
           "name": "lifecycle",
@@ -47540,7 +47546,14 @@
     "public.source_runtime": {
       "name": "source_runtime",
       "schema": "public",
-      "values": ["codex", "codex-cli", "claude-code", "pi", "antigravity-cli"]
+      "values": [
+        "codex",
+        "codex-cli",
+        "claude-code",
+        "pi",
+        "antigravity-cli",
+        "antigravity-app"
+      ]
     },
     "public.sync_change_operation": {
       "name": "sync_change_operation",
