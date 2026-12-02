@@ -24,6 +24,15 @@ Continuous mode follows later verified source generations with the same
 logical source identity. Revocation takes effect independently of semantic
 sharing.
 
+On the device that signed Antigravity App or CLI Capture, the same owner action
+can prepare an active live source once Koed has processed its verified
+completed turn. Koed signs and closes that committed frontier in the same
+transaction as the grant. It does not capture more bytes or close the native
+Conversation. The next captured turn can resume under a linked generation.
+Koed cannot prepare a new frontier from unfinished Capture, from a mixed
+Historical Import and live generation, or without the origin signing key.
+Already finalized eligible sources can still be shared.
+
 ## Member Reads
 
 Authorized Team members use:

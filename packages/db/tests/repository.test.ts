@@ -5,7 +5,8 @@ import {
   createDecipheriv,
   generateKeyPairSync,
   randomBytes,
-  randomUUID
+  randomUUID,
+  sign
 } from "node:crypto";
 import {
   afterAll,
@@ -40,10 +41,18 @@ import {
   type MemorySourceRepository
 } from "../src/index.js";
 import { lcmSummaryEmbeddingText } from "../src/repository.js";
+import { createSavepointPool } from "../src/savepoint-pool.js";
+import { createTeamConversationSourceRepository } from "../src/team-conversation-source-repository.js";
 import {
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  antigravitySourceIdentity,
+  calculateConversationSourceReplicationContentDigest,
+  calculateConversationSourceReplicationManifestDigest,
   CAPTURED_SESSION_SYNC_FORMAT,
   CAPTURED_SESSION_SYNC_FORMAT_VERSION,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   canonicalizePdsJson,
   createPdsArtifactRecord,
   createLocalTestKeyEnvelopeEncryptionProvider,
@@ -51,6 +60,7 @@ import {
   crossIdentitySyncDigest,
   crossIdentitySyncPackageRequestHash,
   decryptEnvelopeToUtf8,
+  generateConversationSourceReplicationOriginKeyPair,
   pdsArtifactCompatibilityHash,
   pdsPortableEmbeddingSourceHash,
   pdsPortableEmbeddingVectorHash,
@@ -62,6 +72,7 @@ import {
   rawConversationTransportChunkGroupId,
   repositoryScopeId,
   resolveSupportedEmbeddingModelConfig,
+  signConversationSourceReplicationManifest,
   type CapturedSessionSyncPackageV2,
   type CapturedSessionSyncUploadPackageManifest,
   type EncryptedPayloadEnvelope,
@@ -13233,6 +13244,242 @@ describeDb("memory repository visibility", () => {
       rows: [{ session_id: targetSessionId, revoked_at: null }]
     });
   });
+
+  it.each([
+    { adapter: antigravityAppSourceAdapter, mode: "snapshot" },
+    { adapter: antigravityCliSourceAdapter, mode: "continuous" }
+  ] as const)(
+    "prepares an active $adapter.sourceKind source only in an authorized $mode grant transaction",
+    async ({ adapter, mode }) => {
+      const owner = await repo.createUser({
+        email: `antigravity-share-owner-${randomUUID()}@example.com`
+      });
+      const member = await repo.createUser({
+        email: `antigravity-share-member-${randomUUID()}@example.com`
+      });
+      const actor = { userId: owner.id };
+      const team = await repo.createTeam(actor, { name: "Source Team" });
+      await inviteExistingTeamMember({
+        actorUserId: owner.id,
+        teamId: team.id,
+        user: member
+      });
+      const workspace = await repo.createTeamWorkspace(actor, {
+        teamId: team.id,
+        name: "Source Workspace"
+      });
+      await repo.setTeamWorkspaceAccess(actor, {
+        teamWorkspaceId: workspace!.id,
+        userId: member.id,
+        access: "read",
+        expectedVersion: null
+      });
+      const cwd = "/workspace";
+      const externalSessionId = randomUUID();
+      const sourceFingerprint = createHash("sha256")
+        .update(antigravitySourceIdentity(adapter, externalSessionId, cwd))
+        .digest("hex");
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: adapter.sourceRuntime,
+        sourceKind: adapter.sourceKind,
+        sourceAdapterVersion: adapter.sourceAdapterVersion,
+        sourceFingerprint,
+        projectId: cwd,
+        cwd,
+        captureMethod: "api"
+      });
+      const share = await insertValidSharedMemoryGrant({
+        ownerUserId: owner.id,
+        sessionId: session.id,
+        teamId: team.id,
+        teamWorkspaceId: workspace!.id
+      });
+      const keys = generateConversationSourceReplicationOriginKeyPair();
+      const artifact = await repo.ensureConversationSourceArtifact(actor, {
+        ...adapter,
+        sessionId: session.id,
+        logicalSourceId: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        replicaRole: "origin_local",
+        externalSessionId,
+        sourceFingerprint,
+        antigravityCaptureScope: { cwd },
+        artifactFormatVersion: 1,
+        journalStartOffset: 0,
+        journalStartLine: 0,
+        liveStartOffset: 0,
+        liveStartLine: 0,
+        currentSourceLength: 0,
+        sourceCreatedAt: new Date().toISOString(),
+        storageProvider: "test",
+        storagePrefix: `team-source-${externalSessionId}`,
+        originDeploymentId: randomUUID(),
+        originDeviceId: randomUUID(),
+        originKeyId: keys.originKeyId,
+        originPublicKey: keys.publicKeyBase64url,
+        redactedSourceLabel: "native.jsonl"
+      });
+      const bytes = Buffer.from('{"line":1}\n{"line":2}\n');
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const signed = signConversationSourceReplicationManifest(
+        {
+          protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+          sourceComponentSchemaVersion: 1,
+          sourceComponentId: artifact.sourceComponentId,
+          sourceComponentRole: artifact.sourceComponentRole,
+          parentSourceComponentId: artifact.parentSourceComponentId,
+          contentFraming: artifact.contentFraming,
+          logicalSourceId: artifact.logicalSourceId,
+          sourceGenerationId: artifact.sourceGenerationId,
+          originKeyId: artifact.originKeyId,
+          segmentIndex: 0,
+          startByteCursor: 0,
+          endByteCursor: bytes.length,
+          startItemCursor: 0,
+          endItemCursor: 2,
+          previousContentDigest: null,
+          plaintextDigest: digest,
+          sourceFormat: artifact.artifactFormat,
+          adapterVersion: artifact.sourceAdapterVersion,
+          sourceCreatedAt: artifact.sourceCreatedAt,
+          priorGenerationClosure: null,
+          antigravityCompletedTurn: {
+            startOffset: 0,
+            endOffset: bytes.length,
+            digest
+          }
+        },
+        keys.privateKey
+      );
+      const appended = await repo.appendConversationSourceSegment(actor, {
+        artifactId: artifact.id,
+        expectedProviderOffset: 0,
+        expectedProviderLine: 0,
+        sourceEndOffset: bytes.length,
+        sourceEndLine: 2,
+        plaintextDigest: digest,
+        plaintextSize: bytes.length,
+        storedSize: bytes.length,
+        storageKey: `${artifact.storagePrefix}/0`,
+        storageProvider: "test",
+        currentSourceLength: bytes.length,
+        signedManifest: signed.manifest as unknown as Record<string, unknown>,
+        originSignature: signed.signature,
+        manifestDigest: calculateConversationSourceReplicationManifestDigest(
+          signed.manifest
+        ),
+        previousContentDigest: null,
+        contentDigest:
+          calculateConversationSourceReplicationContentDigest(signed)
+      });
+      const signAntigravityClosure = vi.fn(() => ({
+        publicKey: keys.publicKeyBase64url,
+        sign: (payload: Buffer) =>
+          sign(null, payload, keys.privateKey).toString("base64url")
+      }));
+      const request = {
+        shareGrantId: share.id,
+        teamId: team.id,
+        mutationId: randomUUID(),
+        expectedVersion: 0,
+        mode,
+        creatorAuthority: "repository_test",
+        signAntigravityClosure
+      };
+      const expectActive = () =>
+        expect(
+          repo.getConversationSourceArtifact(actor, artifact.id)
+        ).resolves.toMatchObject({ lifecycle: "active", closureHash: null });
+
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, request)
+      ).rejects.toThrow();
+      expect(signAntigravityClosure).not.toHaveBeenCalled();
+      await expectActive();
+
+      await repo.advanceConversationSourceConsumerCursor(actor, {
+        artifactId: artifact.id,
+        consumerKind: "canonical_live",
+        expectedSourceOffset: 0,
+        sourceOffset: bytes.length,
+        sourceLine: 2,
+        segmentIndex: appended.segment.segmentIndex,
+        lastVerifiedDigest: digest
+      });
+      await expect(
+        repo.putTeamConversationSourceGrant({ userId: member.id }, request)
+      ).rejects.toThrow("not authorized");
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, {
+          ...request,
+          expectedVersion: 9
+        })
+      ).rejects.toThrow("version conflict");
+      expect(signAntigravityClosure).not.toHaveBeenCalled();
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, {
+          ...request,
+          signAntigravityClosure: () => ({
+            publicKey:
+              generateConversationSourceReplicationOriginKeyPair()
+                .publicKeyBase64url,
+            sign: () => {
+              throw new Error("Unrelated key must not sign");
+            }
+          })
+        })
+      ).rejects.toThrow();
+      await expectActive();
+
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const transactional = createTeamConversationSourceRepository(
+          createSavepointPool(client, "source_correction_fixture")
+        );
+        await expect(
+          transactional.putTeamConversationSourceGrant(actor, request)
+        ).resolves.toMatchObject({ artifactId: artifact.id, mode });
+      } finally {
+        await client.query("rollback");
+        client.release();
+      }
+      await expectActive();
+      await expect(
+        repo.getTeamConversationSourceAccess(
+          { userId: member.id },
+          { shareGrantId: share.id }
+        )
+      ).resolves.toBeNull();
+
+      const grant = await repo.putTeamConversationSourceGrant(actor, request);
+      expect(grant).toMatchObject({
+        artifactId: artifact.id,
+        mode,
+        version: 1
+      });
+      await expect(
+        repo.getConversationSourceArtifact(actor, artifact.id)
+      ).resolves.toMatchObject({
+        lifecycle: "finalized",
+        closureManifest: { endByteCursor: bytes.length, endItemCursor: 2 }
+      });
+      await expect(
+        repo.getTeamConversationSourceAccess(
+          { userId: member.id },
+          { shareGrantId: share.id }
+        )
+      ).resolves.toMatchObject({ artifact: { id: artifact.id } });
+      await expect(
+        repo.getConversationSourceArtifact({ userId: member.id }, artifact.id)
+      ).resolves.toBeNull();
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, request)
+      ).resolves.toMatchObject({ id: grant.id, version: 1 });
+      expect(signAntigravityClosure).toHaveBeenCalledTimes(2);
+    }
+  );
 
   it("authorizes Team Conversation source access and follows continuous source generations", async () => {
     const owner = await repo.createUser({

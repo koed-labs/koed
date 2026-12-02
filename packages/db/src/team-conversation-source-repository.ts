@@ -3,6 +3,10 @@ import { requireWorkspaceSourceNotExcluded } from "./workspace-conversation-excl
 import type pg from "pg";
 import { isPrivacyMaterializationSourceAdapter } from "@koed-labs/shared";
 import { recordAuditEventWithClient } from "./audit-repository.js";
+import {
+  finalizeTeamAntigravityFrontier,
+  type TeamAntigravityClosureSigner
+} from "./team-antigravity-finalization.js";
 import type {
   ActorContext,
   ConversationSourceArtifactRecord,
@@ -75,6 +79,7 @@ export interface TeamConversationSourceRepository {
       expectedVersion: number;
       mode: TeamConversationSourceGrantMode;
       creatorAuthority: string;
+      signAntigravityClosure?: TeamAntigravityClosureSigner;
     }
   ): Promise<TeamConversationSourceGrantRecord>;
   revokeTeamConversationSourceGrant(
@@ -580,6 +585,37 @@ export const createTeamConversationSourceRepository = (
         String(parentRow.logical_memory_id),
         String(parentRow.team_workspace_id)
       );
+      const existing = await client.query<Row>(
+        `select * from team_conversation_source_grants
+          where share_grant_id = $1 for update`,
+        [input.shareGrantId]
+      );
+      const current = existing.rows[0];
+      if (current?.mutation_id === input.mutationId) {
+        if (
+          stringValue(current.mode) !== input.mode ||
+          numberValue(current.version) !== input.expectedVersion + 1
+        ) {
+          throw new TeamConversationSourceConflictError(
+            "Conversation source mutation identity conflict"
+          );
+        }
+        await client.query("commit");
+        return mapGrant(current);
+      }
+      const currentVersion = current ? numberValue(current.version) : 0;
+      if (currentVersion !== input.expectedVersion) {
+        throw new TeamConversationSourceConflictError(
+          "Conversation source grant version conflict"
+        );
+      }
+      if (input.signAntigravityClosure)
+        await finalizeTeamAntigravityFrontier({
+          client,
+          actor,
+          sessionId: stringValue(parentRow.local_session_id),
+          signerFor: input.signAntigravityClosure
+        });
       const artifactResult = await client.query<Row>(
         `select candidate.* from conversation_source_artifacts candidate
           where candidate.owner_user_id = $1 and candidate.session_id = $2
@@ -616,30 +652,6 @@ export const createTeamConversationSourceRepository = (
       ) {
         throw new TeamConversationSourceConflictError(
           "Conversation Source Artifact cannot be sanitized for Team access"
-        );
-      }
-      const existing = await client.query<Row>(
-        `select * from team_conversation_source_grants
-          where share_grant_id = $1 for update`,
-        [input.shareGrantId]
-      );
-      const current = existing.rows[0];
-      if (current?.mutation_id === input.mutationId) {
-        if (
-          stringValue(current.mode) !== input.mode ||
-          numberValue(current.version) !== input.expectedVersion + 1
-        ) {
-          throw new TeamConversationSourceConflictError(
-            "Conversation source mutation identity conflict"
-          );
-        }
-        await client.query("commit");
-        return mapGrant(current);
-      }
-      const currentVersion = current ? numberValue(current.version) : 0;
-      if (currentVersion !== input.expectedVersion) {
-        throw new TeamConversationSourceConflictError(
-          "Conversation source grant version conflict"
         );
       }
       const maximumSegmentIndex =
