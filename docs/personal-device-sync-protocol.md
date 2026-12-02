@@ -664,6 +664,12 @@ only on the explicit manifest `version: "4"` and
 `profile: "cumulative_checkpoint"`; it must reject an unsupported profile and
 must never interpret a checkpoint as a closed-session manifest.
 
+Automatic checkpoints exclude source items known only through local Historical
+Import, even when they belong to a Session that already syncs. Later live turns
+can extend that same checkpoint without reordering its prior signed records.
+The receiver still rejects a conflicting prefix. Local Historical Import does
+not become a Personal Device Sync grant.
+
 The v4 manifest has exactly these top-level fields, with
 `projectAliasManifest` optional under section 9's rules:
 

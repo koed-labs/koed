@@ -116,7 +116,11 @@ describeDb("PDS automatic checkpoint publication", () => {
         repositoryIdentity
       }
     );
-    const add = async (n: number, complete: boolean) => {
+    const add = async (
+      n: number,
+      complete: boolean,
+      sourceTransport = "transcript_watcher"
+    ) => {
       const contentBlock = { type: "text", text: `turn ${n}` };
       const stableItemId = `item-${n}:0`;
       return memory.createConversationItems(
@@ -127,10 +131,10 @@ describeDb("PDS automatic checkpoint publication", () => {
               sessionId: session.id,
               sourceKind: "pi",
               sourceAdapterVersion: "pi-session-v1",
-              sourceTransport: "transcript_watcher",
+              sourceTransport,
               sourceRecordType: "message",
               sourceEventType: complete ? "agent_message" : "user_message",
-              sourceSequence: n,
+              sourceSequence: n + 10,
               sourceHash: `hash-${n}`,
               externalItemId: stableItemId,
               externalSessionId: session.externalSessionId!,
@@ -184,6 +188,7 @@ describeDb("PDS automatic checkpoint publication", () => {
       ordinal: string;
       previous: string | null;
     }> = [];
+    const publishedItems: string[][] = [];
     const input = {
       userId,
       groupId,
@@ -212,6 +217,9 @@ describeDb("PDS automatic checkpoint publication", () => {
           ordinal: checkpoint.ordinal,
           previous: checkpoint.previousClosureHash
         });
+        publishedItems.push(
+          value.source.items.map(({ externalItemId }) => externalItemId)
+        );
         return {
           sourceClosureHash: checkpoint.ordinal.padStart(43, "h"),
           packageId: `pkg-${randomUUID()}`,
@@ -248,6 +256,15 @@ describeDb("PDS automatic checkpoint publication", () => {
     await expect(
       localRepository.checkpointPdsSourceSession(input)
     ).resolves.toBeNull();
+    const history = await add(-1, false, "historical_import");
+    expect(history).toHaveLength(1);
+    await add(-2, true, "historical_import");
+    expect(
+      await localRepository.listPdsCheckpointCandidates()
+    ).not.toContainEqual({ userId, groupId, sessionId: session.id });
+    await expect(
+      localRepository.checkpointPdsSourceSession(input)
+    ).resolves.toBeNull();
     await add(2, false);
     await expect(
       localRepository.checkpointPdsSourceSession(input)
@@ -259,6 +276,10 @@ describeDb("PDS automatic checkpoint publication", () => {
       ordinal: "1",
       previous: "0".padStart(43, "h")
     });
+    expect(publishedItems).toEqual([
+      ["item-0:0", "item-1:0"],
+      ["item-0:0", "item-1:0", "item-2:0", "item-3:0"]
+    ]);
     expect(
       (
         await pool.query<{ count: string }>(

@@ -663,7 +663,9 @@ export const createPersonalDeviceSyncLocalRepository = (
         and not exists (select 1 from pds_session_closures c where c.source_session_id=s.id and c.publication_kind='closed' and (c.group_id<>g.id or c.source_profile_epoch=1 or c.state<>'ready'))
         and (
           exists (select 1 from conversation_items ci where ci.session_id=s.id
-            and ci.personal_deleted_at is null and (${pdsCompletionSql})
+            and ci.personal_deleted_at is null
+            and ci.source_transport <> 'historical_import'
+            and (${pdsCompletionSql})
             and not exists (select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))
           or exists (select 1 from pds_session_closures c where c.group_id=g.id
             and c.source_session_id=s.id and c.state='ready'
@@ -2896,9 +2898,14 @@ async function publishPdsSource(
                 source_kind,source_adapter_version,source_record_type,source_event_type,metadata
          from conversation_items where owner_user_id=$1 and session_id=$2
            and visibility='personal' and personal_deleted_at is null
+           and (not $3::boolean or source_transport <> 'historical_import')
          order by source_sequence asc nulls last, observed_at asc, id asc for update`,
-      [input.userId, input.sessionId]
+      [input.userId, input.sessionId, checkpointMode]
     );
+    if (checkpointMode && !items.rowCount) {
+      await client.query("commit");
+      return null;
+    }
     if (!items.rowCount || items.rows.some((item) => !item.external_item_id))
       throw new Error("PDS source Session has no stable source items");
     if (checkpointMode) {

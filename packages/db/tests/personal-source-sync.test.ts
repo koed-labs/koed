@@ -174,7 +174,7 @@ describe.skipIf(!originUrl || !receiverUrl)(
               sourceTransport: "transcript",
               sourceRecordType: isAntigravity ? type : "event_msg",
               sourceEventType: type,
-              sourceSequence: index * 2 + offset,
+              sourceSequence: index * 2 + offset + 1,
               sourceHash: randomUUID(),
               idempotencyKey: randomUUID(),
               eventTime: new Date().toISOString(),
@@ -779,8 +779,34 @@ describe.skipIf(!originUrl || !receiverUrl)(
         expect(await recall({ kind: "repository", repository: gitB })).toEqual(
           projected.memoryEventIds
         );
+        const historical = await originRepo.createConversationItems(origin, {
+          items: [
+            {
+              sessionId: source.id,
+              externalSessionId: source.externalSessionId!,
+              externalThreadId: source.externalSessionId!,
+              externalItemId: "historical-only-item",
+              sourceKind: adapter.sourceKind,
+              sourceAdapterVersion: adapter.sourceAdapterVersion,
+              sourceTransport: "historical_import",
+              sourceRecordType: isAntigravity ? "user_message" : "event_msg",
+              sourceEventType: "user_message",
+              sourceSequence: 0,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              rawText: "Local Historical Import checkpoint fixture.",
+              rawJson: { type: "user_message", role: "user" },
+              metadata: { canonicalConversationItemActor: "user" }
+            }
+          ]
+        });
+        expect(historical).toHaveLength(1);
         await append();
         const second = await publish();
+        expect(second.manifest.rawClosure.records).toHaveLength(4);
+        expect(second.manifest.rawClosure.records.slice(0, 2)).toEqual(
+          first.manifest.rawClosure.records
+        );
         expect(await receive(second.pkg)).toBe(remoteId);
         expect(
           (await receiverRepo.getPersonalSourceContext(receiver, remoteId))
