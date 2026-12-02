@@ -19313,6 +19313,82 @@ describeDb("memory repository visibility", () => {
     expect(new Set(nodeSessions.rows.map((row) => row.sessions)).size).toBe(2);
   });
 
+  it("orders rollup children by source time when one compaction creates them", async () => {
+    const alice = await repo.createUser({
+      email: `alice-rollup-order-${randomUUID()}@example.com`
+    });
+    const engine = createMemoryEngine(repo);
+    const workspaceId = randomUUID();
+    const session = await repo.createCapturedSession(
+      { userId: alice.id },
+      {
+        projectId: workspaceId,
+        externalSessionId: `rollup-order-${randomUUID()}`,
+        idempotencyKey: `rollup-order-${randomUUID()}`
+      }
+    );
+    for (let index = 1; index <= 20; index += 1) {
+      await captureUserEvent(engine, alice.id, {
+        projectId: workspaceId,
+        sessionId: session.id,
+        content: `Rollup order source ${index}`
+      });
+    }
+
+    const fanout = process.env.MEMORY_LCM_DEPTH1_FANOUT;
+    process.env.MEMORY_LCM_DEPTH1_FANOUT = "4";
+    let compacted: Awaited<ReturnType<typeof repo.createLcmNodes>>;
+    try {
+      compacted = await repo.createLcmNodes(
+        { userId: alice.id },
+        { visibility: "personal", sessionId: session.id }
+      );
+    } finally {
+      process.env.MEMORY_LCM_DEPTH1_FANOUT = fanout;
+    }
+
+    // All four leaves share created_at, so only source time orders them.
+    expect(compacted.leafNodeIds).toHaveLength(4);
+    expect(compacted.rollupNodeId).not.toBeNull();
+    const createdAt = await pool.query<{ count: string }>(
+      `select count(distinct created_at)::text as count
+       from memory_nodes where id = any($1::uuid[])`,
+      [compacted.leafNodeIds]
+    );
+    expect(createdAt.rows[0]?.count).toBe("1");
+    const children = await pool.query<{
+      child_memory_node_id: string;
+      first_content: string;
+    }>(
+      `
+        select
+          mnc.child_memory_node_id,
+          (
+            select me.payload ->> 'content'
+            from memory_node_sources mns
+            join memory_events me on me.id = mns.memory_event_id
+            where mns.memory_node_id = mnc.child_memory_node_id
+            order by mns.source_order asc
+            limit 1
+          ) as first_content
+        from memory_node_children mnc
+        where mnc.parent_memory_node_id = $1
+        order by mnc.child_order asc
+      `,
+      [compacted.rollupNodeId]
+    );
+
+    expect(children.rows.map((row) => row.first_content)).toEqual([
+      "Rollup order source 1",
+      "Rollup order source 6",
+      "Rollup order source 11",
+      "Rollup order source 16"
+    ]);
+    expect(children.rows.map((row) => row.child_memory_node_id)).toEqual(
+      compacted.leafNodeIds
+    );
+  });
+
   it("ignores only explicit includeInLcm false metadata during LCM compaction", async () => {
     const alice = await repo.createUser({
       email: `alice-lcm-include-metadata-${randomUUID()}@example.com`
@@ -30379,6 +30455,82 @@ describeDb("memory repository visibility", () => {
     );
   });
 
+  it.each([false, true])(
+    "projects admitted historical Conversations in import order and their turns in source order (tied timestamps: %s)",
+    async (tiedTimestamps) => {
+      const user = await repo.createUser({
+        email: `history-order-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (
+        name: string,
+        pages: readonly [day: number, importObservedAt: string][]
+      ) => {
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId: `history-order-${randomUUID()}`,
+          sourceRuntime: "codex"
+        });
+        const rows = await repo.createConversationItems(actor, {
+          items: pages.map(([day, importObservedAt]) => {
+            const text = `${name} day ${day}`;
+            return {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              externalTurnId: `turn-${day}`,
+              sourceRecordType: "app_server_notification",
+              sourceEventType: "item/completed",
+              eventTime: `2026-08-${tiedTimestamps ? 21 : day}T00:00:00.000Z`,
+              importObservedAt,
+              rawJson: {
+                method: "item/completed",
+                params: { item: { type: "userMessage", text } }
+              },
+              rawText: text,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: "user_message" }
+            };
+          })
+        });
+        return rows.map((row) => row.id);
+      };
+      const recent = await add("recent", [
+        [22, "2026-08-25T01:02:00.000Z"],
+        [21, "2026-08-25T01:00:00.000Z"]
+      ]);
+      const older = await add("older", [[10, "2026-08-25T01:01:00.000Z"]]);
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill' where owner_user_id = $1",
+        [actor.userId]
+      );
+
+      const recentSourceOrder = tiedTimestamps
+        ? [...recent].sort().reverse()
+        : [...recent].reverse();
+      if (tiedTimestamps) {
+        // Make UUID order disagree with source order every time.
+        await pool.query(
+          "update conversation_items set source_sequence = array_position($1::uuid[], id) where id = any($1::uuid[])",
+          [recentSourceOrder]
+        );
+      }
+
+      for (const expected of [...recentSourceOrder, older[0]]) {
+        await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit: 1
+        });
+        const result = await pool.query<{ projection_status: string }>(
+          "select projection_status from conversation_items where id = $1",
+          [expected]
+        );
+        expect(result.rows[0]?.projection_status).toBe("projected");
+      }
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`
@@ -30755,6 +30907,224 @@ describeDb("memory repository visibility", () => {
     expect(marked.rows.map((row) => row.transcript_type)).toEqual([
       "agent_message"
     ]);
+  });
+
+  it("projects a larger historical unit after a parked turn uses the runtime budget", async () => {
+    const alice = await repo.createUser({
+      email: `alice-seal-block-${randomUUID()}@example.com`
+    });
+    const session = async (name: string) =>
+      repo.createCapturedSession(
+        { userId: alice.id },
+        {
+          externalSessionId: `${name}-${randomUUID()}`,
+          sourceRuntime: "codex-cli",
+          captureMethod: "transcript",
+          idempotencyKey: `${name}-${randomUUID()}`
+        }
+      );
+    const open = await session("seal-block-open");
+    const later = await session("seal-block-later");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: Awaited<ReturnType<typeof session>>,
+      turn: string,
+      index: number,
+      eventType: string,
+      payload: Record<string, unknown>,
+      rawText: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turn,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, ...payload } },
+      rawText,
+      sourceHash: `${turn}-${index}-${randomUUID()}`,
+      idempotencyKey: `${turn}-${index}-${randomUUID()}`,
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    // The oldest pending work: a recent agent turn with no completion signal.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            open,
+            "open-turn",
+            0,
+            "agent_message",
+            { message: "Still working." },
+            "Still working."
+          )
+        ]
+      }
+    );
+    // A later, completed turn that alone is larger than the 100-row batch.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            later,
+            "later-turn",
+            1_000,
+            "user_message",
+            { message: "Summarise the plan." },
+            "Summarise the plan."
+          ),
+          ...Array.from({ length: 118 }, (_, index) =>
+            item(
+              later,
+              "later-turn",
+              1_001 + index,
+              "agent_message",
+              { message: `Step ${index}.` },
+              `Step ${index}.`
+            )
+          ),
+          item(later, "later-turn", 1_200, "task_complete", {}, "")
+        ]
+      }
+    );
+
+    const pass = (maxRuntimeMs?: number) =>
+      repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { workClass: "historical_import_backfill", limit: 100, maxRuntimeMs }
+      );
+    expect(await pass()).toMatchObject({
+      rawItemsProjected: 0,
+      rawItemsWaitingForAgentSeal: 1,
+      rawItemsNewlyWaitingForAgentSeal: 1
+    });
+    // Model a pass whose runtime budget expires before it reaches the later unit.
+    const start = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValueOnce(start)
+      .mockReturnValue(start + 101);
+    try {
+      expect(await pass(100)).toMatchObject({
+        rawItemsWaitingForAgentSeal: 1,
+        rawItemsNewlyWaitingForAgentSeal: 0
+      });
+    } finally {
+      clock.mockRestore();
+    }
+
+    const laterPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [later.id]
+    );
+    expect(laterPending.rows[0]?.pending).toBe("0");
+    const openPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'
+         and agent_seal_waiting_at is not null`,
+      [open.id]
+    );
+    // The open turn keeps waiting for its seal.
+    expect(openPending.rows[0]?.pending).toBe("1");
+  });
+
+  it("admits a waiting historical assistant turn with the next prompt in its Conversation", async () => {
+    const owner = await repo.createUser({
+      email: `assistant-seal-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = async (name: string) => {
+      const id = `${name}-${randomUUID()}`;
+      return repo.createCapturedSession(actor, {
+        externalSessionId: id,
+        sourceRuntime: "codex-cli",
+        captureMethod: "transcript",
+        idempotencyKey: id
+      });
+    };
+    const open = await session("unrelated-open");
+    const later = await session("waiting-for-prompt");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: typeof open,
+      index: number,
+      turnId: string,
+      eventType: "agent_message" | "user_message",
+      message: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turnId,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, message } },
+      rawText: message,
+      sourceHash: randomUUID(),
+      idempotencyKey: randomUUID(),
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    await repo.createConversationItems(actor, {
+      items: [
+        ...Array.from({ length: 100 }, (_, index) =>
+          item(open, index, "open-turn", "agent_message", `Step ${index}.`)
+        ),
+        item(
+          later,
+          100,
+          "waiting-turn",
+          "agent_message",
+          "The result is ready."
+        )
+      ]
+    });
+    const pass = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        limit: 100
+      });
+    expect(await pass()).toMatchObject({
+      rawItemsNewlyWaitingForAgentSeal: 100
+    });
+    expect(await pass()).toMatchObject({ rawItemsNewlyWaitingForAgentSeal: 1 });
+
+    await repo.createConversationItems(actor, {
+      items: [
+        item(later, 101, "next-turn", "user_message", "Show me the result.")
+      ]
+    });
+    await pass();
+
+    const statuses = await pool.query<{ projection_status: string }>(
+      `select projection_status from conversation_items
+       where session_id = $1 order by source_sequence`,
+      [later.id]
+    );
+    expect(statuses.rows.map((row) => row.projection_status)).toEqual([
+      "projected",
+      "projected"
+    ]);
+    const unrelated = await pool.query<{ pending: number }>(
+      `select count(*)::int as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [open.id]
+    );
+    expect(unrelated.rows[0]?.pending).toBe(100);
   });
 
   it("checks runtime only before later atomic admission units", async () => {

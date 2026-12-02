@@ -14,6 +14,13 @@ answer; collect it again after continuing useful work. Use
 
 ## Memory Answer Setup
 
+If you downloaded ChatGPT for Mac from OpenAI, place `ChatGPT.app` in your
+Applications folder. In Koed onboarding, select **Codex (available in ChatGPT)**
+and click **Connect**. If you moved the app after opening onboarding, click
+**Scan again** first. This connects Codex conversations on this Mac. OpenAI
+describes the separate Chat, Work, and Codex experiences in its
+[desktop app guide](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
+
 For an explicit Personal Project or exact Folder, pass `recall_target` to
 `memory_answer`. Project targets contain `kind: "project"` and
 `project: {ownerUserId, projectId}`. Folder targets contain `kind: "folder"` and
@@ -84,7 +91,9 @@ entries contain custom edits, setup reports the marker error for manual review.
 
 Koed first uses a non-empty `MEMORY_CODEX_APP_SERVER_BINARY` override, then
 searches the inherited `PATH`. On macOS it also searches `~/.local/bin`,
-`/opt/homebrew/bin`, and `/usr/local/bin`, in that order. This supports packaged
+the default fnm alias, `/opt/homebrew/bin`, and `/usr/local/bin`, then looks
+for the bundled Codex launcher in `/Applications/ChatGPT.app` and
+`~/Applications/ChatGPT.app`, in that order. This supports packaged
 Koed apps started from Finder without running an interactive shell or loading
 shell startup files. Set `MEMORY_CODEX_APP_SERVER_BINARY` to the executable's
 absolute path for installations in other locations. Koed stores the stable

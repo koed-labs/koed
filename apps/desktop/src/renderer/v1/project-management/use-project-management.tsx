@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@koed-labs/ui";
 import { Check, X } from "lucide-react";
 import type {
+  PersonalGitContext,
   PersonalConversationOrganizationInput,
   PersonalConversationOrganizationResult
 } from "@koed-labs/shared";
@@ -144,14 +145,41 @@ export function useProjectManagement({
     scope: operationScope,
     attempted: new Set<string>()
   });
+  const [rescanScope, setRescanScope] = useState<typeof operationScope>();
+  // Keep the current scan moving while inference records Anchors from completed batches.
   useEffect(() => {
-    if (!api || !store || !scopeKey || !available || worked.loading) return;
+    if (rescanScope !== operationScope || worked.loading) return;
+    setRescanScope(undefined);
+    folderHintCache.clear(api, scopeKey);
+  }, [api, scopeKey, rescanScope, operationScope, worked.loading]);
+  const namedAnchors = useMemo(() => {
+    const targets = new Map<string, PersonalGitContext>();
+    for (const project of activeNamedProjects(projects)) {
+      for (const rule of project.inclusionRules ?? []) {
+        if (!rule.removedAt && rule.target.kind === "repository") {
+          const { repository } = rule.target;
+          targets.set(repository.key, repository);
+        }
+      }
+    }
+    return targets;
+  }, [projects]);
+  useEffect(() => {
+    if (!api || !store || !scopeKey || !available || worked.hints.size === 0)
+      return;
     if (inferred.current.scope !== operationScope)
       inferred.current = { scope: operationScope, attempted: new Set() };
     const { attempted } = inferred.current;
+    // The API requires a named Project rule. A raw Anchor group alone cannot
+    // authorize inference, and a matching Project can appear after its hints.
     const fresh = new Map(
       [...worked.hints].filter(
-        ([id, hints]) => !attempted.has(id) && hints.some(inferredGitAnchorKey)
+        ([id, hints]) =>
+          !attempted.has(id) &&
+          hints.some((hint) => {
+            const key = inferredGitAnchorKey(hint);
+            return key !== undefined && namedAnchors.has(key);
+          })
       )
     );
     if (fresh.size === 0) return;
@@ -160,16 +188,16 @@ export function useProjectManagement({
       if (!scopeIsCurrent())
         throw new Error("The active account or backend changed.");
     };
-    void recordInferredGitAnchors(api, projects, fresh, scopeKey, check)
+    void recordInferredGitAnchors(api, namedAnchors, fresh, scopeKey, check)
       .then(async ({ recorded }) => {
         if (recorded.length === 0) return;
         check();
         await store.loadProjects({ silent: true });
-        if (alive.current) forgetSuggestions();
+        check();
+        setRescanScope(operationScope);
       })
       .catch(() => {});
-    // `worked.hints` changes only when a batch lands.
-  }, [operationScope, available, worked.loading, worked.hints]);
+  }, [operationScope, available, namedAnchors, worked.hints]);
   // Suggestions the User turned down stay out of the list and the counts.
   const { isDismissed, dismiss } = useSuggestionDismissals(scopeKey);
   // Nor is a Conversation suggested for a Project it is already in (added

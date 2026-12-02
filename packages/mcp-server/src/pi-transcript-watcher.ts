@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { MemoryApiClient, MemoryApiError, defaultConfig } from "./index.js";
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
@@ -125,7 +125,7 @@ export const piSessionIdentity = (
   cwd: string;
   parentSession?: string;
 } => {
-  const boundary = completeTranscriptBoundary(target);
+  const boundary = newlineTerminatedTranscriptBoundary(target);
   if (boundary === 0) throw new Error("pi_session_header_incomplete");
   const descriptor = fs.openSync(target, "r");
   try {
@@ -334,7 +334,7 @@ export const processPiTranscriptSignal = async (
   if (identity.id !== signal.sourceSessionId || identity.cwd !== signal.cwd)
     throw new Error("pi_session_signal_identity_mismatch");
   const file = await stat(target);
-  const boundary = completeTranscriptBoundary(target);
+  const boundary = newlineTerminatedTranscriptBoundary(target);
   let artifact = await lookupArtifact(client, identity.id);
   const baseline =
     state.baselines[target] ??

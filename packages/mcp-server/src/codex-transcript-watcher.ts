@@ -963,6 +963,8 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (this.discoverySweepActive) {
         if (discovery.cycleComplete) {
           this.discoverySweepActive = false;
+          // An older transcript can belong to a recent Conversation. Offer a
+          // cohort only after discovery has had a chance to find those threads.
           this.historicalObserver?.offerCandidates([
             ...this.historicalCandidates.values()
           ]);
@@ -1068,7 +1070,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         code === "codex_history_response_oversized"
       ) {
         // A new filesystem hint cannot repair an already journalled range, and
-        // an oversized first native page stays oversized as the thread grows.
+        // an oversized native thread read does not shrink as the thread grows.
         // Keep retrying for recovery, without letting a damaged file monopolize scans.
         const attempts = Math.min((previousFailure?.attempts ?? 0) + 1, 7);
         this.sourceFailures.delete(transcriptPath);

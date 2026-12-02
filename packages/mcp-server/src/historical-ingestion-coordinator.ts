@@ -13,6 +13,7 @@ export interface HistoricalCandidateSelection {
   frontierOffset: number;
   frontierLine: number;
   latestActivityAt: string;
+  conversationActivityAt?: string;
   artifactId?: string;
   adapterState?: Record<string, unknown>;
   terminalState?: "completed" | "skipped";
@@ -37,6 +38,9 @@ export interface HistoricalProviderAdapter<Candidate> {
     candidates: readonly Candidate[],
     now: Date
   ): HistoricalCandidateSelection[];
+  restoreSelections?(
+    selections: HistoricalCandidateSelection[]
+  ): HistoricalCandidateSelection[];
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -46,24 +50,94 @@ export interface HistoricalProviderAdapter<Candidate> {
 }
 
 export interface HistoricalBatchScheduler {
-  runExclusive<Result>(operation: () => Promise<Result>): Promise<Result>;
+  waitForDiscovery?(): () => void;
+  runExclusive<Result>(
+    operation: () => Promise<Result>,
+    options?: { activityAt: string; signal: AbortSignal }
+  ): Promise<Result>;
 }
 
-export const createHistoricalBatchScheduler = (): HistoricalBatchScheduler => {
-  let tail = Promise.resolve();
-  return {
-    async runExclusive<Result>(operation: () => Promise<Result>) {
-      const predecessor = tail;
-      let release!: () => void;
-      tail = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await predecessor;
-      try {
-        return await operation();
-      } finally {
-        release();
+export const createHistoricalBatchScheduler = (
+  discoveryWaitMs = 1_000
+): HistoricalBatchScheduler => {
+  const queue: Array<{ activity: number; run: () => Promise<void> }> = [];
+  let discovering = 0;
+  let discoveryWindowClosed = false;
+  let discoveryTimer: NodeJS.Timeout | undefined;
+  let scheduled = false;
+  let active = false;
+
+  const schedule = (): void => {
+    if (active || scheduled || queue.length === 0) return;
+    if (!discoveryWindowClosed && discovering > 0) {
+      discoveryTimer ??= setTimeout(() => {
+        discoveryTimer = undefined;
+        discoveryWindowClosed = true;
+        schedule();
+      }, discoveryWaitMs);
+      return;
+    }
+    if (discoveryTimer) {
+      clearTimeout(discoveryTimer);
+      discoveryTimer = undefined;
+    }
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      if (!discoveryWindowClosed && discovering > 0) {
+        schedule();
+        return;
       }
+      // Give the provider that just yielded time to submit its next batch.
+      queue.sort((left, right) => right.activity - left.activity);
+      const next = queue.shift();
+      if (!next) return;
+      discoveryWindowClosed = true;
+      active = true;
+      void next.run().finally(() => {
+        active = false;
+        schedule();
+      });
+    });
+  };
+
+  return {
+    waitForDiscovery() {
+      discovering += 1;
+      let ready = false;
+      return () => {
+        if (ready) return;
+        ready = true;
+        discovering -= 1;
+        schedule();
+      };
+    },
+    runExclusive<Result>(
+      operation: () => Promise<Result>,
+      options?: { activityAt: string; signal: AbortSignal }
+    ) {
+      const signal = options?.signal;
+      return new Promise<Result>((resolve, reject) => {
+        const cancel = () => {
+          const index = queue.indexOf(batch);
+          if (index >= 0) queue.splice(index, 1);
+          reject(new Error("historical_batch_cancelled"));
+        };
+        const batch = {
+          activity: Date.parse(options?.activityAt ?? "") || 0,
+          run() {
+            signal?.removeEventListener("abort", cancel);
+            return Promise.resolve().then(operation).then(resolve, reject);
+          }
+        };
+        if (signal?.aborted) {
+          cancel();
+          return;
+        }
+        queue.push(batch);
+        signal?.addEventListener("abort", cancel, { once: true });
+        schedule();
+      });
     }
   };
 };
@@ -106,6 +180,9 @@ const validSelection = (
     Number(selection.frontierLine) >= -1 &&
     typeof selection.latestActivityAt === "string" &&
     Number.isFinite(Date.parse(selection.latestActivityAt)) &&
+    (selection.conversationActivityAt === undefined ||
+      (typeof selection.conversationActivityAt === "string" &&
+        Number.isFinite(Date.parse(selection.conversationActivityAt)))) &&
     (selection.artifactId === undefined ||
       typeof selection.artifactId === "string") &&
     (selection.adapterState === undefined ||
@@ -196,14 +273,27 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
   let state = loadState(statePath);
+  if (input.adapter.restoreSelections) {
+    state.selections = input.adapter.restoreSelections(state.selections);
+  }
   const candidates = new Map<string, Candidate>();
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
+  let scheduledRetry = false;
   let stopped = false;
   let requested = false;
   let discovery: Promise<void> | null = null;
+  let discoverySettled = false;
+  let waitingForBatch = false;
   let discoveryTimer: NodeJS.Timeout | undefined;
   let completionPending = false;
+  const batchAbort = new AbortController();
+  const releaseDiscoveryWait =
+    !state.runCompleted &&
+    (!state.selectionFrozen ||
+      state.selections.some((item) => !item.terminalState))
+      ? input.batchScheduler?.waitForDiscovery?.()
+      : undefined;
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
   const save = (): void => persistState(statePath, state);
@@ -236,7 +326,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   const schedule = (delayMs = 0): void => {
     if (stopped) return;
     requested = true;
-    if (running || timer) return;
+    if (running) return;
+    if (timer) {
+      if (!scheduledRetry || delayMs > 0) return;
+      clearTimeout(timer);
+    }
+    scheduledRetry = delayMs > 0;
     timer = setTimeout(() => {
       timer = undefined;
       void run();
@@ -254,50 +349,58 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     if (state.runCompleted || state.selections.length === 0) return false;
     let progressed = false;
     let allTerminal = true;
-    for (const current of state.selections) {
+    for (let position = 0; position < state.selections.length;) {
       if (stopped) return false;
-      if (current.terminalState) continue;
-      const candidate = candidates.get(current.candidateId);
-      const processNextBatch = () =>
-        stopped
-          ? Promise.resolve(undefined)
-          : input.adapter.processNextBatch({
-              ...(candidate ? { candidate } : {}),
-              selection: current,
-              ...(state.runId ? { runId: state.runId } : {})
-            });
+      const current = state.selections[position]!;
+      if (current.terminalState) {
+        position += 1;
+        continue;
+      }
+      const processNextBatch = () => {
+        waitingForBatch = false;
+        if (stopped) return Promise.resolve(undefined);
+        const candidate = candidates.get(current.candidateId);
+        return input.adapter.processNextBatch({
+          ...(candidate ? { candidate } : {}),
+          selection: current,
+          ...(state.runId ? { runId: state.runId } : {})
+        });
+      };
+      if (discoverySettled || candidates.has(current.candidateId)) {
+        releaseDiscoveryWait?.();
+      }
+      waitingForBatch = !!input.batchScheduler;
       const result = input.batchScheduler
-        ? await input.batchScheduler.runExclusive(processNextBatch)
+        ? await input.batchScheduler.runExclusive(processNextBatch, {
+            activityAt:
+              current.conversationActivityAt ?? current.latestActivityAt,
+            signal: batchAbort.signal
+          })
         : await processNextBatch();
       if (!result) return false;
-      const index = state.selections.findIndex(
-        (selection) => selection.candidateId === current.candidateId
-      );
-      if (index >= 0) {
-        state.selections[index] =
-          result.state === "completed" || result.state === "skipped"
-            ? { ...result.selection, terminalState: result.state }
-            : result.selection;
-      }
+      const batchState = result.state;
+      const terminal = batchState === "completed" || batchState === "skipped";
+      state.selections[position] = terminal
+        ? { ...result.selection, terminalState: batchState }
+        : result.selection;
       if (result.runId) state.runId = result.runId;
       record({
         lastBatchState: result.state,
-        ...(result.state === "progress" ||
-        result.state === "completed" ||
-        result.state === "skipped"
+        ...(result.state === "progress" || terminal
           ? { lastProgressAt: nowIso() }
           : {})
       });
       if (result.diagnosticCode) input.onError?.(result.diagnosticCode);
       if (result.state === "progress") progressed = true;
-      if (result.state !== "completed" && result.state !== "skipped") {
-        allTerminal = false;
-      }
       save();
-      // Selection order is chronological. Exhaust (or explicitly skip) the
-      // oldest raw range before admitting bytes from the next one. Semantic
-      // finalization may finish later and remains a downstream concern.
+      if (result.state === "progress" && input.batchScheduler) continue;
+      allTerminal &&= terminal;
+      // Selection order is the adapter's order, newest Conversation first.
+      // Exhaust (or explicitly skip) one raw range before admitting bytes from
+      // the next one. Semantic finalization may finish later and remains a
+      // downstream concern.
       if (result.state === "progress" || result.state === "waiting") break;
+      position += 1;
     }
     if (stopped) return false;
     if (allTerminal && state.runId && input.adapter.completeRun) {
@@ -372,6 +475,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         throw error;
       }
     }
+    discoverySettled = true;
+    if (
+      waitingForBatch ||
+      !state.selections.some((selection) => !selection.terminalState)
+    ) {
+      releaseDiscoveryWait?.();
+    }
     schedule();
   };
 
@@ -411,6 +521,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       .then(offerCandidates)
       .catch((error) => {
         if (stopped) return;
+        if (state.selectionFrozen) {
+          discoverySettled = true;
+          if (waitingForBatch) releaseDiscoveryWait?.();
+        }
         input.onError?.(
           error instanceof Error && /^[a-z0-9_.:-]+$/.test(error.message)
             ? error.message
@@ -438,6 +552,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     snapshot: () => structuredClone(state),
     async stop() {
       stopped = true;
+      releaseDiscoveryWait?.();
+      batchAbort.abort();
       if (timer) clearTimeout(timer);
       if (discoveryTimer) clearTimeout(discoveryTimer);
       await running;

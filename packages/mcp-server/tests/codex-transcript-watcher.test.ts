@@ -4,6 +4,7 @@ import {
   resolveKoedServerPaths
 } from "@koed-labs/server";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs, {
   appendFileSync,
   mkdirSync,
@@ -21,8 +22,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodexHistoricalCandidate } from "../src/codex-historical-ingestion.js";
+import {
+  selectCodexConversationFamilies,
+  type CodexHistoricalCandidate
+} from "../src/codex-historical-ingestion.js";
 import { CodexCompressedTranscriptReader } from "../src/codex-compressed-transcript.js";
+import {
+  ingestCodexTranscriptJournal,
+  journalCodexHistoricalPrefix
+} from "../src/codex-transcript-journal.js";
 
 import { MemoryApiError } from "../src/index.js";
 import {
@@ -39,7 +47,6 @@ import { signalCodexTranscriptWatcher } from "../src/codex-transcript-watcher-si
 import { recordCaptureHookFolder } from "../src/capture-hook.js";
 import type { CodexHistoryMetadataReader } from "../src/codex-history-metadata.js";
 import * as sharedRewritePolicy from "@koed-labs/shared";
-import { ingestCodexTranscriptJournal } from "../src/codex-transcript-journal.js";
 import {
   extractTranscriptSessionMetadata,
   parseTranscriptJournalBytes,
@@ -824,6 +831,61 @@ describe("Codex Transcript Watcher source journal", () => {
       })
     );
   });
+
+  it.each(["parent", "subagent"])(
+    "includes an older family member in the first historical offer when the %s is recent",
+    async (recentThread) => {
+      const root = temporaryDirectory();
+      const now = new Date();
+      const dayMs = 24 * 60 * 60 * 1_000;
+      for (const thread of ["parent", "subagent"]) {
+        const recent = thread === recentThread;
+        const activity = new Date(now.getTime() - (recent ? 1 : 90) * dayMs);
+        const record = sessionRecord(
+          thread,
+          "/fixture/project",
+          activity.toISOString()
+        );
+        const file = transcriptPath(
+          root,
+          recent ? "rollout-2-recent.jsonl" : "rollout-1-older.jsonl"
+        );
+        writeFileSync(
+          file,
+          line({
+            ...record,
+            payload: {
+              ...record.payload,
+              ...(thread === "subagent" ? { parent_thread_id: "parent" } : {})
+            }
+          })
+        );
+        utimesSync(file, activity, activity);
+      }
+      const offers: string[][] = [];
+      const watcher = trackedWatcher(
+        new FakeWatcherClient(),
+        watcherConfig(root, { maxFilesPerScan: 1 }),
+        {
+          offerCandidates(candidates) {
+            offers.push(
+              selectCodexConversationFamilies(candidates, now).map(
+                (candidate) => candidate.sourceSessionId
+              )
+            );
+          },
+          selectionFor: () => undefined
+        }
+      );
+
+      await watcher.scanNow();
+      expect(offers).toEqual([]);
+
+      await watcher.scanNow();
+      await watcher.scanNow();
+      expect(offers[0]).toEqual(["parent", "subagent"]);
+    }
+  );
 
   it("ingests a delayed compressed historical candidate after a plain replacement", async () => {
     const root = temporaryDirectory();
@@ -1906,6 +1968,97 @@ describe("Codex Transcript Watcher source journal", () => {
     ).toHaveLength(0);
   });
 
+  it.each([false, true])(
+    "journals an active Conversation without consuming its live tail (concurrent append: %s)",
+    async (concurrent) => {
+      const root = temporaryDirectory();
+      const transcript = transcriptPath(root);
+      const sourceSessionId = "active-history";
+      const prefix =
+        line(sessionRecord(sourceSessionId, root)) +
+        line(userRecord("Old prompt"));
+      const tail = line(userRecord("Live prompt"));
+      writeFileSync(transcript, prefix + tail);
+      const client = new FakeWatcherClient();
+      if (concurrent) {
+        const append = client.appendConversationSourceSegment.bind(client);
+        const bytes = Buffer.from(prefix + tail);
+        vi.spyOn(
+          client,
+          "appendConversationSourceSegment"
+        ).mockImplementationOnce(async (id, request) => {
+          expect(request.sourceEndOffset).toBe(Buffer.byteLength(prefix));
+          await append(id, {
+            ...request,
+            sourceEndOffset: bytes.length,
+            sourceEndLine: 3,
+            plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
+            plaintextSize: bytes.length,
+            bytesBase64: bytes.toString("base64")
+          });
+          throw new MemoryApiError(
+            "Conversation source segment replay conflict",
+            { status: 409 }
+          );
+        });
+      }
+      const input = {
+        client,
+        sourceSessionId,
+        sourceSession: {
+          externalSessionId: sourceSessionId,
+          sourceRuntime: "codex" as const,
+          captureMethod: "api" as const,
+          idempotencyKey: sourceSessionId,
+          metadata: {}
+        },
+        transcriptPath: transcript,
+        context: {
+          threadKind: "conversation" as const,
+          transcriptMetadata: {}
+        },
+        maxBytesPerBatch: 64 * 1024,
+        liveStartOffset: Buffer.byteLength(prefix),
+        liveStartLine: 2
+      };
+      const { artifact } = await journalCodexHistoricalPrefix(input);
+      expect(artifact.providerCursorOffset).toBe(
+        Buffer.byteLength(concurrent ? prefix + tail : prefix)
+      );
+      expect(client.itemBatches).toEqual([]);
+      expect(client.cursors.size).toBe(0);
+
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: "replaced-artifact"
+        })
+      ).rejects.toThrow("codex_historical_source_replaced");
+      expect(client.segments.get(artifact.id)).toHaveLength(1);
+
+      await ingestCodexTranscriptJournal(input);
+      expect(client.cursors.get(artifact.id)?.sourceOffset).toBe(
+        Buffer.byteLength(prefix + tail)
+      );
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "Live prompt"
+      ]);
+
+      const savedSegments = client.segments.get(artifact.id)?.length;
+      writeFileSync(
+        transcript,
+        (prefix + tail).replace("Live prompt", "Next prompt")
+      );
+      await expect(
+        journalCodexHistoricalPrefix({
+          ...input,
+          expectedArtifactId: artifact.id
+        })
+      ).rejects.toThrow("codex_historical_source_replaced");
+      expect(client.segments.get(artifact.id)).toHaveLength(savedSegments!);
+    }
+  );
+
   it("commits exact source bytes before canonical rows and cursor", async () => {
     const root = temporaryDirectory();
     const client = new FakeWatcherClient();
@@ -2772,7 +2925,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect([...client.artifacts.keys()]).toEqual(["metadata-healthy"]);
       expect(watcher.snapshot().lastErrorCode).toBe(failure);
       await watcher.scanNow();
-      // An oversized first page stays oversized, so its retries back off.
+      // An oversized thread read stays oversized, so its retries back off.
       expect(
         readThread.mock.calls.filter(([id]) => id === "metadata-broken")
       ).toHaveLength(failure === "codex_history_response_oversized" ? 1 : 2);

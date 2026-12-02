@@ -34,7 +34,8 @@ import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home } from "./home/Home.js";
 import type { HomeSidebarTourStep } from "./home/HomeSidebarTour.js";
 import { useHomeStartup } from "./home/use-home-startup.js";
-import { homeClients, homeProjectEntries } from "./home/home-model.js";
+import { homeProjectEntries } from "./home/home-model.js";
+import { useHomeClients } from "./home/use-home-clients.js";
 import "./app-layout.css";
 import "./app.css";
 import { ConversationPresentationContext } from "../conversation-presentation.js";
@@ -225,6 +226,10 @@ export function V1App({
     statusRevision,
     scopeKey,
     settingsOpen
+  );
+  const homeClientList = useHomeClients(
+    status,
+    savedMemoryModelProblems(modelRead, status)
   );
   useEffect(() => {
     if (healthyStatus) setHasHealthyStatus(true);
@@ -427,6 +432,19 @@ export function V1App({
     );
     if (active) void loadInventory({ silent: true });
   }, [loadInventory, profile?.onboarding.completed, status, statusRevision]);
+  const claudeHistoryCompletedAt =
+    status?.historicalIngestion?.claude?.lifecycle === "completed"
+      ? status.historicalIngestion.claude.lastProgressAt
+      : null;
+  useEffect(() => {
+    if (profile?.onboarding.completed && apiHealthy && claudeHistoryCompletedAt)
+      void loadInventory({ silent: true });
+  }, [
+    loadInventory,
+    profile?.onboarding.completed,
+    apiHealthy,
+    claudeHistoryCompletedAt
+  ]);
   // Change events can be missed while the window is in the background.
   useEffect(() => {
     if (status?.api.state !== "healthy") return;
@@ -1358,10 +1376,7 @@ export function V1App({
               view={homeView}
               showStageHost={!window.koedDesktop?.kin}
               statusError={statusError}
-              clients={homeClients(
-                status,
-                savedMemoryModelProblems(modelRead, status)
-              )}
+              clients={homeClientList}
               onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
               entries={homeEntries}
               agent={agent}

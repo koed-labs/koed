@@ -285,7 +285,6 @@ type ConversationProjectionRawRow = {
   session_project_id: string | null;
   session_cwd: string | null;
   session_metadata: Record<string, unknown> | null;
-  selection_unit_id?: string;
 };
 
 type LogicalConversationProjectionItem = {
@@ -455,6 +454,7 @@ const mapLcmGraphEvent = (row: {
 };
 
 const mapLcmGraphThreadRow = (row: {
+  historical_evidence_revision?: number | null;
   project_id: string;
   project_name: string;
   project_path: string | null;
@@ -507,6 +507,9 @@ const mapLcmGraphThreadRow = (row: {
     projectAssignmentSource: row.project_assignment_source,
     capturedProjectProvenance: row.captured_project_provenance ?? {},
     repositoryAssignment: row.repository_assignment,
+    ...(row.historical_evidence_revision != null
+      ? { historicalEvidenceRevision: row.historical_evidence_revision }
+      : {}),
     eventCount: Number(row.event_count),
     invalidatedCount: Number(row.invalidated_count),
     latestAt: row.latest_at.toISOString(),
@@ -1143,6 +1146,7 @@ type ConversationProjectionCandidate = {
   semanticItem: ConversationSemanticProjectionItem | null;
   disposition: ConversationProjectionDisposition;
   selectionUnitId: string;
+  selectionUnitSealParked: boolean;
 };
 
 type ConversationProjectionDisposition =
@@ -5225,7 +5229,12 @@ export const createMemorySourceRepository = (
           [actor.userId]
         );
       }
-      const rows = await pool.query<ConversationProjectionRawRow>(
+      const rows = await pool.query<
+        ConversationProjectionRawRow & {
+          selection_unit_id: string;
+          selection_unit_seal_parked: boolean;
+        }
+      >(
         `
         with pending_items as (
           select
@@ -5241,7 +5250,7 @@ export const createMemorySourceRepository = (
             ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
             ci.projection_work_class, ci.metadata,
             ci.canonical_source_priority, ci.projection_policy_revision,
-            ci.observed_at,
+            ci.observed_at, ci.agent_seal_waiting_at,
             coalesce(
               s.project_override_id,
               s.automatic_project_id,
@@ -5262,6 +5271,7 @@ export const createMemorySourceRepository = (
               'unknown-project'
             ) as boundary_project,
             coalesce(ci.event_time, ci.observed_at) as boundary_order_at,
+            ci.import_observed_at,
             ${turnCompleteSignalSql("ci")} as is_turn_complete_signal,
             ${turnCompleteSignalSql("ci")} as is_semantic_turn_complete_signal
           from conversation_items ci
@@ -5306,9 +5316,33 @@ export const createMemorySourceRepository = (
             )
             and ci.owner_user_id = $1
             and pds_session_recall_ready(ci.session_id)
+        ), pending_historical_sessions as (
+          select distinct session_id, visibility
+          from pending_items
+          where projection_work_class = 'historical_import_backfill'
+            and session_id is not null
+        ), historical_admissions as (
+          -- The first page still sets priority after Projection processes it.
+          select history.session_id, history.visibility,
+            min(history.import_observed_at) as first_admission_at
+          from pending_historical_sessions pending
+          join conversation_items history
+            on history.session_id = pending.session_id
+            and history.visibility = pending.visibility
+            and history.owner_user_id = $1
+          where history.import_observed_at is not null
+            and history.memory_excluded_at is null
+            and history.personal_deleted_at is null
+          group by history.session_id, history.visibility
         ), ordered_items as (
           select
-            *,
+            pending_items.*,
+            case when projection_work_class = 'historical_import_backfill'
+              then coalesce(historical_admissions.first_admission_at, min(import_observed_at) over (
+                partition by boundary_session, boundary_thread,
+                  boundary_project, projection_work_class
+              ))
+            end as historical_admission_at,
             coalesce(sum(is_turn_complete_signal::integer) over (
               partition by boundary_session, boundary_thread,
                 boundary_project, projection_work_class
@@ -5316,6 +5350,7 @@ export const createMemorySourceRepository = (
               rows between unbounded preceding and 1 preceding
             ), 0) as completed_scope_segment
           from pending_items
+          left join historical_admissions using (session_id, visibility)
         ), scoped_items as (
           select
             *,
@@ -5372,9 +5407,14 @@ export const createMemorySourceRepository = (
             boundary_thread,
             boundary_project,
             projection_work_class,
+            min(historical_admission_at) as historical_admission_at,
             min(boundary_order_at) as oldest_at,
+            min(source_sequence) as first_source_sequence,
             min(id::text) as oldest_id,
             count(*) as row_count,
+            -- An earlier pass left every row waiting for an agent seal, and
+            -- nothing has arrived since.
+            bool_and(agent_seal_waiting_at is not null) as seal_parked,
             sum(
               octet_length(raw_json::text)
               + octet_length(coalesce(raw_text, ''))
@@ -5394,6 +5434,8 @@ export const createMemorySourceRepository = (
           select
             *,
             row_number() over projection_order as unit_number,
+            sum(case when seal_parked then 0 else 1 end)
+              over projection_order as actionable_number,
             sum(row_count) over projection_order as selected_row_count,
             sum(byte_count) over projection_order as selected_byte_count
           from selected_units
@@ -5403,15 +5445,40 @@ export const createMemorySourceRepository = (
                 when 'live_capture_projection' then 0
                 else 1
               end,
+              historical_admission_at asc nulls last,
               oldest_at asc,
+              -- Source positions are local to a transcript scope.
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_session end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_thread end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_project end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then first_source_sequence end asc nulls last,
               oldest_id asc
           )
+        ), first_actionable_unit as materialized (
+          select * from ranked_units
+          where not seal_parked and actionable_number = 1
         ), admitted_units as (
           -- Units are atomic, so the oldest unit is admitted alone even when it
-          -- exceeds the caps; otherwise it would block every later unit.
+          -- exceeds the caps; otherwise it would block every later unit. A
+          -- unit still waiting for an agent seal makes no progress, so the
+          -- first unit that can progress is admitted on the same terms. Bring
+          -- along earlier waiting units in its scope so a new prompt can seal
+          -- them before it is marked projected.
           select *
           from ranked_units
           where unit_number = 1
+            or exists (
+              select 1 from first_actionable_unit first
+              where ranked_units.unit_number <= first.unit_number
+                and ranked_units.boundary_session = first.boundary_session
+                and ranked_units.boundary_thread = first.boundary_thread
+                and ranked_units.boundary_project = first.boundary_project
+                and ranked_units.projection_work_class = first.projection_work_class
+            )
             or (
               (
                 ($5::text = 'historical_import_backfill' and selected_row_count <= $2)
@@ -5435,7 +5502,8 @@ export const createMemorySourceRepository = (
           pi.projection_work_class, pi.metadata, pi.observed_at,
           pi.canonical_source_priority, pi.projection_policy_revision,
           pi.session_project_id, pi.session_cwd, pi.session_metadata,
-          au.oldest_id as selection_unit_id
+          au.oldest_id as selection_unit_id,
+          au.seal_parked as selection_unit_seal_parked
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -5748,7 +5816,8 @@ export const createMemorySourceRepository = (
               semanticUnitType,
               semanticItem,
               disposition,
-              selectionUnitId: sourceRow.selection_unit_id ?? sourceRow.id
+              selectionUnitId: sourceRow.selection_unit_id,
+              selectionUnitSealParked: sourceRow.selection_unit_seal_parked
             });
           } catch (error) {
             if (presentationOnly) throw error;
@@ -6073,17 +6142,27 @@ export const createMemorySourceRepository = (
 
         const waitingForAgentSealSourceIds = new Set<string>();
         let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
 
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
+            firstActionableUnitId === undefined &&
             deadlineAt &&
             Date.now() >= deadlineAt
           ) {
             break;
           }
           activeSelectionUnitId = candidate.selectionUnitId;
+          if (activeSelectionUnitId === firstActionableUnitId)
+            firstActionableUnitId = undefined;
           const {
             logicalItem,
             row,
@@ -6821,19 +6900,23 @@ export const createMemorySourceRepository = (
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
         if (!presentationOnly) {
-          // Record this pass's outcome for live-pressure accounting: only
-          // rows Projection actually left waiting for a seal are marked.
-          await pool.query(
+          // Count only rows whose waiting mark was set by this pass.
+          const marks = await pool.query<{ newly_waiting: number }>(
             `
-            update conversation_items
-            set agent_seal_waiting_at = case
-              when id = any($1::uuid[])
-                then coalesce(agent_seal_waiting_at, now())
-              else null
-            end
-            where id = any($2::uuid[])
-              and projection_status = 'pending'
-              and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+            with updated as (
+              update conversation_items
+              set agent_seal_waiting_at = case
+                when id = any($1::uuid[]) then now()
+                else null
+              end
+              where id = any($2::uuid[])
+                and projection_status = 'pending'
+                and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+              returning agent_seal_waiting_at
+            )
+            select count(*) filter (where agent_seal_waiting_at is not null)::int
+              as newly_waiting
+            from updated
           `,
             [
               waitingSourceIds,
@@ -6843,6 +6926,10 @@ export const createMemorySourceRepository = (
               ])
             ]
           );
+          if (workClass === "historical_import_backfill") {
+            result.rawItemsNewlyWaitingForAgentSeal =
+              marks.rows[0]?.newly_waiting ?? 0;
+          }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
           revision: string;
@@ -8821,8 +8908,23 @@ export const createMemorySourceRepository = (
         )
         select ranked_threads.*, replica_origins.origin_device_id,
           local_memory.logical_memory_id,
+          committed_history.historical_evidence_revision,
           coalesce(source_bindings.source_references, '[]'::jsonb) as source_references
         from ranked_threads
+        left join lateral (
+          select max(cursor.source_line) as historical_evidence_revision
+          from conversation_source_artifacts artifact
+          join historical_import_sources history on history.artifact_id = artifact.id
+            and history.owner_user_id = artifact.owner_user_id
+            and history.ai_client = 'claude' and history.raw_ingested_record_count > 0
+          join conversation_source_consumer_cursors cursor on cursor.artifact_id = artifact.id
+            and cursor.consumer_kind = 'canonical_historical'
+          where $11::boolean and ranked_threads.source_ai_client = 'claude-code'
+            and artifact.owner_user_id = $1 and artifact.session_id = ranked_threads.session_id
+            and artifact.source_kind = 'claude-code' and artifact.source_component_role = 'primary'
+            and artifact.source_component_id = 'main' and artifact.prior_generation_closure is null
+            and artifact.replica_role = 'origin_local' and artifact.lifecycle in ('active', 'finalizing', 'finalized')
+        ) committed_history on true
         left join lateral (
           select jsonb_agg(jsonb_build_object(
             'sessionId', binding.id, 'logicalSessionId', binding.logical_session_id,
@@ -8892,6 +8994,9 @@ export const createMemorySourceRepository = (
           projectAssignmentSource: thread.projectAssignmentSource,
           capturedProjectProvenance: thread.capturedProjectProvenance,
           repositoryAssignment: thread.repositoryAssignment,
+          ...(thread.historicalEvidenceRevision !== undefined
+            ? { historicalEvidenceRevision: thread.historicalEvidenceRevision }
+            : {}),
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,
@@ -13887,7 +13992,10 @@ export const createMemorySourceRepository = (
               where target_source.local_session_id = mn.session_id
                 and target_replica.replica_role = 'target'
             )
-          order by mn.created_at asc, mn.id asc
+          -- Leaves made in one compaction share created_at (transaction time)
+          -- and have random ids, so order by the source time they cover.
+          order by mn.source_span_start asc nulls last,
+            mn.source_span_end asc nulls last, mn.created_at asc, mn.id asc
         `,
           [input.visibility, ownerUserId, workClass, input.sessionId ?? null]
         );
