@@ -257,7 +257,7 @@ its bytes. If Historical Import registered the main journal first, new
 verified live bytes begin in a separate signed successor generation. This
 keeps imported bytes local without blocking eligible live Capture. The
 successor keeps the original source creation date, so rolling the journal
-forward does not enroll an older Session in Personal Device Sync.
+forward does not enroll an older Session in automatic hosted Personal replication.
 
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit

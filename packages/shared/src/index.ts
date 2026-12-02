@@ -1192,6 +1192,7 @@ export {
   CAPTURED_SESSION_SYNC_MAX_CONTRIBUTORS_PER_EVENT,
   CAPTURED_SESSION_SYNC_MAX_PACKAGE_BYTES,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  capturedSessionSyncSourceRuntimeSchema,
   capturedSessionSyncUploadPackageManifestSchema,
   crossIdentitySyncDeterministicUuid,
   crossIdentitySyncDigest,
