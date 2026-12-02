@@ -59,8 +59,9 @@ capture is active, Koed captures new records from the Conversation while it
 imports the earlier records.
 
 When Koed resumes an import, it uses the saved Conversation Source Journal if
-it contains the full range. If it needs more records, Koed resumes from the
-last saved record in the original transcript.
+it contains the full range. Koed skips the import if the journal's registered
+cutoff comes after the saved selection. If Koed needs more records, it resumes
+from the last saved record in the original transcript.
 If the next record is incomplete, other AI Clients can import while Codex
 waits for a complete record.
 If Codex replaces the transcript and Koed cannot recover the old range, Koed

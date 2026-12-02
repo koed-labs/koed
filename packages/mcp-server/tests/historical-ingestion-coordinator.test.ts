@@ -1867,14 +1867,19 @@ describe("restarting Codex historical import between journal pages", () => {
     "registered",
     "replaced",
     "unregistered-replaced",
-    "unregistered-complete"
+    "unregistered-complete",
+    "unregistered-later-boundary",
+    "registered-later-boundary"
   ])(
     "resumes a selection saved between journal pages (%s)",
     async (scenario) => {
       const alreadyRegistered =
-        scenario === "registered" || scenario === "replaced";
+        scenario.startsWith("registered") || scenario === "replaced";
       const replaced = scenario.endsWith("replaced");
-      const journalComplete = scenario === "unregistered-complete";
+      const laterBoundary = scenario.endsWith("later-boundary");
+      const skipped = replaced || laterBoundary;
+      const journalComplete =
+        scenario === "unregistered-complete" || laterBoundary;
       const koedHome = temporaryDirectory();
       const client = new FakeHistoricalSourceClient();
       const timestamp = "2026-08-17T00:00:00.000Z";
@@ -1888,6 +1893,10 @@ describe("restarting Codex historical import between journal pages", () => {
         );
       const firstPage = record("First page");
       const lastPage = record("Last page");
+      const liveRecord = record("Excluded live record");
+      const originalPages = laterBoundary
+        ? [firstPage, lastPage, liveRecord]
+        : [firstPage, lastPage];
       const laterPage = record("Next Conversation");
       const selection: HistoricalCandidateSelection = {
         aiClient: "codex",
@@ -1911,17 +1920,22 @@ describe("restarting Codex historical import between journal pages", () => {
         sessionId: "11111111-1111-4111-8111-111111111111",
         sourceSessionId: selection.candidateId,
         sourceFingerprint: "a".repeat(64),
-        registrationFrontierOffset: selection.frontierOffset,
+        registrationFrontierOffset:
+          selection.frontierOffset + (laterBoundary ? liveRecord.length : 0),
         historicalCursorLine: alreadyRegistered ? 1 : 0,
         historicalCursorOffset: alreadyRegistered ? firstPage.length : 0,
         state: alreadyRegistered ? "importing" : "discovered"
       };
       if (alreadyRegistered)
-        client.seedSource(source.artifactId, source, firstPage);
+        client.seedSegments(
+          source.artifactId,
+          source,
+          journalComplete ? originalPages : [firstPage]
+        );
       else
         client.seedJournal(
           source.artifactId,
-          journalComplete ? [firstPage, lastPage] : [firstPage]
+          journalComplete ? originalPages : [firstPage]
         );
       client.seedSource(
         next.artifactId,
@@ -1938,10 +1952,21 @@ describe("restarting Codex historical import between journal pages", () => {
         },
         laterPage
       );
-      const createHistoricalImportSource = vi.fn(async () => {
-        client.seedSegments(source.artifactId, source, [firstPage, lastPage]);
-        return { source };
-      });
+      const createHistoricalImportSource = vi.fn(
+        async (input: { maxFrontierOffset?: number }) => {
+          if (
+            input.maxFrontierOffset !== undefined &&
+            source.registrationFrontierOffset > input.maxFrontierOffset
+          ) {
+            throw new MemoryApiError("Cutoff exceeds saved selection", {
+              status: 409,
+              payload: { code: "historical_import_frontier_conflict" }
+            });
+          }
+          client.seedSegments(source.artifactId, source, originalPages);
+          return { source };
+        }
+      );
       const backend = Object.assign(client, { createHistoricalImportSource });
       const journal = vi
         .spyOn(codexJournal, "journalCodexHistoricalPrefix")
@@ -2010,7 +2035,7 @@ describe("restarting Codex historical import between journal pages", () => {
           coordinator
             .snapshot()
             .selections.map(({ terminalState }) => terminalState)
-        ).toEqual([replaced ? "skipped" : "completed", "completed"]);
+        ).toEqual([skipped ? "skipped" : "completed", "completed"]);
         if (replaced) {
           expect(onError).toHaveBeenCalledExactlyOnceWith(
             codexJournal.CODEX_HISTORICAL_SOURCE_REPLACED
@@ -2020,6 +2045,13 @@ describe("restarting Codex historical import between journal pages", () => {
               .filter(({ sourceId }) => sourceId === source.id)
               .map(({ state }) => state)
           ).toEqual(alreadyRegistered ? ["failed", "skipped"] : []);
+        } else if (laterBoundary) {
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            codexJournal.CODEX_HISTORICAL_FRONTIER_CONFLICT
+          );
+          expect(source.state).toBe(
+            alreadyRegistered ? "skipped" : "discovered"
+          );
         } else {
           expect(onError).not.toHaveBeenCalled();
         }
@@ -2038,10 +2070,10 @@ describe("restarting Codex historical import between journal pages", () => {
             input.sourceOffset
           ])
         ).toEqual([
-          ...(!alreadyRegistered && !replaced
+          ...(!alreadyRegistered && !skipped
             ? [[source.id, 0, firstPage.length]]
             : []),
-          ...(!replaced
+          ...(!skipped
             ? [[source.id, firstPage.length, selection.frontierOffset]]
             : []),
           ["next-source", 0, next.frontierOffset]

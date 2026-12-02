@@ -14471,6 +14471,27 @@ describe("account and access flows", () => {
     expect(jsonBody<{ code: string }>(missingRun).code).toBe(
       "historical_import_run_not_found"
     );
+    const cutoffConflict = await app.inject({
+      method: "POST",
+      url: "/v1/historical-import-sources",
+      headers: ownerHeaders,
+      payload: {
+        runId,
+        artifactId,
+        aiClient: "codex",
+        maxFrontierOffset: journalLength - 1
+      }
+    });
+    expect(cutoffConflict.statusCode, cutoffConflict.body).toBe(409);
+    expect(jsonBody<{ code: string }>(cutoffConflict).code).toBe(
+      "historical_import_frontier_conflict"
+    );
+    const absentSource = await app.inject({
+      method: "GET",
+      url: `/v1/historical-import-sources/lookup?artifactId=${artifactId}`,
+      headers: ownerHeaders
+    });
+    expect(absentSource.statusCode, absentSource.body).toBe(404);
     const sourceResponse = await app.inject({
       method: "POST",
       url: "/v1/historical-import-sources",
@@ -14479,6 +14500,7 @@ describe("account and access flows", () => {
         runId,
         artifactId,
         aiClient: "codex",
+        maxFrontierOffset: journalLength,
         detectedProject: {
           projectId: "project-history",
           name: "Koed",

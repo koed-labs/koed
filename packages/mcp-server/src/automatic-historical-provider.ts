@@ -203,6 +203,11 @@ export const isHistoricalRunClosed = (error: unknown): boolean =>
   error.status === 409 &&
   errorCode(error) === "historical_import_run_not_found";
 
+export const isHistoricalSourceFrontierConflict = (error: unknown): boolean =>
+  error instanceof MemoryApiError &&
+  error.status === 409 &&
+  errorCode(error) === "historical_import_frontier_conflict";
+
 export const createHistoricalSourceInOpenRun = async (
   client: MemoryApiClient,
   runId: string | undefined,

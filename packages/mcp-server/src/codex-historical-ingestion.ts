@@ -13,6 +13,7 @@ import {
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
+  isHistoricalSourceFrontierConflict,
   skipAutomaticHistoricalSource,
   type HistoricalCompletionResult
 } from "./automatic-historical-provider.js";
@@ -1109,6 +1110,7 @@ export const createCodexHistoricalProviderAdapter = (input: {
           {
             artifactId,
             aiClient: "codex",
+            maxFrontierOffset: currentSelection.frontierOffset,
             detectedProject: {
               ...(typeof currentSelection.adapterState?.projectId === "string"
                 ? { projectId: currentSelection.adapterState.projectId }
@@ -1126,7 +1128,18 @@ export const createCodexHistoricalProviderAdapter = (input: {
                 : {})
             }
           }
-        );
+        ).catch((error: unknown) => {
+          if (isHistoricalSourceFrontierConflict(error)) return null;
+          throw error;
+        });
+        if (!created) {
+          return {
+            state: "skipped",
+            selection: currentSelection,
+            ...(runId ? { runId } : {}),
+            diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
+          };
+        }
         objectValue<HistoricalSource>(
           created.response,
           "source",
@@ -1144,6 +1157,19 @@ export const createCodexHistoricalProviderAdapter = (input: {
           state: source.state,
           selection: currentSelection,
           runId: activeRunId
+        };
+      }
+      if (source.registrationFrontierOffset > currentSelection.frontierOffset) {
+        await skipAutomaticHistoricalSource(
+          input.client,
+          source,
+          CODEX_HISTORICAL_FRONTIER_CONFLICT
+        );
+        return {
+          state: "skipped",
+          selection: currentSelection,
+          runId: activeRunId,
+          diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
         };
       }
       const { failureReason } = source;
