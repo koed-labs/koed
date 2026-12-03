@@ -2095,15 +2095,26 @@ const retainAdmissionOmissions = (
   state.admissionOmissions = [...entries.values()];
 };
 
-// Give the current request first use of both budgets, in retrieval order.
-// Previously shown sources remain selectable through observedEvidence.
-// Retire overlapping old windows as a unit so their neighbors cannot displace
-// the newly matched window or survive as partial context.
-const prioritizeRequestedEvidence = (
+// Admit the new request first. Only a delivered source can supersede an
+// earlier window. Keep the working set separate from the new tool response.
+const boundRequestedEvidence = (
   existing: unknown[],
-  incoming: unknown[]
-): unknown[] => {
-  const keys = new Set(incoming.map(sourceKey));
+  incoming: unknown[],
+  config: MemoryAnswerWorkerConfig
+) => {
+  const options = { allowEmpty: true, workerView: true };
+  const previous = new Map(existing.map((item) => [sourceKey(item), item]));
+  const requested = boundEvidence(
+    incoming.map((item) => {
+      const prior = previous.get(sourceKey(item));
+      return prior && !isCompleteEvidence(prior) && !isCompleteEvidence(item)
+        ? appendEvidence([prior], [item])[0]
+        : item;
+    }),
+    config,
+    options
+  );
+  const keys = new Set(requested.evidence.map(sourceKey));
   const retainedWindows = new Set(
     rankedEvidenceGroups(existing).flatMap((group) =>
       group.windowId && !group.items.some((item) => keys.has(sourceKey(item)))
@@ -2111,18 +2122,27 @@ const prioritizeRequestedEvidence = (
         : []
     )
   );
-  const retained = retainEventWindowMemberships(existing, retainedWindows);
-  const merged = appendEvidence(retained, incoming);
-  return [
-    ...incoming.map((item) =>
-      isCompleteEvidence(item)
-        ? item
-        : (merged.find(
-            (candidate) => sourceKey(candidate) === sourceKey(item)
-          ) ?? item)
-    ),
-    ...retained.filter((item) => !keys.has(sourceKey(item)))
-  ];
+  const remaining = retainEventWindowMemberships(
+    existing,
+    retainedWindows
+  ).filter((item) => !keys.has(sourceKey(item)));
+  const retained = boundEvidence(
+    remaining,
+    {
+      ...config,
+      maxCandidates: config.maxCandidates - requested.evidence.length,
+      maxEvidenceItems: config.maxEvidenceItems - requested.evidence.length,
+      maxEvidenceTokens: config.maxEvidenceTokens - requested.tokenEstimate
+    },
+    options
+  );
+  return {
+    requested: requested.evidence,
+    evidence: [...requested.evidence, ...retained.evidence],
+    tokenEstimate: requested.tokenEstimate + retained.tokenEstimate,
+    exhausted: [...new Set([...requested.exhausted, ...retained.exhausted])],
+    omissions: [...requested.omissions, ...retained.omissions]
+  };
 };
 
 const boundEvidence = (
@@ -3054,10 +3074,10 @@ const createMemoryAnswerDynamicToolHandler = (
           [{ query: searchQuery, stage, hits }],
           state.evaluation.fusion
         );
-        const bounded = boundEvidence(
-          prioritizeRequestedEvidence(state.evidence, incoming),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          incoming,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3098,9 +3118,7 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const admittedHits = state.evidence.filter((candidate) =>
-          hitKeys.includes(sourceKey(candidate))
-        );
+        const admittedHits = bounded.requested;
         return dynamicToolResult({
           kind: "search_result",
           query: searchQuery,
@@ -3230,10 +3248,10 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const bounded = boundEvidence(
-          prioritizeRequestedEvidence(state.evidence, expandedEvidence),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          expandedEvidence,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3243,11 +3261,7 @@ const createMemoryAnswerDynamicToolHandler = (
           state.citations,
           citationsFromHits(expandedEvidence)
         );
-        const admittedExpandedEvidence = state.evidence.filter((candidate) =>
-          expandedEvidence.some(
-            (item) => sourceKey(candidate) === sourceKey(item)
-          )
-        );
+        const admittedExpandedEvidence = bounded.requested;
         const expansionRecord: ToolExpansionRecord = {
           nodeId,
           phase: "worker",
@@ -5155,10 +5169,10 @@ const runDynamicToolMemoryAnswer = async (
           } else {
             items = items.filter((item) => !last.items.includes(item));
           }
-          const bounded = boundEvidence(
-            prioritizeRequestedEvidence(previousEvidence, items),
-            options.config,
-            { allowEmpty: true, workerView: true }
+          const bounded = boundRequestedEvidence(
+            previousEvidence,
+            items,
+            options.config
           );
           state.evidence = bounded.evidence;
           state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;

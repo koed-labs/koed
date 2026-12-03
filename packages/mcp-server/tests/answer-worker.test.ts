@@ -122,6 +122,7 @@ const writeFakeDynamicMemoryAnswerAppServer = (
       | "expandBudget"
       | "emptySearchNotFound"
       | "partialStageNotFound"
+      | "answerAfterSearch"
       | "refineSearch"
       | "scanLoop"
       | "scanOnlyNotFound"
@@ -278,12 +279,12 @@ lineReader.on("line", (line) => {
       sendFinal(notFoundAnswer);
       return;
     }
-    if (mode === "partialStageNotFound") {
+    if (mode === "partialStageNotFound" || mode === "answerAfterSearch") {
       if (!text.includes("search_result")) {
         console.error("expected search_result tool response, got " + text.slice(0, 200));
         process.exit(66);
       }
-      sendFinal(notFoundAnswer);
+      sendFinal(mode === "answerAfterSearch" ? answer : notFoundAnswer);
       return;
     }
     if (mode === "refineSearch") {
@@ -1422,6 +1423,111 @@ describe("memory answer worker", () => {
           "complete event context window"
         );
         expect(response.evidenceBundle?.evidence).toEqual([]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each([
+    {
+      limit: "evidence_tokens",
+      evidence: "5000",
+      prompt: "32000",
+      items: "10"
+    },
+    { limit: "evidence_items", evidence: "16000", prompt: "32000", items: "3" },
+    { limit: "prompt_tokens", evidence: "16000", prompt: "11000", items: "10" },
+    { limit: "none", evidence: "16000", prompt: "32000", items: "10" }
+  ])(
+    "keeps complete support across overlapping searches (limit: $limit)",
+    async ({ limit, evidence, prompt, items }) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-overlap-followup-")
+      );
+      try {
+        const capture = path.join(directory, "search.jsonl");
+        const earlier = eventWindow();
+        const next = {
+          ...eventWindow("event-d"),
+          sourceItems: [
+            earlier.sourceItems[2]!,
+            ...["event-d", "event-e", "event-f"].map((sourceId, index) => ({
+              ...earlier.sourceItems[1]!,
+              sourceId,
+              position: index + 3,
+              text: sourceId + " more context".repeat(1100)
+            }))
+          ]
+        };
+        const response = await answerWithMemoryWorker(
+          {
+            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
+          },
+          {
+            evaluationController: { scriptedFirstPass: false },
+            responseDetail: "internal",
+            client: {
+              async search(input) {
+                return input.retrieval_stage === "score_scan"
+                  ? {
+                      retrieval: {
+                        stages: [
+                          {
+                            name: "leaf_search",
+                            countAboveThreshold: 1,
+                            maxAllowed: 1
+                          }
+                        ]
+                      }
+                    }
+                  : { hits: [next] };
+              },
+              async expand() {
+                return {};
+              }
+            },
+            config: resolveMemoryAnswerWorkerTestConfig(directory, {
+              MEMORY_ANSWER_PROVIDER: "codex",
+              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+              MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: items,
+              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
+              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
+              MEMORY_CODEX_APP_SERVER_BINARY:
+                writeFakeDynamicMemoryAnswerAppServer(directory, {
+                  mode: "answerAfterSearch",
+                  requiredPromptSnippets: ["EXACT_EVENT_END_event-a"],
+                  captureToolResponsesPath: capture,
+                  answer: {
+                    ...answerObject("The earlier event supports the answer."),
+                    evidence: [{ evidence_index: 0, support: "event-a" }]
+                  }
+                })
+            })
+          }
+        );
+        expect(
+          response.localMemoryWorker.usedFallback,
+          response.localMemoryWorker.errorMessage
+        ).toBe(false);
+        expect(response.localMemoryWorker.memoryStatus).toBe("found");
+        expect(response.evidenceBundle?.evidence).toEqual([
+          expect.objectContaining({ sourceId: "event-a" })
+        ]);
+        const observation = JSON.parse(
+          fs.readFileSync(capture, "utf8").trim()
+        ) as {
+          hits: Array<{ item: { summaryText: string } }>;
+          state: { evidenceCount: number; omittedSources: unknown[] };
+        };
+        expect(observation.state.evidenceCount).toBe(limit === "none" ? 4 : 3);
+        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
+          limit === "none" ? next.sourceItems.map((item) => item.text) : []
+        );
+        if (limit !== "none")
+          expect(observation.state.omittedSources).toContainEqual(
+            expect.objectContaining({ reason: limit })
+          );
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
       }

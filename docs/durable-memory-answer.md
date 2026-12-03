@@ -140,13 +140,15 @@ tokenizer-based budget.
 For a follow-up search, Koed considers the new results in retrieval order
 before filling remaining space with earlier evidence. The same order applies
 when Koed trims the tool response to fit the cumulative prompt budget. Each
-event context window must fit as a whole. A top result can still be omitted
-if its complete window exceeds the remaining budget.
+event context window must fit as a whole. When two windows share an event,
+Koed replaces the earlier window only if the new window fits. Otherwise,
+the earlier window can still use the remaining space. Koed counts only the
+sources it sends in the new response as delivered by that request.
 
 An explicit expansion also prioritizes its requested sources. Earlier evidence
 already shown to the helper remains available for final reference selection
-through its stable execution-local identity. Changing
-working-set priority does not automatically select new evidence for the answer,
+through its stable execution-local identity. Changing the priority does
+not automatically select new evidence for the answer,
 discard a selected parent summary or treat a parent and its children as
 independent corroboration.
 
