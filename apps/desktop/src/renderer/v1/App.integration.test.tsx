@@ -366,7 +366,8 @@ describe("V1App launch integration", () => {
     await act(async () => evidenceLink.click());
     expect(loadConversationRecall).toHaveBeenCalledWith({
       sessionIds: [sessionId],
-      includeTimeline: true
+      includeTimeline: true,
+      includeEvidence: { id: summaryId, kind: "lcm-summary" }
     });
     expect(inventoryLoad.conversationProps?.timelineJump).toMatchObject({
       kind: "lcm-summary",

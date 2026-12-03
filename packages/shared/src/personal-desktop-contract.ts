@@ -294,11 +294,21 @@ const timestampSchema = z.string().max(64).datetime({ offset: true });
 export const personalDesktopConversationRecallInputSchema = z
   .object({
     sessionIds: z.array(z.uuid().toLowerCase()).min(1).max(50),
-    includeTimeline: z.boolean().optional()
+    includeTimeline: z.boolean().optional(),
+    includeEvidence: z
+      .object({
+        kind: z.enum(["memory-event", "lcm-summary"]),
+        id: z.uuid()
+      })
+      .strict()
+      .optional()
   })
   .strict()
   .refine((input) => !input.includeTimeline || input.sessionIds.length === 1, {
     message: "Load a timeline for one Conversation at a time"
+  })
+  .refine((input) => !input.includeEvidence || input.includeTimeline === true, {
+    message: "Load a timeline to include specific Recall evidence"
   });
 
 const personalDesktopCaptureSnippetSchema = z

@@ -440,6 +440,7 @@ may be newer because of policy or pending work. Counts describe indexed
 evidence for the active local embedding model, and the endpoint reports when
 that model cannot be verified. The Conversation timeline reads a bounded
 page of Memory Events and completed LCM Summaries with captured source links.
+Opening a link can include that eligible evidence item within the page limit.
 
 The read attaches up to ten recent Memory Questions per Conversation, from
 the owner's latest 500 eligible Personal Project-union questions. It opens

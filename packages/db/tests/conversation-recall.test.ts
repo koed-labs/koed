@@ -9,7 +9,10 @@ import {
   vi
 } from "vitest";
 import { createLocalTestKeyEnvelopeEncryptionProvider } from "@koed-labs/shared";
-import { personalDesktopConversationRecallDataSchema } from "@koed-labs/shared/personal-desktop";
+import {
+  personalDesktopConversationRecallDataSchema,
+  type PersonalDesktopConversationRecallInput
+} from "@koed-labs/shared/personal-desktop";
 import { currentEmbeddingConfig } from "../src/embedding-coverage.js";
 import {
   createDbPool,
@@ -57,19 +60,19 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const [sessionId, anotherSessionId, foreignSessionId] = await Promise.all(
         [makeSession(owner), makeSession(owner), makeSession(otherOwner)]
       );
-      const [covered, newest, coveredBySummary] = [
-        randomUUID(),
-        randomUUID(),
-        randomUUID()
-      ];
+      const covered = randomUUID();
+      const coveredBySummary = randomUUID();
+      // UUID order is opposite source order for these tied captures.
+      const [newest, previous] = [randomUUID(), randomUUID()].sort();
       await pool.query(
         `insert into messages
-        (id,session_id,owner_user_id,role,content,source_runtime,capture_method,captured_at,presentation_mode)
+        (id,session_id,owner_user_id,role,content,source_runtime,capture_method,captured_at,presentation_mode,transcript_item_id)
         values
-        ($1,$2,$3,'user','First captured message','codex','transcript',$4,'expanded'),
-        ($5,$2,$3,'assistant','Latest captured message','codex','transcript',$6,'expanded'),
-        ($7,$2,$3,'assistant','Covered by a summary','codex','transcript',$8,'expanded'),
-        (gen_random_uuid(),$2,$3,'system','System context','codex','transcript',$9,'collapsed')`,
+        ($1,$2,$3,'user','First captured message','codex','transcript',$4,'expanded','1'),
+        ($5,$2,$3,'assistant','Latest captured message','codex','transcript',$6,'expanded','4'),
+        ($7,$2,$3,'assistant','Covered by a summary','codex','transcript',$8,'expanded','2'),
+        ($10,$2,$3,'assistant','Previous captured message','codex','transcript',$6,'expanded','3'),
+        (gen_random_uuid(),$2,$3,'system','System context','codex','transcript',$9,'collapsed','5')`,
         [
           covered,
           sessionId,
@@ -79,7 +82,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
           timestamp(9),
           coveredBySummary,
           timestamp(6),
-          timestamp(10)
+          timestamp(10),
+          previous
         ]
       );
       const createEvent = async (
@@ -273,7 +277,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const record = timeline.conversations[0]!;
       expect(record).toMatchObject({
         sessionId,
-        captureCount: 3,
+        captureCount: 4,
         searchableCaptureCount: 2,
         lcmCaptureCount: 2,
         latestCapture: { id: newest, text: "Latest captured message" },
@@ -315,7 +319,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         indexAvailable: false,
         conversations: [
           {
-            captureCount: 3,
+            captureCount: 4,
             searchableCaptureCount: 0,
             latestSearchableAt: null
           }
@@ -338,6 +342,101 @@ describe.skipIf(!process.env.DATABASE_URL)(
         searchableCaptureCount: 1,
         memoryEvents: [{ id: later, searchable: true }, { id: first }]
       });
+    });
+
+    it("includes an older exact evidence target within the bounded newest-first timeline", async () => {
+      const owner = {
+        userId: (
+          await repo.createUser({ email: `${randomUUID()}@example.test` })
+        ).id
+      };
+      const makeSession = async () =>
+        (
+          await repo.createCapturedSession(owner, {
+            externalSessionId: randomUUID(),
+            sourceRuntime: "codex",
+            captureMethod: "transcript"
+          })
+        ).id;
+      const [sessionId, otherSessionId] = await Promise.all([
+        makeSession(),
+        makeSession()
+      ]);
+      const eventId = randomUUID();
+      const summaryId = randomUUID();
+      await pool.query(
+        `insert into memory_events
+          (id,owner_user_id,visibility,event_type,capture_method,session_id,payload,captured_at)
+        select case when n=0 then $1::uuid else gen_random_uuid() end,
+          $2,'personal','captured','transcript',$3,
+          jsonb_build_object('actor','agent','content','Event ' || n),
+          $4::timestamptz + n * interval '1 minute'
+        from generate_series(0,51) n`,
+        [eventId, owner.userId, sessionId, timestamp(0)]
+      );
+      await pool.query(
+        `with nodes as (
+          insert into memory_nodes
+            (id,owner_user_id,session_id,visibility,kind,summary_text,capture_method,
+              source_span_end,summary_model,source_event_count)
+          select case when n=0 then $1::uuid else gen_random_uuid() end,
+            $2,$3,'personal','leaf','Summary ' || n,'api',
+            $4::timestamptz + n * interval '1 minute','test',1
+          from generate_series(0,51) n returning id
+        )
+        insert into memory_node_sources (memory_node_id,memory_event_id)
+          select id,$5 from nodes`,
+        [summaryId, owner.userId, sessionId, timestamp(0), eventId]
+      );
+      vi.stubGlobal("fetch", async () =>
+        Response.json({
+          model: embedding.model,
+          dimensions: embedding.dimensions
+        })
+      );
+      const readTimeline = async (
+        targetSessionId: string,
+        includeEvidence?: PersonalDesktopConversationRecallInput["includeEvidence"]
+      ) => {
+        const data = await repo.getConversationRecall(owner, {
+          sessionIds: [targetSessionId],
+          includeTimeline: true,
+          includeEvidence
+        });
+        return personalDesktopConversationRecallDataSchema.parse(data)
+          .conversations[0]!;
+      };
+      const ordinary = await readTimeline(sessionId);
+      expect(ordinary.memoryEvents).toHaveLength(50);
+      expect(ordinary.lcmSummaries).toHaveLength(50);
+      expect(ordinary.memoryEvents.map(({ id }) => id)).not.toContain(eventId);
+      expect(ordinary.lcmSummaries.map(({ id }) => id)).not.toContain(
+        summaryId
+      );
+
+      const event = await readTimeline(sessionId, {
+        kind: "memory-event",
+        id: eventId
+      });
+      expect(event.memoryEvents.map(({ id }) => id)).toEqual([
+        ...ordinary.memoryEvents.slice(0, 49).map(({ id }) => id),
+        eventId
+      ]);
+      expect(event.lcmSummaries).toEqual(ordinary.lcmSummaries);
+      const summary = await readTimeline(sessionId, {
+        kind: "lcm-summary",
+        id: summaryId
+      });
+      expect(summary.lcmSummaries.map(({ id }) => id)).toEqual([
+        ...ordinary.lcmSummaries.slice(0, 49).map(({ id }) => id),
+        summaryId
+      ]);
+      expect(summary.memoryEvents).toEqual(ordinary.memoryEvents);
+      const unrelated = await readTimeline(otherSessionId, {
+        kind: "memory-event",
+        id: eventId
+      });
+      expect(unrelated.memoryEvents).toEqual([]);
     });
   }
 );

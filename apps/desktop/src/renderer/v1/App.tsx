@@ -182,6 +182,7 @@ export function V1App({
   const [conversationRecall, setConversationRecall] = useState<{
     scopeKey: string;
     sessionId: string;
+    evidenceKey: string | undefined;
     data: PersonalDesktopConversationRecallData | null;
   } | null>(null);
   const [question, setQuestion] = useState<{
@@ -1093,9 +1094,24 @@ export function V1App({
   currentRoute.current = route;
   const currentSession = useRef(conversationThread?.sessionId);
   currentSession.current = conversationThread?.sessionId;
+  const jump = route.kind === "conversation" ? route.timelineJump : undefined;
+  const evidenceId = jump?.id;
+  const evidenceKind = jump?.kind;
+  const includeEvidence = useMemo(
+    () =>
+      evidenceId &&
+      (evidenceKind === "memory-event" || evidenceKind === "lcm-summary")
+        ? { kind: evidenceKind, id: evidenceId }
+        : undefined,
+    [evidenceId, evidenceKind]
+  );
+  const evidenceKey =
+    includeEvidence && `${includeEvidence.kind}:${includeEvidence.id}`;
   const recallSessionId =
     route.kind === "conversation" && capturedProject
-      ? (conversationThread?.sessionId ?? null)
+      ? ((includeEvidence ? route.sessionId : undefined) ??
+        conversationThread?.sessionId ??
+        null)
       : null;
   const loadRecall = personalMemoryApi?.loadConversationRecall;
   const dataRevision = snapshot?.revision ?? 0;
@@ -1122,20 +1138,35 @@ export function V1App({
     let active = true;
     const read = (data: PersonalDesktopConversationRecallData | null) => {
       if (active && scopeKeyRef.current === scopeKey) {
-        setConversationRecall({ scopeKey, sessionId: recallSessionId, data });
+        setConversationRecall({
+          scopeKey,
+          sessionId: recallSessionId,
+          evidenceKey,
+          data
+        });
       }
     };
     void loadRecall({
       sessionIds: [recallSessionId],
-      includeTimeline: true
+      includeTimeline: true,
+      ...(includeEvidence && { includeEvidence })
     }).then(read, () => read(null));
     return () => {
       active = false;
     };
-  }, [loadRecall, scopeKey, recallSessionId, dataRevision, recallRefresh]);
+  }, [
+    loadRecall,
+    scopeKey,
+    recallSessionId,
+    includeEvidence,
+    evidenceKey,
+    dataRevision,
+    recallRefresh
+  ]);
   const activeRecall =
     conversationRecall?.scopeKey === scopeKey &&
-    conversationRecall?.sessionId === recallSessionId
+    conversationRecall?.sessionId === recallSessionId &&
+    conversationRecall.evidenceKey === evidenceKey
       ? conversationRecall?.data
       : undefined;
   const selectedQuestion =

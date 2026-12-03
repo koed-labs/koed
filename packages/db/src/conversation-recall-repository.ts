@@ -108,7 +108,8 @@ const readConversationRows = (
   sessionIds: string[],
   embedding: CurrentEmbeddingConfig,
   indexAvailable: boolean,
-  timeline: boolean
+  timeline: boolean,
+  includedEvidence: PersonalDesktopConversationRecallInput["includeEvidence"]
 ) =>
   pool.query<ConversationRow>(
     `with recursive authorized as materialized (
@@ -118,6 +119,8 @@ const readConversationRows = (
     ), transcript as materialized (
       select m.id,m.session_id,m.idempotency_key,m.content,
         coalesce(m.source_event_time,m.captured_at) as timestamp,
+        case when m.transcript_item_id ~ '^[0-9]{1,18}$'
+          then m.transcript_item_id::bigint end as source_sequence,
         a.recall_ready and m.recall_eligible and
           ${currentVectors(embedding, "e.message_id=m.id")} as searchable
       from authorized a join messages m on m.session_id=a.id
@@ -226,7 +229,8 @@ const readConversationRows = (
     )
     select a.id as "sessionId",
       (select jsonb_build_object('id',t.id,'timestamp',t.timestamp,'text',left(t.content,4096))
-        from transcript t where t.session_id=a.id order by t.timestamp desc,t.id desc limit 1) as "latestCapture",
+        from transcript t where t.session_id=a.id
+        order by t.timestamp desc,t.source_sequence desc nulls last,t.id desc limit 1) as "latestCapture",
       greatest(stats.latest_searchable_message,
         (select max(ev.timestamp) from events ev where ev.session_id=a.id and ev.searchable),
         (select max(mn.timestamp) from summaries mn where mn.session_id=a.id and mn.searchable)
@@ -242,7 +246,8 @@ const readConversationRows = (
             where link.event_id=ev.id order by link.transcript_id limit 500)
         ) order by ev.timestamp desc,ev.id desc)
         from (select * from events where session_id=a.id
-          order by case when $3=1 then searchable end desc,timestamp desc,id desc limit $3) ev
+          order by case when $8::text='memory-event' and id=$9::uuid then 0 else 1 end,
+            case when $3=1 then searchable end desc,timestamp desc,id desc limit $3) ev
       ),'[]'::jsonb) as "memoryEvents",
       coalesce((select jsonb_agg(jsonb_build_object(
           'id',mn.id,'timestamp',mn.timestamp,'searchable',mn.searchable,
@@ -254,7 +259,8 @@ const readConversationRows = (
             order by source.memory_event_id limit 500)
         ) order by mn.timestamp desc,mn.id desc)
         from (select * from summaries where session_id=a.id
-          order by case when $3=1 then searchable end desc,timestamp desc,id desc limit $3) mn
+          order by case when $8::text='lcm-summary' and id=$9::uuid then 0 else 1 end,
+            case when $3=1 then searchable end desc,timestamp desc,id desc limit $3) mn
       ),'[]'::jsonb) as "lcmSummaries"
     from authorized a left join capture_stats stats on stats.session_id=a.id`,
     [
@@ -264,7 +270,9 @@ const readConversationRows = (
       embedding.model,
       embedding.dimensions,
       embedding.version,
-      indexAvailable
+      indexAvailable,
+      timeline ? (includedEvidence?.kind ?? null) : null,
+      timeline ? (includedEvidence?.id ?? null) : null
     ]
   );
 
@@ -365,7 +373,8 @@ export async function readConversationRecall(
     [...new Set(input.sessionIds)],
     embedding,
     indexAvailable,
-    input.includeTimeline ?? false
+    input.includeTimeline ?? false,
+    input.includeEvidence
   );
   if (!rows.length) return { conversations: [], indexAvailable };
 
