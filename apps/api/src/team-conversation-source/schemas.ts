@@ -9,6 +9,7 @@ export const teamConversationSourceSegmentParamsSchema =
 
 export const teamConversationSourceManifestQuerySchema = z
   .object({
+    publicationId: z.uuid().optional(),
     sourceComponentId: z
       .string()
       .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+){0,7}$/)
