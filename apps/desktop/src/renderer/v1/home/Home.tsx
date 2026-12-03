@@ -19,6 +19,7 @@ import {
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
 } from "@koed-labs/shared/historical-ingestion-progress";
 import {
+  Badge,
   Button,
   Spinner,
   Tooltip,
@@ -65,6 +66,8 @@ import {
   type StageSlot
 } from "./stage-layout.js";
 import "./home.css";
+import "./home-onboarding.css";
+import type { HomeOnboardingPhase } from "./use-home-startup.js";
 
 // Re-ranking waits at least this long between moves so Kin don't jostle.
 export const HOME_RERANK_MS = 6_000;
@@ -2239,6 +2242,100 @@ function HomeWarnings({
 
 type HomeAgent = { name: string; look: AgentLook; gradientTop?: string };
 
+export function HomeOnboarding({
+  agent,
+  phase,
+  outgoing,
+  warnings,
+  statusStore,
+  onStartTour,
+  onSkipTour,
+  skipError
+}: {
+  agent: HomeAgent;
+  phase: HomeOnboardingPhase;
+  outgoing: boolean;
+  warnings: readonly HomeProblem[];
+  statusStore: DesktopStatusStore;
+  onStartTour: () => void;
+  onSkipTour: () => Promise<void>;
+  skipError: boolean;
+}) {
+  const { spin, handlers } = useKinSpins()("onboarding");
+  const [hop, setHop] = useState(0);
+  const ready = phase === "ready";
+  return (
+    <section
+      className="v1-home-onboarding"
+      data-phase={phase}
+      data-outgoing={outgoing || undefined}
+      inert={outgoing || undefined}
+    >
+      <HomeWarnings problems={warnings} statusStore={statusStore} />
+      <div className="v1-kin-spot" aria-hidden="true" />
+      <Button
+        className="v1-home-onboarding-kin"
+        variant="ghost"
+        aria-label={`Make ${agent.name} hop. Drag sideways to spin.`}
+        title="Click to hop or drag to spin"
+        {...handlers}
+        onClickCapture={(event) => {
+          if (event.detail) handlers.onClickCapture(event);
+        }}
+        onClick={() => setHop((value) => value + 1)}
+      >
+        <Pixelkin
+          {...agent}
+          size={280}
+          fit={0.86}
+          presentation="stage"
+          motion="unfocused"
+          expression="happy"
+          spin={spin}
+          hopKey={hop}
+        />
+      </Button>
+      <h1 aria-live="polite">
+        {ready ? "Home is ready" : "Getting Home ready"}
+      </h1>
+      <p>
+        {ready
+          ? "Take a quick tour to find and organize your conversations."
+          : "I’ll show you around when your first Conversation is ready."}
+      </p>
+      {ready ? (
+        <div className="v1-home-onboarding-actions">
+          <Button size="sm" onClick={onStartTour}>
+            Start tour
+          </Button>
+          <Button
+            className="v1-home-onboarding-skip"
+            size="xs"
+            variant="link"
+            onClick={() => void onSkipTour()}
+          >
+            skip tour
+          </Button>
+          {skipError && (
+            <p role="alert">Koed couldn’t save your choice. Try again.</p>
+          )}
+        </div>
+      ) : (
+        <Badge
+          className="v1-home-onboarding-status"
+          variant="outline"
+          role="status"
+        >
+          <Spinner aria-hidden="true" role={undefined} strokeWidth={1.75} />
+          {phase === "preparing"
+            ? "Looking for past Conversations"
+            : "Making conversations searchable"}
+        </Badge>
+      )}
+    </section>
+  );
+}
+
 export function Home({
   view,
   clients,
@@ -2398,11 +2495,14 @@ export function Home({
         <SoloStage
           agent={agent}
           keycaps={
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onOpen={onOpenAiClient}
-            />
+            <>
+              <Keycaps
+                clients={clients}
+                statusStore={statusStore}
+                onOpen={onOpenAiClient}
+              />
+              {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
+            </>
           }
           expression="neutral"
           label="No Projects yet"
@@ -2412,9 +2512,11 @@ export function Home({
             <>
               <h1>A quiet stage, for now</h1>
               <p className="v1-home-sub">
-                {clients.some(({ state }) => state !== "detected")
-                  ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
-                  : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
+                {view.ingestion
+                  ? `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
+                  : clients.some(({ state }) => state !== "detected")
+                    ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
+                    : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
               </p>
               {connectable.length > 0 && (
                 <div className="v1-home-actions">

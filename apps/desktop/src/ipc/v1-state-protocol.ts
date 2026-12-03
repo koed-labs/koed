@@ -21,7 +21,7 @@ export const v1ProfileSchema = z
           .record(z.string().max(80), z.string().max(512))
           .default({}),
         completed: z.boolean().default(false),
-        homeTour: z.enum(["pending", "dismissed"]).optional()
+        homeTour: z.enum(["pending", "pending-replay", "dismissed"]).optional()
       })
       .strict()
       .default({ selections: {}, completed: false })

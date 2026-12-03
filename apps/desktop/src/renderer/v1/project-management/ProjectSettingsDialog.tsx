@@ -14,6 +14,10 @@ import type { PersonalProjectBatchInput } from "@koed-labs/shared";
 import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { PersonalMemoryStore } from "../../state/personal-memory.js";
+import {
+  HomeSidebarTour,
+  type HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
 import { projectKinEquipped, projectKinLook } from "../pixelkin/agent-kin.js";
 import { ProjectSyncDetails } from "../../views/personal/ProjectSyncDetails.js";
 import { ProjectChoice, ProjectError, ProjectPopup } from "./controls.js";
@@ -73,6 +77,8 @@ export function ProjectSettingsDialog({
   projectId,
   page = "general",
   suggestions,
+  homeTour,
+  onTourBack,
   onClose,
   onSave,
   onRefresh,
@@ -86,6 +92,8 @@ export function ProjectSettingsDialog({
   page?: ProjectSettingsPage;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };
+  homeTour?: HomeSidebarTourState;
+  onTourBack?: () => void;
   onClose: () => void;
   /** Saves changes and suggestions, returning refreshed Projects, or null if
    * the save completed but the inventory could not be refreshed. */
@@ -115,6 +123,8 @@ export function ProjectSettingsDialog({
   const showPanel = (next: ProjectSettingsPage) => {
     livePanel.current = next;
     setPanel(next);
+    if (homeTour?.step === 6 && next === "conversations") homeTour.onStep(7);
+    if (homeTour?.step === 7 && next !== "conversations") homeTour.onStep(6);
   };
   const [draft, setDraft] = useState<ProjectSettingsDraft>();
   const [refreshAfterSave, setRefreshAfterSave] = useState(false);
@@ -125,9 +135,9 @@ export function ProjectSettingsDialog({
   const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set());
   // Suggested Conversations turned down; saving excludes them.
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
-  const [confirmation, setConfirmation] = useState<"delete" | "discard" | null>(
-    null
-  );
+  const [confirmation, setConfirmation] = useState<
+    "delete" | "discard" | "tour-back" | null
+  >(null);
   const [nextProject, setNextProject] = useState<string>();
   const [syncOpen, setSyncOpen] = useState(false);
   const named = activeNamedProjects(reviewedProjects ?? projects);
@@ -252,6 +262,19 @@ export function ProjectSettingsDialog({
     if (dirty) setConfirmation("discard");
     else onClose();
   };
+  const settingsTour =
+    homeTour && !confirmation && !syncOpen
+      ? {
+          ...homeTour,
+          onStep: (step: HomeSidebarTourState["step"]) => {
+            if (step === 5) {
+              if (dirty) setConfirmation("tour-back");
+              else onTourBack?.();
+            } else if (step === 6) showPanel("general");
+            else if (step === 8) close();
+          }
+        }
+      : undefined;
   const switchProject = (id: string) => {
     if (dirty) {
       setNextProject(id);
@@ -347,7 +370,13 @@ export function ProjectSettingsDialog({
     )
   ];
   return (
-    <ProjectPopup title="Project settings" settings busy={busy} onClose={close}>
+    <ProjectPopup
+      title="Project settings"
+      settings
+      busy={busy}
+      onClose={close}
+      withTour={!!settingsTour}
+    >
       <nav
         className="v1-pm-settings-nav"
         aria-label="Project settings sections"
@@ -374,6 +403,11 @@ export function ProjectSettingsDialog({
               variant="ghost"
               className="v1-pm-nav-link"
               aria-current={panel === id ? "page" : undefined}
+              data-home-tour-highlight={
+                settingsTour?.step === 6 && id === "conversations"
+                  ? true
+                  : undefined
+              }
               onClick={() => {
                 showPanel(id);
                 setQuery("");
@@ -398,6 +432,15 @@ export function ProjectSettingsDialog({
           <h2>{pages.find((p) => p.id === panel)?.name}</h2>
         </header>
         <div className="v1-pm-settings-body">
+          {settingsTour &&
+            (settingsTour.step === 6 || !draft || !!editError) && (
+              <HomeSidebarTour
+                tour={settingsTour}
+                inDialog
+                busy={busy}
+                canAddAnchor={false}
+              />
+            )}
           {!draft && !error && <p role="status">Loading…</p>}
           <ProjectError error={error} />
           {panel !== "sync" && <ProjectError error={editError} />}
@@ -471,6 +514,7 @@ export function ProjectSettingsDialog({
           )}
           {draft && !editError && panel === "conversations" && (
             <ConversationsPanel
+              homeTour={settingsTour?.step === 7 ? settingsTour : undefined}
               draft={draft}
               busy={busy}
               query={query}
@@ -614,6 +658,7 @@ export function ProjectSettingsDialog({
               onClick={() => {
                 if (confirmation === "delete")
                   void run(() => onDelete(draft.project));
+                else if (confirmation === "tour-back") onTourBack?.();
                 else if (nextProject) {
                   setActive(nextProject);
                   showPanel("general");

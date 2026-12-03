@@ -81,6 +81,10 @@
   padding: 0;
   overflow: hidden;
 }
+[data-home-tour-dialog] {
+  anchor-name: --v1-tour-dialog;
+}
+
 .v1-pm-settings-nav {
   width: 188px;
   flex: none;
@@ -712,12 +716,6 @@ label.v1-pm-choice-row:hover {
   }
 }
 
-.v1-nav-project-kin {
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
-}
-
 /* Project suggestion review: the conversations lead; the controls stay quiet. */
 .v1-pm-conversation-list {
   /* A lighter surface than the dialog in both themes. */
@@ -1063,7 +1061,14 @@ button.v1-pm-row-action svg {
 }
 /* A Project option shows its Kin beside its name. */
 .v1-pm-select-option {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+}
+.v1-pm-select-label {
+  min-width: 0;
+}
+[data-slot="select-value"] .v1-pm-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

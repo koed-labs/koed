@@ -224,6 +224,9 @@
 }
 /* Projects and Anchors each scroll on their own. */
 .v1-nav-scroll {
+  --v1-nav-chevron-width: 10px;
+  --v1-nav-icon-width: 26px;
+  --v1-nav-row-gap: 7px;
   gap: 0;
   overflow: hidden;
   padding: 10px 10px 0;
@@ -320,28 +323,35 @@
   vertical-align: -1px;
   color: var(--v1-faint);
 }
-.v1-nav-projects [data-slot="sidebar-menu"] {
+.v1-nav-scroll [data-slot="sidebar-menu"] {
   gap: 0;
 }
 .v1-nav-project {
   text-align: left;
   height: 40px;
   border-radius: 9px;
-  gap: 7px;
+  gap: var(--v1-nav-row-gap);
   /* Room on the right for actions beside the row. */
   padding: 0 36px 0 8px;
   font-size: 12px;
   font-weight: 500;
 }
-.v1-nav-project > svg {
+.v1-nav-project > svg:first-child {
+  width: var(--v1-nav-chevron-width);
+  height: 14px;
+  color: var(--v1-muted);
+}
+.v1-nav-group-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--v1-nav-icon-width);
+}
+.v1-nav-group-icon > svg {
   width: 14px;
   height: 14px;
   color: var(--v1-muted);
 }
-.v1-nav-project > svg:first-child {
-  width: 10px;
-}
-.v1-nav-project > span {
+.v1-nav-project > span:last-child {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -354,7 +364,10 @@
   font-size: 9px;
 }
 .v1-nav-children {
-  margin: 0 0 4px 18px;
+  margin: 0 0 4px;
+  margin-inline-start: calc(
+    var(--v1-nav-chevron-width) + var(--v1-nav-row-gap)
+  );
   padding: 0;
   border: 0;
   gap: 0;
@@ -395,7 +408,7 @@
   height: auto;
   min-height: 36px;
   border-radius: 9px;
-  gap: 7px;
+  gap: var(--v1-nav-row-gap);
   padding: 6px 8px;
   font-size: 12px;
   translate: none;
@@ -444,6 +457,10 @@
 .v1-nav-client-mark svg {
   width: 14px;
   height: 14px;
+}
+.v1-nav-conversation .v1-nav-client-mark {
+  width: var(--v1-nav-icon-width);
+  flex-basis: var(--v1-nav-icon-width);
 }
 .v1-nav-client-mark:is(.codex, .claude, .pi) svg {
   fill: currentColor;

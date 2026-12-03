@@ -13,9 +13,14 @@ import {
   classifyPersonalInventory,
   repositoryScopeId
 } from "@koed-labs/shared/personal-desktop";
-import type { PersonalFolderObservation } from "@koed-labs/shared";
+import type {
+  PersonalConversationOrganizationResult,
+  PersonalFolderObservation,
+  PersonalNamedProject
+} from "@koed-labs/shared";
 import {
   mergeProjectSources,
+  sortProjects,
   type DesktopProject,
   type DesktopProjectMetadata
 } from "../../project-memory-ui.js";
@@ -189,6 +194,177 @@ export class PersonalMemoryStore {
   refreshFromDurableEvent = (): void => {
     this.#projectRefreshPending = true;
     this.#scheduleLiveRefresh();
+  };
+
+  addCreatedProject = (namedProject: PersonalNamedProject): void => {
+    const snapshot = this.#snapshot;
+    if (!snapshot.projectsById.has(namedProject.projectId)) {
+      const project = mergeProjectSources(
+        [
+          {
+            id: namedProject.projectId,
+            name: namedProject.name,
+            namedProject,
+            path: null,
+            threads: [],
+            eventCount: 0
+          }
+        ],
+        []
+      )[0]!;
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.set(project.id, project);
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: [...snapshot.inventory.projects, project]
+        },
+        projectsById,
+        projectOrder: [...snapshot.projectOrder, project.id],
+        revision: snapshot.revision + 1
+      });
+    }
+    // A read started before creation can omit this Project. Supersede it
+    // without making Project settings wait for the replacement inventory.
+    void this.loadProjects({ silent: true });
+  };
+
+  removeDeletedProject = (
+    projectId: string
+  ): Promise<PersonalMemorySnapshot> => {
+    const snapshot = this.#snapshot;
+    if (snapshot.projectsById.get(projectId)?.namedProject) {
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.delete(projectId);
+      const threadsByKey = new Map(snapshot.threadsByKey);
+      for (const [key, thread] of threadsByKey) {
+        if (thread.projectId !== projectId) continue;
+        threadsByKey.delete(key);
+        this.#cache.delete(key);
+      }
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: snapshot.inventory.projects.filter(
+            ({ id }) => id !== projectId
+          )
+        },
+        projectsById,
+        projectOrder: snapshot.projectOrder.filter((id) => id !== projectId),
+        threadsByKey,
+        revision: snapshot.revision + 1
+      });
+    }
+    // Supersede inventory reads that may still include the deleted Project.
+    return this.loadProjects({ silent: true });
+  };
+
+  applyConfirmedDrop = (
+    result: PersonalConversationOrganizationResult,
+    selection: { projectId?: string; threadId?: string }
+  ): boolean => {
+    const snapshot = this.#snapshot;
+    const { sessionId, logicalSessionId } = result.after.context;
+    const matches = (thread: PersonalDesktopProjectThread) =>
+      thread.sessionId === sessionId ||
+      thread.sourceReferences?.some(
+        (ref) => ref.logicalSessionId === logicalSessionId
+      );
+    const singleSource = (thread: PersonalDesktopProjectThread) =>
+      thread.sessionId === sessionId &&
+      thread.sourceReferences?.length === 1 &&
+      thread.sourceReferences[0]?.sessionId === sessionId &&
+      thread.sourceReferences[0]?.logicalSessionId === logicalSessionId;
+    const source = snapshot.projectsById
+      .get(selection.projectId ?? "")
+      ?.threads.find((thread) => thread.id === selection.threadId);
+    if (!result.after.projects.length || !source || !singleSource(source))
+      return false;
+
+    const projectsById = new Map(snapshot.projectsById);
+    const threadsByKey = new Map(snapshot.threadsByKey);
+    const removedKeys: string[] = [];
+    for (const { project, explanation } of result.after.projects) {
+      const id = project.projectId;
+      const cached = projectsById.get(id);
+      const reviewed = result.before.projects.find(
+        (entry) => entry.project.projectId === id
+      );
+      if (
+        !cached?.namedProject ||
+        (cached.namedProject.version !== reviewed?.project.version &&
+          cached.namedProject.version !== project.version)
+      )
+        return false;
+      const matchesInProject = cached.threads.filter(matches);
+      const previous = matchesInProject[0];
+      // One write may affect only one of several captured copies in a row.
+      if (matchesInProject.length > 1 || (previous && !singleSource(previous)))
+        return false;
+
+      const threads = cached.threads.filter((thread) => thread !== previous);
+      if (explanation.included) {
+        const captured = previous ?? source;
+        const thread = {
+          ...captured,
+          id: previous?.id ?? logicalSessionId,
+          namedProjectId: id,
+          projectId: id,
+          projectName: project.name,
+          projectPath: null,
+          folderSelection: undefined,
+          sourceThreadId: captured.sourceThreadId ?? captured.id,
+          sourceProject: captured.sourceProject ?? {
+            id: captured.projectId,
+            name: captured.projectName,
+            path: captured.projectPath
+          },
+          membershipReasons: explanation.reasons
+        };
+        threads.push(thread);
+        threads.sort(
+          (left, right) =>
+            Date.parse(right.latestAt) - Date.parse(left.latestAt)
+        );
+        threadsByKey.set(personalMemoryThreadKey(thread), thread);
+      } else if (previous) {
+        const key = personalMemoryThreadKey(previous);
+        threadsByKey.delete(key);
+        removedKeys.push(key);
+      }
+      projectsById.set(id, {
+        ...cached,
+        name: project.name,
+        namedProject: project,
+        threads,
+        eventCount: threads.reduce((sum, thread) => sum + thread.eventCount, 0),
+        // The result confirms the inclusion IDs; full inventory supplies their records.
+        directInclusions: cached.directInclusions?.filter(
+          (inclusion) =>
+            inclusion.logicalSessionId !== logicalSessionId ||
+            explanation.reasons.some(
+              (reason) => reason.inclusionId === inclusion.inclusionId
+            )
+        )
+      });
+    }
+    const projects = sortProjects([...projectsById.values()]);
+    ++this.#projectRequest;
+    for (const key of removedKeys) this.#cache.delete(key);
+    this.#replace({
+      ...snapshot,
+      inventory: {
+        ...snapshot.inventory,
+        projects: projects.filter(({ namedProject }) => Boolean(namedProject))
+      },
+      projectsById: new Map(projects.map((project) => [project.id, project])),
+      projectOrder: projects.map(({ id }) => id),
+      threadsByKey,
+      revision: snapshot.revision + 1
+    });
+    return true;
   };
 
   upsertThread = (thread: PersonalDesktopProjectThread): void => {

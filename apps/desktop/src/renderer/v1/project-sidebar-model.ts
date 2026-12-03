@@ -22,6 +22,11 @@ export type NavigationRoute =
   | { kind: "home" }
   | { kind: "recall" }
   | ConversationRoute;
+export type SidebarProjectReveal = {
+  projectId: string;
+  key: number;
+  conversation?: ConversationRoute;
+};
 export type SidebarConversation = {
   key: string;
   aliases: string[];
@@ -210,6 +215,14 @@ export function buildProjectSidebar(
       return group;
     })
     .sort(activityOrder);
+}
+
+export function hasCapturedSidebarConversation(
+  projects: readonly SidebarProject[]
+) {
+  return projects.some((project) =>
+    project.conversations.some((row) => row.sessionId && !row.managementPending)
+  );
 }
 
 /** No anchor is a sidebar view, not a Project or a source context. */

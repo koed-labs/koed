@@ -86,8 +86,42 @@ const run = async () => {
       await evaluate("!!document.querySelector('.v1-nav-conversations')"),
       false
     );
+    const sidebarColumns = (section) =>
+      evaluate(`(() => {
+      const group = document.querySelector('.v1-nav-${section} .v1-nav-project[aria-expanded="true"]');
+      const conversation = group?.closest('li')?.querySelector('.v1-nav-conversation');
+      if (!conversation) return null;
+      const center = (element) => {
+        const { left, width } = element.getBoundingClientRect();
+        return left + width / 2;
+      };
+      return {
+        icon: center(group.querySelector('.v1-nav-group-icon').firstElementChild),
+        title: group.lastElementChild.getBoundingClientRect().left,
+        conversationIcon: center(conversation.querySelector('.v1-nav-client-mark svg')),
+        conversationTitle: conversation.querySelector('.v1-nav-copy').getBoundingClientRect().left
+      };
+    })()`);
+    const projectColumns = await sidebarColumns("projects");
+    assert.ok(projectColumns, "an expanded Project has a conversation");
     await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
     await click(".v1-nav-anchors .v1-nav-project", "No anchor");
+    const anchorColumns = await sidebarColumns("anchors");
+    assert.deepEqual(
+      anchorColumns,
+      projectColumns,
+      "Projects and Anchors share icon and title columns"
+    );
+    assert.equal(
+      anchorColumns.conversationIcon,
+      anchorColumns.icon,
+      "conversation icons align with their parent icons"
+    );
+    assert.equal(
+      anchorColumns.conversationTitle,
+      anchorColumns.title,
+      "conversation titles align with their parent titles"
+    );
     await click(".v1-nav-anchors .v1-nav-load-more", "Load More");
     await click(".v1-nav-anchors .v1-nav-conversation", "The second notebook");
     assert.equal(

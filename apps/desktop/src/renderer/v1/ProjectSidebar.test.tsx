@@ -5,7 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NavigationShell } from "./NavigationShell.js";
 import { useNavigationHistory } from "./use-navigation-history.js";
-import type { SidebarProject } from "./project-sidebar-model.js";
+import {
+  openSidebarConversation,
+  type SidebarProject,
+  type SidebarProjectReveal
+} from "./project-sidebar-model.js";
 import type { SidebarLive, SidebarManagement } from "./ProjectSidebar.js";
 
 const projects: SidebarProject[] = [
@@ -62,7 +66,7 @@ function Harness({
   live?: SidebarLive;
   scope?: string;
   data?: SidebarProject[];
-  reveal?: { projectId: string; key: number } | null;
+  reveal?: SidebarProjectReveal | null;
   servicesStarting?: boolean;
   loading?: boolean;
   inventoryReady?: boolean;
@@ -743,7 +747,7 @@ describe("Project sidebar interactions", () => {
     const projectButton = (name: string) =>
       [
         ...container.querySelectorAll<HTMLButtonElement>(".v1-nav-project")
-      ].find((element) => element.querySelector("span")?.textContent === name)!;
+      ].find((element) => element.textContent === name)!;
     const rows = (name: string) =>
       projectButton(name)
         .closest('[data-slot="sidebar-menu-item"]')!
@@ -869,12 +873,51 @@ describe("Project sidebar interactions", () => {
     expect(projectList()).toContain("Opened from Home");
   });
 
+  it("expands a Project and shows an older dropped Conversation beyond its first page", async () => {
+    const destination = {
+      ...projectWithConversations("destination", "Destination", 8),
+      managed: true
+    };
+    const dropped = destination.conversations[7]!;
+    const data = [...projects, destination];
+    await act(async () => root.render(<Harness data={data} />));
+    const rows = () => [
+      ...container.querySelectorAll(
+        '[data-project-drop="destination"] .v1-nav-conversation'
+      )
+    ];
+    expect(rows()).toHaveLength(0);
+    await act(async () =>
+      root.render(
+        <Harness
+          data={data}
+          reveal={{
+            projectId: destination.id,
+            key: 1,
+            conversation: openSidebarConversation(dropped)
+          }}
+        />
+      )
+    );
+    expect(rows()).toHaveLength(6);
+    expect(rows().at(-1)?.textContent).toContain(dropped.title);
+    expect(container.querySelector('[data-testid="route"]')?.textContent).toBe(
+      '{"kind":"home"}'
+    );
+  });
+
   it("distinguishes service startup, inventory loading and an empty inventory", async () => {
     await act(async () =>
       root.render(<Harness data={[]} inventoryReady={false} />)
     );
     expect(container.textContent).not.toContain("No conversations yet");
     expect(container.textContent).toContain("Projects");
+    const anchors = container.querySelector<HTMLButtonElement>(
+      '.v1-nav-anchors button[data-home-tour-target="anchors"]'
+    )!;
+    expect(anchors.textContent).toBe("Anchors");
+    await act(async () => anchors.click());
+    expect(container.textContent).not.toContain("No anchors yet");
     await act(async () => root.render(<Harness data={[]} servicesStarting />));
     expect(container.textContent).toContain("Services starting…");
     expect(container.textContent).not.toContain("No conversations yet");
@@ -886,7 +929,9 @@ describe("Project sidebar interactions", () => {
     expect(container.textContent).toContain("Projects");
     await act(async () => root.render(<Harness data={[]} />));
     expect(container.textContent).toContain("No conversations yet");
+    expect(container.textContent).toContain("No anchors yet");
     expect(container.textContent).toContain("Projects");
+    expect(anchors.isConnected).toBe(true);
     await act(async () => root.render(<Harness servicesStarting />));
     expect(container.textContent).toContain("Captured from Claude");
     expect(container.textContent).toContain("Services starting…");

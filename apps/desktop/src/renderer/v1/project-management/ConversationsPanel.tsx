@@ -26,6 +26,10 @@ import {
 import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
 import { personalFolderScopeId } from "@koed-labs/shared/personal-desktop";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import {
+  HomeSidebarTour,
+  type HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
 import { conversationActivity } from "../ProjectSidebar.js";
 import {
   directMembership,
@@ -471,6 +475,7 @@ function Group({
 }
 
 export function ConversationsPanel({
+  homeTour,
   draft,
   busy,
   query,
@@ -486,6 +491,7 @@ export function ConversationsPanel({
   onMembership,
   onRule
 }: {
+  homeTour?: HomeSidebarTourState;
   draft: ProjectSettingsDraft;
   busy: boolean;
   query: string;
@@ -855,10 +861,11 @@ export function ConversationsPanel({
       </div>
       <div className="v1-pm-group-heading">
         <h3>Anchors</h3>
-        {unusedRules.length > 0 && (
+        {(unusedRules.length > 0 || homeTour) && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              disabled={busy}
+              disabled={busy || unusedRules.length === 0}
+              data-home-tour-highlight={homeTour ? true : undefined}
               render={<Button variant="ghost" size="xs" />}
             >
               <Plus />
@@ -900,6 +907,14 @@ export function ConversationsPanel({
           </DropdownMenu>
         )}
       </div>
+      {homeTour && (
+        <HomeSidebarTour
+          tour={homeTour}
+          inDialog
+          busy={busy}
+          canAddAnchor={unusedRules.length > 0}
+        />
+      )}
       <div className="v1-pm-groups">{memberSection}</div>
       {groups.length === 0 && (
         <div className="v1-pm-empty">

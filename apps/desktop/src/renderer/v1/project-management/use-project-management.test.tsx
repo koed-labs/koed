@@ -10,9 +10,98 @@ import {
 } from "../../../project-management-validation-api.js";
 import { mergeProjectSources } from "../../../project-memory-ui.js";
 import { PersonalMemoryStore } from "../../state/personal-memory.js";
+import { buildProjectSidebar } from "../project-sidebar-model.js";
 import { INFERRED_GIT_ANCHOR_CHECKS } from "./infer-git-anchor.js";
 import { useProjectManagement } from "./use-project-management.js";
 import { withLocalProjectKinItems } from "./project-kin-preferences.js";
+
+it("completes a confirmed drag between Projects before the inventory reload", async () => {
+  const fixture = createProjectManagementValidationApi();
+  const source = validationId(1),
+    destination = validationId(4);
+  const sessionId = fixture.threads[8]!.sessionId!;
+  await fixture.api.manageProject!({
+    action: "add_session",
+    projectId: source,
+    expectedVersion: fixture.projects.get(source)!.meta.version,
+    sessionId
+  });
+  const store = new PersonalMemoryStore(fixture.api);
+  const initial = await store.loadProjects();
+  const projects = [...initial.projectsById.values()];
+  const row = buildProjectSidebar(projects, [], new Map())
+    .find(({ id }) => id === source)!
+    .conversations.find(
+      (conversation) => conversation.sessionId === sessionId
+    )!;
+  const before = fixture.inventory();
+  const reads: Array<(projects: typeof before) => void> = [];
+  vi.spyOn(fixture.api, "listProjects").mockImplementation(
+    () => new Promise((resolve) => reads.push(resolve))
+  );
+  const catalog = vi.spyOn(fixture.api, "listNamedProjects");
+  const stale = store.loadProjects({ silent: true });
+  const completed = vi.fn();
+  const onOrganized = vi.fn();
+  const onConversationDropped = vi.fn();
+  function Screen() {
+    const { management } = useProjectManagement({
+      api: fixture.api,
+      scopeKey: "drag-test",
+      store,
+      projects,
+      onConversationDropped,
+      onOrganized
+    });
+    return (
+      <button
+        onClick={() =>
+          void management!.onDrop(row, destination).then(completed)
+        }
+      >
+        Drop
+      </button>
+    );
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => root.render(<Screen />));
+    await act(async () => host.querySelector("button")!.click());
+    expect(catalog).toHaveBeenCalledExactlyOnceWith({ catalogOnly: true });
+    expect(completed).toHaveBeenCalledWith(true);
+    expect(onConversationDropped).toHaveBeenCalledExactlyOnceWith(
+      destination,
+      row
+    );
+    expect(onOrganized).toHaveBeenCalledWith(
+      sessionId,
+      expect.any(Array),
+      destination
+    );
+    const hasMembership = (id: string) =>
+      store
+        .current()
+        .projectsById.get(id)
+        ?.threads.some((thread) => thread.sessionId === sessionId);
+    expect(hasMembership(source)).toBe(false);
+    expect(hasMembership(destination)).toBe(true);
+    expect(store.current().inventory.unresolved).toBe(
+      initial.inventory.unresolved
+    );
+    reads[0]!(before);
+    await stale;
+    expect(hasMembership(source)).toBe(false);
+    expect(hasMembership(destination)).toBe(true);
+    reads[1]!(fixture.inventory());
+    await vi.waitFor(() => expect(store.current().reading).toBe(false));
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("records an imported Git Anchor when its Project rule arrives during the hint scan", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
