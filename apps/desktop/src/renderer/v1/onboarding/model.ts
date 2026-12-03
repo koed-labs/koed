@@ -15,8 +15,7 @@ export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" },
-  { id: "antigravity-app", label: "Antigravity App" }
+  { id: "antigravity", label: "Antigravity" }
 ] as const;
 export type ClientId = (typeof clients)[number]["id"];
 export type OnboardingDraft = {
@@ -46,7 +45,10 @@ export function restoreOnboarding(value: unknown): OnboardingDraft {
       ? clients
           .filter(
             (c) =>
-              draft.selected instanceof Array && draft.selected.includes(c.id)
+              draft.selected instanceof Array &&
+              (draft.selected.includes(c.id) ||
+                (c.id === "antigravity" &&
+                  draft.selected.includes("antigravity-app")))
           )
           .map((c) => c.id)
       : [],
@@ -233,12 +235,54 @@ export function setupState(snapshot: DesktopSetupSnapshot | null) {
     percent: Math.floor(value)
   };
 }
+export function antigravityIntegrationStatus(status: KoedServerStatus | null):
+  | (NonNullable<KoedServerStatus["antigravity"]> & {
+      details: Record<string, unknown> & {
+        captureConnected: boolean;
+        historyAuthorized: boolean;
+      };
+    })
+  | undefined {
+  const available = [status?.antigravity, status?.antigravityApp];
+  const connected = available.find(
+    (component) => component?.configured && component.details?.captureConnected
+  );
+  const configured =
+    connected ?? available.find((component) => component?.configured);
+  const detected = available.some((component) => component?.detected);
+  const inspected =
+    configured ??
+    available.find((component) => component?.detected) ??
+    available[0] ??
+    available[1];
+  if (!inspected) return undefined;
+  return {
+    ...inspected,
+    detected,
+    message: connected
+      ? "Antigravity is connected."
+      : detected
+        ? "Connect or repair Antigravity."
+        : "Antigravity was not found on this device.",
+    details: {
+      ...inspected.details,
+      captureConnected: !!connected,
+      historyAuthorized: available.some(
+        (component) => component?.details?.historyAuthorized
+      )
+    }
+  };
+}
+
 export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null
 ): boolean {
-  if (id === "antigravity-app")
-    return status?.antigravityApp?.detected === true;
+  if (id === "antigravity")
+    return (
+      antigravityIntegrationStatus(status)?.detected === true ||
+      status?.aiClients?.antigravity?.installed.state === "healthy"
+    );
   const client = status?.aiClients?.[id];
   return (
     !!client &&
@@ -259,10 +303,9 @@ export function clientReady(
     status.api.state !== "healthy"
   )
     return false;
-  if (id === "antigravity-app")
+  if (id === "antigravity")
     return (
-      status.antigravityApp?.configured === true &&
-      status.antigravityApp.details?.captureConnected === true
+      antigravityIntegrationStatus(status)?.details.captureConnected === true
     );
   const client = status.aiClients?.[id];
   return (
@@ -274,12 +317,14 @@ export function clientReady(
   );
 }
 export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
-  if (id === "antigravity-app")
-    return status?.antigravityApp?.details?.captureConnected === true
-      ? "check_antigravity-app"
-      : status?.antigravityApp?.configured
-        ? "repair_antigravity-app"
-        : "setup_antigravity-app";
+  if (id === "antigravity") {
+    const integration = antigravityIntegrationStatus(status);
+    return integration?.details.captureConnected
+      ? "check_antigravity"
+      : integration?.configured
+        ? "repair_antigravity"
+        : "setup_antigravity";
+  }
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>
     c.diagnostics.some((d) => d.code === "instance_not_registered")
@@ -311,11 +356,9 @@ export function authenticationGuidance(
   id: ClientId,
   status: KoedServerStatus | null
 ): string {
-  if (id === "antigravity-app")
-    return "Sign in to the Antigravity App on this device and check the local connection.";
   const client = status?.aiClients?.[id];
   if (id === "antigravity" && client?.authentication !== "authenticated") {
-    return "Run `agy` and sign in through Antigravity CLI, then check again.";
+    return "Sign in to Antigravity on this device, then check again.";
   }
   if (client?.authentication === "unauthenticated")
     return id === "claude"

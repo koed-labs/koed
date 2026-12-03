@@ -5268,8 +5268,6 @@ export const createKoedServerManager = ({
       | "setup-pi"
       | "repair-pi"
       | "setup-antigravity"
-      | "setup-antigravity-app"
-      | "repair-antigravity-app"
       | "repair-antigravity"
       | AntigravityPreferenceAction,
     startup = false
@@ -6603,15 +6601,10 @@ export const createKoedServerManager = ({
   };
 
   const runMutatingAiClient = async (
-    client:
-      | "Codex"
-      | "Claude Code"
-      | "Pi"
-      | "Antigravity CLI"
-      | "Antigravity App",
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
     args: [
       "setup" | "repair" | "remove",
-      "codex" | "claude" | "pi" | "antigravity" | "antigravity-app"
+      "codex" | "claude" | "pi" | "antigravity"
     ]
   ) => {
     let result: unknown;
@@ -6624,8 +6617,6 @@ export const createKoedServerManager = ({
         | "setup-pi"
         | "repair-pi"
         | "setup-antigravity"
-        | "setup-antigravity-app"
-        | "repair-antigravity-app"
         | "repair-antigravity";
       result = await runPrivateAiClientAction(action);
     } else result = await runJson(args, 120_000);
@@ -6635,7 +6626,6 @@ export const createKoedServerManager = ({
       );
     }
     pendingStatus = null;
-    if (args[1] === "antigravity-app") return result;
     if (args[0] === "remove" && args[1] !== "antigravity") return result;
     try {
       const capabilityRefresh = await refreshLocalAiRuntime({
@@ -6660,7 +6650,7 @@ export const createKoedServerManager = ({
   };
 
   const runAiClientCheck = async (
-    client: "Codex" | "Claude Code" | "Pi" | "Antigravity CLI",
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
     args: ["check", "codex" | "claude" | "pi" | "antigravity"]
   ) => {
     const refreshStartedAt = new Date().toISOString();
@@ -6687,7 +6677,7 @@ export const createKoedServerManager = ({
       refreshError =
         "Koed could not confirm that AI Client capability discovery completed. Try again shortly.";
     }
-    if (refreshError) {
+    if (refreshError && args[1] !== "antigravity") {
       return {
         ok: false,
         client: args[1],
@@ -7014,33 +7004,21 @@ export const createKoedServerManager = ({
       repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
       setup_antigravity: () =>
-        runMutatingAiClient("Antigravity CLI", ["setup", "antigravity"]),
+        runMutatingAiClient("Antigravity", ["setup", "antigravity"]),
       check_antigravity: () =>
-        runAiClientCheck("Antigravity CLI", ["check", "antigravity"]),
+        runAiClientCheck("Antigravity", ["check", "antigravity"]),
       repair_antigravity: () =>
-        runMutatingAiClient("Antigravity CLI", ["repair", "antigravity"]),
+        runMutatingAiClient("Antigravity", ["repair", "antigravity"]),
       remove_antigravity: () =>
-        runMutatingAiClient("Antigravity CLI", ["remove", "antigravity"]),
+        runMutatingAiClient("Antigravity", ["remove", "antigravity"]),
       enable_antigravity_history: () =>
         runAntigravityPreference("enable-antigravity-history"),
       disable_antigravity_history: () =>
         runAntigravityPreference("disable-antigravity-history"),
-      enable_antigravity_app_history: () =>
-        runAntigravityPreference("enable-antigravity-app-history"),
-      disable_antigravity_app_history: () =>
-        runAntigravityPreference("disable-antigravity-app-history"),
       enable_antigravity_memory_profile: () =>
         runAntigravityPreference("enable-antigravity-memory-profile"),
       disable_antigravity_memory_profile: () =>
         runAntigravityPreference("disable-antigravity-memory-profile"),
-      "setup_antigravity-app": () =>
-        runMutatingAiClient("Antigravity App", ["setup", "antigravity-app"]),
-      "check_antigravity-app": () =>
-        runJson(["check", "antigravity-app"], 90_000),
-      "repair_antigravity-app": () =>
-        runMutatingAiClient("Antigravity App", ["repair", "antigravity-app"]),
-      "remove_antigravity-app": () =>
-        runMutatingAiClient("Antigravity App", ["remove", "antigravity-app"]),
       setup_claude: () =>
         runMutatingAiClient("Claude Code", ["setup", "claude"]),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),

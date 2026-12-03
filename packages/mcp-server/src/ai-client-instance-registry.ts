@@ -303,7 +303,7 @@ export const localAiClientInstancesFor = (
     instances.push({
       instanceId: "antigravity.default",
       driverId: "antigravity",
-      displayName: "Antigravity CLI",
+      displayName: "Antigravity",
       executablePath: registration.executablePath,
       configHome: registration.home
     });

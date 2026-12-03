@@ -42,6 +42,7 @@ export interface AiClientConnectionEntry {
   updatedAt: string;
   liveCaptureRevision?: number;
   historicalImport?: { id: string; grantedAt: string };
+  antigravityUnified?: true;
 }
 
 export type AntigravityConnectionId = "antigravity" | "antigravity-app";
@@ -103,7 +104,10 @@ const parseEntry = (
         entry.liveCaptureRevision <= (entry.revision as number)
           ? { liveCaptureRevision: entry.liveCaptureRevision }
           : {}),
-        ...(validHistory ? { historicalImport: validHistory } : {})
+        ...(validHistory ? { historicalImport: validHistory } : {}),
+        ...(id === "antigravity" && entry.antigravityUnified === true
+          ? { antigravityUnified: true as const }
+          : {})
       }
     : null;
 };
@@ -157,19 +161,28 @@ export const readAiClientConnections = (
 export const isAiClientConnected = (
   record: AiClientConnectionsRecord | null,
   id: AiClientConnectionId
-): boolean => record?.clients[id]?.connected === true;
+): boolean => connectionForAiClient(record, id)?.connected === true;
+
+export const connectionForAiClient = (
+  record: AiClientConnectionsRecord | null,
+  id: AiClientConnectionId
+): AiClientConnectionEntry | undefined =>
+  id === "antigravity-app" && record?.clients.antigravity?.antigravityUnified
+    ? record.clients.antigravity
+    : record?.clients[id];
 
 export const readAntigravityHistoricalImportConsent = (
   koedHome: string,
   id: AntigravityConnectionId
 ): NonNullable<AiClientConnectionEntry["historicalImport"]> | null =>
-  readAiClientConnections(koedHome)?.clients[id]?.historicalImport ?? null;
+  connectionForAiClient(readAiClientConnections(koedHome), id)
+    ?.historicalImport ?? null;
 
 export const readAntigravityLiveCaptureConsent = (
   koedHome: string,
   id: AntigravityConnectionId
 ): { revision: number; updatedAt: string } | null => {
-  const entry = readAiClientConnections(koedHome)?.clients[id];
+  const entry = connectionForAiClient(readAiClientConnections(koedHome), id);
   return entry?.connected
     ? {
         revision: entry.liveCaptureRevision ?? entry.revision,
@@ -281,11 +294,16 @@ export const grantAiClientConnection = (
   id: AiClientConnectionId,
   expectedRevision: number,
   now: Date = new Date(),
-  options?: { historicalImport?: true }
+  options?: { historicalImport?: true; antigravityUnified?: true }
 ): boolean => {
   const historicalImport = options?.historicalImport;
   if (historicalImport !== undefined && !isAntigravityConnectionId(id))
     throw new Error("This AI Client does not use separate historical consent.");
+  const unified = options?.antigravityUnified === true;
+  if (unified && id !== "antigravity")
+    throw new Error(
+      "Unified Antigravity consent must use Antigravity's product entry."
+    );
   let granted = false;
   change(
     koedHome,
@@ -295,19 +313,30 @@ export const grantAiClientConnection = (
         throw new Error(
           "The AI Client connection record could not be read; the AI Client was not connected."
         );
-      if (current?.connected === true && historicalImport === undefined) {
+      const expandsConsent = unified && current?.antigravityUnified !== true;
+      if (
+        current?.connected === true &&
+        historicalImport === undefined &&
+        !expandsConsent
+      ) {
         granted = true;
         return null;
       }
       if ((current?.revision ?? 0) !== expectedRevision) return null;
       granted = true;
-      if (current?.connected && historicalImport && current.historicalImport)
+      if (
+        current?.connected &&
+        historicalImport &&
+        current.historicalImport &&
+        !expandsConsent
+      )
         return null;
       return {
         connected: true,
         // Granting or withdrawing history must not move the live frontier.
-        updatedAt: current?.connected ? current.updatedAt : updatedAt,
-        ...(current?.connected
+        updatedAt:
+          current?.connected && !expandsConsent ? current.updatedAt : updatedAt,
+        ...(current?.connected && !expandsConsent
           ? {
               liveCaptureRevision:
                 current.liveCaptureRevision ?? current.revision
@@ -315,6 +344,9 @@ export const grantAiClientConnection = (
           : {}),
         ...(historicalImport
           ? { historicalImport: { id: randomUUID(), grantedAt: updatedAt } }
+          : {}),
+        ...(unified || current?.antigravityUnified
+          ? { antigravityUnified: true }
           : {})
       };
     },
@@ -339,10 +371,19 @@ export const revokeAntigravityHistoricalImportConsent = (
           ? {
               connected: true,
               updatedAt: current.updatedAt,
+              ...(current.antigravityUnified
+                ? { antigravityUnified: true }
+                : {}),
               liveCaptureRevision:
                 current.liveCaptureRevision ?? current.revision
             }
-          : { connected: false, updatedAt },
+          : {
+              connected: false,
+              updatedAt,
+              ...(current?.antigravityUnified
+                ? { antigravityUnified: true }
+                : {})
+            },
     now
   );
 };
@@ -358,13 +399,20 @@ export const revokeAntigravityHistoricalImportConsent = (
 export const revokeAiClientConnection = (
   koedHome: string,
   id: AiClientConnectionId,
-  options: { ifRevision?: number; now?: Date } = {}
+  options: { ifRevision?: number; now?: Date; antigravityUnified?: true } = {}
 ): boolean =>
   change(
     koedHome,
     id,
     (current, _readable, updatedAt) => {
-      const disconnected = { connected: false, updatedAt };
+      const disconnected = {
+        connected: false,
+        updatedAt,
+        ...(id === "antigravity" &&
+        (current?.antigravityUnified || options.antigravityUnified)
+          ? { antigravityUnified: true as const }
+          : {})
+      };
       if (options.ifRevision === undefined) return disconnected;
       if (current?.connected !== true) return null;
       return current.revision === options.ifRevision ? disconnected : null;

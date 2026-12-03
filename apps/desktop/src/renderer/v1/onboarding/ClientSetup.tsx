@@ -227,8 +227,8 @@ export function ClientSetup({
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
               ? clients.every((c) =>
-                  c.id === "antigravity-app"
-                    ? status?.antigravityApp?.detected === false
+                  c.id === "antigravity"
+                    ? !clientDetected(c.id, status)
                     : status?.aiClients?.[c.id]?.installed.state ===
                       "not_configured"
                 )
@@ -275,10 +275,8 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : client.id === "antigravity-app" &&
-                scanned &&
-                status?.antigravityApp
-              ? status.antigravityApp.detected
+            : client.id === "antigravity" && scanned && status
+              ? found
                 ? "Installed"
                 : "Not found on this device"
               : !scanned ||
@@ -302,8 +300,7 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                {client.id === "antigravity" ||
-                client.id === "antigravity-app" ? (
+                {client.id === "antigravity" ? (
                   <AiClientLogo
                     id={client.id}
                     className="lp-client-icon lp-client-icon-antigravity"
@@ -318,6 +315,12 @@ export function ClientSetup({
                 <span className="lp-client-name">
                   <strong>{label}</strong>
                   <small>{message ?? availability}</small>
+                  {client.id === "antigravity" && choosing && found && (
+                    <small>
+                      Capture from both local installations, including one
+                      installed later.
+                    </small>
+                  )}
                 </span>
                 {choosing ? (
                   <input

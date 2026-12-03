@@ -10,11 +10,21 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  grantAiClientConnection,
+  readAntigravityHistoricalImportConsent,
+  readAntigravityLiveCaptureConsent,
+  revokeAiClientConnection
+} from "@koed-labs/shared/ai-client-connections";
+import {
   checkAntigravityIntegration,
+  discoverConnectedAntigravityInstallations,
   readAntigravityCaptureRegistration,
   removeAntigravity,
-  setupAntigravity
+  setupAntigravity,
+  setupAntigravityProduct,
+  removeAntigravityProduct
 } from "./antigravity-integration.js";
+import { changeAntigravityPreference } from "./antigravity-preferences.js";
 
 const profileFixture = async (
   run: (fixture: {
@@ -66,6 +76,108 @@ const profileFixture = async (
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "Antigravity integration",
   () => {
+    it("withdraws earlier App-only Historical Import without changing live Capture", () =>
+      profileFixture(async ({ koedHome }) => {
+        expect(
+          grantAiClientConnection(koedHome, "antigravity-app", 0, undefined, {
+            historicalImport: true
+          })
+        ).toBe(true);
+        const live = readAntigravityLiveCaptureConsent(
+          koedHome,
+          "antigravity-app"
+        );
+        expect(live).not.toBeNull();
+        expect(
+          readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+        ).not.toBeNull();
+        expect(
+          changeAntigravityPreference(koedHome, "disable-antigravity-history")
+        ).toEqual({ ok: true, historyAuthorized: false });
+        expect(
+          readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+        ).toBeNull();
+        expect(
+          readAntigravityLiveCaptureConsent(koedHome, "antigravity-app")
+        ).toEqual(live);
+        expect(
+          readAntigravityLiveCaptureConsent(koedHome, "antigravity")
+        ).toBeNull();
+      }));
+
+    it.each(["cli", "app"] as const)(
+      "connects the %s first and discovers the other installation without new consent",
+      (first) =>
+        profileFixture(async ({ env, home, koedHome, hooksPath }) => {
+          const cli = path.join(home, "agy");
+          const app = path.join(home, "antigravity-app");
+          const native = "#!/bin/sh\nprintf '%s\\n' 1.5.21\n";
+          if (first === "app") {
+            await rm(cli);
+            await writeFile(app, native, { mode: 0o700 });
+          }
+          const environment = { ...env, KOED_ANTIGRAVITY_APP_EXECUTABLE: app };
+          const fail = () => {
+            throw new Error("Unexpected discovery error");
+          };
+          expect(await setupAntigravityProduct(environment)).toMatchObject({
+            ok: true
+          });
+          expect(
+            readAntigravityCaptureRegistration(koedHome, first)
+          ).not.toBeNull();
+          const second = first === "app" ? "cli" : "app";
+          const newPath = second === "app" ? app : cli;
+          expect(
+            readAntigravityCaptureRegistration(koedHome, second)
+          ).toBeNull();
+          await writeFile(newPath, native, { mode: 0o700 });
+          expect(
+            await discoverConnectedAntigravityInstallations(environment, fail)
+          ).toBe(false);
+          expect(
+            grantAiClientConnection(koedHome, "antigravity", 0, undefined, {
+              antigravityUnified: true
+            })
+          ).toBe(true);
+          expect(
+            await discoverConnectedAntigravityInstallations(environment, fail)
+          ).toBe(true);
+          expect(checkAntigravityIntegration(koedHome, second).ok).toBe(true);
+          expect(
+            readAntigravityLiveCaptureConsent(koedHome, "antigravity-app")
+          ).toEqual(readAntigravityLiveCaptureConsent(koedHome, "antigravity"));
+          expect(
+            readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+          ).toBeNull();
+          expect(
+            grantAiClientConnection(koedHome, "antigravity", 1, undefined, {
+              historicalImport: true
+            })
+          ).toBe(true);
+          expect(
+            readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+          ).toEqual(
+            readAntigravityHistoricalImportConsent(koedHome, "antigravity")
+          );
+          expect(
+            revokeAiClientConnection(koedHome, "antigravity", {
+              antigravityUnified: true
+            })
+          ).toBe(true);
+          expect(removeAntigravityProduct(koedHome)).toMatchObject({
+            ok: true
+          });
+          expect(
+            readAntigravityLiveCaptureConsent(koedHome, "antigravity-app")
+          ).toBeNull();
+          expect(
+            await discoverConnectedAntigravityInstallations(environment, fail)
+          ).toBe(false);
+          expect(JSON.parse(await readFile(hooksPath, "utf8"))).toEqual({});
+        })
+    );
+
     it("sets up, checks, repairs, and removes only its own entries", () =>
       profileFixture(async ({ env, home, koedHome, hooksPath, mcpPath }) => {
         const otherHook = {

@@ -5,7 +5,11 @@ import {
   modelMatches,
   snapshotFor
 } from "../views/preferences/local-ai-client-settings-helpers.js";
-import { clients, type ClientId } from "./onboarding/model.js";
+import {
+  antigravityIntegrationStatus,
+  clients,
+  type ClientId
+} from "./onboarding/model.js";
 
 // One reading of an AI Client's health, shared by Settings and Home so they
 // never disagree. It combines the client's integration check
@@ -32,8 +36,8 @@ export const clientIntegrationStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : id === "antigravity-app"
-        ? status?.antigravityApp
+      : id === "antigravity"
+        ? antigravityIntegrationStatus(status)
         : status?.[id];
 
 const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
@@ -44,6 +48,12 @@ const captureProblem = (
   id: ClientId,
   status: KoedServerStatus
 ): string | null => {
+  if (
+    id === "antigravity" &&
+    status.antigravityApp?.configured &&
+    status.antigravityApp.details?.captureConnected
+  )
+    return null;
   const capture = status.aiClients?.[id]?.capabilities?.find(
     ({ id: capability }) => capability === "automatic_capture"
   );
@@ -224,7 +234,7 @@ export function clientModelLimitation(
           (diagnostic) => diagnostic.code === "antigravity_profile_customized"
         )
       )
-      ? "Antigravity synthesis requires a clean signed-in CLI profile. Capture and Recall through another Memory Model are still available."
+      ? "Set up a private Antigravity profile to use it as a Memory Model. Capture and Recall through another Memory Model are still available."
       : `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
   return null;
 }

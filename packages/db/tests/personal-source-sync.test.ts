@@ -801,6 +801,32 @@ describe.skipIf(!originUrl || !receiverUrl)(
           ]
         });
         expect(historical).toHaveLength(1);
+        // Simulate a checkpoint published before the live-only selection rule:
+        // its signed prefix can already include a historical row.
+        const legacyClient = await originPool.connect();
+        try {
+          await legacyClient.query("begin");
+          await legacyClient.query(
+            "alter table conversation_items disable trigger pds_conversation_item_read_only"
+          );
+          const legacy = await legacyClient.query(
+            `update conversation_items set source_transport='historical_import'
+              where id=(select m.conversation_item_id from pds_source_item_mappings m
+                        join pds_session_closures c on c.id=m.closure_id
+                        where c.source_session_id=$1 and m.source_ordinal='0' limit 1)`,
+            [source.id]
+          );
+          expect(legacy.rowCount).toBe(1);
+          await legacyClient.query(
+            "alter table conversation_items enable trigger pds_conversation_item_read_only"
+          );
+          await legacyClient.query("commit");
+        } catch (error) {
+          await legacyClient.query("rollback");
+          throw error;
+        } finally {
+          legacyClient.release();
+        }
         await append();
         const second = await publish();
         expect(second.manifest.rawClosure.records).toHaveLength(4);

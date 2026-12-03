@@ -556,7 +556,7 @@ describe("V1Settings", () => {
   it.each([
     [
       "antigravity",
-      "Antigravity CLI",
+      "Antigravity",
       false,
       "Allow Historical Import",
       "Allow import",
@@ -564,7 +564,7 @@ describe("V1Settings", () => {
     ],
     [
       "antigravity",
-      "Antigravity CLI",
+      "Antigravity",
       true,
       "Withdraw Historical Import access",
       "Withdraw access",
@@ -572,19 +572,19 @@ describe("V1Settings", () => {
     ],
     [
       "antigravityApp",
-      "Antigravity App",
+      "Antigravity",
       false,
       "Allow Historical Import",
       "Allow import",
-      "enable_antigravity_app_history"
+      "enable_antigravity_history"
     ],
     [
       "antigravityApp",
-      "Antigravity App",
+      "Antigravity",
       true,
       "Withdraw Historical Import access",
       "Withdraw access",
-      "disable_antigravity_app_history"
+      "disable_antigravity_history"
     ]
   ])(
     "changes %s History only after confirmation (%s, previously authorized=%s)",
@@ -637,7 +637,7 @@ describe("V1Settings", () => {
     };
     run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
     await render("ai");
-    await clickButton("Antigravity CLI actions");
+    await clickButton("Antigravity actions");
     await act(async () =>
       [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
         .find(

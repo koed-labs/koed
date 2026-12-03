@@ -22,6 +22,7 @@ import {
   antigravityTranscriptBatchBytes,
   readAntigravityTranscriptRange,
   readVerifiedAntigravityTurn,
+  requireCapturableAntigravityTurn,
   type AntigravityObservedTurn
 } from "./antigravity-transcript-range.js";
 import {
@@ -318,20 +319,7 @@ const consumeJournal = async ({
   return true;
 };
 
-/** Process one bounded eligible journal batch, recovering durable work first. */
-export const captureAntigravityTranscript = async ({
-  client,
-  home,
-  koedHome,
-  cwd,
-  workspacePaths,
-  externalSessionId,
-  surface = "cli",
-  observedTurn,
-  readConsent,
-  historyAuthorized = () => false,
-  registerOnly
-}: {
+interface AntigravitySourceInput {
   client: MemoryApiClient;
   home: string;
   koedHome: string;
@@ -341,18 +329,53 @@ export const captureAntigravityTranscript = async ({
   surface?: AntigravityTranscriptSurface;
   observedTurn?: AntigravityObservedTurn;
   readConsent: () => AntigravityCaptureConsent | null;
-  historyAuthorized?: () => boolean;
-  /** Verify that the local pre-tool observation is still current before registration. */
-  registerOnly?: () => boolean;
-}): Promise<boolean> => {
+}
+
+type AntigravitySourceWork =
+  | { kind: "capture"; historyAuthorized?: () => boolean }
+  | { kind: "register-recall"; stillObserved: () => boolean };
+
+/** A true result keeps this observation queued for more Capture work. */
+export const captureAntigravityTranscript = async (
+  input: AntigravitySourceInput & { historyAuthorized?: () => boolean }
+): Promise<boolean> =>
+  (await processAntigravitySource(input, {
+    kind: "capture",
+    historyAuthorized: input.historyAuthorized
+  })) === "more-capture";
+
+/** Bind a first request to a Conversation without writing transcript content. */
+export const registerAntigravityRecallSource = async (
+  input: AntigravitySourceInput & { stillObserved: () => boolean }
+): Promise<boolean> =>
+  (await processAntigravitySource(input, {
+    kind: "register-recall",
+    stillObserved: input.stillObserved
+  })) === "registered";
+
+const processAntigravitySource = async (
+  {
+    client,
+    home,
+    koedHome,
+    cwd,
+    workspacePaths,
+    externalSessionId,
+    surface = "cli",
+    observedTurn,
+    readConsent
+  }: AntigravitySourceInput,
+  work: AntigravitySourceWork
+): Promise<"done" | "registered" | "more-capture"> => {
   const consent = readConsent();
-  if (!consent) return false;
+  if (!consent) return "done";
   if (surface === "cli" && !cwd)
     throw new Error("antigravity_transcript_source_identity_invalid");
-  if (!observedTurn) return false;
+  if (!observedTurn) return "done";
   // Only a native first request can establish an empty origin without
   // skipping an earlier completed turn waiting in the Capture queue.
-  if (registerOnly && observedTurn.startOffset !== 0) return false;
+  if (work.kind === "register-recall" && observedTurn.startOffset !== 0)
+    return "done";
   const source =
     surface === "app"
       ? antigravityAppSourceAdapter
@@ -371,7 +394,7 @@ export const captureAntigravityTranscript = async ({
     externalSessionId,
     source
   );
-  if (registerOnly && artifact) return true;
+  if (work.kind === "register-recall" && artifact) return "registered";
   const captureScope = {
     cwd: cwd ?? null,
     ...(workspacePaths ? { workspacePaths: [...workspacePaths] } : {})
@@ -411,13 +434,17 @@ export const captureAntigravityTranscript = async ({
     const mounted = (scope.workspacePaths ?? (scope.cwd ? [scope.cwd] : []))
       .filter((folder) => artifact || folder !== scope.cwd)
       .map((projectId) => ({ ...primary, projectId }));
-    for (const scope of [primary, ...mounted]) {
-      const response = await client.getEffectiveCapturePolicy({
-        includeCaptureBoundary: true,
-        ...scope
-      });
+    const responses = await Promise.all(
+      [primary, ...mounted].map((scope) =>
+        client.getEffectiveCapturePolicy({
+          includeCaptureBoundary: true,
+          ...scope
+        })
+      )
+    );
+    requireConsent();
+    for (const response of responses) {
       const policy = policySchema.parse(response.policy);
-      requireConsent();
       if (
         policy.captureState !== "enabled" ||
         policy.paused ||
@@ -430,10 +457,11 @@ export const captureAntigravityTranscript = async ({
     return boundary;
   };
   const captureNotBeforeMs = await getBoundary();
-  if (captureNotBeforeMs === null) return false;
+  if (captureNotBeforeMs === null) return "done";
   // Preserve a completed-turn signal while the history writer owns the
   // journal prefix. On withdrawal, resume strictly at or after the live frontier.
-  if (pendingHistory && historyAuthorized()) return true;
+  if (pendingHistory && work.kind === "capture" && work.historyAuthorized?.())
+    return "more-capture";
   const requireAuthorization = async () => {
     if ((await getBoundary()) !== captureNotBeforeMs)
       throw new Error("antigravity_capture_policy_changed");
@@ -454,8 +482,19 @@ export const captureAntigravityTranscript = async ({
           throw new Error("antigravity_capture_policy_changed");
       }
     });
-  if (artifact && !scopeChanged && (await consume(artifact))) return true;
-  if (artifact?.antigravityCaptureScope && scopeChanged && !pendingHistory) {
+  if (
+    work.kind === "capture" &&
+    artifact &&
+    !scopeChanged &&
+    (await consume(artifact))
+  )
+    return "more-capture";
+  if (
+    work.kind === "capture" &&
+    artifact?.antigravityCaptureScope &&
+    scopeChanged &&
+    !pendingHistory
+  ) {
     // A later turn must not project a prior segment under its new policy.
     const previousScope = artifact.antigravityCaptureScope;
     const previousBoundary = await getBoundary(previousScope);
@@ -463,7 +502,7 @@ export const captureAntigravityTranscript = async ({
       previousBoundary !== null &&
       (await consume(artifact, previousBoundary, previousScope))
     )
-      return true;
+      return "more-capture";
   }
 
   requireConsent();
@@ -472,7 +511,7 @@ export const captureAntigravityTranscript = async ({
     externalSessionId,
     surface
   );
-  if (!file) return false;
+  if (!file) return "done";
   try {
     const observed = await file.stat();
     const size = observedTurn.endOffset;
@@ -532,24 +571,25 @@ export const captureAntigravityTranscript = async ({
       !isAntigravityTurnAfterBoundary(
         turnBytes,
         captureNotBeforeMs,
-        Boolean(registerOnly)
+        work.kind === "register-recall"
       )
     )
-      return false;
+      return "done";
     // Keep the same signed frontier as completed Capture, but do not append,
     // project or publish any bytes until a verified Stop is processed.
-    if (registerOnly) {
+    if (work.kind === "register-recall") {
       await requireAuthorization();
       const checked = await file.stat();
       if (
         checked.size !== observed.size ||
         checked.mtimeMs !== observed.mtimeMs ||
-        !registerOnly()
+        !work.stillObserved()
       )
-        return false;
+        return "done";
       await registerSource({ offset: 0, line: 0 });
-      return true;
+      return "registered";
     }
+    requireCapturableAntigravityTurn(turnBytes);
     if (size <= position.offset) {
       if (
         artifact &&
@@ -587,10 +627,10 @@ export const captureAntigravityTranscript = async ({
           await projectRawConversationItems(client, persisted, label);
         }
       }
-      return false;
+      return "done";
     }
     if (scopeChanged && observedTurn.startOffset < position.offset)
-      return false;
+      return "done";
     if (artifact) await verifyAntigravityProviderEdge(client, file, artifact);
     if (observedTurn.startOffset > position.offset)
       position = await advanceAntigravityLinePosition(
@@ -612,15 +652,15 @@ export const captureAntigravityTranscript = async ({
         }
       });
       if (range.bytes.length > 0) break;
-      if (range.end.offset === position.offset) return false;
+      if (range.end.offset === position.offset) return "done";
       position = range.end;
     } while (position.offset < size);
-    if (range.bytes.length === 0) return false;
+    if (range.bytes.length === 0) return "done";
     const checked = await file.stat();
     if (checked.size !== observed.size || checked.mtimeMs !== observed.mtimeMs)
       throw new Error("antigravity_transcript_changed_during_read");
     await requireAuthorization();
-    if (pendingHistory && historyAuthorized()) return true;
+    if (pendingHistory && work.historyAuthorized?.()) return "more-capture";
     if (!artifact) artifact = await registerSource(range.start);
     else if (
       artifact.closureHash ||
@@ -711,7 +751,7 @@ export const captureAntigravityTranscript = async ({
       ).artifact
     );
     await consume(artifact);
-    return true;
+    return "more-capture";
   } finally {
     await file.close();
   }

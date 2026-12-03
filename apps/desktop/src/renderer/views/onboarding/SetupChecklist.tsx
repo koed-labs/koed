@@ -20,6 +20,7 @@ import type {
 } from "../../../types.js";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { antigravityIntegrationStatus } from "../../v1/onboarding/model.js";
 import {
   clientVersionLabel,
   summarizeCapabilities
@@ -377,12 +378,7 @@ export function SetupChecklist({
   );
 }
 
-type OnboardingClientId =
-  | "codex"
-  | "claude"
-  | "pi"
-  | "antigravity"
-  | "antigravity-app";
+type OnboardingClientId = "codex" | "claude" | "pi" | "antigravity";
 type AiClientSetupResultState =
   | "configured_sign_in_required"
   | "configured_auth_unknown"
@@ -401,20 +397,21 @@ const onboardingClients: readonly {
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" },
-  { id: "antigravity-app", label: "Antigravity App" }
+  { id: "antigravity", label: "Antigravity" }
 ];
 
 const clientCommand = (
   id: OnboardingClientId,
   status: KoedServerStatus | null
 ): `${"check" | "setup" | "repair"}_${OnboardingClientId}` => {
-  if (id === "antigravity-app")
-    return status?.antigravityApp?.details?.captureConnected
-      ? "check_antigravity-app"
-      : status?.antigravityApp?.configured
-        ? "repair_antigravity-app"
-        : "setup_antigravity-app";
+  if (id === "antigravity") {
+    const integration = antigravityIntegrationStatus(status);
+    return integration?.details.captureConnected
+      ? "check_antigravity"
+      : integration?.configured
+        ? "repair_antigravity"
+        : "setup_antigravity";
+  }
   const readiness = status?.aiClients?.[id];
   const missingRegistration = readiness?.capabilities.some((capability) =>
     capability.diagnostics.some(
@@ -461,8 +458,8 @@ const clientProfileIsConfigured = (
     ? status?.codex?.configured === true
     : id === "claude"
       ? status?.claudeCode?.configured === true
-      : id === "antigravity-app"
-        ? status?.antigravityApp?.configured === true
+      : id === "antigravity"
+        ? antigravityIntegrationStatus(status)?.configured === true
         : status?.[id]?.configured === true;
 
 const resultError = (value: unknown, fallback: string): string => {
@@ -580,9 +577,9 @@ function AiClientSetup({
         const partialSetup =
           authentication !== null && authentication !== "authenticated";
         const profileConfirmed =
-          (id === "antigravity-app" &&
-            refreshedStatus?.antigravityApp?.details?.captureConnected ===
-              true) ||
+          (id === "antigravity" &&
+            antigravityIntegrationStatus(refreshedStatus)?.details
+              .captureConnected === true) ||
           refreshedStatus?.aiClients?.[id]?.profile.state === "healthy" ||
           (partialSetup && clientProfileIsConfigured(id, refreshedStatus));
         if (!profileConfirmed) {
@@ -637,8 +634,8 @@ function AiClientSetup({
             {onboardingClients.map(({ id, label }) => {
               const readiness = status?.aiClients?.[id];
               const detected =
-                id === "antigravity-app"
-                  ? status?.antigravityApp?.detected === true
+                id === "antigravity"
+                  ? antigravityIntegrationStatus(status)?.detected === true
                   : readiness?.installed.state === "healthy";
               const capabilitySummaries = summarizeCapabilities(
                 readiness?.capabilities
@@ -720,6 +717,12 @@ function AiClientSetup({
                     </span>
                   </span>
                   <span className="koed-client-meta">{metaLine}</span>
+                  {id === "antigravity" && detected && !result && (
+                    <span className="koed-client-meta">
+                      Capture from both local installations, including one
+                      installed later.
+                    </span>
+                  )}
                   {result?.error ? (
                     <span className="koed-client-error">{result.error}</span>
                   ) : result?.state === "configured_sign_in_required" ? (

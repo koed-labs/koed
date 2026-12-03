@@ -124,7 +124,9 @@ export interface KoedServerStatus {
     "codex" | "claude" | "pi",
     HistoricalIngestionProgress
   > &
-    Partial<Record<"antigravity", HistoricalIngestionProgress>>;
+    Partial<
+      Record<"antigravity" | "antigravity-app", HistoricalIngestionProgress>
+    >;
   /**
    * Content-free Diagnostic Status; null when the API could not report it,
    * omitted when the deployment does not offer it.

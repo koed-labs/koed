@@ -5,14 +5,13 @@ import {
 } from "@koed-labs/shared/ai-client-connections";
 import {
   checkAntigravityIntegration,
+  checkAntigravityProductIntegration,
   configureAntigravityMemoryProfile
 } from "./antigravity-integration.js";
 
 export type AntigravityPreferenceAction =
   | "enable-antigravity-history"
   | "disable-antigravity-history"
-  | "enable-antigravity-app-history"
-  | "disable-antigravity-app-history"
   | "enable-antigravity-memory-profile"
   | "disable-antigravity-memory-profile";
 
@@ -20,14 +19,13 @@ export const changeAntigravityPreference = (
   koedHome: string,
   action: AntigravityPreferenceAction
 ) => {
-  const app = action.endsWith("-app-history");
-  const id = app ? "antigravity-app" : "antigravity";
-  const label = app ? "Antigravity App" : "Antigravity CLI";
-  if (
-    action === "disable-antigravity-history" ||
-    action === "disable-antigravity-app-history"
-  ) {
+  const id = "antigravity";
+  if (action === "disable-antigravity-history") {
     revokeAntigravityHistoricalImportConsent(koedHome, id);
+    const legacyAppConsent =
+      readAiClientConnections(koedHome)?.clients["antigravity-app"];
+    if (legacyAppConsent?.historicalImport)
+      revokeAntigravityHistoricalImportConsent(koedHome, "antigravity-app");
     return { ok: true, historyAuthorized: false };
   }
   if (action === "disable-antigravity-memory-profile") {
@@ -38,18 +36,24 @@ export const changeAntigravityPreference = (
   const connection = readAiClientConnections(koedHome)?.clients[id];
   if (
     !connection?.connected ||
-    !checkAntigravityIntegration(koedHome, app ? "app" : "cli").ok
+    !checkAntigravityProductIntegration(koedHome).ok
   )
-    throw new Error(`Connect or repair ${label} before changing this setting.`);
+    throw new Error(
+      "Connect or repair Antigravity before changing this setting."
+    );
 
   if (action === "enable-antigravity-memory-profile") {
+    if (!checkAntigravityIntegration(koedHome).ok)
+      throw new Error(
+        "Install the Antigravity command-line component before using an Antigravity Memory Model."
+      );
     const profile = configureAntigravityMemoryProfile(koedHome, true);
     if (
       readAiClientConnections(koedHome)?.clients.antigravity?.connected !== true
     ) {
       configureAntigravityMemoryProfile(koedHome, false);
       throw new Error(
-        "Antigravity CLI was disconnected while selecting the profile."
+        "Antigravity was disconnected while selecting the profile."
       );
     }
     return {
@@ -59,13 +63,17 @@ export const changeAntigravityPreference = (
     };
   }
 
+  if (!connection.antigravityUnified)
+    throw new Error(
+      "Reconnect Antigravity before authorizing Historical Import."
+    );
   if (
     !grantAiClientConnection(koedHome, id, connection.revision, undefined, {
       historicalImport: true
     })
   )
     throw new Error(
-      `${label} changed while authorizing Historical Import. Try again.`
+      "Antigravity changed while authorizing Historical Import. Try again."
     );
   return { ok: true, historyAuthorized: true };
 };

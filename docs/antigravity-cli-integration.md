@@ -3,14 +3,14 @@
 Install the official Antigravity CLI separately and sign in through Google in
 the CLI. Koed does not bundle the executable or read Google's credentials.
 Use Antigravity CLI 1.5.21 or newer, on the same native Linux/WSL or macOS system
-as Koed. Use the separate [Antigravity App integration](antigravity-app-integration.md)
-for App Capture. IDE Capture and Windows-to-WSL integration are not enabled
+as Koed. The same connection covers the standalone [Antigravity App](antigravity-app-integration.md)
+on that system and profile. IDE Capture and Windows-to-WSL integration are not enabled
 by CLI setup. Historical Import requires separate consent.
 
 ## Connect a Local CLI
 
-In Koed Desktop, select **Antigravity CLI** during onboarding or open
-**Settings > AI models > Antigravity CLI > Connect**. Koed detects a native
+In Koed Desktop, select **Antigravity** during onboarding or open
+**Settings > AI models > Antigravity > Connect**. Koed detects a native
 CLI installed on the same device. For a custom executable path, start Desktop
 with `KOED_ANTIGRAVITY_EXECUTABLE` set to that absolute path.
 
@@ -32,8 +32,10 @@ its own. It does not add permission grants to Antigravity. Approve MCP tool use
 through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
-Google uses shared user-level customization files on some Antigravity surfaces.
-Connecting the CLI does not consent to App or IDE Capture. The CLI watcher
+One connection covers eligible Capture from the CLI and standalone App in the
+same native profile. Koed checks for the other installation while it is
+running and on restart. If it finds it, Koed configures it under the existing
+connection. This does not include the Antigravity IDE. The CLI watcher
 only reads the CLI transcript directory and requires the native CLI's recorded
 working Folder to agree with the Capture Hook before writing Capture records.
 
@@ -50,8 +52,9 @@ turns from the session list alone. When ACP reports additional Folders, they
 must agree with the hook. Personal Device Sync can use the completed
 turn once Koed has consumed that exact range from the signed journal.
 Capture starts a new source generation when mounted Folders change or
-Capture resumes beyond excluded bytes. The Conversation keeps its original
-identity.
+Capture resumes beyond excluded bytes. A completed turn with a record that
+exceeds Koed's per-record limit is skipped as a whole; later eligible turns can
+still be captured. The Conversation keeps its original identity.
 See [the source
 contract](raw-ingestion-projection.md#antigravity-cli-source-contract).
 For new Conversations, the startup hook records the Folder and any detected
@@ -61,8 +64,8 @@ current filesystem.
 
 ## Historical Import
 
-Open the Antigravity CLI actions menu under **Settings > AI models** and choose
-**Allow Historical Import**. Koed checks eligible earlier CLI Conversations
+Open the Antigravity actions menu under **Settings > AI models** and choose
+**Allow Historical Import**. Koed checks eligible earlier CLI and App Conversations
 through the same Personal Historical Import pipeline as other AI Clients.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
@@ -70,7 +73,7 @@ redirects the recorded Folder elsewhere.
 Koed does not use a current listing as proof of every Folder mounted in an
 older Conversation. It uses the recorded working Folder for grouping and
 waits if a restrictive Folder policy could apply to another mount.
-Home shows import progress separately from live Capture. Use **Withdraw
+Home shows a single Antigravity import status, separately from live Capture. Use **Withdraw
 Historical Import access** to stop importing; this does not disconnect live
 Capture or remove already retained Memory.
 
@@ -97,7 +100,7 @@ of the request, the independent ACP working Folder, and current consent and
 Capture Policy. No messages are retained until a matching, fully idle Stop.
 If there is no available Project, Koed does not select Global Recall instead.
 
-To use Antigravity for Answer Synthesis, select **Antigravity CLI** in Desktop's **Memory Model**
+To use Antigravity for Answer Synthesis, select **Antigravity** in Desktop's **Memory Model**
 settings and choose one of the reported models. Koed uses that model for Memory
 Answers, LCM Summaries, session titles, and Curated Memory reviews. Selecting
 the Memory Model does not enable managed Antigravity Conversations in Koed.
@@ -137,9 +140,10 @@ Antigravity synthesis requires a clean signed-in CLI profile. If your normal
 profile has user hooks, MCP servers, rules, skills, agents or plugins, you can
 keep them and configure a separate Koed Memory Model profile instead:
 
-In the Antigravity CLI actions menu, choose **Set up private Memory Model
-profile**. After confirmation, copy the sign-in command and run it in your
-terminal. Once signed in, use **Check again** before selecting a model. From
+During onboarding, use **Set up private Antigravity profile**. In Settings,
+choose **Set up private Memory Model profile** in the Antigravity actions
+menu. After confirmation, copy the sign-in command and run it in your
+terminal. Once signed in, check Antigravity again before selecting a model. From
 the CLI, the equivalent setup is:
 
 ```bash
@@ -157,7 +161,7 @@ the private profile is unavailable.
 
 Choose **Deselect private profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
-the private profile. Removing the CLI integration also deselects it.
+the private profile. Disconnecting Antigravity also deselects it.
 Neither action deletes its native sign-in or work history. The normal
 profile still has to be clean if you choose it for synthesis. Koed does not
 Capture its private synthesis worker Conversations; Antigravity may retain
@@ -167,7 +171,7 @@ Memory Models send admitted context to their provider.
 
 ## Repair or Disconnect
 
-In Desktop, open the actions menu on the Antigravity CLI row. **Check again**
+In Desktop, open the actions menu on the Antigravity row. **Check again**
 checks readiness without authorizing Capture. **Repair integration** and
 **Disconnect** require confirmation. Koed keeps the saved Memory Model choice
 but marks it unavailable after disconnect; reconnect or choose another model.
@@ -177,7 +181,8 @@ pnpm koed repair antigravity --json
 pnpm koed remove antigravity --json
 ```
 
-Removal revokes Capture first, then removes only Koed's own profile entries.
+Removal revokes Capture and Historical Import for both installations first,
+then removes only Koed's own profile entries.
 It does not delete Antigravity Conversations or previously retained Koed
 Memory. If an entry has since been edited, Koed preserves it rather than
 assuming it still owns it.

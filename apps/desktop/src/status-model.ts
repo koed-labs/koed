@@ -93,9 +93,9 @@ export const componentDefinitions = {
       "Koed-owned local package registered in the active global Pi profile."
   },
   antigravity: {
-    label: "Antigravity CLI configuration",
+    label: "Antigravity configuration",
     description:
-      "Koed MCP Server and Capture Hook configuration in Antigravity CLI."
+      "Koed MCP Server and Capture Hook configuration in Antigravity."
   },
   lcmSummaryService: {
     label: "LCM Summary Service",
@@ -378,27 +378,27 @@ export const statusCards = [
   },
   {
     id: "antigravityIntegration",
-    title: "Antigravity CLI Integration",
+    title: "Antigravity Integration",
     role: "Connects the native CLI to Koed for Capture and Recall.",
     impact:
-      "Antigravity CLI cannot Capture new Conversations or call Koed Recall until connected.",
+      "Connect Antigravity to Capture new Conversations and use Koed Recall.",
     componentKeys: ["antigravity"],
     primaryAction: {
-      label: "Repair Antigravity CLI integration",
+      label: "Repair Antigravity integration",
       command: "repair_antigravity",
       primary: true
     },
     secondaryActions: [
       {
-        label: "Set up Antigravity CLI integration",
+        label: "Set up Antigravity integration",
         command: "setup_antigravity"
       },
       {
-        label: "Check Antigravity CLI integration",
+        label: "Check Antigravity integration",
         command: "check_antigravity"
       },
       {
-        label: "Remove Antigravity CLI integration",
+        label: "Remove Antigravity integration",
         command: "remove_antigravity"
       }
     ]

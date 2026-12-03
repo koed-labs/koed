@@ -260,6 +260,9 @@ describeDb("PDS automatic checkpoint publication", () => {
     expect(history).toHaveLength(1);
     await add(-2, true, "historical_import");
     expect(
+      await localRepository.getPdsLocalSyncStatus({ userId, groupId })
+    ).toMatchObject({ pendingPublication: 0 });
+    expect(
       await localRepository.listPdsCheckpointCandidates()
     ).not.toContainEqual({ userId, groupId, sessionId: session.id });
     await expect(
@@ -270,6 +273,9 @@ describeDb("PDS automatic checkpoint publication", () => {
       localRepository.checkpointPdsSourceSession(input)
     ).resolves.toBeNull();
     await add(3, true);
+    expect(
+      await localRepository.getPdsLocalSyncStatus({ userId, groupId })
+    ).toMatchObject({ pendingPublication: 1 });
     await localRepository.checkpointPdsSourceSession(input);
     expect(published[1]).toEqual({
       count: 4,

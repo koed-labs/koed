@@ -8,6 +8,7 @@ import {
 } from "node:child_process";
 import {
   AI_CLIENT_CONNECTION_IDS,
+  connectionForAiClient,
   readAiClientConnections,
   readAntigravityHistoricalImportConsent,
   revokeAiClientConnection,
@@ -164,8 +165,8 @@ const captureConnectionNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
   pi: "Pi",
-  antigravity: "Antigravity CLI",
-  "antigravity-app": "Antigravity App"
+  antigravity: "Antigravity",
+  "antigravity-app": "Antigravity"
 };
 
 // A configured integration is not consent: Koed reads the client's
@@ -178,15 +179,15 @@ const captureConnectionStatus = <
   component: Component,
   connections: AiClientConnectionsRecord | null
 ): Component => {
-  const captureConnected = connections?.clients[id]?.connected === true;
+  const connection = connectionForAiClient(connections, id);
+  const captureConnected = connection?.connected === true;
   const details = {
     ...((component.details as Record<string, unknown> | undefined) ?? {}),
     captureConnected,
     ...(id === "antigravity" || id === "antigravity-app"
       ? {
           historyAuthorized:
-            captureConnected &&
-            Boolean(connections?.clients[id]?.historicalImport)
+            captureConnected && Boolean(connection?.historicalImport)
         }
       : {})
   };
@@ -2010,11 +2011,16 @@ const historicalIngestionClients = [
   "codex",
   "claude",
   "pi",
-  "antigravity"
+  "antigravity",
+  "antigravity-app"
 ] as const;
 
-const matchesAntigravityHistoryGrant = (koedHome: string, state: unknown) => {
-  const grant = readAntigravityHistoricalImportConsent(koedHome, "antigravity");
+const matchesAntigravityHistoryGrant = (
+  koedHome: string,
+  client: "antigravity" | "antigravity-app",
+  state: unknown
+) => {
+  const grant = readAntigravityHistoricalImportConsent(koedHome, client);
   return Boolean(
     grant &&
     state &&
@@ -2048,8 +2054,8 @@ export const inspectHistoricalIngestion = (
         value = undefined;
       }
       if (
-        client === "antigravity" &&
-        !matchesAntigravityHistoryGrant(paths.koedHome, value)
+        (client === "antigravity" || client === "antigravity-app") &&
+        !matchesAntigravityHistoryGrant(paths.koedHome, client, value)
       )
         return [];
       return [[client, summarizeHistoricalIngestionState(value, now)]];
@@ -2104,8 +2110,8 @@ async function lookupHistoricalActivity(
           )
         ) as { selectionFrozen?: unknown; selections?: unknown };
         if (
-          client === "antigravity" &&
-          !matchesAntigravityHistoryGrant(input.koedHome, state)
+          (client === "antigravity" || client === "antigravity-app") &&
+          !matchesAntigravityHistoryGrant(input.koedHome, client, state)
         )
           continue;
         if (state.selectionFrozen === true && Array.isArray(state.selections))
@@ -2273,7 +2279,7 @@ export const inspectAiClientReadiness = (input: {
       ? [
           {
             driverId: "antigravity" as const,
-            displayName: "Antigravity CLI",
+            displayName: "Antigravity",
             profile: input.antigravity,
             capture: input.antigravity
           }
@@ -2355,7 +2361,7 @@ export const inspectAiClientReadiness = (input: {
               profileConfigured && input.mcpServer.state === "healthy"
                 ? "unknown"
                 : "not_ready",
-              "The private Memory Model profile does not verify sign-in for the connected Antigravity CLI."
+              "The private Memory Model profile does not verify sign-in for the ordinary Antigravity profile."
             )
           : profileAuthentication === "unauthenticated"
             ? {
@@ -3304,7 +3310,7 @@ export const collectKoedServerStatus = async (
   const antigravity = await inspectSafely<
     NonNullable<KoedServerStatus["antigravity"]>
   >(
-    "Antigravity CLI",
+    "Antigravity",
     () => {
       const result = checkAntigravityIntegration(paths.koedHome);
       const detected = result.ok || detectAntigravityCli(runtimeEnvironment);
@@ -3325,26 +3331,26 @@ export const collectKoedServerStatus = async (
         configured: result.ok,
         detected,
         message: result.ok
-          ? "Antigravity CLI is configured."
+          ? "Antigravity is configured."
           : detected
             ? result.error
-            : "Antigravity CLI was not found.",
+            : "The Antigravity terminal executable was not found.",
         action: detected
           ? undefined
-          : "Install the official Antigravity CLI, then refresh status.",
+          : "Install Antigravity, then refresh status.",
         details: { version: result.clientVersion ?? null, privateMemoryProfile }
       };
     },
     {
       state: "needs_attention",
       configured: false,
-      message: "Antigravity CLI could not be inspected."
+      message: "Antigravity could not be inspected."
     }
   );
   const antigravityApp = await inspectSafely<
     NonNullable<KoedServerStatus["antigravityApp"]>
   >(
-    "Antigravity App",
+    "Antigravity",
     () => {
       const result = checkAntigravityIntegration(paths.koedHome, "app");
       const detected = result.ok || detectAntigravityApp(runtimeEnvironment);
@@ -3353,10 +3359,10 @@ export const collectKoedServerStatus = async (
         configured: result.ok,
         detected,
         message: result.ok
-          ? "Antigravity App is configured."
+          ? "Antigravity is configured."
           : detected
             ? result.error
-            : "Antigravity App was not found."
+            : "Antigravity was not found."
       };
     },
     { state: "needs_attention", configured: false, detected: false }
@@ -3390,6 +3396,11 @@ export const collectKoedServerStatus = async (
     "antigravity-app": antigravityApp
   };
   for (const id of AI_CLIENT_CONNECTION_IDS) {
+    if (
+      (id === "antigravity" || id === "antigravity-app") &&
+      connectionsBefore?.clients.antigravity?.antigravityUnified
+    )
+      continue;
     const before = connectionsBefore?.clients[id];
     if (
       before?.connected === true &&
@@ -3696,6 +3707,13 @@ export const collectKoedServerDoctor = async (
   dependencies: KoedServerStatusDependencies = {}
 ): Promise<KoedServerDoctorResult> => {
   const status = await collectKoedServerStatus(environment, dependencies);
+  const antigravity =
+    [status.antigravity, status.antigravityApp].find(
+      (surface) => surface?.configured
+    ) ??
+    (status.antigravityApp?.detected
+      ? status.antigravityApp
+      : status.antigravity);
   const checks: KoedServerDoctorCheck[] = [
     ["api", "API", status.api],
     ["database", "Database", status.database],
@@ -3729,14 +3747,8 @@ export const collectKoedServerDoctor = async (
         ]
       : []),
     ["pi", "Pi configuration", status.pi],
-    ...(status.antigravity
-      ? [
-          [
-            "antigravity",
-            "Antigravity CLI configuration",
-            status.antigravity
-          ] as const
-        ]
+    ...(antigravity
+      ? [["antigravity", "Antigravity configuration", antigravity] as const]
       : []),
     ["lcmSummaryService", "LCM Summary Service", status.lcmSummaryService],
     ...localAiClientFlowKeys.map(

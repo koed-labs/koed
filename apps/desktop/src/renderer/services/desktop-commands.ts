@@ -18,14 +18,8 @@ export type DesktopCommand =
   | "remove_antigravity"
   | "enable_antigravity_history"
   | "disable_antigravity_history"
-  | "enable_antigravity_app_history"
-  | "disable_antigravity_app_history"
   | "enable_antigravity_memory_profile"
   | "disable_antigravity_memory_profile"
-  | "setup_antigravity-app"
-  | "check_antigravity-app"
-  | "repair_antigravity-app"
-  | "remove_antigravity-app"
   | "setup_claude"
   | "check_claude"
   | "repair_claude"
@@ -62,14 +56,8 @@ const defaultTimeoutMs: Record<DesktopCommand, number> = {
   remove_antigravity: 120_000,
   enable_antigravity_history: 120_000,
   disable_antigravity_history: 120_000,
-  enable_antigravity_app_history: 120_000,
-  disable_antigravity_app_history: 120_000,
   enable_antigravity_memory_profile: 120_000,
   disable_antigravity_memory_profile: 120_000,
-  "setup_antigravity-app": 120_000,
-  "check_antigravity-app": 90_000,
-  "repair_antigravity-app": 120_000,
-  "remove_antigravity-app": 120_000,
   setup_claude: 120_000,
   check_claude: 90_000,
   repair_claude: 120_000,

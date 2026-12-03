@@ -762,6 +762,54 @@ export const calculateConversationSourceRootDigest = (
     .digest("hex");
 };
 
+export const signStoredConversationSourceClosure = (input: {
+  source: Omit<
+    ConversationSourceComponentIdentity,
+    "sourceComponentSchemaVersion"
+  > & {
+    logicalSourceId: string;
+    sourceGenerationId: string;
+    originKeyId: string;
+    providerCursorOffset: number;
+    providerCursorLine: number;
+    sourceCreatedAt: string;
+    priorGenerationClosure: unknown;
+  };
+  contentDigests: readonly string[];
+  closedAt: string;
+  sign: (payload: Buffer) => string;
+}): SignedConversationSourceClosureManifest => {
+  const { source, contentDigests } = input;
+  const manifest = parseConversationSourceClosureManifest({
+    protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+    sourceComponentSchemaVersion: 1,
+    sourceComponentId: source.sourceComponentId,
+    sourceComponentRole: source.sourceComponentRole,
+    parentSourceComponentId: source.parentSourceComponentId,
+    contentFraming: source.contentFraming,
+    logicalSourceId: source.logicalSourceId,
+    sourceGenerationId: source.sourceGenerationId,
+    originKeyId: source.originKeyId,
+    segmentCount: contentDigests.length,
+    endByteCursor: source.providerCursorOffset,
+    endItemCursor: source.providerCursorLine,
+    chainHeadDigest: contentDigests.at(-1) ?? null,
+    sourceRootDigest: calculateConversationSourceRootDigest(contentDigests),
+    sourceCreatedAt: source.sourceCreatedAt,
+    closedAt: input.closedAt,
+    priorGenerationClosure: source.priorGenerationClosure
+  });
+  return {
+    manifest,
+    signature: input.sign(
+      Buffer.from(
+        canonicalizeConversationSourceClosureManifest(manifest),
+        "utf8"
+      )
+    )
+  };
+};
+
 const parseConversationSourceSetClosureMembers = (
   value: unknown
 ): ConversationSourceSetClosureMember[] => {

@@ -1407,7 +1407,7 @@ const piDriver: AiClientDriver = {
 
 const antigravityDriver: AiClientDriver = {
   id: "antigravity",
-  displayName: "Antigravity CLI",
+  displayName: "Antigravity",
   async runJsonTask(prompt, config, timeoutMs) {
     if (
       !config.outputSchema ||

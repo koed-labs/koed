@@ -5,18 +5,21 @@ the same native Linux/WSL or macOS system. Install the App separately and sign
 in through Google in the App. Neither the Antigravity CLI nor a separate Google
 sign-in to that CLI is required for App Capture or MCP configuration.
 
-In Koed Desktop, select **Antigravity App** during onboarding or go to
-**Settings > AI models > Antigravity App > Connect**. If Koed cannot find the
+In Koed Desktop, select **Antigravity** during onboarding or go to
+**Settings > AI models > Antigravity > Connect**. If Koed cannot find the
 App executable, set `KOED_ANTIGRAVITY_APP_EXECUTABLE` to its absolute path
 before starting Koed Desktop. On Linux, point it at the executable inside the
 extracted App, not the downloaded archive. From a prepared source checkout:
 
 ```bash
-pnpm koed setup antigravity-app --json
-pnpm koed check antigravity-app --json
+pnpm koed setup antigravity --json
+pnpm koed check antigravity --json
 ```
 
 Use `koed` instead of `pnpm koed` with an installed Control Plane.
+One connection covers both native Antigravity installations on this system
+and profile. If you install the CLI later, keep Koed running or start it
+again so it can detect and configure the CLI without another connection.
 Connect adds Capture Hooks and registers Koed's MCP Server in Google's
 shared local configuration. It does not grant tool permissions or change
 your Google sign-in. Restart the App after connecting if it has not reloaded
@@ -43,16 +46,16 @@ Conversation in a new signed journal generation.
 App and Koed running on different operating systems, and the standalone
 Antigravity IDE, are not supported by this setup.
 
-In the Antigravity App actions menu under **Settings > AI models**, choose
+In the Antigravity actions menu under **Settings > AI models**, choose
 **Allow Historical Import** to import eligible earlier App Conversations from
-the documented public transcript store. This permission is separate from live
-Capture and CLI history. Koed does not reconstruct mounts from a current App
+the documented public transcript store. This permission applies to both
+installations and is separate from live Capture. Koed does not reconstruct mounts from a current App
 Project. When the original Folder is unknown, an imported Conversation has
 no inferred Folder assignment. Historical Import waits while Personal Capture
 is disabled or a restrictive Folder policy could apply to an unknown mount.
 Withdraw access from the same menu or use
-`koed setup antigravity-app --without-history`. An Operator can opt in with
-`koed setup antigravity-app --import-history`.
+`koed setup antigravity --without-history`. An Operator can opt in with
+`koed setup antigravity --import-history`.
 
 Use Koed's existing MCP Recall tools and a configured Koed Memory Model.
 The native pre-tool hook supplies the Conversation identity for Project
@@ -69,10 +72,11 @@ If a call to `memory_answer` uses `delivery_mode="non_blocking"`, keep its
 message from Koed. See [asynchronous Memory Answers](async-memory-answer.md).
 
 The App itself does not provide a Koed Memory Model or let Koed start a
-managed Conversation. To select Antigravity for Memory synthesis, connect
-the [Antigravity CLI](antigravity-cli-integration.md) separately.
+managed Conversation. To select Antigravity for Memory synthesis, install the
+[Antigravity CLI](antigravity-cli-integration.md#recall-with-a-local-memory-model)
+on the same system. You do not need a second Capture connection.
 
-Disconnect in Desktop or run `pnpm koed remove antigravity-app --json`.
-This stops future App Capture and leaves your retained Memory and native
-Conversations in place. If you also connected the CLI, its Capture setting
-and the shared MCP registration stay in place.
+Disconnect in Desktop or run `pnpm koed remove antigravity --json`. This
+stops future Capture and Historical Import for both Antigravity installations,
+removes Koed's owned registrations, and leaves retained Memory and native
+Conversations in place.

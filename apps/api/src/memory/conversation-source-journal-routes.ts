@@ -10,13 +10,12 @@ import {
   antigravityHistoricalSourceComponent,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
+  isAntigravityLiveSource,
   readAttestedAntigravityTurn,
   captureResumeRewriteSourceKind,
-  calculateConversationSourceRootDigest,
   calculateConversationSourceComponentSetDigest,
   calculateConversationSourceReplicationContentDigest,
   calculateConversationSourceReplicationManifestDigest,
-  canonicalizeConversationSourceClosureManifest,
   canonicalizeConversationSourceReplicationManifest,
   canonicalizeConversationSourceSetClosureManifest,
   createDeviceBoundSourceSigner,
@@ -25,7 +24,7 @@ import {
   importConversationSourceReplicationPublicKey,
   parseConversationSourceReplicationSegmentEnvelope,
   conversationSourceRewriteGenerationId,
-  type ConversationSourceClosureManifest,
+  signStoredConversationSourceClosure,
   type ConversationSourceSetClosureManifest,
   type DeviceBoundSourceSigner,
   type EncryptedPayloadEnvelope,
@@ -129,13 +128,7 @@ const requireHostedAntigravityLiveJournal = (
   },
   historyConsent?: string
 ): void => {
-  if (
-    source.sourceComponentId !== "main" ||
-    source.sourceComponentRole !== "primary" ||
-    source.journalStartOffset !== source.liveStartOffset ||
-    source.journalStartLine !== source.liveStartLine ||
-    historyConsent !== undefined
-  )
+  if (!isAntigravityLiveSource(source) || historyConsent !== undefined)
     throw Object.assign(
       new Error("Hosted Antigravity Capture accepts only future live source"),
       { statusCode: 409, code: "antigravity_hosted_history_unavailable" }
@@ -1588,41 +1581,16 @@ export const registerConversationSourceJournalRoutes = (
         }
         afterSegmentIndex = page.at(-1)!.segmentIndex;
       }
-      const manifest: ConversationSourceClosureManifest = {
-        protocol: "koed.conversation-source-replication/v1",
-        sourceComponentSchemaVersion: 1,
-        sourceComponentId: artifact.sourceComponentId,
-        sourceComponentRole: artifact.sourceComponentRole,
-        parentSourceComponentId: artifact.parentSourceComponentId,
-        contentFraming: artifact.contentFraming,
-        logicalSourceId: artifact.logicalSourceId,
-        sourceGenerationId: artifact.sourceGenerationId,
-        originKeyId: artifact.originKeyId,
-        segmentCount: segments.length,
-        endByteCursor: artifact.providerCursorOffset,
-        endItemCursor: artifact.providerCursorLine,
-        chainHeadDigest: segments.at(-1)?.contentDigest ?? null,
-        sourceRootDigest: calculateConversationSourceRootDigest(
-          segments.map((segment) => segment.contentDigest)
-        ),
-        sourceCreatedAt: artifact.sourceCreatedAt,
-        closedAt: new Date().toISOString(),
-        priorGenerationClosure:
-          artifact.priorGenerationClosure as ConversationSourceClosureManifest["priorGenerationClosure"]
-      };
       const result = await repository.finalizeConversationSourceArtifact(
         { userId: user.id },
         {
           artifactId,
-          signedClosure: {
-            manifest,
-            signature: signer.sign(
-              Buffer.from(
-                canonicalizeConversationSourceClosureManifest(manifest),
-                "utf8"
-              )
-            )
-          }
+          signedClosure: signStoredConversationSourceClosure({
+            source: artifact,
+            contentDigests: segments.map(({ contentDigest }) => contentDigest),
+            closedAt: new Date().toISOString(),
+            sign: (payload) => signer.sign(payload)
+          })
         }
       );
       return {

@@ -35,34 +35,22 @@ const mutationCommands = {
 const loginCommand = "claude auth login";
 const antigravityPreferences = {
   enable_antigravity_history: {
-    title: "Allow Antigravity CLI Historical Import?",
+    title: "Allow Antigravity Historical Import?",
     label: "Allow import",
     description:
-      "Koed can read eligible earlier Antigravity CLI Conversations as Personal Memory. This is separate from live Capture."
+      "Koed can read eligible earlier Antigravity Conversations from both supported installations as Personal Memory. This is separate from live Capture."
   },
   disable_antigravity_history: {
-    title: "Withdraw Antigravity CLI Historical Import access?",
+    title: "Withdraw Antigravity Historical Import access?",
     label: "Withdraw access",
     description:
       "Koed will stop importing earlier Conversations. Live Capture and already retained Memory will stay in place."
-  },
-  enable_antigravity_app_history: {
-    title: "Allow Antigravity App Historical Import?",
-    label: "Allow import",
-    description:
-      "Koed can read eligible earlier Antigravity App Conversations as Personal Memory. This is separate from live Capture and CLI history."
-  },
-  disable_antigravity_app_history: {
-    title: "Withdraw Antigravity App Historical Import access?",
-    label: "Withdraw access",
-    description:
-      "Koed will stop importing earlier App Conversations. Live Capture and already retained Memory will stay in place."
   },
   enable_antigravity_memory_profile: {
     title: "Use a private Antigravity Memory Model profile?",
     label: "Use private profile",
     description:
-      "Antigravity sign-in is separate for this profile. Koed will leave your normal CLI settings and Capture unchanged."
+      "Antigravity sign-in is separate for this profile. Koed will leave your normal Antigravity settings and Capture unchanged."
   },
   disable_antigravity_memory_profile: {
     title: "Deselect the private Antigravity profile?",
@@ -208,9 +196,10 @@ export function SettingsModels({
               ? snapshot.status?.antigravity?.details
               : undefined;
           const historyAuthorized =
-            (id === "antigravity-app"
-              ? snapshot.status?.antigravityApp?.details?.historyAuthorized
-              : antigravityDetails?.historyAuthorized) === true;
+            id === "antigravity" &&
+            (antigravityDetails?.historyAuthorized === true ||
+              snapshot.status?.antigravityApp?.details?.historyAuthorized ===
+                true);
           const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
           const privateProfileSelected = privateMemoryProfile === "selected";
           const change = (action: Mutation) =>
@@ -293,18 +282,14 @@ export function SettingsModels({
                   <DropdownMenuItem onClick={() => void runCheck(id)}>
                     Check again
                   </DropdownMenuItem>
-                  {(id === "antigravity" || id === "antigravity-app") &&
+                  {id === "antigravity" &&
                     (health.captureReady || historyAuthorized) && (
                       <DropdownMenuItem
                         onClick={() =>
                           setPendingPreference(
-                            id === "antigravity-app"
-                              ? historyAuthorized
-                                ? "disable_antigravity_app_history"
-                                : "enable_antigravity_app_history"
-                              : historyAuthorized
-                                ? "disable_antigravity_history"
-                                : "enable_antigravity_history"
+                            historyAuthorized
+                              ? "disable_antigravity_history"
+                              : "enable_antigravity_history"
                           )
                         }
                       >
@@ -421,7 +406,7 @@ export function SettingsModels({
           label={pending.action}
           destructive={pending.action === "Disconnect"}
           description={
-            pending.id === "antigravity" || pending.id === "antigravity-app"
+            pending.id === "antigravity"
               ? integrationConsentCopy[
                   `${mutationCommands[pending.action]}_${pending.id}`
                 ].description

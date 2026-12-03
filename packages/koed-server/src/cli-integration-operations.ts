@@ -2,15 +2,15 @@ import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connectio
 import {
   isAiClientConnected,
   readAntigravityHistoricalImportConsent,
-  revokeAntigravityHistoricalImportConsent,
   readAiClientConnections
 } from "@koed-labs/shared/ai-client-connections";
 import {
-  checkAntigravityIntegration,
+  checkAntigravityProductIntegration,
   configureAntigravityMemoryProfile,
-  removeAntigravity,
-  setupAntigravity
+  removeAntigravityProduct,
+  setupAntigravityProduct
 } from "./antigravity-integration.js";
+import { changeAntigravityPreference } from "./antigravity-preferences.js";
 import {
   connectAiClientAfterSetup,
   disconnectAiClientThenRemove,
@@ -57,15 +57,12 @@ export const runIntegrationCommand = async (
       koedHome: koedHome(),
       run,
       historicalImport,
+      antigravityUnified: client === "antigravity" ? true : undefined,
       verify: (home) =>
         verifyAiClientIntegration(client, home, process.env, collectStatus)
     });
   try {
-    if (
-      (subcommand === "antigravity" &&
-        !(command === "check" && options.includeStatus)) ||
-      subcommand === "antigravity-app"
-    ) {
+    if (subcommand === "antigravity") {
       const home = koedHome();
       if (options.importHistory && options.withoutHistory)
         throw new Error(
@@ -80,10 +77,9 @@ export const runIntegrationCommand = async (
         throw new Error(
           "Withdraw history authorization and change the Memory Model profile in separate commands."
         );
-      const surface = subcommand === "antigravity-app" ? "app" : "cli";
-      const label = surface === "app" ? "Antigravity App" : "Antigravity CLI";
+      const label = "Antigravity";
       if (command === "setup" && options.withoutHistory) {
-        revokeAntigravityHistoricalImportConsent(home, subcommand);
+        changeAntigravityPreference(home, "disable-antigravity-history");
         if (wantsJson)
           printJson(stdout, {
             ok: true,
@@ -96,7 +92,7 @@ export const runIntegrationCommand = async (
       const result =
         command === "check"
           ? (() => {
-              const installed = checkAntigravityIntegration(home, surface);
+              const installed = checkAntigravityProductIntegration(home);
               const captureConnected = isAiClientConnected(
                 readAiClientConnections(home),
                 subcommand
@@ -114,15 +110,15 @@ export const runIntegrationCommand = async (
             ? disconnectAiClientThenRemove({
                 client: subcommand,
                 koedHome: home,
-                remove: () => removeAntigravity(home, surface)
+                antigravityUnified: true,
+                remove: () => removeAntigravityProduct(home)
               })
             : await connectAfter(
                 subcommand,
                 () =>
-                  setupAntigravity(
+                  setupAntigravityProduct(
                     process.env,
-                    dependencies.desktopRuntimeCapability,
-                    surface
+                    dependencies.desktopRuntimeCapability
                   ),
                 command === "setup" && options.importHistory ? true : undefined
               );
@@ -132,15 +128,28 @@ export const runIntegrationCommand = async (
       const memoryModelProfile =
         result.ok &&
         command === "setup" &&
-        surface === "cli" &&
         (options.memoryModelProfile || options.withoutMemoryModelProfile)
           ? configureAntigravityMemoryProfile(
               home,
               Boolean(options.memoryModelProfile)
             )
           : undefined;
+      const status =
+        command === "check" && options.includeStatus
+          ? await collectStatus(undefined, undefined, {
+              capabilitiesRefreshedSince: options.capabilitiesRefreshedSince
+            })
+          : undefined;
       if (wantsJson)
-        printJson(stdout, { ...result, historyAuthorized, memoryModelProfile });
+        printJson(stdout, {
+          ...result,
+          client: subcommand,
+          historyAuthorized,
+          memoryModelProfile,
+          ...(status
+            ? { status, readiness: status.aiClients.antigravity ?? null }
+            : {})
+        });
       else {
         stdout.write(
           `${result.ok ? `${label} ${command} completed.` : "error" in result ? String(result.error) : `${label} ${command} failed.`}\n`

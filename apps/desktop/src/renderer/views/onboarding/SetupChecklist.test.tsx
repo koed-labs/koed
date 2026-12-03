@@ -70,7 +70,7 @@ const clientReadiness = (
     driverId === "claude"
       ? "Claude Code"
       : driverId === "antigravity"
-        ? "Antigravity CLI"
+        ? "Antigravity"
         : driverId[0]!.toUpperCase() + driverId.slice(1),
   installed: component("healthy"),
   version: "1.0.0",
@@ -176,12 +176,7 @@ const singleClientCases = [
   { id: "codex", label: "Codex", command: "setup_codex" },
   { id: "claude", label: "Claude Code", command: "setup_claude" },
   { id: "pi", label: "Pi", command: "setup_pi" },
-  { id: "antigravity", label: "Antigravity CLI", command: "setup_antigravity" },
-  {
-    id: "antigravity-app",
-    label: "Antigravity App",
-    command: "setup_antigravity-app"
-  }
+  { id: "antigravity", label: "Antigravity", command: "setup_antigravity" }
 ] as const;
 
 describe("SetupChecklist", () => {

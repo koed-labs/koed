@@ -5,7 +5,7 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
-import { setupAntigravity } from "./antigravity-integration.js";
+import { setupAntigravityProduct } from "./antigravity-integration.js";
 import {
   changeAntigravityPreference,
   type AntigravityPreferenceAction
@@ -50,6 +50,7 @@ export const createDesktopStatusRpcHandler = (options: {
   ) =>
     connectAiClientAfterSetup({
       client,
+      antigravityUnified: client === "antigravity" ? true : undefined,
       koedHome: resolveKoedServerPaths(options.environment).koedHome,
       run,
       verify: (koedHome) =>
@@ -111,28 +112,16 @@ export const createDesktopStatusRpcHandler = (options: {
       ),
     "setup-antigravity": () =>
       connect("antigravity", () =>
-        setupAntigravity(options.environment, options.capability)
+        setupAntigravityProduct(options.environment, options.capability)
       ),
     "repair-antigravity": () =>
       connect("antigravity", () =>
-        setupAntigravity(options.environment, options.capability)
-      ),
-    "setup-antigravity-app": () =>
-      connect("antigravity-app", () =>
-        setupAntigravity(options.environment, options.capability, "app")
-      ),
-    "repair-antigravity-app": () =>
-      connect("antigravity-app", () =>
-        setupAntigravity(options.environment, options.capability, "app")
+        setupAntigravityProduct(options.environment, options.capability)
       ),
     "enable-antigravity-history": () =>
       antigravityPreference("enable-antigravity-history"),
     "disable-antigravity-history": () =>
       antigravityPreference("disable-antigravity-history"),
-    "enable-antigravity-app-history": () =>
-      antigravityPreference("enable-antigravity-app-history"),
-    "disable-antigravity-app-history": () =>
-      antigravityPreference("disable-antigravity-app-history"),
     "enable-antigravity-memory-profile": () =>
       antigravityPreference("enable-antigravity-memory-profile"),
     "disable-antigravity-memory-profile": () =>

@@ -12,8 +12,8 @@ import { previewText } from "./preview-text.js";
 
 export type Conversation = FloatingKinActivity["conversations"][number];
 export const clientNames = {
-  "antigravity-app": "Antigravity App",
-  "antigravity-cli": "Antigravity CLI",
+  "antigravity-app": "Antigravity",
+  "antigravity-cli": "Antigravity",
   codex: "Codex",
   "claude-code": "Claude Code",
   pi: "Pi"
@@ -42,7 +42,7 @@ function CaptureTime({ iso }: { iso: string }) {
 const failures = {
   no_evidence: "No captured evidence for this summary.",
   client_unavailable:
-    "Floating Kin summaries require a ready Codex, Pi or Antigravity CLI assignment under Settings → AI models.",
+    "Floating Kin summaries require a ready Codex, Pi or Antigravity assignment under Settings → AI models.",
   unavailable: "Summary unavailable. Try again from Floating Kin.",
   cancelled: "Summary cancelled.",
   busy: "A summary is already in progress.",

@@ -4,7 +4,7 @@ import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-c
 import { z } from "zod";
 import { readAntigravityRecallObservation } from "./antigravity-capture-signals.js";
 import { listAntigravitySessionFolderMetadata } from "./antigravity-session-list.js";
-import { captureAntigravityTranscript } from "./antigravity-transcript-capture.js";
+import { registerAntigravityRecallSource } from "./antigravity-transcript-capture.js";
 import {
   MemoryApiClient,
   MemoryApiError,
@@ -96,7 +96,7 @@ export class LocalRecallMemoryApiClient extends MemoryApiClient {
       )
         return false;
     }
-    return captureAntigravityTranscript({
+    return registerAntigravityRecallSource({
       client: this,
       home: registration.home,
       koedHome: this.koedHome,
@@ -106,7 +106,7 @@ export class LocalRecallMemoryApiClient extends MemoryApiClient {
       workspacePaths: observation.workspacePaths,
       observedTurn: observation.turn,
       readConsent,
-      registerOnly: () =>
+      stillObserved: () =>
         JSON.stringify(readObservation()) === JSON.stringify(observation)
     });
   }

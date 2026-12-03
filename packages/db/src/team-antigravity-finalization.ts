@@ -1,15 +1,13 @@
 import {
-  calculateConversationSourceRootDigest,
-  canonicalizeConversationSourceClosureManifest,
-  CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   findAntigravitySourceAdapter,
   parseConversationSourceReplicationManifest,
-  type ConversationSourceClosureManifest,
+  signStoredConversationSourceClosure,
   type DeviceBoundSourceSigner
 } from "@koed-labs/shared";
 import type pg from "pg";
 import { createConversationSourceJournalRepository } from "./conversation-source-journal-repository.js";
 import { createSavepointPool } from "./savepoint-pool.js";
+import { teamSourceSetReadySql } from "./team-source-publication-frontier.js";
 import type { ActorContext } from "./types.js";
 
 export type TeamAntigravityClosureSigner = (input: {
@@ -47,13 +45,7 @@ export const finalizeTeamAntigravityFrontier = async (input: {
        and artifact.source_component_role='primary'
        and artifact.journal_start_offset=artifact.live_start_offset
        and artifact.journal_start_line=artifact.live_start_line
-       and not exists (
-         select 1 from conversation_source_artifacts sibling
-          where sibling.owner_user_id=artifact.owner_user_id
-            and sibling.logical_source_id=artifact.logical_source_id
-            and sibling.source_generation_id=artifact.source_generation_id
-            and sibling.id<>artifact.id
-       )
+       and ${teamSourceSetReadySql("artifact")}
      order by artifact.source_created_at desc, artifact.created_at desc, artifact.id desc
      limit 1 for update of artifact`,
     [actor.userId, sessionId]
@@ -114,38 +106,13 @@ export const finalizeTeamAntigravityFrontier = async (input: {
     terminal.adapterVersion !== artifact.sourceAdapterVersion
   )
     return;
-  const manifest: ConversationSourceClosureManifest = {
-    protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
-    sourceComponentSchemaVersion: 1,
-    sourceComponentId: artifact.sourceComponentId,
-    sourceComponentRole: artifact.sourceComponentRole,
-    parentSourceComponentId: artifact.parentSourceComponentId,
-    contentFraming: artifact.contentFraming,
-    logicalSourceId: artifact.logicalSourceId,
-    sourceGenerationId: artifact.sourceGenerationId,
-    originKeyId: artifact.originKeyId,
-    segmentCount: segments.length,
-    endByteCursor: artifact.providerCursorOffset,
-    endItemCursor: artifact.providerCursorLine,
-    chainHeadDigest: last.content_digest,
-    sourceRootDigest: calculateConversationSourceRootDigest(
-      segments.map(({ content_digest }) => content_digest)
-    ),
-    sourceCreatedAt: artifact.sourceCreatedAt,
-    closedAt: new Date().toISOString(),
-    priorGenerationClosure:
-      artifact.priorGenerationClosure as ConversationSourceClosureManifest["priorGenerationClosure"]
-  };
   await journal.finalizeConversationSourceArtifact(actor, {
     artifactId: artifact.id,
-    signedClosure: {
-      manifest,
-      signature: signer.sign(
-        Buffer.from(
-          canonicalizeConversationSourceClosureManifest(manifest),
-          "utf8"
-        )
-      )
-    }
+    signedClosure: signStoredConversationSourceClosure({
+      source: artifact,
+      contentDigests: segments.map(({ content_digest }) => content_digest),
+      closedAt: new Date().toISOString(),
+      sign: (payload) => signer.sign(payload)
+    })
   });
 };

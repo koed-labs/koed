@@ -94,7 +94,7 @@ the owner Approval Activity timeline and byte-exact Conversation Source
 Artifacts, access grants, exports, and Fork Snapshots.
 
 > [!IMPORTANT]  
-> Codex, Claude Code, Pi, Antigravity CLI, and the standalone Antigravity App are AI Client integrations. See their client-specific guides for platform support, setup, and limitations.
+> Codex, Claude Code, Pi, and Antigravity are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects

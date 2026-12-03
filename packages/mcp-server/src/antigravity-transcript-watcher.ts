@@ -13,6 +13,7 @@ import {
   captureAntigravityTranscript,
   type AntigravityCaptureConsent
 } from "./antigravity-transcript-capture.js";
+import { AntigravityOversizedRecordError } from "./antigravity-transcript-range.js";
 import type { MemoryApiClient } from "./index.js";
 
 const filesystemRecoveryMs = 3_000;
@@ -168,6 +169,8 @@ export const startAntigravityTranscriptWatcher = async ({
         )
           await rm(file, { force: true });
       } catch (error) {
+        if (error instanceof AntigravityOversizedRecordError)
+          await rm(file, { force: true });
         reportCaptureError(error);
       }
     }

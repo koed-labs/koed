@@ -574,12 +574,7 @@ const materializeTarget = async (
     }
   }
   const frontier = segments.at(-1)!;
-  if (
-    antigravity &&
-    (target.needsCompletedTurnProof ||
-      (target.sourceClosureHash &&
-        frontier.signedManifest?.antigravityCompletedTurn))
-  ) {
+  if (antigravity) {
     const artifact =
       await options.sourceRepository.getConversationSourceArtifact(
         { userId: target.ownerUserId },
@@ -597,11 +592,10 @@ const materializeTarget = async (
       !proof ||
       (artifact.lifecycle !== "finalized" && artifact.lifecycle !== "active") ||
       artifact.sourceKind !== target.sourceKind ||
-      (target.needsCompletedTurnProof &&
-        (artifact.journalStartOffset !== artifact.liveStartOffset ||
-          artifact.journalStartLine !== artifact.liveStartLine ||
-          segments[0]?.sourceStartOffset !== artifact.liveStartOffset ||
-          segments[0]?.sourceStartLine !== artifact.liveStartLine)) ||
+      artifact.journalStartOffset !== artifact.liveStartOffset ||
+      artifact.journalStartLine !== artifact.liveStartLine ||
+      segments[0]?.sourceStartOffset !== artifact.liveStartOffset ||
+      segments[0]?.sourceStartLine !== artifact.liveStartLine ||
       (target.sourceClosureHash &&
         (artifact.lifecycle !== "finalized" ||
           artifact.closureHash !== target.sourceClosureHash)) ||

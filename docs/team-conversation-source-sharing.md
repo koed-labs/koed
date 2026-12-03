@@ -31,7 +31,9 @@ transaction as the grant. It does not capture more bytes or close the native
 Conversation. The next captured turn can resume under a linked generation.
 Koed cannot prepare a new frontier from unfinished Capture, from a mixed
 Historical Import and live generation, or without the origin signing key.
-Already finalized eligible sources can still be shared.
+Already finalized eligible sources can still be shared up to their last
+verified, consumed completed turn. Separately imported Antigravity history stays
+Personal and is not included or required for publishing the live source.
 
 ## Member Reads
 
@@ -72,9 +74,9 @@ unfinished or unprocessed tail cannot move the published frontier. The marker
 contains no raw bytes, native metadata, or range digest. Fork export still
 requires a finalized, complete generation starting at byte and line zero and
 ending at that verified marker.
-Legacy Antigravity artifacts without the signed range remain readable under
-the same grant but cannot be exported as completed-turn fork snapshots. The
-raw Personal journal is not changed.
+Without a verified completed turn, an Antigravity source cannot be published
+or read through a Team transcript grant. Finalizing a source does not make an
+unfinished tail eligible. The raw Personal journal is not changed.
 
 ## Authorization
 

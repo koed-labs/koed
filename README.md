@@ -129,13 +129,12 @@ selection alone never change a client profile.
 
 You can also connect a client from the command line:
 
-| AI Client                             | Minimum version | Setup                                    | Guide                                                              |
-| ------------------------------------- | --------------- | ---------------------------------------- | ------------------------------------------------------------------ |
-| Codex                                 | Not listed      | `pnpm koed setup codex --json`           | [Codex integration](docs/codex-integration.md)                     |
-| Claude Code                           | `2.1.227`       | Desktop → **Preferences → Agents**       | [Claude Code integration](docs/claude-code-integration.md)         |
-| Pi                                    | `0.84.2`        | `pnpm koed setup pi --json`              | [Pi integration](docs/pi-integration.md)                           |
-| Antigravity CLI (Linux/WSL and macOS) | `1.5.21`        | `pnpm koed setup antigravity --json`     | [Antigravity CLI integration](docs/antigravity-cli-integration.md) |
-| Antigravity App (Linux/WSL and macOS) | `2.37.0`        | `pnpm koed setup antigravity-app --json` | [Antigravity App integration](docs/antigravity-app-integration.md) |
+| AI Client                         | Minimum version             | Setup                                | Guide                                                                                    |
+| --------------------------------- | --------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------- |
+| Codex                             | Not listed                  | `pnpm koed setup codex --json`       | [Codex integration](docs/codex-integration.md)                                           |
+| Claude Code                       | `2.1.227`                   | Desktop → **Preferences → Agents**   | [Claude Code integration](docs/claude-code-integration.md)                               |
+| Pi                                | `0.84.2`                    | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                                                 |
+| Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
 
 > [!IMPORTANT]
 > Each client works independently. If one client fails, the others continue to

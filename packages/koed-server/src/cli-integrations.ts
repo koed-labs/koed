@@ -4,13 +4,7 @@ import { withCliService } from "./cli-service-loader.js";
 
 export type IntegrationOperation = "setup" | "check" | "repair" | "remove";
 export interface IntegrationOptions {
-  client:
-    | "core"
-    | "codex"
-    | "claude"
-    | "pi"
-    | "antigravity"
-    | "antigravity-app";
+  client: "core" | "codex" | "claude" | "pi" | "antigravity";
   json?: boolean;
   withMemoryGuidance?: boolean;
   withoutMemoryGuidance?: boolean;
@@ -43,8 +37,8 @@ export const registerIntegrationCommands = (
     group.action(() => group.outputHelp());
     const clients: IntegrationOptions["client"][] =
       operation === "setup"
-        ? ["core", "codex", "claude", "pi", "antigravity", "antigravity-app"]
-        : ["codex", "claude", "pi", "antigravity", "antigravity-app"];
+        ? ["core", "codex", "claude", "pi", "antigravity"]
+        : ["codex", "claude", "pi", "antigravity"];
     for (const client of clients) {
       const command = group
         .command(client)
@@ -77,10 +71,7 @@ export const registerIntegrationCommands = (
           "--background-recall",
           "Opt in to 500 ms background recall for main-Conversation MCP calls"
         );
-      if (
-        operation === "setup" &&
-        (client === "antigravity" || client === "antigravity-app")
-      )
+      if (operation === "setup" && client === "antigravity")
         command
           .option(
             "--import-history",
@@ -104,7 +95,7 @@ export const registerIntegrationCommands = (
         command
           .option(
             "--memory-model-profile",
-            "Use a private Antigravity CLI profile for Koed Memory Models"
+            "Use a private Antigravity profile for Koed Memory Models"
           )
           .option(
             "--without-memory-model-profile",

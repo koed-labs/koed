@@ -30,10 +30,12 @@ export {
   checkAntigravityIntegration,
   assertAntigravityMemoryProfile,
   configureAntigravityMemoryProfile,
+  discoverConnectedAntigravityInstallations,
   readAntigravityMemoryProfileHome,
   readAntigravityCaptureRegistration,
   removeAntigravity,
-  setupAntigravity
+  setupAntigravity,
+  setupAntigravityProduct
 } from "./antigravity-integration.js";
 export { removeClaude, setupClaude } from "./claude-setup.js";
 export { withFileLock } from "./file-lock.js";

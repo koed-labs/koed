@@ -36,6 +36,7 @@ import {
   decryptEnvelopeToUtf8,
   fetchBoundedJsonObject,
   findAntigravitySourceAdapter,
+  isAntigravityLiveSource,
   inspectDeviceIdentityAtKoedHome,
   parseConversationSourceReplicationSegmentEnvelope,
   parseSignedConversationSourceClosureManifest,
@@ -146,12 +147,7 @@ const antigravityLiveReplicaAdapter = (
   const source = findAntigravitySourceAdapter(artifact.sourceKind);
   if (!source) return undefined;
   assertSupportedAiClientSourceAdapter(artifact);
-  if (
-    artifact.sourceComponentId !== "main" ||
-    artifact.sourceComponentRole !== "primary" ||
-    artifact.journalStartOffset !== artifact.liveStartOffset ||
-    artifact.journalStartLine !== artifact.liveStartLine
-  )
+  if (!isAntigravityLiveSource(artifact))
     throw new SourceReplicationError(
       "SourceReplicationAntigravityHistoryUnavailable",
       "Local Antigravity Historical Import is not a hosted source grant",

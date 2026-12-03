@@ -18,6 +18,7 @@ import {
   conversationSourceRewriteGenerationId,
   captureResumeRewriteSourceKind,
   findAntigravitySourceAdapter,
+  isAntigravityLiveSource,
   antigravityCaptureScopeSchema,
   antigravityCaptureScopeRewriteDigest,
   antigravitySourceIdentity,
@@ -409,10 +410,14 @@ const assertSignedSegmentMetadata = (input: {
 const schedulesPersonalReplication = (row: ArtifactRow): boolean =>
   row.replica_role === "origin_local" &&
   (!findAntigravitySourceAdapter(row.source_kind) ||
-    (row.source_component_id === "main" &&
-      row.source_component_role === "primary" &&
-      Number(row.journal_start_offset) === Number(row.live_start_offset) &&
-      row.journal_start_line === row.live_start_line));
+    isAntigravityLiveSource({
+      sourceComponentId: row.source_component_id,
+      sourceComponentRole: row.source_component_role,
+      journalStartOffset: Number(row.journal_start_offset),
+      liveStartOffset: Number(row.live_start_offset),
+      journalStartLine: row.journal_start_line,
+      liveStartLine: row.live_start_line
+    }));
 
 const mapArtifact = (row: ArtifactRow): ConversationSourceArtifactRecord => ({
   id: row.id,
@@ -1629,8 +1634,21 @@ export const createConversationSourceJournalRepository = (
               manifest.sourceGenerationId === parent.source_generation_id;
           }
         }
-        const adjacentResume =
-          changedScope || separatesLocalHistory || resumesCompletedFrontier;
+        // Each transition declares the existing frontier it is authorized to
+        // reuse. Ordinary gap resumes cannot reuse it.
+        const transition = changedScope
+          ? "scope-change"
+          : separatesLocalHistory
+            ? "separate-history"
+            : resumesCompletedFrontier
+              ? "completed-turn"
+              : captureResume
+                ? "gap"
+                : "rewrite";
+        const allowsAdjacent =
+          transition === "scope-change" ||
+          transition === "separate-history" ||
+          transition === "completed-turn";
         if (
           parent.source_kind !== (resumeSourceKind ?? "codex") ||
           parent.source_component_role !== "primary" ||
@@ -1653,7 +1671,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
               offsetRewound ||
-              (!adjacentResume && offsetAdjacent) ||
+              (!allowsAdjacent && offsetAdjacent) ||
               rewrite.redactedSourceLabel !== undefined
             : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
           !Number.isSafeInteger(rewrite.journalStartLine) ||
@@ -1661,7 +1679,7 @@ export const createConversationSourceJournalRepository = (
           (captureResume
             ? rewrite.journalStartLine !== rewrite.liveStartLine ||
               lineRewound ||
-              (!adjacentResume && lineAdjacent)
+              (!allowsAdjacent && lineAdjacent)
             : rewrite.journalStartLine >= rewrite.liveStartLine) ||
           !Number.isSafeInteger(rewrite.liveStartOffset) ||
           rewrite.liveStartOffset <= 0 ||
@@ -1690,29 +1708,32 @@ export const createConversationSourceJournalRepository = (
             "conversation_source_rewrite_invalid"
           );
         }
-        const cursor = await client.query<{
-          source_offset: string;
-          source_line: number;
-        }>(
-          "select source_offset, source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
-          [parent.id]
-        );
-        if (
-          ((!captureResume || adjacentResume) &&
-            Number(
-              cursor.rows[0]?.source_offset ??
-                (changedScope || separatesLocalHistory
-                  ? parent.live_start_offset
-                  : NaN)
-            ) !== parentOffset) ||
-          (resumesCompletedFrontier &&
-            cursor.rows[0]?.source_line !== parentLine)
-        )
-          throw statusError(
-            "Conversation source canonical capture is incomplete",
-            409,
-            "conversation_source_rewrite_capture_incomplete"
+        if (transition !== "gap") {
+          const {
+            rows: [cursor]
+          } = await client.query<{
+            source_offset: string;
+            source_line: number;
+          }>(
+            "select source_offset, source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
+            [parent.id]
           );
+          const offset =
+            cursor?.source_offset ??
+            (transition === "scope-change" || transition === "separate-history"
+              ? parent.live_start_offset
+              : NaN);
+          if (
+            Number(offset) !== parentOffset ||
+            (transition === "completed-turn" &&
+              cursor?.source_line !== parentLine)
+          )
+            throw statusError(
+              "Conversation source canonical capture is incomplete",
+              409,
+              "conversation_source_rewrite_capture_incomplete"
+            );
+        }
       }
       const existing = await client.query<ArtifactRow>(
         `select ${ARTIFACT_COLUMNS}

@@ -31,7 +31,10 @@ import {
   recordAntigravityCapture
 } from "../src/antigravity-capture-signals.js";
 import * as antigravitySessionList from "../src/antigravity-session-list.js";
-import { captureAntigravityTranscript } from "../src/antigravity-transcript-capture.js";
+import {
+  captureAntigravityTranscript,
+  registerAntigravityRecallSource
+} from "../src/antigravity-transcript-capture.js";
 import { startAntigravityTranscriptWatcher } from "../src/antigravity-transcript-watcher.js";
 import {
   observeAntigravityTurn,
@@ -316,8 +319,8 @@ const createFixture = async (surface: "cli" | "app") => {
     sourceEndOffset?: number,
     turn?: AntigravityObservedTurn,
     registerOnly?: () => boolean
-  ) =>
-    captureAntigravityTranscript({
+  ) => {
+    const input = {
       client: client as unknown as MemoryApiClient,
       home,
       koedHome,
@@ -326,9 +329,15 @@ const createFixture = async (surface: "cli" | "app") => {
       surface,
       observedTurn: turn ?? (await observeTurn(file, sourceEndOffset)),
       readConsent: () => (capture.connected ? capture.consent : null),
-      historyAuthorized: () => capture.historyAuthorized,
-      registerOnly
-    });
+      historyAuthorized: () => capture.historyAuthorized
+    };
+    return registerOnly
+      ? registerAntigravityRecallSource({
+          ...input,
+          stillObserved: registerOnly
+        })
+      : captureAntigravityTranscript(input);
+  };
   const retained = () =>
     [...journal.values()]
       .flat()
@@ -373,6 +382,61 @@ const createFixture = async (surface: "cli" | "app") => {
 describe.skipIf(process.platform === "win32")(
   "first-turn Antigravity Recall",
   () => {
+    it("continues Capture after a permanently oversized native record", () =>
+      fixture(async ({ file, home, cwd, client, retained }) => {
+        const oversized =
+          line({ index: 0, seconds: 1, text: "test request" }) +
+          line({
+            index: 1,
+            seconds: 1,
+            text: "x".repeat(4 * 1024 * 1024),
+            assistant: true
+          });
+        const next = line({
+          index: 2,
+          seconds: 2,
+          text: "next authorized record"
+        });
+        const koedHome = path.join(home, "koed-oversized-runtime");
+        await writeFile(file, oversized);
+        const stop = {
+          conversationId: externalSessionId,
+          cwd,
+          workspacePaths: [cwd],
+          transcriptPath: await realpath(file),
+          hookEventName: "Stop",
+          fullyIdle: true
+        };
+        expect(await recordObservedStop(koedHome, home, 1, stop, "app")).toBe(
+          true
+        );
+        await appendFile(file, next);
+        expect(await recordObservedStop(koedHome, home, 1, stop, "app")).toBe(
+          true
+        );
+        const onError = vi.fn();
+        const watcher = await startAntigravityTranscriptWatcher({
+          client: client as unknown as MemoryApiClient,
+          executablePath: "/unused/app",
+          koedHome,
+          home,
+          env: {},
+          surface: "app",
+          readConsent: () => ({ revision: 1, updatedAt: consentAt }),
+          onError
+        });
+        try {
+          for (let iteration = 0; iteration < 5; iteration++)
+            await watcher.scanNow();
+          expect(retained()).toBe(next);
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            "antigravity_transcript_record_too_large"
+          );
+        } finally {
+          await watcher.stop();
+        }
+      }, "app"));
+
     it.each(["app", "cli"] as const)(
       "registers a %s Conversation without retaining its unfinished turn",
       (surface) =>

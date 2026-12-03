@@ -516,8 +516,75 @@ describe("privacy materialization service", () => {
             records.map((record) => JSON.stringify(record)).join("\n") + "\n"
           )
         });
-        context.setSegments([segment]);
-        context.setTargets([{ ...targetFor(segment), ...adapter }]);
+        const keys = generateConversationSourceReplicationOriginKeyPair();
+        const logicalSourceId = randomUUID();
+        const closureHash = "a".repeat(64);
+        context.getSourceArtifact.mockResolvedValue({
+          ...adapter,
+          id: sourceArtifactId,
+          logicalSourceId,
+          sourceGenerationId: generationId,
+          originKeyId: keys.originKeyId,
+          originPublicKey: keys.publicKeyBase64url,
+          closureHash,
+          lifecycle: "finalized",
+          journalStartOffset: 0,
+          journalStartLine: 0,
+          liveStartOffset: 0,
+          liveStartLine: 0,
+          sessionId: randomUUID(),
+          externalSessionId: randomUUID(),
+          sourceFingerprint: "e".repeat(64)
+        } as ConversationSourceArtifactRecord);
+        const signed = signConversationSourceReplicationManifest(
+          {
+            protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+            sourceComponentSchemaVersion: 1,
+            sourceComponentId: "main",
+            sourceComponentRole: "primary",
+            parentSourceComponentId: null,
+            contentFraming: "jsonl",
+            logicalSourceId,
+            sourceGenerationId: generationId,
+            originKeyId: keys.originKeyId,
+            segmentIndex: 0,
+            startByteCursor: 0,
+            endByteCursor: segment.sourceEndOffset,
+            startItemCursor: 0,
+            endItemCursor: segment.sourceEndLine,
+            previousContentDigest: null,
+            plaintextDigest: segment.plaintextDigest,
+            sourceFormat: adapter.artifactFormat,
+            adapterVersion: adapter.sourceAdapterVersion,
+            sourceCreatedAt: createdAt,
+            priorGenerationClosure: null,
+            antigravityCompletedTurn: {
+              startOffset: 0,
+              endOffset: segment.sourceEndOffset,
+              digest: segment.plaintextDigest
+            }
+          },
+          keys.privateKey
+        );
+        const signedSegment = {
+          ...segment,
+          signedManifest: { ...signed.manifest },
+          originSignature: signed.signature,
+          manifestDigest: calculateConversationSourceReplicationManifestDigest(
+            signed.manifest
+          ),
+          contentDigest:
+            calculateConversationSourceReplicationContentDigest(signed)
+        };
+        context.setSegments([signedSegment]);
+        context.setTargets([
+          {
+            ...targetFor(signedSegment),
+            ...adapter,
+            sourceClosureHash: closureHash,
+            needsCompletedTurnProof: true
+          }
+        ]);
         expect(await context.service.processOnce()).toEqual({
           materialized: 1,
           ready: 0,
@@ -552,7 +619,13 @@ describe("privacy materialization service", () => {
                     actor: "assistant",
                     createdAt,
                     text: "A visible reply."
-                  }) + "\n"
+                  }) +
+                  "\n" +
+                  JSON.stringify({
+                    type: antigravityTurnCompletionEvent,
+                    role: "system"
+                  }) +
+                  "\n"
               })
             ]
           })

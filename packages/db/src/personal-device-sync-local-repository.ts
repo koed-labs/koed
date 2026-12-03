@@ -665,8 +665,7 @@ export const createPersonalDeviceSyncLocalRepository = (
         and (
           exists (select 1 from conversation_items ci where ci.session_id=s.id
             and ci.personal_deleted_at is null
-            and ci.source_transport <> 'historical_import'
-            and (${pdsCompletionSql})
+            and (${pdsEligibleCompletionSql})
             and not exists (select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))
           or exists (select 1 from pds_session_closures c where c.group_id=g.id
             and c.source_session_id=s.id and c.state='ready'
@@ -2638,7 +2637,7 @@ export const createPersonalDeviceSyncLocalRepository = (
           and not exists(select 1 from pds_logical_replicas r where r.local_session_id=s.id)
           and not exists(select 1 from pds_session_closures c where c.source_session_id=s.id and c.publication_kind='closed')
           and exists(select 1 from conversation_items ci where ci.session_id=s.id and ci.personal_deleted_at is null
-            and (${pdsCompletionSql}) and not exists(select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))`,
+            and (${pdsEligibleCompletionSql}) and not exists(select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))`,
         [row.id, input.userId]
       )
     ]);
@@ -2714,6 +2713,8 @@ const pdsCompletionSql = `
   or (ci.source_adapter_version='codex-app-server-conversation-v1' and ci.source_event_type='turn/completed')
   or (ci.source_adapter_version='claude-code-hook-signal-v1' and ci.source_event_type='turn_completed')
   or ${antigravityTurnCompletionSql("ci")}`;
+
+const pdsEligibleCompletionSql = `ci.source_transport <> 'historical_import' and (${pdsCompletionSql})`;
 
 const pdsItemCompletesTurn = (item: {
   raw_json: unknown;
@@ -2886,11 +2887,16 @@ async function publishPdsSource(
     }>(
       `select id,external_item_id,event_time,observed_at,raw_json,raw_text,
                 source_kind,source_adapter_version,source_record_type,source_event_type,metadata
-         from conversation_items where owner_user_id=$1 and session_id=$2
+         from conversation_items ci where owner_user_id=$1 and session_id=$2
            and visibility='personal' and personal_deleted_at is null
-           and (not $3::boolean or source_transport <> 'historical_import')
+           and (not $3::boolean or source_transport <> 'historical_import' or exists (
+             select 1 from pds_source_item_mappings mapping
+             join pds_session_closures closure on closure.id=mapping.closure_id
+             where mapping.conversation_item_id=ci.id
+               and closure.group_id=$4 and closure.source_session_id=$2
+           ))
          order by source_sequence asc nulls last, observed_at asc, id asc for update`,
-      [input.userId, input.sessionId, checkpointMode]
+      [input.userId, input.sessionId, checkpointMode, groupRow.id]
     );
     if (checkpointMode && !items.rowCount) {
       await client.query("commit");

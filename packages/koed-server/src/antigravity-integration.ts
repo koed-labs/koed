@@ -15,6 +15,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
 import { z } from "zod";
+import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
 import { resolveExecutablePath } from "./ai-client-registry.js";
 import {
   resolveKoedAppRuntime,
@@ -26,6 +27,7 @@ import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 
 const integrationKey = "koed";
 type AntigravitySurface = "cli" | "app";
+const surfaces = ["cli", "app"] as const;
 const hookKey = (surface: AntigravitySurface) =>
   surface === "app" ? "koed-app" : integrationKey;
 const surfaceLabel = (surface: AntigravitySurface) =>
@@ -429,6 +431,13 @@ type AntigravityIntegrationResult = {
 export const checkAntigravityIntegration = (
   koedHome: string,
   surface: AntigravitySurface = "cli"
+): AntigravityIntegrationResult =>
+  checkAntigravityRegistration(koedHome, surface, true);
+
+const checkAntigravityRegistration = (
+  koedHome: string,
+  surface: AntigravitySurface,
+  requireExecutable: boolean
 ): AntigravityIntegrationResult => {
   const registration = readAntigravityCaptureRegistration(koedHome, surface);
   const label = surfaceLabel(surface);
@@ -461,7 +470,7 @@ export const checkAntigravityIntegration = (
     ) &&
     !!activeRegistration &&
     [
-      registration.executablePath,
+      ...(requireExecutable ? [registration.executablePath] : []),
       registration.node,
       activeRegistration.node,
       activeRegistration.mcp,
@@ -573,7 +582,11 @@ export const detectAntigravityApp = (
 export const setupAntigravity = async (
   environment: NodeJS.ProcessEnv = process.env,
   desktopRuntimeCapability?: DesktopRuntimeCapability,
-  surface: AntigravitySurface = "cli"
+  surface: AntigravitySurface = "cli",
+  discovery?: {
+    existing: Registration;
+    stillAuthorized: () => boolean;
+  }
 ) => {
   const paths = resolveKoedServerPaths(environment);
   const { home, search, executablePath } = antigravityExecutable(
@@ -601,8 +614,13 @@ export const setupAntigravity = async (
       (major === 1 && (minor! < 5 || (minor === 5 && patch! < 21))))
   )
     throw new Error("Antigravity CLI 1.5.21 or newer is required.");
-  const runtime =
-    resolveKoedAppRuntimeExecution() === "packaged"
+  if (discovery && discovery.existing.home !== home)
+    throw new Error(
+      "Antigravity discovery resolved a different local profile."
+    );
+  const runtime = discovery
+    ? { mcpCli: discovery.existing.mcp, captureHook: discovery.existing.hook }
+    : resolveKoedAppRuntimeExecution() === "packaged"
       ? await resolveVerifiedPackagedRuntime(
           paths,
           environment,
@@ -623,10 +641,12 @@ export const setupAntigravity = async (
     )
   )
     throw new Error("Build the Koed MCP Server and Capture Hook before setup.");
-  const node = resolveExecutablePath(
-    environment.MEMORY_NODE_COMMAND?.trim() || process.execPath,
-    search
-  );
+  const node =
+    discovery?.existing.node ??
+    resolveExecutablePath(
+      environment.MEMORY_NODE_COMMAND?.trim() || process.execPath,
+      search
+    );
   const registration = registrationSchema.parse({
     version: 1,
     koedHome: paths.koedHome,
@@ -638,7 +658,8 @@ export const setupAntigravity = async (
     invocationScopeHook: true,
     node,
     electronAsNode:
-      node === process.execPath && Boolean(process.versions.electron),
+      discovery?.existing.electronAsNode ??
+      (node === process.execPath && Boolean(process.versions.electron)),
     mcp: runtime.mcpCli,
     hook: runtime.captureHook
   });
@@ -647,6 +668,8 @@ export const setupAntigravity = async (
     realpath: false
   });
   try {
+    if (discovery && !discovery.stillAuthorized())
+      return { ok: false, koedHome: paths.koedHome };
     const stored = readSnapshot(registrationPath(paths.koedHome, surface));
     const previous = registrationFrom(stored, paths.koedHome, surface);
     const sibling = readAntigravityCaptureRegistration(
@@ -694,6 +717,95 @@ export const setupAntigravity = async (
     unlock();
   }
   return checkAntigravityIntegration(paths.koedHome, surface);
+};
+
+export const checkAntigravityProductIntegration = (
+  koedHome: string
+): AntigravityIntegrationResult =>
+  surfaces
+    .map((surface) => checkAntigravityIntegration(koedHome, surface))
+    .find((result) => result.ok) ?? {
+    ok: false,
+    koedHome,
+    error: "Antigravity is not configured for this Koed home."
+  };
+
+/** A single explicit connect can configure either or both native installations. */
+export const setupAntigravityProduct = async (
+  environment: NodeJS.ProcessEnv,
+  capability?: DesktopRuntimeCapability
+): Promise<AntigravityIntegrationResult> => {
+  const { koedHome } = resolveKoedServerPaths(environment);
+  const installed = surfaces.filter((surface) =>
+    surface === "cli"
+      ? detectAntigravityCli(environment)
+      : detectAntigravityApp(environment)
+  );
+  if (!installed.length)
+    return { ok: false, koedHome, error: "Antigravity is not installed." };
+  let failure: unknown;
+  for (const surface of installed) {
+    try {
+      const result = await setupAntigravity(environment, capability, surface);
+      if (!result.ok)
+        failure ??= new Error(result.error ?? "Antigravity setup failed.");
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  const verified = checkAntigravityProductIntegration(koedHome);
+  if (verified.ok) return verified;
+  return {
+    ...verified,
+    error: failure instanceof Error ? failure.message : verified.error
+  };
+};
+
+/** Discover additional installations only under explicit product-level consent. */
+export const discoverConnectedAntigravityInstallations = async (
+  environment: NodeJS.ProcessEnv,
+  onError: () => void
+): Promise<boolean> => {
+  const { koedHome } = resolveKoedServerPaths(environment);
+  const connection = () =>
+    readAiClientConnections(koedHome)?.clients.antigravity;
+  const initial = connection();
+  if (!initial?.connected || !initial.antigravityUnified) return false;
+  const stillAuthorized = () => {
+    const current = connection();
+    return (
+      current?.connected === true &&
+      current.antigravityUnified === true &&
+      current.revision === initial.revision
+    );
+  };
+  let added = false;
+  for (const surface of surfaces) {
+    try {
+      if (!stillAuthorized()) break;
+      if (readAntigravityCaptureRegistration(koedHome, surface)) continue;
+      const sibling = otherSurface(surface);
+      const existing = readAntigravityCaptureRegistration(koedHome, sibling);
+      if (
+        !existing ||
+        !checkAntigravityRegistration(koedHome, sibling, false).ok
+      )
+        continue;
+      const installed =
+        surface === "cli"
+          ? detectAntigravityCli(environment)
+          : detectAntigravityApp(environment);
+      if (!installed) continue;
+      const result = await setupAntigravity(environment, undefined, surface, {
+        existing,
+        stillAuthorized
+      });
+      added ||= result.ok;
+    } catch {
+      onError();
+    }
+  }
+  return added;
 };
 
 export const removeAntigravity = (
@@ -751,4 +863,25 @@ export const removeAntigravity = (
     unlock();
   }
   return { ok: true, koedHome };
+};
+
+export const removeAntigravityProduct = (koedHome: string) => {
+  let failure: unknown;
+  for (const surface of surfaces) {
+    try {
+      removeAntigravity(koedHome, surface);
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  return failure
+    ? {
+        ok: false,
+        koedHome,
+        error:
+          failure instanceof Error
+            ? failure.message
+            : "Could not remove Antigravity."
+      }
+    : { ok: true, koedHome };
 };

@@ -82,6 +82,19 @@ export const findAntigravitySourceAdapter = (sourceKind: unknown) =>
     (adapter) => adapter.sourceKind === sourceKind
   );
 
+export const isAntigravityLiveSource = (source: {
+  sourceComponentId: string;
+  sourceComponentRole: string;
+  journalStartOffset: number;
+  journalStartLine: number;
+  liveStartOffset: number;
+  liveStartLine: number;
+}): boolean =>
+  source.sourceComponentId === "main" &&
+  source.sourceComponentRole === "primary" &&
+  source.journalStartOffset === source.liveStartOffset &&
+  source.journalStartLine === source.liveStartLine;
+
 export const aiClientSourceAdapterRegistry = Object.freeze([
   Object.freeze({
     sourceKind: "codex",

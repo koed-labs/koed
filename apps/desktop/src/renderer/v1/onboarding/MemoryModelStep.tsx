@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { AppWindow, Brain, Cpu } from "lucide-react";
 import {
   Select,
@@ -8,6 +8,8 @@ import {
   SelectValue
 } from "@koed-labs/ui";
 import { useMemoryModel } from "../use-memory-model.js";
+import { ConfirmAction } from "../settings-controls.js";
+import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { Arrow } from "./ClientSetup.js";
 import type { ClientId } from "./model.js";
 import "./memory-model-step.css";
@@ -16,19 +18,67 @@ const icons = { "AI Client": AppWindow, Model: Cpu, Reasoning: Brain };
 export function MemoryModelStep({
   portalContainer,
   connected,
+  statusStore,
   onBack,
   onContinue
 }: {
   portalContainer: RefObject<HTMLElement | null>;
   connected: readonly ClientId[];
+  statusStore: DesktopStatusStore;
   onBack: () => void;
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(
-    api,
-    connected.filter((id) => id !== "antigravity-app")
-  );
+  const picker = useMemoryModel(api, connected);
+  const [confirming, setConfirming] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState<string>();
+  const [loginCommand, setLoginCommand] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  const offerPrivateProfile =
+    connected.includes("antigravity") &&
+    !picker.refreshing &&
+    !picker.fields[0]?.options.some((option) => option.label === "Antigravity");
+  const setupProfile = async () => {
+    setConfirming(false);
+    setProfileBusy(true);
+    setProfileError(undefined);
+    try {
+      const result = await statusStore.run<{
+        ok: boolean;
+        loginCommand?: string;
+      }>("enable_antigravity_memory_profile", { operatorConsented: true });
+      if (!result.ok || !result.loginCommand)
+        throw new Error("Could not set up the private Antigravity profile.");
+      setLoginCommand(result.loginCommand);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+  const checkProfile = async () => {
+    setProfileBusy(true);
+    setProfileError(undefined);
+    try {
+      await statusStore.run("check_antigravity");
+      picker.reread();
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+  const copyLogin = async () => {
+    const clipboard = window.koedDesktop?.clipboard;
+    if (!loginCommand || !clipboard) return;
+    try {
+      await clipboard.writeText(loginCommand);
+      setCopied(true);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : String(error));
+    }
+  };
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
@@ -118,6 +168,54 @@ export function MemoryModelStep({
             </div>
           </div>
         </div>
+      )}
+      {offerPrivateProfile && (
+        <div className="lp-client-actions">
+          {loginCommand ? (
+            <>
+              <button
+                type="button"
+                className="lp-text-button"
+                onClick={() => void copyLogin()}
+              >
+                {copied
+                  ? "Login command copied"
+                  : "Copy Antigravity login command"}
+              </button>
+              <button
+                type="button"
+                className="lp-text-button"
+                disabled={profileBusy}
+                onClick={() => void checkProfile()}
+              >
+                Check Antigravity
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="lp-text-button"
+              disabled={profileBusy}
+              onClick={() => setConfirming(true)}
+            >
+              Set up private Antigravity profile
+            </button>
+          )}
+        </div>
+      )}
+      {confirming && (
+        <ConfirmAction
+          title="Use a private Antigravity Memory Model profile?"
+          label="Use private profile"
+          description="Sign in to this profile separately. Your existing Antigravity settings and Capture will stay unchanged."
+          close={() => setConfirming(false)}
+          confirm={() => void setupProfile()}
+        />
+      )}
+      {profileError && (
+        <p className="lp-error" role="alert">
+          {profileError}
+        </p>
       )}
       {picker.error && (
         <p className="lp-error" role="alert">

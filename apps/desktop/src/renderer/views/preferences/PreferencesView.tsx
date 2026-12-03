@@ -43,6 +43,7 @@ import { EmbeddingStateDetails } from "./EmbeddingStateDetails.js";
 import { LocalAiClientSettingsSection } from "./LocalAiClientSettingsSection.js";
 import { CliInstallSettingsSection } from "./CliInstallSettingsSection.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { antigravityIntegrationStatus } from "../../v1/onboarding/model.js";
 import "../ai-client-card.css";
 import "./preferences.css";
 import "./general-preferences.css";
@@ -635,12 +636,7 @@ function AiClientsSection({
   );
 }
 
-type PreferenceClientId =
-  | "codex"
-  | "claude"
-  | "pi"
-  | "antigravity"
-  | "antigravity-app";
+type PreferenceClientId = "codex" | "claude" | "pi" | "antigravity";
 
 const preferenceClients: readonly {
   id: PreferenceClientId;
@@ -649,8 +645,7 @@ const preferenceClients: readonly {
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity CLI" },
-  { id: "antigravity-app", label: "Antigravity App" }
+  { id: "antigravity", label: "Antigravity" }
 ];
 
 const flatClientStatus = (
@@ -661,8 +656,8 @@ const flatClientStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : id === "antigravity-app"
-        ? status?.antigravityApp
+      : id === "antigravity"
+        ? antigravityIntegrationStatus(status)
         : status?.[id];
 
 function AiClientIntegrationsSection({
@@ -693,7 +688,6 @@ function AiClientIntegrationsSection({
       | "check_claude"
       | "check_pi"
       | "check_antigravity"
-      | "check_antigravity-app"
       | IntegrationMutationCommand
   ) => {
     setActionError(null);
@@ -772,8 +766,8 @@ function AiClientIntegrationsSection({
         {preferenceClients.map(({ id, label }) => {
           const readiness = status?.aiClients?.[id];
           const detected =
-            id === "antigravity-app"
-              ? status?.antigravityApp?.detected === true
+            id === "antigravity"
+              ? antigravityIntegrationStatus(status)?.detected === true
               : readiness?.installed.state === "healthy";
           const flat = flatClientStatus(id, status);
           const profileState = flat?.state ?? "not_configured";

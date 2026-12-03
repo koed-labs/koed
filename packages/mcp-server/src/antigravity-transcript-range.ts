@@ -10,6 +10,22 @@ import { z } from "zod";
 import { parseAntigravityTranscriptMessage } from "./antigravity-transcript.js";
 
 export const antigravityTranscriptBatchBytes = 4 * 1024 * 1024;
+export class AntigravityOversizedRecordError extends Error {
+  constructor() {
+    super("antigravity_transcript_record_too_large");
+  }
+}
+
+// Validate the whole signed range before persisting any individual batch.
+export const requireCapturableAntigravityTurn = (bytes: Buffer): void => {
+  for (let offset = 0; offset < bytes.length;) {
+    const newline = bytes.indexOf(10, offset);
+    const end = newline < 0 ? bytes.length : newline + 1;
+    if (end - offset > antigravityTranscriptBatchBytes)
+      throw new AntigravityOversizedRecordError();
+    offset = end;
+  }
+};
 export {
   antigravityObservedTurnSchema,
   antigravityTranscriptMaximumBytes,
@@ -291,7 +307,7 @@ export const readAntigravityTranscriptRange = async ({
     ? observedTurn.bytes.subarray(relativeOffset, relativeOffset + length)
     : await readBytes(file, position.offset, length);
   if (length === antigravityTranscriptBatchBytes && buffer.indexOf(10) < 0)
-    throw new Error("antigravity_transcript_record_too_large");
+    throw new AntigravityOversizedRecordError();
 
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let startOffset = 0;

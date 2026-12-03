@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  discoverConnectedAntigravityInstallations,
   readAntigravityCaptureRegistration,
   readAntigravityMemoryProfileHome
 } from "@koed-labs/server";
@@ -396,6 +397,7 @@ export interface LocalAiRuntimeServiceDependencies {
   startClaudeTranscriptWatcher: typeof startClaudeTranscriptWatcher;
   startPiTranscriptWatcher?: typeof startPiTranscriptWatcher;
   startAntigravityTranscriptWatcher?: typeof startAntigravityTranscriptWatcher;
+  discoverConnectedAntigravityInstallations?: typeof discoverConnectedAntigravityInstallations;
   createClaudeHistoricalProviderAdapter?: typeof createClaudeHistoricalProviderAdapter;
   createPiHistoricalProviderAdapter?: typeof createPiHistoricalProviderAdapter;
   createAntigravityHistoricalProviderAdapter?: typeof createAntigravityHistoricalProviderAdapter;
@@ -423,6 +425,7 @@ const defaultServiceDependencies: LocalAiRuntimeServiceDependencies = {
   startClaudeTranscriptWatcher,
   startPiTranscriptWatcher,
   startAntigravityTranscriptWatcher,
+  discoverConnectedAntigravityInstallations,
   createClaudeHistoricalProviderAdapter,
   createPiHistoricalProviderAdapter,
   createAntigravityHistoricalProviderAdapter,
@@ -706,12 +709,33 @@ export const startDefaultLocalAiRuntimeServices = async (
       }
     };
     // Koed reads an AI Client only while the User has connected it. Koed
-    // Server records connections when it checks integrations; follow that
+    // Server records explicit connections after setup; follow that
     // record so connecting or disconnecting takes effect without a restart.
     let antigravityConnectionRevision: number | undefined;
     let antigravityProfileState: "default" | "isolated" | "invalid" = "default";
+    let antigravityDiscoveryAfter = 0;
     const reconcileCaptures = async () => {
-      const connections = readAiClientConnections(koedHome);
+      let connections = readAiClientConnections(koedHome);
+      const antigravity = connections?.clients.antigravity;
+      let discovered = false;
+      if (
+        antigravity?.connected &&
+        antigravity.antigravityUnified &&
+        watcherEnabled["antigravity-app"] &&
+        (antigravity.revision !== antigravityConnectionRevision ||
+          antigravityDiscoveryAfter <= Date.now())
+      ) {
+        antigravityDiscoveryAfter = Date.now() + 20_000;
+        discovered =
+          (await dependencies.discoverConnectedAntigravityInstallations?.(
+            { ...environment, KOED_HOME: koedHome },
+            () =>
+              logger.warn(
+                "Could not verify a newly detected Antigravity installation"
+              )
+          )) ?? false;
+        connections = readAiClientConnections(koedHome);
+      }
       const revision = connections?.clients.antigravity?.revision;
       let profile: typeof antigravityProfileState;
       try {
@@ -722,6 +746,7 @@ export const startDefaultLocalAiRuntimeServices = async (
         profile = "invalid";
       }
       if (
+        discovered ||
         revision !== antigravityConnectionRevision ||
         profile !== antigravityProfileState
       ) {

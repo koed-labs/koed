@@ -29,10 +29,11 @@ import {
 } from "./encrypted-payload-repository.js";
 import type { ActorContext } from "./types.js";
 import {
-  activeAntigravityFrontierSql,
+  antigravityCompletedFrontierSql,
   teamSourceAdapterValues,
   teamSourcePublicationTargetSql,
-  teamSourceSetReadySql
+  teamSourceSetReadySql,
+  teamSourceLifecycleSql
 } from "./team-source-publication-frontier.js";
 import { workspaceSourceIsNotExcludedSql } from "./shared-memory-publication-authority-sql.js";
 
@@ -883,11 +884,12 @@ export const createPrivacyClassificationRepository = (
         and anchor.owner_user_id=source_grant.owner_user_id
         and anchor.session_id=source_grant.session_id
         and anchor.logical_source_id=source_grant.logical_source_id
-       left join lateral (${activeAntigravityFrontierSql}) stop on true
+       left join lateral (${antigravityCompletedFrontierSql}) stop on true
       where a.classifier_generation_id=$2 and a.classifier_hash=$3
         and a.effective_policy_hash=$4
         and a.status='ready' and a.invalidated_at is null
-        and (candidate.lifecycle='finalized' or (
+        and ${teamSourceLifecycleSql}
+        and (candidate.source_kind not in ('antigravity','antigravity-app') or (
           a.source_frontier_cursor<=stop.source_end_offset
           and a.source_segment_count<=stop.segment_index+1
         ))
