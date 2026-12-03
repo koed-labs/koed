@@ -53,6 +53,7 @@ type Modal =
       kind: "settings";
       projectId: string;
       page?: ProjectSettingsPage;
+      anchorId?: string;
       opener?: HTMLElement | undefined;
     }
   | {
@@ -518,6 +519,7 @@ export function useProjectManagement({
           projects={projects}
           projectId={modal.projectId}
           page={modal.page}
+          anchorId={modal.anchorId}
           opener={modal.opener}
           suggestions={suggestions}
           onClose={() => {
@@ -710,6 +712,14 @@ export function useProjectManagement({
     openMemberships: (target: ConversationManagementTarget) =>
       open({ kind: "membership", target }),
     openSettings: (projectId: string, opener?: HTMLElement) =>
-      open({ kind: "settings", projectId, opener })
+      open({ kind: "settings", projectId, opener }),
+    openAnchor: (projectId: string, anchorId: string, opener: HTMLElement) =>
+      open({
+        kind: "settings",
+        projectId,
+        page: "conversations",
+        anchorId,
+        opener
+      })
   };
 }

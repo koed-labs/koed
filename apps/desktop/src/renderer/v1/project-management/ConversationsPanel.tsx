@@ -410,7 +410,11 @@ export function RowMenu({
   );
 }
 
-/** A collapsible group of Conversations, closed until the User opens it. */
+const focusGroupToggle = (element: HTMLButtonElement | null) => {
+  element?.focus();
+};
+
+/** A collapsible group of Conversations. */
 function Group({
   id,
   icon,
@@ -419,6 +423,7 @@ function Group({
   detail,
   pending,
   open,
+  initialFocus,
   onToggle,
   actions,
   children
@@ -431,6 +436,7 @@ function Group({
   count: string;
   pending?: string | undefined;
   open: boolean;
+  initialFocus?: boolean;
   onToggle: () => void;
   actions?: ReactNode;
   children: ReactNode;
@@ -445,6 +451,7 @@ function Group({
         <button
           type="button"
           className="v1-pm-group-toggle"
+          ref={initialFocus ? focusGroupToggle : undefined}
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={onToggle}
@@ -472,6 +479,7 @@ function Group({
 
 export function ConversationsPanel({
   draft,
+  anchorId,
   busy,
   query,
   onQuery,
@@ -487,6 +495,7 @@ export function ConversationsPanel({
   onRule
 }: {
   draft: ProjectSettingsDraft;
+  anchorId?: string;
   busy: boolean;
   query: string;
   onQuery: (query: string) => void;
@@ -504,8 +513,12 @@ export function ConversationsPanel({
   /** Stage adding or removing a Folder or Git Anchor rule. */
   onRule: (sourceId: string, selected: boolean) => void;
 }) {
-  // Every group starts closed each time the page opens.
-  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
+  const anchorGroup = anchorId
+    ? draft.sources.find(({ inclusionId }) => inclusionId === anchorId)?.id
+    : undefined;
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(
+    () => new Set(anchorGroup ? [anchorGroup] : [])
+  );
   const bulkWarningId = useId();
   const toggle = (key: string) =>
     setOpenGroups((old) => {
@@ -709,6 +722,7 @@ export function ConversationsPanel({
               : undefined
         }
         open={isOpen(group.key)}
+        initialFocus={group.key === anchorGroup}
         onToggle={() => toggle(group.key)}
         actions={
           rule &&

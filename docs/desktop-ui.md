@@ -210,7 +210,7 @@ menu as the sidebar Project row. Use it to open Project settings or pin and
 unpin the Project. The Kin reacts to pointer movement and spins when dragged,
 as on Home. The **Summary** uses Project-wide evidence to describe the Project
 and show recent priorities. One newest-first list shows the Project's
-Conversations.
+Conversations and loads older rows as you scroll.
 Up to three recent rows open by default, and any captured Conversation can be
 expanded while its activity loads. Expanded rows show the corresponding
 Conversation summary. The row shows Recall status and activity time beside
@@ -220,12 +220,16 @@ processing.
 A **Memory Question** link opens the existing Recall activity detail for the
 recorded request. A Conversation with multiple recorded requests offers a
 newest-first chooser. A request appears on a row only when Koed has that
-Conversation's verified caller identity. In the Anchor map below the list,
-each Anchor lights an area of the floor. Shared Conversations sit in the
+Conversation's verified caller identity.
+
+**Anchors** starts collapsed and stays at the bottom of the Project page while
+the Conversation list scrolls. Select a Git Anchor or Folder chip to open
+Project settings focused on that Anchor. Expand the panel to see the coin
+map. Each Anchor lights an area of the floor. Shared Conversations sit in the
 overlap, and direct-only additions sit beneath the Project Kin. Older
-Conversations in large groups can appear as coin rolls. Drag a coin to throw
-it within its area, or select a coin, Anchor, or the Kin to inspect the
-membership and open a Conversation.
+Conversations in large groups can appear as coin rolls. Drag a coin to throw it
+within its area, or select a coin, Anchor, or the Kin to inspect the membership
+and open a Conversation.
 
 The Conversation page places the AI Client logo beside its title and the
 captured event count beneath it. It identifies its Project memberships, Git

@@ -10,6 +10,7 @@ import {
 } from "../../../project-management-validation-api.js";
 import { mergeProjectSources } from "../../../project-memory-ui.js";
 import { PersonalMemoryStore } from "../../state/personal-memory.js";
+import { ProjectAnchorChips } from "../project-page/ProjectAnchorChips.js";
 import { INFERRED_GIT_ANCHOR_CHECKS } from "./infer-git-anchor.js";
 import { useProjectManagement } from "./use-project-management.js";
 import { withLocalProjectKinItems } from "./project-kin-preferences.js";
@@ -173,6 +174,88 @@ function settingsScreen(
     }
   };
 }
+
+it("opens the exact Git or Folder Anchor in Project settings from its chip", async () => {
+  const f = createProjectManagementValidationApi();
+  const projectId = validationId(2);
+  const entry = f.projects.get(projectId)!;
+  const folder = f
+    .inventory()
+    .find(
+      (source) => source.folder?.normalizedPath === "/code/koed-voice"
+    )?.folder;
+  if (!folder) throw new Error("Expected a Folder in the fixture inventory");
+  await f.api.manageProject!({
+    action: "add_folder",
+    projectId,
+    expectedVersion: entry.meta.version,
+    folder: folder.reference
+  });
+  const rule = entry.rules.find(
+    (candidate) => candidate.target.kind === "folder"
+  )!;
+  rule.folderContext = folder;
+  const projects = mergeProjectSources(f.inventory(), []);
+  const project = projects.find(({ id }) => id === projectId)!;
+  const store = new PersonalMemoryStore(f.api);
+  function Screen() {
+    const management = useProjectManagement({
+      scopeKey: "project-anchor-chip-test",
+      api: f.api,
+      store,
+      projects,
+      onOrganized: () => {}
+    });
+    return (
+      <>
+        <ProjectAnchorChips
+          project={project}
+          onOpen={(anchorId, opener) =>
+            management.openAnchor(projectId, anchorId, opener)
+          }
+        />
+        {management.overlays}
+      </>
+    );
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const activeToggle = () =>
+    document.querySelector<HTMLElement>(
+      '.v1-pm-group-toggle[aria-expanded="true"]'
+    );
+  const close = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close Project settings"]'
+    );
+  try {
+    await act(async () => root.render(<Screen />));
+    const git = host.querySelector<HTMLButtonElement>(
+      'button[title="github.com/koed-labs/koed"]'
+    )!;
+    const folderChip = host.querySelector<HTMLButtonElement>(
+      'button[title="/code/koed-voice"]'
+    )!;
+    expect(git.textContent).toContain("Git Anchor");
+    expect(folderChip.textContent).toContain("Folder");
+    await act(async () => git.click());
+    expect(document.querySelector(".v1-pm-page-heading")?.textContent).toBe(
+      "Conversations"
+    );
+    expect(activeToggle()?.textContent).toContain("github.com/koed-labs/koed");
+    expect(document.activeElement).toBe(activeToggle());
+    await act(async () => close()!.click());
+    await act(async () => folderChip.click());
+    expect(activeToggle()?.textContent).toContain("/code/koed-voice");
+    expect(document.activeElement).toBe(activeToggle());
+    expect(
+      document.querySelectorAll('.v1-pm-group-toggle[aria-expanded="true"]')
+    ).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
 
 const conversationSearch = () =>
   document.querySelector<HTMLInputElement>(

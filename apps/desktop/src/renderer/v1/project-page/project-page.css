@@ -1,3 +1,14 @@
+.v1-project-layout {
+  --v1-project-content-width: 74rem;
+  --v1-project-content-padding: clamp(1rem, 3.5cqi, 2.5rem);
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
 .v1-project-page {
   --v1-project-wash: color-mix(in srgb, var(--v1-project-kin) 7%, var(--v1-bg));
   --v1-project-paper: color-mix(
@@ -20,9 +31,9 @@
 }
 
 .v1-project-page-main {
-  width: min(100%, 74rem);
+  width: min(100%, var(--v1-project-content-width));
   margin-inline: auto;
-  padding: clamp(1rem, 3.5cqi, 2.5rem);
+  padding: var(--v1-project-content-padding);
 }
 
 .v1-project-page :is(h1, h2, h3, p, dl, dd, ul) {
@@ -306,7 +317,6 @@
   background: var(--v1-surface);
 }
 
-.v1-project-page-pagination,
 .v1-project-page-notice {
   display: flex;
   align-items: center;
@@ -316,8 +326,8 @@
   color: var(--v1-muted);
 }
 
-.v1-project-page-pagination {
-  justify-content: flex-end;
+.v1-project-load-more {
+  margin-block-start: 0.35rem;
 }
 
 @container (max-width: 31rem) {

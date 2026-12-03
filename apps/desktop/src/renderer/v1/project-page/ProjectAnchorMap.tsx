@@ -251,17 +251,6 @@ export function ProjectAnchorMap({
   };
 
   const direct = stage.pouch;
-  const anchored = stage.total - direct.length - stage.unsorted.length;
-  const summary = [
-    plural(stage.total, "Conversation"),
-    stage.clusters.length > 0 &&
-      `${anchored} through ${plural(stage.clusters.length, "Anchor")}`,
-    direct.length > 0 && `${direct.length} added directly`,
-    stage.unsorted.length > 0 &&
-      `${stage.unsorted.length} without recorded placement`
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   // With an Anchor selected, the Kin looks at its area.
   const lookAt = selectedMagnet && layout.areas.get(selectedMagnet.id);
@@ -293,11 +282,7 @@ export function ProjectAnchorMap({
   // Drag the Kin sideways to spin it, as on Home.
   const kinSpin = useKinSpin();
   return (
-    <details className="v1-project-map" open onKeyDown={onKeyDown}>
-      <summary>
-        <span>Anchor map</span>
-        <span className="v1-project-page-meta">{summary}</span>
-      </summary>
+    <div className="v1-project-map" onKeyDown={onKeyDown}>
       <div
         className="v1-project-stage-scroll"
         ref={scrollRef}
@@ -534,7 +519,7 @@ export function ProjectAnchorMap({
           />
         )}
       </Card>
-    </details>
+    </div>
   );
 }
 

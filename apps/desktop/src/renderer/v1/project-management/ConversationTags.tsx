@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Badge, Button } from "@koed-labs/ui";
-import { Folder, GitFork } from "lucide-react";
 import { displayConversationTitle } from "@koed-labs/shared/conversation-title";
 import type { PersonalSourceContextState } from "@koed-labs/shared";
 import {
@@ -14,6 +13,7 @@ import { ConversationClientMark } from "../conversation/ConversationContent.js";
 import { conversationClient } from "../conversation/presentation.js";
 import { projectKinLook } from "../pixelkin/agent-kin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
+import { AnchorChip } from "./AnchorChip.js";
 import { sourceLabel } from "./source-label.js";
 import {
   projectErrorMessage,
@@ -135,30 +135,20 @@ export function ConversationTags({
           ))}
           {source && target && (
             <>
-              <button
-                type="button"
+              <AnchorChip
+                kind="git"
+                label={gitName ?? emptyLabel("git")}
                 onClick={() => onContext(target, "git")}
                 disabled={busy}
                 title={gitName ?? "Assign Git Anchor"}
-              >
-                <Badge variant="outline">
-                  <GitFork />
-                  <span>Git Anchor</span>
-                  {gitName ?? emptyLabel("git")}
-                </Badge>
-              </button>
-              <button
-                type="button"
+              />
+              <AnchorChip
+                kind="folder"
+                label={folderName ?? emptyLabel("folder")}
                 onClick={() => onContext(target, "folder")}
                 disabled={busy}
                 title={folderDescription ?? "Assign Folder"}
-              >
-                <Badge variant="outline">
-                  <Folder />
-                  <span>Folder</span>
-                  {folderName ?? emptyLabel("folder")}
-                </Badge>
-              </button>
+              />
             </>
           )}
           {error && (

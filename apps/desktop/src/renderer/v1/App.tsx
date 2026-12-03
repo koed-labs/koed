@@ -56,6 +56,7 @@ import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
 import { RecallActivityDetail } from "./RecallActivityDetail.js";
 import { ProjectPage } from "./project-page/ProjectPage.js";
+import { ProjectAnchorChips } from "./project-page/ProjectAnchorChips.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
 import { ConversationTags } from "./project-management/ConversationTags.js";
@@ -1359,6 +1360,21 @@ export function V1App({
                 active={route.kind === "project"}
                 revision={`${dataRevision}:${recallRefresh}`}
                 summaryCards={summaryCards}
+                anchorChips={
+                  <ProjectAnchorChips
+                    project={pageProject}
+                    onOpen={
+                      projectManagement.management
+                        ? (anchorId, opener) =>
+                            projectManagement.openAnchor(
+                              pageProject.id,
+                              anchorId,
+                              opener
+                            )
+                        : undefined
+                    }
+                  />
+                }
                 onOpenConversation={openProjectConversation}
                 onOpenQuestion={(id, opener) => {
                   if (scopeKey)

@@ -382,6 +382,12 @@ it("restores the Anchor floor, its read-only preview, and canonical Conversation
       />
     )
   );
+  expect(container.querySelector(".v1-project-floor")).toBeNull();
+  const anchors = container.querySelector<HTMLButtonElement>(
+    ".v1-project-anchors-disclosure"
+  )!;
+  await act(async () => anchors.click());
+  expect(anchors.getAttribute("aria-expanded")).toBe("true");
   const floor = container.querySelector(".v1-project-floor")!;
   expect(floor.querySelectorAll(".v1-project-glow")).toHaveLength(3);
   const coins = [
@@ -432,4 +438,128 @@ it("restores the Anchor floor, its read-only preview, and canonical Conversation
     );
   });
   expect(document.activeElement).toBe(sharedCoin);
+});
+
+it("appends Conversations at the scroll boundary and keeps per-batch Recall status", async () => {
+  const observed: Array<{
+    callback: IntersectionObserverCallback;
+    root?: Element | Document | null;
+    target?: Element;
+  }> = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      entry: (typeof observed)[number];
+      constructor(
+        callback: IntersectionObserverCallback,
+        options?: IntersectionObserverInit
+      ) {
+        this.entry = { callback, root: options?.root };
+        observed.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.target = target;
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.target = undefined;
+      }
+    }
+  );
+  try {
+    const conversations = Array.from({ length: 78 }, (_, index) => {
+      const sessionId = `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      return {
+        ...group.conversations[0]!,
+        key: `session:${sessionId}`,
+        aliases: [`session:${sessionId}`],
+        title: `Conversation ${index + 1}`,
+        sessionId,
+        route: { kind: "conversation", sessionId } as const
+      };
+    });
+    const expandedGroup = { ...group, conversations };
+    const loadConversationRecall = vi.fn<
+      NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+    >(async ({ sessionIds }) => ({
+      indexAvailable: true,
+      conversations: sessionIds.map((sessionId) => ({
+        ...activeRecall,
+        sessionId,
+        memoryQuestions: []
+      }))
+    }));
+    const api = { loadConversationRecall } as unknown as PersonalDesktopApi;
+    const render = async (isActive: boolean) => {
+      await act(async () =>
+        root.render(
+          <ProjectPage
+            project={project}
+            group={expandedGroup}
+            api={api}
+            active={isActive}
+            revision={1}
+            onOpenConversation={() => {}}
+            onOpenQuestion={() => {}}
+          />
+        )
+      );
+    };
+    const rows = () =>
+      container.querySelectorAll(".v1-project-conversation-list > li");
+    const fallback = () =>
+      container.querySelector<HTMLButtonElement>(".v1-project-load-more");
+    const showEnd = () =>
+      act(async () => {
+        const boundary = observed.find(({ target }) => target === fallback());
+        expect(boundary?.root).toBe(
+          container.querySelector(".v1-project-page")
+        );
+        boundary!.callback(
+          [
+            {
+              isIntersecting: true,
+              target: boundary!.target
+            } as IntersectionObserverEntry
+          ],
+          {} as IntersectionObserver
+        );
+      });
+
+    await render(true);
+    expect(rows()).toHaveLength(25);
+    const first = rows()[0];
+    expect(first?.textContent).toContain("Partly searchable");
+    await showEnd();
+    expect(rows()).toHaveLength(50);
+    await showEnd();
+    expect(rows()).toHaveLength(75);
+    expect(rows()[0]).toBe(first);
+    expect(rows()[51]?.textContent).toContain("Partly searchable");
+
+    await act(async () => fallback()?.click());
+    expect(rows()).toHaveLength(78);
+    expect(fallback()).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Conversation 76");
+    expect(
+      loadConversationRecall.mock.calls.map(
+        ([request]) => request.sessionIds.length
+      )
+    ).toEqual([25, 25, 25, 3]);
+    expect(
+      new Set(
+        loadConversationRecall.mock.calls.flatMap(
+          ([request]) => request.sessionIds
+        )
+      ).size
+    ).toBe(78);
+
+    await render(false);
+    await render(true);
+    expect(rows()).toHaveLength(78);
+    expect(rows()[0]).toBe(first);
+    expect(first?.textContent).toContain("Partly searchable");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

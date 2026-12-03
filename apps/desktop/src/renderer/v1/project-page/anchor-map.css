@@ -20,20 +20,7 @@
   --ring: var(--v1-accent);
   --v1-project-kin-glow: #93b84b;
   --v1-project-glow-core: rgb(255 255 255 / 0.1);
-  margin-top: 1.25rem;
   font-size: 13px;
-}
-
-.v1-project-map > summary {
-  display: list-item;
-  padding: 9px 2px;
-  cursor: pointer;
-  font-weight: 550;
-}
-
-.v1-project-map > summary .v1-project-page-meta {
-  margin-inline-start: 9px;
-  font-weight: 400;
 }
 
 .v1-project-map .v1-project-inspector {

@@ -72,6 +72,7 @@ export function ProjectSettingsDialog({
   projects,
   projectId,
   page = "general",
+  anchorId,
   opener,
   suggestions,
   onClose,
@@ -85,6 +86,7 @@ export function ProjectSettingsDialog({
   projects: readonly DesktopProject[];
   projectId: string;
   page?: ProjectSettingsPage;
+  anchorId?: string;
   opener?: HTMLElement | undefined;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };
@@ -480,6 +482,7 @@ export function ProjectSettingsDialog({
           {draft && !editError && panel === "conversations" && (
             <ConversationsPanel
               draft={draft}
+              anchorId={draft.project.id === projectId ? anchorId : undefined}
               busy={busy}
               query={query}
               onQuery={setQuery}

@@ -613,6 +613,9 @@ label.v1-pm-choice-row:hover {
   gap: 6px;
   margin-top: 8px;
 }
+.v1-pm-tags.v1-pm-project-anchor-chips {
+  margin-top: 0;
+}
 .v1-pm-tags > button {
   display: inline-flex;
   align-items: center;
