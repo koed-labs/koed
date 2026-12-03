@@ -1428,6 +1428,104 @@ describe("memory answer worker", () => {
     }
   );
 
+  it.each([
+    { budget: "evidence_tokens", evidence: "5000", prompt: "24000", extra: 0 },
+    { budget: "prompt_tokens", evidence: "12000", prompt: "9000", extra: 0 },
+    { budget: "evidence_tokens", evidence: "5000", prompt: "9000", extra: 42 }
+  ])(
+    "keeps the top follow-up window ahead of repeated evidence under $budget with $extra additional hits",
+    async ({ budget, evidence, prompt, extra }) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-search-priority-")
+      );
+      try {
+        const capture = path.join(directory, "observations.jsonl");
+        const earlier = completeSummary();
+        const window = eventWindow();
+        // These independent windows have no expansion target. Their omission
+        // details alone would crowd the best match out of the prompt.
+        const additional = Array.from({ length: extra }, (_, index) => ({
+          ...window,
+          sourceItems: [
+            {
+              ...window.sourceItems[1]!,
+              sourceId: `other-${index}`,
+              text: "Lower ranked full event. ".repeat(450)
+            }
+          ]
+        }));
+        await answerWithMemoryWorker(
+          {
+            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
+          },
+          {
+            evaluationController: { scriptedFirstPass: false },
+            responseDetail: "internal",
+            client: {
+              async search(input) {
+                return input.retrieval_stage === "score_scan"
+                  ? {
+                      retrieval: {
+                        stages: [
+                          {
+                            name: "leaf_search",
+                            countAboveThreshold: 2,
+                            maxAllowed: 2
+                          }
+                        ]
+                      }
+                    }
+                  : { hits: [window, earlier, ...additional] };
+              },
+              async expand() {
+                return {};
+              }
+            },
+            config: resolveMemoryAnswerWorkerTestConfig(directory, {
+              MEMORY_ANSWER_PROVIDER: "codex",
+              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
+              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
+              MEMORY_CODEX_APP_SERVER_BINARY:
+                writeFakeDynamicMemoryAnswerAppServer(directory, {
+                  mode: "partialStageNotFound",
+                  searchArguments: { limit: 2 + extra },
+                  requiredPromptSnippets: ["EXACT_SUMMARY_END"],
+                  captureToolResponsesPath: capture
+                })
+            })
+          }
+        );
+        const observation = JSON.parse(
+          fs.readFileSync(capture, "utf8").trim()
+        ) as {
+          hits: Array<{ item: { summaryText: string } }>;
+          state: { omittedSources: unknown[] };
+        };
+        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
+          window.sourceItems.map((item) => item.text)
+        );
+        if (extra) {
+          expect(observation.state).toMatchObject({
+            omittedSourceCount: extra + 1,
+            omittedSourcesTruncated: true
+          });
+          expect(observation.state.omittedSources).toHaveLength(2);
+        }
+        expect(observation.state.omittedSources).toContainEqual(
+          expect.objectContaining({
+            reason: budget,
+            source: expect.objectContaining({
+              source_id: earlier.sourceId
+            }) as unknown
+          })
+        );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("presents complete follow-up event windows without truncating the tool observation", async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "koed-event-tool-")
@@ -2797,8 +2895,8 @@ process.stdin.once("data", () => {
       const prompt = JSON.parse(
         fs.readFileSync(capture, "utf8").trim()
       ) as string;
-      expect(prompt).toContain('"source_id": "complete-summary"');
-      expect(prompt).toContain('"reason": "evidence_tokens"');
+      expect(prompt).toMatch(/"source_id":\s*"complete-summary"/);
+      expect(prompt).toMatch(/"reason":\s*"evidence_tokens"/);
       expect(prompt).not.toContain("EXACT_SUMMARY_END");
       expect(response.evidenceBundle?.evidence).toEqual([]);
       expect(response.localMemoryWorker.memoryStatus).toBe("insufficient");

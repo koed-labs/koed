@@ -37,6 +37,21 @@ const vector = (score: number) =>
     index === 0 ? score : index === 1 ? Math.sqrt(1 - score * score) : 0
   );
 
+interface QueryPlan {
+  "Subplan Name"?: string;
+  "Actual Loops": number;
+  Plans?: QueryPlan[];
+}
+
+function lineageEvaluations(plan: QueryPlan, name: string): number {
+  const loops =
+    plan["Subplan Name"] === `CTE ${name}` ? plan["Actual Loops"] : 0;
+  return (plan.Plans ?? []).reduce(
+    (total, child) => total + lineageEvaluations(child, name),
+    loops
+  );
+}
+
 describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
   let pool: pg.Pool;
   const fixtureOwners: string[] = [];
@@ -90,7 +105,8 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       const current = identity(randomUUID()),
         foreign = identity(randomUUID());
       const body =
-        "Complete authorized summary. " +
+        // A captured code discussion may quote both storage placeholders.
+        "Complete authorized summary. [koed encrypted embedding source] and [koed encrypted memory node] are examples. " +
         "Detailed retained context. ".repeat(180) +
         "End of complete summary.";
       vi.stubEnv("EMBEDDING_SERVICE_URL", "http://summary.fixture");
@@ -167,6 +183,11 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
           "memory_node",
           node.id
         ))!;
+        expect(source.text).toContain(body);
+        const queued = await repo.listSourcesNeedingEmbeddings(100);
+        expect(
+          queued.find((item) => item.sourceId === node.id)?.text
+        ).toContain(body);
         for (let index = 0; index < chunks; index++)
           await repo.upsertSourceEmbedding({
             source,
@@ -199,13 +220,33 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
           retrievalStage: "leaf_search",
           limit: 3
         });
+      const queries = vi.spyOn(pool, "query");
       const global = await search("global");
+      const calls: unknown[][] = queries.mock.calls;
+      queries.mockRestore();
+      // A per-chunk regression returns identical answers. Measure the work
+      // on the actual search SQL without depending on machine speed.
+      const [sql, parameters] =
+        calls.find(
+          ([text]) =>
+            typeof text === "string" && text.includes("as candidate_key")
+        ) ?? [];
+      if (typeof sql !== "string" || !Array.isArray(parameters))
+        throw new Error("Missing summary candidate query");
+      const explained = await pool.query<{
+        "QUERY PLAN": { Plan: QueryPlan }[];
+      }>(`explain (analyze, timing off, format json) ${sql}`, parameters);
+      const plan = explained.rows[0]!["QUERY PLAN"][0]!.Plan;
+      // Three eligible nodes share five chunks across both candidate pools.
+      expect(lineageEvaluations(plan, "selection_nodes")).toBe(3);
+      expect(lineageEvaluations(plan, "repo_nodes")).toBe(3);
       expect(global.results.map((result) => result.sourceId)).toEqual([
         first.id,
         second.id,
         third.id
       ]);
       expect(global.metadata).toMatchObject({
+        semanticRetrievalComplete: true,
         globalCandidateCount: 2,
         currentRepositoryCandidateCount: 1,
         hydrationCount: 3
@@ -225,6 +266,14 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       ).toEqual(new Set([0, 1, 2]));
       expect(global.results[0]!.observedReferences).toHaveLength(6);
       expect(global.results[0]!.sourceChunkIndex).toBe(0);
+      expect(global.results[0]!.provenance).toMatchObject({
+        project: { classification: "current", branch: "main" },
+        lineageSessionIds: [session.id]
+      });
+      expect(global.results[2]!.provenance).toMatchObject({
+        project: { classification: "other" },
+        lineageSessionIds: [foreignSession.id]
+      });
       const scan = await repo.searchMemoryNodes(actor, {
         query: "authorized summary",
         scope: "personal",
@@ -249,6 +298,20 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
         expect(scoped.metadata.hydrationCount).toBe(2);
         expect(scoped.results[0]!.observedReferences).toHaveLength(3);
       }
+      const defaultSession = await repo.searchMemoryNodes(actor, {
+        query: "authorized summary",
+        scope: "personal",
+        searchDomain: "session",
+        sessionId: session.id,
+        limit: 3
+      });
+      expect(defaultSession.results.map((result) => result.sourceId)).toEqual([
+        first.id,
+        second.id
+      ]);
+      expect(defaultSession.metadata.stages).toContainEqual(
+        expect.objectContaining({ name: "leaf_search", selectedCount: 2 })
+      );
       // A revised summary must not inherit matches from its old embedding chunks.
       await repo.updateLcmNodeSummary({
         nodeId: first.id,
@@ -291,6 +354,13 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       )!;
       expect(full.summaryRepresentation).toBe("complete_summary");
       expect(full.summaryText).toBe(body);
+      expect(full.provenance?.project).toMatchObject({
+        classification: "unknown",
+        branch: null
+      });
+      expect(full.provenance?.lineageSessionIds).toEqual(
+        expect.arrayContaining([session.id, foreignSession.id])
+      );
     }
   );
 });
