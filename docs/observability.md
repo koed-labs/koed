@@ -431,6 +431,25 @@ totals use usage observation time. The overview no longer computes or returns th
 unused `tokenTimeline` series. Ordinary overview reads require
 no content decryption after the scope projection exists.
 
+Project and Conversation pages use `POST /v1/personal/conversations/recall` for
+owner-scoped inspection of up to 50 Captured Sessions. Coverage counts distinct
+visible user and assistant messages linked to a current searchable Memory
+Event or completed LCM Summary, including indexed legacy messages. The
+computed freshness reflects the latest searchable source timestamp. Capture
+may be newer because of policy or pending work. Counts describe indexed
+evidence for the active local embedding model, and the endpoint reports when
+that model cannot be verified. The Conversation timeline reads a bounded
+page of Memory Events and completed LCM Summaries with captured source links.
+
+The read attaches up to ten recent Memory Questions per Conversation, from
+the owner's latest 500 eligible Personal Project-union questions. It opens
+the retained encrypted selection and matches its caller Session UUID to an
+authorized requested Session. This leaves the calling Conversation out of the
+plaintext scope index and preserves the original attribution when Project
+membership changes. A Session selected as a search target and a Conversation
+cited in evidence do not identify the caller. The Question ID opens the
+existing Recall activity detail.
+
 The Local AI Runtime emits a bounded `activityExecution` snapshot inside encrypted
 retrieval metadata. The activity API validates and projects it; Desktop does not
 parse traces, estimate token costs or reconstruct admission policy. Each snapshot

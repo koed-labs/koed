@@ -13,6 +13,7 @@ import {
   personalDesktopAskListInputSchema,
   personalDesktopAskSubmitInputSchema,
   personalDesktopAskThreadInputSchema,
+  personalDesktopConversationRecallInputSchema,
   personalDesktopConversationRecentListInputSchema,
   personalDesktopEventPageInputSchema,
   personalDesktopNoteCreateInputSchema,
@@ -249,6 +250,22 @@ export const createPersonalMemoryPreloadApi = (
       if (result.operation !== "personal.conversations.recent.list") {
         throw new Error("Invalid recent Conversations result.");
       }
+      return result.data;
+    },
+    loadConversationRecall: async (
+      value: Parameters<
+        NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+      >[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.conversations.recall",
+          input: personalDesktopConversationRecallInputSchema.parse(value)
+        })
+      );
+      if (result.operation !== "personal.conversations.recall")
+        throw new Error("Invalid Conversation Recall result.");
       return result.data;
     },
     listAskThreads: async (

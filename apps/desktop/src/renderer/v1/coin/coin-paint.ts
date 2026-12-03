@@ -33,6 +33,9 @@ const FLOOR_CAMERA_SLOPE = 7 / 9;
  * upright coin shows its edge above the face instead, shaded upside down. */
 const FACING_CAMERA_HEIGHT = 0;
 
+/** The Project map packs groups of five into rolls and hundreds into ingots. */
+const groupedCoins = coins.configure({ compressionCounts: [5, 100] });
+
 const cache = new Map<string, HTMLCanvasElement>();
 const hitShapes = new WeakMap<HTMLCanvasElement, string>();
 const marks = new Map<SupportedAiClientDriverId, ConversationCoverageMask>();
@@ -93,7 +96,7 @@ function render(description: ConversationDescription, ratio: number) {
     pixelRatio: ratio,
     objects: [],
     conversationLayer: {
-      set: coins,
+      set: description.count ? groupedCoins : coins,
       reducedMotion: true,
       objects: [{ x: 0, y: 0, z: 0, description }]
     }

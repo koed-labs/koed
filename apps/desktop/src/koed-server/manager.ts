@@ -118,6 +118,7 @@ import {
   type PersonalDesktopRequest,
   type PersonalDesktopResult
 } from "@koed-labs/shared";
+import { personalDesktopConversationRecallDataSchema } from "@koed-labs/shared/personal-desktop";
 import {
   discoverProjectMetadata,
   listProjectMetadata,
@@ -5126,6 +5127,20 @@ export const createKoedServerManager = ({
         return listPersonalProjects();
       case "personal.conversations.recent.list":
         return listRecentPersonalConversations(request.input);
+      case "personal.conversations.recall":
+        return authenticatedPersonalMemoryRequest(
+          ({ apiOrigin }) => ({
+            url: new URL("/v1/personal/conversations/recall", apiOrigin),
+            init: {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(request.input)
+            }
+          }),
+          8 * 1_024 * 1_024
+        ).then((payload) =>
+          personalDesktopConversationRecallDataSchema.parse(payload)
+        );
       case "personal.projects.metadata.list":
         return localProjectMetadataData(environment);
       case "personal.events.load_page":

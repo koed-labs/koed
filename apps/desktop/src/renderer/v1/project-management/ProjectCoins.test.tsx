@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { CountCoin } from "./ProjectCoins.js";
+import { CountCoin, EvidenceCoin } from "./ProjectCoins.js";
 
 let root: Root;
 let host: HTMLElement;
@@ -39,4 +39,21 @@ it("uses a smaller face for three-digit counts so they stay on the coin", async 
   const three = fontSize();
   await render(7, "gold");
   expect(three).toBeLessThan(fontSize());
+});
+
+it("gives Memory Events and LCM Summaries distinct silver engravings", async () => {
+  await act(async () =>
+    root.render(
+      <>
+        <EvidenceCoin kind="memory-event" />
+        <EvidenceCoin kind="lcm-summary" />
+      </>
+    )
+  );
+  const [event, summary] = host.querySelectorAll(".v1-pm-evidence-coin");
+  expect(event?.getAttribute("aria-hidden")).toBe("true");
+  expect(summary?.getAttribute("aria-hidden")).toBe("true");
+  expect(event?.querySelector(".lucide-list-tree")).not.toBeNull();
+  expect(summary?.querySelector(".lucide-layers")).not.toBeNull();
+  expect(host.querySelector(".v1-pm-coin-sparkle")).toBeNull();
 });

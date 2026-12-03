@@ -116,15 +116,15 @@ const retrievalReference = (id: string) => ({
 
 /** Decrypt a batch, isolating envelopes that fail so one record cannot block
  * the rest. Rows whose decryption throws are omitted and stay pending. */
-const decryptRetrievals = async (
+export const decryptRecallRetrievals = async (
   pool: pg.Pool,
   actor: ActorContext,
   provider: EnvelopeEncryptionProvider,
-  rows: PendingRow[]
+  rows: Pick<PendingRow, "id">[]
 ): Promise<{ payloads: Map<string, unknown>; failed: Set<string> }> => {
   const payloads = new Map<string, unknown>();
   const failed = new Set<string>();
-  const read = async (batch: PendingRow[]) => {
+  const read = async (batch: Pick<PendingRow, "id">[]) => {
     const result = await decryptAuthorizedEncryptedFieldPayloadsWithClient(
       pool,
       actor,
@@ -201,7 +201,7 @@ export const ensureRecallScopeIndexes = async (
     );
     const { payloads, failed } =
       encrypted.length && provider
-        ? await decryptRetrievals(pool, actor, provider, encrypted)
+        ? await decryptRecallRetrievals(pool, actor, provider, encrypted)
         : { payloads: new Map<string, unknown>(), failed: new Set<string>() };
     const updates: { id: string; scope: ScopeIndex }[] = [];
     for (const row of rows) {

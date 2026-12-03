@@ -6,6 +6,10 @@ import type {
   FloatingKinPreviewRequest
 } from "@koed-labs/shared";
 import type { RecallActivityRepository } from "./recall-activity-repository.js";
+import type {
+  PersonalDesktopConversationRecallData,
+  PersonalDesktopConversationRecallInput
+} from "@koed-labs/shared/personal-desktop";
 import type { MemoryModelFlowKey } from "@koed-labs/shared/ai-client-flow-defaults";
 import type {
   PersonalSelectionConsumerRepository,
@@ -2041,6 +2045,10 @@ export interface MemorySourceRepository
     SharedMemoryRepository,
     TeamConversationSourceRepository,
     WorkflowTokenUsageRepository {
+  getConversationRecall(
+    actor: ActorContext,
+    input: PersonalDesktopConversationRecallInput
+  ): Promise<PersonalDesktopConversationRecallData>;
   getFloatingKinActivity(actor: ActorContext): Promise<FloatingKinActivity>;
   getFloatingKinPreview(
     actor: ActorContext,

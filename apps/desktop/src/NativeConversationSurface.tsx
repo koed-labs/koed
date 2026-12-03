@@ -8,6 +8,8 @@ import {
 } from "./renderer/markdown/SecureMarkdown.js";
 import { SourceDiff } from "./renderer/conversation/SourceDiff.js";
 import { VirtualizedTimeline } from "./renderer/conversation/VirtualizedTimeline.js";
+import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
+import type { ConversationTimelineJump } from "./renderer/v1/conversation/conversation-recall.js";
 import {
   Fragment,
   memo,
@@ -72,6 +74,10 @@ export type NativeConversationSurfaceProps =
   | (ConversationSurfaceCommonProps & {
       loadEventsPage?: never;
       model: ConversationSurfaceModel;
+      newestFirst?: boolean;
+      recall?: PersonalDesktopConversationRecall | null;
+      recallIndexAvailable?: boolean;
+      timelineJump?: ConversationTimelineJump;
       onLoadOlder: () => Promise<void> | void;
       onRetry: () => Promise<void> | void;
     });

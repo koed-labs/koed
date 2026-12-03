@@ -47,11 +47,13 @@ import type {
   PersonalConversationPresentation,
   PersonalDesktopApi,
   PersonalDesktopConversationEvent,
+  PersonalDesktopConversationRecall,
   PersonalDesktopProject,
   PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 import { PERSONAL_CONVERSATION_SETTLE_AFTER_DAYS } from "@koed-labs/shared/personal-desktop";
 import type { MarkdownPlatformAdapters } from "../../markdown/SecureMarkdown.js";
+import type { ConversationTimelineJump } from "../../v1/conversation/conversation-recall.js";
 import {
   BookText,
   Brain,
@@ -1364,6 +1366,10 @@ export function StoreConversation({
   markdownAdapters,
   pendingCanonicalConversation,
   managedDraft,
+  newestFirst,
+  recall,
+  recallIndexAvailable,
+  timelineJump,
   onRetryManagedConversation,
   onInspectEvent,
   project,
@@ -1380,6 +1386,10 @@ export function StoreConversation({
   markdownAdapters?: MarkdownPlatformAdapters;
   pendingCanonicalConversation: boolean;
   managedDraft: ManagedConversationDraft | null;
+  newestFirst?: boolean;
+  recall?: PersonalDesktopConversationRecall | null;
+  recallIndexAvailable?: boolean;
+  timelineJump?: ConversationTimelineJump;
   onRetryManagedConversation: (() => void) | null;
   onInspectEvent?: (selection: PersonalMemoryInspectorEvent) => void;
   project: PersonalDesktopProject;
@@ -1762,6 +1772,10 @@ export function StoreConversation({
           <Surface
             markdownAdapters={markdownAdapters}
             model={model}
+            newestFirst={newestFirst}
+            recall={recall}
+            recallIndexAvailable={recallIndexAvailable}
+            timelineJump={timelineJump}
             onInspectEvent={
               onInspectEvent
                 ? (event) => onInspectEvent({ event, project, thread })

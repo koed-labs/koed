@@ -167,7 +167,7 @@ const run = async () => {
         });
       await paint();
     };
-    await pointerClick('button[aria-label="Open navigation"]');
+    await pointerClick('button[aria-label="Toggle sidebar"]');
     const waitFor = async (code, label) => {
       for (let attempt = 0; attempt < 50; attempt++) {
         if (await evaluate(code)) return;

@@ -60,6 +60,184 @@
   scrollbar-width: thin;
   scrollbar-color: var(--v1-border) transparent;
 }
+.v1-conversation-content.has-recall-timeline {
+  --v1-conversation-inset: clamp(14px, 3vw, 28px);
+  container-type: inline-size;
+}
+.has-recall-timeline .v1-conversation-context {
+  min-height: 30px;
+  padding: 5px var(--v1-conversation-inset);
+}
+.has-recall-timeline .v1-conversation-count {
+  color: var(--v1-muted);
+}
+.v1-conversation-recall {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 24px;
+  margin: 6px var(--v1-conversation-inset) 4px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: var(--v1-accent-soft);
+  font-size: 12px;
+  color: var(--v1-muted);
+}
+.v1-conversation-recall h2,
+.v1-conversation-timeline-heading h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--v1-fg);
+}
+.v1-conversation-coverage-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  margin: 3px 0 5px;
+}
+.v1-conversation-coverage-bar i {
+  flex-basis: 0;
+  border-radius: 2px;
+  background: var(--v1-border);
+}
+.v1-conversation-coverage-bar [data-coverage="searchable"] {
+  background: var(--v1-heat-2);
+}
+.v1-conversation-coverage,
+.v1-conversation-searchable-time,
+.v1-conversation-evidence-meta {
+  font-variant-numeric: tabular-nums;
+}
+.v1-conversation-searchable-time span {
+  display: block;
+}
+.v1-conversation-timeline-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 3px 10px;
+  margin: 14px var(--v1-conversation-inset) 7px;
+  color: var(--v1-muted);
+  font-size: 11px;
+}
+.v1-conversation-lanes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2.15fr);
+  align-items: start;
+  gap: 7px 10px;
+  padding-bottom: 7px;
+}
+.v1-conversation-lane {
+  min-width: 0;
+}
+.v1-conversation-lane.is-summary {
+  grid-column: 1;
+}
+.v1-conversation-lane.is-events {
+  grid-column: 2;
+}
+.v1-conversation-lane.is-transcript {
+  grid-column: 3;
+}
+.v1-conversation-lane-headings {
+  margin: 0 var(--v1-conversation-inset);
+  padding-bottom: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--v1-muted);
+}
+.v1-conversation-lane-headings span {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--v1-hairline);
+}
+.v1-app .has-recall-timeline .v1-conversation-scroll {
+  padding-inline: var(--v1-conversation-inset);
+}
+.has-recall-timeline .v1-conversation-row {
+  padding: 0 4px 9px;
+  max-width: none;
+}
+.v1-conversation-lane.is-transcript[data-linked] {
+  background: var(--v1-accent-soft);
+  border-inline-start: 2px solid var(--v1-accent);
+  border-radius: 6px;
+}
+.v1-conversation-lane.is-transcript:focus-visible,
+.v1-conversation-evidence:focus-visible {
+  outline: 2px solid var(--v1-accent);
+  outline-offset: 1px;
+}
+.v1-conversation-evidence {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-inline-start: 2px solid var(--v1-border);
+  border-radius: 6px;
+  background: var(--v1-surface);
+  color: var(--v1-fg);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.v1-conversation-evidence + .v1-conversation-evidence {
+  margin-top: 4px;
+}
+.v1-conversation-evidence:hover,
+.v1-conversation-evidence[data-linked] {
+  background: var(--v1-accent-soft);
+  border-inline-start-color: var(--v1-accent);
+}
+.v1-conversation-evidence-head {
+  --v1-evidence-coin-size: 22px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.v1-conversation-evidence-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.v1-conversation-evidence[aria-pressed="true"] .v1-conversation-evidence-text {
+  display: block;
+  white-space: pre-wrap;
+}
+.v1-conversation-evidence-meta,
+.v1-conversation-jump-notice {
+  color: var(--v1-muted);
+  font-size: 11px;
+}
+.v1-conversation-jump-notice {
+  margin: 4px var(--v1-conversation-inset) 0;
+}
+@container (width < 660px) {
+  .v1-conversation-lanes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .v1-conversation-lanes .v1-conversation-lane {
+    grid-column: 1;
+  }
+  .v1-conversation-lane-headings {
+    display: none;
+  }
+}
+@container (width < 420px) {
+  .v1-conversation-recall {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .v1-conversation-searchable-time span {
+    display: inline;
+  }
+}
 .v1-conversation-row {
   max-width: 736px;
   margin: 0 auto;

@@ -1,0 +1,498 @@
+.v1-project-map {
+  /* The shared UI components read these; map them to the app's theme, as
+     the Recall page does. */
+  --background: var(--v1-bg);
+  --foreground: var(--v1-fg);
+  --card: var(--v1-bg);
+  --card-foreground: var(--v1-fg);
+  --popover: var(--v1-bg);
+  --popover-foreground: var(--v1-fg);
+  --muted: var(--v1-card);
+  --muted-foreground: var(--v1-muted);
+  --primary: var(--v1-accent);
+  --primary-foreground: white;
+  --secondary: var(--v1-surface);
+  --secondary-foreground: var(--v1-fg);
+  --accent: var(--v1-card);
+  --accent-foreground: var(--v1-fg);
+  --border: var(--v1-border);
+  --input: var(--v1-border);
+  --ring: var(--v1-accent);
+  --v1-project-kin-glow: #93b84b;
+  --v1-project-glow-core: rgb(255 255 255 / 0.1);
+  margin-top: 1.25rem;
+  font-size: 13px;
+}
+
+.v1-project-map > summary {
+  display: list-item;
+  padding: 9px 2px;
+  cursor: pointer;
+  font-weight: 550;
+}
+
+.v1-project-map > summary .v1-project-page-meta {
+  margin-inline-start: 9px;
+  font-weight: 400;
+}
+
+.v1-project-map .v1-project-inspector {
+  margin-top: 14px;
+}
+
+/* The Kin's own area of floor, for Conversations added directly. */
+.v1-app[data-theme="light"] .v1-project-map,
+:root.light .v1-app .v1-project-map {
+  --v1-project-kin-glow: #7fa63a;
+  --v1-project-glow-core: rgb(255 255 255 / 0.5);
+}
+
+/* The floor: the same rounded rail and grain as Home's stage. */
+.v1-project-stage-scroll {
+  flex: none;
+  overflow-x: auto;
+  border-radius: 28px;
+}
+.v1-project-floor {
+  position: relative;
+  /* Keep the coins' and labels' stacking inside the floor, under dialogs. */
+  isolation: isolate;
+  border-radius: 28px;
+  overflow: hidden;
+  background: linear-gradient(
+    var(--v1-rail),
+    color-mix(in srgb, var(--v1-rail) 92%, var(--v1-fg))
+  );
+}
+.v1-project-floor::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.v1-project-legend {
+  position: absolute;
+  top: 16px;
+  left: 20px;
+  max-width: 280px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--v1-muted);
+  pointer-events: none;
+}
+
+/* An area of floor lit in its Anchor's colour. Overlapping areas add up,
+   so coins both Anchors reach lie where the light is strongest. */
+.v1-project-glow {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    var(--v1-project-glow-core),
+    color-mix(in srgb, var(--glow) 14%, transparent) 60%,
+    color-mix(in srgb, var(--glow) 26%, transparent)
+  );
+  box-shadow: 0 0 32px 8px color-mix(in srgb, var(--glow) 12%, transparent);
+  pointer-events: none;
+  transition:
+    opacity 240ms ease,
+    background 240ms ease;
+}
+.v1-project-glow[data-selected] {
+  outline: 1.5px solid color-mix(in srgb, var(--glow) 60%, transparent);
+  outline-offset: -1px;
+}
+.v1-project-glow[data-dim] {
+  opacity: 0.45;
+}
+/* A held or thrown coin's area calls it back: it brightens and breathes. */
+.v1-project-glow[data-calling] {
+  opacity: 1;
+  background: radial-gradient(
+    closest-side,
+    var(--v1-project-glow-core),
+    color-mix(in srgb, var(--glow) 24%, transparent) 60%,
+    color-mix(in srgb, var(--glow) 42%, transparent)
+  );
+  animation: v1-project-call 900ms ease-in-out infinite alternate;
+}
+@keyframes v1-project-call {
+  to {
+    box-shadow: 0 0 44px 14px color-mix(in srgb, var(--glow) 26%, transparent);
+  }
+}
+/* Previewing its removal: the area goes dark. */
+.v1-project-glow[data-off] {
+  background: none;
+  box-shadow: none;
+  outline: 1.5px dashed color-mix(in srgb, var(--v1-fg) 30%, transparent);
+  outline-offset: -1px;
+}
+
+/* The label at the front of an area. */
+.v1-project-area-label {
+  all: unset;
+  position: absolute;
+  z-index: 1500;
+  display: grid;
+  gap: 2px;
+  max-width: 260px;
+  padding: 6px 11px 7px;
+  border: 1px solid var(--v1-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--v1-bg) 86%, transparent);
+  transform: translateX(-50%);
+  cursor: pointer;
+  text-align: left;
+}
+.v1-project-area-label:hover {
+  background: var(--v1-bg);
+}
+.v1-project-area-label[aria-pressed="true"] {
+  border-color: var(--glow);
+  background: var(--v1-bg);
+  box-shadow: 0 0 0 1px var(--glow);
+}
+.v1-project-area-label:focus-visible {
+  outline: 2px solid var(--v1-accent);
+  outline-offset: 2px;
+}
+.v1-project-area-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--v1-fg);
+}
+.v1-project-area-name[data-mono] {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-weight: 500;
+  font-size: 12px;
+}
+.v1-project-area-name svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--glow);
+}
+.v1-project-area-name i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--glow);
+}
+.v1-project-area-detail {
+  font-size: 11.5px;
+  color: var(--v1-muted);
+  white-space: nowrap;
+}
+
+/* The Kin stands in its own area, its feet at the given point. */
+.v1-project-kin {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, -100%);
+  cursor: pointer;
+}
+.v1-project-kin-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 70%;
+  height: 10px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.18), transparent);
+  pointer-events: none;
+}
+
+/* A coin lying on the floor, the size of Home's. */
+.v1-project-coin,
+.v1-project-roll {
+  all: unset;
+  position: absolute;
+  display: block;
+  width: 20px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  transition: opacity 200ms ease;
+}
+.v1-project-roll {
+  cursor: grab;
+  touch-action: none;
+}
+.v1-project-roll[data-motion] {
+  cursor: grabbing;
+}
+.v1-project-coin-shadow[data-heavy] {
+  width: 30px;
+  height: 8px;
+}
+.v1-project-coin {
+  touch-action: none;
+}
+.v1-project-coin[data-motion] {
+  cursor: grabbing;
+}
+.v1-project-coin[data-motion]:hover {
+  transform: translate(-50%, -50%);
+}
+/* A coin in the air casts a shadow on the floor under it. */
+.v1-project-coin-shadow {
+  position: absolute;
+  z-index: 1590;
+  width: 18px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.3), transparent);
+  pointer-events: none;
+}
+.v1-project-coin:hover {
+  transform: translate(-50%, calc(-50% - 3px));
+  z-index: 1400 !important;
+}
+.v1-project-coin:focus-visible {
+  outline: 2px solid var(--v1-accent-text);
+  outline-offset: 3px;
+  border-radius: 50%;
+  z-index: 1400 !important;
+}
+.v1-project-coin[data-selected] {
+  outline: 2px solid var(--v1-fg);
+  outline-offset: 3px;
+  border-radius: 50%;
+}
+.v1-project-coin[data-dim],
+.v1-project-roll[data-dim] {
+  opacity: 0.35;
+}
+/* Coins moving in a removal preview glide to their new place. */
+.v1-project-floor[data-moving] .v1-project-coin {
+  transition:
+    left 600ms cubic-bezier(0.3, 0.7, 0.2, 1),
+    top 600ms cubic-bezier(0.3, 0.7, 0.2, 1),
+    opacity 200ms ease;
+}
+
+.v1-project-inspector {
+  flex: none;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.v1-project-card-head {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.v1-project-card-head > div:first-child {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.v1-project-card-title {
+  font-size: 15px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.v1-project-card-description {
+  font-size: 13px;
+}
+.v1-project-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 18px 18px;
+}
+.v1-project-inspector code {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+.v1-project-eyebrow {
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--v1-muted);
+}
+.v1-project-note {
+  margin: 0;
+  color: var(--v1-muted);
+}
+.v1-project-facts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--v1-fg2);
+}
+.v1-project-facts li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.v1-project-facts i,
+.v1-project-chip i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.v1-project-preview {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--v1-heat-4) 10%, transparent);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--v1-fg2);
+}
+.v1-project-preview b {
+  font-weight: 600;
+  color: var(--v1-heat-4);
+}
+.v1-project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.v1-project-actions svg {
+  width: 15px;
+  height: 15px;
+}
+.v1-project-map .v1-project-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--v1-hairline);
+}
+.v1-project-list li + li {
+  border-top: 1px solid var(--v1-hairline);
+}
+.v1-project-list button {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 6px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.v1-project-list button:hover {
+  background: var(--v1-surface);
+}
+.v1-project-list button:focus-visible {
+  outline: 2px solid var(--v1-accent);
+}
+.v1-project-list-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.v1-project-list-meta {
+  flex: none;
+  min-width: 28px;
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--v1-muted);
+}
+.v1-project-chips {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.v1-project-chip {
+  font-family: "Geist Mono", ui-monospace, monospace;
+  font-weight: 400;
+  color: var(--v1-fg2);
+}
+.v1-project-chip i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+/* How to read a coin, under the Conversation list. */
+.v1-project-map .v1-project-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0;
+  padding: 12px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--v1-hairline);
+  font-size: 12px;
+  color: var(--v1-muted);
+}
+.v1-project-key li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.v1-project-key-coin {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 18px;
+}
+
+@container (max-width: 31rem) {
+  .v1-project-list button {
+    flex-wrap: wrap;
+  }
+  .v1-project-list-title {
+    flex-basis: 100%;
+  }
+  .v1-project-chips {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+}
+.v1-project-more,
+.v1-project-link {
+  all: unset;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--v1-accent-text);
+}
+.v1-project-more:hover,
+.v1-project-link:hover {
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v1-project-floor[data-moving] .v1-project-coin,
+  .v1-project-glow {
+    transition: none;
+  }
+  .v1-project-glow[data-calling] {
+    animation: none;
+  }
+}

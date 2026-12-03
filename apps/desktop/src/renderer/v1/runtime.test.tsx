@@ -8,8 +8,10 @@ import type {
   DesktopConversationTimelineItem
 } from "../../desktop-conversation.js";
 import type { DesktopThreadGroup } from "../../project-memory-ui.js";
+import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
 const timelineMock = vi.hoisted(() => ({
   scrollToEnd: vi.fn(),
+  scrollToIndex: vi.fn(async (_index: number) => {}),
   retryOlder: vi.fn(() => true),
   onLoadOlder: null as null | (() => Promise<void> | void),
   onLoadingOlderChange: null as null | ((loading: boolean) => void),
@@ -29,6 +31,7 @@ vi.mock("../conversation/VirtualizedTimeline.js", async () => {
       controllerRef?: Ref<{
         retryOlder: () => boolean;
         scrollToEnd: () => void;
+        scrollToIndex: (index: number) => Promise<void>;
       }>;
       onAtEndChange?: (atEnd: boolean) => void;
       onLoadOlder?: () => Promise<void> | void;
@@ -38,7 +41,8 @@ vi.mock("../conversation/VirtualizedTimeline.js", async () => {
     }) => {
       React.useImperativeHandle(controllerRef, () => ({
         retryOlder: timelineMock.retryOlder,
-        scrollToEnd: timelineMock.scrollToEnd
+        scrollToEnd: timelineMock.scrollToEnd,
+        scrollToIndex: timelineMock.scrollToIndex
       }));
       timelineMock.onAtEndChange = onAtEndChange ?? null;
       timelineMock.onLoadOlder = onLoadOlder ?? null;
@@ -209,6 +213,7 @@ describe("conversation inspector presentation", () => {
     container = undefined!;
     adapters.writeClipboard.mockReset();
     timelineMock.scrollToEnd.mockClear();
+    timelineMock.scrollToIndex.mockClear();
     timelineMock.retryOlder.mockClear();
   });
 
@@ -223,6 +228,132 @@ describe("conversation inspector presentation", () => {
       "  Keep this whitespace.\n"
     );
     expect(container.querySelector('[aria-label="Copied"]')).not.toBeNull();
+  });
+
+  it("keeps newest captures above exact evidence and follows a summary into its sources", async () => {
+    const successor = "2026-11-03T15:00:00.000Z";
+    const recall: PersonalDesktopConversationRecall = {
+      sessionId: "session",
+      captureCount: 2,
+      searchableCaptureCount: 1,
+      lcmCaptureCount: 1,
+      latestCapture: {
+        id: "recent",
+        timestamp: successor,
+        text: "New capture"
+      },
+      latestSearchableAt: timestamp,
+      memoryEvents: [
+        {
+          id: "memory",
+          timestamp,
+          text: "Evidence text",
+          transcriptIds: ["indexed"],
+          searchable: true
+        }
+      ],
+      lcmSummaries: [
+        {
+          id: "summary",
+          timestamp,
+          text: "Summary text",
+          transcriptIds: ["indexed"],
+          memoryEventIds: ["memory"],
+          searchable: true,
+          depth: 0,
+          startAt: timestamp
+        }
+      ],
+      memoryQuestions: []
+    };
+    const events = [
+      event("indexed", { content: "Indexed response" }),
+      event("recent", { content: "New capture", timestamp: successor })
+    ];
+    await render(events, {
+      newestFirst: true,
+      recall,
+      recallIndexAvailable: true,
+      timelineJump: { kind: "lcm-summary", id: "summary", sequence: 1 }
+    });
+    const captures = [
+      ...container.querySelectorAll(
+        ".v1-conversation-lane.is-transcript[tabindex]"
+      )
+    ];
+    expect(captures).toHaveLength(2);
+    expect(captures[0]?.textContent).toContain("New capture");
+    expect(captures[0]?.hasAttribute("data-linked")).toBe(false);
+    expect(captures[1]?.textContent).toContain("Indexed response");
+    expect(captures[1]?.hasAttribute("data-linked")).toBe(true);
+    expect(container.textContent).toContain(
+      "1 of 2 captured messages searchable"
+    );
+    expect(timelineMock.scrollToIndex).toHaveBeenCalledWith(1);
+    const summary = container.querySelector(
+      ".is-summary button[aria-pressed='true']"
+    );
+    expect(summary?.textContent).toContain("Summary text");
+    expect(document.activeElement).toBe(summary);
+    expect(
+      captures[1]?.parentElement?.querySelector(
+        ".is-events button[data-linked]"
+      )?.textContent
+    ).toContain("Evidence text");
+    expect(container.querySelectorAll("[data-coverage]")).toHaveLength(2);
+    await render(events, {
+      newestFirst: true,
+      recall: { ...recall, searchableCaptureCount: 2 },
+      recallIndexAvailable: true
+    });
+    const coverage = container.querySelector(".v1-conversation-coverage-bar");
+    expect(container.textContent).toContain(
+      "2 of 2 captured messages searchable"
+    );
+    expect(coverage?.children).toHaveLength(1);
+    expect(coverage?.firstElementChild?.getAttribute("data-coverage")).toBe(
+      "searchable"
+    );
+  });
+
+  it("keeps available evidence visible when Recall coverage cannot be checked", async () => {
+    const events = [event("answer")];
+    const recall: PersonalDesktopConversationRecall = {
+      sessionId: "session",
+      captureCount: 1,
+      searchableCaptureCount: 0,
+      lcmCaptureCount: 0,
+      latestCapture: null,
+      latestSearchableAt: null,
+      lcmSummaries: [],
+      memoryQuestions: [],
+      memoryEvents: [
+        {
+          id: "memory",
+          timestamp,
+          text: "Evidence text",
+          transcriptIds: ["answer"],
+          searchable: false
+        }
+      ]
+    };
+    await render(events, {
+      newestFirst: true,
+      recallIndexAvailable: true,
+      recall
+    });
+    expect(
+      container.querySelector(".v1-conversation-evidence-meta")?.textContent
+    ).toMatch(/ · 1 transcript item$/);
+    await render(events, {
+      newestFirst: true,
+      recallIndexAvailable: false,
+      recall
+    });
+    expect(container.textContent).toContain("Recall readiness unavailable");
+    expect(container.textContent).toContain("Evidence text");
+    expect(container.textContent).not.toContain("Direct search unavailable");
+    expect(container.querySelector(".v1-conversation-coverage-bar")).toBeNull();
   });
 
   it("shows a central loading status only while the initial conversation is loading", async () => {

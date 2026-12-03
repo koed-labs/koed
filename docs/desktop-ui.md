@@ -29,9 +29,11 @@ and a **Load More** button; the Projects and Anchors lists themselves load more
 groups as their end comes into view, including when the first page fits without
 scrolling. **Projects** and **Anchors** collapse from their headings;
 **Anchors** starts collapsed. Each scrolls on its own with its heading kept in
-view. Opening a Conversation from another group doesn't change which
-Conversation is open: the clicked group sets the breadcrumb and primary
-highlight, and other visible copies are marked more quietly.
+view. Opening a Conversation from another group keeps the same Conversation
+open. The clicked group sets the primary sidebar highlight, and other visible
+copies are marked more quietly. On macOS, the sidebar toggle sits beside the
+native window controls. The back and forward buttons align with the right
+edge of the open sidebar.
 
 Pinning a Conversation puts it first within its Projects and Anchors. Pinning
 a named Project keeps it at the top of **Projects**. From a named
@@ -132,15 +134,14 @@ appear above Home.
   its status message as manual guidance.
 - **Quiet stage** shows when Projects have loaded and none exist. It offers to
   connect up to two detected AI Clients, the same step their keycaps offer.
-- **Projects** shows a Kin for each named Project with a Conversation to open, up to seven
+- **Projects** shows a Kin for each named Project with a Conversation, up to seven
   on the stage with the most recent in the spotlight; the caption says how many
   more are in the sidebar, which is the full list. The stage is laid out in
   design units and scaled to fit the window, so Kin grow and shrink with it
   while their labels keep a fixed size; the spotlight follows the lead Kin, and
-  the back row stays out of its beam and shows names only. There is no Project
-  page, so a Kin opens its Project's most recent conversation and the sidebar
-  expands that Project to show it highlighted, scrolling to it when the sidebar
-  is showing; a hidden sidebar stays hidden. Dragging a Kin sideways spins it,
+  the back row stays out of its beam and shows names only. Clicking a Kin opens
+  its Project page, as does the Project's name in the sidebar. The sidebar's
+  disclosure expands the Project to show its Conversations. Dragging a Kin sideways spins it,
   as with the onboarding Kin, and it springs back to face front; a drag does
   not open anything.
   Counts are the stored captured events of the conversations the sidebar lists
@@ -171,6 +172,7 @@ appear above Home.
   the window is focused and the pointer is over the stage; the sidebar order
   is independent. Reduced motion keeps re-ranking without movement or tile
   drops.
+
 - **AI Client keycaps** list clients that are detected or configured. Their
   health comes from the same reading as Settings: the client's integration
   check (`status.codex`, `status.claudeCode`, `status.pi`) and its
@@ -200,6 +202,35 @@ presentation and onboarding checks. The validation entry also provides sidebar
 and Project management fixtures using the current production components. These
 fixtures do not configure local AI Clients or certify a live model response or
 performance measurement.
+
+### Project and Conversation pages
+
+The Project page opens with its Kin, name, and settings. When a recent
+Conversation has an LCM Summary, an excerpt links to that summary in its
+Conversation. One newest-first list shows the Project's Conversations and a
+count of activity per AI Client over the last 24 hours. Up to three recent rows
+open with captured messages and available Memory Event and LCM Summary links.
+Other rows can be expanded manually. When capture and searchable evidence have
+different timestamps, the list shows both. Partial coverage can reflect capture
+policy or processing, so the row describes what's searchable without predicting
+when additional activity will become eligible for Recall.
+
+A **Memory Question** link opens the existing Recall activity detail for the
+recorded request. A Conversation with multiple recorded requests offers a
+newest-first chooser. A request appears on a row only when Koed has that
+Conversation's verified caller identity. In the Anchor map below the list,
+each Anchor lights an area of the floor. Shared Conversations sit in the
+overlap, and direct-only additions sit beneath the Project Kin. Older
+Conversations in large groups can appear as coin rolls. Drag a coin to throw
+it within its area, or select a coin, Anchor, or the Kin to inspect the
+membership and open a Conversation.
+
+The Conversation page identifies its Project memberships and its Git Anchor
+and Folder when available. Its newest-first timeline puts LCM Summaries on
+the left, Memory Events in the middle, and the transcript on the right, with
+linked sources highlighted when selected. The layout stacks the material on
+narrow windows. Recall readiness describes how many visible captured messages
+have identifiable searchable evidence in Personal Memory.
 
 ## Full desktop capabilities (baseline reference)
 

@@ -291,6 +291,79 @@ const projectNameSchema = z.string().trim().min(1).max(160);
 const localProjectPathSchema = z.string().trim().min(1).max(4_096);
 const timestampSchema = z.string().max(64).datetime({ offset: true });
 
+export const personalDesktopConversationRecallInputSchema = z
+  .object({
+    sessionIds: z.array(z.uuid().toLowerCase()).min(1).max(50),
+    includeTimeline: z.boolean().optional()
+  })
+  .strict()
+  .refine((input) => !input.includeTimeline || input.sessionIds.length === 1, {
+    message: "Load a timeline for one Conversation at a time"
+  });
+
+const personalDesktopCaptureSnippetSchema = z
+  .object({
+    id: z.uuid(),
+    timestamp: timestampSchema,
+    text: z.string().max(4096)
+  })
+  .strict();
+
+const personalDesktopRecallEvidenceSchema =
+  personalDesktopCaptureSnippetSchema.extend({
+    searchable: z.boolean(),
+    transcriptIds: z.array(z.uuid()).max(500)
+  });
+
+const personalDesktopConversationRecallSchema = z
+  .object({
+    sessionId: z.uuid(),
+    latestCapture: personalDesktopCaptureSnippetSchema.nullable(),
+    latestSearchableAt: timestampSchema.nullable(),
+    searchableCaptureCount: z.number().int().safe().nonnegative(),
+    lcmCaptureCount: z.number().int().safe().nonnegative(),
+    captureCount: z.number().int().safe().nonnegative(),
+    memoryEvents: z.array(personalDesktopRecallEvidenceSchema).max(50),
+    lcmSummaries: z
+      .array(
+        personalDesktopRecallEvidenceSchema.extend({
+          memoryEventIds: z.array(z.uuid()).max(500),
+          depth: z.number().int().safe().nonnegative(),
+          startAt: timestampSchema.nullable()
+        })
+      )
+      .max(50),
+    memoryQuestions: z
+      .array(
+        z
+          .object({
+            id: z.uuid(),
+            text: z.string().max(4096),
+            createdAt: timestampSchema
+          })
+          .strict()
+      )
+      .max(10)
+  })
+  .strict();
+
+export const personalDesktopConversationRecallDataSchema = z
+  .object({
+    conversations: z.array(personalDesktopConversationRecallSchema).max(50),
+    indexAvailable: z.boolean()
+  })
+  .strict();
+
+export type PersonalDesktopConversationRecall = z.infer<
+  typeof personalDesktopConversationRecallSchema
+>;
+export type PersonalDesktopConversationRecallInput = z.infer<
+  typeof personalDesktopConversationRecallInputSchema
+>;
+export type PersonalDesktopConversationRecallData = z.infer<
+  typeof personalDesktopConversationRecallDataSchema
+>;
+
 export const personalConversationPresentationSchema = z
   .object({
     pinnedAt: timestampSchema.nullable(),
@@ -749,6 +822,13 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
   z
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
+      operation: z.literal("personal.conversations.recall"),
+      input: personalDesktopConversationRecallInputSchema
+    })
+    .strict(),
+  z
+    .object({
+      contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
       operation: z.literal("personal.recall.overview"),
       input: recallActivityOverviewInputSchema
     })
@@ -1044,6 +1124,15 @@ const failedResult = <Operation extends string>(operation: Operation) =>
     .strict();
 
 export const personalDesktopResultSchema = z.union([
+  z
+    .object({
+      ...resultBase,
+      operation: z.literal("personal.conversations.recall"),
+      ok: z.literal(true),
+      data: personalDesktopConversationRecallDataSchema
+    })
+    .strict(),
+  failedResult("personal.conversations.recall"),
   z
     .object({
       ...resultBase,
@@ -1437,6 +1526,9 @@ export const conversationToolKindAndLabel = (
 };
 
 export interface PersonalDesktopApi {
+  loadConversationRecall?: (
+    input: PersonalDesktopConversationRecallInput
+  ) => Promise<PersonalDesktopConversationRecallData>;
   recallActivityOverview?: (
     input: RecallActivityOverviewInput
   ) => Promise<RecallActivityOverview>;

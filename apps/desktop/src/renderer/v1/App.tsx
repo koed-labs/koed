@@ -6,7 +6,10 @@ import {
   useState,
   useSyncExternalStore
 } from "react";
-import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
+import type {
+  PersonalDesktopApi,
+  PersonalDesktopConversationRecallData
+} from "@koed-labs/shared/personal-desktop";
 import type { ManagedConversationDesktopApi } from "../../ipc/managed-conversation-protocol.js";
 import type {
   V1ConversationIntent,
@@ -48,6 +51,9 @@ import { useDesktopStatus } from "../state/use-status.js";
 import { StoreConversation } from "../views/personal/PersonalMemoryViews.js";
 import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
+import { RecallActivityDetail } from "./RecallActivityDetail.js";
+import { ProjectPage } from "./project-page/ProjectPage.js";
+import type { ConversationSourceTarget } from "./conversation/conversation-recall.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
 import { ConversationTags } from "./project-management/ConversationTags.js";
@@ -57,7 +63,8 @@ import {
   NO_ANCHOR_ID,
   openSidebarConversation,
   resolveConversationByKey,
-  sidebarGroups
+  sidebarGroups,
+  type SidebarConversation
 } from "./project-sidebar-model.js";
 import { useNavigationHistory } from "./use-navigation-history.js";
 import { openKinConversation as openKinConversationRow } from "./kin-conversation-open.js";
@@ -171,6 +178,19 @@ export function V1App({
   const [error, setError] = useState<string | null>(null);
   const navigation = useNavigationHistory(scopeKey);
   const { route, navigate: setRoute } = navigation;
+  const [recallRefresh, setRecallRefresh] = useState(0);
+  const [conversationRecall, setConversationRecall] = useState<{
+    scopeKey: string;
+    sessionId: string;
+    data: PersonalDesktopConversationRecallData | null;
+  } | null>(null);
+  const [question, setQuestion] = useState<{
+    scopeKey: string;
+    projectId: string;
+    id: string;
+    opener: HTMLElement;
+  } | null>(null);
+  const timelineJumpSequence = useRef(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
@@ -861,8 +881,6 @@ export function V1App({
     ((inventoryReady && (!snapshot.loading || homeEntries.length)) ||
       snapshot.error)
   );
-  // There is no Project page: a Project's Kin opens its latest conversation,
-  // and the sidebar expands that Project so the open conversation shows.
   const [revealProject, setRevealProject] = useState<{
     projectId: string;
     key: number;
@@ -966,23 +984,37 @@ export function V1App({
     [sidebarProjects, loadInventory, setRoute]
   );
   const openProject = (projectId: string) => {
-    const latest = sidebarProjects
-      .find((project) => project.id === projectId)
-      ?.conversations.reduce<
-        (typeof sidebarProjects)[number]["conversations"][number] | null
-      >(
-        (newest, conversation) =>
-          !newest || conversation.latestAt > newest.latestAt
-            ? conversation
-            : newest,
-        null
-      );
-    if (!latest) return;
-    setRoute(openSidebarConversation(latest, projectId));
+    setRoute({ kind: "project", projectId });
     setRevealProject((previous) => ({
       projectId,
       key: (previous?.key ?? 0) + 1
     }));
+  };
+  const projectPageId =
+    route.kind === "project"
+      ? route.projectId
+      : route.kind === "conversation" && route.fromProjectPage
+        ? route.originGroupId
+        : undefined;
+  const pageProject = projectPageId
+    ? projects.find(
+        (project) => project.id === projectPageId && project.namedProject
+      )
+    : undefined;
+  const pageGroup = projectPageId
+    ? sidebarProjects.find((project) => project.id === projectPageId)
+    : undefined;
+  const openProjectConversation = (
+    row: SidebarConversation,
+    target?: ConversationSourceTarget
+  ) => {
+    setRoute({
+      ...openSidebarConversation(row, projectPageId),
+      fromProjectPage: true,
+      ...(target && {
+        timelineJump: { ...target, sequence: ++timelineJumpSequence.current }
+      })
+    });
   };
   const selectedExecution =
     route.kind === "conversation" ? route.executionId : undefined;
@@ -1054,11 +1086,6 @@ export function V1App({
             )
         )
       : undefined;
-  const conversationCrumb =
-    conversationOrigin?.name ??
-    (route.kind === "conversation" && !route.conversationKey
-      ? conversationProject?.name
-      : undefined);
   const conversationRouteId =
     selectedExecution ??
     (conversationThread ? sessionSelectionId(conversationThread) : "");
@@ -1066,6 +1093,61 @@ export function V1App({
   currentRoute.current = route;
   const currentSession = useRef(conversationThread?.sessionId);
   currentSession.current = conversationThread?.sessionId;
+  const recallSessionId =
+    route.kind === "conversation" && capturedProject
+      ? (conversationThread?.sessionId ?? null)
+      : null;
+  const loadRecall = personalMemoryApi?.loadConversationRecall;
+  const dataRevision = snapshot?.revision ?? 0;
+  const readsRecall =
+    !!loadRecall && (route.kind === "project" || Boolean(recallSessionId));
+  useEffect(() => {
+    if (!readsRecall) return;
+    const refresh = () => {
+      if (!document.hidden) setRecallRefresh((value) => value + 1);
+    };
+    const interval = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    const unsubscribe = personalMemoryApi?.subscribe((change) => {
+      if (change.type === "ask_questions_changed") refresh();
+    });
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+      unsubscribe?.();
+    };
+  }, [readsRecall, personalMemoryApi]);
+  useEffect(() => {
+    if (!loadRecall || !scopeKey || !recallSessionId) return;
+    let active = true;
+    const read = (data: PersonalDesktopConversationRecallData | null) => {
+      if (active && scopeKeyRef.current === scopeKey) {
+        setConversationRecall({ scopeKey, sessionId: recallSessionId, data });
+      }
+    };
+    void loadRecall({
+      sessionIds: [recallSessionId],
+      includeTimeline: true
+    }).then(read, () => read(null));
+    return () => {
+      active = false;
+    };
+  }, [loadRecall, scopeKey, recallSessionId, dataRevision, recallRefresh]);
+  const activeRecall =
+    conversationRecall?.scopeKey === scopeKey &&
+    conversationRecall?.sessionId === recallSessionId
+      ? conversationRecall?.data
+      : undefined;
+  const selectedQuestion =
+    route.kind === "project" &&
+    question &&
+    question.scopeKey === scopeKey &&
+    question.projectId === route.projectId
+      ? question
+      : null;
+  useEffect(() => {
+    if (question && !selectedQuestion) setQuestion(null);
+  }, [question, selectedQuestion]);
   const projectManagement = useProjectManagement({
     scopeKey,
     api: personalMemoryApi,
@@ -1203,14 +1285,6 @@ export function V1App({
           revealProject={revealProject}
           route={route}
           scopeKey={scopeKey}
-          title={
-            route.kind === "home"
-              ? "Home"
-              : route.kind === "recall"
-                ? "Recall activity"
-                : (conversationThread?.name ?? "Conversation")
-          }
-          projectName={conversationCrumb}
           onSelect={setRoute}
           onHome={() => {
             setSelectedProjectId(null);
@@ -1260,34 +1334,59 @@ export function V1App({
               </button>
             </p>
           )}
+          {pageProject && pageGroup && (
+            <div className="v1-project-route" hidden={route.kind !== "project"}>
+              <ProjectPage
+                key={`${scopeKey}:${pageProject.id}`}
+                project={pageProject}
+                group={pageGroup}
+                api={personalMemoryApi}
+                active={route.kind === "project"}
+                revision={`${dataRevision}:${recallRefresh}`}
+                onOpenConversation={openProjectConversation}
+                onOpenQuestion={(id, opener) => {
+                  if (scopeKey)
+                    setQuestion({
+                      scopeKey,
+                      projectId: pageProject.id,
+                      id,
+                      opener
+                    });
+                }}
+                onProjectSettings={
+                  projectManagement.management
+                    ? () => projectManagement.openSettings(pageProject.id)
+                    : undefined
+                }
+              />
+            </div>
+          )}
           {route.kind === "conversation" &&
           conversationProject &&
           conversationThread &&
           store ? (
             <>
-              {personalMemoryApi && projectManagement.management && (
-                <ConversationTags
-                  key={`${scopeKey}:${conversationThread.sessionId}`}
-                  api={personalMemoryApi}
-                  projects={projects}
-                  thread={conversationThread}
-                  sourceProjectId={
-                    conversationOrigin?.managed
-                      ? conversationOrigin.id
-                      : undefined
-                  }
-                  revision={snapshot?.revision ?? 0}
-                  busy={
-                    projectManagement.busy ||
-                    Boolean(
-                      selectedIntent?.presentationProjectId &&
-                      !selectedIntent.projectMembershipConfirmed
-                    )
-                  }
-                  onProject={projectManagement.openSettings}
-                  onContext={projectManagement.openContext}
-                />
-              )}
+              <ConversationTags
+                key={`${scopeKey}:${conversationThread.sessionId}`}
+                api={personalMemoryApi}
+                projects={projects}
+                thread={conversationThread}
+                sourceProjectId={
+                  conversationOrigin?.managed
+                    ? conversationOrigin.id
+                    : undefined
+                }
+                revision={snapshot?.revision ?? 0}
+                busy={
+                  projectManagement.busy ||
+                  Boolean(
+                    selectedIntent?.presentationProjectId &&
+                    !selectedIntent.projectMembershipConfirmed
+                  )
+                }
+                onProject={openProject}
+                onContext={projectManagement.openContext}
+              />
               <StoreConversation
                 key={conversationRouteId}
                 managedConversationRevision={revision}
@@ -1301,6 +1400,15 @@ export function V1App({
                 routeSessionId={conversationRouteId}
                 store={store}
                 thread={conversationThread}
+                newestFirst={Boolean(recallSessionId)}
+                recall={
+                  activeRecall?.conversations.find(
+                    (item) => item.sessionId === recallSessionId
+                  ) ??
+                  (activeRecall === undefined && loadRecall ? undefined : null)
+                }
+                recallIndexAvailable={activeRecall?.indexAvailable}
+                timelineJump={route.timelineJump}
               />
             </>
           ) : route.kind === "recall" ? (
@@ -1322,6 +1430,14 @@ export function V1App({
                   ? "Loading Conversation…"
                   : "This conversation is no longer available. Choose another conversation from the sidebar."}
             </p>
+          ) : route.kind === "project" ? (
+            !pageProject || !pageGroup ? (
+              <p role="status" className="v1-route-status">
+                {inventoryLoading
+                  ? "Loading Project…"
+                  : "This Project is unavailable."}
+              </p>
+            ) : null
           ) : (
             <Home
               view={homeView}
@@ -1346,6 +1462,22 @@ export function V1App({
               {...(projectManagement.management
                 ? { onDropConversation: dropLooseConversation }
                 : {})}
+            />
+          )}
+          {selectedQuestion && personalMemoryApi && (
+            <RecallActivityDetail
+              api={personalMemoryApi}
+              projects={projects}
+              adapters={{
+                openExternal: platform.openExternal,
+                writeClipboard: platform.copyText
+              }}
+              questionId={selectedQuestion.id}
+              revision=""
+              onClose={() => {
+                setQuestion(null);
+                selectedQuestion.opener.focus();
+              }}
             />
           )}
           {projectManagement.overlays}

@@ -1,0 +1,370 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type {
+  PersonalDesktopApi,
+  PersonalDesktopConversationRecall
+} from "@koed-labs/shared/personal-desktop";
+import type { DesktopProject } from "../../../project-memory-ui.js";
+import type { SidebarProject } from "../project-sidebar-model.js";
+import { ProjectPage } from "./ProjectPage.js";
+
+const now = new Date("2026-12-02T10:35:00Z");
+const newer = "2026-12-02T10:29:00Z";
+const searchable = "2026-12-02T10:24:00Z";
+const older = "2026-11-30T14:40:00Z";
+const active = "a6bae972-1661-4352-a59a-64fa3bf0e042";
+const quiet = "fd564c8b-a482-4f49-b8fa-5b42dff467dc";
+const activeTitle = "Explain Project membership";
+const quietTitle = "Review the Project brief";
+const ruleIds = [
+  "9b13f909-cc9a-4a8d-a0bb-30a81460b56f",
+  "e36ed4b0-0a8f-4192-9dd7-c3bc773957ed"
+] as const;
+const projectId = "286a8e0b-23ea-4516-8d13-207044771543";
+const revisionId = "212403ad-2cc9-4077-808c-1a4f7a43cd01";
+
+const rule = {
+  projectId,
+  version: 1,
+  headRevisionId: revisionId,
+  removedAt: null
+};
+const folder = {
+  folderId: "02167b43-da16-4b0f-b5ec-d888814d7851",
+  ownerUserId: "a6cb0a3b-f558-4570-8119-aec13c89f85a",
+  originatingDeploymentId: "local",
+  originatingDeviceId: "device",
+  originatingProfileId: "profile",
+  directoryIncarnationId: "desktop"
+};
+const group: SidebarProject = {
+  id: projectId,
+  name: "Koed",
+  latestAt: newer,
+  managed: true,
+  conversations: [
+    { sessionId: active, title: activeTitle, latestAt: newer, client: "codex" },
+    { sessionId: quiet, title: quietTitle, latestAt: older, client: "claude" }
+  ].map(({ sessionId, title, latestAt, client }) => ({
+    key: `session:${sessionId}`,
+    aliases: [`session:${sessionId}`],
+    title,
+    client: client === "codex" ? "codex" : "claude",
+    latestAt,
+    route: { kind: "conversation", sessionId },
+    sessionId,
+    projectName: "Koed"
+  }))
+};
+const project: DesktopProject = {
+  id: projectId,
+  name: "Koed",
+  path: null,
+  eventCount: 10,
+  catalogued: true,
+  discoveredAt: null,
+  lastSeenAt: null,
+  localProjectId: null,
+  branch: null,
+  remoteDisplay: null,
+  isWorktree: false,
+  inclusionRules: [
+    {
+      ...rule,
+      inclusionId: ruleIds[0],
+      target: {
+        kind: "repository",
+        repository: {
+          kind: "portable_repository",
+          key: "github.com/org/koed",
+          root: "/projects/koed",
+          branch: "main",
+          reason: "upstream",
+          checkoutId: null,
+          originatingDeviceId: "device",
+          selectedRemote: "origin",
+          anchorDisplay: "github.com/org/koed"
+        }
+      }
+    },
+    {
+      ...rule,
+      inclusionId: ruleIds[1],
+      target: { kind: "folder", folder },
+      folderContext: {
+        reference: folder,
+        capturedPath: "/projects/desktop",
+        normalizedPath: "/projects/desktop"
+      }
+    }
+  ],
+  threads: group.conversations.map((row, index) => ({
+    id: row.key,
+    name: row.title,
+    sessionId: row.sessionId!,
+    sourceAiClient: row.client === "codex" ? "codex" : "claude-code",
+    projectId,
+    projectName: "Koed",
+    projectPath: null,
+    projectAssignmentSource: null,
+    eventCount: 5,
+    invalidatedCount: 0,
+    latestAt: row.latestAt,
+    sample: "",
+    presentation: null,
+    membershipReasons:
+      index === 0
+        ? [
+            { inclusionId: ruleIds[0], revisionId, kind: "repository" },
+            { inclusionId: ruleIds[1], revisionId, kind: "folder" }
+          ]
+        : [{ inclusionId: "direct", revisionId, kind: "session" }]
+  }))
+};
+const activeRecall: PersonalDesktopConversationRecall = {
+  sessionId: active,
+  latestCapture: { id: "turn", timestamp: newer, text: "Show its Git Anchor?" },
+  latestSearchableAt: searchable,
+  captureCount: 4,
+  searchableCaptureCount: 2,
+  lcmCaptureCount: 2,
+  memoryEvents: [
+    {
+      id: "event",
+      timestamp: searchable,
+      text: "Both Anchors were verified",
+      transcriptIds: ["source-turn"],
+      searchable: true
+    }
+  ],
+  lcmSummaries: [
+    {
+      id: "summary",
+      timestamp: searchable,
+      text: "Keep both Project membership reasons.",
+      transcriptIds: ["source-turn"],
+      memoryEventIds: ["event"],
+      searchable: true,
+      depth: 0,
+      startAt: searchable
+    }
+  ],
+  memoryQuestions: [
+    {
+      id: "question-new",
+      text: "How do overlapping Anchors work?",
+      createdAt: searchable
+    },
+    {
+      id: "question-old",
+      text: "How do I add a Conversation?",
+      createdAt: "2026-12-02T10:19:00Z"
+    }
+  ]
+};
+const quietRecall: PersonalDesktopConversationRecall = {
+  ...activeRecall,
+  sessionId: quiet,
+  latestCapture: {
+    id: "old-turn",
+    timestamp: older,
+    text: "Keep the Project goal visible."
+  },
+  latestSearchableAt: null,
+  searchableCaptureCount: 0,
+  lcmCaptureCount: 0,
+  memoryEvents: [],
+  lcmSummaries: [],
+  memoryQuestions: [
+    {
+      id: "question-quiet",
+      text: "What is the Project goal?",
+      createdAt: older
+    }
+  ]
+};
+
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(now.getTime());
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+});
+
+it("keeps recent activity with each Conversation and opens exact Recall details", async () => {
+  const loadConversationRecall = vi.fn(async () => ({
+    conversations: [quietRecall, activeRecall],
+    indexAvailable: true
+  }));
+  const api = { loadConversationRecall } as unknown as PersonalDesktopApi;
+  const onOpenConversation = vi.fn();
+  const onOpenQuestion = vi.fn();
+  const render = (revision: number) =>
+    act(async () =>
+      root.render(
+        <ProjectPage
+          project={project}
+          group={group}
+          api={api}
+          revision={revision}
+          onOpenConversation={onOpenConversation}
+          onOpenQuestion={onOpenQuestion}
+        />
+      )
+    );
+  await render(1);
+  expect(loadConversationRecall).toHaveBeenCalledWith({
+    sessionIds: [active, quiet]
+  });
+  const rows = [...container.querySelectorAll(".v1-project-conversation")];
+  const recent = rows[0]!;
+  const compact = rows[1]!;
+  expect(
+    container.querySelector(".v1-project-active-clients")?.textContent
+  ).toBe("Codex 1");
+  expect(recent.querySelector("h3")?.textContent).toBe(activeTitle);
+  expect(recent.textContent).toContain("Partly searchable");
+  expect(
+    recent
+      .querySelector(".v1-project-searchable-moment time")
+      ?.getAttribute("datetime")
+  ).toBe(searchable);
+  expect(
+    recent.querySelector(".v1-project-searchable-moment dd")?.textContent
+  ).toBe("Both Anchors were verified");
+  expect(
+    compact
+      .querySelector(".v1-project-conversation-body")
+      ?.hasAttribute("hidden")
+  ).toBe(true);
+
+  const memoryEvent = [
+    ...recent.querySelectorAll<HTMLButtonElement>("button")
+  ].find((button) => button.textContent?.includes("Memory Event"))!;
+  await act(async () => memoryEvent.click());
+  expect(onOpenConversation).toHaveBeenCalledWith(group.conversations[0], {
+    kind: "memory-event",
+    id: "event"
+  });
+
+  const chooser = recent.querySelector<HTMLDetailsElement>("details")!;
+  chooser.open = true;
+  const [firstQuestion, secondQuestion] =
+    recent.querySelectorAll<HTMLButtonElement>(
+      ".v1-project-questions li button"
+    );
+  expect(firstQuestion?.textContent).toContain(
+    "How do overlapping Anchors work?"
+  );
+  await act(async () => secondQuestion?.click());
+  expect(onOpenQuestion).toHaveBeenCalledWith("question-old", secondQuestion);
+  const singleQuestion = compact.querySelector<HTMLButtonElement>(
+    ".v1-project-question-trigger"
+  )!;
+  await act(async () => singleQuestion.click());
+  expect(onOpenQuestion).toHaveBeenCalledWith("question-quiet", singleQuestion);
+
+  const disclosure = compact.querySelector<HTMLButtonElement>(
+    ".v1-project-row-disclosure"
+  )!;
+  await act(async () => disclosure.click());
+  await render(2);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    compact
+      .querySelector(".v1-project-conversation-body")
+      ?.hasAttribute("hidden")
+  ).toBe(false);
+});
+
+it("restores the Anchor floor, its read-only preview, and canonical Conversation links", async () => {
+  const onOpenConversation = vi.fn();
+  const sourceSessionId = "0ddac96a-dcf7-4054-9f25-be77769dd74c";
+  const mappedGroup = {
+    ...group,
+    conversations: group.conversations.map((row) =>
+      row.sessionId === active
+        ? { ...row, sourceSessionIds: [sourceSessionId] }
+        : row
+    )
+  };
+  const sourceProject = {
+    ...project,
+    threads: project.threads.map((thread) =>
+      thread.sessionId === active
+        ? { ...thread, sessionId: sourceSessionId }
+        : thread
+    )
+  };
+  await act(async () =>
+    root.render(
+      <ProjectPage
+        project={sourceProject}
+        group={mappedGroup}
+        api={null}
+        revision={1}
+        onOpenConversation={onOpenConversation}
+        onOpenQuestion={() => {}}
+      />
+    )
+  );
+  const floor = container.querySelector(".v1-project-floor")!;
+  expect(floor.querySelectorAll(".v1-project-glow")).toHaveLength(3);
+  const coins = [
+    ...floor.querySelectorAll<HTMLButtonElement>("button.v1-project-coin")
+  ];
+  expect(coins).toHaveLength(2);
+  const sharedCoin = coins.find((coin) =>
+    coin.getAttribute("aria-label")?.startsWith(activeTitle)
+  )!;
+  expect(sharedCoin.getAttribute("aria-label")).toContain("projects/desktop");
+  expect(sharedCoin.getAttribute("aria-label")).toContain(
+    "github.com/org/koed"
+  );
+  expect(
+    coins
+      .find((coin) => coin.getAttribute("aria-label")?.startsWith(quietTitle))
+      ?.getAttribute("aria-label")
+  ).toContain("added directly");
+  const inspector = container.querySelector(".v1-project-inspector")!;
+  expect(inspector.querySelector(".v1-project-list")).toBeNull();
+
+  const anchor = floor.querySelector<HTMLButtonElement>(
+    '[aria-label^="Git Anchor "]'
+  )!;
+  await act(async () => anchor.click());
+  const preview = inspector.querySelector<HTMLButtonElement>(
+    '[aria-pressed="false"]'
+  )!;
+  await act(async () => preview.click());
+  expect(inspector.querySelector('[role="status"]')?.textContent).toContain(
+    "No Conversation leaves Koed"
+  );
+  expect(floor.querySelectorAll(".v1-project-glow[data-off]")).toHaveLength(1);
+  expect(inspector.textContent).not.toContain("Remove Anchor");
+  await act(async () => preview.click());
+  expect(floor.querySelector(".v1-project-glow[data-off]")).toBeNull();
+
+  await act(async () => sharedCoin.click());
+  const open = [
+    ...inspector.querySelectorAll<HTMLButtonElement>("button")
+  ].find((button) => button.textContent === "Open Conversation")!;
+  await act(async () => open.click());
+  expect(onOpenConversation).toHaveBeenCalledWith(mappedGroup.conversations[0]);
+  await act(async () => {
+    open.focus();
+    open.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    );
+  });
+  expect(document.activeElement).toBe(sharedCoin);
+});

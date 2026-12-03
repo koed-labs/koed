@@ -16,7 +16,6 @@ import {
   ChartNoAxesColumn,
   ChevronLeft,
   ChevronRight,
-  Folder,
   Settings
 } from "lucide-react";
 import {
@@ -42,10 +41,8 @@ type Props = {
   projects: readonly SidebarProject[];
   route: NavigationRoute;
   scopeKey: string | null;
-  title?: string;
   // A Project for the sidebar to expand; see ProjectSidebar.
   revealProject?: { projectId: string; key: number } | null;
-  projectName?: string;
   onSelect: (route: NavigationRoute) => void;
   onHome: () => void;
   onSettings: () => void;
@@ -72,6 +69,7 @@ export function NavigationShell(props: Props) {
   return (
     <SidebarProvider
       className="v1-app v1-navigation"
+      data-mac-title-bar={window.koedDesktop?.macTitleBar || undefined}
       style={{ "--sidebar-width": "280px" } as React.CSSProperties}
     >
       <ShellContent {...props} />
@@ -145,6 +143,39 @@ function ShellContent(props: Props) {
   );
   return (
     <>
+      <header className="v1-navigation-bar" aria-label="Window navigation">
+        <div
+          className="v1-navigation-controls"
+          data-sidebar-docked={(!isMobile && open) || undefined}
+        >
+          <SidebarTrigger
+            aria-label="Toggle sidebar"
+            aria-expanded={projectsVisible}
+            aria-keyshortcuts="Meta+B Control+B"
+            title="Toggle sidebar"
+          />
+          <div className="v1-navigation-history">
+            <button
+              type="button"
+              aria-label="Go back"
+              title="Go back"
+              disabled={!props.canGoBack}
+              onClick={props.onBack}
+            >
+              <ChevronLeft />
+            </button>
+            <button
+              type="button"
+              aria-label="Go forward"
+              title="Go forward"
+              disabled={!props.canGoForward}
+              onClick={props.onForward}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        </div>
+      </header>
       <Sidebar
         collapsible="none"
         className="v1-nav-rail"
@@ -220,39 +251,6 @@ function ShellContent(props: Props) {
       </Sidebar>
       {props.kinPanel?.(focusKinFallback, projectsVisible)}
       <SidebarInset className="v1-navigation-main" ref={mainRef} tabIndex={-1}>
-        <header className="v1-navigation-bar">
-          <SidebarTrigger
-            aria-label={isMobile ? "Open navigation" : "Toggle navigation"}
-          />
-          <div className="v1-navigation-history">
-            <button
-              type="button"
-              aria-label="Go back"
-              disabled={!props.canGoBack}
-              onClick={props.onBack}
-            >
-              <ChevronLeft />
-            </button>
-            <button
-              type="button"
-              aria-label="Go forward"
-              disabled={!props.canGoForward}
-              onClick={props.onForward}
-            >
-              <ChevronRight />
-            </button>
-          </div>
-          {props.projectName && (
-            <span className="v1-navigation-crumb">
-              <Folder />
-              {props.projectName}
-              <ChevronRight />
-            </span>
-          )}
-          <span className="v1-navigation-title">
-            {props.title ?? "Conversation"}
-          </span>
-        </header>
         <div className="v1-navigation-content">{props.children}</div>
       </SidebarInset>
     </>

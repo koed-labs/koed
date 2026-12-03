@@ -251,6 +251,141 @@ describe("V1App launch integration", () => {
     vi.useRealTimers();
   });
 
+  it("opens a Project, resolves the row's exact Memory Question, and returns from its evidence timeline", async () => {
+    const scopeKey = "a".repeat(64);
+    const now = new Date().toISOString();
+    const sessionId = uuid(98);
+    const summaryId = uuid(80);
+    const questionId = uuid(81);
+    const project = {
+      ...externalProject,
+      threads: [{ ...externalProject.threads[0]!, latestAt: now }]
+    };
+    inventoryLoad.load = () => ({
+      ...snapshot,
+      projectsById: new Map(snapshot.projectsById).set(project.id, project)
+    });
+    Object.defineProperty(window, "koedDesktop", {
+      configurable: true,
+      value: {
+        v1State: {
+          readProfile: async () => ({
+            agentName: "Ada",
+            onboarding: { selections: {}, completed: true }
+          }),
+          readIdentity: async () => ({ ownerId: uuid(3), scopeKey }),
+          readProvenance: async () => ({
+            schemaVersion: 1,
+            projects: {},
+            conversations: {}
+          })
+        }
+      }
+    });
+    const loadConversationRecall = vi.fn<
+      NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+    >(async () => ({
+      indexAvailable: true,
+      conversations: [
+        {
+          sessionId,
+          latestCapture: {
+            id: uuid(79),
+            timestamp: now,
+            text: "Check Project membership"
+          },
+          latestSearchableAt: now,
+          captureCount: 1,
+          searchableCaptureCount: 1,
+          lcmCaptureCount: 1,
+          memoryEvents: [],
+          lcmSummaries: [
+            {
+              id: summaryId,
+              timestamp: now,
+              text: "Keep both Anchor reasons.",
+              searchable: true,
+              transcriptIds: [uuid(79)],
+              memoryEventIds: [],
+              depth: 0,
+              startAt: now
+            }
+          ],
+          memoryQuestions: [
+            { id: questionId, text: "Which Anchors match?", createdAt: now }
+          ]
+        }
+      ]
+    }));
+    const loadRecallActivity = vi.fn(async () => {
+      throw new Error("No detail in this fixture");
+    });
+    const api = {
+      loadConversationRecall,
+      loadRecallActivity,
+      subscribe: () => () => undefined
+    } as unknown as PersonalDesktopApi;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <V1App
+          personalMemoryApi={api}
+          statusStore={{ refresh: async () => undefined } as never}
+          themeStore={{ load: async () => undefined } as never}
+        />
+      )
+    );
+    const projectLink = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-project-link"
+    )!;
+    await act(async () => projectLink.click());
+    expect(projectLink.getAttribute("aria-current")).toBe("page");
+    expect(container.querySelector("h1")?.textContent).toBe(project.name);
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId]
+    });
+    const question = container.querySelector<HTMLButtonElement>(
+      ".v1-project-question-trigger"
+    )!;
+    await act(async () => question.click());
+    expect(loadRecallActivity).toHaveBeenCalledWith({ questionId });
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[role="dialog"] [aria-label="Close"]'
+        )!
+        .click()
+    );
+    const evidenceLink = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        ".v1-project-evidence-links button"
+      )
+    ].find((button) => button.textContent.includes("LCM Summary"))!;
+    await act(async () => evidenceLink.click());
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId],
+      includeTimeline: true
+    });
+    expect(inventoryLoad.conversationProps?.timelineJump).toMatchObject({
+      kind: "lcm-summary",
+      id: summaryId
+    });
+    expect(
+      container.querySelector(".v1-conversation-header h1")?.textContent
+    ).toBe("External captured Conversation");
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Go back"]')!
+        .click()
+    );
+    expect(projectLink.getAttribute("aria-current")).toBe("page");
+    expect(
+      container.querySelector(".v1-project-route")?.hasAttribute("hidden")
+    ).toBe(false);
+  });
+
   it.each([
     "signed out",
     "signed out with saved model",
@@ -1067,10 +1202,10 @@ describe("V1App launch integration", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    const rail = [
-      ...container.querySelectorAll<HTMLButtonElement>(".v1-nav-project")
-    ].find((button) => button.textContent?.includes("Made here"));
-    expect(rail).toBeDefined();
+    const rail = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-project-disclosure[aria-label='Expand Made here'], .v1-nav-project-disclosure[aria-label='Collapse Made here']"
+    );
+    expect(rail).not.toBeNull();
     await act(async () => rail!.click());
     expect(container.querySelector(".v1-project-page")).toBeNull();
     snapshot.projectsById.delete(namedId);
@@ -1334,8 +1469,8 @@ describe("V1App launch integration", () => {
     // Home is the stage; there is no new-chat composer any more.
     expect(container.querySelector(".v1-home")).not.toBeNull();
     expect(container.querySelector('[aria-label="First message"]')).toBeNull();
-    expect(container.querySelector(".v1-navigation-title")?.textContent).toBe(
-      "Home"
-    );
+    expect(
+      container.querySelector(".v1-navigation-bar")?.querySelectorAll("button")
+    ).toHaveLength(3);
   });
 });

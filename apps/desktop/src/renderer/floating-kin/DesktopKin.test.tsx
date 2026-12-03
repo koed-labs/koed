@@ -143,7 +143,7 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     expect(avatar()).toBe(railAvatar);
     expect(bridge.setShellVisible).toHaveBeenCalledExactlyOnceWith(true);
     const toggle = mount.querySelector<HTMLButtonElement>(
-      '[aria-label="Toggle navigation"]'
+      '[aria-label="Toggle sidebar"]'
     )!;
     await act(async () => toggle.click());
     expect(mount.querySelectorAll(".fk-rail-kin")).toHaveLength(1);

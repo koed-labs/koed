@@ -24,4 +24,26 @@ describe("Desktop main window security", () => {
         .backgroundColor
     ).toBe("#181817");
   });
+
+  it("insets the native macOS controls and preserves the system frame on Linux", () => {
+    expect(
+      createMainWindowOptions(
+        "/opt/koed/desktop",
+        undefined,
+        undefined,
+        "darwin"
+      )
+    ).toMatchObject({
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 14, y: 14 }
+    });
+    expect(
+      createMainWindowOptions(
+        "/opt/koed/desktop",
+        undefined,
+        undefined,
+        "linux"
+      )
+    ).not.toHaveProperty("titleBarStyle");
+  });
 });

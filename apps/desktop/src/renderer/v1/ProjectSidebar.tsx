@@ -242,8 +242,8 @@ export function ProjectSidebar({
       setExpanded(new Set([first.id]));
     }
   }, [groups]);
-  // Expanding the Project shows the open conversation's highlight. A hidden
-  // sidebar stays hidden; when it is showing, the row is scrolled into view.
+  // A hidden sidebar stays hidden. Scroll the selected row into view when
+  // another route opens it from outside the sidebar.
   useEffect(() => {
     if (!reveal) return;
     // One Project or Anchor is open at a time.
@@ -268,7 +268,10 @@ export function ProjectSidebar({
       ? (route.originGroupId ?? route.projectId)
       : undefined;
   const primaryGroup =
-    matchingGroups.find((group) => group.id === originId) ?? matchingGroups[0];
+    route.kind === "project"
+      ? groups.find((group) => group.id === route.projectId)
+      : (matchingGroups.find((group) => group.id === originId) ??
+        matchingGroups[0]);
   const primaryGroupId = primaryGroup?.id;
   const primaryRowKey = primaryGroup?.conversations.find(selected)?.key;
   const primaryIsAnchor =
@@ -319,6 +322,17 @@ export function ProjectSidebar({
           (row, index) => index < limit || selected(row)
         );
     const remaining = project.conversations.length - shown.length;
+    const currentProject =
+      route.kind === "project" && route.projectId === project.id;
+    const name = (
+      <span>
+        {pins.includes(pinKey) && (
+          <Pin className="v1-nav-pin-mark" aria-label="Pinned" />
+        )}
+        {project.name}
+      </span>
+    );
+    const chevron = open ? <ChevronDown /> : <ChevronRight />;
     return (
       <SidebarMenuItem
         key={project.id}
@@ -340,35 +354,50 @@ export function ProjectSidebar({
           <div
             className={`v1-pm-project-row ${project.managed ? "v1-pm-has-menu" : ""}`}
           >
-            <Collapsible.Trigger
-              render={<SidebarMenuButton className="v1-nav-project" />}
-            >
-              {open ? <ChevronDown /> : <ChevronRight />}
-              {project.managed ? (
-                <Pixelkin
-                  look={projectKinLook(
-                    project.id,
-                    project.kin,
-                    project.kinItems
-                  )}
-                  size={26}
-                  className="v1-nav-project-kin"
-                  motion="still"
-                />
-              ) : project.source === "git" ? (
-                <GitFork />
-              ) : open ? (
-                <FolderOpen />
-              ) : (
-                <Folder />
-              )}
-              <span>
-                {pins.includes(pinKey) && (
-                  <Pin className="v1-nav-pin-mark" aria-label="Pinned" />
+            {project.managed ? (
+              <>
+                <Collapsible.Trigger
+                  className="v1-nav-project-disclosure"
+                  aria-label={`${open ? "Collapse" : "Expand"} ${project.name}`}
+                >
+                  {chevron}
+                </Collapsible.Trigger>
+                <SidebarMenuButton
+                  className="v1-nav-project v1-nav-project-link"
+                  aria-current={currentProject ? "page" : undefined}
+                  isActive={currentProject}
+                  onClick={() =>
+                    onSelect({ kind: "project", projectId: project.id })
+                  }
+                >
+                  <Pixelkin
+                    look={projectKinLook(
+                      project.id,
+                      project.kin,
+                      project.kinItems
+                    )}
+                    size={26}
+                    className="v1-nav-project-kin"
+                    motion="still"
+                  />
+                  {name}
+                </SidebarMenuButton>
+              </>
+            ) : (
+              <Collapsible.Trigger
+                render={<SidebarMenuButton className="v1-nav-project" />}
+              >
+                {chevron}
+                {project.source === "git" ? (
+                  <GitFork />
+                ) : open ? (
+                  <FolderOpen />
+                ) : (
+                  <Folder />
                 )}
-                {project.name}
-              </span>
-            </Collapsible.Trigger>
+                {name}
+              </Collapsible.Trigger>
+            )}
             {project.managed && (
               <ProjectActions
                 name={project.name}
