@@ -1,8 +1,11 @@
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import {
+  conversationSummaryRequestSchema,
   floatingKinPreviewRequestSchema,
   floatingKinSummaryRequestSchema,
   floatingKinSummaryTargetSchema,
+  projectPageSummaryRequestSchema,
+  type ConversationSummaryState,
   type FloatingKinPreview,
   type FloatingKinPreviewRequest,
   type FloatingKinSummary,
@@ -18,6 +21,15 @@ import {
   type KinReopenedSummary,
   type KinSummaryTarget
 } from "./floating-kin-protocol.js";
+
+type ReadPageSummary = (
+  id: string,
+  signal: AbortSignal
+) => Promise<ConversationSummaryState | null>;
+type RefreshPageSummary = (
+  id: string,
+  signal: AbortSignal
+) => Promise<FloatingKinSummary>;
 
 type FloatingKinRuntime = {
   activity: (signal: AbortSignal) => Promise<FloatingKinActivityState>;
@@ -37,6 +49,10 @@ type FloatingKinRuntime = {
     target: KinSummaryTarget,
     signal: AbortSignal
   ) => Promise<KinReopenedSummary>;
+  readConversationSummary?: ReadPageSummary;
+  refreshConversationSummary?: RefreshPageSummary;
+  readProjectSummary?: ReadPageSummary;
+  refreshProjectSummary?: RefreshPageSummary;
 };
 
 // A captured session id; anything longer is not one.
@@ -221,6 +237,63 @@ export const registerFloatingKinIpc = ({
   });
   const overlayRequests = createRequests();
   const desktopRequests = createRequests();
+  const pageSummaryRefreshes = new Set<AbortController>();
+  const cancelPageSummaryRefreshes = () => {
+    for (const controller of pageSummaryRefreshes) controller.abort();
+    pageSummaryRefreshes.clear();
+  };
+  const registerPageSummary = (
+    readChannel: string,
+    refreshChannel: string,
+    validateId: (value: unknown) => string | null,
+    read: ReadPageSummary | undefined,
+    refresh: RefreshPageSummary | undefined
+  ) => {
+    const authorizedId = (event: IpcMainInvokeEvent, value: unknown) => {
+      if (!desktopTrusted(event))
+        throw new Error("Untrusted page summary IPC sender.");
+      return desktop?.isShellVisible() ? validateId(value) : null;
+    };
+    ipcMain.handle(readChannel, (event, value: unknown) => {
+      const id = authorizedId(event, value);
+      return id ? (read?.(id, AbortSignal.timeout(6000)) ?? null) : null;
+    });
+    ipcMain.handle(
+      refreshChannel,
+      (
+        event,
+        value: unknown
+      ): FloatingKinSummary | Promise<FloatingKinSummary> => {
+        const id = authorizedId(event, value);
+        if (!id || !refresh) return { status: "unavailable" };
+        const controller = new AbortController();
+        pageSummaryRefreshes.add(controller);
+        return refresh(id, controller.signal)
+          .then<FloatingKinSummary>((result) =>
+            controller.signal.aborted ? { status: "cancelled" } : result
+          )
+          .finally(() => pageSummaryRefreshes.delete(controller));
+      }
+    );
+  };
+  registerPageSummary(
+    channels.readConversationSummary,
+    channels.refreshConversationSummary,
+    (sessionId) =>
+      conversationSummaryRequestSchema.safeParse({ sessionId }).data
+        ?.sessionId ?? null,
+    runtime.readConversationSummary,
+    runtime.refreshConversationSummary
+  );
+  registerPageSummary(
+    channels.readProjectSummary,
+    channels.refreshProjectSummary,
+    (projectId) =>
+      projectPageSummaryRequestSchema.safeParse({ projectId }).data
+        ?.projectId ?? null,
+    runtime.readProjectSummary,
+    runtime.refreshProjectSummary
+  );
   const requestsFor = (event: IpcMainInvokeEvent, revision: unknown) => {
     const inApp = desktopTrusted(event);
     if (!inApp) assertTrusted(event);
@@ -302,7 +375,10 @@ export const registerFloatingKinIpc = ({
   });
   ipcMain.on(channels.setShellVisible, (event, value: unknown) => {
     if (desktopTrusted(event) && typeof value === "boolean") {
-      if (!value) desktopRequests.preview.cancel();
+      if (!value) {
+        desktopRequests.preview.cancel();
+        cancelPageSummaryRefreshes();
+      }
       desktop?.setShellVisible(value);
     }
   });
@@ -364,6 +440,7 @@ export const registerFloatingKinIpc = ({
       desktopRequests.activity.cancel();
       desktopRequests.summaries.cancel();
       desktopRequests.preview.cancel();
+      cancelPageSummaryRefreshes();
     }
   };
 };

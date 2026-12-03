@@ -560,12 +560,33 @@ label.v1-pm-choice-row:hover {
 }
 .v1-conversation-header {
   flex: none;
-  padding: 22px clamp(14px, 3vw, 28px) 4px;
+  padding: 22px clamp(14px, 3vw, 28px) 8px;
   background: radial-gradient(
     ellipse at top left,
     var(--v1-accent-soft),
     transparent 64%
   );
+}
+.v1-conversation-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+.v1-conversation-heading > .v1-conversation-client {
+  width: 68px;
+  height: 68px;
+}
+.v1-conversation-heading > .v1-conversation-client svg {
+  width: 42px;
+  height: 42px;
+}
+.v1-conversation-heading > .v1-conversation-client.pi svg {
+  /* Pi's mark has more padding inside the shared viewBox. */
+  width: 68px;
+  height: 68px;
+}
+.v1-conversation-title {
+  min-width: 0;
 }
 .v1-conversation-header h1 {
   margin: 0;
@@ -579,6 +600,11 @@ label.v1-pm-choice-row:hover {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+}
+.v1-conversation-title p {
+  margin: 0.25rem 0 0;
+  color: var(--v1-muted);
+  font-size: 0.875rem;
 }
 .v1-pm-tags {
   display: flex;

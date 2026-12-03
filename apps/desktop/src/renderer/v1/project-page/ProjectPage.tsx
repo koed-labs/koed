@@ -1,26 +1,25 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import { Button } from "@koed-labs/ui";
 import {
-  ArrowUpRight,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Database,
-  MessageCircle,
-  Settings
+  MessageCircle
 } from "lucide-react";
 import type {
   PersonalDesktopApi,
   PersonalDesktopConversationRecall
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
-import { previewText } from "../../floating-kin/preview-text.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import { conversationTime } from "../conversation/presentation.js";
-import type { ConversationSourceTarget } from "../conversation/conversation-recall.js";
+import { ConversationSummaryCard } from "../conversation/ConversationSummaryCard.js";
+import type { ConversationSummaryCards } from "../conversation/use-conversation-summary.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { projectKinLook } from "../pixelkin/agent-kin.js";
-import { EvidenceCoin } from "../project-management/ProjectCoins.js";
+import { useKinSpin } from "../pixelkin/use-kin-spin.js";
+import { ProjectActions } from "../project-management/ProjectActions.js";
 import type {
   SidebarConversation,
   SidebarProject
@@ -45,12 +44,11 @@ type ProjectPageProps = {
   api: PersonalDesktopApi | null;
   active?: boolean;
   revision: number | string;
-  onOpenConversation: (
-    row: SidebarConversation,
-    target?: ConversationSourceTarget
-  ) => void;
+  summaryCards?: ConversationSummaryCards | null;
+  onOpenConversation: (row: SidebarConversation) => void;
   onOpenQuestion: (questionId: string, opener: HTMLElement) => void;
   onProjectSettings?: ((opener: HTMLElement) => void) | undefined;
+  settingsBusy?: boolean;
 };
 
 type RecallResult = Awaited<
@@ -143,111 +141,23 @@ function ConversationQuestions({
   );
 }
 
-function ConversationMoments({
-  recall,
-  now,
-  onOpen
-}: {
-  recall: PersonalDesktopConversationRecall;
-  now: number;
-  onOpen: (target: ConversationSourceTarget) => void;
-}) {
-  const { latestCapture, latestSearchableAt } = recall;
-  const memoryEvent = recall.memoryEvents[0];
-  const lcmSummary = recall.lcmSummaries[0];
-  const searchableText = [memoryEvent, lcmSummary].find(
-    (item) =>
-      item?.searchable &&
-      latestSearchableAt &&
-      Date.parse(item.timestamp) === Date.parse(latestSearchableAt)
-  )?.text;
-  const captureCopy = latestCapture ? previewText(latestCapture.text) : "";
-  const searchableCopy = searchableText ? previewText(searchableText) : "";
-  const distinctCopy = searchableCopy !== captureCopy ? searchableCopy : "";
-  const separateSearchable =
-    latestSearchableAt &&
-    (!latestCapture ||
-      Date.parse(latestCapture.timestamp) !== Date.parse(latestSearchableAt) ||
-      distinctCopy);
-
-  return (
-    <>
-      <dl className="v1-project-moments">
-        {latestCapture && (
-          <div>
-            <dt>
-              Latest capture{" "}
-              <ProjectTime value={latestCapture.timestamp} now={now} showTime />
-            </dt>
-            <dd>
-              <button
-                type="button"
-                onClick={() =>
-                  onOpen({ kind: "transcript", id: latestCapture.id })
-                }
-              >
-                <span className="v1-project-moment-copy">
-                  {captureCopy || "Open captured message"}
-                </span>
-                <ArrowUpRight aria-hidden="true" />
-              </button>
-            </dd>
-          </div>
-        )}
-        {latestSearchableAt && separateSearchable && (
-          <div className="v1-project-searchable-moment">
-            <dt>
-              Latest searchable{" "}
-              <ProjectTime value={latestSearchableAt} now={now} showTime />
-            </dt>
-            <dd className="v1-project-moment-copy">{distinctCopy}</dd>
-          </div>
-        )}
-      </dl>
-      {!latestCapture && !latestSearchableAt && !memoryEvent && !lcmSummary && (
-        <p className="v1-project-page-muted">No captured messages yet.</p>
-      )}
-      {(memoryEvent || lcmSummary) && (
-        <div className="v1-project-evidence-links">
-          {memoryEvent && (
-            <button
-              type="button"
-              onClick={() =>
-                onOpen({ kind: "memory-event", id: memoryEvent.id })
-              }
-            >
-              <EvidenceCoin kind="memory-event" /> Memory Event
-            </button>
-          )}
-          {lcmSummary && (
-            <button
-              type="button"
-              onClick={() => onOpen({ kind: "lcm-summary", id: lcmSummary.id })}
-            >
-              <EvidenceCoin kind="lcm-summary" /> LCM Summary
-            </button>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-
 function ProjectConversation({
   row,
   recall,
-  activityLoading,
   indexAvailable,
   defaultExpanded,
+  active,
+  summaryCards,
   now,
   onOpen,
   onOpenQuestion
 }: {
   row: SidebarConversation;
   recall: PersonalDesktopConversationRecall | undefined;
-  activityLoading: boolean;
   indexAvailable: boolean;
   defaultExpanded: boolean;
+  active: boolean;
+  summaryCards: ProjectPageProps["summaryCards"];
   now: number;
   onOpen: ProjectPageProps["onOpenConversation"];
   onOpenQuestion: ProjectPageProps["onOpenQuestion"];
@@ -256,6 +166,9 @@ function ProjectConversation({
   const [expanded, setExpanded] = useState(defaultExpanded);
   const status = recall && indexAvailable ? recallStatus(recall) : null;
   const clientLabel = CLIENTS.find(([client]) => client === row.client)?.[1];
+  const summarySessionId = summaryCards?.resources.conversation
+    ? row.sessionId
+    : undefined;
   return (
     <li className="v1-project-conversation">
       <div className="v1-project-conversation-head">
@@ -282,11 +195,11 @@ function ProjectConversation({
           </span>
         )}
         {row.latestAt && <ProjectTime value={row.latestAt} now={now} />}
-        {row.sessionId && (
+        {summarySessionId && (
           <button
             type="button"
             className="v1-project-row-disclosure"
-            aria-label={`Recent activity for ${row.title}`}
+            aria-label={`Summary for ${row.title}`}
             aria-expanded={expanded}
             aria-controls={bodyId}
             onClick={() => setExpanded((open) => !open)}
@@ -295,27 +208,23 @@ function ProjectConversation({
           </button>
         )}
       </div>
-      <div
-        id={bodyId}
-        hidden={!expanded}
-        className="v1-project-conversation-body"
-      >
-        {recall ? (
-          <ConversationMoments
-            recall={recall}
-            now={now}
-            onOpen={(target) => onOpen(row, target)}
-          />
-        ) : (
-          row.sessionId && (
-            <p className="v1-project-page-muted">
-              {activityLoading
-                ? "Loading recent activity…"
-                : "Recent activity is unavailable."}
-            </p>
-          )
-        )}
-      </div>
+      {summaryCards && summarySessionId && (
+        <div
+          id={bodyId}
+          hidden={!expanded}
+          className="v1-project-conversation-body"
+        >
+          {expanded && (
+            <ConversationSummaryCard
+              cards={summaryCards}
+              sessionId={summarySessionId}
+              visible={active}
+              autoRefresh={Date.parse(row.latestAt) >= now - DAY_MS}
+              variant="row"
+            />
+          )}
+        </div>
+      )}
       {recall && (
         <ConversationQuestions
           questions={recall.memoryQuestions}
@@ -333,9 +242,11 @@ export function ProjectPage({
   api,
   active = true,
   revision,
+  summaryCards,
   onOpenConversation,
   onOpenQuestion,
-  onProjectSettings
+  onProjectSettings,
+  settingsBusy
 }: ProjectPageProps) {
   const conversationsId = useId();
   const [page, setPage] = useState(0);
@@ -346,14 +257,6 @@ export function ProjectPage({
   } | null>(null);
   const [retry, setRetry] = useState(0);
   const rows = group.conversations;
-  const activeRows = rows.filter(
-    (row) => Date.parse(row.latestAt) >= now - DAY_MS
-  );
-  const clientCounts = CLIENTS.map(([client, label]) => ({
-    client,
-    label,
-    count: activeRows.filter((row) => row.client === client).length
-  })).filter(({ count }) => count > 0);
   const firstRows = rows
     .filter((row) => row.sessionId)
     .slice(0, DEFAULT_EXPANDED);
@@ -365,9 +268,7 @@ export function ProjectPage({
   );
   const requestedIds = [
     ...new Set(
-      [...visibleRows, ...firstRows].flatMap(({ sessionId }) =>
-        sessionId ? [sessionId] : []
-      )
+      visibleRows.flatMap(({ sessionId }) => (sessionId ? [sessionId] : []))
     )
   ]
     .sort()
@@ -375,9 +276,6 @@ export function ProjectPage({
   const loadRecall = api?.loadConversationRecall;
   const requestKey = `${retry}:${requestedIds}`;
   const state = response?.result ?? null;
-  const activityLoading = Boolean(
-    loadRecall && requestedIds && response?.requestKey !== requestKey
-  );
   const error = Boolean(
     loadRecall && response?.requestKey === requestKey && !state
   );
@@ -411,24 +309,8 @@ export function ProjectPage({
       new Map(state?.conversations.map((entry) => [entry.sessionId, entry])),
     [state]
   );
-  const latestSummary = firstRows
-    .flatMap((row) => {
-      const recall = row.sessionId
-        ? recallBySession.get(row.sessionId)
-        : undefined;
-      return (recall?.lcmSummaries ?? [])
-        .map((summary) => ({
-          row,
-          summary,
-          excerpt: previewText(summary.text)
-        }))
-        .filter(({ excerpt }) => excerpt);
-    })
-    .sort(
-      (left, right) =>
-        Date.parse(right.summary.timestamp) - Date.parse(left.summary.timestamp)
-    )[0];
   const kin = projectKinLook(project.id, group.kin, group.kinItems);
+  const kinSpin = useKinSpin();
 
   return (
     <article
@@ -437,7 +319,19 @@ export function ProjectPage({
     >
       <div className="v1-project-page-main">
         <header className="v1-project-page-hero">
-          <Pixelkin look={kin} size={68} motion="still" />
+          <div
+            className="v1-project-title-kin"
+            aria-hidden="true"
+            {...(active && kinSpin.handlers)}
+          >
+            <Pixelkin
+              look={kin}
+              size={68}
+              presentation="stage"
+              motion={active ? "focused" : "still"}
+              spin={active ? kinSpin.spin : null}
+            />
+          </div>
           <div className="v1-project-page-title">
             <h1>{project.name}</h1>
             <p>
@@ -445,41 +339,22 @@ export function ProjectPage({
               {rows.length === 1 ? "Conversation" : "Conversations"}
             </p>
           </div>
-          {onProjectSettings && (
-            <Button
-              className="v1-project-settings-trigger"
-              variant="outline"
-              size="sm"
-              aria-label="Project settings"
-              title="Project settings"
-              onClick={(event) => onProjectSettings(event.currentTarget)}
-            >
-              <Settings aria-hidden="true" /> <span>Project settings</span>
-            </Button>
+          {active && group.managed && (
+            <ProjectActions
+              project={project}
+              placement="page"
+              settings={onProjectSettings}
+              settingsBusy={settingsBusy}
+            />
           )}
         </header>
-        {latestSummary && (
-          <section
-            className="v1-project-brief"
-            aria-label="Recent Conversation summary"
-          >
-            <div className="v1-project-section-title">
-              <h2>Recent Conversation summary</h2>
-              <ProjectTime value={latestSummary.summary.timestamp} now={now} />
-            </div>
-            <p className="v1-project-brief-text">{latestSummary.excerpt}</p>
-            <button
-              type="button"
-              onClick={() =>
-                onOpenConversation(latestSummary.row, {
-                  kind: "lcm-summary",
-                  id: latestSummary.summary.id
-                })
-              }
-            >
-              <EvidenceCoin kind="lcm-summary" /> {latestSummary.row.title}
-            </button>
-          </section>
+        {summaryCards?.resources.project && (
+          <ConversationSummaryCard
+            cards={summaryCards}
+            projectId={project.id}
+            visible={active}
+            variant="project"
+          />
         )}
         <section
           className="v1-project-conversations"
@@ -487,29 +362,7 @@ export function ProjectPage({
         >
           <div className="v1-project-section-title">
             <h2 id={conversationsId}>Conversations</h2>
-            {rows.length > 0 && (
-              <span className="v1-project-page-meta">
-                {activeRows.length.toLocaleString()} active in the last 24h
-              </span>
-            )}
           </div>
-          {clientCounts.length > 0 && (
-            <ul
-              className="v1-project-active-clients"
-              aria-label="Activity by AI Client in the last 24 hours"
-            >
-              {clientCounts.map(({ client, label, count }) => (
-                <li key={label}>
-                  {client ? (
-                    <AiClientLogo id={client} />
-                  ) : (
-                    <MessageCircle aria-hidden="true" />
-                  )}
-                  {label} <strong>{count.toLocaleString()}</strong>
-                </li>
-              ))}
-            </ul>
-          )}
           {state && !state.indexAvailable && (
             <p className="v1-project-page-muted">
               Recall readiness is unavailable.
@@ -538,12 +391,13 @@ export function ProjectPage({
                       ? recallBySession.get(row.sessionId)
                       : undefined
                   }
-                  activityLoading={activityLoading}
                   indexAvailable={state?.indexAvailable ?? false}
+                  active={active}
+                  summaryCards={summaryCards}
                   defaultExpanded={
                     Boolean(row.sessionId) &&
                     firstRows.includes(row) &&
-                    activeRows.includes(row)
+                    Date.parse(row.latestAt) >= now - DAY_MS
                   }
                   now={now}
                   onOpen={onOpenConversation}

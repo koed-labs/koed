@@ -10,6 +10,8 @@ import {
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import { effective } from "../../views/personal/SourceContextCompare.js";
+import { ConversationClientMark } from "../conversation/ConversationContent.js";
+import { conversationClient } from "../conversation/presentation.js";
 import { projectKinLook } from "../pixelkin/agent-kin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { sourceLabel } from "./source-label.js";
@@ -46,6 +48,8 @@ export function ConversationTags({
   const [retry, setRetry] = useState(0);
   const sessionId = thread.sessionId;
   const title = displayConversationTitle(thread.name) ?? "Conversation";
+  const client = conversationClient(thread.sourceAiClient);
+  const eventCount = thread.eventCount ?? 0;
   useEffect(() => {
     if (!sessionId || !api?.manageSourceContext) return;
     let current = true;
@@ -100,7 +104,16 @@ export function ConversationTags({
         : "Add";
   return (
     <header className="v1-project-ui v1-conversation-header">
-      <h1>{title}</h1>
+      <div className="v1-conversation-heading">
+        <ConversationClientMark client={client} labelled />
+        <div className="v1-conversation-title">
+          <h1>{title}</h1>
+          <p>
+            {eventCount.toLocaleString()}{" "}
+            {eventCount === 1 ? "event" : "events"}
+          </p>
+        </div>
+      </div>
       {(memberships.length > 0 || source || error) && (
         <div className="v1-pm-tags" aria-label="Conversation tags" role="group">
           {memberships.map((p) => (

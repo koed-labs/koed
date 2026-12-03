@@ -32,6 +32,9 @@ import {
   type V1SettingsProps,
   type V1SettingsTab
 } from "./settings.js";
+import { ConversationSummaryCard } from "./conversation/ConversationSummaryCard.js";
+import { useConversationSummaryCards } from "./conversation/use-conversation-summary.js";
+import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home } from "./home/Home.js";
@@ -53,7 +56,6 @@ import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
 import { RecallActivityDetail } from "./RecallActivityDetail.js";
 import { ProjectPage } from "./project-page/ProjectPage.js";
-import type { ConversationSourceTarget } from "./conversation/conversation-recall.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
 import { ConversationTags } from "./project-management/ConversationTags.js";
@@ -182,7 +184,6 @@ export function V1App({
   const [conversationRecall, setConversationRecall] = useState<{
     scopeKey: string;
     sessionId: string;
-    evidenceKey: string | undefined;
     data: PersonalDesktopConversationRecallData | null;
   } | null>(null);
   const [question, setQuestion] = useState<{
@@ -191,7 +192,6 @@ export function V1App({
     id: string;
     opener: HTMLElement;
   } | null>(null);
-  const timelineJumpSequence = useRef(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
@@ -203,8 +203,16 @@ export function V1App({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<V1SettingsTab>("general");
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const summarySettingsOpener = useRef<HTMLButtonElement>(null);
   const [clientTarget, setClientTarget] =
     useState<V1SettingsProps["clientTarget"]>(null);
+  const openSummarySettings = useCallback((opener: HTMLButtonElement) => {
+    summarySettingsOpener.current = opener;
+    setClientTarget(null);
+    setSettingsTab("summaries");
+    setSettingsRevision((revision) => revision + 1);
+    setSettingsOpen(true);
+  }, []);
   const openAiModels = useCallback(
     (target: V1SettingsProps["clientTarget"]) => {
       setClientTarget(target);
@@ -302,6 +310,15 @@ export function V1App({
     verifiedInventory?.store === store ? verifiedInventory.phase : null;
   const inventoryScope = verifiedPhase ? scopeKey : null;
   const inventoryReady = Boolean(inventoryScope);
+  const summaryRefresh = useSummaryRefresh(scopeKey);
+  const summaryCards = useConversationSummaryCards(
+    window.koedDesktop?.kin?.conversationSummary,
+    inventoryScope,
+    summaryRefresh.value.conversation,
+    openSummarySettings,
+    settingsOpen,
+    window.koedDesktop?.kin?.projectSummary
+  );
   const snapshot = useSyncExternalStore(
     store?.subscribe ?? (() => () => undefined),
     store?.current ?? (() => null),
@@ -1005,16 +1022,10 @@ export function V1App({
   const pageGroup = projectPageId
     ? sidebarProjects.find((project) => project.id === projectPageId)
     : undefined;
-  const openProjectConversation = (
-    row: SidebarConversation,
-    target?: ConversationSourceTarget
-  ) => {
+  const openProjectConversation = (row: SidebarConversation) => {
     setRoute({
       ...openSidebarConversation(row, projectPageId),
-      fromProjectPage: true,
-      ...(target && {
-        timelineJump: { ...target, sequence: ++timelineJumpSequence.current }
-      })
+      fromProjectPage: true
     });
   };
   const selectedExecution =
@@ -1094,24 +1105,9 @@ export function V1App({
   currentRoute.current = route;
   const currentSession = useRef(conversationThread?.sessionId);
   currentSession.current = conversationThread?.sessionId;
-  const jump = route.kind === "conversation" ? route.timelineJump : undefined;
-  const evidenceId = jump?.id;
-  const evidenceKind = jump?.kind;
-  const includeEvidence = useMemo(
-    () =>
-      evidenceId &&
-      (evidenceKind === "memory-event" || evidenceKind === "lcm-summary")
-        ? { kind: evidenceKind, id: evidenceId }
-        : undefined,
-    [evidenceId, evidenceKind]
-  );
-  const evidenceKey =
-    includeEvidence && `${includeEvidence.kind}:${includeEvidence.id}`;
   const recallSessionId =
     route.kind === "conversation" && capturedProject
-      ? ((includeEvidence ? route.sessionId : undefined) ??
-        conversationThread?.sessionId ??
-        null)
+      ? (conversationThread?.sessionId ?? null)
       : null;
   const loadRecall = personalMemoryApi?.loadConversationRecall;
   const dataRevision = snapshot?.revision ?? 0;
@@ -1141,32 +1137,20 @@ export function V1App({
         setConversationRecall({
           scopeKey,
           sessionId: recallSessionId,
-          evidenceKey,
           data
         });
       }
     };
-    void loadRecall({
-      sessionIds: [recallSessionId],
-      includeTimeline: true,
-      ...(includeEvidence && { includeEvidence })
-    }).then(read, () => read(null));
+    void loadRecall({ sessionIds: [recallSessionId] }).then(read, () =>
+      read(null)
+    );
     return () => {
       active = false;
     };
-  }, [
-    loadRecall,
-    scopeKey,
-    recallSessionId,
-    includeEvidence,
-    evidenceKey,
-    dataRevision,
-    recallRefresh
-  ]);
+  }, [loadRecall, scopeKey, recallSessionId, dataRevision, recallRefresh]);
   const activeRecall =
     conversationRecall?.scopeKey === scopeKey &&
-    conversationRecall?.sessionId === recallSessionId &&
-    conversationRecall.evidenceKey === evidenceKey
+    conversationRecall?.sessionId === recallSessionId
       ? conversationRecall?.data
       : undefined;
   const selectedQuestion =
@@ -1374,6 +1358,7 @@ export function V1App({
                 api={personalMemoryApi}
                 active={route.kind === "project"}
                 revision={`${dataRevision}:${recallRefresh}`}
+                summaryCards={summaryCards}
                 onOpenConversation={openProjectConversation}
                 onOpenQuestion={(id, opener) => {
                   if (scopeKey)
@@ -1386,9 +1371,11 @@ export function V1App({
                 }}
                 onProjectSettings={
                   projectManagement.management
-                    ? () => projectManagement.openSettings(pageProject.id)
+                    ? (opener) =>
+                        projectManagement.openSettings(pageProject.id, opener)
                     : undefined
                 }
+                settingsBusy={projectManagement.busy}
               />
             </div>
           )}
@@ -1418,6 +1405,14 @@ export function V1App({
                 onProject={openProject}
                 onContext={projectManagement.openContext}
               />
+              {summaryCards?.resources.conversation &&
+                capturedProject &&
+                conversationThread.sessionId && (
+                  <ConversationSummaryCard
+                    cards={summaryCards}
+                    sessionId={conversationThread.sessionId}
+                  />
+                )}
               <StoreConversation
                 key={conversationRouteId}
                 managedConversationRevision={revision}
@@ -1439,7 +1434,6 @@ export function V1App({
                   (activeRecall === undefined && loadRecall ? undefined : null)
                 }
                 recallIndexAvailable={activeRecall?.indexAvailable}
-                timelineJump={route.timelineJump}
               />
             </>
           ) : route.kind === "recall" ? (
@@ -1520,6 +1514,12 @@ export function V1App({
               onClose={() => setSettingsOpen(false)}
               initialTab={settingsTab}
               clientTarget={clientTarget}
+              returnFocus={
+                settingsTab === "summaries"
+                  ? summarySettingsOpener.current
+                  : null
+              }
+              summaryRefresh={summaryRefresh}
               update={update}
               version={__KOED_DESKTOP_VERSION__}
               onRestartOnboarding={async () => {

@@ -8,8 +8,27 @@ import type {
   PersonalDesktopConversationRecallData
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
+import type { ConversationSummaryCards } from "../conversation/use-conversation-summary.js";
 import type { SidebarProject } from "../project-sidebar-model.js";
 import { ProjectPage } from "./ProjectPage.js";
+
+vi.mock("../conversation/ConversationSummaryCard.js", () => ({
+  ConversationSummaryCard: ({
+    projectId,
+    sessionId,
+    variant
+  }: {
+    projectId?: string;
+    sessionId?: string;
+    variant?: string;
+  }) => (
+    <section
+      data-summary-variant={variant}
+      data-project-id={projectId}
+      data-session-id={sessionId}
+    />
+  )
+}));
 
 const now = new Date("2026-12-02T10:35:00Z");
 const newer = "2026-12-02T10:29:00Z";
@@ -201,7 +220,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("keeps recent activity with each Conversation and opens exact Recall details", async () => {
+it("keeps Recall details and opens the Conversation from its title without showing snippets", async () => {
   const loadConversationRecall = vi.fn(async () => ({
     conversations: [quietRecall, activeRecall],
     indexAvailable: true
@@ -209,53 +228,40 @@ it("keeps recent activity with each Conversation and opens exact Recall details"
   const api = { loadConversationRecall } as unknown as PersonalDesktopApi;
   const onOpenConversation = vi.fn();
   const onOpenQuestion = vi.fn();
-  const render = (revision: number) =>
-    act(async () =>
-      root.render(
-        <ProjectPage
-          project={project}
-          group={group}
-          api={api}
-          revision={revision}
-          onOpenConversation={onOpenConversation}
-          onOpenQuestion={onOpenQuestion}
-        />
-      )
-    );
-  await render(1);
+  await act(async () =>
+    root.render(
+      <ProjectPage
+        project={project}
+        group={group}
+        api={api}
+        revision={1}
+        onOpenConversation={onOpenConversation}
+        onOpenQuestion={onOpenQuestion}
+      />
+    )
+  );
   expect(loadConversationRecall).toHaveBeenCalledWith({
     sessionIds: [active, quiet]
   });
   const rows = [...container.querySelectorAll(".v1-project-conversation")];
   const recent = rows[0]!;
   const compact = rows[1]!;
-  expect(
-    container.querySelector(".v1-project-active-clients")?.textContent
-  ).toBe("Codex 1");
+  expect(container.querySelector(".v1-project-active-clients")).toBeNull();
+  expect(container.textContent).not.toContain("active in the last 24h");
   expect(recent.querySelector("h3")?.textContent).toBe(activeTitle);
   expect(recent.textContent).toContain("Partly searchable");
-  expect(
-    recent
-      .querySelector(".v1-project-searchable-moment time")
-      ?.getAttribute("datetime")
-  ).toBe(searchable);
-  expect(
-    recent.querySelector(".v1-project-searchable-moment dd")?.textContent
-  ).toBe("Both Anchors were verified");
-  expect(
-    compact
-      .querySelector(".v1-project-conversation-body")
-      ?.hasAttribute("hidden")
-  ).toBe(true);
-
-  const memoryEvent = [
-    ...recent.querySelectorAll<HTMLButtonElement>("button")
-  ].find((button) => button.textContent?.includes("Memory Event"))!;
-  await act(async () => memoryEvent.click());
-  expect(onOpenConversation).toHaveBeenCalledWith(group.conversations[0], {
-    kind: "memory-event",
-    id: "event"
-  });
+  expect(recent.textContent).not.toMatch(/Latest capture|Latest searchable/);
+  expect(recent.textContent).not.toContain("Both Anchors were verified");
+  expect(recent.textContent).not.toContain("Show its Git Anchor?");
+  expect(container.textContent).not.toContain(
+    "Keep both Project membership reasons."
+  );
+  expect(container.querySelector(".v1-project-row-disclosure")).toBeNull();
+  expect(container.querySelector(".v1-project-activity-timeline")).toBeNull();
+  expect(container.querySelector(".v1-project-evidence-links")).toBeNull();
+  const title = recent.querySelector<HTMLButtonElement>("h3 button")!;
+  await act(async () => title.click());
+  expect(onOpenConversation).toHaveBeenLastCalledWith(group.conversations[0]);
 
   const chooser = recent.querySelector<HTMLDetailsElement>("details")!;
   chooser.open = true;
@@ -273,21 +279,9 @@ it("keeps recent activity with each Conversation and opens exact Recall details"
   )!;
   await act(async () => singleQuestion.click());
   expect(onOpenQuestion).toHaveBeenCalledWith("question-quiet", singleQuestion);
-
-  const disclosure = compact.querySelector<HTMLButtonElement>(
-    ".v1-project-row-disclosure"
-  )!;
-  await act(async () => disclosure.click());
-  await render(2);
-  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-  expect(
-    compact
-      .querySelector(".v1-project-conversation-body")
-      ?.hasAttribute("hidden")
-  ).toBe(false);
 });
 
-it("lets users expand or collapse captured Conversations before Recall details load", async () => {
+it("scopes the Project summary and expandable Conversation summaries independently of Recall details", async () => {
   let resolveActivity!: (value: PersonalDesktopConversationRecallData) => void;
   const activity = new Promise<PersonalDesktopConversationRecallData>(
     (resolve) => {
@@ -302,6 +296,11 @@ it("lets users expand or collapse captured Conversations before Recall details l
         group={group}
         api={{ loadConversationRecall } as unknown as PersonalDesktopApi}
         revision={1}
+        summaryCards={
+          {
+            resources: { project: {}, conversation: {} }
+          } as unknown as ConversationSummaryCards
+        }
         onOpenConversation={() => {}}
         onOpenQuestion={() => {}}
       />
@@ -315,7 +314,17 @@ it("lets users expand or collapse captured Conversations before Recall details l
   const body = (row: Element) =>
     row.querySelector<HTMLElement>(".v1-project-conversation-body")!;
 
-  expect(container.querySelector(".v1-project-brief")).toBeNull();
+  const projectSummary = container.querySelector(
+    '[data-summary-variant="project"]'
+  );
+  expect(projectSummary?.getAttribute("data-project-id")).toBe(projectId);
+  expect(projectSummary?.hasAttribute("data-session-id")).toBe(false);
+  expect(
+    body(recent!)
+      .querySelector('[data-summary-variant="row"]')
+      ?.getAttribute("data-session-id")
+  ).toBe(active);
+  expect(body(older!).querySelector('[data-summary-variant="row"]')).toBeNull();
   expect(disclosure(recent!).getAttribute("aria-expanded")).toBe("true");
   expect(disclosure(older!).getAttribute("aria-expanded")).toBe("false");
   await act(async () => {
@@ -323,7 +332,11 @@ it("lets users expand or collapse captured Conversations before Recall details l
     disclosure(older!).click();
   });
   expect(body(older!).hidden).toBe(false);
-  expect(body(older!).textContent).toContain("Loading recent activity");
+  expect(
+    body(older!)
+      .querySelector('[data-summary-variant="row"]')
+      ?.getAttribute("data-session-id")
+  ).toBe(quiet);
 
   await act(async () =>
     resolveActivity({
@@ -331,10 +344,11 @@ it("lets users expand or collapse captured Conversations before Recall details l
       indexAvailable: true
     })
   );
-  expect(container.querySelector(".v1-project-brief")).not.toBeNull();
   expect(body(recent!).hidden).toBe(true);
   expect(body(older!).hidden).toBe(false);
-  expect(body(older!).textContent).toContain("Keep the Project goal visible.");
+  expect(body(older!).textContent).not.toContain(
+    "Keep the Project goal visible."
+  );
 });
 
 it("restores the Anchor floor, its read-only preview, and canonical Conversation links", async () => {

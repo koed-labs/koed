@@ -1,4 +1,3 @@
-import { Layers, ListTree } from "lucide-react";
 import type { ReactNode } from "react";
 import "./project-coins.css";
 
@@ -120,18 +119,3 @@ export function CountCoin({
 export const SuggestionCoin = ({ count }: { count: number }) => (
   <CountCoin count={count} tone="silver" />
 );
-
-export function EvidenceCoin({
-  kind
-}: {
-  kind: "memory-event" | "lcm-summary";
-}) {
-  const Mark = kind === "lcm-summary" ? Layers : ListTree;
-  return (
-    <span className="v1-pm-coin v1-pm-evidence-coin" aria-hidden="true">
-      <CoinFace tone="silver">
-        {(ink) => <Mark x={8} y={7} size={16} color={ink} strokeWidth={2.5} />}
-      </CoinFace>
-    </span>
-  );
-}

@@ -11,11 +11,12 @@ import type { DesktopThreadGroup } from "../../project-memory-ui.js";
 import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
 const timelineMock = vi.hoisted(() => ({
   scrollToEnd: vi.fn(),
-  scrollToIndex: vi.fn(async (_index: number) => {}),
+  scrollToLatest: vi.fn(),
   retryOlder: vi.fn(() => true),
   onLoadOlder: null as null | (() => Promise<void> | void),
   onLoadingOlderChange: null as null | ((loading: boolean) => void),
-  onAtEndChange: null as null | ((atEnd: boolean) => void)
+  onAtEndChange: null as null | ((atEnd: boolean) => void),
+  onAtLatestChange: null as null | ((atLatest: boolean) => void)
 }));
 vi.mock("../conversation/VirtualizedTimeline.js", async () => {
   const React = await import("react");
@@ -25,15 +26,17 @@ vi.mock("../conversation/VirtualizedTimeline.js", async () => {
       renderEvent,
       controllerRef,
       onAtEndChange,
+      onAtLatestChange,
       onLoadOlder,
       onLoadingOlderChange
     }: {
       controllerRef?: Ref<{
         retryOlder: () => boolean;
         scrollToEnd: () => void;
-        scrollToIndex: (index: number) => Promise<void>;
+        scrollToLatest: () => void;
       }>;
       onAtEndChange?: (atEnd: boolean) => void;
+      onAtLatestChange?: (atLatest: boolean) => void;
       onLoadOlder?: () => Promise<void> | void;
       onLoadingOlderChange?: (loading: boolean) => void;
       events: DesktopConversationTimelineItem[];
@@ -42,9 +45,10 @@ vi.mock("../conversation/VirtualizedTimeline.js", async () => {
       React.useImperativeHandle(controllerRef, () => ({
         retryOlder: timelineMock.retryOlder,
         scrollToEnd: timelineMock.scrollToEnd,
-        scrollToIndex: timelineMock.scrollToIndex
+        scrollToLatest: timelineMock.scrollToLatest
       }));
       timelineMock.onAtEndChange = onAtEndChange ?? null;
+      timelineMock.onAtLatestChange = onAtLatestChange ?? null;
       timelineMock.onLoadOlder = onLoadOlder ?? null;
       timelineMock.onLoadingOlderChange = onLoadingOlderChange ?? null;
       return (
@@ -213,16 +217,24 @@ describe("conversation inspector presentation", () => {
     container = undefined!;
     adapters.writeClipboard.mockReset();
     timelineMock.scrollToEnd.mockClear();
-    timelineMock.scrollToIndex.mockClear();
+    timelineMock.scrollToLatest.mockClear();
     timelineMock.retryOlder.mockClear();
   });
 
-  it("labels the recorded AI Client and copies the exact response", async () => {
-    await render([event("answer", { content: "  Keep this whitespace.\n" })]);
+  it("labels user messages and copies the exact response", async () => {
+    await render([
+      event("question", { actor: "user", content: "Keep this exact." }),
+      event("answer", { content: "  Keep this whitespace.\n" })
+    ]);
     expect(
-      container.querySelector(".v1-conversation-client.claude svg")
-    ).not.toBeNull();
-    expect(container.textContent).toContain("Claude Code");
+      container.querySelector('.is-user [data-slot="message-header"]')
+        ?.textContent
+    ).toBe("You");
+    const response = container.querySelector(
+      ".v1-conversation-message.is-assistant"
+    );
+    expect(response?.querySelector('[data-slot="message-header"]')).toBeNull();
+    expect(response?.textContent).not.toContain("Claude Code");
     await click('[aria-label="Copy response"]');
     expect(adapters.writeClipboard).toHaveBeenCalledWith(
       "  Keep this whitespace.\n"
@@ -230,7 +242,7 @@ describe("conversation inspector presentation", () => {
     expect(container.querySelector('[aria-label="Copied"]')).not.toBeNull();
   });
 
-  it("keeps newest captures above exact evidence and follows a summary into its sources", async () => {
+  it("shows the newest transcript first and keeps Recall readiness separate from its messages", async () => {
     const successor = "2026-11-03T15:00:00.000Z";
     const recall: PersonalDesktopConversationRecall = {
       sessionId: "session",
@@ -273,34 +285,28 @@ describe("conversation inspector presentation", () => {
     await render(events, {
       newestFirst: true,
       recall,
-      recallIndexAvailable: true,
-      timelineJump: { kind: "lcm-summary", id: "summary", sequence: 1 }
+      recallIndexAvailable: true
     });
+    expect(container.textContent).toContain("Conversation timeline");
+    expect(container.textContent).toContain("Newest first");
+    expect(container.textContent).not.toContain("Memory Events");
+    expect(container.textContent).not.toContain("LCM Summaries");
+    expect(container.textContent).not.toContain("Evidence text");
+    expect(container.textContent).not.toContain("Summary text");
+    expect(container.querySelector(".v1-conversation-evidence")).toBeNull();
     const captures = [
-      ...container.querySelectorAll(
-        ".v1-conversation-lane.is-transcript[tabindex]"
-      )
+      ...container.querySelectorAll(".v1-conversation-message.is-assistant")
     ];
     expect(captures).toHaveLength(2);
     expect(captures[0]?.textContent).toContain("New capture");
-    expect(captures[0]?.hasAttribute("data-linked")).toBe(false);
     expect(captures[1]?.textContent).toContain("Indexed response");
-    expect(captures[1]?.hasAttribute("data-linked")).toBe(true);
     expect(container.textContent).toContain(
       "1 of 2 captured messages searchable"
     );
-    expect(timelineMock.scrollToIndex).toHaveBeenCalledWith(1);
-    const summary = container.querySelector(
-      ".is-summary button[aria-pressed='true']"
-    );
-    expect(summary?.textContent).toContain("Summary text");
-    expect(document.activeElement).toBe(summary);
-    expect(
-      captures[1]?.parentElement?.querySelector(
-        ".is-events button[data-linked]"
-      )?.textContent
-    ).toContain("Evidence text");
     expect(container.querySelectorAll("[data-coverage]")).toHaveLength(2);
+    await act(async () => timelineMock.onAtLatestChange?.(false));
+    await click(".v1-conversation-latest");
+    expect(timelineMock.scrollToLatest).toHaveBeenCalledOnce();
     await render(events, {
       newestFirst: true,
       recall: { ...recall, searchableCaptureCount: 2 },
@@ -316,7 +322,7 @@ describe("conversation inspector presentation", () => {
     );
   });
 
-  it("keeps available evidence visible when Recall coverage cannot be checked", async () => {
+  it("keeps the transcript readable when Recall coverage cannot be checked", async () => {
     const events = [event("answer")];
     const recall: PersonalDesktopConversationRecall = {
       sessionId: "session",
@@ -339,20 +345,12 @@ describe("conversation inspector presentation", () => {
     };
     await render(events, {
       newestFirst: true,
-      recallIndexAvailable: true,
-      recall
-    });
-    expect(
-      container.querySelector(".v1-conversation-evidence-meta")?.textContent
-    ).toMatch(/ · 1 transcript item$/);
-    await render(events, {
-      newestFirst: true,
       recallIndexAvailable: false,
       recall
     });
     expect(container.textContent).toContain("Recall readiness unavailable");
-    expect(container.textContent).toContain("Evidence text");
-    expect(container.textContent).not.toContain("Direct search unavailable");
+    expect(container.textContent).toContain("Recorded answer");
+    expect(container.textContent).not.toContain("Evidence text");
     expect(container.querySelector(".v1-conversation-coverage-bar")).toBeNull();
   });
 

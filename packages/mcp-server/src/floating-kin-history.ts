@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import type {
+  ConversationSummaryState,
   FloatingKinEvidence,
   FloatingKinSummaryOpen,
   FloatingKinSummaryRequest,
-  FloatingKinSummaryTarget
+  FloatingKinSummaryTarget,
+  PageSummaryRequest
 } from "@koed-labs/shared";
 import type { BlockingAnswerAdmission } from "./answer-admission.js";
 import { MemoryApiError, type MemoryApiClient } from "./index.js";
@@ -14,12 +16,24 @@ const lookupTimeoutMs = 5_000;
 
 type OpenSummary = NonNullable<FloatingKinSummaryOpen>;
 type Fingerprints = ReadonlyMap<string, string>;
+type PageSummaryHistoryState = Omit<
+  ConversationSummaryState,
+  "hasModelChanged"
+> & { assignmentIdentity: string | null };
 type Entry = {
-  request: FloatingKinSummaryRequest;
+  request: FloatingKinSummaryRequest | PageSummaryRequest;
   result: OpenSummary["result"];
   fingerprints: Fingerprints;
+  assignmentIdentity?: string;
+  contextFingerprint?: string;
   expiresAt: number;
 };
+
+function summaryTarget(request: Entry["request"]) {
+  return "sessionId" in request
+    ? request.sessionId
+    : `project:${request.projectId}`;
+}
 
 export function fingerprintFloatingKinEvidence({ items }: FloatingKinEvidence) {
   return new Map(
@@ -60,29 +74,32 @@ export class FloatingKinHistory {
   constructor(
     private readonly client: MemoryApiClient,
     private readonly admission: BlockingAnswerAdmission,
-    private readonly runtimeAuthorization: string
+    private readonly runtimeAuthorization: string,
+    private readonly retentionMs = ttlMs
   ) {}
 
   // Only admitted summary requests hold a ticket. Keep the watermark until
   // all overlapping requests finish, even if their cache entry is evicted.
-  begin(request: FloatingKinSummaryRequest) {
+  begin(request: Entry["request"]) {
     const order = ++this.sequence;
-    const pending = this.pending.get(request.sessionId) ?? {
+    const target = summaryTarget(request);
+    const pending = this.pending.get(target) ?? {
       active: 0,
       latestSuccess: 0
     };
-    this.pending.set(request.sessionId, pending);
+    this.pending.set(target, pending);
     pending.active++;
     return {
       remember: (
         owner: string,
         result: OpenSummary["result"],
         fingerprints: Fingerprints,
-        signal: AbortSignal
+        signal: AbortSignal,
+        context?: { assignmentIdentity: string; contextFingerprint?: string }
       ) => {
         if (this.closed || signal.aborted || order <= pending.latestSuccess)
           return;
-        const key = JSON.stringify([owner, request.sessionId]);
+        const key = JSON.stringify([owner, target]);
         pending.latestSuccess = order;
         this.purge();
         this.entries.delete(key);
@@ -90,14 +107,66 @@ export class FloatingKinHistory {
           request,
           result,
           fingerprints,
-          expiresAt: Date.now() + ttlMs
+          ...context,
+          expiresAt: Date.now() + this.retentionMs
         });
         if (this.entries.size > maxEntries)
           this.entries.delete(this.entries.keys().next().value!);
       },
       finish: () => {
-        if (--pending.active === 0) this.pending.delete(request.sessionId);
+        if (--pending.active === 0) this.pending.delete(target);
       }
+    };
+  }
+
+  async inspectPage(
+    owner: string,
+    request: PageSummaryRequest,
+    evidence: FloatingKinEvidence,
+    signal: AbortSignal,
+    projectContext?: { fingerprint: string; eligibleSourceCount: number }
+  ): Promise<PageSummaryHistoryState> {
+    this.purge();
+    const evidenceCount =
+      evidence.items.length + (projectContext?.eligibleSourceCount ?? 0);
+    const missing = {
+      summary: null,
+      hasNewEvidence: evidenceCount > 0,
+      newEvidenceCount: evidenceCount,
+      assignmentIdentity: null
+    };
+    const key = JSON.stringify([owner, summaryTarget(request)]);
+    const entry = this.entries.get(key);
+    if (entry?.request.action !== request.action) return missing;
+    if (projectContext?.fingerprint !== entry.contextFingerprint) {
+      this.entries.delete(key);
+      return missing;
+    }
+    if (
+      entry.fingerprints.size &&
+      !matchesFloatingKinEvidence(entry.fingerprints, evidence)
+    ) {
+      const refreshed = await this.client.readFloatingKinEvidence(
+        { ...request, evidenceIds: [...entry.fingerprints.keys()] },
+        this.runtimeAuthorization,
+        signal
+      );
+      signal.throwIfAborted();
+      if (this.entries.get(key) !== entry || entry.expiresAt <= Date.now())
+        return missing;
+      if (!matchesFloatingKinEvidence(entry.fingerprints, refreshed)) {
+        this.entries.delete(key);
+        return missing;
+      }
+    }
+    const newEvidenceCount = evidence.items.filter(
+      ({ id }) => !entry.fingerprints.has(id)
+    ).length;
+    return {
+      summary: entry.result,
+      hasNewEvidence: newEvidenceCount > 0,
+      newEvidenceCount,
+      assignmentIdentity: entry.assignmentIdentity ?? null
     };
   }
 

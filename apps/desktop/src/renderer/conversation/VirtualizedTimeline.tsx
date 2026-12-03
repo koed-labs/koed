@@ -23,7 +23,6 @@ export type VirtualizedTimelineHandle = {
   retryOlder: () => boolean;
   scrollToEnd: () => void;
   scrollToLatest: () => void;
-  scrollToIndex: (index: number) => Promise<void>;
 };
 
 export type TimelineItem = {
@@ -276,14 +275,9 @@ export function VirtualizedTimeline<T extends TimelineItem>({
       scrollToEnd: newestFirst
         ? () => void listRef.current?.scrollToEnd({ animated: false })
         : scrollToLatest,
-      scrollToLatest,
-      scrollToIndex: async (index) => {
-        cancelScrollToEndFrames();
-        if (newestFirst && index > 0) isPinnedToLatestRef.current = false;
-        await listRef.current?.scrollIndexIntoView({ index, animated: false });
-      }
+      scrollToLatest
     }),
-    [cancelScrollToEndFrames, newestFirst, retryOlder, scrollToLatest]
+    [newestFirst, retryOlder, scrollToLatest]
   );
 
   const handleScroll = useCallback(() => {

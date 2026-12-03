@@ -53,6 +53,7 @@ type Modal =
       kind: "settings";
       projectId: string;
       page?: ProjectSettingsPage;
+      opener?: HTMLElement | undefined;
     }
   | {
       kind: "move" | "membership" | "context";
@@ -409,10 +410,12 @@ export function useProjectManagement({
     ? {
         busy,
         onCreateProject: () => open({ kind: "create" }),
-        onProjectSettings: (id) => {
+        onProjectSettings: (id, opener) => {
           const projectId = id ?? activeNamedProjects(projects)[0]?.id;
           open(
-            projectId ? { kind: "settings", projectId } : { kind: "create" }
+            projectId
+              ? { kind: "settings", projectId, opener }
+              : { kind: "create" }
           );
         },
         onConversationAction: action,
@@ -515,6 +518,7 @@ export function useProjectManagement({
           projects={projects}
           projectId={modal.projectId}
           page={modal.page}
+          opener={modal.opener}
           suggestions={suggestions}
           onClose={() => {
             if (scopeIsCurrent()) open(null);
@@ -705,6 +709,7 @@ export function useProjectManagement({
     ) => open({ kind: "context", target, axis }),
     openMemberships: (target: ConversationManagementTarget) =>
       open({ kind: "membership", target }),
-    openSettings: (projectId: string) => open({ kind: "settings", projectId })
+    openSettings: (projectId: string, opener?: HTMLElement) =>
+      open({ kind: "settings", projectId, opener })
   };
 }

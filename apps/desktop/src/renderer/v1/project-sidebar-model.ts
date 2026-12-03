@@ -8,7 +8,6 @@ import type { DesktopProject } from "../../project-memory-ui.js";
 import { sessionSelectionId } from "../../project-memory-ui.js";
 import type { V1ConversationIntent } from "../../ipc/v1-state-protocol.js";
 import type { ManagedConversationDraft } from "../state/use-managed-conversation-lifecycle.js";
-import type { ConversationTimelineJump } from "./conversation/conversation-recall.js";
 
 export type ConversationRoute = {
   kind: "conversation";
@@ -18,7 +17,6 @@ export type ConversationRoute = {
   threadId?: string;
   executionId?: string;
   sessionId?: string;
-  timelineJump?: ConversationTimelineJump;
   fromProjectPage?: boolean;
 };
 export type NavigationRoute =

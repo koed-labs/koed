@@ -1,5 +1,9 @@
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from "electron";
 import { expect, it, vi } from "vitest";
+import {
+  createDesktopKinPreloadApi,
+  createKinSurfacePreloadApi
+} from "./desktop-kin-preload.js";
 import { registerFloatingKinIpc } from "./floating-kin.js";
 import {
   floatingKinChannels as channels,
@@ -7,6 +11,29 @@ import {
   type KinPresentation,
   type FloatingKinActivityState
 } from "./floating-kin-protocol.js";
+
+const pageSummaryState = {
+  summary: null,
+  hasNewEvidence: true,
+  newEvidenceCount: 2,
+  hasModelChanged: false
+};
+
+function pageSummaryMocks() {
+  return {
+    read: vi.fn(async () => pageSummaryState),
+    refresh: vi.fn(
+      (_id: string, signal: AbortSignal) =>
+        new Promise<{ status: "no_evidence" }>((resolve) => {
+          signal.addEventListener(
+            "abort",
+            () => resolve({ status: "no_evidence" }),
+            { once: true }
+          );
+        })
+    )
+  };
+}
 
 function setup(placement: KinPlacement = "desktop") {
   const presentation: KinPresentation = { placement, revision: 0 };
@@ -62,6 +89,10 @@ function setup(placement: KinPlacement = "desktop") {
   >(async () => null);
   const latest = vi.fn(async () => ({ action: "conversation" as const }));
   const reopen = vi.fn(async () => null);
+  const pageSummaries = {
+    Conversation: pageSummaryMocks(),
+    Project: pageSummaryMocks()
+  };
   const dismiss = registerFloatingKinIpc({
     ipcMain: {
       handle: (channel, handler) => {
@@ -74,7 +105,17 @@ function setup(placement: KinPlacement = "desktop") {
     },
     getWebContents: () => contents,
     url,
-    runtime: { activity, summarize, latest, reopen, preview },
+    runtime: {
+      activity,
+      summarize,
+      latest,
+      reopen,
+      preview,
+      readConversationSummary: pageSummaries.Conversation.read,
+      refreshConversationSummary: pageSummaries.Conversation.refresh,
+      readProjectSummary: pageSummaries.Project.read,
+      refreshProjectSummary: pageSummaries.Project.refresh
+    },
     mainWindowFocused,
     overlayVisible,
     presentation: () => presentation,
@@ -102,6 +143,7 @@ function setup(placement: KinPlacement = "desktop") {
     openConversation,
     latest,
     reopen,
+    pageSummaries,
     preview,
     overlayVisible,
     setShellVisible,
@@ -119,6 +161,77 @@ function setup(placement: KinPlacement = "desktop") {
     dismiss
   };
 }
+
+it.each([
+  [
+    "Conversation",
+    channels.readConversationSummary,
+    channels.refreshConversationSummary
+  ],
+  ["Project", channels.readProjectSummary, channels.refreshProjectSummary]
+] as const)(
+  "reads and refreshes %s summaries only in the visible Desktop shell",
+  async (kind, readChannel, refreshChannel) => {
+    const { desktopEvent, event, invokes, sends, pageSummaries } = setup();
+    const id = "803c2792-c18b-4484-a699-b33c7d8a7576";
+    const read = invokes.get(readChannel)!;
+    const refresh = invokes.get(refreshChannel)!;
+    const summary = pageSummaries[kind];
+
+    const subframe = {
+      ...desktopEvent,
+      senderFrame: {
+        url: desktopEvent.senderFrame!.url
+      } as IpcMainInvokeEvent["senderFrame"]
+    };
+    for (const untrusted of [event, subframe]) {
+      expect(() => read(untrusted, id)).toThrow("Untrusted");
+      expect(() => refresh(untrusted, id)).toThrow("Untrusted");
+    }
+    expect(read(desktopEvent, id)).toBeNull();
+    expect(refresh(desktopEvent, id)).toEqual({ status: "unavailable" });
+    sends.get(channels.setShellVisible)!(desktopEvent as IpcMainEvent, true);
+    for (const invalidId of ["invalid", { id }]) {
+      expect(read(desktopEvent, invalidId)).toBeNull();
+      expect(refresh(desktopEvent, invalidId)).toEqual({
+        status: "unavailable"
+      });
+    }
+    expect(await read(desktopEvent, id.toUpperCase())).toEqual(
+      pageSummaryState
+    );
+    expect(summary.read).toHaveBeenCalledExactlyOnceWith(
+      id,
+      expect.any(AbortSignal)
+    );
+    const pending = refresh(desktopEvent, id.toUpperCase());
+    expect(summary.refresh).toHaveBeenCalledExactlyOnceWith(
+      id,
+      expect.any(AbortSignal)
+    );
+    sends.get(channels.setShellVisible)!(desktopEvent as IpcMainEvent, false);
+    expect(await pending).toEqual({ status: "cancelled" });
+  }
+);
+
+it("uses the Project summary channels from the Desktop preload", async () => {
+  const invoke = vi.fn(async () => null);
+  const ipc = {
+    invoke,
+    send: vi.fn(),
+    on: vi.fn(),
+    removeListener: vi.fn()
+  };
+  const projectId = "d861e091-bbd9-45c3-9907-463cb3c42744";
+  const bridge = createDesktopKinPreloadApi(ipc);
+  await bridge.projectSummary!.read(projectId);
+  await bridge.projectSummary!.refresh(projectId);
+  expect(invoke.mock.calls).toEqual([
+    [channels.readProjectSummary, projectId],
+    [channels.refreshProjectSummary, projectId]
+  ]);
+  expect(createKinSurfacePreloadApi(ipc)).not.toHaveProperty("projectSummary");
+});
 
 it("rejects all overlay channels from another window, a subframe, or a different document", () => {
   const {

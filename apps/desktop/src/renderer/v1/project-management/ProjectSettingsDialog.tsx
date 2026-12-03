@@ -72,6 +72,7 @@ export function ProjectSettingsDialog({
   projects,
   projectId,
   page = "general",
+  opener,
   suggestions,
   onClose,
   onSave,
@@ -84,6 +85,7 @@ export function ProjectSettingsDialog({
   projects: readonly DesktopProject[];
   projectId: string;
   page?: ProjectSettingsPage;
+  opener?: HTMLElement | undefined;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };
   onClose: () => void;
@@ -347,7 +349,13 @@ export function ProjectSettingsDialog({
     )
   ];
   return (
-    <ProjectPopup title="Project settings" settings busy={busy} onClose={close}>
+    <ProjectPopup
+      title="Project settings"
+      settings
+      busy={busy}
+      opener={opener}
+      onClose={close}
+    >
       <nav
         className="v1-pm-settings-nav"
         aria-label="Project settings sections"

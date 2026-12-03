@@ -1,4 +1,5 @@
 import type {
+  ConversationSummaryState,
   FloatingKinActivity,
   FloatingKinPreview,
   FloatingKinPreviewRequest,
@@ -60,7 +61,14 @@ export type KinSurfaceBridge = {
   onPresentation?: (listener: (state: KinPresentation) => void) => () => void;
 };
 
+export type PageSummaryBridge = {
+  read: (id: string) => Promise<ConversationSummaryState | null>;
+  refresh: (id: string) => Promise<FloatingKinSummary>;
+};
+
 export type DesktopKinBridge = KinSurfaceBridge & {
+  conversationSummary?: PageSummaryBridge;
+  projectSummary?: PageSummaryBridge;
   setShellVisible: (visible: boolean) => void;
   confirmPresentation: (revision: number) => void;
   onOpenAiModels: (listener: () => void) => () => void;
@@ -85,6 +93,10 @@ export const floatingKinChannels = {
   summarize: "koed:floating-kin:summarize",
   latest: "koed:floating-kin:latest-summary",
   reopen: "koed:floating-kin:reopen-summary",
+  readConversationSummary: "koed:conversation-summary:read",
+  refreshConversationSummary: "koed:conversation-summary:refresh",
+  readProjectSummary: "koed:project-summary:read",
+  refreshProjectSummary: "koed:project-summary:refresh",
   cancel: "koed:floating-kin:cancel",
   setInteractive: "koed:floating-kin:set-interactive",
   setSize: "koed:floating-kin:set-size",

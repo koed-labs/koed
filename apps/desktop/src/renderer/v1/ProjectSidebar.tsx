@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -61,7 +62,8 @@ import {
   type SidebarProject,
   type NavigationRoute
 } from "./project-sidebar-model.js";
-import { useSidebarPins } from "./use-sidebar-pins.js";
+import { SidebarPinsContext } from "./use-sidebar-pins.js";
+import { ProjectActions } from "./project-management/ProjectActions.js";
 import { useConversationDrag } from "./project-management/use-conversation-drag.js";
 import "./project-management/project-management.css";
 
@@ -80,7 +82,7 @@ export type SidebarLive = {
 
 export type SidebarManagement = {
   onCreateProject: () => void;
-  onProjectSettings: (projectId?: string) => void;
+  onProjectSettings: (projectId?: string, opener?: HTMLElement) => void;
   onConversationAction: (
     row: SidebarConversation,
     action: "move" | "membership" | "context"
@@ -88,54 +90,6 @@ export type SidebarManagement = {
   onDrop: (row: SidebarConversation, projectId: string) => Promise<unknown>;
   busy?: boolean;
 };
-
-function ProjectActions({
-  name,
-  settings,
-  settingsBusy,
-  pinned,
-  canPin,
-  onTogglePin
-}: {
-  name: string;
-  settings?: () => void;
-  settingsBusy?: boolean;
-  pinned: boolean;
-  canPin: boolean;
-  onTogglePin: () => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="v1-pm-row-menu"
-            aria-label={`Actions for Project ${name}`}
-          >
-            <Ellipsis />
-          </Button>
-        }
-      />
-      <DropdownMenuPopup
-        className="v1-app v1-project-ui v1-pm-menu"
-        align="start"
-      >
-        {settings && (
-          <DropdownMenuItem disabled={settingsBusy} onClick={settings}>
-            <Settings2 />
-            Project settings
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem disabled={!canPin} onClick={onTogglePin}>
-          {pinned ? <PinOff /> : <Pin />}
-          {pinned ? "Unpin Project" : "Pin Project"}
-        </DropdownMenuItem>
-      </DropdownMenuPopup>
-    </DropdownMenu>
-  );
-}
 
 export const conversationActivity = (value: string, now: number) => {
   const at = Date.parse(value);
@@ -178,7 +132,6 @@ function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
 export function ProjectSidebar({
   projects,
   route,
-  scopeKey,
   onSelect,
   searchRef,
   loading,
@@ -193,7 +146,6 @@ export function ProjectSidebar({
 }: {
   projects: readonly SidebarProject[];
   route: NavigationRoute;
-  scopeKey: string | null;
   onSelect: (route: NavigationRoute) => void;
   searchRef: RefObject<HTMLInputElement | null>;
   loading?: boolean;
@@ -217,7 +169,12 @@ export function ProjectSidebar({
   const [projectCount, setProjectCount] = useState(GROUPS_PER_PAGE);
   const [anchorCount, setAnchorCount] = useState(GROUPS_PER_PAGE);
   const [now, setNow] = useState(Date.now);
-  const { pins, toggle, ready, error: pinError } = useSidebarPins(scopeKey);
+  const {
+    pins,
+    toggle,
+    ready,
+    error: pinError
+  } = useContext(SidebarPinsContext);
   const drag = useConversationDrag(
     management?.busy
       ? undefined
@@ -400,14 +357,12 @@ export function ProjectSidebar({
             )}
             {project.managed && (
               <ProjectActions
-                name={project.name}
+                project={project}
                 settings={
-                  management && (() => management.onProjectSettings(project.id))
+                  management &&
+                  ((opener) => management.onProjectSettings(project.id, opener))
                 }
                 settingsBusy={management?.busy}
-                pinned={pins.includes(pinKey)}
-                canPin={ready}
-                onTogglePin={() => toggle(pinKey, [pinKey])}
               />
             )}
           </div>

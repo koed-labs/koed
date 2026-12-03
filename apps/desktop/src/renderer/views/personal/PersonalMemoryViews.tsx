@@ -53,7 +53,6 @@ import type {
 } from "@koed-labs/shared/personal-desktop";
 import { PERSONAL_CONVERSATION_SETTLE_AFTER_DAYS } from "@koed-labs/shared/personal-desktop";
 import type { MarkdownPlatformAdapters } from "../../markdown/SecureMarkdown.js";
-import type { ConversationTimelineJump } from "../../v1/conversation/conversation-recall.js";
 import {
   BookText,
   Brain,
@@ -1369,7 +1368,6 @@ export function StoreConversation({
   newestFirst,
   recall,
   recallIndexAvailable,
-  timelineJump,
   onRetryManagedConversation,
   onInspectEvent,
   project,
@@ -1389,7 +1387,6 @@ export function StoreConversation({
   newestFirst?: boolean;
   recall?: PersonalDesktopConversationRecall | null;
   recallIndexAvailable?: boolean;
-  timelineJump?: ConversationTimelineJump;
   onRetryManagedConversation: (() => void) | null;
   onInspectEvent?: (selection: PersonalMemoryInspectorEvent) => void;
   project: PersonalDesktopProject;
@@ -1775,7 +1772,6 @@ export function StoreConversation({
             newestFirst={newestFirst}
             recall={recall}
             recallIndexAvailable={recallIndexAvailable}
-            timelineJump={timelineJump}
             onInspectEvent={
               onInspectEvent
                 ? (event) => onInspectEvent({ event, project, thread })

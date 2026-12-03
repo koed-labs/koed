@@ -98,6 +98,7 @@ export function ProjectPopup({
   description,
   settings = false,
   busy = false,
+  opener,
   children,
   onClose
 }: {
@@ -105,6 +106,7 @@ export function ProjectPopup({
   description?: string;
   settings?: boolean;
   busy?: boolean;
+  opener?: HTMLElement | undefined;
   children: ReactNode;
   onClose: () => void;
 }) {
@@ -118,6 +120,9 @@ export function ProjectPopup({
       <DialogPopup
         className={`v1-app v1-project-ui v1-pm-dialog ${settings ? "v1-pm-settings" : "v1-pm-action"}`}
         showCloseButton={false}
+        finalFocus={
+          opener ? () => (opener.isConnected ? opener : undefined) : undefined
+        }
       >
         {settings ? (
           <DialogTitle className="sr-only">{title}</DialogTitle>

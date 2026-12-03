@@ -1,6 +1,4 @@
 import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
-import { EvidenceCoin } from "../project-management/ProjectCoins.js";
-import type { ConversationSourceTarget } from "./conversation-recall.js";
 
 function formatMemoryTime(timestamp: string) {
   const date = new Date(timestamp);
@@ -62,51 +60,5 @@ export function RecallCoverage({
         </div>
       )}
     </section>
-  );
-}
-
-export function ConversationEvidence({
-  target,
-  locationId,
-  evidence,
-  selected,
-  linked,
-  onSelect
-}: {
-  target: ConversationSourceTarget;
-  locationId: string;
-  evidence: {
-    timestamp: string;
-    text: string;
-    transcriptIds: string[];
-  };
-  selected: boolean;
-  linked: boolean;
-  onSelect: (target: ConversationSourceTarget) => void;
-}) {
-  const summary = target.kind === "lcm-summary";
-  const sourceCount = evidence.transcriptIds.length;
-  return (
-    <button
-      id={locationId}
-      type="button"
-      className="v1-conversation-evidence"
-      aria-pressed={selected}
-      data-linked={linked || undefined}
-      onClick={() => onSelect(target)}
-    >
-      <span className="v1-conversation-evidence-head">
-        <EvidenceCoin kind={summary ? "lcm-summary" : "memory-event"} />
-        <strong>{summary ? "LCM Summary" : "Memory Event"}</strong>
-      </span>
-      <span className="v1-conversation-evidence-text">{evidence.text}</span>
-      <span className="v1-conversation-evidence-meta">
-        <time dateTime={evidence.timestamp}>
-          {formatMemoryTime(evidence.timestamp)}
-        </time>
-        {sourceCount > 0 &&
-          ` · ${sourceCount.toLocaleString()} transcript ${sourceCount === 1 ? "item" : "items"}`}
-      </span>
-    </button>
   );
 }

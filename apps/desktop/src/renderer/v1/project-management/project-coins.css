@@ -14,11 +14,6 @@
   width: 100%;
   height: 100%;
 }
-.v1-pm-evidence-coin {
-  flex: none;
-  width: var(--v1-evidence-coin-size, 20px);
-  height: var(--v1-evidence-coin-size, 20px);
-}
 .v1-pm-coin-count {
   filter: drop-shadow(0 0 4px rgb(255 209 102 / 0.4));
 }

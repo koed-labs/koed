@@ -709,6 +709,116 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     ).toEqual(items);
   });
 
+  it("samples both ends of a named Project directly and revalidates only its member evidence", async () => {
+    const repo = createMemorySourceRepository(pool!);
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `kin-${randomUUID()}@example.test`
+        })
+      ).id
+    };
+    const other = {
+      userId: (
+        await repo.createUser({
+          email: `kin-${randomUUID()}@example.test`
+        })
+      ).id
+    };
+    const text = (index: number) => `Project evidence ${index}`;
+    const start = Date.now() - 60_000;
+    const capture = async (indexes: number[]) => {
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: "codex-cli",
+        captureMethod: "api"
+      });
+      await repo.createConversationItems(actor, {
+        items: indexes.flatMap((index) =>
+          (["user_message", "task_complete"] as const).map((type, item) => {
+            const sourceSequence = index * 2 + item + 1;
+            const message = type === "user_message" ? text(index) : undefined;
+            return {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: `turn-${index}`,
+              sourceKind: "codex" as const,
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "transcript" as const,
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              sourceSequence,
+              eventTime: new Date(start + sourceSequence * 100).toISOString(),
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID()
+            };
+          })
+        )
+      });
+      return session.id;
+    };
+    const indexes = Array.from(
+      { length: floatingKinEvidenceLimit + 2 },
+      (_, index) => index
+    );
+    const first = await capture(indexes.slice(0, 2));
+    const second = await capture(indexes.slice(2));
+    const outside = await capture([indexes.length]);
+    await repo.projectPendingConversationItems(actor, { limit: 100 });
+
+    let project = await repo.createNamedPersonalProject(actor, {
+      name: "Project evidence fixture"
+    });
+    for (const sessionId of [first, second])
+      project = (
+        await repo.addPersonalProjectSession(actor, project.projectId, {
+          sessionId,
+          expectedVersion: project.version
+        })
+      ).project;
+    const input = { action: "project" as const, projectId: project.projectId };
+    const recent = await repo.getFloatingKinEvidence(actor, input);
+    const oldest = await repo.getFloatingKinEvidence(actor, {
+      ...input,
+      order: "oldest"
+    });
+    expect(recent.truncated && oldest.truncated).toBe(true);
+    expect(recent.items.map(({ text }) => text)).toEqual(
+      indexes.slice(-floatingKinEvidenceLimit).map(text)
+    );
+    expect(oldest.items.map(({ text }) => text).sort()).toEqual(
+      indexes.slice(0, floatingKinEvidenceLimit).map(text).sort()
+    );
+    expect(new Set(oldest.items.map(({ sessionId }) => sessionId))).toEqual(
+      new Set([first, second])
+    );
+
+    const excluded = await repo.getFloatingKinEvidence(actor, {
+      action: "conversation",
+      sessionId: outside
+    });
+    expect(excluded.items).toHaveLength(1);
+    const cited = [
+      oldest.items.find(({ sessionId }) => sessionId === first)!,
+      recent.items.at(-1)!
+    ];
+    const lookup = {
+      ...input,
+      evidenceIds: [...cited, ...excluded.items].map(({ id }) => id)
+    };
+    expect(await repo.getFloatingKinEvidence(actor, lookup)).toEqual({
+      items: cited,
+      truncated: false
+    });
+    expect(await repo.getFloatingKinEvidence(other, lookup)).toEqual({
+      items: [],
+      truncated: false
+    });
+  });
+
   it("uses a verified raw turn, omits hidden and foreign content, and falls back to sealed text after completion", async () => {
     const encryption = createLocalTestKeyEnvelopeEncryptionProvider(
       Buffer.alloc(32, 87).toString("base64")

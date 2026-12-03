@@ -158,7 +158,10 @@ describe("Project sidebar interactions", () => {
     await act(async () => button("Actions for Project Koed")?.click());
     expect(menuItem("Project settings")).toBeDefined();
     await act(async () => menuItem("Project settings").click());
-    expect(onProjectSettings).toHaveBeenCalledWith("a");
+    expect(onProjectSettings).toHaveBeenCalledWith(
+      "a",
+      button("Actions for Project Koed")
+    );
   });
 
   it("pins Projects and nested Conversations per account/backend scope", async () => {

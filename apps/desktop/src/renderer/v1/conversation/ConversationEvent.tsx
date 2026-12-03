@@ -38,7 +38,6 @@ import {
   type DesktopConversationTimelineItem
 } from "../../../desktop-conversation.js";
 import {
-  ConversationClientMark,
   ConversationCode,
   ConversationCopyButton,
   ConversationIconButton,
@@ -261,16 +260,7 @@ export const ConversationEvent = memo(function ConversationEvent(
       role="listitem"
     >
       <MessageContent>
-        <MessageHeader>
-          {user ? (
-            "You"
-          ) : (
-            <>
-              <ConversationClientMark client={client} />
-              <strong>{client.label}</strong>
-            </>
-          )}
-        </MessageHeader>
+        {user && <MessageHeader>You</MessageHeader>}
         {user ? (
           <Bubble align="end" variant="muted">
             <BubbleContent>{content}</BubbleContent>

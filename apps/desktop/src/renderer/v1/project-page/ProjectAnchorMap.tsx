@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -155,7 +154,6 @@ export function ProjectAnchorMap({
   onOpen: (row: SidebarConversation) => void;
   onProjectSettings?: ((opener: HTMLElement) => void) | undefined;
 }) {
-  const legendId = useId();
   const conversationsBySession = useMemo(() => {
     const resolved = new Map<string, SidebarConversation>();
     for (const row of rows) {
@@ -311,17 +309,8 @@ export function ProjectAnchorMap({
           className="v1-project-floor"
           style={{ width: layout.width, height: layout.height }}
           aria-label={`Anchors and Conversations in ${project.name}`}
-          aria-describedby={legendId}
           data-moving={moving ? "" : undefined}
         >
-          <p className="v1-project-legend" id={legendId}>
-            Each Anchor lights an area of floor, with its Conversations as
-            coins. Where two areas overlap, both Anchors reach those coins.
-            Direct additions lie under the Kin.
-            {stage.unsorted.length > 0 &&
-              " Coins without recorded placement also appear there."}
-          </p>
-
           <Glow
             area={layout.kinArea}
             colour={KIN_COLOUR}

@@ -205,16 +205,17 @@ performance measurement.
 
 ### Project and Conversation pages
 
-The Project page opens with its Kin, name, and settings. When a recent
-Conversation has an LCM Summary, an excerpt links to that summary in its
-Conversation. One newest-first list shows the Project's Conversations and a
-count of activity per AI Client over the last 24 hours. Up to three recent rows
-open with captured messages and available Memory Event and LCM Summary links.
-Captured Conversations can be expanded manually while their activity loads.
-When capture and searchable evidence have different timestamps, the list
-shows both. Partial coverage can reflect capture policy or processing, so the
-row describes what's searchable without predicting when additional activity
-will become eligible for Recall.
+The Project page opens with its live Kin, name, and the same three-dot actions
+menu as the sidebar Project row. Use it to open Project settings or pin and
+unpin the Project. The Kin reacts to pointer movement and spins when dragged,
+as on Home. The **Summary** uses Project-wide evidence to describe the Project
+and show recent priorities. One newest-first list shows the Project's
+Conversations.
+Up to three recent rows open by default, and any captured Conversation can be
+expanded while its activity loads. Expanded rows show the corresponding
+Conversation summary. The row shows Recall status and activity time beside
+the Conversation title. Partial coverage can reflect capture policy or
+processing.
 
 A **Memory Question** link opens the existing Recall activity detail for the
 recorded request. A Conversation with multiple recorded requests offers a
@@ -226,12 +227,19 @@ Conversations in large groups can appear as coin rolls. Drag a coin to throw
 it within its area, or select a coin, Anchor, or the Kin to inspect the
 membership and open a Conversation.
 
-The Conversation page identifies its Project memberships and its Git Anchor
-and Folder when available. Its newest-first timeline puts LCM Summaries on
-the left, Memory Events in the middle, and the transcript on the right, with
-linked sources highlighted when selected. The layout stacks the material on
-narrow windows. Recall readiness describes how many visible captured messages
-have identifiable searchable evidence in Personal Memory.
+The Conversation page places the AI Client logo beside its title and the
+captured event count beneath it. It identifies its Project memberships, Git
+Anchor, and Folder when available. The Conversation summary appears above
+Recall readiness. Each **Summary** heading is followed by Refresh and a
+status showing **Up to date** or the count of new eligible evidence items.
+Refresh becomes available when Koed finds new eligible evidence or the
+configured Memory Model has changed since the last summary. The cog opens
+**Settings → Summaries** for cadence, ingredients, prompt, and model details.
+
+The Conversation timeline shows transcript items newest first. Open an item's
+Source details to inspect its recorded content and metadata. Recall readiness
+describes how many visible captured messages have identifiable searchable
+evidence in Personal Memory.
 
 ## Full desktop capabilities (baseline reference)
 

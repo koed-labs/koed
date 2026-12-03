@@ -251,15 +251,69 @@ describe("V1App launch integration", () => {
     vi.useRealTimers();
   });
 
-  it("opens a Project, resolves the row's exact Memory Question, and returns from its evidence timeline", async () => {
+  it("opens the Project summary and a Conversation, and resolves the row's exact Memory Question", async () => {
     const scopeKey = "a".repeat(64);
     const now = new Date().toISOString();
     const sessionId = uuid(98);
     const summaryId = uuid(80);
     const questionId = uuid(81);
+    const cadenceKey = `koed:summary-refresh:${scopeKey}`;
+    localStorage.setItem(cadenceKey, JSON.stringify({ conversation: 0 }));
+    const readSummary = vi.fn(async () => ({
+      summary: null,
+      hasNewEvidence: true,
+      newEvidenceCount: 1,
+      hasModelChanged: false
+    }));
+    const generatedSummary = {
+      status: "answered" as const,
+      captured: "Keep both Anchor membership reasons.",
+      inferred: null,
+      asOf: now,
+      truncated: false,
+      sources: [
+        {
+          id: uuid(79),
+          sessionId,
+          kind: "conversation_item" as const,
+          occurredAt: now
+        }
+      ],
+      client: "codex",
+      model: "test-model",
+      effort: "low"
+    };
+    const refreshSummary = vi.fn(async () => generatedSummary);
+    const projectEvidence = {
+      id: uuid(79),
+      sessionId,
+      kind: "memory_event" as const,
+      occurredAt: now
+    };
+    const readProjectSummary = vi.fn(async () => ({
+      summary: {
+        ...generatedSummary,
+        captured: "Validate navigation for Projects.",
+        sources: [projectEvidence],
+        overview: {
+          text: "Bring captured AI Client work together.",
+          sources: [projectEvidence]
+        }
+      },
+      hasNewEvidence: true,
+      newEvidenceCount: 3,
+      hasModelChanged: false
+    }));
     const project = {
       ...externalProject,
-      threads: [{ ...externalProject.threads[0]!, latestAt: now }]
+      threads: [
+        {
+          ...externalProject.threads[0]!,
+          latestAt: now,
+          sourceAiClient: "pi" as const,
+          eventCount: 150
+        }
+      ]
     };
     inventoryLoad.load = () => ({
       ...snapshot,
@@ -268,6 +322,14 @@ describe("V1App launch integration", () => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
+        kin: {
+          conversationSummary: { read: readSummary, refresh: refreshSummary },
+          projectSummary: { read: readProjectSummary, refresh: vi.fn() },
+          onPresentation: () => () => undefined,
+          onOpenAiModels: () => () => undefined,
+          onOpenConversation: () => () => undefined,
+          setShellVisible: () => undefined
+        },
         v1State: {
           readProfile: async () => ({
             agentName: "Ada",
@@ -323,6 +385,11 @@ describe("V1App launch integration", () => {
     const api = {
       loadConversationRecall,
       loadRecallActivity,
+      manageProject: vi.fn(),
+      manageSourceContext: vi.fn(async () => {
+        throw new Error("No source context in this fixture");
+      }),
+      createProject: vi.fn(),
       subscribe: () => () => undefined
     } as unknown as PersonalDesktopApi;
     container = document.createElement("div");
@@ -343,6 +410,25 @@ describe("V1App launch integration", () => {
     await act(async () => projectLink.click());
     expect(projectLink.getAttribute("aria-current")).toBe("page");
     expect(container.querySelector("h1")?.textContent).toBe(project.name);
+    const actionsLabel = `[aria-label="Actions for Project ${project.name}"]`;
+    const projectMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-project-page-hero ${actionsLabel}`
+    )!;
+    const menuItem = (label: string) =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === label
+      );
+    await act(async () => projectMenu.click());
+    expect(menuItem("Project settings")).toBeDefined();
+    await act(async () => menuItem("Pin Project")!.click());
+    expect(projectLink.querySelector('[aria-label="Pinned"]')).not.toBeNull();
+    const sidebarMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-navigation-sidebar ${actionsLabel}`
+    )!;
+    await act(async () => sidebarMenu.click());
+    await act(async () => menuItem("Unpin Project")!.click());
+    expect(projectLink.querySelector('[aria-label="Pinned"]')).toBeNull();
+    localStorage.removeItem(`koed:sidebar-pins:${scopeKey}`);
     expect(loadConversationRecall).toHaveBeenCalledWith({
       sessionIds: [sessionId]
     });
@@ -358,24 +444,83 @@ describe("V1App launch integration", () => {
         )!
         .click()
     );
-    const evidenceLink = [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        ".v1-project-evidence-links button"
-      )
-    ].find((button) => button.textContent.includes("LCM Summary"))!;
-    await act(async () => evidenceLink.click());
-    expect(loadConversationRecall).toHaveBeenCalledWith({
-      sessionIds: [sessionId],
-      includeTimeline: true,
-      includeEvidence: { id: summaryId, kind: "lcm-summary" }
-    });
-    expect(inventoryLoad.conversationProps?.timelineJump).toMatchObject({
-      kind: "lcm-summary",
-      id: summaryId
-    });
+    const projectSummary = container.querySelector<HTMLElement>(
+      ".v1-conversation-summary.is-project"
+    )!;
+    expect(readProjectSummary).toHaveBeenCalledWith(project.id);
+    const projectSummaryTitle = projectSummary.querySelector("h2");
+    expect(projectSummaryTitle?.textContent).toBe("Summary");
     expect(
-      container.querySelector(".v1-conversation-header h1")?.textContent
-    ).toBe("External captured Conversation");
+      projectSummaryTitle?.nextElementSibling?.getAttribute("aria-label")
+    ).toBe("Refresh summary");
+    expect(projectSummary.textContent).toContain(
+      "Bring captured AI Client work together."
+    );
+    expect(projectSummary.textContent).toContain("Recent priorities");
+    expect(
+      projectSummary.querySelector(".v1-summary-title + .v1-summary-status")
+        ?.textContent
+    ).toBe("3 items since summary");
+    expect(container.textContent).not.toMatch(
+      /Latest capture|Latest searchable/u
+    );
+    const conversationLink = container.querySelector<HTMLButtonElement>(
+      ".v1-project-conversation-head h3 button"
+    )!;
+    loadConversationRecall.mockClear();
+    await act(async () => conversationLink.click());
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId]
+    });
+    const heading = container.querySelector(".v1-conversation-heading");
+    expect(heading?.querySelector("h1")?.textContent).toBe(
+      "External captured Conversation"
+    );
+    expect(
+      heading?.querySelector('[role="img"][aria-label="Pi"] svg')
+    ).not.toBeNull();
+    expect(heading?.querySelector("h1 + p")?.textContent).toBe("150 events");
+    const conversationSummary = container.querySelector(
+      ".v1-conversation-summary.is-conversation"
+    )!;
+    expect(conversationSummary.querySelector("h2")?.textContent).toBe(
+      "Summary"
+    );
+    expect(refreshSummary).not.toHaveBeenCalled();
+    const settingsButton = conversationSummary.querySelector<HTMLButtonElement>(
+      '[aria-label="Summary settings"]'
+    )!;
+    await act(async () => settingsButton.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Conversation summaries"
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[role="dialog"] [aria-label="Close settings"]'
+        )!
+        .click()
+    );
+    const generationButton =
+      conversationSummary.querySelector<HTMLButtonElement>(
+        '[aria-label="Generate summary"]'
+      )!;
+    expect(generationButton.disabled).toBe(false);
+    await act(async () => generationButton.click());
+    expect(refreshSummary).toHaveBeenCalledWith(sessionId);
+    expect(conversationSummary.textContent).toContain(
+      "Keep both Anchor membership reasons."
+    );
+    expect(
+      conversationSummary.querySelector<HTMLButtonElement>(
+        '.v1-summary-title [aria-label="Refresh summary"]'
+      )?.disabled
+    ).toBe(true);
+    expect(
+      conversationSummary.querySelector(
+        ".v1-summary-title + .v1-summary-status"
+      )?.textContent
+    ).toBe("Up to date");
     await act(async () =>
       container!
         .querySelector<HTMLButtonElement>('[aria-label="Go back"]')!
@@ -385,6 +530,10 @@ describe("V1App launch integration", () => {
     expect(
       container.querySelector(".v1-project-route")?.hasAttribute("hidden")
     ).toBe(false);
+    expect(
+      container.querySelector(".v1-conversation-summary.is-row")?.textContent
+    ).toContain("Keep both Anchor membership reasons.");
+    localStorage.removeItem(cadenceKey);
   });
 
   it.each([

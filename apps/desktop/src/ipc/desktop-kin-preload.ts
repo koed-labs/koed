@@ -43,6 +43,17 @@ export function createKinSurfacePreloadApi(ipc: KinIpc) {
 export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
   return {
     ...createKinSurfacePreloadApi(ipc),
+    conversationSummary: {
+      read: (sessionId) =>
+        ipc.invoke(channels.readConversationSummary, sessionId),
+      refresh: (sessionId) =>
+        ipc.invoke(channels.refreshConversationSummary, sessionId)
+    },
+    projectSummary: {
+      read: (projectId) => ipc.invoke(channels.readProjectSummary, projectId),
+      refresh: (projectId) =>
+        ipc.invoke(channels.refreshProjectSummary, projectId)
+    },
     setShellVisible: (visible) => ipc.send(channels.setShellVisible, visible),
     onOpenAiModels(listener) {
       const receive = () => listener();

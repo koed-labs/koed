@@ -34,6 +34,7 @@ import type {
   NavigationRoute,
   SidebarProject
 } from "./project-sidebar-model.js";
+import { SidebarPinsContext, useSidebarPins } from "./use-sidebar-pins.js";
 import "./navigation.css";
 
 type Props = {
@@ -66,13 +67,16 @@ type Props = {
   kinPanel?: (focusFallback: () => void, projectsVisible: boolean) => ReactNode;
 };
 export function NavigationShell(props: Props) {
+  const sidebarPins = useSidebarPins(props.scopeKey);
   return (
     <SidebarProvider
       className="v1-app v1-navigation"
       data-mac-title-bar={window.koedDesktop?.macTitleBar || undefined}
       style={{ "--sidebar-width": "280px" } as React.CSSProperties}
     >
-      <ShellContent {...props} />
+      <SidebarPinsContext.Provider value={sidebarPins}>
+        <ShellContent {...props} />
+      </SidebarPinsContext.Provider>
     </SidebarProvider>
   );
 }
@@ -231,7 +235,6 @@ function ShellContent(props: Props) {
           key={props.scopeKey}
           projects={props.projects}
           route={props.route}
-          scopeKey={props.scopeKey}
           onSelect={(route) => {
             setOpenMobile(false);
             props.onSelect(route);

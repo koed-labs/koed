@@ -4582,7 +4582,7 @@ export const createMemorySourceRepository = (
 
   const revalidateFloatingKinRawEvidence = async (
     actor: ActorContext,
-    input: FloatingKinEvidenceRequest,
+    input: Extract<FloatingKinEvidenceRequest, { action: "conversation" }>,
     ids: string[]
   ): Promise<FloatingKinEvidence["items"]> => {
     const { rows } = await readFloatingKinRawRows<FloatingKinRawRow>(
