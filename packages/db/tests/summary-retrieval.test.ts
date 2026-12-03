@@ -4,6 +4,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -53,31 +54,29 @@ function lineageEvaluations(plan: QueryPlan, name: string): number {
 }
 
 describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
+  // The embedding queue spans all owners. Give each encryption mode its own
+  // database so the queue cannot read fixtures that use a different key.
+  let admin: pg.Pool;
+  let name: string;
   let pool: pg.Pool;
-  const fixtureOwners: string[] = [];
-  beforeAll(async () => {
-    pool = createDbPool({ connectionString: databaseUrl });
-    await runDbMigrations(pool);
+  beforeAll(() => {
+    admin = createDbPool({ connectionString: databaseUrl });
   });
+  beforeEach(async () => {
+    name = `summary_retrieval_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`create database "${name}"`);
+    const url = new URL(databaseUrl!);
+    url.pathname = `/${name}`;
+    pool = createDbPool({ connectionString: url.toString() });
+    await runDbMigrations(pool);
+  }, 60_000);
   afterEach(async () => {
-    // Embedding inventory is deployment-wide, so retire encrypted fixture work.
-    if (fixtureOwners.length > 0) {
-      await pool.query(
-        "update memory_nodes set invalidated_at=now() where owner_user_id=any($1::uuid[])",
-        [fixtureOwners]
-      );
-      await pool.query(
-        "update memory_events set include_in_embedding=false where owner_user_id=any($1::uuid[])",
-        [fixtureOwners]
-      );
-      fixtureOwners.length = 0;
-    }
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-  });
-  afterAll(async () => {
     await pool?.end();
-  });
+    await admin.query(`drop database if exists "${name}"`);
+  }, 60_000);
+  afterAll(() => admin?.end());
 
   it.each([false, true])(
     "admits each summary generation once before quotas (encrypted=%s)",
@@ -100,7 +99,6 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       const owner = await repo.createUser({
         email: `${randomUUID()}@summary.test`
       });
-      fixtureOwners.push(owner.id);
       const actor = { userId: owner.id };
       const current = identity(randomUUID()),
         foreign = identity(randomUUID());
