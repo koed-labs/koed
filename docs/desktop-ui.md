@@ -210,10 +210,11 @@ Conversation has an LCM Summary, an excerpt links to that summary in its
 Conversation. One newest-first list shows the Project's Conversations and a
 count of activity per AI Client over the last 24 hours. Up to three recent rows
 open with captured messages and available Memory Event and LCM Summary links.
-Other rows can be expanded manually. When capture and searchable evidence have
-different timestamps, the list shows both. Partial coverage can reflect capture
-policy or processing, so the row describes what's searchable without predicting
-when additional activity will become eligible for Recall.
+Captured Conversations can be expanded manually while their activity loads.
+When capture and searchable evidence have different timestamps, the list
+shows both. Partial coverage can reflect capture policy or processing, so the
+row describes what's searchable without predicting when additional activity
+will become eligible for Recall.
 
 A **Memory Question** link opens the existing Recall activity detail for the
 recorded request. A Conversation with multiple recorded requests offers a

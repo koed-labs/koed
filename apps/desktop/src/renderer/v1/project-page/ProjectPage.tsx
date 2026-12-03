@@ -236,6 +236,7 @@ function ConversationMoments({
 function ProjectConversation({
   row,
   recall,
+  activityLoading,
   indexAvailable,
   defaultExpanded,
   now,
@@ -244,6 +245,7 @@ function ProjectConversation({
 }: {
   row: SidebarConversation;
   recall: PersonalDesktopConversationRecall | undefined;
+  activityLoading: boolean;
   indexAvailable: boolean;
   defaultExpanded: boolean;
   now: number;
@@ -280,7 +282,7 @@ function ProjectConversation({
           </span>
         )}
         {row.latestAt && <ProjectTime value={row.latestAt} now={now} />}
-        {recall && (
+        {row.sessionId && (
           <button
             type="button"
             className="v1-project-row-disclosure"
@@ -298,12 +300,20 @@ function ProjectConversation({
         hidden={!expanded}
         className="v1-project-conversation-body"
       >
-        {recall && (
+        {recall ? (
           <ConversationMoments
             recall={recall}
             now={now}
             onOpen={(target) => onOpen(row, target)}
           />
+        ) : (
+          row.sessionId && (
+            <p className="v1-project-page-muted">
+              {activityLoading
+                ? "Loading recent activity…"
+                : "Recent activity is unavailable."}
+            </p>
+          )
         )}
       </div>
       {recall && (
@@ -330,8 +340,10 @@ export function ProjectPage({
   const conversationsId = useId();
   const [page, setPage] = useState(0);
   const [now, setNow] = useState(Date.now);
-  const [state, setState] = useState<RecallResult | null>(null);
-  const [error, setError] = useState(false);
+  const [response, setResponse] = useState<{
+    requestKey: string;
+    result: RecallResult | null;
+  } | null>(null);
   const [retry, setRetry] = useState(0);
   const rows = group.conversations;
   const activeRows = rows.filter(
@@ -361,6 +373,14 @@ export function ProjectPage({
     .sort()
     .join(",");
   const loadRecall = api?.loadConversationRecall;
+  const requestKey = `${retry}:${requestedIds}`;
+  const state = response?.result ?? null;
+  const activityLoading = Boolean(
+    loadRecall && requestedIds && response?.requestKey !== requestKey
+  );
+  const error = Boolean(
+    loadRecall && response?.requestKey === requestKey && !state
+  );
 
   useEffect(() => {
     if (!active) return;
@@ -374,19 +394,17 @@ export function ProjectPage({
     void loadRecall({ sessionIds: requestedIds.split(",") }).then(
       (result) => {
         if (cancelled) return;
-        setState(result);
-        setError(false);
+        setResponse({ requestKey, result });
       },
       () => {
         if (cancelled) return;
-        setState(null);
-        setError(true);
+        setResponse({ requestKey, result: null });
       }
     );
     return () => {
       cancelled = true;
     };
-  }, [active, loadRecall, requestedIds, revision, retry]);
+  }, [active, loadRecall, requestedIds, requestKey, revision]);
 
   const recallBySession = useMemo(
     () =>
@@ -520,6 +538,7 @@ export function ProjectPage({
                       ? recallBySession.get(row.sessionId)
                       : undefined
                   }
+                  activityLoading={activityLoading}
                   indexAvailable={state?.indexAvailable ?? false}
                   defaultExpanded={
                     Boolean(row.sessionId) &&

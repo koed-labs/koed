@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   PersonalDesktopApi,
-  PersonalDesktopConversationRecall
+  PersonalDesktopConversationRecall,
+  PersonalDesktopConversationRecallData
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { SidebarProject } from "../project-sidebar-model.js";
@@ -284,6 +285,56 @@ it("keeps recent activity with each Conversation and opens exact Recall details"
       .querySelector(".v1-project-conversation-body")
       ?.hasAttribute("hidden")
   ).toBe(false);
+});
+
+it("lets users expand or collapse captured Conversations before Recall details load", async () => {
+  let resolveActivity!: (value: PersonalDesktopConversationRecallData) => void;
+  const activity = new Promise<PersonalDesktopConversationRecallData>(
+    (resolve) => {
+      resolveActivity = resolve;
+    }
+  );
+  const loadConversationRecall = vi.fn(() => activity);
+  await act(async () =>
+    root.render(
+      <ProjectPage
+        project={project}
+        group={group}
+        api={{ loadConversationRecall } as unknown as PersonalDesktopApi}
+        revision={1}
+        onOpenConversation={() => {}}
+        onOpenQuestion={() => {}}
+      />
+    )
+  );
+  const [recent, older] = container.querySelectorAll(
+    ".v1-project-conversation"
+  );
+  const disclosure = (row: Element) =>
+    row.querySelector<HTMLButtonElement>(".v1-project-row-disclosure")!;
+  const body = (row: Element) =>
+    row.querySelector<HTMLElement>(".v1-project-conversation-body")!;
+
+  expect(container.querySelector(".v1-project-brief")).toBeNull();
+  expect(disclosure(recent!).getAttribute("aria-expanded")).toBe("true");
+  expect(disclosure(older!).getAttribute("aria-expanded")).toBe("false");
+  await act(async () => {
+    disclosure(recent!).click();
+    disclosure(older!).click();
+  });
+  expect(body(older!).hidden).toBe(false);
+  expect(body(older!).textContent).toContain("Loading recent activity");
+
+  await act(async () =>
+    resolveActivity({
+      conversations: [quietRecall, activeRecall],
+      indexAvailable: true
+    })
+  );
+  expect(container.querySelector(".v1-project-brief")).not.toBeNull();
+  expect(body(recent!).hidden).toBe(true);
+  expect(body(older!).hidden).toBe(false);
+  expect(body(older!).textContent).toContain("Keep the Project goal visible.");
 });
 
 it("restores the Anchor floor, its read-only preview, and canonical Conversation links", async () => {
