@@ -235,6 +235,17 @@ export function setupState(snapshot: DesktopSetupSnapshot | null) {
     percent: Math.floor(value)
   };
 }
+export function antigravityInstalledVersion(status: KoedServerStatus | null) {
+  const cli = status?.antigravity?.details?.version;
+  const app = status?.antigravityApp?.details?.version;
+  if (typeof cli === "string") return cli;
+  if (typeof app === "string") return app;
+  // Older status responses omit both fields. An explicit null is a current reading.
+  return cli === undefined && app === undefined
+    ? (status?.aiClients?.antigravity?.version ?? null)
+    : null;
+}
+
 export function antigravityIntegrationStatus(status: KoedServerStatus | null):
   | (NonNullable<KoedServerStatus["antigravity"]> & {
       details: Record<string, unknown> & {

@@ -6,6 +6,7 @@ import {
   snapshotFor
 } from "../views/preferences/local-ai-client-settings-helpers.js";
 import {
+  antigravityInstalledVersion,
   antigravityIntegrationStatus,
   clients,
   type ClientId
@@ -158,7 +159,10 @@ export function aiClientHealth(
     description:
       capture ??
       (needsAttention ? (integration?.message ?? "Needs attention") : ""),
-    version: readiness?.version ?? null
+    version:
+      id === "antigravity"
+        ? antigravityInstalledVersion(status)
+        : (readiness?.version ?? null)
   };
 }
 

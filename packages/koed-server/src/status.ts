@@ -2439,9 +2439,16 @@ export const inspectAiClientReadiness = (input: {
         synthesisDescriptor,
         ...managedDescriptors
       ];
+      const profileVersion =
+        typeof details.version === "string" ? details.version : null;
+      // Antigravity probes the installed CLI during this status request.
+      // A saved capability snapshot can predate a downgrade or removal.
       const version =
-        snapshot?.clientVersion ??
-        (typeof details.version === "string" ? details.version : null);
+        driverId === "antigravity" &&
+        instanceId === "antigravity.default" &&
+        "version" in details
+          ? profileVersion
+          : (snapshot?.clientVersion ?? profileVersion);
       const authenticated = profileAuthentication;
       const installed =
         version || ("detected" in profile && profile.detected === true)

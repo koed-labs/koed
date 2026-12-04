@@ -1570,7 +1570,11 @@ describe("status state aggregation", () => {
         ...healthy(),
         configured: true,
         detected: true,
-        details: { captureConnected: true, privateMemoryProfile: "selected" }
+        details: {
+          captureConnected: true,
+          privateMemoryProfile: "selected",
+          version: "1.5.24"
+        }
       },
       codexTranscriptWatcher: healthy(),
       claudeTranscriptWatcher: notConfigured(
@@ -1601,6 +1605,7 @@ describe("status state aggregation", () => {
       },
       now
     });
+    expect(clients.antigravity?.version).toBe("1.5.24");
     const capabilities = clients.antigravity?.capabilities;
     expect(
       capabilities?.find(({ id }) => id === "automatic_capture")?.readiness

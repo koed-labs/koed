@@ -631,11 +631,18 @@ describe("V1Settings", () => {
             configured: false,
             detected: true,
             state: "not_configured",
-            details: { captureConnected: true, historyAuthorized: true }
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              version: "1.5.24"
+            }
           }
         } as never
       };
       await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"]')?.textContent
+      ).toContain("1.5.24");
       await clickButton("Antigravity actions");
       const items = [
         ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')

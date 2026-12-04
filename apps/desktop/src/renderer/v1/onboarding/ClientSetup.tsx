@@ -3,6 +3,7 @@ import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
+  antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
   clientDetected,
@@ -94,10 +95,7 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
-  const antigravityVersion = [
-    status?.antigravity?.details?.version,
-    status?.antigravityApp?.details?.version
-  ].find((version): version is string => typeof version === "string");
+  const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
