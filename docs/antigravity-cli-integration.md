@@ -41,6 +41,16 @@ fails, Koed names it and keeps the previous permissions. A working installation
 can continue to capture under those permissions. In Desktop, **Disconnect**
 remains available even if a hook needs repair.
 
+If you uninstall the App or the CLI, you can still manage the other installation.
+Desktop and the CLI use the active native profile to report connection status.
+If a registration belongs to another profile, Koed blocks new permissions.
+If you use the CLI, Koed reads its installed version before it enables Historical
+Import. The CLI must be version 1.5.21 or later.
+
+Earlier builds stored separate permissions for the App and the CLI.
+`koed check antigravity --json` reports each permission as on if either
+installation has it.
+
 One connection covers eligible Capture from the CLI and standalone App in the
 same native profile. Koed checks for the other installation while it is
 running and on restart. If it finds it, Koed configures it under the existing
@@ -78,6 +88,8 @@ profile. Koed imports eligible earlier CLI and App Conversations as Personal
 Memory. Live Capture also reads your regular profile.
 Koed checks for earlier records before it selects up to 50 recent Conversations.
 Conversations that started after connection do not use up those places.
+If Koed cannot read the first complete record, it reports the error and leaves
+the place open for another Conversation.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.

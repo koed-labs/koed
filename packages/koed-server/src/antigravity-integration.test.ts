@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,7 +20,7 @@ import {
 import {
   checkAntigravityIntegration,
   discoverConnectedAntigravityInstallations,
-  inspectAntigravityInstallation,
+  inspectAntigravityIntegration,
   readAntigravityCaptureRegistration,
   readAntigravityMemoryProfileHome,
   removeAntigravity,
@@ -28,6 +29,7 @@ import {
   removeAntigravityProduct
 } from "./antigravity-integration.js";
 import { changeAntigravityPreference } from "./antigravity-preferences.js";
+import { collectKoedServerStatus } from "./status.js";
 import { runIntegrationCommand } from "./cli-integration-operations.js";
 import type {
   IntegrationOperation,
@@ -189,6 +191,123 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         );
       }));
 
+    it.each(["cli", "app"] as const)(
+      "can manage the remaining installation after removing the %s",
+      (removed) =>
+        profileFixture(async ({ env, home, koedHome }) => {
+          const app = path.join(home, "app");
+          await writeFile(app, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+          env.KOED_ANTIGRAVITY_APP_EXECUTABLE = app;
+          expect((await cli(env, "setup")).code).toBe(0);
+          expect((await cli(env, "setup", { withoutHistory: true })).code).toBe(
+            0
+          );
+          const live = readAntigravityLiveCaptureConsent(
+            koedHome,
+            "antigravity"
+          );
+          const file =
+            removed === "app" ? app : env.KOED_ANTIGRAVITY_EXECUTABLE!;
+          await chmod(file, 0o600);
+          expect((await cli(env, "check")).code).toBe(1);
+          expect(() =>
+            changeAntigravityPreference(
+              koedHome,
+              "enable-antigravity-history",
+              env
+            )
+          ).toThrow(/not executable/);
+          await rm(file);
+          for (const command of ["check", "repair"] as const)
+            expect(await cli(env, command)).toMatchObject({
+              code: 0,
+              output: { captureConnected: true, historyAuthorized: false }
+            });
+          expect(
+            await cli(env, "setup", { importHistory: true })
+          ).toMatchObject({
+            code: 0,
+            output: { captureConnected: true, historyAuthorized: true }
+          });
+          expect(
+            readAntigravityLiveCaptureConsent(koedHome, "antigravity")
+          ).toEqual(live);
+        })
+    );
+
+    it("checks the active native profile for both Desktop installations", () =>
+      profileFixture(async ({ env, home, koedHome }) => {
+        env.KOED_ANTIGRAVITY_APP_EXECUTABLE = env.KOED_ANTIGRAVITY_EXECUTABLE;
+        expect((await cli(env, "setup")).code).toBe(0);
+        const before = readAiClientConnections(koedHome);
+        const other = path.join(home, "other");
+        await mkdir(other);
+        const status = await collectKoedServerStatus(
+          { ...env, HOME: other },
+          {
+            appRuntime: null,
+            desktopRuntimeCapability: null,
+            fetch: async () => new Response(null, { status: 503 }),
+            spawnSync: () => ({
+              status: 1,
+              stdout: "",
+              stderr: "",
+              pid: 0,
+              output: [],
+              signal: null
+            })
+          }
+        );
+        for (const component of [status.antigravity, status.antigravityApp])
+          expect(component).toMatchObject({
+            configured: false,
+            state: "needs_attention",
+            message: expect.stringContaining("changing profiles") as unknown
+          });
+        expect(readAiClientConnections(koedHome)).toEqual(before);
+      }));
+
+    it("rejects a downgraded CLI before granting history from Desktop or the CLI", () =>
+      profileFixture(async ({ env, koedHome }) => {
+        expect((await cli(env, "setup")).code).toBe(0);
+        expect((await cli(env, "setup", { withoutHistory: true })).code).toBe(
+          0
+        );
+        const before = readAiClientConnections(koedHome);
+        await writeFile(
+          env.KOED_ANTIGRAVITY_EXECUTABLE!,
+          "#!/bin/sh\necho 1.5.20\n"
+        );
+        expect(await cli(env, "check")).toMatchObject({
+          code: 1,
+          output: { clientVersion: "1.5.20", historyAuthorized: false }
+        });
+        expect(() =>
+          changeAntigravityPreference(
+            koedHome,
+            "enable-antigravity-history",
+            env
+          )
+        ).toThrow(/1\.5\.21/);
+        expect((await cli(env, "setup", { importHistory: true })).code).toBe(1);
+        expect(readAiClientConnections(koedHome)).toEqual(before);
+        await writeFile(
+          env.KOED_ANTIGRAVITY_EXECUTABLE!,
+          "#!/bin/sh\necho 1.5.24\n"
+        );
+        expect(await cli(env, "check")).toMatchObject({
+          code: 0,
+          output: { clientVersion: "1.5.24" }
+        });
+        expect(
+          changeAntigravityPreference(
+            koedHome,
+            "enable-antigravity-history",
+            env
+          )
+        ).toEqual({ ok: true, historyAuthorized: true });
+      }));
+
     it("reports a failed App installation even with a working CLI", () =>
       profileFixture(async ({ env, koedHome, hooksPath }) => {
         expect((await cli(env, "setup")).code).toBe(0);
@@ -263,7 +382,9 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
 
     it("reads the selected CLI version before connecting", () =>
       profileFixture(async ({ env, koedHome }) => {
-        expect(inspectAntigravityInstallation(env)).toEqual({
+        expect(
+          inspectAntigravityIntegration(koedHome, "cli", env)
+        ).toMatchObject({
           detected: true,
           version: "1.5.21"
         });
@@ -271,7 +392,10 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       }));
 
     it("withdraws earlier App-only Historical Import without changing live Capture", () =>
-      profileFixture(async ({ koedHome }) => {
+      profileFixture(async ({ env, home, koedHome }) => {
+        env.KOED_ANTIGRAVITY_APP_EXECUTABLE = env.KOED_ANTIGRAVITY_EXECUTABLE;
+        env.KOED_ANTIGRAVITY_EXECUTABLE = path.join(home, "missing-cli");
+        expect((await setupAntigravity(env, undefined, "app")).ok).toBe(true);
         expect(
           grantAiClientConnection(koedHome, "antigravity-app", 0, undefined, {
             historicalImport: true
@@ -282,12 +406,24 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           "antigravity-app"
         );
         expect(live).not.toBeNull();
+        const permissions = { captureConnected: true, historyAuthorized: true };
+        expect(await cli(env, "check")).toMatchObject({
+          code: 0,
+          output: permissions
+        });
+        expect(
+          await cli(env, "setup", { withoutMemoryModelProfile: true })
+        ).toMatchObject({ code: 0, output: permissions });
         expect(
           readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
         ).not.toBeNull();
         expect(
           changeAntigravityPreference(koedHome, "disable-antigravity-history")
         ).toEqual({ ok: true, historyAuthorized: false });
+        expect(await cli(env, "check")).toMatchObject({
+          code: 0,
+          output: { captureConnected: true, historyAuthorized: false }
+        });
         expect(
           readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
         ).toBeNull();
@@ -605,6 +741,23 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
           "config",
           "mcp_config.json"
         );
+        // Even when the App is absent from discovery, a new product grant
+        // would cover the registration in the other native profile.
+        expect(
+          grantAiClientConnection(koedHome, "antigravity", 0, undefined, {
+            antigravityUnified: true
+          })
+        ).toBe(true);
+        expect(() =>
+          changeAntigravityPreference(
+            koedHome,
+            "enable-antigravity-history",
+            env
+          )
+        ).toThrow(/changing profiles/);
+        expect(
+          readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+        ).toBeNull();
         expect(removeAntigravity(koedHome).ok).toBe(true);
         expect(JSON.parse(await readFile(mcpPath, "utf8"))).toEqual({
           mcpServers: {}

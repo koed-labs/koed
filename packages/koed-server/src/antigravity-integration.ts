@@ -16,7 +16,10 @@ import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
 import { z } from "zod";
 import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
-import { resolveExecutablePath } from "./ai-client-registry.js";
+import {
+  ExecutableNotFoundError,
+  resolveExecutablePath
+} from "./ai-client-registry.js";
 import { readAntigravityAppVersion } from "./antigravity-app-version.js";
 import {
   resolveKoedAppRuntime,
@@ -507,36 +510,24 @@ export const checkAntigravityIntegration = (
   surface: AntigravitySurface = "cli",
   environment?: NodeJS.ProcessEnv
 ): AntigravityIntegrationResult =>
-  checkAntigravityRegistration(koedHome, surface, true, environment);
+  environment
+    ? (inspectAntigravityIntegration(koedHome, surface, environment).result ?? {
+        ok: false,
+        koedHome,
+        error: `${surfaceLabel(surface)} is not installed.`
+      })
+    : checkAntigravityRegistration(koedHome, surface, true);
+
+const wrongProfile = (surface: AntigravitySurface) =>
+  `Remove the existing ${surfaceLabel(surface)} registration before changing profiles.`;
 
 const checkAntigravityRegistration = (
   koedHome: string,
   surface: AntigravitySurface,
   requireExecutable: boolean,
-  environment?: NodeJS.ProcessEnv
+  registration = readAntigravityCaptureRegistration(koedHome, surface)
 ): AntigravityIntegrationResult => {
-  const registration = readAntigravityCaptureRegistration(koedHome, surface);
   const label = surfaceLabel(surface);
-  if (environment) {
-    const home = realpathSync(environment.HOME ?? homedir());
-    if (registration && registration.home !== home)
-      return {
-        ok: false,
-        koedHome,
-        error: `Remove the existing ${label} registration before changing profiles.`
-      };
-    if (!registration) {
-      const hooks = readSnapshot(
-        path.join(profileDirectory(home), "hooks.json")
-      ).value;
-      if (hooks[hookKey(surface)] !== undefined)
-        return {
-          ok: false,
-          koedHome,
-          error: `${label} has an entry in hooks.json without a matching Koed registration.`
-        };
-    }
-  }
   if (!registration)
     return {
       ok: false,
@@ -597,6 +588,11 @@ const checkAntigravityRegistration = (
   };
 };
 
+const executableOverride = (surface: AntigravitySurface) =>
+  surface === "app"
+    ? "KOED_ANTIGRAVITY_APP_EXECUTABLE"
+    : "KOED_ANTIGRAVITY_EXECUTABLE";
+
 const antigravityExecutable = (
   environment: NodeJS.ProcessEnv,
   surface: AntigravitySurface = "cli"
@@ -613,10 +609,7 @@ const antigravityExecutable = (
         .filter(path.isAbsolute)
         .join(path.delimiter) ?? ""
   };
-  const override =
-    surface === "app"
-      ? "KOED_ANTIGRAVITY_APP_EXECUTABLE"
-      : "KOED_ANTIGRAVITY_EXECUTABLE";
+  const override = executableOverride(surface);
   const configured = environment[override]?.trim();
   if (configured && !path.isAbsolute(configured))
     throw new Error(`${override} must be an absolute path.`);
@@ -698,23 +691,115 @@ const probeAntigravityCliVersion = ({
     : null;
 };
 
-export const inspectAntigravityInstallation = (
+const cliVersionError = (version: string | null) => {
+  if (!version) return "Could not verify the Antigravity CLI version.";
+  const [major, minor, patch] = version.split(".").map(Number);
+  return major! < 1 ||
+    (major === 1 && (minor! < 5 || (minor === 5 && patch! < 21)))
+    ? "Antigravity CLI 1.5.21 or newer is required."
+    : undefined;
+};
+
+const inspectAntigravityInstallation = (
   environment: NodeJS.ProcessEnv,
-  surface: AntigravitySurface = "cli"
-): { detected: boolean; version: string | null } => {
+  surface: AntigravitySurface,
+  registeredPath?: string
+) => {
+  if (process.platform !== "darwin" && process.platform !== "linux")
+    return null;
   let installation: ReturnType<typeof antigravityExecutable>;
   try {
     installation = antigravityExecutable(environment, surface);
-  } catch {
-    return { detected: false, version: null };
+  } catch (error) {
+    if (!(error instanceof ExecutableNotFoundError)) throw error;
+    if (!registeredPath) return null;
+    // Desktop can have a shorter PATH than the terminal used for setup.
+    // Only treat the installation as absent if its registered file is gone.
+    try {
+      realpathSync(registeredPath);
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw cause;
+    }
+    const override = executableOverride(surface);
+    if (environment[override]?.trim()) throw error;
+    installation = antigravityExecutable(
+      { ...environment, [override]: registeredPath },
+      surface
+    );
   }
   return {
-    detected: true,
+    executablePath: installation.executablePath,
     version:
       surface === "cli"
         ? probeAntigravityCliVersion(installation)
         : readAntigravityAppVersion(installation.executablePath)
   };
+};
+
+// Desktop and product commands must use the same profile and version.
+// An absent installation can be ignored only when its registration still
+// belongs to the current profile. A product grant also covers later installs.
+export const inspectAntigravityIntegration = (
+  koedHome: string,
+  surface: AntigravitySurface,
+  environment: NodeJS.ProcessEnv
+): {
+  detected: boolean;
+  registered: boolean;
+  version: string | null;
+  // Only a missing installation with no profile conflict can be skipped.
+  result: AntigravityIntegrationResult | null;
+} => {
+  const registration = readAntigravityCaptureRegistration(koedHome, surface);
+  const home = realpathSync(environment.HOME ?? homedir());
+  const installation = inspectAntigravityInstallation(
+    environment,
+    surface,
+    registration?.home === home ? registration.executablePath : undefined
+  );
+  const version = installation?.version ?? null;
+  const info = {
+    detected: !!installation,
+    registered: !!registration,
+    version
+  };
+  const currentVersion =
+    surface === "cli" && version ? { clientVersion: version } : {};
+  const fail = (error: string) => ({
+    ...info,
+    result: { ok: false, koedHome, error, ...currentVersion }
+  });
+  if (registration && registration.home !== home)
+    return fail(wrongProfile(surface));
+  if (!installation) return { ...info, result: null };
+  if (!registration) {
+    const hooks = readSnapshot(
+      path.join(profileDirectory(home), "hooks.json")
+    ).value;
+    if (hooks[hookKey(surface)] !== undefined)
+      return fail(
+        `${surfaceLabel(surface)} has an entry in hooks.json without a matching Koed registration.`
+      );
+  }
+  if (surface === "cli") {
+    const error = cliVersionError(version);
+    if (error) return fail(error);
+  }
+  if (
+    registration &&
+    registration.executablePath !== installation.executablePath
+  )
+    return fail(
+      `The ${surfaceLabel(surface)} executable changed. Repair the integration.`
+    );
+  const result = checkAntigravityRegistration(
+    koedHome,
+    surface,
+    true,
+    registration
+  );
+  return { ...info, result: { ...result, ...currentVersion } };
 };
 
 export const setupAntigravity = async (
@@ -731,15 +816,10 @@ export const setupAntigravity = async (
   const { home, search, executablePath } = installation;
   const clientVersion =
     surface === "cli" ? probeAntigravityCliVersion(installation) : null;
-  if (surface === "cli" && !clientVersion)
-    throw new Error("Could not verify the Antigravity CLI version.");
-  const [major, minor, patch] = clientVersion?.split(".").map(Number) ?? [];
-  if (
-    clientVersion &&
-    (major! < 1 ||
-      (major === 1 && (minor! < 5 || (minor === 5 && patch! < 21))))
-  )
-    throw new Error("Antigravity CLI 1.5.21 or newer is required.");
+  if (surface === "cli") {
+    const error = cliVersionError(clientVersion);
+    if (error) throw new Error(error);
+  }
   if (discovery && discovery.existing.home !== home)
     throw new Error(
       "Antigravity discovery resolved a different local profile."
@@ -856,19 +936,17 @@ export const checkAntigravityProductIntegration = (
   environment: NodeJS.ProcessEnv = process.env
 ): AntigravityIntegrationResult => {
   let verified: AntigravityIntegrationResult | undefined;
+  let clientVersion: string | undefined;
   const failures: string[] = [];
   for (const surface of surfaces) {
     try {
-      if (
-        !installedSurface(environment, surface) &&
-        !readAntigravityCaptureRegistration(koedHome, surface)
-      )
-        continue;
-      const result = checkAntigravityIntegration(
+      const { result } = inspectAntigravityIntegration(
         koedHome,
         surface,
         environment
       );
+      if (!result) continue;
+      if (surface === "cli") clientVersion = result.clientVersion;
       if (result.ok) verified ??= result;
       else
         failures.push(result.error ?? `${surfaceLabel(surface)} needs repair.`);
@@ -882,6 +960,7 @@ export const checkAntigravityProductIntegration = (
   return {
     ok: false,
     koedHome,
+    ...(clientVersion ? { clientVersion } : {}),
     error:
       failures.join(" ") || "Antigravity is not configured for this Koed home."
   };
@@ -907,7 +986,7 @@ export const setupAntigravityProduct = async (
       return {
         ok: false,
         koedHome,
-        error: `Remove the existing ${surfaceLabel(surface)} registration before changing profiles.`
+        error: wrongProfile(surface)
       };
   }
   const failures: string[] = [];

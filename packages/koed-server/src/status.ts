@@ -16,8 +16,7 @@ import {
   type AiClientConnectionsRecord
 } from "@koed-labs/shared/ai-client-connections";
 import {
-  checkAntigravityIntegration,
-  inspectAntigravityInstallation,
+  inspectAntigravityIntegration,
   readAntigravityMemoryProfileHome
 } from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
@@ -3311,9 +3310,12 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const result = checkAntigravityIntegration(paths.koedHome);
-      const installation = inspectAntigravityInstallation(runtimeEnvironment);
-      const detected = result.ok || installation.detected;
+      const { result, detected, version, registered } =
+        inspectAntigravityIntegration(
+          paths.koedHome,
+          "cli",
+          runtimeEnvironment
+        );
       let privateMemoryProfile: "selected" | "not_selected" | "invalid";
       try {
         privateMemoryProfile = readAntigravityMemoryProfileHome(paths.koedHome)
@@ -3323,22 +3325,22 @@ export const collectKoedServerStatus = async (
         privateMemoryProfile = "invalid";
       }
       return {
-        state: result.ok
+        state: result?.ok
           ? ("healthy" as const)
-          : result.clientVersion
+          : detected && registered
             ? ("needs_attention" as const)
             : ("not_configured" as const),
-        configured: result.ok,
+        configured: result?.ok === true,
         detected,
-        message: result.ok
+        message: result?.ok
           ? "Antigravity is configured."
-          : detected
+          : result
             ? result.error
             : "The Antigravity terminal executable was not found.",
         action: detected
           ? undefined
           : "Install Antigravity, then refresh status.",
-        details: { version: installation.version, privateMemoryProfile }
+        details: { version, privateMemoryProfile }
       };
     },
     {
@@ -3352,22 +3354,26 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const result = checkAntigravityIntegration(paths.koedHome, "app");
-      const installation = inspectAntigravityInstallation(
-        runtimeEnvironment,
-        "app"
-      );
-      const detected = result.ok || installation.detected;
+      const { result, detected, version, registered } =
+        inspectAntigravityIntegration(
+          paths.koedHome,
+          "app",
+          runtimeEnvironment
+        );
       return {
-        state: result.ok ? "healthy" : "not_configured",
-        configured: result.ok,
+        state: result?.ok
+          ? "healthy"
+          : detected && registered
+            ? "needs_attention"
+            : "not_configured",
+        configured: result?.ok === true,
         detected,
-        message: result.ok
+        message: result?.ok
           ? "Antigravity is configured."
-          : detected
+          : result
             ? result.error
             : "Antigravity was not found.",
-        details: { version: installation.version }
+        details: { version }
       };
     },
     { state: "needs_attention", configured: false, detected: false }

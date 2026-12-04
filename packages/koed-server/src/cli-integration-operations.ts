@@ -1,7 +1,6 @@
 import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import {
-  isAiClientConnected,
-  readAntigravityHistoricalImportConsent,
+  connectionForAiClient,
   readAiClientConnections
 } from "@koed-labs/shared/ai-client-connections";
 import {
@@ -77,15 +76,20 @@ export const runIntegrationCommand = async (
           "Withdraw history authorization and change the Memory Model profile in separate commands."
         );
       const label = "Antigravity";
-      const captureStatus = () => ({
-        captureConnected: isAiClientConnected(
-          readAiClientConnections(home),
-          subcommand
-        ),
-        historyAuthorized: Boolean(
-          readAntigravityHistoricalImportConsent(home, subcommand)
-        )
-      });
+      const captureStatus = () => {
+        const connections = readAiClientConnections(home);
+        // Earlier builds could grant the App and CLI permissions separately.
+        const grants = [
+          connectionForAiClient(connections, "antigravity"),
+          connectionForAiClient(connections, "antigravity-app")
+        ];
+        return {
+          captureConnected: grants.some((grant) => grant?.connected),
+          historyAuthorized: grants.some(
+            (grant) => grant?.connected && grant.historicalImport
+          )
+        };
+      };
       if (command === "setup" && options.withoutMemoryModelProfile) {
         if (options.importHistory)
           throw new Error(
