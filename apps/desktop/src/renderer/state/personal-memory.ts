@@ -13,7 +13,10 @@ import {
   classifyPersonalInventory,
   repositoryScopeId
 } from "@koed-labs/shared/personal-desktop";
-import type { PersonalFolderObservation } from "@koed-labs/shared";
+import type {
+  PersonalFolderObservation,
+  PersonalNamedProject
+} from "@koed-labs/shared";
 import {
   mergeProjectSources,
   type DesktopProject,
@@ -189,6 +192,71 @@ export class PersonalMemoryStore {
   refreshFromDurableEvent = (): void => {
     this.#projectRefreshPending = true;
     this.#scheduleLiveRefresh();
+  };
+
+  addCreatedProject = (namedProject: PersonalNamedProject): void => {
+    const snapshot = this.#snapshot;
+    if (!snapshot.projectsById.has(namedProject.projectId)) {
+      const project = mergeProjectSources(
+        [
+          {
+            id: namedProject.projectId,
+            name: namedProject.name,
+            namedProject,
+            path: null,
+            threads: [],
+            eventCount: 0
+          }
+        ],
+        []
+      )[0]!;
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.set(project.id, project);
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: [...snapshot.inventory.projects, project]
+        },
+        projectsById,
+        projectOrder: [...snapshot.projectOrder, project.id],
+        revision: snapshot.revision + 1
+      });
+    }
+    // A read started before creation can omit this Project. Supersede it
+    // without making Project settings wait for the replacement inventory.
+    void this.loadProjects({ silent: true });
+  };
+
+  removeDeletedProject = (
+    projectId: string
+  ): Promise<PersonalMemorySnapshot> => {
+    const snapshot = this.#snapshot;
+    if (snapshot.projectsById.get(projectId)?.namedProject) {
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.delete(projectId);
+      const threadsByKey = new Map(snapshot.threadsByKey);
+      for (const [key, thread] of threadsByKey) {
+        if (thread.projectId !== projectId) continue;
+        threadsByKey.delete(key);
+        this.#cache.delete(key);
+      }
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: snapshot.inventory.projects.filter(
+            ({ id }) => id !== projectId
+          )
+        },
+        projectsById,
+        projectOrder: snapshot.projectOrder.filter((id) => id !== projectId),
+        threadsByKey,
+        revision: snapshot.revision + 1
+      });
+    }
+    // Supersede inventory reads that may still include the deleted Project.
+    return this.loadProjects({ silent: true });
   };
 
   upsertThread = (thread: PersonalDesktopProjectThread): void => {

@@ -30,6 +30,7 @@ import {
 import {
   loadPersonalInventory,
   loadNamedPersonalInventory,
+  loadNamedPersonalProjectCatalog,
   personalProjectsData
 } from "./personal-inventory.js";
 import { v1OwnerScope } from "../v1-state.js";
@@ -5123,7 +5124,9 @@ export const createKoedServerManager = ({
       case "personal.notes.update":
         return updatePersonalNote(request.input);
       case "personal.projects.named.list":
-        return listNamedPersonalProjects();
+        return request.input.catalogOnly
+          ? loadNamedPersonalProjectCatalog(requestPersonalInventory)
+          : listNamedPersonalProjects();
       case "personal.projects.list":
         return listPersonalProjects();
       case "personal.conversations.recent.list":

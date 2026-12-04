@@ -24,4 +24,15 @@ describe("Desktop main window security", () => {
         .backgroundColor
     ).toBe("#181817");
   });
+
+  it("passes the tour preview to the preload only when enabled", () => {
+    const appDir = "/opt/koed/desktop";
+    expect(
+      createMainWindowOptions(appDir).webPreferences?.additionalArguments
+    ).toBeUndefined();
+    expect(
+      createMainWindowOptions(appDir, undefined, undefined, true).webPreferences
+        ?.additionalArguments
+    ).toEqual(["--koed-preview-sidebar-tour"]);
+  });
 });

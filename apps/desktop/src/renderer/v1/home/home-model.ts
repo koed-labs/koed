@@ -33,7 +33,7 @@ export type HomeView =
   | { kind: "loading" }
   | { kind: "attention"; problems: HomeProblem[]; primary: HomeProblem | null }
   | { kind: "ingesting"; warnings: HomeProblem[]; ingestion: HomeIngestion }
-  | { kind: "empty"; warnings: HomeProblem[] }
+  | { kind: "empty"; warnings: HomeProblem[]; ingestion?: HomeIngestion }
   // While history is still processed the Projects found so far take the
   // stage, with that progress alongside.
   | { kind: "projects"; warnings: HomeProblem[]; ingestion?: HomeIngestion };
@@ -104,7 +104,8 @@ const blocking = (status: KoedServerStatus) =>
 
 export function selectHomeView(
   status: KoedServerStatus | null,
-  projects: readonly HomeProjectEntry[] | null
+  projects: readonly HomeProjectEntry[] | null,
+  showHomeWhileImporting = false
 ): HomeView {
   if (!status) return { kind: "loading" };
   const problems = homeProblems(status);
@@ -175,14 +176,11 @@ export function selectHomeView(
   // Wait for inventory before choosing an empty-stage presentation. Startup
   // status can arrive before existing Projects have been loaded.
   if (!projects) return { kind: "loading" };
-  if (ingestion.active)
-    // Keep the startup spinner until the first Project appears.
-    return projects?.length
-      ? { kind: "projects", warnings, ingestion }
-      : { kind: "ingesting", warnings, ingestion };
   return projects.length
-    ? { kind: "projects", warnings }
-    : { kind: "empty", warnings };
+    ? { kind: "projects", warnings, ...(ingestion.active && { ingestion }) }
+    : ingestion.active && !showHomeWhileImporting
+      ? { kind: "ingesting", warnings, ingestion }
+      : { kind: "empty", warnings, ...(ingestion.active && { ingestion }) };
 }
 
 export type HomeIngestionClient = {

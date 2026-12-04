@@ -36,7 +36,10 @@ import {
   repositoryScopeId,
   planRepositorySearch
 } from "@koed-labs/shared";
-import { globalRepositoryContextJoinSql } from "./global-repository-context-sql.js";
+import {
+  personalSearchCandidatesSql,
+  type RetrievalStageName
+} from "./personal-search-candidates-sql.js";
 import {
   authorizedPersonalRawEvidence,
   personalSourceSelectionSql,
@@ -46,7 +49,6 @@ import {
 import {
   authorizedPersonalDerivedEvidence,
   personalMemoryNodeSelectionSql,
-  personalMemoryNodeHasSelectedSourcesSql,
   personalCuratedMemorySelectionSql,
   personalNodeLineageSql
 } from "./personal-derived-selection-sql.js";
@@ -1823,6 +1825,17 @@ const ENCRYPTED_MESSAGE_CONTENT = "[koed encrypted message]";
 const ENCRYPTED_MEMORY_NODE_TEXT = "[koed encrypted memory node]";
 const ENCRYPTED_MEMORY_EVENT_TEXT = "[koed encrypted memory event]";
 const ENCRYPTED_EMBEDDING_SOURCE_TEXT = "[koed encrypted embedding source]";
+
+// Test the stored fields before joining them. Captured code can quote either
+// placeholder inside an otherwise ordinary summary.
+const nodeEmbeddingTextSql = `
+  ('${ENCRYPTED_MEMORY_NODE_TEXT}' in (mn.summary_text, mn.body_text)) is true as encrypted_node_text,
+  case
+    when mn.body_text is null or btrim(mn.body_text) = ''
+      or btrim(mn.body_text) = btrim(mn.summary_text)
+    then btrim(mn.summary_text)
+    else btrim(mn.summary_text || ' ' || mn.body_text)
+  end as text`;
 
 const encryptedDisplayPayloadMarker = (
   sourceTable: "messages" | "tool_events"
@@ -8614,6 +8627,7 @@ export const createMemorySourceRepository = (
         visibility: Visibility;
         source_hash: string | null;
         source_revision: Date | null;
+        encrypted_node_text: boolean;
         text: string | null;
         summary_structured_json: unknown;
         summary_model: string | null;
@@ -8639,13 +8653,7 @@ export const createMemorySourceRepository = (
             mn.work_class,
             null::text as reconciliation_job_id,
             null::timestamptz as source_event_time,
-            case
-              when mn.body_text is null
-                or btrim(mn.body_text) = ''
-                or btrim(mn.body_text) = btrim(mn.summary_text)
-              then btrim(mn.summary_text)
-              else btrim(mn.summary_text || ' ' || mn.body_text)
-            end as text,
+            ${nodeEmbeddingTextSql},
             mn.created_at
           from memory_nodes mn
           where mn.invalidated_at is null and mn.personal_deleted_at is null
@@ -8669,6 +8677,7 @@ export const createMemorySourceRepository = (
               then 'projection-embed-' || me.id::text
               else null end as reconciliation_job_id,
             processing.source_event_time,
+            false as encrypted_node_text,
             case
               when me.include_in_embedding = false
                 then ''
@@ -8705,6 +8714,7 @@ export const createMemorySourceRepository = (
             'normal_embedding_lcm'::text as work_class,
             null::text as reconciliation_job_id,
             cma.observed_at as source_event_time,
+            false as encrypted_node_text,
             btrim(concat_ws(E'\n',
               cma.assertion_text,
               case when cmt.title is not null then 'Topic: ' || cmt.title end,
@@ -8720,7 +8730,7 @@ export const createMemorySourceRepository = (
             and ${activeCuratedMemoryEvidencePredicate("cma")}
         )
         select source_type, source_id, owner_user_id, visibility, source_hash,
-          source_revision, text, summary_structured_json, summary_model, work_class,
+          source_revision, encrypted_node_text, text, summary_structured_json, summary_model, work_class,
           reconciliation_job_id
         from sources s
         where (
@@ -8909,10 +8919,7 @@ export const createMemorySourceRepository = (
               : null;
           }
           if (row.source_type === "memory_node") {
-            if (
-              row.text !== ENCRYPTED_MEMORY_NODE_TEXT &&
-              !row.text?.includes(ENCRYPTED_MEMORY_NODE_TEXT)
-            ) {
+            if (!row.encrypted_node_text) {
               if (
                 row.summary_model !== null &&
                 !isAnchorAwareLcmSummary(row.summary_structured_json)
@@ -9039,6 +9046,7 @@ export const createMemorySourceRepository = (
         visibility: Visibility;
         source_hash: string | null;
         source_revision: Date | null;
+        encrypted_node_text: boolean;
         text: string | null;
         summary_structured_json: unknown;
         summary_model: string | null;
@@ -9059,13 +9067,7 @@ export const createMemorySourceRepository = (
             mn.updated_at as source_revision,
             mn.summary_structured_json,
             mn.summary_model,
-            case
-              when mn.body_text is null
-                or btrim(mn.body_text) = ''
-                or btrim(mn.body_text) = btrim(mn.summary_text)
-              then btrim(mn.summary_text)
-              else btrim(mn.summary_text || ' ' || mn.body_text)
-            end as text
+            ${nodeEmbeddingTextSql}
           from memory_nodes mn
           where mn.invalidated_at is null and mn.personal_deleted_at is null
 
@@ -9080,6 +9082,7 @@ export const createMemorySourceRepository = (
             me.updated_at as source_revision,
             null::jsonb as summary_structured_json,
             null::text as summary_model,
+            false as encrypted_node_text,
             case
               when me.include_in_embedding = false
                 then ''
@@ -9108,6 +9111,7 @@ export const createMemorySourceRepository = (
             greatest(cma.updated_at, coalesce(cmt.updated_at, cma.updated_at)) as source_revision,
             null::jsonb as summary_structured_json,
             null::text as summary_model,
+            false as encrypted_node_text,
             btrim(concat_ws(E'\n',
               cma.assertion_text,
               case when cmt.title is not null then 'Topic: ' || cmt.title end,
@@ -9122,7 +9126,7 @@ export const createMemorySourceRepository = (
             and ${activeCuratedMemoryEvidencePredicate("cma")}
         )
         select source_type, source_id, owner_user_id, visibility, source_hash,
-          source_revision, text, summary_structured_json, summary_model
+          source_revision, encrypted_node_text, text, summary_structured_json, summary_model
         from sources
         where source_type = $1
           and source_id = $2
@@ -9217,9 +9221,7 @@ export const createMemorySourceRepository = (
         }
       }
       const row =
-        rawRow?.source_type === "memory_node" &&
-        (rawRow.text === ENCRYPTED_MEMORY_NODE_TEXT ||
-          rawRow.text?.includes(ENCRYPTED_MEMORY_NODE_TEXT))
+        rawRow?.source_type === "memory_node" && rawRow.encrypted_node_text
           ? {
               ...rawRow,
               text: await (async () => {
@@ -11557,13 +11559,6 @@ export const createMemorySourceRepository = (
         temporalFilter
       });
 
-      type RetrievalStageName =
-        | "rollup_search"
-        | "scoped_leaf_search"
-        | "leaf_search"
-        | "curated_memory_search"
-        | "fresh_pending_search"
-        | "raw_fallback_search";
       type VectorRow = {
         id: string;
         embedding_id: string | null;
@@ -11584,6 +11579,7 @@ export const createMemorySourceRepository = (
           projectPath?: string | null;
         }> | null;
         visibility: Visibility;
+        encrypted_text_source: "embedding" | "node" | null;
         summary_text: string;
         summary_structured_json: unknown;
         lexical_anchors: string[] | null;
@@ -11841,10 +11837,7 @@ export const createMemorySourceRepository = (
               };
             }
             let hydrated = row;
-            if (
-              row.summary_text === ENCRYPTED_EMBEDDING_SOURCE_TEXT ||
-              row.summary_text.includes(ENCRYPTED_EMBEDDING_SOURCE_TEXT)
-            ) {
+            if (row.encrypted_text_source === "embedding") {
               if (!row.embedding_id) {
                 throw new Error(
                   "Encrypted embedding source text is missing its embedding id"
@@ -11877,11 +11870,7 @@ export const createMemorySourceRepository = (
                 summary_text: sourceText
               };
             }
-            if (
-              hydrated.source_type === "memory_node" &&
-              (hydrated.summary_text === ENCRYPTED_MEMORY_NODE_TEXT ||
-                hydrated.summary_text.includes(ENCRYPTED_MEMORY_NODE_TEXT))
-            ) {
+            if (row.encrypted_text_source === "node") {
               if (!options.envelopeEncryptionProvider) {
                 throw new Error(
                   "Envelope encryption provider is required to search encrypted Memory Nodes"
@@ -11983,13 +11972,13 @@ export const createMemorySourceRepository = (
               if (pools.current > 0) searchPasses = 2;
               databaseReads += 1;
               // Admit summary generations, then retain their chunks as citations.
-              const summaryStage =
-                stage === "rollup_search" ||
-                stage === "leaf_search" ||
-                stage === "scoped_leaf_search";
+              const candidates = personalSearchCandidatesSql(
+                searchDomain,
+                stage
+              );
               const vectorResult = await pool.query<VectorRow>(
                 `
-              with candidates as (
+              with ${candidates.ctes} candidates as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12002,26 +11991,16 @@ export const createMemorySourceRepository = (
                   coalesce(me.memory_node_id, me.memory_event_id, me.message_id, me.curated_memory_assertion_id) as source_id,
                   me.owner_user_id,
                   $8::text as retrieval_stage,
-                  coalesce(
-                    (
-                      select array_agg(parent.parent_memory_node_id::text order by parent.parent_memory_node_id::text)
-                      from memory_node_children parent
-                      join memory_nodes parent_node
-                        on parent_node.id = parent.parent_memory_node_id
-                        and parent_node.invalidated_at is null
-                        and parent_node.personal_deleted_at is null
-                      where parent.child_memory_node_id = me.memory_node_id
-                        and parent_node.visibility = 'personal'
-                        and parent_node.owner_user_id = $1
-                        and ${personalMemoryNodeSelectionSql("parent_node.id", "$14", "$9", "$10")}
-                    ),
-                    array[]::text[]
-                  ) as parent_node_ids,
+                  ${candidates.parentNodeIds} as parent_node_ids,
                   false as has_out_of_window_sources,
                   null::json as filtered_source_items,
                   me.visibility,
                   mn.summary_structured_json,
                   null::text[] as lexical_anchors,
+                  case
+                    when mn.summary_text = '${ENCRYPTED_MEMORY_NODE_TEXT}' then 'node'
+                    when mn.summary_text is null and me.source_text = '${ENCRYPTED_EMBEDDING_SOURCE_TEXT}' then 'embedding'
+                  end as encrypted_text_source,
                   case
                     when me.memory_node_id is not null
                     then coalesce(mn.summary_text, me.source_text, '')
@@ -12077,8 +12056,8 @@ export const createMemorySourceRepository = (
                     case when me.memory_node_id is not null then 1 else coalesce(me.source_chunk_count, 1) end,
                     case when me.memory_node_id is not null then mn.summary_embedding_revision else null end
                   ) as candidate_key,
-                  repo_context.contexts as repository_contexts
-                from memory_embeddings me
+                  ${candidates.repositoryContexts} as repository_contexts
+                from ${candidates.from}
                 join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
                 left join memory_events ev on ev.id = me.memory_event_id and ev.invalidated_at is null and ev.include_in_embedding = true
@@ -12088,7 +12067,7 @@ export const createMemorySourceRepository = (
                  and cma.status = 'current'
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
-                ${searchDomain === "global" ? globalRepositoryContextJoinSql("$9", "$10") : "left join lateral (select null::jsonb as contexts) repo_context on true"}
+                ${candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id
                 left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id
@@ -12107,23 +12086,6 @@ export const createMemorySourceRepository = (
                       where approval_item.owner_user_id=msg.owner_user_id
                         and msg.idempotency_key='message:' || coalesce(approval_item.metadata ->> 'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
                         and ${approvalConversationItemSql("approval_item")}
-                    )
-                  )
-                  and not (
-                    me.memory_node_id is not null
-                    and exists (
-                      select 1 from memory_node_sources approval_node_source
-                      left join memory_events approval_event on approval_event.id=approval_node_source.memory_event_id
-                      left join messages approval_message on approval_message.id=approval_node_source.message_id
-                      where approval_node_source.memory_node_id=me.memory_node_id
-                        and (
-                          not (${semanticMemoryEventEligibleSql("approval_event")})
-                          or exists (
-                            select 1 from conversation_items approval_item
-                            where approval_message.idempotency_key='message:' || coalesce(approval_item.metadata ->> 'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
-                              and ${approvalConversationItemSql("approval_item")}
-                          )
-                        )
                     )
                   )
                   and me.embedding_model = $5
@@ -12156,44 +12118,13 @@ export const createMemorySourceRepository = (
                   and me.visibility = 'personal'
                   and (me.memory_event_id is null or sync_session_recall_ready(ev.session_id))
                   and (me.message_id is null or sync_session_recall_ready(msg.session_id))
-                  and (
-                    me.memory_node_id is null
-                    or not exists (
-                      select 1
-                      from memory_node_sources ready_mns
-                      left join memory_events ready_ev on ready_ev.id = ready_mns.memory_event_id
-                      left join messages ready_msg on ready_msg.id = ready_mns.message_id
-                      where ready_mns.memory_node_id = me.memory_node_id
-                        and not sync_session_recall_ready(coalesce(ready_ev.session_id, ready_msg.session_id))
-                    )
-                  )
                   and me.owner_user_id = $1
                   and ($2::visibility_scope is null or me.visibility = $2::visibility_scope)
-                  and (me.memory_node_id is null or ${personalMemoryNodeSelectionSql("mn.id", "$14", "$9", "$10")}
-                    or (mn.summary_model is null and ${personalMemoryNodeHasSelectedSourcesSql("mn.id", "$14", "$9", "$10")}))
                   and (me.curated_memory_assertion_id is null or ${personalCuratedMemorySelectionSql("cma", "$14", "$9", "$10")})
                   and (me.memory_event_id is null or (($9::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) >= $9) and ($10::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) < $10)))
                   and (me.message_id is null or (($9::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) >= $9) and ($10::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) < $10)))
                   and (
-                    ($8::text = 'rollup_search' and me.memory_node_id is not null and mn.kind = 'rollup')
-                    or ($8::text = 'leaf_search' and me.memory_node_id is not null and mn.kind = 'leaf')
-                    or (
-                      $8::text = 'scoped_leaf_search'
-                      and me.memory_node_id is not null
-                      and mn.kind = 'leaf'
-                      and exists (
-                        select 1
-                        from memory_node_children scoped_parent
-                        join memory_nodes scoped_parent_node
-                          on scoped_parent_node.id = scoped_parent.parent_memory_node_id
-                          and scoped_parent_node.invalidated_at is null
-                          and scoped_parent_node.personal_deleted_at is null
-                        where scoped_parent.child_memory_node_id = me.memory_node_id
-                          and scoped_parent.parent_memory_node_id = any($11::uuid[])
-                          and scoped_parent_node.visibility = 'personal'
-                          and scoped_parent_node.owner_user_id = $1
-                      )
-                    )
+                    ($8::text in ('rollup_search', 'leaf_search', 'scoped_leaf_search') and mn.id is not null)
                     or (
                       $8::text = 'fresh_pending_search'
                       and me.memory_node_id is null
@@ -12237,7 +12168,7 @@ export const createMemorySourceRepository = (
               )
               select * from (
                 ${
-                  searchDomain === "global" || summaryStage
+                  searchDomain === "global" || candidates.summaryStage
                     ? `(select candidates.*, 'global'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates group by candidate_key
@@ -12248,7 +12179,7 @@ export const createMemorySourceRepository = (
                 }
                 union all
                 ${
-                  summaryStage
+                  candidates.summaryStage
                     ? `(select candidates.*, 'current'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates
