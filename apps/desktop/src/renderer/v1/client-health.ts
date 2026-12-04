@@ -40,6 +40,16 @@ export const clientIntegrationStatus = (
         ? antigravityIntegrationStatus(status)
         : status?.[id];
 
+export function antigravityProfileReady(status: KoedServerStatus | null) {
+  return (
+    status?.antigravity?.details?.privateMemoryProfile === "selected" &&
+    status.aiClients?.antigravity?.capabilities.some(
+      (capability) =>
+        capability.id === "local_synthesis" && capability.readiness === "ready"
+    ) === true
+  );
+}
+
 const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
   hook?.state === "needs_attention" &&
   Array.isArray(hook.details?.missingEvents);

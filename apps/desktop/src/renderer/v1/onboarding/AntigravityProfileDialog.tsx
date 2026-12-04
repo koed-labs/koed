@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import {
   Button,
@@ -9,28 +9,88 @@ import {
   DialogPopup,
   DialogTitle
 } from "@koed-labs/ui";
+import type { DesktopStatusStore } from "../../services/desktop-commands.js";
+import { antigravityProfileReady } from "../client-health.js";
+
+const errorText = (cause: unknown) =>
+  cause instanceof Error ? cause.message : String(cause);
 
 export function AntigravityProfileDialog({
   open,
-  command,
-  busy,
-  copied,
+  statusStore,
   error,
+  finishSelection,
   onClose,
-  onSetup,
-  onCopy,
-  onCheck
+  onComplete = onClose
 }: {
   open: boolean;
-  command: string | undefined;
-  busy: boolean;
-  copied: boolean;
-  error: string | undefined;
+  statusStore: DesktopStatusStore;
+  error?: string;
+  // Only onboarding has a pending model choice to save after sign-in.
+  finishSelection?: () => Promise<boolean | null>;
   onClose: () => void;
-  onSetup: () => void;
-  onCopy: () => void;
-  onCheck: () => void;
+  onComplete?: () => void;
 }) {
+  const [command, setCommand] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const close = () => {
+    if (busy) return;
+    setFailure(undefined);
+    setCopied(false);
+    onClose();
+  };
+  const submit = async () => {
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      if (!command) {
+        const result = await statusStore.run<{
+          ok: boolean;
+          loginCommand?: string;
+        }>("enable_antigravity_memory_profile", { operatorConsented: true });
+        if (!result.ok || !result.loginCommand)
+          throw new Error(
+            "Koed could not set up the private Antigravity profile."
+          );
+        setCommand(result.loginCommand);
+        return;
+      }
+      const { result, status } = await statusStore.runWithStatus<{
+        capabilityRefresh?: { refreshed?: boolean; refreshError?: string };
+      }>("check_antigravity");
+      if (result?.capabilityRefresh?.refreshed === false)
+        throw new Error(
+          result.capabilityRefresh.refreshError ??
+            "Koed could not check your sign-in. Try again."
+        );
+      const ready = finishSelection
+        ? await finishSelection()
+        : antigravityProfileReady(status) || null;
+      if (ready === null)
+        setFailure(
+          "Sign in from your terminal. Then select Check Antigravity again."
+        );
+      else if (ready) onComplete();
+    } catch (cause) {
+      setFailure(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const copy = async () => {
+    if (!command) return;
+    try {
+      const clipboard = window.koedDesktop?.clipboard;
+      if (!clipboard) throw new Error("Select the command to copy it.");
+      await clipboard.writeText(command);
+      setCopied(true);
+      setFailure(undefined);
+    } catch (cause) {
+      setFailure(errorText(cause));
+    }
+  };
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (open && command) title.current?.focus();
@@ -40,7 +100,7 @@ export function AntigravityProfileDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onClose();
+        if (!next) close();
       }}
       disablePointerDismissal={busy}
     >
@@ -52,12 +112,16 @@ export function AntigravityProfileDialog({
           <DialogTitle ref={title} tabIndex={-1} className="outline-none">
             {command
               ? "Sign in to Antigravity"
-              : "Sign in to use your Antigravity model"}
+              : finishSelection
+                ? "Sign in to use your Antigravity model"
+                : "Use Antigravity for memory tasks"}
           </DialogTitle>
           <DialogDescription>
             {command
               ? "Run the command in your terminal. Paste the sign-in code from the browser into the terminal. Then select Check Antigravity."
-              : "Koed uses a separate Antigravity profile for memory tasks. You can sign in with the same Google account."}
+              : finishSelection
+                ? "Koed uses a separate Antigravity profile for memory tasks. You can sign in with the same Google account."
+                : "Koed uses a separate profile for memory tasks. You can sign in with the same Google account now or later in Settings. Your current Memory Model stays the same."}
           </DialogDescription>
         </DialogHeader>
         {command && (
@@ -71,7 +135,7 @@ export function AntigravityProfileDialog({
               size="icon-sm"
               aria-label="Copy sign-in command"
               title={copied ? "Copied" : "Copy sign-in command"}
-              onClick={onCopy}
+              onClick={() => void copy()}
             >
               {copied ? (
                 <Check aria-hidden="true" />
@@ -84,9 +148,9 @@ export function AntigravityProfileDialog({
             </span>
           </div>
         )}
-        {error && (
+        {(failure || error) && (
           <p className="mt-3 text-sm text-destructive" role="alert">
-            {error}
+            {failure || error}
           </p>
         )}
         <DialogFooter className="flex-wrap items-center gap-5">
@@ -94,14 +158,14 @@ export function AntigravityProfileDialog({
             variant="ghost"
             className="lp-text-button"
             disabled={busy}
-            onClick={onClose}
+            onClick={close}
           >
             Cancel
           </Button>
           <Button
             className="lp-primary-button"
             disabled={busy}
-            onClick={command ? onCheck : onSetup}
+            onClick={() => void submit()}
           >
             {command
               ? busy

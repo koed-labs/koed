@@ -658,6 +658,48 @@ describe("V1Settings", () => {
     }
   );
 
+  it.each([true, false])(
+    "places the Antigravity action beside the badge and only shows model advice when connected (%s)",
+    async (connected) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: connected,
+            detected: true,
+            state: connected ? "healthy" : "not_configured",
+            details: { captureConnected: connected }
+          }
+        } as never
+      };
+      const fixture = memoryModelFixture(
+        () => ["antigravity"],
+        () => true
+      );
+      const { readModel } = await fixture.list();
+      readModel.instances[0]!.enabled = connected;
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          list: async () => ({ operation: "list", readModel }),
+          refresh: async () => ({ operation: "refresh", readModel }),
+          set: vi.fn(),
+          reset: vi.fn()
+        }
+      });
+      const row = container.querySelector('[data-client="antigravity"]')!;
+      expect(row.querySelector(".client-actions button")?.textContent).toBe(
+        connected ? "Check again" : "Connect"
+      );
+      expect(!!row.querySelector(".client-model-note")).toBe(connected);
+      expect(row.textContent).not.toContain("Antigravity is disabled");
+      if (connected) {
+        await clickButton("Check again");
+        expect(run).toHaveBeenCalledWith("check_antigravity");
+      }
+    }
+  );
+
   it.each([undefined, "selected"])(
     "provides an Antigravity sign-in command from the action menu (private profile=%s)",
     async (privateMemoryProfile) => {
@@ -701,13 +743,15 @@ describe("V1Settings", () => {
         menuItems.find((item) => item.textContent === "Sign in")!.click()
       );
       expect(run).not.toHaveBeenCalled();
-      await clickButton("Use private profile");
+      await clickButton("Set up private profile");
       expect(run).toHaveBeenCalledExactlyOnceWith(
         "enable_antigravity_memory_profile",
         { operatorConsented: true }
       );
       await clickButton("Copy sign-in command");
       expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+      await clickButton("Cancel");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
     }
   );
 

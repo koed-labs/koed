@@ -31,57 +31,6 @@ export function MemoryModelStep({
   const api = window.koedDesktop?.localAiClients;
   const picker = useMemoryModel(api, connected);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profileBusy, setProfileBusy] = useState(false);
-  const [profileError, setProfileError] = useState<string>();
-  const [loginCommand, setLoginCommand] = useState<string>();
-  const [copied, setCopied] = useState(false);
-  const setupProfile = async () => {
-    setProfileBusy(true);
-    setProfileError(undefined);
-    try {
-      const result = await statusStore.run<{
-        ok: boolean;
-        loginCommand?: string;
-      }>("enable_antigravity_memory_profile", { operatorConsented: true });
-      if (!result.ok || !result.loginCommand)
-        throw new Error(
-          "Koed could not set up the private Antigravity profile."
-        );
-      setLoginCommand(result.loginCommand);
-    } catch (error) {
-      setProfileError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setProfileBusy(false);
-    }
-  };
-  const checkProfile = async () => {
-    setProfileBusy(true);
-    setProfileError(undefined);
-    try {
-      await statusStore.run("check_antigravity");
-      const saved = await picker.finishPrivateProfile();
-      if (saved === null) {
-        setProfileError(
-          "Sign in from your terminal. Then select Check Antigravity again."
-        );
-      } else if (saved) onContinue();
-    } catch (error) {
-      setProfileError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setProfileBusy(false);
-    }
-  };
-  const copyLogin = async () => {
-    const clipboard = window.koedDesktop?.clipboard;
-    if (!loginCommand) return;
-    try {
-      if (!clipboard) throw new Error("Select the command to copy it.");
-      await clipboard.writeText(loginCommand);
-      setCopied(true);
-    } catch (error) {
-      setProfileError(error instanceof Error ? error.message : String(error));
-    }
-  };
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
@@ -114,11 +63,10 @@ export function MemoryModelStep({
                   items={field.options}
                   value={field.value}
                   disabled={
-                    picker.saving || profileBusy || !field.options.length
+                    picker.saving || profileOpen || !field.options.length
                   }
                   onValueChange={(value) => {
                     if (value !== null) {
-                      setProfileError(undefined);
                       field.onChange(value);
                     }
                   }}
@@ -179,17 +127,11 @@ export function MemoryModelStep({
       )}
       <AntigravityProfileDialog
         open={profileOpen}
-        command={loginCommand}
-        busy={profileBusy}
-        copied={copied}
-        error={profileError || picker.settingsError}
-        onClose={() => {
-          setProfileError(undefined);
-          setProfileOpen(false);
-        }}
-        onSetup={() => void setupProfile()}
-        onCopy={() => void copyLogin()}
-        onCheck={() => void checkProfile()}
+        statusStore={statusStore}
+        error={picker.settingsError}
+        finishSelection={picker.finishPrivateProfile}
+        onClose={() => setProfileOpen(false)}
+        onComplete={onContinue}
       />
       {!profileOpen && picker.error && (
         <p className="lp-error" role="alert">
@@ -200,7 +142,7 @@ export function MemoryModelStep({
         <button
           type="button"
           className="lp-text-button"
-          disabled={picker.saving || profileBusy}
+          disabled={picker.saving || profileOpen}
           onClick={onBack}
         >
           Back to AI Clients
@@ -209,7 +151,7 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-text-button"
-            disabled={profileBusy}
+            disabled={profileOpen}
             onClick={onContinue}
           >
             Set up later
@@ -236,7 +178,7 @@ export function MemoryModelStep({
             type="button"
             className="lp-primary-button"
             disabled={
-              profileBusy || (!picker.canSave && !picker.canSetUpPrivateProfile)
+              profileOpen || (!picker.canSave && !picker.canSetUpPrivateProfile)
             }
             onClick={() => {
               if (picker.canSetUpPrivateProfile) {
