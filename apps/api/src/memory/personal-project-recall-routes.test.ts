@@ -26,21 +26,28 @@ it("resolves Project recall using the authenticated owner and an exact capture b
     requireRepository: () => ({ resolvePersonalProjectRecall })
   } as unknown as ApiRouteContext);
   try {
-    const response = await app.inject({
-      method: "POST",
-      url: "/v1/personal/projects/resolve-recall",
-      payload: {
+    for (const sourceRuntime of [
+      "codex-cli",
+      "antigravity-cli",
+      "antigravity-app"
+    ]) {
+      const payload = {
         externalSessionId: "native-conversation",
-        sourceRuntime: "codex-cli"
-      }
-    });
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual(result);
-    expect(resolvePersonalProjectRecall).toHaveBeenCalledWith(
-      { userId: owner },
-      { externalSessionId: "native-conversation", sourceRuntime: "codex-cli" }
-    );
-    resolvePersonalProjectRecall.mockClear();
+        sourceRuntime
+      };
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/personal/projects/resolve-recall",
+        payload
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual(result);
+      expect(resolvePersonalProjectRecall).toHaveBeenCalledExactlyOnceWith(
+        { userId: owner },
+        payload
+      );
+      resolvePersonalProjectRecall.mockClear();
+    }
     for (const payload of [
       { sessionId, ownerUserId: randomUUID() },
       {},

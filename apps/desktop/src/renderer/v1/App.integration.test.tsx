@@ -8,7 +8,9 @@ import {
   PERSONAL_DESKTOP_CONTRACT_VERSION,
   type PersonalDesktopApi,
   type PersonalDesktopChange,
-  type PersonalDesktopProject
+  type PersonalDesktopConversationEvent,
+  type PersonalDesktopProject,
+  type PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../project-memory-ui.js";
 import type { KoedServerStatus } from "../../types.js";
@@ -22,6 +24,19 @@ import type {
   ManagedConversationDesktopApi,
   ManagedConversationLaunchOptions
 } from "../../ipc/managed-conversation-protocol.js";
+import type { PersonalMemoryStore } from "../state/personal-memory.js";
+import { usePersonalMemoryDetail } from "../views/personal/use-personal-memory-detail.js";
+
+function CapturedConversation({
+  store,
+  thread
+}: {
+  store: PersonalMemoryStore;
+  thread: PersonalDesktopProjectThread;
+}) {
+  const { detail } = usePersonalMemoryDetail(store, thread);
+  return <div>{detail?.events.map(({ content }) => content).join(" | ")}</div>;
+}
 
 const inventoryLoad = vi.hoisted(() => ({
   pending: null as Promise<unknown> | null,
@@ -109,6 +124,7 @@ vi.mock("../state/personal-memory.js", async (importOriginal) => {
     upsertThread = () => undefined;
   }
   return {
+    ...actual,
     PersonalMemoryStore: function (
       ...args: ConstructorParameters<typeof actual.PersonalMemoryStore>
     ) {
@@ -173,6 +189,14 @@ vi.mock("../state/use-status.js", async (importOriginal) => {
 vi.mock("../views/personal/PersonalMemoryViews.js", () => ({
   StoreConversation: (props: Record<string, unknown>) => {
     inventoryLoad.conversationProps = props;
+    if (inventoryLoad.realApi) {
+      return (
+        <CapturedConversation
+          store={props.store as PersonalMemoryStore}
+          thread={props.thread as PersonalDesktopProjectThread}
+        />
+      );
+    }
     return <div>Conversation opened</div>;
   }
 }));
@@ -782,16 +806,22 @@ describe("V1App launch integration", () => {
     root = undefined;
     expect(listeners.size).toBe(0);
   });
-  const renderOwner = async () => {
+  const renderOwner = async (
+    profile: V1Profile = {
+      agentName: "Ada",
+      onboarding: { selections: {}, completed: true }
+    },
+    previewSidebarTour = false,
+    writeProfile?: (profile: V1Profile) => Promise<V1Profile>
+  ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
+        previewSidebarTour,
         status: { subscribe: () => () => {} },
         v1State: {
-          readProfile: async () => ({
-            agentName: "Ada",
-            onboarding: { selections: {}, completed: true }
-          }),
+          readProfile: async () => profile,
+          writeProfile,
           readIdentity: async () => ({
             ownerId: uuid(3),
             scopeKey: "a".repeat(64)
@@ -807,17 +837,392 @@ describe("V1App launch integration", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () =>
-      root!.render(
-        <V1App
-          personalMemoryApi={{} as never}
-          managedConversations={null}
-          statusStore={{ refresh: async () => undefined } as never}
-          themeStore={{ load: async () => undefined } as never}
-        />
-      )
-    );
+    const personalMemoryApi =
+      inventoryLoad.realApi ?? ({} as PersonalDesktopApi);
+    const statusStore = {
+      refresh: async () => undefined
+    } as unknown as DesktopStatusStore;
+    const themeStore = { load: async () => undefined } as never;
+    const render = () =>
+      act(async () =>
+        root!.render(
+          <V1App
+            personalMemoryApi={personalMemoryApi}
+            managedConversations={null}
+            statusStore={statusStore}
+            themeStore={themeStore}
+          />
+        )
+      );
+    await render();
+    return render;
   };
+
+  it.each(["dismissed", "pending"] as const)(
+    "closes the development tour preview on Skip without changing a %s tour",
+    async (homeTour) => {
+      const writeProfile = vi.fn(async (profile: V1Profile) => profile);
+      const render = await renderOwner(
+        {
+          onboarding: { selections: {}, completed: true, homeTour }
+        },
+        true,
+        writeProfile
+      );
+      const tour = () => document.querySelector("[data-home-tour]");
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>(
+            ".v1-home-onboarding-actions button"
+          )!
+          .click();
+      });
+      const click = async (label: string) => {
+        const button = [...tour()!.querySelectorAll("button")].find(
+          (control) => control.textContent === label
+        );
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+      };
+      await act(async () => {
+        container!
+          .querySelector(".v1-home-scene[data-entering]")!
+          .dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+      expect(tour()?.getAttribute("data-home-tour")).toBe("1");
+      await click("Skip tour");
+      await render();
+      expect(tour()).toBeNull();
+      expect(writeProfile).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["a named Project", "Start tour"],
+    ["No anchor", "Start tour"],
+    ["No anchor", "skip tour"]
+  ])(
+    "offers the tour when a captured Conversation appears in %s and fades on %s",
+    async (group, choice) => {
+      const initialInventory = deferred<unknown>();
+      inventoryLoad.pending = initialInventory.promise;
+      const progress = (completed: number) => ({
+        lifecycle: "running" as const,
+        selected: 2,
+        completed,
+        skipped: 0,
+        updatedAt: null,
+        lastErrorCode: null,
+        failingSince: null
+      });
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(0) }
+      });
+      const savedProfile = deferred<V1Profile>();
+      const writeProfile = vi.fn((_profile: V1Profile) => savedProfile.promise);
+      const render = await renderOwner(
+        {
+          onboarding: { selections: {}, completed: true, homeTour: "pending" }
+        },
+        false,
+        writeProfile
+      );
+      const tour = () => document.querySelector("[data-home-tour]");
+      const quietStart = () => container!.querySelector(".v1-home-onboarding");
+      expect(tour()).toBeNull();
+      expect(quietStart()?.getAttribute("data-phase")).toBe("preparing");
+      await act(async () =>
+        initialInventory.resolve({
+          ...snapshot,
+          projectsById: new Map([
+            [localProject.id, localProject],
+            [externalProject.id, { ...externalProject, threads: [] }]
+          ])
+        })
+      );
+      expect(quietStart()?.getAttribute("data-phase")).toBe("importing");
+      expect(quietStart()?.textContent).toContain(
+        "Making conversations searchable"
+      );
+      expect(container!.textContent).toContain("Loading conversations…");
+      expect(tour()).toBeNull();
+
+      const importedProject =
+        group === "a named Project"
+          ? externalProject
+          : { ...externalProject, namedProject: undefined };
+      inventoryLoad.load = () => ({
+        ...snapshot,
+        projectsById: new Map([
+          [localProject.id, localProject],
+          [importedProject.id, importedProject]
+        ])
+      });
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(1) }
+      });
+      await render();
+      expect(tour()).toBeNull();
+      expect(quietStart()?.getAttribute("data-phase")).toBe("ready");
+      expect(quietStart()?.hasAttribute("inert")).toBe(false);
+      expect(
+        container!.querySelector('[data-home-tour-target="anchors"]')
+          ?.textContent
+      ).toBe("Anchors");
+      const choices = [
+        ...quietStart()!.querySelectorAll<HTMLButtonElement>(
+          ".v1-home-onboarding-actions button"
+        )
+      ];
+      expect(choices.map((button) => button.textContent)).toEqual([
+        "Start tour",
+        "skip tour"
+      ]);
+      await act(async () =>
+        choices.find((button) => button.textContent === choice)!.click()
+      );
+      expect(tour()).toBeNull();
+      expect(quietStart()?.hasAttribute("inert")).toBe(true);
+      const home = container!.querySelector(".v1-home-scene[data-entering]");
+      expect(home).not.toBeNull();
+      await act(async () => {
+        home!.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+      expect(quietStart()).toBeNull();
+      expect(home!.querySelector(".v1-home-history-chip")).not.toBeNull();
+      if (choice === "Start tour") {
+        expect(tour()?.textContent).toContain(
+          "Koed makes conversations from your connected AI clients searchable."
+        );
+        expect(writeProfile).not.toHaveBeenCalled();
+      } else {
+        expect(tour()).toBeNull();
+        const saved = writeProfile.mock.calls[0]?.[0];
+        expect(saved?.onboarding.homeTour).toBe("dismissed");
+        await act(async () => savedProfile.resolve(saved!));
+        expect(quietStart()).toBeNull();
+        expect(tour()).toBeNull();
+      }
+
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(1) },
+        lifecycle: { state: "stopped", message: "Stopped" }
+      });
+      await render();
+      if (choice === "Start tour") {
+        expect(tour()?.getAttribute("data-home-tour")).toBe("1");
+        expect(tour()?.textContent).toContain(
+          "Wait for Projects and Anchors to load."
+        );
+      } else expect(tour()).toBeNull();
+    }
+  );
+
+  it.each(["unknown", "waiting", "completed"] as const)(
+    "offers the tour with no captured Conversation when history import is %s",
+    async (lifecycle) => {
+      vi.useFakeTimers();
+      inventoryLoad.load = () => ({
+        ...snapshot,
+        projectsById: new Map([[localProject.id, localProject]])
+      });
+      desktopStatus.status = homeStatus(
+        {
+          historicalIngestion: {
+            codex: {
+              lifecycle,
+              selected:
+                lifecycle === "waiting"
+                  ? 2
+                  : lifecycle === "completed"
+                    ? 0
+                    : null,
+              completed: 0,
+              skipped: 0,
+              updatedAt: null,
+              lastErrorCode: null,
+              failingSince: null
+            }
+          }
+        },
+        { codex: {} }
+      );
+      await renderOwner({
+        onboarding: { selections: {}, completed: true, homeTour: "pending" }
+      });
+      const phase = () =>
+        container!
+          .querySelector(".v1-home-onboarding")
+          ?.getAttribute("data-phase");
+      if (lifecycle !== "completed") {
+        expect(phase()).toBe("importing");
+        await act(async () => vi.advanceTimersByTime(30_000));
+      }
+      expect(phase()).toBe("ready");
+      await act(async () =>
+        container!
+          .querySelector<HTMLButtonElement>(
+            ".v1-home-onboarding-actions button"
+          )!
+          .click()
+      );
+      await act(async () =>
+        container!
+          .querySelector(".v1-home-scene[data-entering]")!
+          .dispatchEvent(new Event("animationend", { bubbles: true }))
+      );
+      expect(container!.querySelector('[data-home-tour="1"]')).not.toBeNull();
+    }
+  );
+
+  it("starts a replay before inventory loads and keeps step one available after a failed read", async () => {
+    const initialInventory = deferred<unknown>();
+    inventoryLoad.pending = initialInventory.promise;
+    await renderOwner({
+      onboarding: {
+        selections: {},
+        completed: true,
+        homeTour: "pending-replay"
+      }
+    });
+    expect(
+      container!.querySelector('.v1-home-onboarding[data-phase="ready"]')
+    ).not.toBeNull();
+    expect(container!.querySelector("[data-home-tour]")).toBeNull();
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(".v1-home-onboarding-actions button")!
+        .click()
+    );
+    await act(async () =>
+      container!
+        .querySelector(".v1-home-scene[data-entering]")!
+        .dispatchEvent(new Event("animationend", { bubbles: true }))
+    );
+    const stepOne = () => container!.querySelector('[data-home-tour="1"]');
+    const next = () =>
+      [...stepOne()!.querySelectorAll("button")].find(
+        (button) => button.textContent === "Next"
+      )!;
+    expect(stepOne()?.textContent).toContain("Your conversations");
+    expect(next().disabled).toBe(true);
+    await act(async () =>
+      initialInventory.resolve({
+        ...snapshot,
+        inventoryPhase: "empty",
+        error: "Could not load inventory"
+      })
+    );
+    expect(stepOne()).not.toBeNull();
+    expect(next().disabled).toBe(true);
+    inventoryLoad.load = () => snapshot;
+    const retry = [...container!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Retry"
+    )!;
+    await act(async () => retry.click());
+    expect(next().disabled).toBe(false);
+    await act(async () => next().click());
+    expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();
+  });
+
+  it.each(["on focus", "on selection"])(
+    "revalidates a cached Conversation %s after a missed change notice",
+    async (trigger) => {
+      const first: PersonalDesktopConversationEvent = {
+        id: uuid(1),
+        actor: "user",
+        eventType: "message",
+        timestamp: "2026-07-23T00:00:00.000Z",
+        sourceEventTime: null,
+        sourceSequence: 1,
+        content: "First captured message",
+        contentPreview: "First captured message",
+        invalidatedAt: null,
+        metadata: {}
+      };
+      const second = {
+        ...first,
+        id: uuid(2),
+        timestamp: "2026-07-23T00:00:01.000Z",
+        sourceSequence: 2,
+        content: "Second captured message"
+      };
+      const initialThread: PersonalDesktopProjectThread = {
+        id: uuid(98),
+        sessionId: uuid(98),
+        name: "External captured Conversation",
+        sourceAiClient: "codex",
+        projectId: "unassigned",
+        projectName: "Unresolved history",
+        projectPath: null,
+        projectAssignmentSource: null,
+        eventCount: 1,
+        invalidatedCount: 0,
+        latestAt: first.timestamp,
+        sample: "",
+        presentation: null
+      };
+      let thread = initialThread;
+      const detail = deferred<PersonalDesktopConversationEvent[]>();
+      const loadEventPage = vi
+        .fn(() => detail.promise)
+        .mockResolvedValueOnce([first]);
+      const api: PersonalDesktopApi = {
+        listProjects: async () => [
+          {
+            id: initialThread.projectId,
+            name: initialThread.projectName,
+            path: null,
+            eventCount: thread.eventCount,
+            threads: [thread]
+          }
+        ],
+        loadEventPage,
+        updateSessionTitle: async ({ title }) => ({ title }),
+        updateSessionPresentation: async () => {
+          throw new Error("not used");
+        },
+        subscribe: () => () => undefined
+      };
+      inventoryLoad.realApi = api;
+      await renderOwner();
+      const conversation = () =>
+        container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
+      await vi.waitFor(() => expect(conversation()).not.toBeNull());
+      await act(async () => conversation()!.click());
+      expect(container!.textContent).toContain(first.content);
+      expect(loadEventPage).toHaveBeenCalledOnce();
+
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(loadEventPage).toHaveBeenCalledOnce();
+
+      if (trigger === "on selection") {
+        await act(async () =>
+          container!
+            .querySelector<HTMLButtonElement>('[aria-label="Koed, home"]')!
+            .click()
+        );
+      }
+      thread = { ...thread, eventCount: 2, latestAt: second.timestamp };
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      if (trigger === "on selection") {
+        expect(loadEventPage).toHaveBeenCalledOnce();
+        await act(async () => conversation()!.click());
+      }
+      expect(inventoryLoad.conversationProps?.thread).toMatchObject({
+        eventCount: 2
+      });
+      expect(loadEventPage).toHaveBeenCalledTimes(2);
+      expect(container!.textContent).toContain(first.content);
+      expect(container!.textContent).not.toContain(second.content);
+
+      await act(async () => detail.resolve([first, second]));
+      expect(container!.textContent).toContain(
+        `${first.content} | ${second.content}`
+      );
+    }
+  );
+
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {
     vi.useFakeTimers();
     desktopStatus.status = homeStatus({

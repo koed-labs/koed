@@ -284,6 +284,7 @@ export function V1Onboarding({
           <MemoryModelStep
             portalContainer={workspace}
             connected={selected}
+            statusStore={statusStore}
             onBack={() => setScreen("clients")}
             onContinue={() => setScreen("complete")}
           />

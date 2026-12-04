@@ -1,5 +1,15 @@
 import { z } from "zod";
+import { isAbsolute } from "node:path";
 import {
+  antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter,
+  antigravityWorkspaceMetadataSchema,
+  antigravityCaptureScopeSchema,
+  antigravityHistoricalSourceComponent,
+  antigravityObservedTurnSchema,
+  antigravitySourceAdapters,
+  findAntigravitySourceAdapter,
+  captureResumeRewriteSourceKind,
   repositoryIdentitySchema,
   personalFolderObservationSchema
 } from "@koed-labs/shared";
@@ -7,7 +17,13 @@ import {
 const boundedOffset = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const boundedLine = z.number().int().min(0).max(2_147_483_647);
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
-const sourceKind = z.enum(["codex", "claude-code", "pi"]);
+const sourceKind = z.enum([
+  "codex",
+  "claude-code",
+  "pi",
+  antigravityCliSourceAdapter.sourceKind,
+  antigravityAppSourceAdapter.sourceKind
+]);
 const sourceComponentId = z
   .string()
   .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+){0,7}$/);
@@ -19,7 +35,14 @@ export const conversationSourceArtifactSchema = z
     sourceSession: z
       .object({
         externalSessionId: z.string().min(1).max(1024),
-        sourceRuntime: z.enum(["codex", "codex-cli", "claude-code", "pi"]),
+        sourceRuntime: z.enum([
+          "codex",
+          "codex-cli",
+          "claude-code",
+          "pi",
+          antigravityCliSourceAdapter.sourceRuntime,
+          antigravityAppSourceAdapter.sourceRuntime
+        ]),
         captureMethod: z.literal("api"),
         model: z.string().min(1).max(512).optional(),
         cwd: z.string().min(1).max(4096).optional(),
@@ -56,6 +79,7 @@ export const conversationSourceArtifactSchema = z
     journalStartLine: boundedLine,
     liveStartOffset: boundedOffset,
     liveStartLine: boundedLine,
+    antigravityHistoryConsentId: z.uuid().optional(),
     currentSourceLength: boundedOffset,
     sourceCreatedAt: z.string().datetime({ offset: true }),
     sourceModifiedAt: z.string().datetime({ offset: true }).optional(),
@@ -77,17 +101,63 @@ export const conversationSourceArtifactSchema = z
         message: "Conversation source component relationship is invalid"
       });
     }
-    const validSourceTuple =
-      value.contentFraming === "immutable_blob" ||
-      (value.sourceKind === "codex" &&
-        value.artifactFormat === "codex_rollout_jsonl" &&
-        ["codex", "codex-cli"].includes(value.sourceSession.sourceRuntime)) ||
-      (value.sourceKind === "claude-code" &&
-        value.artifactFormat === "claude_session_jsonl" &&
-        value.sourceSession.sourceRuntime === "claude-code") ||
-      (value.sourceKind === "pi" &&
-        value.artifactFormat === "pi_session_jsonl" &&
-        value.sourceSession.sourceRuntime === "pi");
+    const antigravity = findAntigravitySourceAdapter(value.sourceKind);
+    const isApp = antigravity === antigravityAppSourceAdapter;
+    const cwd = value.sourceSession.cwd;
+    const workspaceMetadata = antigravityWorkspaceMetadataSchema.safeParse(
+      value.sourceSession.metadata
+    );
+    const paths = workspaceMetadata.data;
+    const workspacePaths =
+      paths?.antigravityWorkspacePaths ?? paths?.antigravityAppWorkspacePaths;
+    if (
+      !workspaceMetadata.success ||
+      (paths?.antigravityAppWorkspacePaths && !isApp) ||
+      (workspacePaths &&
+        (!antigravity || !cwd || !workspacePaths.includes(cwd)))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceSession", "metadata", "antigravityWorkspacePaths"],
+        message: "Antigravity mounted Folder identity is invalid"
+      });
+    }
+    const isAntigravity =
+      !!antigravity ||
+      antigravitySourceAdapters.some(
+        (adapter) => adapter.sourceRuntime === value.sourceSession.sourceRuntime
+      );
+    const validAntigravity =
+      !!antigravity &&
+      value.sourceSession.sourceRuntime === antigravity.sourceRuntime &&
+      value.artifactFormat === antigravity.artifactFormat &&
+      value.contentFraming === "jsonl" &&
+      (value.sourceComponentRole === "primary" ||
+        (value.sourceComponentId === antigravityHistoricalSourceComponent &&
+          value.parentSourceComponentId === "main" &&
+          value.antigravityHistoryConsentId !== undefined)) &&
+      (value.antigravityHistoryConsentId
+        ? value.journalStartOffset < value.liveStartOffset &&
+          value.journalStartLine < value.liveStartLine
+        : value.journalStartOffset === value.liveStartOffset &&
+          value.journalStartLine === value.liveStartLine) &&
+      z.uuid().safeParse(value.externalSessionId).success &&
+      (cwd === undefined ? isApp : isAbsolute(cwd) && !cwd.includes("\0"));
+    const validSourceTuple = isAntigravity
+      ? validAntigravity
+      : !value.antigravityHistoryConsentId &&
+        (value.contentFraming === "immutable_blob" ||
+          (value.sourceKind === "codex" &&
+            value.artifactFormat === "codex_rollout_jsonl" &&
+            ["codex", "codex-cli"].includes(
+              value.sourceSession.sourceRuntime
+            )) ||
+          (value.sourceKind === "claude-code" &&
+            value.artifactFormat === "claude_session_jsonl" &&
+            value.sourceSession.sourceRuntime === "claude-code") ||
+          (value.sourceKind === "pi" &&
+            value.artifactFormat === "pi_session_jsonl" &&
+            value.sourceSession.sourceRuntime === "pi"));
     if (!validSourceTuple) {
       context.addIssue({
         code: "custom",
@@ -126,7 +196,8 @@ export const conversationSourceArtifactLookupSchema = z
   .object({
     source_kind: sourceKind,
     external_session_id: z.string().min(1).max(1024),
-    source_component_id: sourceComponentId.default("main")
+    source_component_id: sourceComponentId.default("main"),
+    earliest_journal_start: z.literal("true").optional()
   })
   .strict();
 
@@ -158,6 +229,8 @@ export const conversationSourceSegmentAppendSchema = z
     plaintextDigest: digest,
     plaintextSize: z.number().int().positive().max(maximumSegmentBytes),
     bytesBase64: z.string().min(1).max(maximumSegmentBase64Bytes),
+    antigravityCompletedTurn: antigravityObservedTurnSchema.optional(),
+    antigravityHistoryConsentId: z.uuid().optional(),
     currentSourceLength: boundedOffset,
     sourceModifiedAt: z.string().datetime({ offset: true }).optional()
   })
@@ -202,7 +275,9 @@ export const conversationSourceSuccessorGenerationSchema = z
         kind: z.enum([
           "codex_legacy_to_paginated",
           "codex_paginated_continuation",
-          "pi_capture_resume"
+          "pi_capture_resume",
+          "antigravity_capture_resume",
+          "antigravity_app_capture_resume"
         ]),
         journalStartOffset: boundedOffset,
         journalStartLine: z.number().int().nonnegative().max(2_000_000_000),
@@ -213,6 +288,7 @@ export const conversationSourceSuccessorGenerationSchema = z
           .max(Number.MAX_SAFE_INTEGER),
         liveStartLine: z.number().int().positive().max(2_000_000_000),
         prefixDigest: digest,
+        antigravityCaptureScope: antigravityCaptureScopeSchema.optional(),
         redactedSourceLabel: z
           .string()
           .min(1)
@@ -228,13 +304,17 @@ export const conversationSourceSuccessorGenerationSchema = z
       .strict()
       .refine(
         (value) =>
-          (value.kind === "pi_capture_resume"
+          (captureResumeRewriteSourceKind(value.kind) !== null
             ? value.journalStartOffset === value.liveStartOffset &&
               value.journalStartLine === value.liveStartLine &&
               value.redactedSourceLabel === undefined
             : value.journalStartOffset < value.liveStartOffset &&
               value.journalStartLine < value.liveStartLine) &&
           value.liveStartOffset <= value.currentSourceLength &&
+          (value.antigravityCaptureScope === undefined ||
+            (value.kind === "antigravity_capture_resume" &&
+              value.antigravityCaptureScope.cwd !== null) ||
+            value.kind === "antigravity_app_capture_resume") &&
           (value.kind !== "codex_paginated_continuation" ||
             value.redactedSourceLabel !== undefined)
       )

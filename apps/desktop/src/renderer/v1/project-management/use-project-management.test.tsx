@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useMemo, useSyncExternalStore } from "react";
 import { Storage } from "happy-dom";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -10,110 +10,285 @@ import {
 } from "../../../project-management-validation-api.js";
 import { mergeProjectSources } from "../../../project-memory-ui.js";
 import { PersonalMemoryStore } from "../../state/personal-memory.js";
+import {
+  buildProjectSidebar,
+  showSidebarDrops,
+  type SidebarProject
+} from "../project-sidebar-model.js";
 import { INFERRED_GIT_ANCHOR_CHECKS } from "./infer-git-anchor.js";
 import { useProjectManagement } from "./use-project-management.js";
 import { withLocalProjectKinItems } from "./project-kin-preferences.js";
 
-it("records an imported Git Anchor when its Project rule arrives during the hint scan", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.useFakeTimers();
+it("shows a confirmed drag before the inventory reload without publishing partial membership", async () => {
   const fixture = createProjectManagementValidationApi();
-  const conversation = fixture.threads[8]!;
-  const sessionId = conversation.sessionId!;
-  const projectId = validationId(2);
-  const scopeKey = "anchor-inference-test";
-  const hint: PersonalFolderHint = {
-    sessionId,
-    kind: "repository",
-    tier: "medium",
-    score: 4,
-    repositoryKey: "gr_validation_0",
-    recordingDeviceProvenance: "assumed-local-import",
-    gitInferenceEligibility: true,
-    gitRevision: 1,
-    reasons: INFERRED_GIT_ANCHOR_CHECKS.map((code) => ({
-      code,
-      outcome: code === "origin-device" ? "unavailable" : "agrees"
-    }))
-  };
-  const folderHints = vi
-    .fn()
-    .mockResolvedValueOnce([hint])
-    .mockResolvedValue([]);
-  const manageSourceContext =
-    vi.fn<NonNullable<typeof fixture.api.manageSourceContext>>();
-  const api = { ...fixture.api, folderHints, manageSourceContext };
-  const store = new PersonalMemoryStore(api);
-  const withRule = mergeProjectSources(fixture.inventory(), [])
-    .filter(
-      (project) =>
-        project.namedProject || project.repository?.key !== hint.repositoryKey
-    )
-    .map((project) =>
-      project.id === "unassigned"
-        ? {
-            ...project,
-            threads: [
-              ...project.threads,
-              ...Array.from({ length: 50 }, (_, index) => ({
-                ...conversation,
-                sessionId: validationId(300 + index)
-              }))
-            ]
-          }
-        : project
-    );
-  const withoutRule = withRule.map((project) =>
-    project.id === projectId ? { ...project, inclusionRules: [] } : project
-  );
-  const root = createRoot(document.createElement("div"));
-  function Screen({ projects }: { projects: typeof withRule }) {
-    useProjectManagement({
-      scopeKey,
-      api,
-      store,
-      projects,
-      onOrganized: () => {}
-    });
-    return null;
-  }
-  manageSourceContext.mockImplementation(async (input) => {
-    if (input.action === "apply")
-      return fixture.api.manageSourceContext!({ action: "get", sessionId });
-    const result = await fixture.api.manageSourceContext!(input);
-    if (input.action === "preview" && result.preview)
-      return {
-        ...result,
-        preview: { ...result.preview, inferenceIntent: "assumed-local-import" }
-      };
-    return result;
+  const source = validationId(1),
+    destination = validationId(4);
+  const sessionId = fixture.threads[8]!.sessionId!;
+  const child = fixture.threads[7]!;
+  child.threadKind = "subagent";
+  child.parentSessionId = sessionId;
+  await fixture.api.manageProject!({
+    action: "add_session",
+    projectId: source,
+    expectedVersion: fixture.projects.get(source)!.meta.version,
+    sessionId
   });
-  try {
-    await act(async () => root.render(<Screen projects={withoutRule} />));
-    await act(async () => vi.advanceTimersByTimeAsync(2500));
-    expect(folderHints).toHaveBeenCalledTimes(1);
-    expect(manageSourceContext).not.toHaveBeenCalled();
-
-    await act(async () => root.render(<Screen projects={withRule} />));
-    expect(folderHints).toHaveBeenCalledTimes(1);
-    expect(
-      manageSourceContext.mock.calls.map(([input]) => input.action)
-    ).toEqual(["get", "preview", "apply"]);
-    expect(manageSourceContext).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: "apply",
-        sessionId,
-        expectedScopeKey: scopeKey
-      })
+  const store = new PersonalMemoryStore(fixture.api);
+  const initial = await store.loadProjects();
+  const projects = [...initial.projectsById.values()];
+  const sidebarProjects = buildProjectSidebar(projects, [], new Map());
+  const row = sidebarProjects
+    .find(({ id }) => id === source)!
+    .conversations.find(
+      (conversation) => conversation.sessionId === sessionId
+    )!;
+  const before = fixture.inventory();
+  const reads: Array<(projects: typeof before) => void> = [];
+  vi.spyOn(fixture.api, "listProjects").mockImplementation(
+    () => new Promise((resolve) => reads.push(resolve))
+  );
+  const catalog = vi.spyOn(fixture.api, "listNamedProjects");
+  const stale = store.loadProjects({ silent: true });
+  const completed = vi.fn();
+  const onOrganized = vi.fn();
+  const onConversationDropped = vi.fn();
+  const manage = vi.spyOn(fixture.api, "manageProject");
+  let sidebar: readonly SidebarProject[] = [];
+  function Screen() {
+    const { projectsById } = useSyncExternalStore(
+      store.subscribe,
+      store.current
     );
-    await act(async () => vi.advanceTimersByTimeAsync(300));
-    expect(folderHints).toHaveBeenCalledTimes(2);
+    const projects = useMemo(() => [...projectsById.values()], [projectsById]);
+    const { management, sidebarDrops, openSettings, overlays } =
+      useProjectManagement({
+        api: fixture.api,
+        scopeKey: "drag-test",
+        store,
+        projects,
+        onConversationDropped,
+        onOrganized
+      });
+    sidebar = showSidebarDrops(
+      buildProjectSidebar(projects, [], new Map()),
+      sidebarDrops
+    );
+    return (
+      <>
+        <button
+          onClick={() =>
+            void management!.onDrop(row, destination).then(completed)
+          }
+        >
+          Drop
+        </button>
+        <button onClick={() => openSettings(destination, "conversations")}>
+          Settings
+        </button>
+        {overlays}
+      </>
+    );
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => root.render(<Screen />));
+    await act(async () => host.querySelector("button")!.click());
+    expect(catalog).toHaveBeenCalledExactlyOnceWith({ catalogOnly: true });
+    expect(completed).toHaveBeenCalledWith(true);
+    expect(onConversationDropped).toHaveBeenCalledExactlyOnceWith(
+      destination,
+      row
+    );
+    expect(onOrganized).not.toHaveBeenCalled();
+    const hasMembership = (id: string, session = sessionId) =>
+      store
+        .current()
+        .projectsById.get(id)
+        ?.threads.some((thread) => thread.sessionId === session);
+    const showsConversation = (id: string) =>
+      sidebar
+        .find((project) => project.id === id)
+        ?.conversations.some(
+          (conversation) => conversation.sessionId === sessionId
+        );
+    expect(showsConversation(source)).toBe(false);
+    expect(showsConversation(destination)).toBe(true);
+    expect(hasMembership(source)).toBe(true);
+    expect(hasMembership(destination)).toBe(false);
+    expect(hasMembership(destination, child.sessionId!)).toBe(true);
+    expect(store.current().inventory.unresolved).toBe(
+      initial.inventory.unresolved
+    );
+    await act(async () => host.querySelectorAll("button")[1]!.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Loading…"
+    );
+    expect(
+      manage.mock.calls.some(([input]) => input.action === "list_exclusions")
+    ).toBe(false);
+    await act(async () => {
+      reads[0]!(before);
+      await stale;
+    });
+    expect(showsConversation(destination)).toBe(true);
+    expect(hasMembership(destination)).toBe(false);
+    // The authoritative inventory hides the child now that its parent is present.
+    const refreshed = fixture.inventory();
+    const destinationProject = refreshed.find(
+      (project) => project.id === destination
+    )!;
+    destinationProject.threads = destinationProject.threads.filter(
+      (thread) => thread.sessionId !== child.sessionId
+    );
+    await act(async () => reads[1]!(refreshed));
+    expect(hasMembership(source)).toBe(false);
+    expect(hasMembership(destination)).toBe(true);
+    expect(hasMembership(destination, child.sessionId!)).toBe(false);
+    expect(manage.mock.calls).toContainEqual([
+      expect.objectContaining({
+        action: "explain_sessions",
+        projectId: destination,
+        sessionIds: expect.arrayContaining([sessionId])
+      })
+    ]);
+    expect(manage.mock.calls).not.toContainEqual([
+      expect.objectContaining({
+        action: "explain_sessions",
+        projectId: destination,
+        sessionIds: expect.arrayContaining([child.sessionId])
+      })
+    ]);
+    expect(onOrganized).toHaveBeenCalledWith(
+      sessionId,
+      expect.any(Array),
+      destination
+    );
   } finally {
     await act(async () => root.unmount());
-    vi.useRealTimers();
+    host.remove();
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["historical_unresolved", "missing"] as const)(
+  "records an imported Git Anchor with a %s original when its Project rule arrives during the hint scan",
+  async (reason) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.useFakeTimers();
+    const fixture = createProjectManagementValidationApi();
+    const conversation = fixture.threads[8]!;
+    const sessionId = conversation.sessionId!;
+    const projectId = validationId(2);
+    const scopeKey = "anchor-inference-test";
+    const hint: PersonalFolderHint = {
+      sessionId,
+      kind: "repository",
+      tier: "medium",
+      score: 4,
+      repositoryKey: "gr_validation_0",
+      recordingDeviceProvenance: "assumed-local-import",
+      gitInferenceEligibility: true,
+      gitRevision: 1,
+      reasons: INFERRED_GIT_ANCHOR_CHECKS.map((code) => ({
+        code,
+        outcome: code === "origin-device" ? "unavailable" : "agrees"
+      }))
+    };
+    const folderHints = vi
+      .fn()
+      .mockResolvedValueOnce([hint])
+      .mockResolvedValue([]);
+    const manageSourceContext =
+      vi.fn<NonNullable<typeof fixture.api.manageSourceContext>>();
+    const api = { ...fixture.api, folderHints, manageSourceContext };
+    const store = new PersonalMemoryStore(api);
+    const withRule = mergeProjectSources(fixture.inventory(), [])
+      .filter(
+        (project) =>
+          project.namedProject || project.repository?.key !== hint.repositoryKey
+      )
+      .map((project) =>
+        project.id === "unassigned"
+          ? {
+              ...project,
+              threads: [
+                ...project.threads,
+                ...Array.from({ length: 50 }, (_, index) => ({
+                  ...conversation,
+                  sessionId: validationId(300 + index)
+                }))
+              ]
+            }
+          : project
+      );
+    const withoutRule = withRule.map((project) =>
+      project.id === projectId ? { ...project, inclusionRules: [] } : project
+    );
+    const root = createRoot(document.createElement("div"));
+    function Screen({ projects }: { projects: typeof withRule }) {
+      useProjectManagement({
+        scopeKey,
+        api,
+        store,
+        projects,
+        onOrganized: () => {}
+      });
+      return null;
+    }
+    manageSourceContext.mockImplementation(async (input) => {
+      if (input.action === "apply")
+        return fixture.api.manageSourceContext!({ action: "get", sessionId });
+      const result = await fixture.api.manageSourceContext!(input);
+      if (input.action === "get")
+        return {
+          ...result,
+          context: {
+            ...result.context,
+            git: {
+              ...result.context.git,
+              original: { state: "unresolved", reason }
+            }
+          }
+        };
+      if (input.action === "preview" && result.preview)
+        return {
+          ...result,
+          preview: {
+            ...result.preview,
+            inferenceIntent: "assumed-local-import"
+          }
+        };
+      return result;
+    });
+    try {
+      await act(async () => root.render(<Screen projects={withoutRule} />));
+      await act(async () => vi.advanceTimersByTimeAsync(2500));
+      expect(folderHints).toHaveBeenCalledTimes(1);
+      expect(manageSourceContext).not.toHaveBeenCalled();
+
+      await act(async () => root.render(<Screen projects={withRule} />));
+      expect(folderHints).toHaveBeenCalledTimes(1);
+      expect(
+        manageSourceContext.mock.calls.map(([input]) => input.action)
+      ).toEqual(["get", "preview", "apply"]);
+      expect(manageSourceContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "apply",
+          sessionId,
+          expectedScopeKey: scopeKey
+        })
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(folderHints).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  }
+);
 
 function settingsScreen(
   f: ReturnType<typeof createProjectManagementValidationApi>,
@@ -188,7 +363,7 @@ const setInput = (input: HTMLInputElement, value: string) =>
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
-it("saves and clears accessories on this device without writing Project history", async () => {
+it("keeps Kin Settings open when saving local accessories without writing Project history", async () => {
   vi.stubGlobal("localStorage", new Storage());
   const f = createProjectManagementValidationApi();
   const projectId = validationId(2);
@@ -222,11 +397,11 @@ it("saves and clears accessories on this device without writing Project history"
       )?.kinItems
     ).toBeUndefined();
 
-    await ui.open();
-    await ui.click(ui.button(/^Kin$/));
+    expect(ui.button(/^Kin$/).getAttribute("aria-current")).toBe("page");
     expect(tile().getAttribute("aria-pressed")).toBe("true");
     await ui.click(ui.rowAction("Remove Beanie"));
     await save();
+    expect(tile().getAttribute("aria-pressed")).toBe("false");
     expect(
       withLocalProjectKinItems(inventory, scopeKey).find(
         ({ id }) => id === projectId
@@ -414,7 +589,7 @@ it("blocks row menu edits during save without disabling search or filters", asyn
 });
 
 it.each(["General", "Conversations"])(
-  "uses the live %s tab when the post-save refresh finishes",
+  "keeps the current %s tab open when the post-save refresh finishes",
   async (panel) => {
     const f = createProjectManagementValidationApi();
     const projectId = validationId(2);
@@ -434,12 +609,15 @@ it.each(["General", "Conversations"])(
         await ui.click(ui.button(/^Conversations/));
       await ui.openGroups();
       await act(async () => inventory.resolve());
-      if (panel === "Conversations") {
-        expect(conversationSearch()).not.toBeNull();
-        expect(ui.button(/^Save changes$/).disabled).toBe(true);
-      } else {
-        expect(document.querySelector('[role="dialog"]')).toBeNull();
-      }
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        ui.button(new RegExp(`^${panel}`)).getAttribute("aria-current")
+      ).toBe("page");
+      expect(ui.button(/^Save changes$/).disabled).toBe(true);
+      if (panel === "General")
+        expect(
+          document.querySelector<HTMLInputElement>("#v1-pm-project-name")?.value
+        ).toBe("Renamed Koed");
     } finally {
       await ui.cleanup();
     }

@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  antigravitySourceAdapters,
   createLocalTestKeyEnvelopeEncryptionProvider,
   floatingKinEvidenceLimit
 } from "@koed-labs/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "../../mcp-server/src/antigravity-transcript-adapter.js";
 import {
   createDbPool,
   createMemorySourceRepository,
@@ -24,6 +29,115 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
   afterAll(async () => {
     await pool?.end();
   });
+
+  it.each(antigravitySourceAdapters)(
+    "shows $sourceRuntime captured activity and authorized projected previews without guessing live work",
+    async (source) => {
+      const { sourceRuntime } = source;
+      const repo = createMemorySourceRepository(pool!);
+      const owner = await repo.createUser({
+        email: `kin-${randomUUID()}@example.test`
+      });
+      const other = await repo.createUser({
+        email: `kin-${randomUUID()}@example.test`
+      });
+      const actor = { userId: owner.id };
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime,
+        captureMethod: "api"
+      });
+      const timestamp = Date.now() - 10_000;
+      const bytes = Buffer.from(
+        [
+          {
+            step_index: 1,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: "<USER_REQUEST>\nVerify the capture.\n</USER_REQUEST>"
+          },
+          {
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            source: "MODEL",
+            content: "Capture verified."
+          }
+        ]
+          .map(
+            (record) =>
+              JSON.stringify({
+                ...record,
+                status: "DONE",
+                created_at: new Date(
+                  timestamp + record.step_index * 100
+                ).toISOString()
+              }) + "\n"
+          )
+          .join("")
+      );
+      const identity = {
+        bytes,
+        source,
+        capturedSessionId: session.id,
+        externalSessionId
+      };
+      const { items, parserState } = parseAntigravityTranscriptSegment({
+        ...identity,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        sourceFingerprint: "1".repeat(64)
+      });
+      const [request, reply] = await repo.createConversationItems(actor, {
+        items: items.map((item) => ({ ...item, projectionStatus: "pending" }))
+      });
+      const activity = () => repo.getFloatingKinActivity(actor);
+      expect((await activity()).conversations).toEqual([
+        {
+          sessionId: session.id,
+          projectId: null,
+          client: sourceRuntime,
+          lastActivityAt: new Date(timestamp + 200).toISOString()
+        }
+      ]);
+      const completion = buildAntigravityTurnCompletion({
+        ...identity,
+        rawCursorState: parserState
+      });
+      expect(completion).not.toBeNull();
+      await repo.createConversationItems(actor, {
+        items: [{ ...completion!, projectionStatus: "pending" }]
+      });
+      expect((await activity()).conversations).toMatchObject([
+        { turn: "idle" }
+      ]);
+      await repo.projectPendingConversationItems(actor, { limit: 20 });
+      const input = { sessionId: session.id };
+      expect(await repo.getFloatingKinPreview(actor, input)).toMatchObject({
+        request: { text: "Verify the capture." },
+        reply: { text: "Capture verified." }
+      });
+      expect(
+        await repo.getFloatingKinEvidence(actor, {
+          ...input,
+          action: "conversation"
+        })
+      ).toMatchObject({
+        items: [
+          { kind: "memory_event", text: "Verify the capture." },
+          { kind: "memory_event", text: "Capture verified." }
+        ]
+      });
+      expect(
+        await repo.getFloatingKinPreview({ userId: other.id }, input)
+      ).toBeNull();
+      await pool!.query(
+        "update conversation_items set projection_work_class='historical_import_backfill' where id=any($1::uuid[])",
+        [[request!.id, reply!.id]]
+      );
+      expect((await activity()).conversations).toEqual([]);
+    }
+  );
 
   it("ranks unsealed owner sessions by source time, excludes approval and historical items, and caps output", async () => {
     const repo = createMemorySourceRepository(pool!);

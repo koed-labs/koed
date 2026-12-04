@@ -65,7 +65,9 @@ export const sourceRuntime = pgEnum("source_runtime", [
   "codex",
   "codex-cli",
   "claude-code",
-  "pi"
+  "pi",
+  "antigravity-cli",
+  "antigravity-app"
 ]);
 export const captureMethod = pgEnum("capture_method", [
   "transcript",
@@ -1155,6 +1157,7 @@ export const conversationSourceArtifacts = pgTable(
     artifactFormat: text("artifact_format").notNull(),
     artifactFormatVersion: integer("artifact_format_version").notNull(),
     sourceAdapterVersion: text("source_adapter_version").notNull(),
+    antigravityCaptureScope: jsonb("antigravity_capture_scope"),
     lifecycle: conversationSourceArtifactLifecycle("lifecycle")
       .notNull()
       .default("active"),

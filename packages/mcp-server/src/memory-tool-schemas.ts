@@ -3,6 +3,7 @@ import {
   repositoryIdentitySchema,
   personalProjectReferenceSchema,
   personalFolderReferenceSchema,
+  personalProjectNativeRecallSourceSchema,
   CURATED_MEMORY_REVIEW_MAX_EVIDENCE,
   type PersonalSelectionSnapshot
 } from "@koed-labs/shared";
@@ -162,21 +163,26 @@ export const parseMemoryAnswerRequest = (raw: unknown) => {
   return memoryAnswerInputSchema.parse(input);
 };
 
+/** A Personal Project or Folder selection recalls without a repository. */
+export const isNonRepositorySelection = (
+  selection: PersonalSelectionSnapshot | undefined
+): boolean =>
+  selection?.version === 1 &&
+  (selection.target.kind === "projects" ||
+    selection.target.kind === "project" ||
+    selection.target.kind === "folder");
+
 /**
- * A Personal Project or Folder selection recalls without a repository, and its
- * pinned input records that as an explicit null. Acceptance, routing and
- * execution read the input through this parser so they agree on that shape.
+ * The pinned input of a selection without a repository records that as an
+ * explicit null. Acceptance, routing and execution read the input through this
+ * parser so they agree on that shape.
  */
 export const parsePinnedMemoryAnswerInput = (
   raw: unknown,
   selection: PersonalSelectionSnapshot | undefined
 ): z.infer<typeof memoryAnswerInputSchema> => {
-  const withoutRepository =
-    selection?.version === 1 &&
-    (selection.target.kind === "projects" ||
-      selection.target.kind === "project" ||
-      selection.target.kind === "folder");
-  if (!withoutRepository) return memoryAnswerInputSchema.parse(raw);
+  if (!isNonRepositorySelection(selection))
+    return memoryAnswerInputSchema.parse(raw);
   return {
     ...memoryAnswerInputSchema.parse({
       ...z.record(z.string(), z.unknown()).parse(raw),
@@ -196,8 +202,7 @@ export const memoryAnswerAdapterInputSchema =
       .describe(
         "Native Conversation ID supplied by the AI Client integration."
       ),
-    conversation_source: z
-      .enum(["codex-cli", "claude-code", "pi"])
+    conversation_source: personalProjectNativeRecallSourceSchema
       .optional()
       .describe(
         "Native Conversation source supplied by the AI Client integration."
@@ -209,6 +214,7 @@ export const memoryAnswerAdapterInputSchema =
       .refine(isConversationDirectory, {
         message: "conversation_cwd must be an absolute conversation directory"
       })
+      .nullable()
       .optional()
       .describe(
         "Current conversation directory, supplied automatically by the client integration. Overrides the MCP process directory, without changing an explicit Project target."

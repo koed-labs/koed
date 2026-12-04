@@ -1,5 +1,15 @@
 import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import {
+  connectionForAiClient,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
+import {
+  checkAntigravityProductIntegration,
+  removeAntigravityProduct,
+  setupAntigravityProduct
+} from "./antigravity-integration.js";
+import { changeAntigravityPreference } from "./antigravity-preferences.js";
+import {
   connectAiClientAfterSetup,
   disconnectAiClientThenRemove,
   verifyAiClientIntegration
@@ -37,16 +47,167 @@ export const runIntegrationCommand = async (
   const koedHome = () => resolvePaths(process.env).koedHome;
   const connectAfter = <R extends { ok: boolean; koedHome: string }>(
     client: AiClientConnectionId,
-    run: () => Promise<R>
+    run: () => Promise<R>,
+    historicalImport?: true
   ) =>
     connectAiClientAfterSetup({
       client,
       koedHome: koedHome(),
       run,
+      historicalImport,
+      antigravityUnified: client === "antigravity" ? true : undefined,
       verify: (home) =>
         verifyAiClientIntegration(client, home, process.env, collectStatus)
     });
   try {
+    if (subcommand === "antigravity") {
+      const home = koedHome();
+      if (options.importHistory && options.withoutHistory)
+        throw new Error(
+          "Use only one of --import-history or --without-history."
+        );
+      if (options.memoryModelProfile && options.withoutMemoryModelProfile)
+        throw new Error("Use only one Memory Model profile option.");
+      if (
+        options.withoutHistory &&
+        (options.memoryModelProfile || options.withoutMemoryModelProfile)
+      )
+        throw new Error(
+          "Withdraw history authorization and change the Memory Model profile in separate commands."
+        );
+      const label = "Antigravity";
+      const captureStatus = () => {
+        const connections = readAiClientConnections(home);
+        // Earlier builds could grant the App and CLI permissions separately.
+        const grants = [
+          connectionForAiClient(connections, "antigravity"),
+          connectionForAiClient(connections, "antigravity-app")
+        ];
+        return {
+          captureConnected: grants.some((grant) => grant?.connected),
+          historyAuthorized: grants.some(
+            (grant) => grant?.connected && grant.historicalImport
+          )
+        };
+      };
+      if (command === "setup" && options.withoutMemoryModelProfile) {
+        if (options.importHistory)
+          throw new Error(
+            "Allow Historical Import and deselect the Memory Model profile in separate commands."
+          );
+        changeAntigravityPreference(home, "disable-antigravity-memory-profile");
+        if (wantsJson)
+          printJson(stdout, {
+            ok: true,
+            koedHome: home,
+            client: subcommand,
+            ...captureStatus(),
+            memoryModelProfile: null
+          });
+        else
+          stdout.write(
+            "Private Antigravity Memory Model profile deselected. Its files were retained.\n"
+          );
+        return 0;
+      }
+      if (command === "setup" && options.withoutHistory) {
+        changeAntigravityPreference(home, "disable-antigravity-history");
+        if (wantsJson)
+          printJson(stdout, {
+            ok: true,
+            koedHome: home,
+            historyAuthorized: false
+          });
+        else stdout.write(`${label} history authorization withdrawn.\n`);
+        return 0;
+      }
+      const result =
+        command === "check"
+          ? (() => {
+              const installed = checkAntigravityProductIntegration(home);
+              const { captureConnected } = captureStatus();
+              return installed.ok && !captureConnected
+                ? {
+                    ...installed,
+                    ok: false,
+                    captureConnected,
+                    error: `${label} is configured but not connected. Run setup to authorize Capture.`
+                  }
+                : { ...installed, captureConnected };
+            })()
+          : command === "remove"
+            ? disconnectAiClientThenRemove({
+                client: subcommand,
+                koedHome: home,
+                antigravityUnified: true,
+                remove: () => removeAntigravityProduct(home)
+              })
+            : await connectAfter(
+                subcommand,
+                () =>
+                  setupAntigravityProduct(
+                    process.env,
+                    dependencies.desktopRuntimeCapability
+                  ),
+                command === "setup" && options.importHistory ? true : undefined
+              );
+      let memoryModelProfile: { loginCommand: string } | undefined;
+      if (result.ok && command === "setup" && options.memoryModelProfile) {
+        try {
+          const profile = changeAntigravityPreference(
+            home,
+            "enable-antigravity-memory-profile"
+          );
+          if (!profile.loginCommand)
+            throw new Error("No sign-in command was available.");
+          memoryModelProfile = { loginCommand: profile.loginCommand };
+        } catch (cause) {
+          const capture = captureStatus();
+          const error = `Private Memory Model profile setup failed. ${cause instanceof Error ? cause.message : String(cause)}`;
+          if (wantsJson)
+            printJson(stdout, {
+              ...result,
+              ok: false,
+              client: subcommand,
+              ...capture,
+              memoryModelProfile: { ok: false, error },
+              error
+            });
+          else
+            stderr.write(
+              `${error}\nCapture is ${capture.captureConnected ? "connected" : "disconnected"}. Historical Import is ${capture.historyAuthorized ? "on" : "off"}.\n`
+            );
+          return 1;
+        }
+      }
+      const status =
+        command === "check" && options.includeStatus
+          ? await collectStatus(undefined, undefined, {
+              capabilitiesRefreshedSince: options.capabilitiesRefreshedSince
+            })
+          : undefined;
+      if (wantsJson)
+        printJson(stdout, {
+          ...result,
+          client: subcommand,
+          ...captureStatus(),
+          memoryModelProfile,
+          ...(status
+            ? { status, readiness: status.aiClients.antigravity ?? null }
+            : {})
+        });
+      else {
+        stdout.write(
+          `${result.ok ? `${label} ${command} completed.` : "error" in result ? String(result.error) : `${label} ${command} failed.`}\n`
+        );
+        if (memoryModelProfile)
+          stdout.write(
+            `Sign in directly with Antigravity in the private Memory Model profile:\n${memoryModelProfile.loginCommand}\n`
+          );
+      }
+      return result.ok ? 0 : 1;
+    }
+
     if (command === "setup" && subcommand === "core") {
       const result = await setupCoreIntegration();
       if (wantsJson) {
@@ -169,13 +330,14 @@ export const runIntegrationCommand = async (
       const components: Record<string, unknown> = {
         codex: status.codex,
         claude: status.claudeCode,
-        pi: status.pi
+        pi: status.pi,
+        antigravity: status.antigravity
       };
       const readiness = components[subcommand]
         ? status.aiClients?.[subcommand]
         : undefined;
       if (!components[subcommand])
-        throw new Error("check client must be codex, claude, or pi.");
+        throw new Error(`Unable to check the ${subcommand} integration.`);
       const result = {
         client: subcommand,
         readiness: readiness ?? null,

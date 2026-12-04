@@ -6,10 +6,12 @@ import {
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
 import {
+  discoverConnectedAntigravityInstallations,
   ensureDeviceIdentity,
   readSourceFolderObservation,
   readCurrentSourceFolderObservation,
-  resolveKoedServerPaths
+  resolveKoedServerPaths,
+  setupAntigravityProduct
 } from "@koed-labs/server";
 import {
   chmodSync,
@@ -746,6 +748,99 @@ describe("Local AI Runtime", () => {
     expect(createClaudeHistoricalProviderAdapter).not.toHaveBeenCalled();
     await services.close();
   });
+
+  it.each(["cli", "app"] as const)(
+    "starts the other Antigravity watcher after a late install following %s-only setup",
+    async (initial) => {
+      const root = tempHome();
+      const home = join(root, "home");
+      const dist = join(root, "source", "packages", "mcp-server", "dist");
+      mkdirSync(home);
+      mkdirSync(dist, { recursive: true });
+      writeFileSync(join(dist, "cli.js"), "");
+      writeFileSync(join(dist, "capture-hook.js"), "");
+      const cli = join(home, "agy");
+      const app = join(home, "antigravity-app");
+      const install = (surface: "cli" | "app") =>
+        writeFileSync(
+          surface === "cli" ? cli : app,
+          "#!/bin/sh\nprintf '%s\\n' 1.5.21\n",
+          { mode: 0o700 }
+        );
+      install(initial);
+      const environment = {
+        HOME: home,
+        KOED_HOME: join(root, "koed"),
+        KOED_REPO_ROOT: join(root, "source"),
+        MEMORY_NODE_COMMAND: process.execPath,
+        KOED_ANTIGRAVITY_EXECUTABLE: cli,
+        KOED_ANTIGRAVITY_APP_EXECUTABLE: app
+      };
+      expect(await setupAntigravityProduct(environment)).toMatchObject({
+        ok: true
+      });
+      expect(
+        grantAiClientConnection(
+          environment.KOED_HOME,
+          "antigravity",
+          0,
+          undefined,
+          {
+            antigravityUnified: true
+          }
+        )
+      ).toBe(true);
+      const stop = vi.fn(async () => undefined);
+      const startAntigravityTranscriptWatcher = vi.fn(
+        async (_input: { surface?: "cli" | "app" }) => ({
+          stop,
+          scanNow: async () => undefined
+        })
+      );
+      const dependencies = {
+        startLcmSummaryService: vi.fn(),
+        watchKoedLocalWork: vi.fn(),
+        startCuratedMemoryReviewService: vi.fn(() => ({ stop: vi.fn() })),
+        startCodexTranscriptWatcher: vi.fn(),
+        startClaudeTranscriptWatcher: vi.fn(),
+        startAntigravityTranscriptWatcher,
+        discoverConnectedAntigravityInstallations,
+        createExecutor: vi.fn(() => defaultExecutor())
+      } as unknown as LocalAiRuntimeServiceDependencies;
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      const services = await startDefaultLocalAiRuntimeServices(
+        {
+          apiClient: new MemoryApiClient({
+            apiUrl: "http://127.0.0.1:3300",
+            apiToken: "test-token"
+          }),
+          environment,
+          koedHome: environment.KOED_HOME
+        },
+        dependencies
+      );
+      try {
+        expect(
+          startAntigravityTranscriptWatcher.mock.calls.map(
+            ([input]) => input.surface
+          )
+        ).toEqual([initial]);
+        const later = initial === "cli" ? "app" : "cli";
+        install(later);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(
+          startAntigravityTranscriptWatcher.mock.calls.map(
+            ([input]) => input.surface
+          )
+        ).toEqual([initial, later]);
+        revokeAiClientConnection(environment.KOED_HOME, "antigravity");
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(stop).toHaveBeenCalledTimes(2);
+      } finally {
+        await services.close();
+      }
+    }
+  );
 
   it("publishes capabilities during runtime startup and stops publisher on close", async () => {
     const refresh = vi.fn(async () => []);

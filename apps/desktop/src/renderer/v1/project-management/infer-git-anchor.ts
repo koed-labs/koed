@@ -86,18 +86,25 @@ export async function recordInferredGitAnchors(
         sessionId,
         ...scope
       });
+      if (context.git.original.state !== "unresolved") continue;
+      const { reason } = context.git.original;
+      // An unbound import can have a missing original before its source context
+      // is published. Preview and Apply recheck its scoped import evidence.
+      const missingImportOriginal =
+        inferenceIntent === "assumed-local-import" &&
+        reason === "missing" &&
+        !context.sync;
       const signedMissingHistory =
         inferenceIntent === "assumed-local-import" &&
+        reason === "unreliable" &&
         context.sync?.availability === "available" &&
         context.sync.git.state === "available" &&
         context.sync.git.frontier.length === 1 &&
         context.sync.folder.state !== "conflict";
       if (
-        context.git.original.state !== "unresolved" ||
-        (context.git.original.reason !== "historical_unresolved" &&
-          !(
-            context.git.original.reason === "unreliable" && signedMissingHistory
-          )) ||
+        (reason !== "historical_unresolved" &&
+          !missingImportOriginal &&
+          !signedMissingHistory) ||
         context.git.correction.state !== "original" ||
         context.git.revision !== version
       )

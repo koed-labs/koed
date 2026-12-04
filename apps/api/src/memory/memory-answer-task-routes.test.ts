@@ -140,6 +140,64 @@ describe("Memory Answer task serving authority", () => {
     }
   });
 
+  const acceptPersonalProject = () => ({
+    origin: "mcp",
+    max_queued: 100,
+    request: {
+      requestVersion: 1,
+      input: {
+        query: "project fact",
+        search_domain: "project",
+        repository_context: null
+      },
+      selection: {
+        version: 1,
+        ownerUserId: userId,
+        callerRepositoryContext: null,
+        target: {
+          kind: "projects",
+          callerSessionId: taskId,
+          projects: [{ ownerUserId: userId, projectId: workspaceId }]
+        }
+      }
+    }
+  });
+
+  it("admits the current Conversation's Personal Projects without a Git repository", async () => {
+    const { request, repo } = fixture();
+    const payload = acceptPersonalProject();
+    const response = await request(
+      "/v1/memory/answer-tasks",
+      payload,
+      "Bearer personal"
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    expect(repo.acceptMemoryAnswerTask).toHaveBeenCalledWith(
+      expect.objectContaining({ userId, allowPersonal: true }),
+      expect.objectContaining({
+        request: expect.objectContaining({
+          input: expect.objectContaining(payload.request.input),
+          selection: payload.request.selection
+        }),
+        teamWorkspaceId: undefined
+      })
+    );
+  });
+
+  it("rejects routing a Personal Project task to a Team Workspace", async () => {
+    const { request, repo } = fixture();
+    const payload = acceptPersonalProject();
+    const response = await request("/v1/memory/answer-tasks", {
+      ...payload,
+      request: {
+        ...payload.request,
+        input: { ...payload.request.input, team_workspace_id: workspaceId }
+      }
+    });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(repo.acceptMemoryAnswerTask).not.toHaveBeenCalled();
+  });
+
   it("disables Team task admission, claims, completion selectors and scoped reads before repository access", async () => {
     const f = fixture({ teamCollaborationEnabled: false });
     const admission = await f.request("/v1/memory/answer-tasks", accept());

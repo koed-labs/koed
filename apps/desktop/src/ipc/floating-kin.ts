@@ -196,6 +196,7 @@ export const registerFloatingKinIpc = ({
     url: string;
     isShellVisible: () => boolean;
     setShellVisible: (visible: boolean) => void;
+    acknowledgeNavigation: (id: number) => void;
     confirmPresentation: (revision: number) => void;
   };
 }): ((surface?: "overlay" | "desktop" | "all") => void) => {
@@ -305,6 +306,14 @@ export const registerFloatingKinIpc = ({
       if (!value) desktopRequests.preview.cancel();
       desktop?.setShellVisible(value);
     }
+  });
+  ipcMain.on(channels.acknowledgeNavigation, (event, id: unknown) => {
+    if (
+      desktopTrusted(event) &&
+      typeof id === "number" &&
+      Number.isSafeInteger(id)
+    )
+      desktop?.acknowledgeNavigation(id);
   });
   ipcMain.on(channels.confirmPresentation, (event, value: unknown) => {
     if (desktopTrusted(event) && value === presentation().revision)

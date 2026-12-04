@@ -7,6 +7,7 @@ import type {
   CollaborationRendererEvent,
   EmbeddingStateSnapshot,
   HistoricalIngestionProgress,
+  SupportedMemoryModelDriverId,
   PersonalDesktopApi
 } from "@koed-labs/shared";
 import type { PersonalDevicePairingProgress } from "./ipc/personal-device-pairing-protocol.js";
@@ -43,7 +44,7 @@ export interface ComponentStatus {
 }
 
 export interface AiClientReadiness {
-  driverId: "codex" | "claude" | "pi";
+  driverId: SupportedMemoryModelDriverId;
   instanceId: string;
   displayName: string;
   installed: ComponentStatus;
@@ -106,9 +107,11 @@ export interface KoedServerStatus {
   codexTranscriptWatcher?: ComponentStatus;
   claudeTranscriptWatcher?: ComponentStatus;
   piTranscriptWatcher?: ComponentStatus;
-  codex: ComponentStatus & { configured: boolean };
+  codex: ComponentStatus & { configured: boolean; detected?: boolean };
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;
   aiClientFlowReadiness?: Record<string, ComponentStatus>;
@@ -200,6 +203,7 @@ export interface DesktopLaunchAtStartupState {
 export interface DesktopApi {
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
+  previewSidebarTour?: boolean;
   kin?: DesktopKinBridge;
   invoke: <T = unknown>(
     command: string,
@@ -214,7 +218,7 @@ export interface DesktopApi {
     set: (
       flowKey: LocalAiClientFlowKey,
       assignment: {
-        provider: "codex" | "claude" | "pi";
+        provider: SupportedMemoryModelDriverId;
         ai_client_instance_id: string;
         model: string;
         reasoning_effort: string;

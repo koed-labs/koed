@@ -1,3 +1,120 @@
+import { z } from "zod";
+
+export const antigravityCliSourceAdapter = Object.freeze({
+  sourceKind: "antigravity",
+  sourceRuntime: "antigravity-cli",
+  artifactFormat: "antigravity_cli_transcript_jsonl",
+  artifactFormatVersion: 1,
+  sourceAdapterVersion: "antigravity-cli-transcript-v1"
+} as const);
+
+export const antigravityAppSourceAdapter = Object.freeze({
+  sourceKind: "antigravity-app",
+  sourceRuntime: "antigravity-app",
+  artifactFormat: "antigravity_app_transcript_jsonl",
+  artifactFormatVersion: 1,
+  sourceAdapterVersion: "antigravity-app-transcript-v1"
+} as const);
+
+export const antigravitySourceAdapters = [
+  antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter
+] as const;
+export type AntigravitySourceAdapter =
+  (typeof antigravitySourceAdapters)[number];
+
+export const antigravityHistoricalSourceComponent = "history";
+// Historical Import only consumes a prefix after it has been fully journaled.
+// If live Capture closed it early, the whole prefix can be recovered separately.
+export const antigravityBackfillLimit = (source: {
+  closureHash?: string | null;
+  providerCursorOffset: number;
+  journalStartOffset: number;
+  journalStartLine: number;
+  liveStartOffset: number;
+  liveStartLine: number;
+}) => {
+  if (
+    source.closureHash &&
+    source.providerCursorOffset < source.liveStartOffset
+  )
+    return { offset: source.liveStartOffset, line: source.liveStartLine };
+  if (source.journalStartOffset === source.liveStartOffset)
+    return { offset: source.journalStartOffset, line: source.journalStartLine };
+  return null;
+};
+
+export const antigravityTurnCompletionEvent = "antigravity_turn_completed";
+
+const antigravityFolderPathSchema = z
+  .string()
+  .max(4096)
+  .refine((value) => value.startsWith("/") && !value.includes("\0"));
+
+export const antigravityWorkspacePathsSchema = z
+  .array(antigravityFolderPathSchema)
+  .min(2)
+  .max(16)
+  .refine((values) =>
+    values.every((value, index) => index === 0 || values[index - 1]! < value)
+  );
+
+export const antigravityCaptureScopeSchema = z
+  .object({
+    cwd: antigravityFolderPathSchema.nullable(),
+    workspacePaths: antigravityWorkspacePathsSchema.optional()
+  })
+  .strict()
+  .refine(
+    ({ cwd, workspacePaths }) =>
+      !workspacePaths || (cwd !== null && workspacePaths.includes(cwd))
+  );
+
+export type AntigravityCaptureScope = z.infer<
+  typeof antigravityCaptureScopeSchema
+>;
+
+export const antigravityWorkspaceMetadataSchema = z
+  .object({
+    antigravityWorkspacePaths: antigravityWorkspacePathsSchema.optional(),
+    antigravityAppWorkspacePaths: antigravityWorkspacePathsSchema.optional()
+  })
+  .refine(
+    ({ antigravityWorkspacePaths, antigravityAppWorkspacePaths }) =>
+      !antigravityWorkspacePaths || !antigravityAppWorkspacePaths
+  );
+
+export const antigravitySourceIdentity = (
+  source: AntigravitySourceAdapter,
+  externalSessionId: string,
+  cwd: string | undefined,
+  workspacePaths?: readonly string[]
+): string =>
+  JSON.stringify([
+    source.sourceAdapterVersion,
+    externalSessionId,
+    cwd ?? null,
+    ...(workspacePaths ? [workspacePaths] : [])
+  ]);
+
+export const findAntigravitySourceAdapter = (sourceKind: unknown) =>
+  antigravitySourceAdapters.find(
+    (adapter) => adapter.sourceKind === sourceKind
+  );
+
+export const isAntigravityLiveSource = (source: {
+  sourceComponentId: string;
+  sourceComponentRole: string;
+  journalStartOffset: number;
+  journalStartLine: number;
+  liveStartOffset: number;
+  liveStartLine: number;
+}): boolean =>
+  source.sourceComponentId === "main" &&
+  source.sourceComponentRole === "primary" &&
+  source.journalStartOffset === source.liveStartOffset &&
+  source.journalStartLine === source.liveStartLine;
+
 export const aiClientSourceAdapterRegistry = Object.freeze([
   Object.freeze({
     sourceKind: "codex",
@@ -40,7 +157,8 @@ export const aiClientSourceAdapterRegistry = Object.freeze([
     artifactFormat: "pi_session_jsonl",
     artifactFormatVersion: 1,
     sourceAdapterVersion: "pi-session-v1"
-  })
+  }),
+  ...antigravitySourceAdapters
 ] as const);
 
 export const privacyMaterializationSourceAdapters = Object.freeze([
@@ -48,7 +166,8 @@ export const privacyMaterializationSourceAdapters = Object.freeze([
     sourceKind: "codex",
     artifactFormat: "codex_rollout_jsonl",
     artifactFormatVersion: 1
-  })
+  }),
+  ...antigravitySourceAdapters
 ] as const);
 
 export const isPrivacyMaterializationSourceAdapter = (candidate: {

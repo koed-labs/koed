@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { z } from "zod";
 import {
   chunkTextForModel,
   countTokensForModel,
@@ -10,6 +11,7 @@ import {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   lcmLexicalAnchorGroundingPayloads,
   parseStructuredLcmSummaryCandidate,
+  structuredLcmSummaryCandidateSchema,
   validateLcmLexicalAnchors,
   type RejectedLcmLexicalAnchor,
   type StructuredLcmSummary
@@ -27,6 +29,7 @@ import {
   runAiClientJsonTask,
   type AiClientProvider
 } from "./ai-client-runner.js";
+import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -46,6 +49,22 @@ const CODEX_SUMMARY_PROVIDER = "codex";
 const DEFAULT_SUMMARY_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_PROMPT_TOKENS = 48_000;
 const lexicalAnchorGroundingPayloads = Symbol("lexicalAnchorGroundingPayloads");
+const nativeLcmSummaryOutputSchema = z.toJSONSchema(
+  structuredLcmSummaryCandidateSchema,
+  { io: "input", target: "draft-7" }
+);
+const nativeLcmAnchorRepairOutputSchema = {
+  type: "object",
+  properties: {
+    lexical_anchors: {
+      type: "array",
+      maxItems: LCM_LEXICAL_ANCHOR_MAX_COUNT,
+      items: { type: "string", maxLength: LCM_LEXICAL_ANCHOR_MAX_LENGTH }
+    }
+  },
+  required: ["lexical_anchors"],
+  additionalProperties: false
+};
 export {
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   parseStructuredLcmSummary,
@@ -152,7 +171,8 @@ interface BuiltLcmSummaryPrompt {
 export type LcmSummaryRunner = (
   prompt: string,
   config: LcmSummaryWorkerConfig,
-  timeoutMs: number
+  timeoutMs: number,
+  task?: "lexical_anchor_repair"
 ) => Promise<LcmSummaryPromptResult>;
 
 const hash = (value: unknown): string =>
@@ -249,16 +269,23 @@ export const resolveLcmSummaryWorkerConfig = (
     overrides.provider ??
     resolveEnvValue(env, "MEMORY_LCM_SUMMARY_PROVIDER")?.toLowerCase() ??
     CODEX_SUMMARY_PROVIDER;
-  if (provider !== "codex" && provider !== "claude" && provider !== "pi") {
+  if (
+    provider !== "codex" &&
+    provider !== "claude" &&
+    provider !== "pi" &&
+    provider !== "antigravity"
+  ) {
     throw new Error(`Unsupported LCM summary provider: ${provider}`);
   }
   if (
-    provider === "pi" &&
+    (provider === "pi" || provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_LCM_SUMMARY_MODEL")
   ) {
     throw new Error(
-      "Pi LCM summary provider requires a full provider/model ID"
+      provider === "pi"
+        ? "Pi LCM summary provider requires a full provider/model ID"
+        : "Antigravity LCM summary provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -285,7 +312,7 @@ export const resolveLcmSummaryWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_LCM_SUMMARY_REASONING_EFFORT") ??
-      "low",
+      (provider === "antigravity" ? "none" : "low"),
     timeoutMs:
       overrides.timeoutMs ??
       integerEnv(
@@ -318,15 +345,18 @@ export const resolveLcmSummaryWorkerConfig = (
         )
     ),
     executablePath:
-      overrides.executablePath ??
-      instance?.executablePath ??
-      (provider === "claude"
-        ? resolveClaudeCodeExecutable(instanceEnv)
-        : provider === "pi"
-          ? resolvePiExecutable(instanceEnv)
-          : resolveCodexAppServerBinary(instanceEnv, [
-              "MEMORY_LCM_CODEX_BINARY"
-            ])),
+      provider === "antigravity"
+        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+            .executablePath
+        : (overrides.executablePath ??
+          instance?.executablePath ??
+          (provider === "claude"
+            ? resolveClaudeCodeExecutable(instanceEnv)
+            : provider === "pi"
+              ? resolvePiExecutable(instanceEnv)
+              : resolveCodexAppServerBinary(instanceEnv, [
+                  "MEMORY_LCM_CODEX_BINARY"
+                ]))),
     cwd: overrides.cwd ?? process.cwd(),
     env: instanceEnv
   };
@@ -776,7 +806,8 @@ const buildSummaryPrompts = (
 export const runLcmSummary: LcmSummaryRunner = (
   prompt,
   config,
-  timeoutMs
+  timeoutMs,
+  task
 ): Promise<LcmSummaryPromptResult> =>
   runAiClientJsonTask(
     prompt,
@@ -791,7 +822,15 @@ export const runLcmSummary: LcmSummaryRunner = (
       clientName: "koed-lcm-summary-worker",
       systemPrompt: loadPrompt("ai-client-lcm-summary-base", {
         env: config.env
-      }).body
+      }).body,
+      ...(config.provider === "antigravity"
+        ? {
+            outputSchema:
+              task === "lexical_anchor_repair"
+                ? nativeLcmAnchorRepairOutputSchema
+                : nativeLcmSummaryOutputSchema
+          }
+        : {})
     },
     timeoutMs
   );
@@ -830,7 +869,8 @@ export const runLcmSummaryPromptWithRetries = async (
           const repairResult = await runner(
             repairPrompt,
             config,
-            config.timeoutMs
+            config.timeoutMs,
+            "lexical_anchor_repair"
           );
           const repairedAnchors = parseLexicalAnchorRepair(repairResult.text);
           const repairedValidation = validateLcmLexicalAnchors(

@@ -47,6 +47,8 @@ a five-second probe also picks up service readiness within the same supervisor
 epoch. Probing stops once the API is healthy; lifecycle events remain subscribed.
 The complete inventory loads concurrently through `personal.projects.list`.
 Named, Folder, and paginated source requests run independently. Source pages retain their stable sequential cursor boundary.
+After the API confirms Project creation, Desktop adds the returned Project to
+the sidebar and opens its settings while the complete inventory refreshes.
 Native metadata, available local Folders, and reconciliation status also start independently from source enumeration.
 Parallel Personal reads share one active API-origin status lookup.
 
@@ -64,6 +66,11 @@ The first named result can display and open Projects while source details remain
 The Sources controls report that loading state instead of treating missing details as a completed empty inventory.
 A completed inventory replaces the initial view. Later or superseded initial responses cannot overwrite it.
 Refresh keeps the existing complete inventory until its replacement is ready.
+When the window regains focus or the User selects a cached Conversation,
+Desktop compares the loaded Conversation with the current inventory. If the
+summary changed, Desktop keeps the current view while it reads a new event
+page. The new page replaces the cached events. **Load older** starts from the
+oldest event in that page.
 An initial-read failure falls back to the complete inventory read. A source-read failure retains any named inventory already loaded.
 
 Transport pages remain bounded. Existing named Project and Folder views retain their 5,000-Conversation view limit.

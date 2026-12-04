@@ -12,17 +12,17 @@
   --muted-foreground: var(--v1-muted);
   --border: var(--v1-border);
   --ring: var(--v1-accent);
-  --sidebar-width: 280px;
 }
 .v1-app.v1-navigation {
+  --v1-nav-rail-width: 60px;
   display: flex;
   min-height: 0;
   height: 100%;
   font-size: 14px;
 }
 .v1-navigation .v1-nav-rail {
-  width: 60px;
-  flex: 0 0 60px;
+  width: var(--v1-nav-rail-width);
+  flex: 0 0 var(--v1-nav-rail-width);
   padding: 12px 8px;
   border-right: 1px solid var(--v1-hairline);
   z-index: 11;
@@ -57,12 +57,13 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 60px;
+  left: var(--v1-nav-rail-width);
   height: 100%;
   border-right: 1px solid var(--v1-hairline);
+  transition-property: left;
 }
 .v1-navigation [data-collapsible="offcanvas"] [data-slot="sidebar-container"] {
-  left: calc(60px - var(--sidebar-width));
+  left: calc(var(--v1-nav-rail-width) - var(--sidebar-width));
   visibility: hidden;
 }
 .v1-app.v1-navigation-sidebar {
@@ -76,6 +77,27 @@
   height: 100dvh;
   width: 280px;
   max-width: calc(100vw - 40px);
+}
+.v1-navigation-resize {
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--v1-nav-rail-width) + var(--sidebar-width) - 5px);
+  z-index: 12;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+.v1-navigation-resize:focus-visible {
+  outline: 2px solid var(--v1-accent);
+  outline-offset: -2px;
+}
+.v1-navigation-resize:is(:hover, [data-resizing])::after {
+  content: "";
+  position: absolute;
+  inset: 0 4px 0 3px;
+  background: var(--v1-accent);
 }
 .v1-navigation .v1-navigation-main {
   display: flex;
@@ -202,6 +224,9 @@
 }
 /* Projects and Anchors each scroll on their own. */
 .v1-nav-scroll {
+  --v1-nav-chevron-width: 10px;
+  --v1-nav-icon-width: 26px;
+  --v1-nav-row-gap: 7px;
   gap: 0;
   overflow: hidden;
   padding: 10px 10px 0;
@@ -298,29 +323,35 @@
   vertical-align: -1px;
   color: var(--v1-faint);
 }
-.v1-nav-projects [data-slot="sidebar-menu"] {
+.v1-nav-scroll [data-slot="sidebar-menu"] {
   gap: 0;
 }
 .v1-nav-project {
   text-align: left;
   height: 40px;
   border-radius: 9px;
-  gap: 7px;
+  gap: var(--v1-nav-row-gap);
   /* Room on the right for actions beside the row. */
   padding: 0 36px 0 8px;
   font-size: 12px;
   font-weight: 500;
 }
-.v1-nav-project > svg {
+.v1-nav-project > svg:first-child {
+  width: var(--v1-nav-chevron-width);
+  height: 14px;
+  color: var(--v1-muted);
+}
+.v1-nav-group-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--v1-nav-icon-width);
+}
+.v1-nav-group-icon > svg {
   width: 14px;
   height: 14px;
   color: var(--v1-muted);
 }
-.v1-nav-project > svg:first-child {
-  width: 10px;
-}
-/* The name, not the Kin: without WebGL2 the Kin is a span too. */
-.v1-nav-project > span:not(.v1-pixelkin) {
+.v1-nav-project > span:last-child {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -333,7 +364,10 @@
   font-size: 9px;
 }
 .v1-nav-children {
-  margin: 0 0 4px 18px;
+  margin: 0 0 4px;
+  margin-inline-start: calc(
+    var(--v1-nav-chevron-width) + var(--v1-nav-row-gap)
+  );
   padding: 0;
   border: 0;
   gap: 0;
@@ -374,7 +408,7 @@
   height: auto;
   min-height: 36px;
   border-radius: 9px;
-  gap: 7px;
+  gap: var(--v1-nav-row-gap);
   padding: 6px 8px;
   font-size: 12px;
   translate: none;
@@ -424,12 +458,16 @@
   width: 14px;
   height: 14px;
 }
+.v1-nav-conversation .v1-nav-client-mark {
+  width: var(--v1-nav-icon-width);
+  flex-basis: var(--v1-nav-icon-width);
+}
 .v1-nav-client-mark:is(.codex, .claude, .pi) svg {
   fill: currentColor;
   stroke: none;
 }
 /* Monochrome, like the row badges; colour is kept for the Home keycaps. */
-.v1-nav-client-mark:is(.codex, .claude, .pi) {
+.v1-nav-client-mark:is(.codex, .claude, .pi, .antigravity) {
   color: var(--v1-fg2);
 }
 .v1-nav-pin {

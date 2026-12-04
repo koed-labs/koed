@@ -27,9 +27,14 @@ export {
   type RemoteMemoryApiClient
 } from "./remote-backend-runtime-client.js";
 export {
+  isNonRepositorySelection,
   memoryAnswerInputSchema,
   parsePinnedMemoryAnswerInput
 } from "./memory-tool-schemas.js";
+export {
+  discoverRemoteTeamWorkspaces,
+  remoteTeamBackendId
+} from "./team-workspace-discovery.js";
 export {
   LOCAL_AI_RUNTIME_DEFAULT_MAX_ACTIVE_ANSWERS,
   LOCAL_AI_RUNTIME_DEFAULT_MAX_QUEUED_ANSWERS,

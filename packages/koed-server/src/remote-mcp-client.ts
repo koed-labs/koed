@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
@@ -658,9 +659,11 @@ export const runRemoteMcpOperation = async (
       });
       return 0;
     } else if (["setup", "check", "remove"].includes(command ?? "")) {
-      const harness = input.client as HeadlessRemoteHarness;
-      if (!["codex", "claude", "pi"].includes(harness))
-        throw new Error("Select codex, claude, or pi.");
+      const harness = input.client;
+      if (!harness || !AI_CLIENT_CONNECTION_IDS.includes(harness))
+        throw new Error(
+          `Select a supported AI Client: ${AI_CLIENT_CONNECTION_IDS.join(", ")}.`
+        );
       if (command !== "remove") await remoteMcpAuthorization({ environment });
       const credential = readRemoteMcpCredential(environment);
       if (

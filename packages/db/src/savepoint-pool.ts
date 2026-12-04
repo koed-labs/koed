@@ -9,7 +9,11 @@ const queryText = (
 
 export const createSavepointPool = (
   client: pg.PoolClient,
-  scope: "high_risk" | "curated_memory" | "source_correction_fixture"
+  scope:
+    | "high_risk"
+    | "curated_memory"
+    | "source_correction_fixture"
+    | "team_source"
 ): pg.Pool => {
   let depth = 0;
   const emptyQueryResult = (): pg.QueryResult<pg.QueryResultRow> => ({

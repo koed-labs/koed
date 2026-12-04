@@ -53,6 +53,7 @@ import {
   toolAnswerResponse
 } from "./memory-question-answer-persistence.js";
 import {
+  isNonRepositorySelection,
   memoryAccessCheckInputSchema,
   memoryAnswerInputSchema,
   parsePinnedMemoryAnswerInput,
@@ -63,7 +64,10 @@ import {
   type MemoryAnswerToolInput
 } from "./memory-tool-schemas.js";
 import { resolveProjectTeamWorkspaceRoute } from "./project-team-workspace-links.js";
-import { discoverTeamWorkspaces } from "./team-workspace-discovery.js";
+import {
+  discoverRemoteTeamWorkspaces,
+  discoverTeamWorkspaces
+} from "./team-workspace-discovery.js";
 import type {
   LocalRuntimeCallerContext,
   LocalRuntimeToolName
@@ -332,12 +336,19 @@ export class MemoryToolExecutor {
     switch (name) {
       case "memory_workspaces": {
         const input = memoryWorkspacesInputSchema.parse(rawInput);
-        const discovery = await discoverTeamWorkspaces(
-          this.client,
-          this.environment,
-          input.team_backend_id,
-          signal
-        );
+        const discovery =
+          this.environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1"
+            ? await discoverRemoteTeamWorkspaces(
+                this.client,
+                input.team_backend_id,
+                signal
+              )
+            : await discoverTeamWorkspaces(
+                this.client,
+                this.environment,
+                input.team_backend_id,
+                signal
+              );
         return {
           ...discovery,
           instructions:
@@ -435,11 +446,9 @@ export class MemoryToolExecutor {
     finalQuestion: Record<string, unknown>;
     result: Record<string, unknown>;
   }> {
-    const nonRepositorySelection =
-      context?.personalSelection?.version === 1 &&
-      (context.personalSelection.target.kind === "projects" ||
-        context.personalSelection.target.kind === "project" ||
-        context.personalSelection.target.kind === "folder");
+    const nonRepositorySelection = isNonRepositorySelection(
+      context?.personalSelection
+    );
     input = parsePinnedMemoryAnswerInput(input, context?.personalSelection);
     const authority = context?.getExecutionAuthority() ?? {
       scope: "personal" as const
@@ -505,11 +514,7 @@ export class MemoryToolExecutor {
     const taskAuthority = execution.taskContext?.getExecutionAuthority();
     const acceptedSelection =
       execution.taskContext?.personalSelection ?? execution.personalSelection;
-    const nonRepositorySelection =
-      acceptedSelection?.version === 1 &&
-      (acceptedSelection.target.kind === "projects" ||
-        acceptedSelection.target.kind === "project" ||
-        acceptedSelection.target.kind === "folder");
+    const nonRepositorySelection = isNonRepositorySelection(acceptedSelection);
     const desktopSelection =
       execution.origin === "desktop_ask" && acceptedSelection?.version === 1;
     // Verify the checkout's identity before its path can select a Team route.
@@ -883,7 +888,8 @@ export class MemoryToolExecutor {
         if (
           provider !== "codex" &&
           provider !== "claude" &&
-          provider !== "pi"
+          provider !== "pi" &&
+          provider !== "antigravity"
         ) {
           throw new Error(
             "Cannot attribute Memory Answer usage to an unknown worker"
