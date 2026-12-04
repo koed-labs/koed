@@ -106,6 +106,7 @@ import {
 import {
   consumeDesktopActivation,
   createDesktopWindowActivator,
+  createDesktopWindowRetention,
   shouldQuitAfterAllWindowsClosed
 } from "./window/lifecycle.js";
 import { pairingLinkFromDeepLink } from "./personal-device-pairing-link.js";
@@ -160,6 +161,7 @@ if (!presentationPreferences.graphicsAcceleration)
 let themePreference: DesktopThemePreference = "system";
 let koedServer: KoedServerManager | null = null;
 let mainWindow: BrowserWindow | null = null;
+const desktopWindowRetention = createDesktopWindowRetention();
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
 let quitting = false;
@@ -412,11 +414,7 @@ const createWindow = async () => {
     }
   });
   window.once("ready-to-show", () => window.show());
-  window.on("close", (event) => {
-    if (quitting || !desktopMenuBar || window.webContents.isCrashed()) return;
-    event.preventDefault();
-    window.hide();
-  });
+  desktopWindowRetention.track(window, () => !quitting && !!desktopMenuBar);
   window.webContents.on("render-process-gone", () => {
     if (window === mainWindow) clearKinRenderer();
   });
@@ -446,12 +444,8 @@ const showDesktopWindow = createDesktopWindowActivator({
     if (process.platform === "darwin") await app.dock?.show();
   },
   createWindow,
-  getWindow: () => {
-    if (quitting || !mainWindow || mainWindow.isDestroyed()) return null;
-    if (!mainWindow.webContents.isCrashed()) return mainWindow;
-    mainWindow.destroy();
-    return null;
-  },
+  getWindow: () =>
+    quitting ? null : desktopWindowRetention.reusableWindow(mainWindow),
   waitForBootstrap: async () => {
     await bootstrapPromise;
   }
@@ -1173,7 +1167,7 @@ app.on("activate", () => {
   const activation = consumeDesktopActivation(backgroundLaunchPending);
   backgroundLaunchPending = activation.backgroundLaunchPending;
   if (!activation.openWindow) return;
-  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
+  if (desktopWindowRetention.shouldActivate(mainWindow)) {
     void showDesktopWindow();
   }
 });

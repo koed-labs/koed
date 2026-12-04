@@ -1,11 +1,35 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   consumeDesktopActivation,
   createDesktopWindowActivator,
+  createDesktopWindowRetention,
   shouldQuitAfterAllWindowsClosed,
   type DesktopWindowHandle
 } from "./lifecycle.js";
+
+function retainedWindow() {
+  let visible = true;
+  let destroyed = false;
+  return Object.assign(new EventEmitter(), {
+    webContents: { isCrashed: vi.fn(() => false) },
+    isVisible: () => visible,
+    isDestroyed: () => destroyed,
+    isMinimized: () => false,
+    destroy: vi.fn(() => {
+      destroyed = true;
+    }),
+    hide: vi.fn(() => {
+      visible = false;
+    }),
+    show: vi.fn(() => {
+      visible = true;
+    }),
+    focus: vi.fn(),
+    restore: vi.fn()
+  });
+}
 
 describe("Desktop window lifecycle", () => {
   it("keeps the app running on Linux so the tray can reopen the window", () => {
@@ -115,5 +139,73 @@ describe("Desktop window lifecycle", () => {
     await activate();
 
     expect(order).toEqual(["app", "window"]);
+  });
+
+  it("destroys a frozen window on close and creates a fresh one on reopen", async () => {
+    const retention = createDesktopWindowRetention();
+    const window = retainedWindow();
+    retention.track(window, () => true);
+    window.emit("unresponsive");
+
+    const preventDefault = vi.fn();
+    window.emit("close", { preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(window.hide).not.toHaveBeenCalled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(window.destroy).toHaveBeenCalledOnce();
+
+    const createWindow = vi.fn(async () => undefined);
+    await createDesktopWindowActivator({
+      createWindow,
+      getWindow: () => retention.reusableWindow(window),
+      waitForBootstrap: async () => undefined
+    })();
+    expect(createWindow).toHaveBeenCalledOnce();
+    expect(window.show).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "reuses a hidden window only if it recovered before tray reopen (%s)",
+    async (recovered) => {
+      const retention = createDesktopWindowRetention();
+      const window = retainedWindow();
+      retention.track(window, () => true);
+      window.emit("close", { preventDefault: vi.fn() });
+      expect(window.hide).toHaveBeenCalledOnce();
+      window.emit("unresponsive");
+      if (recovered) window.emit("responsive");
+
+      const createWindow = vi.fn(async () => undefined);
+      await createDesktopWindowActivator({
+        createWindow,
+        getWindow: () => retention.reusableWindow(window),
+        waitForBootstrap: async () => undefined
+      })();
+
+      expect(window.show).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      expect(window.destroy).toHaveBeenCalledTimes(recovered ? 0 : 1);
+      expect(createWindow).toHaveBeenCalledTimes(recovered ? 0 : 1);
+    }
+  );
+
+  it("recovers from the Dock when a crashed window is still visible", async () => {
+    const retention = createDesktopWindowRetention();
+    const window = retainedWindow();
+    retention.track(window, () => true);
+    expect(retention.shouldActivate(window)).toBe(false);
+    window.webContents.isCrashed.mockReturnValue(true);
+
+    const createWindow = vi.fn(async () => undefined);
+    const activate = createDesktopWindowActivator({
+      createWindow,
+      getWindow: () => retention.reusableWindow(window),
+      waitForBootstrap: async () => undefined
+    });
+    expect(window.isVisible()).toBe(true);
+    if (retention.shouldActivate(window)) await activate();
+
+    expect(window.destroy).toHaveBeenCalledOnce();
+    expect(window.show).not.toHaveBeenCalled();
+    expect(createWindow).toHaveBeenCalledOnce();
   });
 });

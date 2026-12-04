@@ -8,7 +8,10 @@ import type {
   PersonalDesktopProjectMetadata,
   PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
-import { PERSONAL_DESKTOP_CONTRACT_VERSION } from "@koed-labs/shared/personal-desktop";
+import {
+  PERSONAL_DESKTOP_CONTRACT_VERSION,
+  personalDesktopEventPageInputSchema
+} from "@koed-labs/shared/personal-desktop";
 import { describe, expect, it, vi } from "vitest";
 import {
   PersonalMemoryStore,
@@ -454,6 +457,51 @@ describe("PersonalMemoryStore", () => {
       49, 50, 51
     ]);
     expect(paged.hasOlder).toBe(false);
+  });
+
+  it("revalidates a selected Conversation after in-flight pagination finishes", async () => {
+    const selected = { ...thread(1), eventCount: 3 };
+    const updated = {
+      ...selected,
+      eventCount: 4,
+      latestAt: event(4).timestamp
+    };
+    let finishOlder!: (events: PersonalDesktopConversationEvent[]) => void;
+    const older = new Promise<PersonalDesktopConversationEvent[]>((resolve) => {
+      finishOlder = resolve;
+    });
+    const loadEventPage = vi.fn<PersonalDesktopApi["loadEventPage"]>(
+      (input) => {
+        personalDesktopEventPageInputSchema.parse(input);
+        if (input.cursor) return older;
+        return Promise.resolve([event(4), event(3), event(2)]);
+      }
+    );
+    loadEventPage.mockResolvedValueOnce([event(3)]);
+    const store = new PersonalMemoryStore(
+      api({
+        loadEventPage,
+        listProjects: vi.fn(async () => [project([updated])])
+      })
+    );
+    await store.loadInitial(selected);
+    const page = store.loadOlder(selected);
+    await store.loadProjects({ silent: true, revalidateThread: selected });
+    expect(loadEventPage).toHaveBeenCalledTimes(2);
+    expect(store.detail(selected)?.events).toEqual([event(3)]);
+
+    finishOlder([event(1), event(2)]);
+    await page;
+    await vi.waitFor(() =>
+      expect(store.detail(selected)?.events).toEqual([
+        event(1),
+        event(2),
+        event(3),
+        event(4)
+      ])
+    );
+    expect(loadEventPage).toHaveBeenCalledTimes(3);
+    expect(store.detail(selected)?.hasOlder).toBe(false);
   });
 
   it("bounds and concurrency-limits prewarming", async () => {

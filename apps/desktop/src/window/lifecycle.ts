@@ -25,6 +25,61 @@ export interface DesktopWindowHandle {
   show(): void;
 }
 
+interface RetainedDesktopWindow {
+  destroy(): void;
+  hide(): void;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  on(event: "responsive" | "unresponsive", listener: () => void): unknown;
+  on(
+    event: "close",
+    listener: (event: { preventDefault(): void }) => void
+  ): unknown;
+  webContents: { isCrashed(): boolean };
+}
+
+export const createDesktopWindowRetention = () => {
+  const unresponsiveWindows = new WeakSet<RetainedDesktopWindow>();
+  const isUsable = (window: RetainedDesktopWindow) =>
+    !window.isDestroyed() &&
+    !window.webContents.isCrashed() &&
+    !unresponsiveWindows.has(window);
+
+  return {
+    track(window: RetainedDesktopWindow, shouldRetain: () => boolean): void {
+      let discarding = false;
+      window.on("unresponsive", () => unresponsiveWindows.add(window));
+      window.on("responsive", () => {
+        if (!discarding) unresponsiveWindows.delete(window);
+      });
+      window.on("close", (event) => {
+        if (!shouldRetain() || window.webContents.isCrashed()) return;
+        event.preventDefault();
+        if (isUsable(window)) window.hide();
+        else {
+          if (discarding) return;
+          discarding = true;
+          // Discard the frozen renderer after the native close handler returns.
+          setImmediate(() => {
+            if (!window.isDestroyed()) window.destroy();
+          });
+        }
+      });
+    },
+    shouldActivate(window: RetainedDesktopWindow | null): boolean {
+      return !window || !isUsable(window) || !window.isVisible();
+    },
+    reusableWindow<T extends RetainedDesktopWindow>(
+      window: T | null
+    ): T | null {
+      if (!window || window.isDestroyed()) return null;
+      if (isUsable(window)) return window;
+      window.destroy();
+      return null;
+    }
+  };
+};
+
 export const createDesktopWindowActivator = (input: {
   beforeOpen?: () => void | Promise<void>;
   createWindow: () => Promise<void>;
