@@ -921,23 +921,33 @@ describe.skipIf(process.platform === "win32")(
       ]
     ] as const)(
       "skips a %s historical record and journals the next Conversation",
-      (_kind, badLine, diagnostic) =>
+      (kind, badLine, diagnostic) =>
         fixture(async ({ client, home, cwd, file, retained }) => {
-          await writeFile(
-            file,
-            Buffer.concat([
-              badLine(),
-              Buffer.from(
-                line({
-                  index: 1,
-                  seconds: -1,
-                  text: "valid tail",
-                  assistant: true
-                })
-              )
-            ])
-          );
+          const invalid = Buffer.concat([
+            badLine(),
+            Buffer.from(
+              line({
+                index: 1,
+                seconds: 1,
+                text: "valid tail",
+                assistant: true
+              })
+            )
+          ]);
+          await writeFile(file, invalid);
+          const folders = new Map([[externalSessionId, cwd]]);
+          // Fill the entire limit with newer, ineligible files.
+          if (kind === "invalid JSON") {
+            while (folders.size < 50) {
+              const id = randomUUID();
+              const other = file.replace(externalSessionId, id);
+              await mkdir(path.dirname(other), { recursive: true });
+              await writeFile(other, invalid);
+              folders.set(id, cwd);
+            }
+          }
           const nextId = randomUUID();
+          folders.set(nextId, cwd);
           const nextFile = file.replace(externalSessionId, nextId);
           const next = line({
             index: 0,
@@ -963,11 +973,7 @@ describe.skipIf(process.platform === "win32")(
             consentId: "grant",
             readConsentId: () => "grant",
             signal: new AbortController().signal,
-            discoverFolders: async () =>
-              new Map([
-                [externalSessionId, cwd],
-                [nextId, cwd]
-              ])
+            discoverFolders: async () => folders
           });
           const onError = vi.fn();
           const coordinator = startHistoricalIngestionCoordinator({
@@ -978,10 +984,12 @@ describe.skipIf(process.platform === "win32")(
           });
           try {
             await vi.waitFor(() => expect(retained()).toBe(next));
+            expect(coordinator.selectionFor(externalSessionId)).toBeUndefined();
             expect(
-              coordinator.selectionFor(externalSessionId)?.terminalState
-            ).toBe("skipped");
-            expect(onError).toHaveBeenCalledExactlyOnceWith(diagnostic);
+              coordinator.snapshot().selections.map((s) => s.candidateId)
+            ).toEqual([nextId]);
+            expect(onError).toHaveBeenCalledTimes(folders.size - 1);
+            expect(onError).toHaveBeenCalledWith(diagnostic);
           } finally {
             await coordinator.stop();
           }

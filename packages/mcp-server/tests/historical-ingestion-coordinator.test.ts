@@ -3592,7 +3592,10 @@ describe("provider-neutral historical ingestion coordination", () => {
       expect(coordinator.snapshot().runCompleted).toBe(true)
     );
     expect(discoverCandidates).toHaveBeenCalledTimes(1);
-    expect(discoverCandidates).toHaveBeenCalledWith(["conversation-restart"]);
+    expect(discoverCandidates).toHaveBeenCalledWith(
+      ["conversation-restart"],
+      undefined
+    );
     expect(processed).toEqual(["/private/rehydrated.jsonl"]);
     expect(
       readFileSync(

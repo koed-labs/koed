@@ -151,7 +151,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
           !selection.artifactId &&
           Date.parse(selection.latestActivityAt) > liveAfterMs
       ),
-    async discoverCandidates(candidateIds) {
+    async discoverCandidates(candidateIds, onDiagnostic) {
       requireConsent();
       const folders: Iterable<[string, string | undefined]> =
         surface === "app"
@@ -216,8 +216,12 @@ export const createAntigravityHistoricalProviderAdapter = ({
               });
               if (!first.end.offset) continue;
             } catch (error) {
-              // Processing records the diagnostic against the selected source.
               if (!(error instanceof AntigravityRecordError)) throw error;
+              // A bad first record leaves no importable prefix. Report it
+              // before selection so it cannot displace an older Conversation.
+              requireConsent();
+              onDiagnostic?.(error.message);
+              continue;
             }
           }
           candidates.push({
