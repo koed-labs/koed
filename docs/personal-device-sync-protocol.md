@@ -670,6 +670,12 @@ can extend that same checkpoint without reordering its prior signed records.
 The receiver still rejects a conflicting prefix. Local Historical Import does
 not become a Personal Device Sync grant.
 
+When raw ingestion splits a message into transport chunks, the publisher
+reconstructs the complete message before assigning its checkpoint ordinal.
+It uses the same chunk validation as Projection. The signed prefix contains
+one source record per logical message. An incomplete group stops publication
+until the remaining chunks arrive. The usual source record size limits apply.
+
 The v4 manifest has exactly these top-level fields, with
 `projectAliasManifest` optional under section 9's rules:
 

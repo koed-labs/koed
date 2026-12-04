@@ -1,3 +1,7 @@
+import {
+  loadChunkedConversationItem,
+  type ChunkedConversationRow
+} from "./conversation-item-content.js";
 import { preparePersonalSourceContextSnapshot } from "./personal-source-context-export.js";
 import {
   canonicalizePdsJson,
@@ -460,6 +464,80 @@ export type PersonalDeviceSyncLocalRepositoryOptions = Omit<
   "transactionClient"
 >;
 
+type PdsSourceRow = ChunkedConversationRow & {
+  external_item_id: string | null;
+  event_time: Date | null;
+  observed_at: Date;
+  raw_json: unknown;
+  raw_text: string | null;
+  source_record_type: string;
+  source_event_type: string | null;
+};
+
+const pdsSourceColumns = `id,owner_user_id,visibility,session_id,turn_id,external_item_id,
+  event_time,observed_at,raw_json,raw_text,source_kind,source_adapter_version,
+  source_transport,source_record_type,source_event_type,metadata,logical_source_id,
+  transport_chunk_count,transport_chunk_encoding,canonical_item_key,canonical_source_priority,idempotency_key`;
+
+// A checkpoint ordinal identifies a logical message. Keep its canonical row
+// identity stable across cumulative checkpoints, including legacy split rows.
+const pdsSourceItems = async (
+  client: pg.Pool | pg.PoolClient,
+  options: PersonalDeviceSyncLocalRepositoryOptions,
+  rows: PdsSourceRow[]
+): Promise<PdsClosureSource["items"]> => {
+  const items: PdsClosureSource["items"] = [];
+  const included = new Set(rows.map((row) => row.id));
+  const consumed = new Set<string>();
+  for (const row of rows) {
+    if (consumed.has(row.id)) continue;
+    let item = row;
+    if (row.transport_chunk_encoding !== null) {
+      const logical = await loadChunkedConversationItem(
+        client,
+        options.envelopeEncryptionProvider,
+        row
+      );
+      if (!logical.sourceIds.includes(row.id))
+        throw new Error(
+          "PDS transport group does not contain the selected item"
+        );
+      for (const id of logical.sourceIds) {
+        if (!included.has(id))
+          throw new Error("PDS transport chunk is outside the selected source");
+        consumed.add(id);
+      }
+      // Observation timestamps can differ from the canonical item timestamp.
+      // Only replace the content when all chunks belong to one stored item.
+      item =
+        logical.sourceIds.length === 1
+          ? {
+              ...row,
+              raw_json: logical.row.raw_json,
+              raw_text: logical.row.raw_text,
+              metadata: logical.row.metadata
+            }
+          : logical.row;
+    }
+    if (!item.external_item_id)
+      throw new Error("PDS source item has no stable identity");
+    items.push({
+      id: item.id,
+      externalItemId: item.external_item_id,
+      sourceSequence: items.length,
+      eventTime: iso(item.event_time ?? item.observed_at),
+      observedAt: iso(item.observed_at),
+      rawJson: item.raw_json,
+      rawText: item.raw_text,
+      sourceKind: item.source_kind,
+      sourceRecordType: item.source_record_type,
+      sourceEventType: item.source_event_type,
+      metadata: asRecord(item.metadata)
+    });
+  }
+  return items;
+};
+
 export const createPersonalDeviceSyncLocalRepository = (
   pool: pg.Pool,
   options: PersonalDeviceSyncLocalRepositoryOptions = {}
@@ -576,22 +654,8 @@ export const createPersonalDeviceSyncLocalRepository = (
       [groupRow.id, input.sessionId]
     );
     if (existing.rowCount) return null;
-    const items = await pool.query<{
-      id: string;
-      external_item_id: string | null;
-      source_sequence: number | null;
-      event_time: Date | null;
-      observed_at: Date;
-      raw_json: unknown;
-      raw_text: string | null;
-      source_kind: string;
-      source_record_type: string;
-      source_event_type: string | null;
-      metadata: unknown;
-    }>(
-      `select id,external_item_id,source_sequence,event_time,observed_at,raw_json,raw_text,
-              source_kind,source_record_type,source_event_type,metadata
-       from conversation_items where owner_user_id=$1 and session_id=$2
+    const items = await pool.query<PdsSourceRow>(
+      `select ${pdsSourceColumns} from conversation_items where owner_user_id=$1 and session_id=$2
          and visibility='personal' and personal_deleted_at is null
        order by source_sequence asc nulls last, observed_at asc, id asc`,
       [input.userId, input.sessionId]
@@ -616,30 +680,18 @@ export const createPersonalDeviceSyncLocalRepository = (
       capturedCwd: sourceSession.cwd,
       branchObservation: sourceSession.repository_branch,
       sourceCreatedAt: iso(sourceSession.created_at),
-      items: items.rows.map((item, index) => ({
-        id: item.id,
-        externalItemId: item.external_item_id!,
-        sourceSequence: index,
-        eventTime: iso(item.event_time ?? item.observed_at),
-        observedAt: iso(item.observed_at),
-        rawJson: item.raw_json,
-        rawText: item.raw_text,
-        sourceKind: item.source_kind,
-        sourceRecordType: item.source_record_type,
-        sourceEventType: item.source_event_type,
-        metadata: asRecord(item.metadata)
-      }))
+      items: await pdsSourceItems(pool, options, items.rows)
     };
   },
 
   async closePdsSourceSession(input) {
-    return (await publishPdsSource(pool, input, false))!;
+    return (await publishPdsSource(pool, options, input, false))!;
   },
   async republishPdsClosedSourceSession(input) {
-    return publishPdsSource(pool, input, false, true);
+    return publishPdsSource(pool, options, input, false, true);
   },
   async checkpointPdsSourceSession(input) {
-    return publishPdsSource(pool, input, true);
+    return publishPdsSource(pool, options, input, true);
   },
   async listPdsCheckpointCandidates(input = {}) {
     const result = await pool.query<{
@@ -2739,6 +2791,7 @@ const pdsItemCompletesTurn = (item: {
 };
 async function publishPdsSource(
   pool: pg.Pool,
+  options: PersonalDeviceSyncLocalRepositoryOptions,
   input: PdsCheckpointPublicationInput,
   checkpointMode: boolean,
   upgradeClosed = false
@@ -2872,22 +2925,8 @@ async function publishPdsSource(
         existing.rows[0].origin_deployment_id !== input.originDeploymentId)
     )
       throw new Error("PdsCheckpointOriginConflict");
-    const items = await client.query<{
-      id: string;
-      external_item_id: string | null;
-      event_time: Date | null;
-      observed_at: Date;
-      raw_json: unknown;
-      raw_text: string | null;
-      source_kind: string;
-      source_adapter_version: string;
-      source_record_type: string;
-      source_event_type: string | null;
-      metadata: unknown;
-    }>(
-      `select id,external_item_id,event_time,observed_at,raw_json,raw_text,
-                source_kind,source_adapter_version,source_record_type,source_event_type,metadata
-         from conversation_items ci where owner_user_id=$1 and session_id=$2
+    const items = await client.query<PdsSourceRow>(
+      `select ${pdsSourceColumns} from conversation_items ci where owner_user_id=$1 and session_id=$2
            and visibility='personal' and personal_deleted_at is null
            and (not $3::boolean or source_transport <> 'historical_import' or exists (
              select 1 from pds_source_item_mappings mapping
@@ -2909,18 +2948,21 @@ async function publishPdsSource(
       items.rows.forEach((item, index) => {
         if (pdsItemCompletesTurn(item)) terminalIndex = index;
       });
+      items.rows.splice(terminalIndex + 1);
+    }
+    const sourceItems = await pdsSourceItems(client, options, items.rows);
+    if (checkpointMode) {
       const previousCount = Number(
         existing.rows[0]?.terminal_item_count ?? "0"
       );
       if (
-        terminalIndex < 0 ||
-        (terminalIndex + 1 <= previousCount &&
+        !sourceItems.length ||
+        (sourceItems.length <= previousCount &&
           existing.rows[0]?.source_profile_epoch !== 0)
       ) {
         await client.query("commit");
         return null;
       }
-      items.rows.splice(terminalIndex + 1);
       const published = await client.query<{
         conversation_item_id: string;
         source_ordinal: string;
@@ -2933,7 +2975,7 @@ async function publishPdsSource(
       if (
         published.rows.some(
           (row) =>
-            items.rows[Number(row.source_ordinal)]?.id !==
+            sourceItems[Number(row.source_ordinal)]?.id !==
             row.conversation_item_id
         )
       )
@@ -2956,19 +2998,7 @@ async function publishPdsSource(
       capturedCwd: sourceSession.cwd,
       branchObservation: sourceSession.repository_branch,
       sourceCreatedAt: iso(sourceSession.created_at),
-      items: items.rows.map((item, index) => ({
-        id: item.id,
-        externalItemId: item.external_item_id!,
-        sourceSequence: index,
-        eventTime: iso(item.event_time ?? item.observed_at),
-        observedAt: iso(item.observed_at),
-        rawJson: item.raw_json,
-        rawText: item.raw_text,
-        sourceKind: item.source_kind,
-        sourceRecordType: item.source_record_type,
-        sourceEventType: item.source_event_type,
-        metadata: asRecord(item.metadata)
-      }))
+      items: sourceItems
     };
     if (input.includeSourceContext)
       source.sourceContext = await preparePersonalSourceContextSnapshot(

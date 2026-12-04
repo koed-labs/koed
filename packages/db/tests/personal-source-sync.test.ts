@@ -1,4 +1,5 @@
 import { createMemoryEngine } from "@koed-labs/core";
+import { rawConversationTransportItems } from "../../mcp-server/src/raw-conversation-items.js";
 import {
   resolveNativeSharingSource,
   resolvePublisherTakeoverSource,
@@ -161,60 +162,105 @@ describe.skipIf(!originUrl || !receiverUrl)(
         const completion = isAntigravity
           ? antigravityTurnCompletionEvent
           : "task_complete";
+        const longReply = "A".repeat(100_000);
         const append = async () => {
           const index = ordinal++;
-          await originRepo.createConversationItems(origin, {
-            items: ["agent_message", completion].map((type, offset) => ({
-              sessionId: source.id,
-              externalSessionId: source.externalSessionId!,
-              externalThreadId: source.externalSessionId!,
-              externalItemId: `item-${index}-${offset}`,
-              sourceKind: adapter.sourceKind,
-              sourceAdapterVersion: adapter.sourceAdapterVersion,
-              sourceTransport: "transcript",
-              sourceRecordType: isAntigravity ? type : "event_msg",
-              sourceEventType: type,
-              sourceSequence: index * 2 + offset + 1,
-              sourceHash: randomUUID(),
-              idempotencyKey: randomUUID(),
-              eventTime: new Date().toISOString(),
-              observedAt: new Date().toISOString(),
-              rawJson: isAntigravity
-                ? { type, role: offset ? "system" : "agent" }
-                : {
-                    type: "event_msg",
-                    payload: {
-                      type,
-                      message: `SYNC_DECISION_${index}`,
-                      last_agent_message: `SYNC_DECISION_${index}`
-                    }
-                  },
-              rawText:
-                isAntigravity && offset ? undefined : `SYNC_DECISION_${index}`,
-              ...(isAntigravity && offset
-                ? {
-                    externalTurnId: `turn-${index}`,
-                    canonicalStableItemId: `item-${index}-${offset}`,
-                    observationComponent: "control",
-                    canonicalItemKey: canonicalConversationItemKey({
-                      provider: adapter.sourceKind,
-                      externalThreadId: source.externalSessionId!,
-                      externalTurnId: `turn-${index}`,
-                      stableItemId: `item-${index}-${offset}`,
-                      component: "control"
-                    })
+          const items = ["agent_message", completion].map((type, offset) => ({
+            sessionId: source.id,
+            externalSessionId: source.externalSessionId!,
+            externalThreadId: source.externalSessionId!,
+            externalItemId: `item-${index}-${offset}`,
+            sourceKind: adapter.sourceKind,
+            sourceAdapterVersion: adapter.sourceAdapterVersion,
+            sourceTransport: "transcript",
+            sourceRecordType: isAntigravity ? type : "event_msg",
+            sourceEventType: type,
+            sourceSequence: index * 2 + offset + 1,
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            eventTime: new Date().toISOString(),
+            observedAt: new Date().toISOString(),
+            rawJson: isAntigravity
+              ? { type, role: offset ? "system" : "agent" }
+              : {
+                  type: "event_msg",
+                  payload: {
+                    type,
+                    message: `SYNC_DECISION_${index}`,
+                    last_agent_message: `SYNC_DECISION_${index}`
                   }
-                : {}),
-              metadata: {
-                sourceRole: isAntigravity && offset ? "system" : "agent",
-                canonicalConversationItemActor:
-                  isAntigravity && offset ? "system" : "agent",
-                transcriptType: type
+                },
+            rawText:
+              isAntigravity && offset ? undefined : `SYNC_DECISION_${index}`,
+            ...(isAntigravity && offset
+              ? {
+                  externalTurnId: `turn-${index}`,
+                  canonicalStableItemId: `item-${index}-${offset}`,
+                  observationComponent: "control",
+                  canonicalItemKey: canonicalConversationItemKey({
+                    provider: adapter.sourceKind,
+                    externalThreadId: source.externalSessionId!,
+                    externalTurnId: `turn-${index}`,
+                    stableItemId: `item-${index}-${offset}`,
+                    component: "control"
+                  })
+                }
+              : {}),
+            metadata: {
+              sourceRole: isAntigravity && offset ? "system" : "agent",
+              canonicalConversationItemActor:
+                isAntigravity && offset ? "system" : "agent",
+              transcriptType: type
+            }
+          }));
+          if (isAntigravity && index === 1) {
+            const [reply, marker] = items;
+            const rawJson = {
+              type: "agent_message",
+              role: "agent",
+              text: longReply
+            };
+            const chunks = rawConversationTransportItems({
+              ...reply!,
+              externalTurnId: "turn-1",
+              canonicalStableItemId: reply!.externalItemId,
+              canonicalItemKey: canonicalConversationItemKey({
+                provider: adapter.sourceKind,
+                externalThreadId: source.externalSessionId!,
+                externalTurnId: "turn-1",
+                stableItemId: reply!.externalItemId,
+                component: "message"
+              }),
+              observationComponent: "message",
+              observationKind: "reconciliation",
+              rawJson,
+              rawText: longReply,
+              sourceHash: createHash("sha256")
+                .update(JSON.stringify(rawJson))
+                .digest("hex"),
+              projectionStatus: "pending",
+              projectionVersion: adapter.sourceAdapterVersion
+            });
+            expect(chunks.length).toBeGreaterThan(1);
+            for (const [position, chunk] of chunks.entries()) {
+              await originRepo.createConversationItems(origin, {
+                items: [{ ...chunk, projectionStatus: "pending" }]
+              });
+              if (position === 0) {
+                // Publication may race the remaining observations. Retry the
+                // same completed prefix once the message is complete.
+                await originRepo.createConversationItems(origin, {
+                  items: [marker!]
+                });
+                await expect(publish()).rejects.toThrow(
+                  "Incomplete transport chunk group"
+                );
               }
-            }))
-          });
+            }
+          } else {
+            await originRepo.createConversationItems(origin, { items });
+          }
         };
-        await append();
         const publish = async (withContext = true) => {
           let built:
             | { manifest: PdsSessionCheckpointManifest; pkg: PdsSessionPackage }
@@ -470,6 +516,7 @@ describe.skipIf(!originUrl || !receiverUrl)(
           );
           return runtime.retainVerified(record);
         };
+        await append();
         const first = await publish();
         supports = false;
         await expect(
@@ -830,6 +877,15 @@ describe.skipIf(!originUrl || !receiverUrl)(
         await append();
         const second = await publish();
         expect(second.manifest.rawClosure.records).toHaveLength(4);
+        if (isAntigravity)
+          expect(
+            JSON.parse(
+              Buffer.from(
+                second.manifest.rawClosure.records[2]!.payload,
+                "base64url"
+              ).toString("utf8")
+            )
+          ).toMatchObject({ content: longReply, actor: "agent" });
         expect(second.manifest.rawClosure.records.slice(0, 2)).toEqual(
           first.manifest.rawClosure.records
         );
@@ -970,6 +1026,9 @@ describe.skipIf(!originUrl || !receiverUrl)(
         );
         await append();
         const third = await publish();
+        expect(third.manifest.rawClosure.records.slice(0, 4)).toEqual(
+          second.manifest.rawClosure.records
+        );
         expect(await receive(third.pkg)).toBe(remoteId);
         expect(
           (await receiverRepo.getPersonalSourceContext(receiver, remoteId))
