@@ -2095,12 +2095,26 @@ const retainAdmissionOmissions = (
   state.admissionOmissions = [...entries.values()];
 };
 
-// A newly requested independent source observation need not inherit an older search window.
-const prioritizeExpandedEvidence = (
+// Admit the new request first. Only a delivered source can supersede an
+// earlier window. Keep the working set separate from the new tool response.
+const boundRequestedEvidence = (
   existing: unknown[],
-  incoming: unknown[]
-): unknown[] => {
-  const keys = new Set(incoming.map(sourceKey));
+  incoming: unknown[],
+  config: MemoryAnswerWorkerConfig
+) => {
+  const options = { allowEmpty: true, workerView: true };
+  const previous = new Map(existing.map((item) => [sourceKey(item), item]));
+  const requested = boundEvidence(
+    incoming.map((item) => {
+      const prior = previous.get(sourceKey(item));
+      return prior && !isCompleteEvidence(prior) && !isCompleteEvidence(item)
+        ? appendEvidence([prior], [item])[0]
+        : item;
+    }),
+    config,
+    options
+  );
+  const keys = new Set(requested.evidence.map(sourceKey));
   const retainedWindows = new Set(
     rankedEvidenceGroups(existing).flatMap((group) =>
       group.windowId && !group.items.some((item) => keys.has(sourceKey(item)))
@@ -2108,18 +2122,27 @@ const prioritizeExpandedEvidence = (
         : []
     )
   );
-  const retained = retainEventWindowMemberships(existing, retainedWindows);
-  const merged = appendEvidence(retained, incoming);
-  return [
-    ...incoming.map((item) =>
-      isCompleteEvidence(item)
-        ? item
-        : (merged.find(
-            (candidate) => sourceKey(candidate) === sourceKey(item)
-          ) ?? item)
-    ),
-    ...retained.filter((item) => !keys.has(sourceKey(item)))
-  ];
+  const remaining = retainEventWindowMemberships(
+    existing,
+    retainedWindows
+  ).filter((item) => !keys.has(sourceKey(item)));
+  const retained = boundEvidence(
+    remaining,
+    {
+      ...config,
+      maxCandidates: config.maxCandidates - requested.evidence.length,
+      maxEvidenceItems: config.maxEvidenceItems - requested.evidence.length,
+      maxEvidenceTokens: config.maxEvidenceTokens - requested.tokenEstimate
+    },
+    options
+  );
+  return {
+    requested: requested.evidence,
+    evidence: [...requested.evidence, ...retained.evidence],
+    tokenEstimate: requested.tokenEstimate + retained.tokenEstimate,
+    exhausted: [...new Set([...requested.exhausted, ...retained.exhausted])],
+    omissions: [...requested.omissions, ...retained.omissions]
+  };
 };
 
 const boundEvidence = (
@@ -2523,9 +2546,34 @@ export const parseStructuredMemoryAnswer = (
   value: unknown
 ): StructuredMemoryAnswer => structuredMemoryAnswerSchema.parse(value);
 
+// Keep selectors for targeted expansion. Under prompt pressure, repeated
+// descriptions of sources with no expansion target can share one example
+// per omission reason. The full ledger still drives delivery diagnostics.
+const omissionSummary = (
+  omissions: EvidenceAdmissionOmission[],
+  compact: boolean
+) => {
+  const reasons = new Set<EvidenceAdmissionOmission["reason"]>();
+  const visible = compact
+    ? omissions.filter((entry) => {
+        if (entry.nodeId) return true;
+        if (reasons.has(entry.reason)) return false;
+        reasons.add(entry.reason);
+        return true;
+      })
+    : omissions;
+  const omittedSources = visible.slice(0, 50);
+  return {
+    omittedSources,
+    omittedSourceCount: omissions.length,
+    omittedSourcesTruncated: omissions.length > omittedSources.length
+  };
+};
+
 const toolStateSummary = (
   state: MemoryAnswerToolState,
-  config: MemoryAnswerWorkerConfig
+  config: MemoryAnswerWorkerConfig,
+  compactOmissions = false
 ) => ({
   evidenceCount: state.evidence.length,
   citationCount: state.citations.length,
@@ -2534,9 +2582,7 @@ const toolStateSummary = (
   expansionCount: state.ledger.expansionAttempts,
   candidateCount: state.evidence.length,
   evidenceTokenEstimate: state.ledger.evidenceTokenEstimate,
-  omittedSources: (state.admissionOmissions ?? []).slice(0, 50),
-  omittedSourceCount: state.admissionOmissions?.length ?? 0,
-  omittedSourcesTruncated: (state.admissionOmissions?.length ?? 0) > 50,
+  ...omissionSummary(state.admissionOmissions ?? [], compactOmissions),
   configuredBudgets: {
     evidenceTokens: config.maxEvidenceTokens,
     promptTokens: config.maxPromptTokens,
@@ -3023,14 +3069,15 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const bounded = boundEvidence(
-          combineMemoryAnswerCandidateLists(
-            state.evidence,
-            [{ query: searchQuery, stage, hits }],
-            state.evaluation.fusion
-          ),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const incoming = combineMemoryAnswerCandidateLists(
+          [],
+          [{ query: searchQuery, stage, hits }],
+          state.evaluation.fusion
+        );
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          incoming,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3071,9 +3118,7 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const admittedHits = state.evidence.filter((candidate) =>
-          hitKeys.includes(sourceKey(candidate))
-        );
+        const admittedHits = bounded.requested;
         return dynamicToolResult({
           kind: "search_result",
           query: searchQuery,
@@ -3203,10 +3248,10 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const bounded = boundEvidence(
-          prioritizeExpandedEvidence(state.evidence, expandedEvidence),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          expandedEvidence,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3216,11 +3261,7 @@ const createMemoryAnswerDynamicToolHandler = (
           state.citations,
           citationsFromHits(expandedEvidence)
         );
-        const admittedExpandedEvidence = state.evidence.filter((candidate) =>
-          expandedEvidence.some(
-            (item) => sourceKey(candidate) === sourceKey(item)
-          )
-        );
+        const admittedExpandedEvidence = bounded.requested;
         const expansionRecord: ToolExpansionRecord = {
           nodeId,
           phase: "worker",
@@ -3382,7 +3423,7 @@ const buildDynamicMemoryAnswerPrompt = (
         ? observation
         : boundedObservations[index]
     );
-    firstPassContext.admission = toolStateSummary(state, config);
+    firstPassContext.admission = toolStateSummary(state, config, true);
     const initialEvidenceSection = [
       state.evidence.length > 0
         ? "Initial evidence and first-pass diagnostics JSON:"
@@ -3391,7 +3432,7 @@ const buildDynamicMemoryAnswerPrompt = (
           : state.evaluation.scriptedFirstPass
             ? "The scripted first pass found no initial evidence. Retrieval errors and diagnostics still follow; use follow-up semantic searches only when budget remains."
             : "No scripted first pass ran. Start without scripted evidence and use only the enabled worker retrieval tools within the shared budget.",
-      JSON.stringify(firstPassContext, null, 2)
+      JSON.stringify(firstPassContext)
     ].join("\n");
     return (
       renderLoadedPrompt(promptTemplate, {
@@ -5002,7 +5043,7 @@ const runDynamicToolMemoryAnswer = async (
             (expansionRecord.omittedSourceCount ?? 0)
           : 0;
         observation.reservedPromptTokens = 0;
-        const refresh = () => {
+        const measure = (compactOmissions: boolean) => {
           const record =
             field === "expandedEvidence"
               ? state.expansionRecords.at(-1)
@@ -5016,7 +5057,11 @@ const runDynamicToolMemoryAnswer = async (
             items,
             options.config
           );
-          observation.state = toolStateSummary(state, options.config);
+          observation.state = toolStateSummary(
+            state,
+            options.config,
+            compactOmissions
+          );
           // Include the response itself in the advertised remaining cumulative budget.
           let tokens = 0;
           for (let iteration = 0; iteration < 8; iteration += 1) {
@@ -5038,6 +5083,18 @@ const runDynamicToolMemoryAnswer = async (
           return countTokensForModel(response.text, {
             model: options.config.model
           }).tokens;
+        };
+        const refresh = () => {
+          const full = measure(false);
+          if (
+            field === "hits" &&
+            state.ledger.promptTokenEstimateConsumed + full >
+              options.config.maxPromptTokens &&
+            state.admissionOmissions?.some((entry) => !entry.nodeId)
+          ) {
+            return measure(true);
+          }
+          return full;
         };
         let tokens = refresh();
         const recoveryReserve = () => {
@@ -5112,12 +5169,10 @@ const runDynamicToolMemoryAnswer = async (
           } else {
             items = items.filter((item) => !last.items.includes(item));
           }
-          const bounded = boundEvidence(
-            field === "expandedEvidence"
-              ? prioritizeExpandedEvidence(previousEvidence, items)
-              : appendEvidence(previousEvidence, items),
-            options.config,
-            { allowEmpty: true, workerView: true }
+          const bounded = boundRequestedEvidence(
+            previousEvidence,
+            items,
+            options.config
           );
           state.evidence = bounded.evidence;
           state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
