@@ -319,9 +319,18 @@ the Folder was removed. It rejects non-canonical paths and paths redirected
 by symlinks instead of assigning the Conversation to a new location.
 The shared Historical Import coordinator freezes a recent selection and
 bounds each pass through the usual Capture Policy and admission checks.
+Before applying the selection limit, Antigravity checks the first complete
+record against the live boundary. A mixed Conversation can still contribute
+its earlier prefix. On upgrade, Koed can repeat discovery for an unfinished
+full selection that skipped only newer Conversations without a journal or
+server run. An empty or all-skipped selection can finish locally. When a
+server run exists, Koed waits for its completion before recording success.
 If a native record exceeds the 4 MiB read limit, the importer records
 `antigravity_transcript_record_too_large`, skips that Conversation for the
-current run and continues with the next one.
+current run and continues with the next one. Invalid JSON or UTF-8 in a
+complete historical line follows the same rule with
+`antigravity_transcript_record_invalid`. Partial trailing lines stay outside
+the prefix. Transient read failures remain retryable.
 Antigravity CLI participates in the shared ordering by latest native
 activity. Only complete, newline-terminated user or assistant records can
 establish that timestamp; file modification time and a partial tail cannot

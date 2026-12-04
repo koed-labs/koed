@@ -6,6 +6,7 @@ import {
   antigravityCliSourceAdapter,
   antigravityHistoricalSourceComponent,
   antigravityBackfillLimit,
+  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -32,7 +33,7 @@ import {
   verifyAntigravityProviderEdge
 } from "./antigravity-transcript-capture.js";
 import {
-  AntigravityOversizedRecordError,
+  AntigravityRecordError,
   antigravityTranscriptMaximumBytes,
   readAntigravityHistoricalPrefix
 } from "./antigravity-transcript-range.js";
@@ -142,6 +143,14 @@ export const createAntigravityHistoricalProviderAdapter = ({
   return {
     aiClient: source.sourceKind,
     candidateId: (candidate) => candidate.sourceSessionId,
+    // Older versions could freeze a full selection of live-only Conversations.
+    rediscoverSkippedSelection: (selections) =>
+      selections.length === AUTOMATIC_HISTORICAL_CONVERSATION_CAP &&
+      selections.every(
+        (selection) =>
+          !selection.artifactId &&
+          Date.parse(selection.latestActivityAt) > liveAfterMs
+      ),
     async discoverCandidates(candidateIds) {
       requireConsent();
       const folders: Iterable<[string, string | undefined]> =
@@ -193,6 +202,24 @@ export const createAntigravityHistoricalProviderAdapter = ({
             (!wanted && Date.parse(latestActivityAt) < cutoff)
           )
             continue;
+          if (!wanted) {
+            // History stops at the first ineligible record. Probe that record
+            // before applying the cap, including when the tail is live.
+            try {
+              const first = await readAntigravityHistoricalPrefix({
+                file,
+                size: stat.size,
+                position: { offset: 0, line: 0 },
+                liveAfterMs,
+                maxBytes: 4096,
+                maxLines: 1
+              });
+              if (!first.end.offset) continue;
+            } catch (error) {
+              // Processing records the diagnostic against the selected source.
+              if (!(error instanceof AntigravityRecordError)) throw error;
+            }
+          }
           candidates.push({
             sourceSessionId,
             cwd: folder,
@@ -520,7 +547,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
           });
           return result("progress", { ...selection, artifactId: artifact.id });
         } catch (error) {
-          if (!(error instanceof AntigravityOversizedRecordError)) throw error;
+          if (!(error instanceof AntigravityRecordError)) throw error;
           requireConsent();
           return result("skipped", selection, error.message);
         } finally {

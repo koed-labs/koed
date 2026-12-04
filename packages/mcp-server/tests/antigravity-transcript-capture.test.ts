@@ -545,14 +545,25 @@ describe.skipIf(process.platform === "win32")(
         removeFolder: false,
         interrupt: true
       },
-      { surface: "cli", alreadyCaptured: false, removeFolder: false },
+      {
+        surface: "cli",
+        alreadyCaptured: false,
+        removeFolder: false,
+        liveOnlyCount: 50
+      },
       { surface: "cli", alreadyCaptured: false, removeFolder: true },
       { surface: "cli", alreadyCaptured: true, removeFolder: false },
       { surface: "app", alreadyCaptured: false, removeFolder: false },
       { surface: "app", alreadyCaptured: true, removeFolder: false }
     ] as const)(
       "imports a bounded $surface prefix (already captured: $alreadyCaptured, removed Folder: $removeFolder, interrupted: $interrupt)",
-      ({ surface, alreadyCaptured, removeFolder, interrupt = false }) =>
+      ({
+        surface,
+        alreadyCaptured,
+        removeFolder,
+        interrupt = false,
+        liveOnlyCount = 0
+      }) =>
         fixture(
           async ({
             client,
@@ -637,9 +648,20 @@ describe.skipIf(process.platform === "win32")(
                 }
               )
             };
-            const discoverFolders = vi.fn(
-              async () => new Map([[externalSessionId, cwd]])
-            );
+            const folders = new Map<string, string>([[externalSessionId, cwd]]);
+            // A late opt-in must still import the earlier messages even when
+            // an entire page of newer Conversations began after connection.
+            for (let index = 0; index < liveOnlyCount; index++) {
+              const id = randomUUID();
+              const liveFile = file.replace(externalSessionId, id);
+              await mkdir(path.dirname(liveFile), { recursive: true });
+              await writeFile(
+                liveFile,
+                line({ index: 0, seconds: 2, text: "live only" })
+              );
+              folders.set(id, cwd);
+            }
+            const discoverFolders = vi.fn(async () => folders);
             const adapter = createAntigravityHistoricalProviderAdapter({
               client: {
                 ...client,
@@ -658,7 +680,8 @@ describe.skipIf(process.platform === "win32")(
               signal: new AbortController().signal,
               discoverFolders
             });
-            const [candidate] = await adapter.discoverCandidates!();
+            const candidates = await adapter.discoverCandidates!();
+            const [candidate] = candidates;
             expect(candidate).toMatchObject({
               sourceSessionId: externalSessionId,
               cwd: surface === "app" ? undefined : cwd
@@ -666,9 +689,10 @@ describe.skipIf(process.platform === "win32")(
             if (surface === "app")
               expect(discoverFolders).not.toHaveBeenCalled();
             const [selection] = adapter.selectCandidates(
-              [candidate!],
+              candidates,
               new Date()
             );
+            expect(selection?.candidateId).toBe(externalSessionId);
             capture.paused = true;
             const paused = await adapter.processNextBatch({
               candidate,
@@ -876,18 +900,102 @@ describe.skipIf(process.platform === "win32")(
           surface
         )
     );
-    it("skips an oversized historical record and journals the next Conversation", () =>
+    it.each([
+      [
+        "oversized",
+        () =>
+          Buffer.from(
+            line({ index: 0, seconds: -2, text: "x".repeat(4 * 1024 * 1024) })
+          ),
+        "antigravity_transcript_record_too_large"
+      ],
+      [
+        "invalid JSON",
+        () => Buffer.from("{private text\n"),
+        "antigravity_transcript_record_invalid"
+      ],
+      [
+        "invalid UTF-8",
+        () => Buffer.from([34, 255, 34, 10]),
+        "antigravity_transcript_record_invalid"
+      ]
+    ] as const)(
+      "skips a %s historical record and journals the next Conversation",
+      (_kind, badLine, diagnostic) =>
+        fixture(async ({ client, home, cwd, file, retained }) => {
+          await writeFile(
+            file,
+            Buffer.concat([
+              badLine(),
+              Buffer.from(
+                line({
+                  index: 1,
+                  seconds: -1,
+                  text: "valid tail",
+                  assistant: true
+                })
+              )
+            ])
+          );
+          const nextId = randomUUID();
+          const nextFile = file.replace(externalSessionId, nextId);
+          const next = line({
+            index: 0,
+            seconds: -3,
+            text: "next Conversation"
+          });
+          await mkdir(path.dirname(nextFile), { recursive: true });
+          await writeFile(nextFile, next);
+          const adapter = createAntigravityHistoricalProviderAdapter({
+            client: {
+              ...client,
+              effectiveCapturePolicy: client.getEffectiveCapturePolicy,
+              historicalImportAdmission: async () =>
+                retained()
+                  ? { admitted: false, reason: "live_projection_pressure" }
+                  : { admitted: true }
+            } as unknown as MemoryApiClient,
+            home,
+            koedHome: home,
+            executablePath: "/not-executed/agy",
+            env: {},
+            liveAfterMs: Date.parse(consentAt),
+            consentId: "grant",
+            readConsentId: () => "grant",
+            signal: new AbortController().signal,
+            discoverFolders: async () =>
+              new Map([
+                [externalSessionId, cwd],
+                [nextId, cwd]
+              ])
+          });
+          const onError = vi.fn();
+          const coordinator = startHistoricalIngestionCoordinator({
+            adapter,
+            koedHome: home,
+            retryMs: 1000,
+            onError
+          });
+          try {
+            await vi.waitFor(() => expect(retained()).toBe(next));
+            expect(
+              coordinator.selectionFor(externalSessionId)?.terminalState
+            ).toBe("skipped");
+            expect(onError).toHaveBeenCalledExactlyOnceWith(diagnostic);
+          } finally {
+            await coordinator.stop();
+          }
+        })
+    );
+
+    it("recovers a full live-only selection left unfinished by an earlier version", () =>
       fixture(async ({ client, home, cwd, file, retained }) => {
-        await writeFile(
-          file,
-          line({ index: 0, seconds: -2, text: "x".repeat(4 * 1024 * 1024) }) +
-            line({ index: 1, seconds: -1, text: "valid tail", assistant: true })
-        );
-        const nextId = randomUUID();
-        const nextFile = file.replace(externalSessionId, nextId);
-        const next = line({ index: 0, seconds: -3, text: "next Conversation" });
-        await mkdir(path.dirname(nextFile), { recursive: true });
-        await writeFile(nextFile, next);
+        const earlier = line({
+          index: 0,
+          seconds: -1,
+          text: "eligible history"
+        });
+        await writeFile(file, earlier);
         const adapter = createAntigravityHistoricalProviderAdapter({
           client: {
             ...client,
@@ -905,27 +1013,37 @@ describe.skipIf(process.platform === "win32")(
           consentId: "grant",
           readConsentId: () => "grant",
           signal: new AbortController().signal,
-          discoverFolders: async () =>
-            new Map([
-              [externalSessionId, cwd],
-              [nextId, cwd]
-            ])
+          discoverFolders: async () => new Map([[externalSessionId, cwd]])
         });
-        const onError = vi.fn();
+        const state = path.join(home, "state");
+        await mkdir(state, { recursive: true });
+        await writeFile(
+          path.join(state, "antigravity-historical-ingestion.json"),
+          JSON.stringify({
+            version: 1,
+            selectionScope: "grant",
+            selectionFrozen: true,
+            runCompleted: false,
+            selections: Array.from({ length: 50 }, () => ({
+              aiClient: "antigravity",
+              candidateId: randomUUID(),
+              frontierOffset: 100,
+              frontierLine: -1,
+              latestActivityAt: new Date().toISOString(),
+              terminalState: "skipped"
+            }))
+          })
+        );
         const coordinator = startHistoricalIngestionCoordinator({
           adapter,
           koedHome: home,
-          retryMs: 1000,
-          onError
+          selectionScope: "grant",
+          retryMs: 1000
         });
         try {
-          await vi.waitFor(() => expect(retained()).toBe(next));
-          expect(
-            coordinator.selectionFor(externalSessionId)?.terminalState
-          ).toBe("skipped");
-          expect(onError).toHaveBeenCalledExactlyOnceWith(
-            "antigravity_transcript_record_too_large"
-          );
+          await vi.waitFor(() => expect(retained()).toBe(earlier));
+          expect(coordinator.snapshot().selections).toHaveLength(1);
+          expect(coordinator.selectionFor(externalSessionId)).toBeDefined();
         } finally {
           await coordinator.stop();
         }

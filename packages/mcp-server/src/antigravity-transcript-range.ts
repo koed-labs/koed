@@ -10,7 +10,8 @@ import { z } from "zod";
 import { parseAntigravityTranscriptMessage } from "./antigravity-transcript.js";
 
 export const antigravityTranscriptBatchBytes = 4 * 1024 * 1024;
-export class AntigravityOversizedRecordError extends Error {
+export class AntigravityRecordError extends Error {}
+export class AntigravityOversizedRecordError extends AntigravityRecordError {
   constructor() {
     super("antigravity_transcript_record_too_large");
   }
@@ -243,9 +244,14 @@ export const readAntigravityHistoricalPrefix = async ({
       complete = buffer.length === available;
       break;
     }
-    const record = recordEnvelope.safeParse(
-      JSON.parse(decoder.decode(buffer.subarray(end, newline)))
-    );
+    let value: unknown;
+    try {
+      value = JSON.parse(decoder.decode(buffer.subarray(end, newline)));
+    } catch {
+      // Only a complete line is permanent. Never include transcript text in diagnostics.
+      throw new AntigravityRecordError("antigravity_transcript_record_invalid");
+    }
+    const record = recordEnvelope.safeParse(value);
     if (
       !record.success ||
       !terminalStatuses.has(record.data.status) ||

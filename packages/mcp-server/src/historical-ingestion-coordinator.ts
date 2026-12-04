@@ -41,6 +41,9 @@ export interface HistoricalProviderAdapter<Candidate> {
   restoreSelections?(
     selections: HistoricalCandidateSelection[]
   ): HistoricalCandidateSelection[];
+  rediscoverSkippedSelection?(
+    selections: readonly HistoricalCandidateSelection[]
+  ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -281,6 +284,17 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
   let state = loadState(statePath, input.selectionScope);
+  if (
+    state.selectionFrozen &&
+    !state.runCompleted &&
+    !state.runId &&
+    state.selections.every(
+      (selection) => selection.terminalState === "skipped"
+    ) &&
+    input.adapter.rediscoverSkippedSelection?.(state.selections)
+  ) {
+    state = emptyState();
+  }
   if (input.adapter.restoreSelections) {
     state.selections = input.adapter.restoreSelections(state.selections);
   }
@@ -332,7 +346,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
-    if (stopped) return;
+    if (stopped || state.runCompleted) return;
     requested = true;
     if (running) return;
     if (timer) {
@@ -346,15 +360,19 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }, delayMs);
     timer.unref();
   };
+  const finish = () => {
+    const completed = { ...state, runCompleted: true };
+    persistState(statePath, completed);
+    state = completed;
+    completionPending = false;
+    if (discoveryTimer) clearTimeout(discoveryTimer);
+  };
   const pass = async (): Promise<boolean> => {
     if (completionPending) {
-      const completed = { ...state, runCompleted: true };
-      persistState(statePath, completed);
-      state = completed;
-      completionPending = false;
+      finish();
       return false;
     }
-    if (state.runCompleted || state.selections.length === 0) return false;
+    if (state.runCompleted || !state.selectionFrozen) return false;
     let progressed = false;
     let allTerminal = true;
     for (let position = 0; position < state.selections.length;) {
@@ -411,13 +429,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       position += 1;
     }
     if (stopped) return false;
-    if (allTerminal && state.runId && input.adapter.completeRun) {
-      await input.adapter.completeRun(state.runId);
+    if (allTerminal) {
+      if (state.runId && input.adapter.completeRun)
+        await input.adapter.completeRun(state.runId);
       completionPending = true;
-      const completed = { ...state, runCompleted: true };
-      persistState(statePath, completed);
-      state = completed;
-      completionPending = false;
+      finish();
     }
     return progressed;
   };
@@ -445,7 +461,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     })().finally(() => {
       running = null;
       if (requested) schedule();
-      else if (!stopped && !state.runCompleted && state.selections.length > 0) {
+      else if (!stopped && !state.runCompleted && state.selectionFrozen) {
         schedule(input.retryMs);
       }
     });
@@ -548,7 +564,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       });
   };
   discover();
-  if (state.selectionFrozen && !state.runCompleted && state.selections.length) {
+  if (state.selectionFrozen && !state.runCompleted) {
     schedule();
   }
 
