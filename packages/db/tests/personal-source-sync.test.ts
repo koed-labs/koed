@@ -290,6 +290,35 @@ describe.skipIf(!originUrl || !receiverUrl)(
                 );
               }
             }
+          } else if (!isAntigravity && index === 1) {
+            const [reply, marker] = items;
+            const rawJson = {
+              type: "event_msg",
+              payload: {
+                type: completion,
+                last_agent_message: longReply.repeat(4)
+              }
+            };
+            const chunks = rawConversationTransportItems({
+              ...marker!,
+              rawJson,
+              sourceHash: createHash("sha256")
+                .update(JSON.stringify(rawJson))
+                .digest("hex"),
+              projectionStatus: "pending",
+              projectionVersion: adapter.sourceAdapterVersion
+            });
+            expect(chunks.length).toBeGreaterThan(1);
+            await originRepo.createConversationItems(origin, {
+              items: [
+                reply!,
+                ...chunks.map((chunk, i) => ({
+                  ...chunk,
+                  externalItemId: `completion-${index}-${i}`,
+                  projectionStatus: "pending" as const
+                }))
+              ]
+            });
           } else {
             await originRepo.createConversationItems(origin, { items });
           }
@@ -936,7 +965,20 @@ describe.skipIf(!originUrl || !receiverUrl)(
         // preserve both the old physical records and this logical record.
         if (!isAntigravity) await appendSplitMetadata(3);
         await append();
+        const pending = async () => ({
+          candidates: (await originRepo.listPdsCheckpointCandidates()).filter(
+            (candidate) => candidate.sessionId === source.id
+          ).length,
+          count: (
+            await originRepo.getPdsLocalSyncStatus({
+              userId: origin.userId,
+              groupId: fixture.groupId
+            })
+          )?.pendingPublication
+        });
+        expect(await pending()).toEqual({ candidates: 1, count: 1 });
         const second = await publish();
+        expect(await pending()).toEqual({ candidates: 0, count: 0 });
         expect(second.manifest.rawClosure.records).toHaveLength(
           isAntigravity ? 4 : 7
         );

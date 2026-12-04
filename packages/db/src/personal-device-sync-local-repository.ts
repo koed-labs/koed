@@ -737,8 +737,7 @@ export const createPersonalDeviceSyncLocalRepository = (
         and (
           exists (select 1 from conversation_items ci where ci.session_id=s.id
             and ci.personal_deleted_at is null
-            and (${pdsEligibleCompletionSql})
-            and not exists (select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))
+            and (${pdsPendingCompletionSql}))
           or exists (select 1 from pds_session_closures c where c.group_id=g.id
             and c.source_session_id=s.id and c.state='ready'
             and c.source_profile_epoch=0
@@ -2709,7 +2708,7 @@ export const createPersonalDeviceSyncLocalRepository = (
           and not exists(select 1 from pds_logical_replicas r where r.local_session_id=s.id)
           and not exists(select 1 from pds_session_closures c where c.source_session_id=s.id and c.publication_kind='closed')
           and exists(select 1 from conversation_items ci where ci.session_id=s.id and ci.personal_deleted_at is null
-            and (${pdsEligibleCompletionSql}) and not exists(select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id))`,
+            and (${pdsPendingCompletionSql}))`,
         [row.id, input.userId]
       )
     ]);
@@ -2786,7 +2785,17 @@ const pdsCompletionSql = `
   or (ci.source_adapter_version='claude-code-hook-signal-v1' and ci.source_event_type='turn_completed')
   or ${antigravityTurnCompletionSql("ci")}`;
 
-const pdsEligibleCompletionSql = `ci.source_transport <> 'historical_import' and (${pdsCompletionSql})`;
+// A checkpoint maps one item per reconstructed record. Match the same group
+// as loadChunkedConversationItem without assigning extra signed positions.
+const pdsPendingCompletionSql = `ci.source_transport <> 'historical_import' and (${pdsCompletionSql})
+  and not exists (select 1 from pds_source_item_mappings m where m.conversation_item_id=ci.id)
+  and (ci.transport_chunk_encoding is null or not exists (
+    select 1 from conversation_items part
+    join pds_source_item_mappings m on m.conversation_item_id=part.id
+    where part.session_id=ci.session_id and part.owner_user_id=ci.owner_user_id
+      and part.visibility=ci.visibility and part.logical_source_id=ci.logical_source_id
+      and part.metadata->>'transportChunkGroupId'=ci.metadata->>'transportChunkGroupId'
+  ))`;
 
 const pdsItemCompletesTurn = (item: {
   raw_json: unknown;
