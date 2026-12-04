@@ -1,3 +1,5 @@
+export const desktopTourPreviewArgument = "--koed-preview-sidebar-tour";
+
 export type DesktopFeatureFlags = Readonly<{
   teamCollaborationEnabled: boolean;
   // Personal Device Sync is opt-in; Desktop hides its controls while it is off.

@@ -22,6 +22,19 @@ const entry = (
 ): HomeProjectEntry => ({ id, name, eventCount: 1, latestAt });
 
 describe("selectHomeView", () => {
+  it("does not ask for the Codex hook when Antigravity Capture is ready", () => {
+    const status = homeStatus({
+      codex: { state: "not_configured", configured: false },
+      antigravity: {
+        state: "healthy",
+        configured: true,
+        detected: true,
+        details: { captureConnected: true }
+      },
+      captureHook: { state: "not_configured" }
+    });
+    expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
+  });
   it("waits for status and for the first Project load", () => {
     expect(selectHomeView(null, [])).toEqual({ kind: "loading" });
     expect(selectHomeView(homeStatus(), null)).toEqual({ kind: "loading" });
@@ -156,6 +169,36 @@ describe("ingestion", () => {
     updatedAt: null,
     lastErrorCode: null,
     failingSince: null as string | null
+  });
+
+  it("shows one Antigravity import with the combined progress of both native stores", () => {
+    const status = homeStatus({
+      antigravityApp: {
+        state: "healthy",
+        detected: true,
+        configured: true,
+        details: { captureConnected: true }
+      },
+      historicalIngestion: {
+        antigravity: progress("completed", 4, 4),
+        "antigravity-app": progress("running", 6, 3, 1)
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "ingesting",
+      ingestion: {
+        clients: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            lifecycle: "running",
+            selected: 10,
+            completed: 7,
+            skipped: 1
+          }
+        ]
+      }
+    });
   });
 
   it("keeps preparing the first Projects only while a run is running or retrying", () => {

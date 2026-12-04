@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
+  antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
   clientDetected,
@@ -93,6 +95,7 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
+  const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
@@ -225,15 +228,19 @@ export function ClientSetup({
           : scanError
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
-              ? clients.every(
-                  (c) =>
-                    status?.aiClients?.[c.id]?.installed.state ===
-                    "not_configured"
+              ? clients.every((c) =>
+                  c.id === "antigravity"
+                    ? !clientDetected(c.id, status)
+                    : status?.aiClients?.[c.id]?.installed.state ===
+                      "not_configured"
                 )
-                ? "No AI Clients found. Install Codex, Claude Code, or Pi, then scan again."
+                ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
-                ? "Found your familiar faces. Keep the ones you want to connect."
+                ? selected.includes("antigravity") &&
+                  !clientReady("antigravity", status)
+                  ? "Choose which AI Clients to connect. New Antigravity connections import eligible earlier Conversations as Personal Memory."
+                  : "Found your familiar faces. Keep the ones you want to connect."
                 : "Choose at least one AI Client to continue.";
   return (
     <div className="lp-client-panel">
@@ -273,19 +280,25 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : !scanned ||
-                !observed ||
-                observed.snapshotState === "stale" ||
-                (observed.snapshotState === "unknown" &&
-                  observed.installed.state !== "healthy")
-              ? "Availability unknown"
-              : observed.installed.state === "not_configured"
-                ? "Not found on this device"
-                : observed.installed.state !== "healthy"
-                  ? (observed.installed.message ?? "Check availability")
-                  : observed.version
-                    ? `v${observed.version}`
-                    : "Installed";
+            : client.id === "antigravity" && scanned && status
+              ? found
+                ? antigravityVersion
+                  ? `v${antigravityVersion}`
+                  : "Installed"
+                : "Not found on this device"
+              : !scanned ||
+                  !observed ||
+                  observed.snapshotState === "stale" ||
+                  (observed.snapshotState === "unknown" &&
+                    observed.installed.state !== "healthy")
+                ? "Availability unknown"
+                : observed.installed.state === "not_configured"
+                  ? "Not found on this device"
+                  : observed.installed.state !== "healthy"
+                    ? (observed.installed.message ?? "Check availability")
+                    : observed.version
+                      ? `v${observed.version}`
+                      : "Installed";
           return (
             <div
               key={client.id}
@@ -294,11 +307,18 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                <span
-                  className={`lp-client-icon lp-client-icon-${client.id}`}
-                  style={{ maskImage: `url("${icons[client.id]}")` }}
-                  aria-hidden="true"
-                />
+                {client.id === "antigravity" ? (
+                  <AiClientLogo
+                    id={client.id}
+                    className="lp-client-icon lp-client-icon-antigravity"
+                  />
+                ) : (
+                  <span
+                    className={`lp-client-icon lp-client-icon-${client.id}`}
+                    style={{ maskImage: `url("${icons[client.id]}")` }}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="lp-client-name">
                   <strong>{label}</strong>
                   <small>{message ?? availability}</small>

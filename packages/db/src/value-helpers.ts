@@ -15,3 +15,11 @@ export const looksLikeToolPayloadText = (value: string): boolean =>
   /"?toolInput"?\s*:/.test(value) ||
   /"?toolResponse"?\s*:/.test(value) ||
   /^\s*\{\s*"?command"?\s*:/.test(value);
+
+export const stringField = (
+  value: Record<string, unknown>,
+  key: string
+): string | null => {
+  const field = value[key];
+  return typeof field === "string" && field.trim() ? field : null;
+};

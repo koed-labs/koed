@@ -62,58 +62,113 @@ const client = (submit: ReturnType<typeof vi.fn>) =>
   }) as unknown as MemoryApiClient;
 
 describe("Curated Memory review service", () => {
-  it("claims, reviews, and submits selected evidence asynchronously", async () => {
+  it.each([
+    ["codex", "app_server", "local_codex_app_server"],
+    ["claude", "agent_sdk", "local_claude_agent_sdk"],
+    ["pi", "pi_rpc", "local_pi_rpc"],
+    ["antigravity", "antigravity_cli", "local_antigravity_cli"]
+  ] as const)(
+    "submits selected evidence with the %s reviewer identity",
+    async (provider, transport, label) => {
+      const submit = vi
+        .fn()
+        .mockResolvedValue({ proposal: { status: "stored" } });
+      const reviewer = vi.fn().mockResolvedValue({
+        decision: {
+          outcome: "accepted",
+          operation: "store",
+          target_assertion_id: null,
+          selected_evidence_ids: [evidenceId],
+          assertion_text: "The user strongly prefers window seats when flying.",
+          topic_title: "Travel preferences",
+          tags: ["travel"],
+          sensitivity: "normal",
+          confidence: 95,
+          expires_at: null,
+          reason_category: "new_durable_memory",
+          decision_reason: "Supported durable preference."
+        },
+        model: "gpt-5.4-mini",
+        promptTokens: 420,
+        inputTokens: 450,
+        outputTokens: 90,
+        latencyMs: 1_200,
+        attemptIndex: 1
+      });
+      const service = startCuratedMemoryReviewService(client(submit), {
+        workerConfig: {
+          ...serviceConfig(),
+          provider,
+          aiClientInstanceId: `${provider}.default`
+        },
+        reviewer
+      });
+      try {
+        await expect(service.trigger("test")).resolves.toMatchObject({
+          ran: true,
+          result: { claimed: 1 }
+        });
+        expect(reviewer).toHaveBeenCalledOnce();
+        expect(submit).toHaveBeenCalledOnce();
+        expect(submit.mock.calls[0]).toMatchObject([
+          proposalId,
+          {
+            outcome: "accepted",
+            attempt_count: 1,
+            selected_evidence_ids: [evidenceId],
+            evidence_revisions: [
+              {
+                source_type: "conversation_item",
+                source_id: evidenceId,
+                source_hash: "source-hash-1"
+              }
+            ],
+            assertion_text:
+              "The user strongly prefers window seats when flying.",
+            worker_result: {
+              reviewer: label,
+              provider,
+              aiClientInstanceId: `${provider}.default`,
+              transport
+            }
+          }
+        ]);
+      } finally {
+        service.stop();
+      }
+    }
+  );
+
+  it("identifies Antigravity on a terminal review failure", async () => {
     const submit = vi
       .fn()
-      .mockResolvedValue({ proposal: { status: "stored" } });
-    const reviewer = vi.fn().mockResolvedValue({
-      decision: {
-        outcome: "accepted",
-        operation: "store",
-        target_assertion_id: null,
-        selected_evidence_ids: [evidenceId],
-        assertion_text: "The user strongly prefers window seats when flying.",
-        topic_title: "Travel preferences",
-        tags: ["travel"],
-        sensitivity: "normal",
-        confidence: 95,
-        expires_at: null,
-        reason_category: "new_durable_memory",
-        decision_reason: "Supported durable preference."
-      },
-      model: "gpt-5.4-mini",
-      promptTokens: 420,
-      inputTokens: 450,
-      outputTokens: 90,
-      latencyMs: 1_200,
-      attemptIndex: 1
-    });
+      .mockResolvedValue({ proposal: { status: "skipped" } });
     const service = startCuratedMemoryReviewService(client(submit), {
-      workerConfig: serviceConfig(),
-      reviewer
+      workerConfig: {
+        ...serviceConfig(),
+        provider: "antigravity",
+        aiClientInstanceId: "antigravity.default",
+        maxAttempts: 1
+      },
+      reviewer: vi.fn().mockRejectedValue(new Error("Native review failed."))
     });
     try {
-      await expect(service.trigger("test")).resolves.toMatchObject({
-        ran: true,
-        result: { claimed: 1 }
-      });
-      expect(reviewer).toHaveBeenCalledOnce();
-      expect(submit).toHaveBeenCalledWith(
+      await service.trigger("test-failure");
+      expect(submit).toHaveBeenCalledOnce();
+      expect(submit.mock.calls[0]).toMatchObject([
         proposalId,
-        expect.objectContaining({
-          outcome: "accepted",
-          attempt_count: 1,
-          selected_evidence_ids: [evidenceId],
-          evidence_revisions: [
-            {
-              source_type: "conversation_item",
-              source_id: evidenceId,
-              source_hash: "source-hash-1"
-            }
-          ],
-          assertion_text: "The user strongly prefers window seats when flying."
-        })
-      );
+        {
+          outcome: "rejected",
+          decision_reason: "Native review failed.",
+          worker_result: {
+            reviewer: "local_antigravity_cli",
+            provider: "antigravity",
+            aiClientInstanceId: "antigravity.default",
+            transport: "antigravity_cli",
+            terminalFailure: true
+          }
+        }
+      ]);
     } finally {
       service.stop();
     }

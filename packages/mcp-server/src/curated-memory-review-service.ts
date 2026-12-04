@@ -6,8 +6,18 @@ import {
   type CuratedMemoryReviewBundle,
   type CuratedMemoryReviewConfig
 } from "./curated-memory-review-worker.js";
-import { aiClientExecutionIdentity } from "./ai-client-runner.js";
+import {
+  aiClientExecutionIdentity,
+  type AiClientTransport
+} from "./ai-client-runner.js";
 import { resolveLocalMemoryAgentConfig } from "./ai-client-assignment.js";
+
+const localReviewerByTransport = {
+  app_server: "local_codex_app_server",
+  agent_sdk: "local_claude_agent_sdk",
+  pi_rpc: "local_pi_rpc",
+  antigravity_cli: "local_antigravity_cli"
+} satisfies Record<AiClientTransport, string>;
 
 export interface CuratedMemoryReviewServiceHandle {
   stop(): void;
@@ -103,6 +113,17 @@ export const startCuratedMemoryReviewService = (
     lastRunAt = new Date().toISOString();
     try {
       const config = await reviewWorkerConfig(client, fallbackConfig);
+      const identity = aiClientExecutionIdentity(
+        config.provider,
+        config.aiClientInstanceId
+      );
+      const reviewIdentity = {
+        reviewer: localReviewerByTransport[identity.transport],
+        provider: identity.provider,
+        aiClientInstanceId: identity.aiClientInstanceId,
+        transport: identity.transport,
+        promptVersion: CURATED_MEMORY_REVIEW_PROMPT_VERSION
+      };
       const claimed = await client.claimPendingCuratedMemoryReviews({
         limit: batchLimit,
         lease_seconds: Math.min(3600, Math.ceil(config.timeoutMs / 1000) + 60)
@@ -124,19 +145,8 @@ export const startCuratedMemoryReviewService = (
         );
         try {
           const result = await reviewer(bundle, config);
-          const identity = aiClientExecutionIdentity(
-            config.provider,
-            config.aiClientInstanceId
-          );
           const telemetry = {
-            reviewer:
-              identity.provider === "codex"
-                ? "local_codex_app_server"
-                : "local_claude_agent_sdk",
-            provider: identity.provider,
-            aiClientInstanceId: identity.aiClientInstanceId,
-            transport: identity.transport,
-            promptVersion: CURATED_MEMORY_REVIEW_PROMPT_VERSION,
+            ...reviewIdentity,
             model: result.model,
             promptTokens: result.promptTokens,
             inputTokens: result.inputTokens,
@@ -188,10 +198,6 @@ export const startCuratedMemoryReviewService = (
             ) ||
               attemptCount >= config.maxAttempts);
           if (terminal) {
-            const identity = aiClientExecutionIdentity(
-              config.provider,
-              config.aiClientInstanceId
-            );
             await client.submitCuratedMemoryReview(proposalId, {
               outcome: "rejected",
               attempt_count: attemptCount,
@@ -199,14 +205,7 @@ export const startCuratedMemoryReviewService = (
               candidate_assertion_ids: candidateIds,
               decision_reason: message,
               worker_result: {
-                reviewer:
-                  identity.provider === "codex"
-                    ? "local_codex_app_server"
-                    : "local_claude_agent_sdk",
-                provider: identity.provider,
-                aiClientInstanceId: identity.aiClientInstanceId,
-                transport: identity.transport,
-                promptVersion: CURATED_MEMORY_REVIEW_PROMPT_VERSION,
+                ...reviewIdentity,
                 terminalFailure: true
               }
             });

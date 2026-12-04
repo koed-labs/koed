@@ -7,6 +7,9 @@ export type IntegrationMutationCommand =
   | "setup_pi"
   | "repair_pi"
   | "remove_pi"
+  | "setup_antigravity"
+  | "repair_antigravity"
+  | "remove_antigravity"
   | "setup_claude"
   | "repair_claude"
   | "remove_claude";
@@ -50,6 +53,24 @@ export const integrationConsentCopy: Record<
     description:
       "Koed will remove only its package from the active Pi profile and preserve unrelated packages, settings, and provider credentials.",
     confirmLabel: "Remove Pi"
+  },
+  setup_antigravity: {
+    title: "Connect Antigravity?",
+    description:
+      "Koed will capture new Antigravity Conversations from your regular profile. Historical Import brings eligible earlier Conversations into Personal Memory by default.",
+    confirmLabel: "Connect Antigravity"
+  },
+  repair_antigravity: {
+    title: "Repair the Antigravity integration?",
+    description:
+      "Koed will repair its MCP Server and Capture Hooks for Antigravity. A new connection includes Historical Import by default.",
+    confirmLabel: "Repair Antigravity"
+  },
+  remove_antigravity: {
+    title: "Disconnect Antigravity?",
+    description:
+      "Koed will stop Capture and Historical Import from both supported installations and remove only its own integration entries. Existing Memory and Antigravity Conversations are kept.",
+    confirmLabel: "Disconnect Antigravity"
   },
   setup_claude: {
     title: "Set up the Claude Code integration?",

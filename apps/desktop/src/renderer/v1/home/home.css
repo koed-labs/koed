@@ -96,6 +96,9 @@
 .v1-home-keycap[data-client="pi"] {
   --cap: var(--v1-client-pi);
 }
+.v1-home-keycap[data-client="antigravity"] {
+  --cap: var(--v1-client-antigravity);
+}
 .v1-home-keycaps li[data-state="detected"] .v1-home-keycap,
 .v1-home-keycaps li[data-state="unsure"] .v1-home-keycap {
   opacity: 0.45;

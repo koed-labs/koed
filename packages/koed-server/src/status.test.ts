@@ -22,6 +22,7 @@ import {
   inspectAiClientFlowReadiness,
   inspectAiClientInstanceReadiness,
   inspectAiClientReadiness,
+  inspectHistoricalIngestion,
   inspectClaudeCode,
   inspectPi,
   needsAttention,
@@ -32,6 +33,7 @@ import {
   aiClientConnectionRevision,
   grantAiClientConnection,
   readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
   revokeAiClientConnection
 } from "@koed-labs/shared/ai-client-connections";
 import { resolveKoedServerPaths } from "./paths.js";
@@ -58,6 +60,70 @@ const response = (
   }) as Response;
 
 describe("historical activity", () => {
+  it("reports Antigravity App-only progress under the enabled product grant", async () => {
+    const koedHome = tempDir();
+    const now = new Date("2026-08-10T00:00:00.000Z");
+    expect(
+      grantAiClientConnection(koedHome, "antigravity", 0, now, {
+        antigravityUnified: true,
+        historicalImport: true
+      })
+    ).toBe(true);
+    const grant = readAntigravityHistoricalImportConsent(
+      koedHome,
+      "antigravity-app"
+    )!;
+    const state = resolve(
+      koedHome,
+      "state",
+      "antigravity-app-historical-ingestion.json"
+    );
+    writeFileSync(
+      state,
+      JSON.stringify({
+        version: 1,
+        selectionScope: grant.id,
+        selectionFrozen: true,
+        runCompleted: true,
+        selections: [{ candidateId: "app-session", terminalState: "completed" }]
+      })
+    );
+    const status = inspectHistoricalIngestion(
+      { koedHome },
+      {
+        readFileSync,
+        existsSync,
+        now: () => now
+      }
+    );
+    expect(status.antigravity).toBeUndefined();
+    expect(status["antigravity-app"]).toMatchObject({
+      lifecycle: "completed",
+      completed: 1
+    });
+    const app = {
+      id: "app-source",
+      aiClient: "antigravity-app",
+      sourceSessionId: "app-session",
+      rawIngestedRecordCount: 9,
+      embeddedEventCount: 6,
+      embeddingEligibleEventCount: 7
+    };
+    const result = await fetchHistoricalActivity({
+      koedHome,
+      apiUrl: "http://localhost:43300",
+      token: "test",
+      readFile: (file) => readFileSync(file, "utf8"),
+      fetcher: (async (url) =>
+        new URL(String(url)).pathname === "/v1/historical-imports"
+          ? response(true, 200, { runs: [{ id: "app-run" }] })
+          : response(true, 200, { run: { sources: [app] } })) as typeof fetch
+    });
+    expect(result).toEqual({
+      "antigravity-app": { recordsRead: 9, embedded: 6, eligible: 7 }
+    });
+  });
+
   it("sums only selected source records and searchable items across runs", async () => {
     const fetcher = vi.fn(async (url: string | URL | Request) => {
       const path = new URL(String(url)).pathname;
@@ -1484,6 +1550,72 @@ describe("status state aggregation", () => {
       source: "unavailable",
       assignment: null
     });
+  });
+
+  it("keeps CLI Capture separate from a signed-out private Antigravity Memory Model profile", () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const clients = inspectAiClientReadiness({
+      codex: { ...healthy(), configured: true },
+      claudeCode: {
+        ...notConfigured("Claude Code not configured."),
+        configured: false,
+        detected: false
+      },
+      pi: {
+        ...notConfigured("Pi not configured."),
+        configured: false,
+        detected: false
+      },
+      antigravity: {
+        ...healthy(),
+        configured: true,
+        detected: true,
+        details: {
+          captureConnected: true,
+          privateMemoryProfile: "selected",
+          version: "1.5.24"
+        }
+      },
+      codexTranscriptWatcher: healthy(),
+      claudeTranscriptWatcher: notConfigured(
+        "Claude Transcript Watcher not configured."
+      ),
+      mcpServer: healthy(),
+      localAiRuntime: healthy(),
+      capabilityReadModel: {
+        instances: [
+          {
+            instanceId: "antigravity.default",
+            driverId: "antigravity",
+            displayName: "Antigravity CLI"
+          }
+        ],
+        capabilitySnapshots: [
+          {
+            instanceId: "antigravity.default",
+            clientVersion: "1.5.22",
+            authenticationState: "unauthenticated",
+            healthState: "unavailable",
+            models: [],
+            capabilities: { descriptors: {} },
+            observedAt: now,
+            expiresAt: "2026-01-01T00:10:00.000Z"
+          }
+        ]
+      },
+      now
+    });
+    expect(clients.antigravity?.version).toBe("1.5.24");
+    const capabilities = clients.antigravity?.capabilities;
+    expect(
+      capabilities?.find(({ id }) => id === "automatic_capture")?.readiness
+    ).toBe("ready");
+    expect(capabilities?.find(({ id }) => id === "mcp_recall")?.readiness).toBe(
+      "unknown"
+    );
+    expect(
+      capabilities?.find(({ id }) => id === "local_synthesis")?.readiness
+    ).toBe("unauthenticated");
   });
 
   it("reports every AI Client instance without removing provider readiness", async () => {

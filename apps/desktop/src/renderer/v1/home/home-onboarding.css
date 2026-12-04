@@ -1,0 +1,207 @@
+.v1-home-scenes {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.v1-home-scene,
+.v1-home-onboarding {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.v1-home-scene:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.v1-home-onboarding {
+  --v1-home-onboarding-spinner: #f1d870;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-content: safe center;
+  justify-items: center;
+  gap: 13px;
+  margin: 0 24px 32px;
+  padding: 26px;
+  overflow: auto;
+  border: 1px solid var(--v1-border);
+  border-radius: 25px;
+  background: radial-gradient(
+    circle at center,
+    var(--v1-card),
+    var(--v1-bg) 78%
+  );
+  text-align: center;
+}
+
+:root.light .v1-home-onboarding {
+  --v1-home-onboarding-spinner: #72530a;
+}
+
+.v1-home-onboarding .v1-kin-spot {
+  z-index: -1;
+  background: radial-gradient(
+    ellipse 40% 43% at 50% 40%,
+    color-mix(in srgb, var(--spot-light) 10%, transparent),
+    transparent
+  );
+}
+
+.v1-home-onboarding .v1-kin-spot::before,
+.v1-home-onboarding .v1-kin-spot::after {
+  content: none;
+}
+
+.v1-app .v1-home-onboarding-kin {
+  position: relative;
+  isolation: isolate;
+  width: min(78%, 280px);
+  height: auto;
+  margin-bottom: -4px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 16px;
+  background: transparent;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.v1-app .v1-home-onboarding-kin:active {
+  cursor: grabbing;
+}
+
+.v1-home-onboarding-kin .v1-pixelkin {
+  display: block;
+  max-width: 100%;
+  height: auto !important;
+  aspect-ratio: 1;
+}
+
+.v1-home-onboarding-kin::before {
+  position: absolute;
+  z-index: -1;
+  top: auto;
+  right: 10%;
+  bottom: 10%;
+  left: 10%;
+  height: 13%;
+  background: radial-gradient(ellipse, rgb(0 0 0 / 45%), transparent 70%);
+  content: "";
+}
+
+.v1-home-onboarding h1 {
+  margin: 0;
+  font-size: clamp(32px, 4vw, 56px);
+  font-weight: 620;
+  letter-spacing: -0.075em;
+  line-height: 1.03;
+  text-wrap: balance;
+}
+
+.v1-home-onboarding > p {
+  max-width: 35ch;
+  margin: 0;
+  color: var(--v1-fg2);
+  font-size: 15px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.v1-home-onboarding-status {
+  gap: 8px;
+  margin-top: 11px;
+  padding: 6px 11px;
+  border: 1px solid var(--v1-border);
+  border-radius: 20px;
+  background: var(--v1-card);
+  color: var(--v1-fg2);
+  font-size: 11px;
+  text-align: start;
+}
+
+.v1-home-onboarding-status svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--v1-home-onboarding-spinner);
+}
+
+.v1-home-onboarding-actions {
+  --background: var(--v1-card);
+  --primary: var(--v1-btn);
+  --primary-foreground: var(--v1-btn-fg);
+  --ring: var(--v1-accent);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin-top: 11px;
+}
+
+.v1-home-onboarding-actions [data-slot="button"] {
+  color: revert-layer;
+  border-color: revert-layer;
+}
+
+.v1-app .v1-home-onboarding-skip {
+  border-color: transparent;
+  background: transparent;
+  color: var(--v1-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.v1-home-onboarding-actions [role="alert"] {
+  margin: 0;
+  color: var(--v1-heat-4);
+  font-size: 12px;
+}
+
+.v1-home-onboarding[data-outgoing] {
+  z-index: 1;
+  pointer-events: none;
+  animation: v1-home-onboarding-exit 240ms ease-out both;
+}
+
+.v1-home-scene[data-entering] {
+  animation: v1-home-onboarding-enter 320ms ease-out both;
+}
+
+[data-home-tour="1"].v1-home-tour {
+  animation: v1-home-onboarding-enter 150ms ease-out both;
+}
+
+@keyframes v1-home-onboarding-exit {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes v1-home-onboarding-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 780px) {
+  .v1-home-onboarding {
+    margin-inline: 14px;
+  }
+
+  .v1-app .v1-home-onboarding-kin {
+    width: min(67%, 210px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v1-home-onboarding-status svg,
+  .v1-home-onboarding[data-outgoing],
+  .v1-home-scene[data-entering],
+  [data-home-tour="1"].v1-home-tour {
+    animation: none;
+  }
+}

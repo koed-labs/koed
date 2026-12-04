@@ -15,7 +15,10 @@ import {
   memoryAnswerTaskResponseSchema,
   memoryAnswerTaskHeartbeatResponseSchema,
   type AcceptMemoryAnswerTaskInput,
+  type AiClientSourceKind,
   type AiClientModelCapability,
+  type SupportedMemoryModelDriverId,
+  isSupportedMemoryModelDriverId,
   type ClaimMemoryAnswerTaskInput,
   type CompleteMemoryAnswerTaskInput,
   type FailMemoryAnswerTaskInput,
@@ -288,7 +291,7 @@ export const workerOverridesFromLocalMemorySetting = (
   setting: LocalMemoryAgentSettingRecord | undefined
 ):
   | {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId: string;
       model: string;
       reasoningEffort: string;
@@ -297,9 +300,7 @@ export const workerOverridesFromLocalMemorySetting = (
     }
   | undefined =>
   setting
-    ? setting.provider === "codex" ||
-      setting.provider === "claude" ||
-      setting.provider === "pi"
+    ? isSupportedMemoryModelDriverId(setting.provider)
       ? {
           provider: setting.provider,
           aiClientInstanceId: setting.aiClientInstanceId,
@@ -605,6 +606,7 @@ export class MemoryApiClient {
       projectId?: string;
       threadId?: string;
       sessionId?: string;
+      includeCaptureBoundary?: boolean;
     },
     options?: { signal?: AbortSignal; runtimeAuthorization?: string }
   ): Promise<Record<string, unknown>> {
@@ -612,6 +614,7 @@ export class MemoryApiClient {
     if (input.projectId) params.set("projectId", input.projectId);
     if (input.threadId) params.set("threadId", input.threadId);
     if (input.sessionId) params.set("sessionId", input.sessionId);
+    if (input.includeCaptureBoundary) params.set("includeCaptureBoundary", "1");
     return this.request(
       "GET",
       `/v1/capture-policy/effective?${params.toString()}`,
@@ -634,9 +637,10 @@ export class MemoryApiClient {
 
   async lookupConversationSourceArtifact(
     input: {
-      sourceKind: "codex" | "claude-code" | "pi";
+      sourceKind: AiClientSourceKind;
       externalSessionId: string;
       sourceComponentId?: string;
+      earliestJournalStart?: boolean;
     },
     options?: { signal?: AbortSignal; runtimeAuthorization?: string }
   ): Promise<Record<string, unknown>> {
@@ -645,6 +649,8 @@ export class MemoryApiClient {
       external_session_id: input.externalSessionId,
       source_component_id: input.sourceComponentId ?? "main"
     });
+    if (input.earliestJournalStart)
+      params.set("earliest_journal_start", "true");
     return this.request(
       "GET",
       `/v1/conversation-source-artifacts/lookup?${params.toString()}`,
@@ -830,6 +836,7 @@ export class MemoryApiClient {
     projectId?: string;
     threadId?: string;
     sessionId?: string;
+    requireUniformProjectCapture?: "1";
   }): Promise<Record<string, unknown>> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(input)) {
@@ -1408,6 +1415,10 @@ export class MemoryApiClient {
       },
       { authorization }
     );
+  }
+
+  async teamContexts(signal?: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/team-context", undefined, { signal });
   }
 
   async teamWorkspaceContexts(

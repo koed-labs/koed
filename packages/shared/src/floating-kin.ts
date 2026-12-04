@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-const client = z.enum(["codex", "claude-code", "pi"]);
+const synthesisClient = z.enum([
+  "codex",
+  "claude-code",
+  "pi",
+  "antigravity-cli"
+]);
+const capturedClient = synthesisClient.or(z.literal("antigravity-app"));
 const capturedAt = z.string().datetime({ offset: true });
 const sessionId = z.string().uuid();
 const projectId = z.string().min(1).max(2048);
@@ -9,7 +15,7 @@ const conversation = z
   .object({
     sessionId,
     projectId: projectId.nullable(),
-    client,
+    client: capturedClient,
     lastActivityAt: capturedAt,
     workingUntil: capturedAt.optional(),
     // Best guess from captured items: "active" while a turn looks underway,
@@ -102,7 +108,7 @@ const floatingKinAnsweredSummarySchema = z.strictObject({
   asOf: capturedAt,
   truncated: z.boolean(),
   sources: z.array(source).min(1).max(64),
-  client,
+  client: synthesisClient,
   model: z.string().min(1).max(256),
   effort: z.string().min(1).max(256).nullable()
 });

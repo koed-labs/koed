@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   normalizeRecordedProjectDirectory,
+  antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter,
   personalFolderObservationSchema,
   repositoryIdentitySchema,
   type PersonalFolderObservation
@@ -128,7 +130,13 @@ export const observeCaptureFolder = async (
 const sourceFolderSchema = z
   .object({
     version: z.literal(1),
-    sourceKind: z.enum(["codex", "claude-code", "pi"]),
+    sourceKind: z.enum([
+      "codex",
+      "claude-code",
+      "pi",
+      antigravityCliSourceAdapter.sourceKind,
+      antigravityAppSourceAdapter.sourceKind
+    ]),
     externalSessionId: z.string().min(1).max(1024),
     original: personalFolderObservationSchema.nullable(),
     originalRepository: repositoryIdentitySchema.nullable().optional(),

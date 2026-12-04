@@ -87,6 +87,10 @@ export default defineConfig({
         replacement: `${root}packages/mcp-server/src/pi-session-parser.ts`
       },
       {
+        find: "@koed-labs/mcp-server/antigravity-transcript-adapter",
+        replacement: `${root}packages/mcp-server/src/antigravity-transcript-adapter.ts`
+      },
+      {
         find: "@koed-labs/mcp-server/managed-conversation-command-types",
         replacement: `${root}packages/mcp-server/src/managed-conversation-command-types.ts`
       },

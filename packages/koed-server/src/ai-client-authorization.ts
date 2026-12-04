@@ -5,6 +5,10 @@ import {
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
 import type { collectKoedServerStatus } from "./status.js";
+import {
+  checkAntigravityIntegration,
+  checkAntigravityProductIntegration
+} from "./antigravity-integration.js";
 
 // Only these two operations change whether Koed reads an AI Client's
 // conversations. Setup connects a client only after it was verified for this
@@ -15,7 +19,9 @@ import type { collectKoedServerStatus } from "./status.js";
 const clientNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
-  pi: "Pi"
+  pi: "Pi",
+  antigravity: "Antigravity",
+  "antigravity-app": "Antigravity App"
 };
 
 interface OperationResult {
@@ -49,12 +55,16 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   client,
   koedHome,
   run,
-  verify
+  verify,
+  historicalImport,
+  antigravityUnified
 }: {
   client: AiClientConnectionId;
   koedHome: string;
   run: () => Promise<R>;
   verify: (koedHome: string) => Promise<boolean>;
+  historicalImport?: true;
+  antigravityUnified?: true;
 }): Promise<R> => {
   const name = clientNames[client];
   const revision = noteAiClientConnectionRevision(koedHome, client);
@@ -78,7 +88,11 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
     );
   let granted = false;
   try {
-    granted = grantAiClientConnection(koedHome, client, revision);
+    granted = grantAiClientConnection(koedHome, client, revision, undefined, {
+      historicalImport:
+        historicalImport ?? (antigravityUnified ? "default" : undefined),
+      antigravityUnified
+    });
   } catch (error) {
     return failed(
       result,
@@ -96,15 +110,17 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
 export const disconnectAiClientThenRemove = <R extends OperationResult>({
   client,
   koedHome,
-  remove
+  remove,
+  antigravityUnified
 }: {
   client: AiClientConnectionId;
   koedHome: string;
   remove: () => R;
+  antigravityUnified?: true;
 }): R => {
   let revocationError: string | null = null;
   try {
-    revokeAiClientConnection(koedHome, client);
+    revokeAiClientConnection(koedHome, client, { antigravityUnified });
   } catch (error) {
     revocationError = error instanceof Error ? error.message : String(error);
   }
@@ -127,6 +143,10 @@ export const verifyAiClientIntegration = async (
   collectStatus: typeof collectKoedServerStatus,
   dependencies: Parameters<typeof collectKoedServerStatus>[1] = {}
 ): Promise<boolean> => {
+  if (client === "antigravity")
+    return checkAntigravityProductIntegration(koedHome, environment).ok;
+  if (client === "antigravity-app")
+    return checkAntigravityIntegration(koedHome, "app").ok;
   const status = await collectStatus(
     { ...environment, KOED_HOME: koedHome },
     { ...dependencies, revokeAiClientConnection: () => false }

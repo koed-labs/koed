@@ -22,6 +22,11 @@ Once the dot goes, the capture age takes its place. When capture can't tell,
 the chip shows the age too, which doesn't mean the Conversation is idle or
 finished.
 
+Antigravity App and CLI show captured activity separately. They do not show a
+working dot based on messages that are only captured after the native turn.
+Previews and summaries use authorized, projected messages; the native turn
+completion marker is not summary content.
+
 Inside Koed, the Chief of Staff takes the logo's place on the Home button at
 the top of the left rail. The live Conversation chips sit directly below it,
 including when the Projects and Anchors sidebar is collapsed. The floating
@@ -114,8 +119,8 @@ model, and reasoning effort when available.
    synthesis.
 4. The runtime passes the evidence as data to a short, separate synthesis task
    using the explicit Memory Answer assignment. The selected AI Client can
-   differ from the AI Client shown in the captured activity. Codex and Pi can
-   synthesize; there is no fallback. The assignment needs a current capability
+   differ from the AI Client shown in the captured activity. Codex, Pi and
+   Antigravity CLI can synthesize; there is no fallback. The assignment needs a current capability
    snapshot for the configured executable and profile. Review it under
    **Settings → AI models**.
 
@@ -132,6 +137,11 @@ model, and reasoning effort when available.
    profile, but the existing Memory Answer assignment screen may still report
    a Keychain-only profile as signed out when saving a new assignment. An
    existing working assignment needs no additional setup.
+
+   Antigravity CLI uses the same isolated Memory Model runner as Memory Answer,
+   with no retrieval or action tools for this task. A customized native CLI can
+   use its separately signed-in Memory Model profile. Antigravity App can
+   supply captured messages but does not run synthesis.
 
    Claude Code Conversations still appear in Floating Kin, but Claude Code is
    unavailable for Kin synthesis. The supported Claude Agent SDK cannot prove

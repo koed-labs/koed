@@ -4,13 +4,17 @@ import { withCliService } from "./cli-service-loader.js";
 
 export type IntegrationOperation = "setup" | "check" | "repair" | "remove";
 export interface IntegrationOptions {
-  client: "core" | "codex" | "claude" | "pi";
+  client: "core" | "codex" | "claude" | "pi" | "antigravity";
   json?: boolean;
   withMemoryGuidance?: boolean;
   withoutMemoryGuidance?: boolean;
   deferredRecall?: boolean;
   blockingRecall?: boolean;
   backgroundRecall?: boolean;
+  importHistory?: boolean;
+  withoutHistory?: boolean;
+  memoryModelProfile?: boolean;
+  withoutMemoryModelProfile?: boolean;
   capabilitiesRefreshedSince?: string;
   includeStatus?: boolean;
 }
@@ -33,8 +37,8 @@ export const registerIntegrationCommands = (
     group.action(() => group.outputHelp());
     const clients: IntegrationOptions["client"][] =
       operation === "setup"
-        ? ["core", "codex", "claude", "pi"]
-        : ["codex", "claude", "pi"];
+        ? ["core", "codex", "claude", "pi", "antigravity"]
+        : ["codex", "claude", "pi", "antigravity"];
     for (const client of clients) {
       const command = group
         .command(client)
@@ -67,6 +71,16 @@ export const registerIntegrationCommands = (
           "--background-recall",
           "Opt in to 500 ms background recall for main-Conversation MCP calls"
         );
+      if (operation === "setup" && client === "antigravity")
+        command
+          .option(
+            "--import-history",
+            "Authorize import of eligible earlier Conversations"
+          )
+          .option(
+            "--without-history",
+            "Keep Historical Import off or withdraw existing permission"
+          );
       if (operation === "check")
         command
           .option(
@@ -76,6 +90,16 @@ export const registerIntegrationCommands = (
           .option(
             "--include-status",
             "Include complete service status in the result"
+          );
+      if (operation === "setup" && client === "antigravity")
+        command
+          .option(
+            "--memory-model-profile",
+            "Use a private Antigravity profile for Koed Memory Models"
+          )
+          .option(
+            "--without-memory-model-profile",
+            "Stop using the private Memory Model profile without deleting it"
           );
       command.action(async (options: Omit<IntegrationOptions, "client">) => {
         complete(
