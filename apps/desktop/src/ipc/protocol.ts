@@ -105,6 +105,7 @@ export {
 export const setupCommandChannel = "koed:setup:command";
 export const setupProgressEventChannel = "koed:setup:progress";
 export const desktopStatusChangedChannel = "koed:status:changed";
+export const desktopRendererProbeChannel = "koed:desktop:renderer-probe";
 
 export const presentationPreferencesGetChannel =
   "koed:presentation-preferences:get";

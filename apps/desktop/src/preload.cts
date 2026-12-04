@@ -42,11 +42,19 @@ import {
   launchAtStartupGetChannel,
   launchAtStartupSetChannel,
   desktopStatusChangedChannel,
+  desktopRendererProbeChannel,
   setupCommandChannel,
   setupProgressEventChannel,
   themePreferenceGetChannel,
   themePreferenceSetChannel
 } from "./ipc/protocol.js";
+
+// The preload can respond while the page still loads its resources.
+ipcRenderer.on(desktopRendererProbeChannel, ({ ports }) => {
+  const port = ports[0];
+  port?.postMessage(null);
+  port?.close();
+});
 
 const invokeChannel = "koed:invoke";
 const collaborationCommandChannel = "koed:collaboration:command";

@@ -45,13 +45,25 @@ export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
     ...createKinSurfacePreloadApi(ipc),
     setShellVisible: (visible) => ipc.send(channels.setShellVisible, visible),
     onOpenAiModels(listener) {
-      const receive = () => listener();
+      const receive = (_event: unknown, id: unknown) => {
+        if (typeof id === "number" && Number.isSafeInteger(id)) {
+          listener(() => ipc.send(channels.acknowledgeNavigation, id));
+        }
+      };
       ipc.on(channels.showAiModels, receive);
       return () => ipc.removeListener(channels.showAiModels, receive);
     },
     onOpenConversation(listener) {
-      const receive = (_event: unknown, sessionId: unknown) => {
-        if (typeof sessionId === "string") listener(sessionId);
+      const receive = (_event: unknown, sessionId: unknown, id: unknown) => {
+        if (
+          typeof sessionId === "string" &&
+          typeof id === "number" &&
+          Number.isSafeInteger(id)
+        ) {
+          listener(sessionId, () =>
+            ipc.send(channels.acknowledgeNavigation, id)
+          );
+        }
       };
       ipc.on(channels.showConversation, receive);
       return () => ipc.removeListener(channels.showConversation, receive);
