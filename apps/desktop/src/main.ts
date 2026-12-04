@@ -412,6 +412,11 @@ const createWindow = async () => {
     }
   });
   window.once("ready-to-show", () => window.show());
+  window.on("close", (event) => {
+    if (quitting || !desktopMenuBar || window.webContents.isCrashed()) return;
+    event.preventDefault();
+    window.hide();
+  });
   window.webContents.on("render-process-gone", () => {
     if (window === mainWindow) clearKinRenderer();
   });
@@ -441,7 +446,12 @@ const showDesktopWindow = createDesktopWindowActivator({
     if (process.platform === "darwin") await app.dock?.show();
   },
   createWindow,
-  getWindow: () => (quitting ? null : mainWindow),
+  getWindow: () => {
+    if (quitting || !mainWindow || mainWindow.isDestroyed()) return null;
+    if (!mainWindow.webContents.isCrashed()) return mainWindow;
+    mainWindow.destroy();
+    return null;
+  },
   waitForBootstrap: async () => {
     await bootstrapPromise;
   }
@@ -1163,7 +1173,7 @@ app.on("activate", () => {
   const activation = consumeDesktopActivation(backgroundLaunchPending);
   backgroundLaunchPending = activation.backgroundLaunchPending;
   if (!activation.openWindow) return;
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) {
     void showDesktopWindow();
   }
 });
