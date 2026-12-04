@@ -588,6 +588,40 @@ describe("Memory Answer task acceptance of pinned Personal selections", () => {
     }
   );
 
+  it("rejects a selection pinned without a repository whose input carries one", async () => {
+    const f = fixture();
+    const payload = pinned(targets.project);
+    const response = await f.request(
+      "/v1/memory/answer-tasks",
+      {
+        ...payload,
+        request: {
+          ...payload.request,
+          input: {
+            ...payload.request.input,
+            repository_context: {
+              kind: "portable_repository",
+              key: "gr_x",
+              root: "/work",
+              branch: null,
+              reason: "origin",
+              checkoutId: null,
+              originatingDeviceId: "device-1",
+              selectedRemote: "origin",
+              anchorDisplay: "example.test/repo"
+            }
+          }
+        }
+      },
+      "Bearer personal"
+    );
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json().message).toContain(
+      "cannot have a repository or Team Workspace context"
+    );
+    expect(f.repo.acceptMemoryAnswerTask).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["no selection", undefined],
     ["a selection of an unknown version", { version: 2 }]
