@@ -153,6 +153,8 @@ never a hook-provided path or the full internal transcript. It verifies the
 observed bytes, processes queued turns in native order within a Conversation,
 and uses a signed successor across unobserved gaps rather than filling them
 with an authorization from a later turn.
+The watcher scans the full signal queue for the oldest turn in each
+Conversation before applying its per-pass limit on Conversations.
 
 The App shares the CLI's bounded range reader, Capture Policy checks,
 signed journal, Projection and Pause handling. A multi-Folder source keeps

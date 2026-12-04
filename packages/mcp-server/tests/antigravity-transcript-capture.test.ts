@@ -15,6 +15,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  opendir,
   readFile,
   realpath,
   rm,
@@ -1327,6 +1328,62 @@ describe.skipIf(process.platform === "win32")(
           }
         }, surface)
     );
+
+    it("captures the oldest turn even when its signal is past the first 256 queue entries", () =>
+      fixture(async ({ file, home, koedHome, cwd, client, retained }) => {
+        const first = line({ index: 0, seconds: 1, text: "older queued turn" });
+        const later = line({ index: 1, seconds: 2, text: "later queued turn" });
+        await writeFile(file, first + later);
+        const directory = path.join(
+          koedHome,
+          "runtime",
+          "antigravity-app-capture"
+        );
+        await mkdir(directory, { recursive: true });
+        const signal = {
+          scopeVersion: 1,
+          sessionId: externalSessionId,
+          cwd,
+          revision: 1,
+          turn: await observeTurn(file)
+        };
+        for (let index = 0; index < 257; index++)
+          await writeFile(
+            path.join(directory, `${randomUUID()}.json`),
+            JSON.stringify(signal)
+          );
+        // Replace the last entry in the filesystem's order without changing the listing.
+        let last: string | undefined;
+        for await (const entry of await opendir(directory)) last = entry.name;
+        await writeFile(
+          path.join(directory, last!),
+          JSON.stringify({
+            ...signal,
+            turn: await observeTurn(file, Buffer.byteLength(first))
+          })
+        );
+        const onError = vi.fn();
+        const watcher = await startAntigravityTranscriptWatcher({
+          client: client as unknown as MemoryApiClient,
+          executablePath: "/unused/app",
+          koedHome,
+          home,
+          env: {},
+          surface: "app",
+          readConsent: () => ({ revision: 1, updatedAt: consentAt }),
+          onError
+        });
+        try {
+          await watcher.scanNow();
+          expect(retained()).toBe(first);
+          for (let iteration = 0; iteration < 4; iteration++)
+            await watcher.scanNow();
+          expect(retained()).toBe(first + later);
+          expect(onError).not.toHaveBeenCalled();
+        } finally {
+          await watcher.stop();
+        }
+      }, "app"));
 
     it("keeps recent unassociated CLI signals but retires stale ones after native discovery", () =>
       fixture(async ({ home, koedHome, cwd, file, client }) => {

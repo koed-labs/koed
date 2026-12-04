@@ -320,10 +320,11 @@ export const listAntigravityCaptureSignals = async (
   try {
     const entries = await opendir(directory);
     const files: string[] = [];
+    // Directory order does not follow transcript order. The watcher needs the
+    // full listing to find the oldest queued turn before limiting Capture work.
     for await (const entry of entries) {
       if (!entry.isFile() || !signalName.test(entry.name)) continue;
       files.push(path.join(directory, entry.name));
-      if (files.length >= 256) break;
     }
     return files;
   } catch (error) {
