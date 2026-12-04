@@ -18,6 +18,7 @@ import {
 import {
   checkAntigravityIntegration,
   discoverConnectedAntigravityInstallations,
+  inspectAntigravityInstallation,
   readAntigravityCaptureRegistration,
   removeAntigravity,
   setupAntigravity,
@@ -76,6 +77,15 @@ const profileFixture = async (
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "Antigravity integration",
   () => {
+    it("reads the selected CLI version before connecting", () =>
+      profileFixture(async ({ env, koedHome }) => {
+        expect(inspectAntigravityInstallation(env)).toEqual({
+          detected: true,
+          version: "1.5.21"
+        });
+        expect(readAntigravityCaptureRegistration(koedHome)).toBeNull();
+      }));
+
     it("withdraws earlier App-only Historical Import without changing live Capture", () =>
       profileFixture(async ({ koedHome }) => {
         expect(
@@ -231,6 +241,88 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         );
         expect(await readFile(mcpPath, "utf8")).toBe(existing);
         expect(readAntigravityCaptureRegistration(koedHome)).toBeNull();
+      }));
+
+    it.each(["cli", "app"] as const)(
+      "reinstalls the %s after losing its receipt and moving the runtime",
+      (surface) =>
+        profileFixture(async ({ env, koedHome, hooksPath, mcpPath }) => {
+          const config = {
+            ...env,
+            KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE
+          };
+          const oldRoot = env.KOED_REPO_ROOT!;
+          const newRoot = path.join(path.dirname(oldRoot), "New Koed source");
+          const oldDist = path.join(oldRoot, "packages", "mcp-server", "dist");
+          const newDist = path.join(newRoot, "packages", "mcp-server", "dist");
+          await mkdir(newDist, { recursive: true });
+          await writeFile(path.join(newDist, "cli.js"), "");
+          await writeFile(path.join(newDist, "capture-hook.js"), "");
+          const userHooks = { Stop: [{ command: "user-hook", timeout: 4 }] };
+          const userServer = { command: "user-server" };
+          await writeFile(hooksPath, JSON.stringify({ user: userHooks }));
+          await writeFile(
+            mcpPath,
+            JSON.stringify({ mcpServers: { user: userServer } })
+          );
+          expect(
+            await setupAntigravity(config, undefined, surface)
+          ).toMatchObject({ ok: true });
+          await rm(
+            path.join(koedHome, "config", "antigravity-" + surface + ".json")
+          );
+          await rm(oldDist, { recursive: true });
+
+          const reinstalled = { ...config, KOED_REPO_ROOT: newRoot };
+          expect(
+            await setupAntigravity(reinstalled, undefined, surface)
+          ).toMatchObject({ ok: true });
+          expect(
+            readAntigravityCaptureRegistration(koedHome, surface)
+          ).toMatchObject({
+            hook: path.join(newDist, "capture-hook.js"),
+            mcp: path.join(newDist, "cli.js")
+          });
+          expect(
+            await setupAntigravity(reinstalled, undefined, surface)
+          ).toMatchObject({ ok: true });
+          expect(removeAntigravity(koedHome, surface).ok).toBe(true);
+          expect(JSON.parse(await readFile(hooksPath, "utf8"))).toEqual({
+            user: userHooks
+          });
+          expect(JSON.parse(await readFile(mcpPath, "utf8"))).toEqual({
+            mcpServers: { user: userServer }
+          });
+        })
+    );
+
+    it("preserves generated entries for another Koed home", () =>
+      profileFixture(async ({ env, koedHome, hooksPath, mcpPath }) => {
+        expect(await setupAntigravity(env)).toMatchObject({ ok: true });
+        const hooks = await readFile(hooksPath, "utf8");
+        const mcp = await readFile(mcpPath, "utf8");
+        await expect(
+          setupAntigravity({ ...env, KOED_HOME: koedHome + "-other" })
+        ).rejects.toThrow("entry this installation does not own");
+        expect(await readFile(hooksPath, "utf8")).toBe(hooks);
+        expect(await readFile(mcpPath, "utf8")).toBe(mcp);
+      }));
+
+    it("preserves a custom command added to the Koed hook entry", () =>
+      profileFixture(async ({ env, hooksPath, mcpPath }) => {
+        expect(await setupAntigravity(env)).toMatchObject({ ok: true });
+        const hooks = JSON.parse(await readFile(hooksPath, "utf8")) as {
+          koed: { Stop: Array<{ command: string; timeout: number }> };
+        };
+        hooks.koed.Stop.push({ command: "user-hook", timeout: 2 });
+        const customized = JSON.stringify(hooks);
+        const mcp = await readFile(mcpPath, "utf8");
+        await writeFile(hooksPath, customized);
+        await expect(setupAntigravity(env)).rejects.toThrow(
+          "entry this installation does not own"
+        );
+        expect(await readFile(hooksPath, "utf8")).toBe(customized);
+        expect(await readFile(mcpPath, "utf8")).toBe(mcp);
       }));
 
     it("configures the App independently and preserves the other connected surface", () =>

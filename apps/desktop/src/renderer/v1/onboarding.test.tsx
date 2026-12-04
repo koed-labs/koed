@@ -53,12 +53,19 @@ function serverStatus(
     codex: { configured: ready.includes("codex") },
     claudeCode: { configured: ready.includes("claude") },
     pi: { configured: ready.includes("pi") },
-    antigravity: { configured: ready.includes("antigravity") },
+    antigravity: {
+      configured: ready.includes("antigravity"),
+      detected: installed.includes("antigravity"),
+      details: { version: installed.includes("antigravity") ? "1.5.23" : null }
+    },
     antigravityApp: {
       configured: ready.includes("antigravity-app"),
       detected: installed.includes("antigravity-app"),
       state: ready.includes("antigravity-app") ? "healthy" : "not_configured",
-      details: { captureConnected: ready.includes("antigravity-app") }
+      details: {
+        captureConnected: ready.includes("antigravity-app"),
+        version: installed.includes("antigravity-app") ? "2.28.0" : null
+      }
     },
     aiClients: Object.fromEntries(
       ["codex", "claude", "pi", "antigravity"].map((id) => [
@@ -246,6 +253,14 @@ describe("desktop onboarding", () => {
       expect(button, text).toBeTruthy();
       await act(async () => button!.click());
     };
+    const select = async (field: string, label: string) => {
+      await click(field);
+      const option = [
+        ...container.querySelectorAll<HTMLElement>('[role="option"]')
+      ].find((option) => option.textContent === label);
+      expect(option, label).toBeDefined();
+      await act(async () => option!.click());
+    };
     const emit = async (snapshot: DesktopSetupSnapshot) => {
       await act(async () => {
         for (const listener of listeners) listener(snapshot);
@@ -257,6 +272,7 @@ describe("desktop onboarding", () => {
       writeText,
       statusStore,
       click,
+      select,
       emit,
       saveAgent,
       saveDraft,
@@ -344,6 +360,10 @@ describe("desktop onboarding", () => {
     });
     await click("Next");
     expect(
+      container.querySelector('[data-provider="antigravity"] small')
+        ?.textContent
+    ).toBe("v2.28.0");
+    expect(
       container.querySelector<HTMLInputElement>(
         '[aria-label="Enable Antigravity"]'
       )?.checked
@@ -358,6 +378,19 @@ describe("desktop onboarding", () => {
     expect(text()).toContain("Everyone’s connected.");
   });
 
+  it("shows one current Antigravity version when both installations are detected", async () => {
+    const { click } = await render({
+      status: serverStatus(["antigravity", "antigravity-app"])
+    });
+    await click("Next");
+    const labels = container.querySelectorAll(
+      '[data-provider="antigravity"] small'
+    );
+    expect(Array.from(labels, (label) => label.textContent)).toEqual([
+      "v1.5.23"
+    ]);
+  });
+
   it("connects an independently installed Antigravity CLI only on confirmation", async () => {
     const memory = memoryModelFixture(() => ["antigravity"]);
     const { click, invoke } = await render({
@@ -365,6 +398,10 @@ describe("desktop onboarding", () => {
       memoryApi: memory
     });
     await click("Next");
+    expect(
+      container.querySelector('[data-provider="antigravity"] small')
+        ?.textContent
+    ).toBe("v1.5.23");
     expect(
       container.querySelector(
         '[data-provider="antigravity"] svg[viewBox="0 0 16 16"] path[d]'
@@ -383,8 +420,15 @@ describe("desktop onboarding", () => {
       operatorConsented: true
     });
     await click("Continue");
-    expect(text()).toContain("Gemini 4 Hydrogen (Low)");
-    expect(container.querySelector('[aria-label="Reasoning"]')).toBeNull();
+    expect(text()).toContain("Gemini 4 Hydrogen");
+    expect(
+      container.querySelector('[aria-label="Reasoning"]')?.textContent
+    ).toBe("Low");
+    await click("Save and continue");
+    expect(text()).toContain("You’re all set.");
+    expect(document.body.textContent).not.toContain(
+      "Sign in to use your Antigravity model"
+    );
   });
   it("uses byte progress and ignores out-of-order and retired run events", async () => {
     const { emit } = await render({ snapshot: setupSnapshot("ready") });
@@ -891,36 +935,108 @@ describe("desktop onboarding", () => {
       expect.objectContaining({ name: "Koed" })
     );
   });
-  it("offers private Antigravity sign-in without blocking onboarding and reloads the model catalog after sign-in", async () => {
-    let authenticated = false;
-    const nativeLogin = "agy auth login";
-    const memoryApi = memoryModelFixture(() =>
-      authenticated ? ["antigravity"] : []
+  it.each([true, "signed_out"] as const)(
+    "asks for Antigravity sign-in when the initial private profile requirement is %s",
+    async (profileRequirement) => {
+      let authenticated = false;
+      const nativeLogin = "agy auth login";
+      const memoryApi = memoryModelFixture(
+        () => ["antigravity"],
+        () => !authenticated && profileRequirement
+      );
+      const save = vi.spyOn(memoryApi, "setMemoryModel");
+      const { click, select, invoke, writeText } = await render({
+        draft: { version: 2, step: "memory-model", selected: ["antigravity"] },
+        status: serverStatus(["antigravity"], ["antigravity"]),
+        memoryApi,
+        antigravityProfileLoginCommand: nativeLogin
+      });
+      expect(text()).toContain("Gemini 4 Hydrogen");
+      expect(text()).not.toContain("Set up private Antigravity profile");
+      await select("Model", "Orchestrator (Carbon)");
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("Default");
+      await select("Model", "Gemini 4 Hydrogen");
+      await select("Reasoning", "High");
+      await click("Save and continue");
+      expect(document.body.textContent).toContain(
+        "Sign in to use your Antigravity model"
+      );
+      await click("Cancel", document.body);
+      expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+        "enable_antigravity_memory_profile"
+      );
+      expect(save).not.toHaveBeenCalled();
+      await click("Save and continue");
+      const dialog = document.body.querySelector('[role="dialog"]')!;
+      await click("Set up private profile", document.body);
+      expect(invoke).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
+        operatorConsented: true
+      });
+      expect(document.body.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(dialog.textContent).toContain(nativeLogin);
+      expect(dialog.textContent).not.toContain("Terminal command");
+      await click("Copy sign-in command", dialog);
+      expect(writeText).toHaveBeenCalledWith(nativeLogin);
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Sign-in command copied."
+      );
+      await click("Check Antigravity", dialog);
+      expect(dialog.textContent).toContain("Sign in from your terminal.");
+      expect(document.body.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(save).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("High");
+      await click("Cancel", dialog);
+      await click("Save and continue");
+      const resumed = document.body.querySelector('[role="dialog"]')!;
+      expect(resumed.textContent).toContain(nativeLogin);
+      expect(
+        invoke.mock.calls.filter(
+          ([name]) => name === "enable_antigravity_memory_profile"
+        )
+      ).toHaveLength(1);
+      authenticated = true;
+      await click("Check Antigravity", resumed);
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "antigravity",
+          model: "gemini-4-hydrogen-high",
+          reasoning_effort: "none"
+        })
+      );
+      expect(text()).toContain("You’re all set.");
+    }
+  );
+
+  it("can select Antigravity then save a different AI Client without setting up a profile", async () => {
+    const memoryApi = memoryModelFixture(
+      () => ["codex", "antigravity"],
+      () => true
     );
-    const { click, invoke, writeText } = await render({
-      draft: { version: 2, step: "memory-model", selected: ["antigravity"] },
-      status: serverStatus(["antigravity"], ["antigravity"]),
-      memoryApi,
-      antigravityProfileLoginCommand: nativeLogin,
-      onAntigravityProfileCheck: () => {
-        authenticated = true;
-      }
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select, invoke } = await render({
+      draft: {
+        version: 2,
+        step: "memory-model",
+        selected: ["codex", "antigravity"]
+      },
+      status: serverStatus(["codex", "antigravity"], ["codex", "antigravity"]),
+      memoryApi
     });
-    expect(text()).toContain("Set up later");
-    await click("Set up private Antigravity profile");
+    await select("AI Client", "Antigravity");
+    expect(text()).toContain("Gemini 4 Hydrogen");
+    await select("AI Client", "Codex");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "codex" })
+    );
     expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
       "enable_antigravity_memory_profile"
     );
-    await click("Use private profile", document.body);
-    expect(invoke).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
-      operatorConsented: true
-    });
-    await click("Copy Antigravity login command");
-    expect(writeText).toHaveBeenCalledWith(nativeLogin);
-    await click("Check Antigravity");
-    expect(
-      container.querySelector('[aria-label="AI Client"]')?.textContent
-    ).toBe("Antigravity");
+    expect(text()).toContain("You’re all set.");
   });
 
   it("saves a connected client for all four memory tasks before advancing, even with an incomplete Pi default", async () => {

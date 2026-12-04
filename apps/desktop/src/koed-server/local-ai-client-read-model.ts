@@ -90,6 +90,17 @@ const readSnapshots = (value: unknown) =>
           );
         const descriptors = objectValue(capabilities?.descriptors);
         const synthesis = objectValue(descriptors?.local_synthesis);
+        const synthesisDiagnostics = synthesis?.diagnostics;
+        const requiresAntigravityPrivateProfile =
+          Array.isArray(synthesisDiagnostics) &&
+          synthesisDiagnostics.some((item) => {
+            const code = objectValue(item)?.code;
+            return (
+              code === "antigravity_profile_customized" ||
+              code === "antigravity_private_profile_required" ||
+              code === "antigravity_private_profile_sign_in_required"
+            );
+          });
         const managedDescriptor = (id: string) =>
           objectValue(descriptors?.[id]);
         const managedStart = managedDescriptor("managed_conversation_start");
@@ -104,6 +115,9 @@ const readSnapshots = (value: unknown) =>
             healthState: readHealth(item.healthState),
             models: readModels(item.models),
             ...(modelCatalogPartial ? { modelCatalogPartial } : {}),
+            ...(requiresAntigravityPrivateProfile
+              ? { requiresAntigravityPrivateProfile }
+              : {}),
             localSynthesis: {
               support: readSupport(synthesis?.support),
               readiness: readReadiness(synthesis?.readiness)

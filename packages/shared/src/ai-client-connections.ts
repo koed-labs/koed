@@ -42,6 +42,7 @@ export interface AiClientConnectionEntry {
   updatedAt: string;
   liveCaptureRevision?: number;
   historicalImport?: { id: string; grantedAt: string };
+  historicalImportDisabled?: true;
   antigravityUnified?: true;
 }
 
@@ -105,6 +106,11 @@ const parseEntry = (
           ? { liveCaptureRevision: entry.liveCaptureRevision }
           : {}),
         ...(validHistory ? { historicalImport: validHistory } : {}),
+        ...(isAntigravityConnectionId(id) &&
+        !validHistory &&
+        entry.historicalImportDisabled === true
+          ? { historicalImportDisabled: true as const }
+          : {}),
         ...(id === "antigravity" && entry.antigravityUnified === true
           ? { antigravityUnified: true as const }
           : {})
@@ -294,7 +300,7 @@ export const grantAiClientConnection = (
   id: AiClientConnectionId,
   expectedRevision: number,
   now: Date = new Date(),
-  options?: { historicalImport?: true; antigravityUnified?: true }
+  options?: { historicalImport?: true | "default"; antigravityUnified?: true }
 ): boolean => {
   const historicalImport = options?.historicalImport;
   if (historicalImport !== undefined && !isAntigravityConnectionId(id))
@@ -314,11 +320,12 @@ export const grantAiClientConnection = (
           "The AI Client connection record could not be read; the AI Client was not connected."
         );
       const expandsConsent = unified && current?.antigravityUnified !== true;
-      if (
-        current?.connected === true &&
-        historicalImport === undefined &&
-        !expandsConsent
-      ) {
+      const grantHistory =
+        historicalImport === true ||
+        (historicalImport === "default" &&
+          !current?.connected &&
+          !current?.historicalImportDisabled);
+      if (current?.connected === true && !grantHistory && !expandsConsent) {
         granted = true;
         return null;
       }
@@ -326,7 +333,7 @@ export const grantAiClientConnection = (
       granted = true;
       if (
         current?.connected &&
-        historicalImport &&
+        grantHistory &&
         current.historicalImport &&
         !expandsConsent
       )
@@ -342,9 +349,11 @@ export const grantAiClientConnection = (
                 current.liveCaptureRevision ?? current.revision
             }
           : {}),
-        ...(historicalImport
+        ...(grantHistory
           ? { historicalImport: { id: randomUUID(), grantedAt: updatedAt } }
-          : {}),
+          : current?.historicalImportDisabled
+            ? { historicalImportDisabled: true }
+            : {}),
         ...(unified || current?.antigravityUnified
           ? { antigravityUnified: true }
           : {})
@@ -371,6 +380,7 @@ export const revokeAntigravityHistoricalImportConsent = (
           ? {
               connected: true,
               updatedAt: current.updatedAt,
+              historicalImportDisabled: true,
               ...(current.antigravityUnified
                 ? { antigravityUnified: true }
                 : {}),
@@ -380,6 +390,7 @@ export const revokeAntigravityHistoricalImportConsent = (
           : {
               connected: false,
               updatedAt,
+              historicalImportDisabled: true,
               ...(current?.antigravityUnified
                 ? { antigravityUnified: true }
                 : {})
@@ -408,6 +419,11 @@ export const revokeAiClientConnection = (
       const disconnected = {
         connected: false,
         updatedAt,
+        ...(isAntigravityConnectionId(id) &&
+        (current?.historicalImportDisabled ||
+          (current?.connected && !current.historicalImport))
+          ? { historicalImportDisabled: true as const }
+          : {}),
         ...(id === "antigravity" &&
         (current?.antigravityUnified || options.antigravityUnified)
           ? { antigravityUnified: true as const }

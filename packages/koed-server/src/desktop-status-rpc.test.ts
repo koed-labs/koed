@@ -79,7 +79,7 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
-  it("opts both Antigravity installations in or out of history without changing live Capture", async () => {
+  it("defaults both Antigravity installations to history and preserves withdrawal during repair", async () => {
     const client = "antigravity";
     const other = "antigravity-app";
     const denied = await runSetup("enable-antigravity-history");
@@ -91,15 +91,7 @@ describe("private Desktop AI Client setup", () => {
     expect(live).not.toBeNull();
     expect(
       readAntigravityHistoricalImportConsent(setup.home, client)
-    ).toBeNull();
-    const enabled = await runSetup("enable-antigravity-history");
-    expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
-      result: { ok: true, historyAuthorized: true }
-    });
-    expect(
-      readAntigravityHistoricalImportConsent(setup.home, client)
     ).not.toBeNull();
-    expect(readAntigravityLiveCaptureConsent(setup.home, client)).toEqual(live);
     expect(readAntigravityHistoricalImportConsent(setup.home, other)).toEqual(
       readAntigravityHistoricalImportConsent(setup.home, client)
     );
@@ -113,6 +105,17 @@ describe("private Desktop AI Client setup", () => {
     expect(
       readAntigravityHistoricalImportConsent(setup.home, other)
     ).toBeNull();
+    await runSetup("repair-antigravity");
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, client)
+    ).toBeNull();
+    const enabled = await runSetup("enable-antigravity-history");
+    expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, historyAuthorized: true }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, other)
+    ).not.toBeNull();
     expect(readAntigravityLiveCaptureConsent(setup.home, client)).toEqual(live);
   });
 
@@ -126,6 +129,9 @@ describe("private Desktop AI Client setup", () => {
         loginCommand: "agy acp --login"
       }
     });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+    ).not.toBeNull();
   });
   it.each([true, false])(
     "connects Antigravity with packaged authority and verified consent only (ok=%s)",
@@ -146,6 +152,11 @@ describe("private Desktop AI Client setup", () => {
         isAiClientConnected(
           readAiClientConnections(setup.home),
           "antigravity-app"
+        )
+      ).toBe(verified);
+      expect(
+        Boolean(
+          readAntigravityHistoricalImportConsent(setup.home, "antigravity")
         )
       ).toBe(verified);
     }

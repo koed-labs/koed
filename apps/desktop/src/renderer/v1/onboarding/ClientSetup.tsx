@@ -94,6 +94,10 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
+  const antigravityVersion = [
+    status?.antigravity?.details?.version,
+    status?.antigravityApp?.details?.version
+  ].find((version): version is string => typeof version === "string");
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
@@ -235,7 +239,10 @@ export function ClientSetup({
                 ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
-                ? "Found your familiar faces. Keep the ones you want to connect."
+                ? selected.includes("antigravity") &&
+                  !clientReady("antigravity", status)
+                  ? "Choose which AI Clients to connect. New Antigravity connections import eligible earlier Conversations as Personal Memory."
+                  : "Found your familiar faces. Keep the ones you want to connect."
                 : "Choose at least one AI Client to continue.";
   return (
     <div className="lp-client-panel">
@@ -277,7 +284,9 @@ export function ClientSetup({
             ? "Checking this device…"
             : client.id === "antigravity" && scanned && status
               ? found
-                ? "Installed"
+                ? antigravityVersion
+                  ? `v${antigravityVersion}`
+                  : "Installed"
                 : "Not found on this device"
               : !scanned ||
                   !observed ||
@@ -315,12 +324,6 @@ export function ClientSetup({
                 <span className="lp-client-name">
                   <strong>{label}</strong>
                   <small>{message ?? availability}</small>
-                  {client.id === "antigravity" && choosing && found && (
-                    <small>
-                      Capture from both local installations, including one
-                      installed later.
-                    </small>
-                  )}
                 </span>
                 {choosing ? (
                   <input

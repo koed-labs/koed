@@ -241,6 +241,10 @@ export interface AiClientModelCapability {
 }
 
 const aiClientDiagnosticMessages: Record<string, string> = {
+  antigravity_private_profile_required:
+    "Set up a private Antigravity Memory Model profile first.",
+  antigravity_private_profile_sign_in_required:
+    "Sign in to the private Antigravity Memory Model profile.",
   antigravity_profile_customized:
     "Antigravity synthesis requires a clean signed-in CLI profile.",
   discovery_failed: "AI Client discovery failed.",

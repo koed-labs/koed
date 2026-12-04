@@ -1466,12 +1466,36 @@ const antigravityDriver: AiClientDriver = {
         throw new Error(
           "Only the connected Antigravity CLI profile is supported."
         );
-      const { executablePath, clientVersion, models, synthesisReady } =
-        await discoverAntigravityMemoryModels(input.environment);
+      const {
+        executablePath,
+        clientVersion,
+        isolated,
+        models,
+        synthesisReady,
+        privateProfileSignInRequired
+      } = await discoverAntigravityMemoryModels(input.environment);
+      const profileDiagnostic = privateProfileSignInRequired
+        ? {
+            code: "antigravity_private_profile_sign_in_required",
+            message: "Sign in to the private Antigravity Memory Model profile."
+          }
+        : isolated
+          ? {
+              code: "antigravity_profile_customized",
+              message:
+                "Antigravity synthesis requires a clean signed-in CLI profile."
+            }
+          : {
+              code: "antigravity_private_profile_required",
+              message:
+                "Set up a private Antigravity Memory Model profile first."
+            };
       return {
         installationIdentityHash: installationIdentityHash(executablePath),
         clientVersion: clientVersion ?? null,
-        authenticationState: "authenticated",
+        authenticationState: privateProfileSignInRequired
+          ? "unauthenticated"
+          : "authenticated",
         healthState: "healthy",
         models: [...models].map(([id, displayName]) => ({
           ...normalizedModelCapability({ id, provider: "google", displayName }),
@@ -1488,9 +1512,7 @@ const antigravityDriver: AiClientDriver = {
                   ...descriptor,
                   diagnostics: [
                     {
-                      code: "antigravity_profile_customized",
-                      message:
-                        "Antigravity synthesis requires a clean signed-in CLI profile. For a customized profile, use setup antigravity --memory-model-profile.",
+                      ...profileDiagnostic,
                       severity: "warning"
                     }
                   ]

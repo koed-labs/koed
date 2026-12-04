@@ -27,6 +27,7 @@ export { restartKoedServer } from "./restart.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
 export {
+  antigravityMemoryFileTokenStorage,
   checkAntigravityIntegration,
   assertAntigravityMemoryProfile,
   configureAntigravityMemoryProfile,

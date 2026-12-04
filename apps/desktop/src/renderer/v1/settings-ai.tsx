@@ -228,8 +228,6 @@ export function SettingsModels({
                         ? "Local AI Client"
                         : "Client unavailable on this device"}
                   {health.version && " · " + health.version}
-                  {historyAuthorized && " · History access granted"}
-                  {privateProfileSelected && " · Private Memory Model profile"}
                 </small>
               </div>
               <Badge variant={health.connected ? "outline" : "neutral"}>
@@ -293,9 +291,7 @@ export function SettingsModels({
                           )
                         }
                       >
-                        {historyAuthorized
-                          ? "Withdraw Historical Import access"
-                          : "Allow Historical Import"}
+                        {historyAuthorized ? "Stop import" : "Allow import"}
                       </DropdownMenuItem>
                     )}
                   {id === "antigravity" && health.captureReady && (
@@ -306,9 +302,7 @@ export function SettingsModels({
                         )
                       }
                     >
-                      {privateProfileSelected
-                        ? "Sign in again to private profile"
-                        : "Set up private Memory Model profile"}
+                      Sign in
                     </DropdownMenuItem>
                   )}
                   {id === "antigravity" &&
@@ -321,7 +315,7 @@ export function SettingsModels({
                           )
                         }
                       >
-                        Deselect private profile
+                        Deselect profile
                       </DropdownMenuItem>
                     )}
                   {repairable && (

@@ -89,7 +89,8 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   let granted = false;
   try {
     granted = grantAiClientConnection(koedHome, client, revision, undefined, {
-      historicalImport,
+      historicalImport:
+        historicalImport ?? (antigravityUnified ? "default" : undefined),
       antigravityUnified
     });
   } catch (error) {

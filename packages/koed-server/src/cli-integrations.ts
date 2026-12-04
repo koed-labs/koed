@@ -79,7 +79,7 @@ export const registerIntegrationCommands = (
           )
           .option(
             "--without-history",
-            "Withdraw permission to import earlier Conversations"
+            "Keep Historical Import off or withdraw existing permission"
           );
       if (operation === "check")
         command

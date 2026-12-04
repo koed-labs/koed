@@ -229,11 +229,7 @@ export function clientModelLimitation(
     return `${label} doesn’t support this Memory Model setup. Choose another AI Client.`;
   if (snapshot.localSynthesis?.readiness === "not_ready")
     return provider === "antigravity" &&
-      profile?.capabilities.some((capability) =>
-        capability.diagnostics.some(
-          (diagnostic) => diagnostic.code === "antigravity_profile_customized"
-        )
-      )
+      snapshot.requiresAntigravityPrivateProfile
       ? "Set up a private Antigravity profile to use it as a Memory Model. Capture and Recall through another Memory Model are still available."
       : `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
   return null;

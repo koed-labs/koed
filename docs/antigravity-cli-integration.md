@@ -5,14 +5,16 @@ the CLI. Koed does not bundle the executable or read Google's credentials.
 Use Antigravity CLI 1.5.21 or newer, on the same native Linux/WSL or macOS system
 as Koed. The same connection covers the standalone [Antigravity App](antigravity-app-integration.md)
 on that system and profile. IDE Capture and Windows-to-WSL integration are not enabled
-by CLI setup. Historical Import requires separate consent.
+by CLI setup. New local connections include Historical Import by default.
 
 ## Connect a Local CLI
 
 In Koed Desktop, select **Antigravity** during onboarding or open
 **Settings > AI models > Antigravity > Connect**. Koed detects a native
-CLI installed on the same device. For a custom executable path, start Desktop
-with `KOED_ANTIGRAVITY_EXECUTABLE` set to that absolute path.
+CLI installed on the same device. The onboarding card shows one version,
+using the CLI version when available and the App version otherwise. For a
+custom executable path, start Desktop with `KOED_ANTIGRAVITY_EXECUTABLE`
+set to that absolute path.
 
 From a Koed source checkout with the local runtime prepared:
 
@@ -27,8 +29,9 @@ CLI not found on `PATH` or in the standard install directory, set
 
 Setup verifies the client version, registers Koed's MCP Server and Capture Hook
 in the Antigravity user profile, and records Capture consent for the active
-Koed home. It refuses to overwrite a `koed` entry that it cannot identify as
-its own. It does not add permission grants to Antigravity. Approve MCP tool use
+Koed home. Setup and repair can replace Koed-generated entries for that
+home and recreate a missing registration receipt. Koed preserves custom
+entries and entries for other Koed homes. Approve MCP tool use
 through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
@@ -64,22 +67,29 @@ current filesystem.
 
 ## Historical Import
 
-Open the Antigravity actions menu under **Settings > AI models** and choose
-**Allow Historical Import**. Koed checks eligible earlier CLI and App Conversations
-through the same Personal Historical Import pipeline as other AI Clients.
+New local connections start Historical Import from your regular Antigravity
+profile. Koed imports eligible earlier CLI and App Conversations as Personal
+Memory. Live Capture also reads your regular profile.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.
 Koed does not use a current listing as proof of every Folder mounted in an
-older Conversation. It uses the recorded working Folder for grouping and
-waits if a restrictive Folder policy could apply to another mount.
-Home shows a single Antigravity import status, separately from live Capture. Use **Withdraw
-Historical Import access** to stop importing; this does not disconnect live
-Capture or remove already retained Memory.
+older Conversation. The recorded working path is used for Capture Policy.
+Folder grouping requires a source-time Folder observation for that Conversation
+or an explicit Folder correction. Import waits if a restrictive Folder policy
+could apply to another mount.
+An imported Conversation with a recorded working Folder can match a Project's
+Git Anchor. Koed checks the start of the imported Conversation and verifies that
+the checkout on the importing device predates it and matches the Project's Git
+remote. A Conversation without a recorded working Folder cannot match this way.
+Home shows a single Antigravity import status. To change the setting, open the
+Antigravity actions menu under **Settings > AI models**. Choose **Allow import**
+to turn on Historical Import. Choose **Stop import** to turn it off.
 
-From the CLI, use `koed setup antigravity --import-history` or
-`koed setup antigravity --without-history`. Plain connect and repair do not
-authorize earlier Conversations.
+From the CLI, use `koed setup antigravity --import-history` to allow import or
+`koed setup antigravity --without-history` to withdraw access. You can run the
+withdrawal command before connecting to start with live Capture only. Repair
+keeps the current choice for a connected profile.
 
 ## Recall with a Local Memory Model
 
@@ -136,15 +146,20 @@ Antigravity MCP configuration and do not grant access to other tools or
 Conversations. LCM Summaries, session titles and Curated Memory reviews
 do not receive follow-up retrieval tools.
 
-Antigravity synthesis requires a clean signed-in CLI profile. If your normal
-profile has user hooks, MCP servers, rules, skills, agents or plugins, you can
-keep them and configure a separate Koed Memory Model profile instead:
+Antigravity uses a separate, clean CLI profile for Memory Model tasks. Sign in
+to this private profile to use Antigravity for Memory Answers or other Synthesis.
+Koed reads live and earlier Conversations from your regular profile.
 
-During onboarding, use **Set up private Antigravity profile**. In Settings,
-choose **Set up private Memory Model profile** in the Antigravity actions
-menu. After confirmation, copy the sign-in command and run it in your
-terminal. Once signed in, check Antigravity again before selecting a model. From
-the CLI, the equivalent setup is:
+During onboarding, choose Antigravity as the AI Client. Choose a model and
+a reasoning level from the choices that Antigravity reports. Select
+**Save and continue**. If you still need to sign in, the dialog guides you
+through private profile setup. Copy the sign-in command and run it in your terminal.
+Paste the sign-in code from the browser into the terminal. Return to the
+dialog and select **Check Antigravity**. Koed saves your choice and continues
+when it finds the model in the private profile.
+
+In Settings, choose **Sign in** in the Antigravity actions menu to use the
+private Memory Model profile. From the CLI, the equivalent setup is:
 
 ```bash
 pnpm koed setup antigravity --memory-model-profile
@@ -152,20 +167,23 @@ pnpm koed setup antigravity --memory-model-profile
 
 Run the sign-in command printed by Koed. It calls
 [Antigravity's native sign-in](https://antigravity.google/docs/ide/extensions/acp/)
-in the private profile; you can use the same Google account. Koed does not copy
-credentials, hooks, or settings from your normal profile. Capture and Recall
+in the private profile. You can use the same Google account. Antigravity stores
+the private sign-in in that profile's restricted directory. The private profile
+uses file storage for sign-in and model requests, including on macOS. Credentials,
+hooks, and settings from your normal profile stay there. Capture and Recall
 from your normal profile stay connected. The private Memory Model is
-unavailable until Antigravity can report its signed-in model catalog. Koed
-does not switch to the ordinary profile or choose a replacement model if
-the private profile is unavailable.
+unavailable until Antigravity can report its signed-in model catalog. If the
+private profile is signed out, the onboarding picker can show models from the
+ordinary profile. The picker can also show these models before you set up the
+private profile. Koed confirms your choice against the private profile's own
+catalog before saving it.
 
-Choose **Deselect private profile** or use
+Choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
 the private profile. Disconnecting Antigravity also deselects it.
-Neither action deletes its native sign-in or work history. The normal
-profile still has to be clean if you choose it for synthesis. Koed does not
-Capture its private synthesis worker Conversations; Antigravity may retain
-them in its own profile. Evidence admitted to the worker is sent through
+Antigravity keeps the private sign-in and work history on disk. Synthesis
+Conversations belong to that private profile. Antigravity can retain them
+there. Evidence admitted to the worker is sent through
 the selected Antigravity model under the signed-in account, just as other
 Memory Models send admitted context to their provider.
 

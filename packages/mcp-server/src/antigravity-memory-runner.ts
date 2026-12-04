@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import {
+  antigravityMemoryFileTokenStorage,
   assertAntigravityMemoryProfile,
   checkAntigravityIntegration,
   readAntigravityCaptureRegistration,
@@ -159,7 +160,7 @@ export interface AntigravityMemoryRunOptions {
   verifyProfile?: () => void;
 }
 
-export const resolveAntigravityMemoryConnection = (
+const resolveAntigravityProfiles = (
   env: NodeJS.ProcessEnv,
   instanceId = "antigravity.default"
 ) => {
@@ -183,17 +184,30 @@ export const resolveAntigravityMemoryConnection = (
   return {
     koedHome,
     home: privateHome ?? registration.home,
+    captureHome: registration.home,
     isolated: privateHome !== null,
     executablePath: registration.executablePath,
     clientVersion: registration.clientVersion
   };
 };
 
+export const resolveAntigravityMemoryConnection = (
+  env: NodeJS.ProcessEnv,
+  instanceId = "antigravity.default"
+) => {
+  const connection = resolveAntigravityProfiles(env, instanceId);
+  if (!connection.isolated)
+    throw new Error("Set up a private Antigravity Memory Model profile first.");
+  return connection;
+};
+
 const nativeMemoryEnvironment = (
   home: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  isolated: boolean
 ): NodeJS.ProcessEnv => ({
   HOME: home,
+  [antigravityMemoryFileTokenStorage]: isolated ? "1" : undefined,
   PATH: env.PATH?.split(path.delimiter)
     .filter(path.isAbsolute)
     .join(path.delimiter),
@@ -205,22 +219,15 @@ const nativeMemoryEnvironment = (
   XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR
 });
 
-export const discoverAntigravityMemoryModels = async (
-  env: NodeJS.ProcessEnv
+const readAntigravityModelCatalog = async (
+  executablePath: string,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  isolated: boolean
 ) => {
-  const connection = resolveAntigravityMemoryConnection(env);
-  const { home } = connection;
-  let synthesisReady = false;
-  try {
-    assertAntigravityMemoryProfile(connection.koedHome, home);
-    synthesisReady = true;
-  } catch {
-    // Catalog discovery submits no prompt. A customized profile may still
-    // support Capture and Recall with another Memory Model.
-  }
-  const catalog = await execFileAsync(connection.executablePath, ["models"], {
+  const catalog = await execFileAsync(executablePath, ["models"], {
     cwd: home,
-    env: nativeMemoryEnvironment(home, env),
+    env: nativeMemoryEnvironment(home, env, isolated),
     timeout: 10_000,
     maxBuffer: 64 * 1024,
     encoding: "utf8"
@@ -235,16 +242,10 @@ export const discoverAntigravityMemoryModels = async (
       const requiresSignIn =
         typeof stderr === "string" &&
         /sign(?:ed)? in|log(?:ged)? in|login|authenticat/i.test(stderr);
-      return {
-        error: requiresSignIn
-          ? connection.isolated
-            ? "Sign in to the private Antigravity Memory Model profile using the command from setup antigravity --memory-model-profile."
-            : "Sign in directly through Antigravity CLI to list its Memory Models."
-          : "Antigravity CLI could not list its Memory Models."
-      };
+      return { requiresSignIn };
     }
   );
-  if ("error" in catalog) throw new Error(catalog.error);
+  if ("requiresSignIn" in catalog) return catalog;
   const models = new Map<string, string>();
   for (const line of catalog.stdout.trim().split(/\r?\n/)) {
     const [id, label, extra] = line.split("\t");
@@ -252,11 +253,66 @@ export const discoverAntigravityMemoryModels = async (
       continue;
     models.set(id, label.trim());
   }
-  if (!models.size)
+  return { models };
+};
+
+export const discoverAntigravityMemoryModels = async (
+  env: NodeJS.ProcessEnv
+) => {
+  const connection = resolveAntigravityProfiles(env);
+  const { home, executablePath, captureHome, isolated } = connection;
+  const catalog = await readAntigravityModelCatalog(
+    executablePath,
+    home,
+    env,
+    isolated
+  );
+  if ("requiresSignIn" in catalog) {
+    if (!catalog.requiresSignIn)
+      throw new Error("Antigravity CLI could not list its Memory Models.");
+    if (!isolated)
+      throw new Error(
+        "Sign in directly through Antigravity CLI to list its Memory Models."
+      );
+    // The Capture profile can list choices while private sign-in is pending.
+    // Only the signed-in private profile can make those choices ready to use.
+    const preview = await readAntigravityModelCatalog(
+      executablePath,
+      captureHome,
+      env,
+      false
+    );
+    if ("models" in preview && preview.models.size) {
+      return {
+        ...connection,
+        models: preview.models,
+        synthesisReady: false,
+        privateProfileSignInRequired: true
+      };
+    }
+    throw new Error(
+      "Sign in to the private Antigravity Memory Model profile using the command from setup antigravity --memory-model-profile."
+    );
+  }
+  if (!catalog.models.size)
     throw new Error(
       "Antigravity CLI reported no models. Sign in through the CLI and try again."
     );
-  return { ...connection, models, synthesisReady };
+  let synthesisReady = false;
+  if (isolated) {
+    try {
+      assertAntigravityMemoryProfile(connection.koedHome, home);
+      synthesisReady = true;
+    } catch {
+      // Catalog discovery submits no prompt. Check the profile again at run time.
+    }
+  }
+  return {
+    ...connection,
+    models: catalog.models,
+    synthesisReady,
+    privateProfileSignInRequired: false
+  };
 };
 
 const rejectInheritedWorkspaceCustomizations = async (cwd: string) => {
@@ -316,7 +372,7 @@ const runNative = async (
   return new Promise((resolve, reject) => {
     const child = spawn(options.executablePath, args, {
       cwd,
-      env: nativeMemoryEnvironment(home, options.env ?? process.env),
+      env: nativeMemoryEnvironment(home, options.env ?? process.env, true),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true
     });

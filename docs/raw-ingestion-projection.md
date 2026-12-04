@@ -175,9 +175,10 @@ encrypted hosted storage. Remote Historical Import is disabled.
 App Historical Import discovers candidates only under the documented public
 transcript root. A separately authorized App import can keep a Conversation
 whose historical Folder is unknown without claiming it ran with no mounts.
-The CLI uses its recorded default Folder for grouping. Neither client infers
-the complete past mount set; historical registration, append, and Projection
-all stop if a restrictive Folder policy could change the authorization.
+The CLI uses its recorded default path for Capture Policy. Folder grouping
+requires a source-time Folder observation or an explicit correction. The full
+mount set can be unknown on both surfaces. Historical registration, append,
+and Projection stop if a restrictive Folder policy could change authorization.
 
 For a first-turn Project Recall, the Local AI Runtime can register the
 Session and an empty journal frontier before Stop. The pre-tool hook must
@@ -297,8 +298,11 @@ before ingesting items. The historical cursor stores only the positions
 needed to recover message and turn identity across batches. Withdrawing
 history does not change the live consent boundary; the watcher may skip an
 unwritten historical prefix through a successor generation and continue at
-or after the live frontier. Existing live connections grant no history by
-default.
+or after the live frontier. A new verified local Antigravity connection grants
+Historical Import by default. An existing live-only connection keeps its
+history setting until the User changes it. Live Capture and Historical Import
+read the registered regular profile. Memory Model workers use a separate
+profile.
 
 With explicit consent, the CLI uses Antigravity's read-only ACP session
 listing to associate native Conversations with their recorded Folders.
@@ -318,7 +322,16 @@ on the same Captured Session. Its range ends no later than the earliest
 registered main journal start, including across live successor generations.
 It never rewrites the live journal or advances its cursor. The history
 component accepts only earlier, explicitly authorized bytes. The standalone
-App does not have a qualified historical discovery path yet.
+App discovers earlier Conversations in its documented public transcript store.
+The guarded Git Anchor correction uses the first user record in the committed
+historical prefix and requires the artifact's recorded working directory to
+match the Conversation's recorded directory. This supports both a primary
+artifact with history and a separate history component. Imported copies,
+Conversations without a recorded directory, and previously corrected Git
+Anchors are ineligible. The Desktop still checks the local checkout and Git
+remote before recording the inference.
+The same checks apply if an existing import has an unresolved Git Anchor
+marked as missing before its source context is published.
 
 ## Current Codex Adapters
 

@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import { watch } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -9,8 +10,13 @@ import {
   removeAntigravity,
   setupAntigravity
 } from "@koed-labs/server";
-import { grantAiClientConnection } from "@koed-labs/shared/ai-client-connections";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  grantAiClientConnection,
+  readAntigravityHistoricalImportConsent
+} from "@koed-labs/shared/ai-client-connections";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MemoryApiClient } from "../src/index.js";
+import { publishAiClientCapabilities } from "../src/ai-client-capability-publisher.js";
 import {
   discoverAntigravityMemoryModels,
   resolveAntigravityMemoryConnection,
@@ -49,7 +55,14 @@ if (process.argv[2] === "--version") {
   console.log("1.5.22");
   process.exit(0);
 }
+const fileStorage = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+if (process.argv[2] === "acp" && process.argv[3] === "--login") {
+  if (fileStorage !== "1" || process.cwd() !== process.env.HOME || process.umask() !== 0o077) process.exit(7);
+  fs.writeFileSync(path.join(process.env.HOME, "native-sign-in"), "synthetic sign-in");
+  process.exit(0);
+}
 if (process.argv[2] === "models") {
+  if (fileStorage !== (fs.realpathSync(process.env.HOME) === fs.realpathSync(${JSON.stringify(home)}) ? undefined : "1")) process.exit(7);
   if (!fs.existsSync(path.join(process.env.HOME, "native-sign-in"))) {
     console.error("Authentication required: hidden test profile data");
     process.exit(1);
@@ -66,8 +79,10 @@ const write = (message) => process.stdout.write(JSON.stringify(message) + "\\n")
 const cwd = process.cwd();
 const definition = fs.readFileSync(path.join(cwd, ".agents", "agents", agent, "agent.md"), "utf8");
 const deny = JSON.parse(arg("--settings")).permissions.deny;
-if (!definition.includes("tools: [finish]") || !deny.includes("mcp(*)") || !deny.includes("command(*)") || process.argv.join(" ").includes(prompt) || process.env.MEMORY_API_TOKEN) process.exit(7);
-fs.writeFileSync(${JSON.stringify(assertionPath)}, cwd);
+if (!definition.includes("tools: [finish]") || !deny.includes("mcp(*)") || !deny.includes("command(*)") || process.argv.join(" ").includes(prompt) || process.env.MEMORY_API_TOKEN || fileStorage !== "1") process.exit(7);
+const receipt = ${JSON.stringify(assertionPath)};
+fs.writeFileSync(receipt + ".tmp", cwd);
+fs.renameSync(receipt + ".tmp", receipt);
 const input = readline.createInterface({input: process.stdin});
 if (mode === "hang") setInterval(() => {}, 1000);
 else write({event: "init", conversation_id: id, init: {cwd, agent, model: mode === "bad-init" ? "wrong-model" : model, permission_mode: "request-review", json_schema: schema}});
@@ -196,7 +211,6 @@ describe.skipIf(process.platform === "win32")(
       const config = path.join(options.home, ".gemini", "config");
       await mkdir(config, { recursive: true });
       const hooks = path.join(config, "hooks.json");
-      await writeFile(hooks, '{"third-party":{}}');
       const env = {
         ...options.env,
         HOME: options.home,
@@ -206,26 +220,66 @@ describe.skipIf(process.platform === "win32")(
         MEMORY_NODE_COMMAND: process.execPath
       };
       expect((await setupAntigravity(env)).ok).toBe(true);
-      expect(grantAiClientConnection(options.koedHome, "antigravity", 0)).toBe(
-        true
+      expect(
+        grantAiClientConnection(options.koedHome, "antigravity", 0, undefined, {
+          historicalImport: "default",
+          antigravityUnified: true
+        })
+      ).toBe(true);
+      const history = readAntigravityHistoricalImportConsent(
+        options.koedHome,
+        "antigravity"
       );
+      expect(history).not.toBeNull();
       const before = await readFile(hooks, "utf8");
       const captureHome = readAntigravityCaptureRegistration(
         options.koedHome
       )?.home;
-      const setup = configureAntigravityMemoryProfile(options.koedHome, true);
-      expect(setup?.loginCommand).toContain("acp --login");
+      const { loginCommand } = configureAntigravityMemoryProfile(
+        options.koedHome,
+        true
+      )!;
       const privateHome = readAntigravityMemoryProfileHome(options.koedHome)!;
       expect(privateHome).not.toBe(captureHome);
       const signIn = path.join(privateHome, "native-sign-in");
+      await expect(discoverAntigravityMemoryModels(env)).rejects.toThrow(
+        "Sign in to the private Antigravity Memory Model profile"
+      );
       await writeFile(
         path.join(options.home, "native-sign-in"),
         "ordinary synthetic sign-in"
       );
-      await expect(discoverAntigravityMemoryModels(env)).rejects.toThrow(
-        "Sign in to the private Antigravity Memory Model profile"
-      );
-      await writeFile(signIn, "independent synthetic sign-in");
+      const apiClient = {
+        upsertAiClientInstance: vi.fn(async () => ({})),
+        recordAiClientCapabilitySnapshot: vi.fn(async () => ({}))
+      } as unknown as MemoryApiClient;
+      await expect(
+        publishAiClientCapabilities(apiClient, env, { driverId: "antigravity" })
+      ).resolves.toMatchObject([{ published: true }]);
+      expect(
+        vi.mocked(apiClient.recordAiClientCapabilitySnapshot).mock.calls
+      ).toMatchObject([
+        [
+          "antigravity.default",
+          {
+            authentication_state: "unauthenticated",
+            health_state: "healthy",
+            models: [{ id: model }],
+            capabilities: {
+              descriptors: {
+                local_synthesis: {
+                  readiness: "not_ready",
+                  diagnostics: [
+                    { code: "antigravity_private_profile_sign_in_required" }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      ]);
+      expect(resolveAntigravityMemoryConnection(env).home).toBe(privateHome);
+      execSync(loginCommand, { env });
       await expect(discoverAntigravityMemoryModels(env)).resolves.toMatchObject(
         {
           home: privateHome,
@@ -247,13 +301,24 @@ describe.skipIf(process.platform === "win32")(
       expect(
         configureAntigravityMemoryProfile(options.koedHome, false)
       ).toBeNull();
-      expect(resolveAntigravityMemoryConnection(env).home).toBe(captureHome);
+      expect(() => resolveAntigravityMemoryConnection(env)).toThrow(
+        "Set up a private Antigravity Memory Model profile first."
+      );
+      await expect(discoverAntigravityMemoryModels(env)).resolves.toMatchObject(
+        {
+          home: captureHome,
+          isolated: false,
+          synthesisReady: false,
+          models: new Map([[model, "Gemini 4 Hydrogen Low"]])
+        }
+      );
+      expect(
+        readAntigravityHistoricalImportConsent(options.koedHome, "antigravity")
+      ).toEqual(history);
       configureAntigravityMemoryProfile(options.koedHome, true);
       expect(removeAntigravity(options.koedHome).ok).toBe(true);
       expect(readAntigravityMemoryProfileHome(options.koedHome)).toBeNull();
-      expect(await readFile(signIn, "utf8")).toBe(
-        "independent synthetic sign-in"
-      );
+      expect(await readFile(signIn, "utf8")).toBe("synthetic sign-in");
     });
 
     it("bounds a native process which never completes its handshake", async () => {
@@ -286,12 +351,8 @@ describe.skipIf(process.platform === "win32")(
       const controller = new AbortController();
       const monitor = watch(
         path.dirname(options.assertionPath),
-        (event, name) => {
-          if (
-            event === "change" &&
-            name === path.basename(options.assertionPath)
-          )
-            controller.abort();
+        (_event, name) => {
+          if (name === path.basename(options.assertionPath)) controller.abort();
         }
       );
       try {

@@ -57,13 +57,13 @@ export const integrationConsentCopy: Record<
   setup_antigravity: {
     title: "Connect Antigravity?",
     description:
-      "Koed will Capture eligible new Antigravity Conversations from both supported local installations, including one installed later. It will not import older history, change Google sign-in, or grant tool permissions.",
+      "Koed will capture new Antigravity Conversations from your regular profile. Historical Import brings eligible earlier Conversations into Personal Memory by default.",
     confirmLabel: "Connect Antigravity"
   },
   repair_antigravity: {
     title: "Repair the Antigravity integration?",
     description:
-      "Koed will restore its own MCP Server and Capture Hooks and connect both supported installations, including one installed later. Unrelated settings and credentials stay unchanged.",
+      "Koed will repair its MCP Server and Capture Hooks for Antigravity. A new connection includes Historical Import by default.",
     confirmLabel: "Repair Antigravity"
   },
   remove_antigravity: {

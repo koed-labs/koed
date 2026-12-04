@@ -8,7 +8,7 @@ import {
   SelectValue
 } from "@koed-labs/ui";
 import { useMemoryModel } from "../use-memory-model.js";
-import { ConfirmAction } from "../settings-controls.js";
+import { AntigravityProfileDialog } from "./AntigravityProfileDialog.js";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { Arrow } from "./ClientSetup.js";
 import type { ClientId } from "./model.js";
@@ -30,17 +30,12 @@ export function MemoryModelStep({
 }) {
   const api = window.koedDesktop?.localAiClients;
   const picker = useMemoryModel(api, connected);
-  const [confirming, setConfirming] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [profileBusy, setProfileBusy] = useState(false);
   const [profileError, setProfileError] = useState<string>();
   const [loginCommand, setLoginCommand] = useState<string>();
   const [copied, setCopied] = useState(false);
-  const offerPrivateProfile =
-    connected.includes("antigravity") &&
-    !picker.refreshing &&
-    !picker.fields[0]?.options.some((option) => option.label === "Antigravity");
   const setupProfile = async () => {
-    setConfirming(false);
     setProfileBusy(true);
     setProfileError(undefined);
     try {
@@ -49,7 +44,9 @@ export function MemoryModelStep({
         loginCommand?: string;
       }>("enable_antigravity_memory_profile", { operatorConsented: true });
       if (!result.ok || !result.loginCommand)
-        throw new Error("Could not set up the private Antigravity profile.");
+        throw new Error(
+          "Koed could not set up the private Antigravity profile."
+        );
       setLoginCommand(result.loginCommand);
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : String(error));
@@ -62,7 +59,12 @@ export function MemoryModelStep({
     setProfileError(undefined);
     try {
       await statusStore.run("check_antigravity");
-      picker.reread();
+      const saved = await picker.finishPrivateProfile();
+      if (saved === null) {
+        setProfileError(
+          "Sign in from your terminal. Then select Check Antigravity again."
+        );
+      } else if (saved) onContinue();
     } catch (error) {
       setProfileError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -71,8 +73,9 @@ export function MemoryModelStep({
   };
   const copyLogin = async () => {
     const clipboard = window.koedDesktop?.clipboard;
-    if (!loginCommand || !clipboard) return;
+    if (!loginCommand) return;
     try {
+      if (!clipboard) throw new Error("Select the command to copy it.");
       await clipboard.writeText(loginCommand);
       setCopied(true);
     } catch (error) {
@@ -110,9 +113,14 @@ export function MemoryModelStep({
                 <Select
                   items={field.options}
                   value={field.value}
-                  disabled={picker.saving || !field.options.length}
+                  disabled={
+                    picker.saving || profileBusy || !field.options.length
+                  }
                   onValueChange={(value) => {
-                    if (value !== null) field.onChange(value);
+                    if (value !== null) {
+                      setProfileError(undefined);
+                      field.onChange(value);
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -169,55 +177,21 @@ export function MemoryModelStep({
           </div>
         </div>
       )}
-      {offerPrivateProfile && (
-        <div className="lp-client-actions">
-          {loginCommand ? (
-            <>
-              <button
-                type="button"
-                className="lp-text-button"
-                onClick={() => void copyLogin()}
-              >
-                {copied
-                  ? "Login command copied"
-                  : "Copy Antigravity login command"}
-              </button>
-              <button
-                type="button"
-                className="lp-text-button"
-                disabled={profileBusy}
-                onClick={() => void checkProfile()}
-              >
-                Check Antigravity
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="lp-text-button"
-              disabled={profileBusy}
-              onClick={() => setConfirming(true)}
-            >
-              Set up private Antigravity profile
-            </button>
-          )}
-        </div>
-      )}
-      {confirming && (
-        <ConfirmAction
-          title="Use a private Antigravity Memory Model profile?"
-          label="Use private profile"
-          description="Sign in to this profile separately. Your existing Antigravity settings and Capture will stay unchanged."
-          close={() => setConfirming(false)}
-          confirm={() => void setupProfile()}
-        />
-      )}
-      {profileError && (
-        <p className="lp-error" role="alert">
-          {profileError}
-        </p>
-      )}
-      {picker.error && (
+      <AntigravityProfileDialog
+        open={profileOpen}
+        command={loginCommand}
+        busy={profileBusy}
+        copied={copied}
+        error={profileError || picker.settingsError}
+        onClose={() => {
+          setProfileError(undefined);
+          setProfileOpen(false);
+        }}
+        onSetup={() => void setupProfile()}
+        onCopy={() => void copyLogin()}
+        onCheck={() => void checkProfile()}
+      />
+      {!profileOpen && picker.error && (
         <p className="lp-error" role="alert">
           {picker.error}
         </p>
@@ -226,11 +200,21 @@ export function MemoryModelStep({
         <button
           type="button"
           className="lp-text-button"
-          disabled={picker.saving}
+          disabled={picker.saving || profileBusy}
           onClick={onBack}
         >
           Back to AI Clients
         </button>
+        {!setupUnavailable && !empty && picker.canSetUpPrivateProfile && (
+          <button
+            type="button"
+            className="lp-text-button"
+            disabled={profileBusy}
+            onClick={onContinue}
+          >
+            Set up later
+          </button>
+        )}
         {setupUnavailable || empty ? (
           <button
             type="button"
@@ -251,8 +235,15 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-primary-button"
-            disabled={!picker.canSave}
+            disabled={
+              profileBusy || (!picker.canSave && !picker.canSetUpPrivateProfile)
+            }
             onClick={() => {
+              if (picker.canSetUpPrivateProfile) {
+                picker.keepSelection();
+                setProfileOpen(true);
+                return;
+              }
               void picker.save().then((saved) => {
                 if (saved) onContinue();
               });

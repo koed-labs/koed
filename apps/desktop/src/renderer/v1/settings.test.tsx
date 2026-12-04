@@ -558,7 +558,7 @@ describe("V1Settings", () => {
       "antigravity",
       "Antigravity",
       false,
-      "Allow Historical Import",
+      "Allow import",
       "Allow import",
       "enable_antigravity_history"
     ],
@@ -566,7 +566,7 @@ describe("V1Settings", () => {
       "antigravity",
       "Antigravity",
       true,
-      "Withdraw Historical Import access",
+      "Stop import",
       "Withdraw access",
       "disable_antigravity_history"
     ],
@@ -574,7 +574,7 @@ describe("V1Settings", () => {
       "antigravityApp",
       "Antigravity",
       false,
-      "Allow Historical Import",
+      "Allow import",
       "Allow import",
       "enable_antigravity_history"
     ],
@@ -582,7 +582,7 @@ describe("V1Settings", () => {
       "antigravityApp",
       "Antigravity",
       true,
-      "Withdraw Historical Import access",
+      "Stop import",
       "Withdraw access",
       "disable_antigravity_history"
     ]
@@ -621,39 +621,58 @@ describe("V1Settings", () => {
     }
   );
 
-  it("provides a native Antigravity sign-in command for an explicitly selected private profile", async () => {
-    const writeText = vi.fn(async () => {});
-    window.koedDesktop = { invoke: vi.fn(), clipboard: { writeText } } as never;
-    snapshot = {
-      ...snapshot,
-      status: {
-        antigravity: {
-          configured: true,
-          detected: true,
-          state: "healthy",
-          details: { captureConnected: true }
-        }
-      } as never
-    };
-    run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
-    await render("ai");
-    await clickButton("Antigravity actions");
-    await act(async () =>
-      [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-        .find(
-          (item) => item.textContent === "Set up private Memory Model profile"
-        )!
-        .click()
-    );
-    expect(run).not.toHaveBeenCalled();
-    await clickButton("Use private profile");
-    expect(run).toHaveBeenCalledExactlyOnceWith(
-      "enable_antigravity_memory_profile",
-      { operatorConsented: true }
-    );
-    await clickButton("Copy sign-in command");
-    expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
-  });
+  it.each([undefined, "selected"])(
+    "provides an Antigravity sign-in command from the action menu (private profile=%s)",
+    async (privateMemoryProfile) => {
+      const writeText = vi.fn(async () => {});
+      window.koedDesktop = {
+        invoke: vi.fn(),
+        clipboard: { writeText }
+      } as never;
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              privateMemoryProfile
+            }
+          },
+          aiClients: {
+            antigravity: { installed: { state: "healthy" }, version: "1.5.23" }
+          }
+        } as never
+      };
+      run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
+      await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"] .row-copy small')
+          ?.textContent
+      ).toBe("Capture ready · MCP installed · 1.5.23");
+      await clickButton("Antigravity actions");
+      const menuItems = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(
+        menuItems.some((item) => item.textContent === "Deselect profile")
+      ).toBe(!!privateMemoryProfile);
+      await act(async () =>
+        menuItems.find((item) => item.textContent === "Sign in")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Use private profile");
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "enable_antigravity_memory_profile",
+        { operatorConsented: true }
+      );
+      await clickButton("Copy sign-in command");
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+    }
+  );
 
   it.each([
     ["claude", "claudeCode", "Claude Code", "consent"],

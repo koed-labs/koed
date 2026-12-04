@@ -17,8 +17,7 @@ import {
 } from "@koed-labs/shared/ai-client-connections";
 import {
   checkAntigravityIntegration,
-  detectAntigravityApp,
-  detectAntigravityCli,
+  inspectAntigravityInstallation,
   readAntigravityMemoryProfileHome
 } from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
@@ -3313,7 +3312,8 @@ export const collectKoedServerStatus = async (
     "Antigravity",
     () => {
       const result = checkAntigravityIntegration(paths.koedHome);
-      const detected = result.ok || detectAntigravityCli(runtimeEnvironment);
+      const installation = inspectAntigravityInstallation(runtimeEnvironment);
+      const detected = result.ok || installation.detected;
       let privateMemoryProfile: "selected" | "not_selected" | "invalid";
       try {
         privateMemoryProfile = readAntigravityMemoryProfileHome(paths.koedHome)
@@ -3338,7 +3338,7 @@ export const collectKoedServerStatus = async (
         action: detected
           ? undefined
           : "Install Antigravity, then refresh status.",
-        details: { version: result.clientVersion ?? null, privateMemoryProfile }
+        details: { version: installation.version, privateMemoryProfile }
       };
     },
     {
@@ -3353,7 +3353,11 @@ export const collectKoedServerStatus = async (
     "Antigravity",
     () => {
       const result = checkAntigravityIntegration(paths.koedHome, "app");
-      const detected = result.ok || detectAntigravityApp(runtimeEnvironment);
+      const installation = inspectAntigravityInstallation(
+        runtimeEnvironment,
+        "app"
+      );
+      const detected = result.ok || installation.detected;
       return {
         state: result.ok ? "healthy" : "not_configured",
         configured: result.ok,
@@ -3362,7 +3366,8 @@ export const collectKoedServerStatus = async (
           ? "Antigravity is configured."
           : detected
             ? result.error
-            : "Antigravity was not found."
+            : "Antigravity was not found.",
+        details: { version: installation.version }
       };
     },
     { state: "needs_attention", configured: false, detected: false }
