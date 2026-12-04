@@ -504,17 +504,39 @@ type AntigravityIntegrationResult = {
 
 export const checkAntigravityIntegration = (
   koedHome: string,
-  surface: AntigravitySurface = "cli"
+  surface: AntigravitySurface = "cli",
+  environment?: NodeJS.ProcessEnv
 ): AntigravityIntegrationResult =>
-  checkAntigravityRegistration(koedHome, surface, true);
+  checkAntigravityRegistration(koedHome, surface, true, environment);
 
 const checkAntigravityRegistration = (
   koedHome: string,
   surface: AntigravitySurface,
-  requireExecutable: boolean
+  requireExecutable: boolean,
+  environment?: NodeJS.ProcessEnv
 ): AntigravityIntegrationResult => {
   const registration = readAntigravityCaptureRegistration(koedHome, surface);
   const label = surfaceLabel(surface);
+  if (environment) {
+    const home = realpathSync(environment.HOME ?? homedir());
+    if (registration && registration.home !== home)
+      return {
+        ok: false,
+        koedHome,
+        error: `Remove the existing ${label} registration before changing profiles.`
+      };
+    if (!registration) {
+      const hooks = readSnapshot(
+        path.join(profileDirectory(home), "hooks.json")
+      ).value;
+      if (hooks[hookKey(surface)] !== undefined)
+        return {
+          ok: false,
+          koedHome,
+          error: `${label} has an entry in hooks.json without a matching Koed registration.`
+        };
+    }
+  }
   if (!registration)
     return {
       ok: false,
@@ -536,12 +558,13 @@ const checkAntigravityRegistration = (
         isDeepStrictEqual(activeMcp, nativeEntries(sibling).mcp)
       ? sibling
       : null;
+  const hooksMatch = isDeepStrictEqual(
+    readSnapshot(path.join(profile, "hooks.json")).value[hookKey(surface)],
+    entries.hooks
+  );
   const ok =
     registration.invocationScopeHook === true &&
-    isDeepStrictEqual(
-      readSnapshot(path.join(profile, "hooks.json")).value[hookKey(surface)],
-      entries.hooks
-    ) &&
+    hooksMatch &&
     !!activeRegistration &&
     [
       ...(requireExecutable ? [registration.executablePath] : []),
@@ -565,7 +588,11 @@ const checkAntigravityRegistration = (
     ...(ok
       ? {}
       : {
-          error: `${label} setup is incomplete. Check the client profile and repair the integration.`
+          error: !hooksMatch
+            ? `${label} hooks.json is missing the registered hooks or has different entries. Check the file before repairing the integration.`
+            : !activeRegistration
+              ? `${label} mcp_config.json does not match the Koed registration. Check the file before repairing the integration.`
+              : `${label} setup is incomplete. Check the client profile and repair the integration.`
         })
   };
 };
@@ -816,16 +843,49 @@ export const setupAntigravity = async (
   return checkAntigravityIntegration(paths.koedHome, surface);
 };
 
+const installedSurface = (
+  environment: NodeJS.ProcessEnv,
+  surface: AntigravitySurface
+) =>
+  surface === "cli"
+    ? detectAntigravityCli(environment)
+    : detectAntigravityApp(environment);
+
 export const checkAntigravityProductIntegration = (
-  koedHome: string
-): AntigravityIntegrationResult =>
-  surfaces
-    .map((surface) => checkAntigravityIntegration(koedHome, surface))
-    .find((result) => result.ok) ?? {
+  koedHome: string,
+  environment: NodeJS.ProcessEnv = process.env
+): AntigravityIntegrationResult => {
+  let verified: AntigravityIntegrationResult | undefined;
+  const failures: string[] = [];
+  for (const surface of surfaces) {
+    try {
+      if (
+        !installedSurface(environment, surface) &&
+        !readAntigravityCaptureRegistration(koedHome, surface)
+      )
+        continue;
+      const result = checkAntigravityIntegration(
+        koedHome,
+        surface,
+        environment
+      );
+      if (result.ok) verified ??= result;
+      else
+        failures.push(result.error ?? `${surfaceLabel(surface)} needs repair.`);
+    } catch (error) {
+      failures.push(
+        `${surfaceLabel(surface)}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+  if (verified && !failures.length) return verified;
+  return {
     ok: false,
     koedHome,
-    error: "Antigravity is not configured for this Koed home."
+    error:
+      failures.join(" ") || "Antigravity is not configured for this Koed home."
   };
+};
 
 /** A single explicit connect can configure either or both native installations. */
 export const setupAntigravityProduct = async (
@@ -834,28 +894,37 @@ export const setupAntigravityProduct = async (
 ): Promise<AntigravityIntegrationResult> => {
   const { koedHome } = resolveKoedServerPaths(environment);
   const installed = surfaces.filter((surface) =>
-    surface === "cli"
-      ? detectAntigravityCli(environment)
-      : detectAntigravityApp(environment)
+    installedSurface(environment, surface)
   );
   if (!installed.length)
     return { ok: false, koedHome, error: "Antigravity is not installed." };
-  let failure: unknown;
+  // A product grant covers both registrations. Check both homes before
+  // installing either hook, even when only one executable is visible.
+  const home = realpathSync(environment.HOME ?? homedir());
+  for (const surface of surfaces) {
+    const registration = readAntigravityCaptureRegistration(koedHome, surface);
+    if (registration && registration.home !== home)
+      return {
+        ok: false,
+        koedHome,
+        error: `Remove the existing ${surfaceLabel(surface)} registration before changing profiles.`
+      };
+  }
+  const failures: string[] = [];
   for (const surface of installed) {
     try {
       const result = await setupAntigravity(environment, capability, surface);
       if (!result.ok)
-        failure ??= new Error(result.error ?? "Antigravity setup failed.");
+        failures.push(result.error ?? `${surfaceLabel(surface)} setup failed.`);
     } catch (error) {
-      failure ??= error;
+      failures.push(
+        `${surfaceLabel(surface)}: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
   }
-  const verified = checkAntigravityProductIntegration(koedHome);
-  if (verified.ok) return verified;
-  return {
-    ...verified,
-    error: failure instanceof Error ? failure.message : verified.error
-  };
+  if (failures.length)
+    return { ok: false, koedHome, error: failures.join(" ") };
+  return checkAntigravityProductIntegration(koedHome, environment);
 };
 
 /** Discover additional installations only under explicit product-level consent. */
@@ -888,11 +957,7 @@ export const discoverConnectedAntigravityInstallations = async (
         !checkAntigravityRegistration(koedHome, sibling, false).ok
       )
         continue;
-      const installed =
-        surface === "cli"
-          ? detectAntigravityCli(environment)
-          : detectAntigravityApp(environment);
-      if (!installed) continue;
+      if (!installedSurface(environment, surface)) continue;
       const result = await setupAntigravity(environment, undefined, surface, {
         existing,
         stillAuthorized

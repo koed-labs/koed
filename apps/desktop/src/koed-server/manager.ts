@@ -6584,7 +6584,11 @@ export const createKoedServerManager = ({
   ) => {
     const result = createSupervisorInvocation
       ? await runPrivateAiClientAction(action)
-      : changeAntigravityPreference(resolveKoedHome(environment), action);
+      : changeAntigravityPreference(
+          resolveKoedHome(environment),
+          action,
+          environment
+        );
     if (!resultOk(result))
       throw new Error(
         resultMessage(result, "The Antigravity setting could not be updated.")

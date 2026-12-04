@@ -621,6 +621,43 @@ describe("V1Settings", () => {
     }
   );
 
+  it.each(["antigravity", "antigravityApp"])(
+    "keeps Disconnect and Repair available when the %s hook breaks",
+    async (key) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [key]: {
+            configured: false,
+            detected: true,
+            state: "not_configured",
+            details: { captureConnected: true, historyAuthorized: true }
+          }
+        } as never
+      };
+      await render("ai");
+      await clickButton("Antigravity actions");
+      const items = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(items.map((item) => item.textContent)).toEqual(
+        expect.arrayContaining([
+          "Repair integration",
+          "Stop import",
+          "Disconnect"
+        ])
+      );
+      await act(async () =>
+        items.find((item) => item.textContent === "Disconnect")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Disconnect");
+      expect(run).toHaveBeenCalledExactlyOnceWith("remove_antigravity", {
+        operatorConsented: true
+      });
+    }
+  );
+
   it.each([undefined, "selected"])(
     "provides an Antigravity sign-in command from the action menu (private profile=%s)",
     async (privateMemoryProfile) => {

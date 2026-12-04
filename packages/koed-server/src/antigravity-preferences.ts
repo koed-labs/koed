@@ -17,7 +17,8 @@ export type AntigravityPreferenceAction =
 
 export const changeAntigravityPreference = (
   koedHome: string,
-  action: AntigravityPreferenceAction
+  action: AntigravityPreferenceAction,
+  environment: NodeJS.ProcessEnv = process.env
 ) => {
   const id = "antigravity";
   if (action === "disable-antigravity-history") {
@@ -34,16 +35,13 @@ export const changeAntigravityPreference = (
   }
 
   const connection = readAiClientConnections(koedHome)?.clients[id];
-  if (
-    !connection?.connected ||
-    !checkAntigravityProductIntegration(koedHome).ok
-  )
+  if (!connection?.connected)
     throw new Error(
       "Connect or repair Antigravity before changing this setting."
     );
 
   if (action === "enable-antigravity-memory-profile") {
-    if (!checkAntigravityIntegration(koedHome).ok)
+    if (!checkAntigravityIntegration(koedHome, "cli", environment).ok)
       throw new Error(
         "Install the Antigravity command-line component before using an Antigravity Memory Model."
       );
@@ -67,6 +65,8 @@ export const changeAntigravityPreference = (
     throw new Error(
       "Reconnect Antigravity before authorizing Historical Import."
     );
+  const integration = checkAntigravityProductIntegration(koedHome, environment);
+  if (!integration.ok) throw new Error(integration.error);
   if (
     !grantAiClientConnection(koedHome, id, connection.revision, undefined, {
       historicalImport: true

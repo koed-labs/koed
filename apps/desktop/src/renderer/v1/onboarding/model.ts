@@ -239,6 +239,8 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
   | (NonNullable<KoedServerStatus["antigravity"]> & {
       details: Record<string, unknown> & {
         captureConnected: boolean;
+        captureAuthorized: boolean;
+        needsRepair: boolean;
         historyAuthorized: boolean;
       };
     })
@@ -256,17 +258,31 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
     available[0] ??
     available[1];
   if (!inspected) return undefined;
+  const captureAuthorized = available.some(
+    (component) => component?.details?.captureConnected === true
+  );
+  const needsRepair =
+    captureAuthorized &&
+    (!connected ||
+      available.some(
+        (component) => component?.detected && !component.configured
+      ));
   return {
     ...inspected,
     detected,
-    message: connected
-      ? "Antigravity is connected."
-      : detected
-        ? "Connect or repair Antigravity."
-        : "Antigravity was not found on this device.",
+    state: needsRepair && !connected ? "needs_attention" : inspected.state,
+    message: needsRepair
+      ? "Repair the Antigravity integration."
+      : connected
+        ? "Antigravity is connected."
+        : detected
+          ? "Connect or repair Antigravity."
+          : "Antigravity was not found on this device.",
     details: {
       ...inspected.details,
       captureConnected: !!connected,
+      captureAuthorized,
+      needsRepair,
       historyAuthorized: available.some(
         (component) => component?.details?.historyAuthorized
       )
@@ -319,11 +335,9 @@ export function clientReady(
 export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
   if (id === "antigravity") {
     const integration = antigravityIntegrationStatus(status);
-    return integration?.details.captureConnected
-      ? "check_antigravity"
-      : integration?.configured
-        ? "repair_antigravity"
-        : "setup_antigravity";
+    if (integration?.details.needsRepair) return "repair_antigravity";
+    if (integration?.details.captureConnected) return "check_antigravity";
+    return integration?.configured ? "repair_antigravity" : "setup_antigravity";
   }
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>

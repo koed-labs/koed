@@ -35,6 +35,12 @@ entries and entries for other Koed homes. Approve MCP tool use
 through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
+Setup and repair verify each detected installation in the current profile
+before changing Capture or Historical Import permissions. If one installation
+fails, Koed names it and keeps the previous permissions. A working installation
+can continue to capture under those permissions. In Desktop, **Disconnect**
+remains available even if a hook needs repair.
+
 One connection covers eligible Capture from the CLI and standalone App in the
 same native profile. Koed checks for the other installation while it is
 running and on restart. If it finds it, Koed configures it under the existing
@@ -70,6 +76,8 @@ current filesystem.
 New local connections start Historical Import from your regular Antigravity
 profile. Koed imports eligible earlier CLI and App Conversations as Personal
 Memory. Live Capture also reads your regular profile.
+Koed checks for earlier records before it selects up to 50 recent Conversations.
+Conversations that started after connection do not use up those places.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.
@@ -165,6 +173,10 @@ private Memory Model profile. From the CLI, the equivalent setup is:
 pnpm koed setup antigravity --memory-model-profile
 ```
 
+This command connects Capture first. If private profile setup fails, the
+command exits with an error and reports whether Capture and Historical Import
+are on. With `--json`, check `captureConnected` and `historyAuthorized`.
+
 Run the sign-in command printed by Koed. It calls
 [Antigravity's native sign-in](https://antigravity.google/docs/ide/extensions/acp/)
 in the private profile. You can use the same Google account. Antigravity stores
@@ -180,7 +192,9 @@ catalog before saving it.
 
 Choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
-the private profile. Disconnecting Antigravity also deselects it.
+the private profile. This command leaves Capture and Historical Import
+unchanged. Run it separately from `--import-history`. Disconnecting
+Antigravity also deselects the private profile.
 Antigravity keeps the private sign-in and work history on disk. Synthesis
 Conversations belong to that private profile. Antigravity can retain them
 there. Evidence admitted to the worker is sent through

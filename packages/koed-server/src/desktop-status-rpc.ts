@@ -39,7 +39,8 @@ export const createDesktopStatusRpcHandler = (options: {
     Promise.resolve().then(() =>
       changeAntigravityPreference(
         resolveKoedServerPaths(options.environment).koedHome,
-        action
+        action,
+        options.environment
       )
     );
   // Setup and repair connect the AI Client only once verified for this

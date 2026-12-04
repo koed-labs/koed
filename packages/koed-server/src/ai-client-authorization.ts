@@ -144,7 +144,7 @@ export const verifyAiClientIntegration = async (
   dependencies: Parameters<typeof collectKoedServerStatus>[1] = {}
 ): Promise<boolean> => {
   if (client === "antigravity")
-    return checkAntigravityProductIntegration(koedHome).ok;
+    return checkAntigravityProductIntegration(koedHome, environment).ok;
   if (client === "antigravity-app")
     return checkAntigravityIntegration(koedHome, "app").ok;
   const status = await collectStatus(

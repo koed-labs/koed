@@ -8,7 +8,11 @@ import {
   DropdownMenuItem
 } from "@koed-labs/ui";
 import { Ellipsis } from "lucide-react";
-import { clients, type ClientId } from "./onboarding/model.js";
+import {
+  antigravityIntegrationStatus,
+  clients,
+  type ClientId
+} from "./onboarding/model.js";
 import {
   aiClientHealth,
   clientModelLimitation,
@@ -100,12 +104,15 @@ export function SettingsModels({
       const result = await statusStore.run<{
         ok?: boolean;
         message?: string;
+        error?: string;
         capabilityRefresh?: { refreshed?: boolean };
       }>(`check_${id}`);
       const discoveryFailed = result?.capabilityRefresh?.refreshed === false;
       if (result?.ok === false || discoveryFailed) {
         setNotice(
-          result?.message ?? "Couldn’t check AI Client capabilities. Try again."
+          result?.message ??
+            result?.error ??
+            "Couldn’t check AI Client capabilities. Try again."
         );
       }
       if (!discoveryFailed) picker.reread();
@@ -195,11 +202,11 @@ export function SettingsModels({
             id === "antigravity"
               ? snapshot.status?.antigravity?.details
               : undefined;
-          const historyAuthorized =
-            id === "antigravity" &&
-            (antigravityDetails?.historyAuthorized === true ||
-              snapshot.status?.antigravityApp?.details?.historyAuthorized ===
-                true);
+          const grants =
+            id === "antigravity"
+              ? antigravityIntegrationStatus(snapshot.status)?.details
+              : undefined;
+          const historyAuthorized = grants?.historyAuthorized === true;
           const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
           const privateProfileSelected = privateMemoryProfile === "selected";
           const change = (action: Mutation) =>
@@ -323,7 +330,7 @@ export function SettingsModels({
                       Repair integration
                     </DropdownMenuItem>
                   )}
-                  {health.configured && (
+                  {(health.configured || grants?.captureAuthorized) && (
                     <DropdownMenuItem onClick={() => change("Disconnect")}>
                       Disconnect
                     </DropdownMenuItem>

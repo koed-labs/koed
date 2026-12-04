@@ -121,6 +121,7 @@ export function aiClientHealth(
       (details?.mcpConfigured === false &&
         details?.captureConfigured === true));
   const repairable =
+    (id === "antigravity" && details?.needsRepair === true && !unknown) ||
     missingConsent ||
     hookFault ||
     (!unknown &&

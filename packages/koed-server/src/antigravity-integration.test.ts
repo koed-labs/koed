@@ -8,9 +8,10 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   grantAiClientConnection,
+  readAiClientConnections,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
   revokeAiClientConnection
@@ -20,12 +21,54 @@ import {
   discoverConnectedAntigravityInstallations,
   inspectAntigravityInstallation,
   readAntigravityCaptureRegistration,
+  readAntigravityMemoryProfileHome,
   removeAntigravity,
   setupAntigravity,
   setupAntigravityProduct,
   removeAntigravityProduct
 } from "./antigravity-integration.js";
 import { changeAntigravityPreference } from "./antigravity-preferences.js";
+import { runIntegrationCommand } from "./cli-integration-operations.js";
+import type {
+  IntegrationOperation,
+  IntegrationOptions
+} from "./cli-integrations.js";
+
+const cli = async (
+  env: NodeJS.ProcessEnv,
+  command: IntegrationOperation,
+  options: Omit<IntegrationOptions, "client"> = {}
+) => {
+  let output = "";
+  const stream = {
+    write: (chunk: string | Uint8Array) => {
+      output += chunk;
+      return true;
+    }
+  };
+  try {
+    for (const key of [
+      "HOME",
+      "KOED_HOME",
+      "KOED_REPO_ROOT",
+      "KOED_ANTIGRAVITY_EXECUTABLE",
+      "KOED_ANTIGRAVITY_APP_EXECUTABLE",
+      "MEMORY_NODE_COMMAND"
+    ])
+      vi.stubEnv(key, env[key]);
+    const code = await runIntegrationCommand(
+      command,
+      { client: "antigravity", json: true, ...options },
+      { stdout: stream, stderr: stream }
+    );
+    return {
+      code,
+      output: options.json === false ? output : (JSON.parse(output) as unknown)
+    };
+  } finally {
+    vi.unstubAllEnvs();
+  }
+};
 
 const profileFixture = async (
   run: (fixture: {
@@ -62,6 +105,7 @@ const profileFixture = async (
         KOED_HOME: koedHome,
         KOED_REPO_ROOT: repoRoot,
         KOED_ANTIGRAVITY_EXECUTABLE: executable,
+        KOED_ANTIGRAVITY_APP_EXECUTABLE: path.join(home, "missing-app"),
         MEMORY_NODE_COMMAND: process.execPath
       },
       home,
@@ -77,6 +121,146 @@ const profileFixture = async (
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "Antigravity integration",
   () => {
+    it("deselects a private profile without reconnecting or reinstalling hooks", () =>
+      profileFixture(async ({ env, koedHome, hooksPath }) => {
+        expect(
+          await cli(env, "setup", { memoryModelProfile: true })
+        ).toMatchObject({
+          code: 0,
+          output: {
+            memoryModelProfile: { loginCommand: expect.any(String) as unknown }
+          }
+        });
+        const file = path.join(
+          readAntigravityMemoryProfileHome(koedHome)!,
+          "retained"
+        );
+        await writeFile(file, "keep");
+        expect((await cli(env, "remove")).code).toBe(0);
+        const before = readAiClientConnections(koedHome);
+        expect(
+          await cli(env, "setup", { withoutMemoryModelProfile: true })
+        ).toMatchObject({
+          code: 0,
+          output: {
+            captureConnected: false,
+            historyAuthorized: false,
+            memoryModelProfile: null
+          }
+        });
+        expect(readAiClientConnections(koedHome)).toEqual(before);
+        expect(readAntigravityMemoryProfileHome(koedHome)).toBeNull();
+        expect(await readFile(file, "utf8")).toBe("keep");
+        expect(readAntigravityCaptureRegistration(koedHome)).toBeNull();
+        expect(
+          JSON.parse(await readFile(hooksPath, "utf8"))
+        ).not.toHaveProperty("koed");
+        expect(
+          (
+            await cli(env, "setup", {
+              withoutMemoryModelProfile: true,
+              importHistory: true
+            })
+          ).code
+        ).toBe(1);
+        expect(readAiClientConnections(koedHome)).toEqual(before);
+      }));
+
+    it("cannot authorize another profile through an earlier registration", () =>
+      profileFixture(async ({ env, home, koedHome }) => {
+        await cli(env, "setup", { withoutHistory: true });
+        expect((await cli(env, "setup")).code).toBe(0);
+        const before = readAiClientConnections(koedHome);
+        const other = path.join(home, "other");
+        await mkdir(other);
+        expect(
+          await cli({ ...env, HOME: other }, "setup", { importHistory: true })
+        ).toMatchObject({
+          code: 1,
+          output: {
+            ok: false,
+            error: expect.stringContaining("changing profiles") as unknown,
+            historyAuthorized: false
+          }
+        });
+        expect(readAiClientConnections(koedHome)).toEqual(before);
+        expect(readAntigravityCaptureRegistration(koedHome)?.home).toBe(
+          await realpath(home)
+        );
+      }));
+
+    it("reports a failed App installation even with a working CLI", () =>
+      profileFixture(async ({ env, koedHome, hooksPath }) => {
+        expect((await cli(env, "setup")).code).toBe(0);
+        const before = readAiClientConnections(koedHome);
+        const hooks = JSON.parse(await readFile(hooksPath, "utf8")) as Record<
+          string,
+          unknown
+        >;
+        await writeFile(
+          hooksPath,
+          JSON.stringify({ ...hooks, "koed-app": { custom: true } })
+        );
+        env.KOED_ANTIGRAVITY_APP_EXECUTABLE = env.KOED_ANTIGRAVITY_EXECUTABLE;
+        for (const command of ["setup", "check", "repair"] as const) {
+          expect(await cli(env, command)).toMatchObject({
+            code: 1,
+            output: {
+              ok: false,
+              error: expect.stringMatching(
+                /Antigravity App.*hooks\.json/
+              ) as unknown,
+              captureConnected: true
+            }
+          });
+          expect(readAiClientConnections(koedHome)).toEqual(before);
+          expect(checkAntigravityIntegration(koedHome).ok).toBe(true);
+        }
+        expect(
+          changeAntigravityPreference(
+            koedHome,
+            "enable-antigravity-memory-profile",
+            env
+          )
+        ).toMatchObject({ privateMemoryProfileSelected: true });
+      }));
+
+    it("reports retained Capture and history when App-only profile setup fails", () =>
+      profileFixture(async ({ env, koedHome, home }) => {
+        env.KOED_ANTIGRAVITY_APP_EXECUTABLE = env.KOED_ANTIGRAVITY_EXECUTABLE;
+        env.KOED_ANTIGRAVITY_EXECUTABLE = path.join(home, "missing-cli");
+        expect(
+          await cli(env, "setup", { memoryModelProfile: true })
+        ).toMatchObject({
+          code: 1,
+          output: {
+            ok: false,
+            captureConnected: true,
+            historyAuthorized: true,
+            memoryModelProfile: {
+              ok: false,
+              error: expect.stringContaining("command-line") as unknown
+            }
+          }
+        });
+        expect(
+          readAntigravityLiveCaptureConsent(koedHome, "antigravity-app")
+        ).not.toBeNull();
+        expect(
+          readAntigravityHistoricalImportConsent(koedHome, "antigravity-app")
+        ).not.toBeNull();
+        expect(readAntigravityMemoryProfileHome(koedHome)).toBeNull();
+        await cli(env, "setup", { withoutHistory: true });
+        const result = await cli(env, "setup", {
+          memoryModelProfile: true,
+          json: false
+        });
+        expect(result.code).toBe(1);
+        expect(result.output).toContain(
+          "Capture is connected. Historical Import is off."
+        );
+      }));
+
     it("reads the selected CLI version before connecting", () =>
       profileFixture(async ({ env, koedHome }) => {
         expect(inspectAntigravityInstallation(env)).toEqual({
