@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Badge, Button, DialogFooter, Input } from "@koed-labs/ui";
 import {
   Check,
@@ -74,6 +74,7 @@ export function ProjectSettingsDialog({
   api,
   store,
   projects,
+  inventoryPending = false,
   projectId,
   page = "general",
   suggestions,
@@ -88,6 +89,7 @@ export function ProjectSettingsDialog({
   api: PersonalDesktopApi;
   store: PersonalMemoryStore;
   projects: readonly DesktopProject[];
+  inventoryPending?: boolean;
   projectId: string;
   page?: ProjectSettingsPage;
   /** Conversations suggested in the background, for every Project. */
@@ -113,15 +115,15 @@ export function ProjectSettingsDialog({
     ? pages
     : pages.filter(({ id }) => id !== "sync");
   const [reviewedProjects, setReviewedProjects] = useState<
-    readonly DesktopProject[] | null
-  >(projects);
+    readonly DesktopProject[] | null | undefined
+  >(inventoryPending ? undefined : projects);
+  if (reviewedProjects === undefined && !inventoryPending)
+    setReviewedProjects(projects);
   const [active, setActive] = useState(projectId);
   const [panel, setPanel] = useState<ProjectSettingsPage>(
     page === "sync" && !deviceSync ? "general" : page
   );
-  const livePanel = useRef(panel);
   const showPanel = (next: ProjectSettingsPage) => {
-    livePanel.current = next;
     setPanel(next);
     if (homeTour?.step === 6 && next === "conversations") homeTour.onStep(7);
     if (homeTour?.step === 7 && next !== "conversations") homeTour.onStep(6);
@@ -144,7 +146,8 @@ export function ProjectSettingsDialog({
   useEffect(() => {
     let current = true;
     setDraft(undefined);
-    if (!reviewedProjects) {
+    if (reviewedProjects === undefined) return;
+    if (reviewedProjects === null) {
       setError("Changes were saved, but Project settings could not refresh.");
       return;
     }
@@ -257,6 +260,7 @@ export function ProjectSettingsDialog({
     (draft?.sync?.catalog && draft.sync.catalog.state !== "available"
       ? "Review Project sync before making changes."
       : undefined);
+  const canSave = draft && !editError && dirty && draft.name.trim() && !busy;
   const close = () => {
     setNextProject(undefined);
     if (dirty) setConfirmation("discard");
@@ -266,6 +270,14 @@ export function ProjectSettingsDialog({
     homeTour && !confirmation && !syncOpen
       ? {
           ...homeTour,
+          saveAndContinue:
+            homeTour.step === 7 && dirty
+              ? {
+                  disabled: !canSave,
+                  describedBy: saveWarning ? saveWarningId : undefined,
+                  onSave: () => draft && void run(() => save(draft, true))
+                }
+              : undefined,
           onStep: (step: HomeSidebarTourState["step"]) => {
             if (step === 5) {
               if (dirty) setConfirmation("tour-back");
@@ -302,7 +314,7 @@ export function ProjectSettingsDialog({
       setBusy(false);
     }
   };
-  const save = async (current: ProjectSettingsDraft) => {
+  const save = async (current: ProjectSettingsDraft, continueTour = false) => {
     const accessoryChange: [] | [string[]] =
       kinItems === undefined ? [] : [kinItems];
     const refreshed = await onSave(
@@ -318,7 +330,7 @@ export function ProjectSettingsDialog({
       rejectedRows,
       ...accessoryChange
     );
-    if (livePanel.current !== "conversations") {
+    if (continueTour) {
       onClose();
       return;
     }
@@ -326,7 +338,7 @@ export function ProjectSettingsDialog({
     setRejected(new Set());
     setRefreshAfterSave(true);
     setDraft(undefined);
-    setReviewedProjects(refreshed);
+    setReviewedProjects(refreshed && [...refreshed]);
   };
   const retryRefresh = async () => {
     const refreshed = await onRefresh();
@@ -620,9 +632,7 @@ export function ProjectSettingsDialog({
           </Button>
           <Button
             aria-describedby={saveWarning ? saveWarningId : undefined}
-            disabled={
-              !draft || !!editError || !dirty || !draft.name.trim() || busy
-            }
+            disabled={!canSave}
             onClick={() => draft && void run(() => save(draft))}
           >
             {busy ? "Saving…" : "Save changes"}

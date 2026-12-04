@@ -60,6 +60,11 @@ export type SidebarProject = {
   // An unnamed group of captures sharing a Git Anchor or Folder.
   source?: "git" | "folder";
 };
+export type SidebarDrop = {
+  row: SidebarConversation;
+  destinationId: string;
+  removedProjectIds: readonly string[];
+};
 const timestamp = (value: string) => Date.parse(value) || 0;
 const activityOrder = <
   T extends { latestAt: string; key?: string; id?: string }
@@ -223,6 +228,47 @@ export function hasCapturedSidebarConversation(
   return projects.some((project) =>
     project.conversations.some((row) => row.sessionId && !row.managementPending)
   );
+}
+
+/** Show confirmed drops while the next inventory read is in flight. */
+export function showSidebarDrops(
+  projects: readonly SidebarProject[],
+  drops: readonly SidebarDrop[]
+): readonly SidebarProject[] {
+  if (!drops.length) return projects;
+  return projects
+    .map((project) => {
+      let conversations = project.conversations;
+      for (const { row, destinationId, removedProjectIds } of drops) {
+        const matches = (candidate: SidebarConversation) =>
+          matchesSidebarConversation(openSidebarConversation(row), candidate);
+        if (project.id === destinationId && !conversations.some(matches)) {
+          conversations = [
+            ...conversations,
+            {
+              ...row,
+              projectName: project.name,
+              sourceProjectId: project.id,
+              managementPending: true
+            }
+          ].sort(activityOrder);
+        } else if (removedProjectIds.includes(project.id)) {
+          conversations = conversations.filter(
+            (candidate) =>
+              (candidate.sourceSessionIds?.length ?? 0) > 1 ||
+              !matches(candidate)
+          );
+        }
+      }
+      return conversations === project.conversations
+        ? project
+        : {
+            ...project,
+            conversations,
+            latestAt: conversations[0]?.latestAt ?? ""
+          };
+    })
+    .sort(activityOrder);
 }
 
 /** No anchor is a sidebar view, not a Project or a source context. */

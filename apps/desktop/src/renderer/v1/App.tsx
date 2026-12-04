@@ -66,6 +66,7 @@ import {
   matchesSidebarConversation,
   NO_ANCHOR_ID,
   openSidebarConversation,
+  showSidebarDrops,
   resolveConversationByKey,
   sidebarGroups,
   type SidebarProjectReveal
@@ -1231,8 +1232,9 @@ export function V1App({
     homeView.kind !== "attention";
   const showHomeTour =
     homeTour &&
-    (route.kind === "recall" ||
-      (homeReady && (homeTour.step <= 4 || homeTour.step >= 8))) &&
+    (homeTour.step === 1 ||
+      homeTour.step >= 9 ||
+      (homeReady && (homeTour.step <= 4 || homeTour.step === 8))) &&
     !projectManagement.dialogOpen;
   const ingestion = "ingestion" in homeView ? homeView.ingestion : undefined;
   const discoveringHistory = homeClientList.some(
@@ -1240,9 +1242,10 @@ export function V1App({
       state === "connected" &&
       status?.historicalIngestion?.[id]?.lifecycle === "unknown"
   );
+  const replayTour = previewSidebarTour || savedHomeTour === "pending-replay";
   const startupPhase = useHomeOnboardingPhase({
     pending: homeTourPending && onboardingFinished && !homeTourChoice,
-    replay: previewSidebarTour || savedHomeTour === "pending-replay",
+    replay: replayTour,
     homeReady,
     importing:
       !hasCapturedConversation &&
@@ -1257,10 +1260,11 @@ export function V1App({
     canOfferHomeTour &&
     route.kind === "home" &&
     !homeTourChoice &&
-    !error &&
-    !snapshot?.error &&
-    !serviceError &&
-    homeView.kind !== "attention";
+    (replayTour ||
+      (!error &&
+        !snapshot?.error &&
+        !serviceError &&
+        homeView.kind !== "attention"));
   const quietStart = waitingForTour ? startupPhase : null;
   const handoff = useHomeOnboardingHandoff(
     quietStart,
@@ -1327,11 +1331,15 @@ export function V1App({
         }}
       >
         <NavigationShell
-          projects={sidebarProjects}
+          projects={showSidebarDrops(
+            sidebarProjects,
+            projectManagement.sidebarDrops
+          )}
           homeTour={
             showHomeTour && !handoff.phase
               ? {
                   ...homeTour,
+                  waitingForInventory: homeTour.step === 1 && !homeReady,
                   onStep: (step) => {
                     if (step === 7) {
                       const id = homeTour.project?.id;

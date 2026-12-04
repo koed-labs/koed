@@ -22,6 +22,12 @@ export type HomeSidebarTourState = {
   onStep: (step: HomeSidebarTourStep) => void;
   onDismiss: () => Promise<void>;
   onFinish?: () => Promise<void>;
+  waitingForInventory?: boolean;
+  saveAndContinue?: {
+    onSave: () => void;
+    disabled: boolean;
+    describedBy?: string;
+  };
 };
 
 const steps: Record<
@@ -128,7 +134,14 @@ export function HomeSidebarTour({
   canAddAnchor?: boolean;
   busy?: boolean;
 }) {
-  const { step, onStep, onDismiss, onFinish = onDismiss } = tour;
+  const {
+    step,
+    onStep,
+    onDismiss,
+    onFinish = onDismiss,
+    waitingForInventory,
+    saveAndContinue
+  } = tour;
   const corner = step === 1 || step >= 10;
   const { title, text, nextParagraph, back, next } = steps[step];
   const panelRef = useRef<HTMLDivElement>(null);
@@ -205,6 +218,7 @@ export function HomeSidebarTour({
         </h2>
         <p>{text}</p>
         {nextParagraph && <p>{nextParagraph}</p>}
+        {waitingForInventory && <p>Wait for Projects and Anchors to load.</p>}
         {step >= 2 && step <= 8 && !sidebarVisible && (
           <p>Open the sidebar to try this step.</p>
         )}
@@ -247,10 +261,19 @@ export function HomeSidebarTour({
           {(next || step === 11) && (
             <Button
               size="xs"
-              disabled={dismissing || busy}
-              onClick={() => (next ? go(next) : void dismiss(true))}
+              aria-describedby={saveAndContinue?.describedBy}
+              disabled={
+                dismissing ||
+                busy ||
+                waitingForInventory ||
+                saveAndContinue?.disabled
+              }
+              onClick={
+                saveAndContinue?.onSave ??
+                (() => (next ? go(next) : void dismiss(true)))
+              }
             >
-              {next ? "Next" : "Finish"}
+              {saveAndContinue ? "Save and continue" : next ? "Next" : "Finish"}
             </Button>
           )}
         </div>

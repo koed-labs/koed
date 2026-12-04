@@ -30,11 +30,13 @@ Conversations and makes them searchable. Click the Kin to make it hop.
 Drag it sideways to spin it. When Home is ready, choose **Start tour**.
 To go straight to Home, choose **skip tour**. History import can continue
 during the tour. The first step explains how Koed makes Conversations
-searchable. The tour shows where to find Conversations and how to create
-and customize a Project. Projects keep related Conversations together.
+searchable. If Projects and Anchors are still loading, you can read the first
+step while you wait. The tour shows where to find Conversations and how to
+create and customize a Project. Projects keep related Conversations together.
 An Anchor adds existing and future Conversations from a folder or Git
-repository. After you learn to drag a
-Conversation into a Project, open **Recall activity** to review requests from
+repository. After choosing an Anchor, select **Save and continue** to save it
+and reach the drag step. The tour then shows how to drag a Conversation into
+a Project. Open **Recall activity** to review requests from
 your connected AI Clients. By default, Koed searches the Projects that contain
 your current Conversation. You can ask it to search a specific Project or
 search across Projects. Try a question in a connected AI Client. Choose
@@ -93,13 +95,15 @@ Personal Device sync. The **Sync** page appears only when
 `KOED_PERSONAL_DEVICE_SYNC_ENABLED` is `true`; Personal Device Sync is off by
 default. Sync review remains available when Conversation membership
 cannot be loaded. Settings blocks edits until a complete membership review loads.
-Saving from the **Conversations** tab keeps Settings open and reloads the saved
-Project so you can continue editing.
+**Save changes** keeps Project Settings open on the current tab and reloads the
+saved Project so you can continue editing.
 Dragging a Conversation to a Project moves its membership
 from the source Project to the destination; other named memberships remain.
 Before a move between Projects, Desktop checks the current Project catalog
-and the Conversation's memberships. After Koed confirms a drop, Desktop can
-update the visible membership from that result while the inventory reloads.
+and the Conversation's memberships. After Koed confirms a drop, the sidebar
+can show the Conversation in its destination while the inventory reloads.
+If you open Project Settings during that refresh, it waits for the updated
+inventory before showing the Conversation list.
 Folder and Git Anchor references stay intact unless the User explicitly removes
 them in the move dialog or corrects them through source context settings. The
 Conversation header shows Project, Git, and Folder tags; Folder tags use the

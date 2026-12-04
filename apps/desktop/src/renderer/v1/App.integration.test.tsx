@@ -984,7 +984,12 @@ describe("V1App launch integration", () => {
         lifecycle: { state: "stopped", message: "Stopped" }
       });
       await render();
-      expect(tour()).toBeNull();
+      if (choice === "Start tour") {
+        expect(tour()?.getAttribute("data-home-tour")).toBe("1");
+        expect(tour()?.textContent).toContain(
+          "Wait for Projects and Anchors to load."
+        );
+      } else expect(tour()).toBeNull();
     }
   );
 
@@ -1045,8 +1050,9 @@ describe("V1App launch integration", () => {
     }
   );
 
-  it("offers the replay before inventory has loaded", async () => {
-    inventoryLoad.pending = deferred<unknown>().promise;
+  it("starts a replay before inventory loads and keeps step one available after a failed read", async () => {
+    const initialInventory = deferred<unknown>();
+    inventoryLoad.pending = initialInventory.promise;
     await renderOwner({
       onboarding: {
         selections: {},
@@ -1058,6 +1064,40 @@ describe("V1App launch integration", () => {
       container!.querySelector('.v1-home-onboarding[data-phase="ready"]')
     ).not.toBeNull();
     expect(container!.querySelector("[data-home-tour]")).toBeNull();
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(".v1-home-onboarding-actions button")!
+        .click()
+    );
+    await act(async () =>
+      container!
+        .querySelector(".v1-home-scene[data-entering]")!
+        .dispatchEvent(new Event("animationend", { bubbles: true }))
+    );
+    const stepOne = () => container!.querySelector('[data-home-tour="1"]');
+    const next = () =>
+      [...stepOne()!.querySelectorAll("button")].find(
+        (button) => button.textContent === "Next"
+      )!;
+    expect(stepOne()?.textContent).toContain("Your conversations");
+    expect(next().disabled).toBe(true);
+    await act(async () =>
+      initialInventory.resolve({
+        ...snapshot,
+        inventoryPhase: "empty",
+        error: "Could not load inventory"
+      })
+    );
+    expect(stepOne()).not.toBeNull();
+    expect(next().disabled).toBe(true);
+    inventoryLoad.load = () => snapshot;
+    const retry = [...container!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Retry"
+    )!;
+    await act(async () => retry.click());
+    expect(next().disabled).toBe(false);
+    await act(async () => next().click());
+    expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();
   });
 
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {

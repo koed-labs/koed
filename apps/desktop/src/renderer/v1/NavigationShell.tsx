@@ -125,7 +125,9 @@ function ShellContent(
       sidebarWidth={props.sidebarWidth.width}
       inline={tourInMobileSidebar}
       hasConversations={hasCapturedSidebarConversation(props.projects)}
-      hasProject={props.projects.some((project) => project.managed)}
+      hasProject={props.projects.some(
+        (project) => project.managed && project.id === tour.project?.id
+      )}
       canCreate={Boolean(props.management)}
     />
   );

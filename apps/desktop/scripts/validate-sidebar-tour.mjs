@@ -45,6 +45,14 @@ export async function validateSidebarTour({
       return listProjects();
     };
   })()`);
+  const fill = async (selector, value) => {
+    await evaluate(`(() => {
+      const field = document.querySelector(${JSON.stringify(selector)});
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await paint();
+  };
   const waitForStep = (step, description) =>
     waitFor(
       `!!document.querySelector('[data-home-tour="${step}"]')`,
@@ -149,8 +157,9 @@ export async function validateSidebarTour({
       assert.equal(fontSize, "12px");
       assert.equal(fontWeight, "500");
       assert.ok(height >= 28, "the button has room around its text");
-      const variant =
-        label === "Next" || label === "Finish" ? "primary" : "ghost";
+      const variant = ["Next", "Finish", "Save and continue"].includes(label)
+        ? "primary"
+        : "ghost";
       if (buttonStyles.has(variant))
         assert.deepEqual(
           styles,
@@ -333,6 +342,25 @@ export async function validateSidebarTour({
     /Conversations/
   );
   await capture("sidebar-tour-project-settings");
+  await evaluate("window.resumeTourInventory()");
+  const projectName = "Sidebar tour custom example";
+  await fill("#v1-pm-project-name", projectName);
+  await click(".v1-pm-settings-footer button", "Save changes");
+  await waitFor(
+    `document.querySelector('#v1-pm-project-name')?.value === ${JSON.stringify(projectName)} &&
+      document.querySelector('.v1-pm-settings-footer button:last-child')?.disabled`,
+    "saved customization with Project Settings still open"
+  );
+  await waitForStep(6, "saving a customization keeps the Settings step");
+  await click(".v1-pm-settings-nav button", "Kin");
+  await click(".v1-pm-kin-catalogue button", "Classic bowler hat");
+  await click(".v1-pm-settings-footer button", "Save changes");
+  await waitFor(
+    `!!document.querySelector('[aria-label="Remove Classic bowler hat"]') &&
+      document.querySelector('.v1-pm-settings-footer button:last-child')?.disabled`,
+    "the saved hat with the Kin tab still open"
+  );
+  await waitForStep(6, "saving a hat keeps the Settings step");
   await pointerClick(conversations);
   await waitForStep(7, "the Add Anchor tip on Conversations");
   await waitFor(
@@ -360,8 +388,16 @@ export async function validateSidebarTour({
   await waitFor("innerWidth >= 1400", "the restored window width");
   await checkDialogTip("right");
   await checkButtonStyles();
+  const addAnchor = "button[data-home-tour-highlight]";
+  await pointerClick(addAnchor);
+  await click('.v1-pm-rule-menu [role="menuitem"]', "koed-voice");
+  await checkActions(["Skip tour", "Back", "Save and continue"]);
+  await checkButtonStyles();
   await pointerClick(tourNext);
-  await waitForStep(8, "Next closes settings and opens the drag step");
+  await waitForStep(
+    8,
+    "Save and continue closes Settings and opens the drag step"
+  );
   await checkActions(["Back", "Next"]);
   await checkButtonStyles();
   assert.equal(
@@ -373,15 +409,32 @@ export async function validateSidebarTour({
   await checkDialogTip("right");
   await pointerClick(tourNext);
   await waitForStep(8, "the drag step after closing Project settings again");
+  const sidebarSearch = '[aria-label="Find Projects or Conversations"]';
+  await fill(sidebarSearch, "Desktop experience");
   await waitFor(tipAligned("right"), "the aligned Project drop tip");
-  const source = ".v1-nav-anchors .v1-nav-conversation";
+  const source = ".v1-nav-anchors .v1-nav-conversation[data-home-tour-source]";
+  await waitFor(
+    `!!document.querySelector('${source}')`,
+    "a source Conversation during search"
+  );
   const title = await evaluate(
     `document.querySelector('${source} .v1-nav-copy').textContent.trim()`
   );
   const target = await evaluate(
-    `[...document.querySelectorAll('[data-project-drop]')].find(item => item.querySelector('.v1-nav-project')?.textContent.includes('Sidebar tour example')).dataset.projectDrop`
+    `document.querySelector('[data-home-tour-target="project"][data-home-tour-highlight]')?.closest('[data-project-drop]')?.dataset.projectDrop`
   );
-  await evaluate("window.resumeTourInventory()");
+  const destination = `[data-project-drop="${target}"]`;
+  assert.match(
+    await evaluate(
+      `document.querySelector('${destination} .v1-nav-project')?.textContent`
+    ),
+    new RegExp(projectName),
+    "search keeps the tutorial Project as the highlighted destination"
+  );
+  await waitFor(
+    `window.koedDesktop.personalMemory.listProjects().then(items => items.some(p => p.id === ${JSON.stringify(target)} && p.inclusionRules?.some(rule => rule.target.kind === 'repository' && rule.target.repository.key === 'gr_validation_1')))`,
+    "the saved Git Anchor on the tutorial Project"
+  );
   const from = await point(source);
   const to = await point(`[data-project-drop="${target}"] .v1-nav-project`);
   await mouse("mouseDown", from);
@@ -426,10 +479,9 @@ export async function validateSidebarTour({
   await capture("sidebar-tour-drag");
   await mouse("mouseUp", to);
   await waitFor(
-    `document.body.textContent.includes(${JSON.stringify(`Added ${title} to Sidebar tour example`)})`,
+    `document.body.textContent.includes(${JSON.stringify(`Added ${title} to ${projectName}`)})`,
     "the confirmed drop"
   );
-  const destination = `[data-project-drop="${target}"]`;
   await waitFor(
     `document.querySelector('${destination} .v1-nav-project')?.getAttribute('aria-expanded') === 'true' &&
       [...document.querySelectorAll('${destination} .v1-nav-conversation')].some(row => row.textContent.includes(${JSON.stringify(title)}))`,

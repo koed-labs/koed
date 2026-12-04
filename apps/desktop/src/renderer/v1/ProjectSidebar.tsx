@@ -285,10 +285,43 @@ export function ProjectSidebar({
     if (primaryIsAnchor) setAnchorsOpen(true);
     else setProjectsOpen(true);
   }, [route, primaryGroupId, primaryIsAnchor]);
-  const visible = useMemo(
-    () => pinnedFirst(filterSidebar(groups, query), pins),
-    [groups, query, pins]
-  );
+  const tourProject =
+    tourStep === 8
+      ? groups.find(({ id, managed }) => managed && id === tourProjectId)
+      : undefined;
+  const visible = useMemo(() => {
+    const matches = filterSidebar(groups, query);
+    if (tourProject) {
+      if (!matches.some(({ id }) => id === tourProject.id))
+        matches.push(tourProject);
+      if (
+        !matches.some(
+          (group) =>
+            isAnchorGroup(group) &&
+            group.conversations.some(canDragConversation)
+        )
+      ) {
+        const anchor = groups.find(
+          (group) =>
+            isAnchorGroup(group) &&
+            group.conversations.some(canDragConversation)
+        );
+        const source = anchor?.conversations.find(canDragConversation);
+        if (anchor && source) {
+          const index = matches.findIndex(({ id }) => id === anchor.id);
+          if (index < 0) matches.push({ ...anchor, conversations: [source] });
+          else {
+            const match = matches[index]!;
+            matches[index] = {
+              ...match,
+              conversations: [source, ...match.conversations]
+            };
+          }
+        }
+      }
+    }
+    return pinnedFirst(matches, pins);
+  }, [groups, query, pins, tourProject]);
   const searching = Boolean(query.trim());
   const revealedConversation = reveal?.conversation;
   const revealedRowKey =
@@ -303,7 +336,7 @@ export function ProjectSidebar({
       setProjectsOpen(true);
       if (
         searching &&
-        !visible
+        !filterSidebar(groups, query)
           .find((group) => group.id === projectId)
           ?.conversations.some((row) => row.key === rowKey)
       )
@@ -329,12 +362,6 @@ export function ProjectSidebar({
   }, [reveal, revealedRowKey]);
   const projectGroups = visible.filter((group) => !isAnchorGroup(group));
   const anchorGroups = visible.filter(isAnchorGroup);
-  const tourProject =
-    tourStep === 8
-      ? (projectGroups.find(
-          ({ id, managed }) => managed && id === tourProjectId
-        ) ?? projectGroups.find(({ managed }) => managed))
-      : undefined;
   const tourDestinationId = tourProject?.id;
   const tourSource = tourDestinationId
     ? anchorGroups.find((group) =>

@@ -13,7 +13,10 @@ import {
 } from "../../../project-memory-ui.js";
 import type { PersonalMemoryStore } from "../../state/personal-memory.js";
 import type { SidebarManagement } from "../ProjectSidebar.js";
-import type { SidebarConversation } from "../project-sidebar-model.js";
+import type {
+  SidebarConversation,
+  SidebarDrop
+} from "../project-sidebar-model.js";
 import type {
   HomeSidebarTourProject,
   HomeSidebarTourState
@@ -110,6 +113,10 @@ export function useProjectManagement({
     notice: Notice | null;
   }>({ scope: operationScope, modal: null, notice: null });
   const [busy, setBusy] = useState(false);
+  const [dropPreviews, setDropPreviews] = useState<{
+    scope: typeof operationScope;
+    drops: SidebarDrop[];
+  }>({ scope: operationScope, drops: [] });
   const alive = useRef(true);
   const locked = useRef(false);
   useEffect(() => {
@@ -121,7 +128,19 @@ export function useProjectManagement({
   const sameScope = (value: typeof state) => value.scope === operationScope;
   const scopeIsCurrent = () =>
     alive.current && scope.current === operationScope;
+  const clearSidebarDrop = (matches: (preview: SidebarDrop) => boolean) => {
+    setDropPreviews((previous) =>
+      previous.scope === operationScope
+        ? {
+            ...previous,
+            drops: previous.drops.filter((drop) => !matches(drop))
+          }
+        : previous
+    );
+  };
   const current = sameScope(state) ? state : { modal: null, notice: null };
+  const sidebarDrops =
+    dropPreviews.scope === operationScope ? dropPreviews.drops : [];
   const open = (modal: Modal | null) =>
     setState((old) => ({
       scope: operationScope,
@@ -336,34 +355,58 @@ export function useProjectManagement({
     forgetSuggestions();
     const saved = { message, undo: result.organization };
     notice(saved);
-    const applied =
+    const affected = result.organization.after.projects;
+    const preview =
       droppedRow &&
-      store!.applyConfirmedDrop(result.organization, droppedRow.route);
-    if (applied)
-      onOrganized(
-        target.sessionId,
-        [...store!.current().projectsById.values()],
-        preferredProjectId
-      );
-    const refreshing = refresh(
-      check,
-      applied ? undefined : target.sessionId,
-      preferredProjectId
-    ).catch((cause) => {
-      if (!scopeIsCurrent()) return;
-      setState((old) =>
-        sameScope(old) && old.notice === saved
-          ? { ...old, notice: { ...saved, error: projectErrorMessage(cause) } }
-          : old
-      );
-    });
-    if (!applied) {
+      (droppedRow.sourceSessionIds?.length ?? 0) <= 1 &&
+      preferredProjectId &&
+      affected.some(
+        ({ project, explanation }) =>
+          project.projectId === preferredProjectId && explanation.included
+      )
+        ? {
+            row: droppedRow,
+            destinationId: preferredProjectId,
+            removedProjectIds: affected
+              .filter(({ explanation }) => !explanation.included)
+              .map(({ project }) => project.projectId)
+          }
+        : undefined;
+    if (preview) {
+      setDropPreviews((previous) => ({
+        scope: operationScope,
+        drops: [
+          ...(previous.scope === operationScope
+            ? previous.drops.filter(
+                (drop) => drop.row.sessionId !== target.sessionId
+              )
+            : []),
+          preview
+        ]
+      }));
+      onConversationDropped?.(preview.destinationId, preview.row);
+    }
+    const refreshing = refresh(check, target.sessionId, preferredProjectId)
+      .catch((cause) => {
+        if (!scopeIsCurrent()) return;
+        setState((old) =>
+          sameScope(old) && old.notice === saved
+            ? {
+                ...old,
+                notice: { ...saved, error: projectErrorMessage(cause) }
+              }
+            : old
+        );
+      })
+      .finally(() => {
+        if (preview && scopeIsCurrent())
+          clearSidebarDrop((drop) => drop === preview);
+      });
+    if (!preview) {
       await refreshing;
       check();
-    }
-    if (droppedRow && preferredProjectId) {
-      check();
-      onConversationDropped?.(preferredProjectId, droppedRow);
+      if (droppedRow && preferredProjectId)
+        onConversationDropped?.(preferredProjectId, droppedRow);
     }
   };
   const action = (
@@ -513,6 +556,7 @@ export function useProjectManagement({
           edit
         });
         check();
+        clearSidebarDrop((drop) => drop.row.sessionId === sessionId);
         notice({ message: "Change undone" });
         try {
           await refresh(check, sessionId);
@@ -588,6 +632,7 @@ export function useProjectManagement({
           api={api!}
           store={store!}
           projects={projects}
+          inventoryPending={sidebarDrops.length > 0}
           projectId={modal.projectId}
           page={modal.page}
           suggestions={suggestions}
@@ -794,6 +839,7 @@ export function useProjectManagement({
   );
   return {
     management,
+    sidebarDrops,
     overlays,
     busy,
     dialogOpen: Boolean(modal),
