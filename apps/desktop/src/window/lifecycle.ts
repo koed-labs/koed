@@ -30,15 +30,23 @@ interface RetainedDesktopWindow {
   hide(): void;
   isDestroyed(): boolean;
   isVisible(): boolean;
-  on(event: "responsive" | "unresponsive", listener: () => void): unknown;
+  on(
+    event: "show" | "hide" | "closed" | "responsive" | "unresponsive",
+    listener: () => void
+  ): unknown;
   on(
     event: "close",
     listener: (event: { preventDefault(): void }) => void
   ): unknown;
-  webContents: { isCrashed(): boolean };
+  webContents: {
+    isCrashed(): boolean;
+    executeJavaScript(code: string): Promise<unknown>;
+  };
 }
 
-export const createDesktopWindowRetention = () => {
+const retainedRendererTimeoutMs = 5_000;
+
+export const createDesktopWindowRetention = (reopen: () => void) => {
   const unresponsiveWindows = new WeakSet<RetainedDesktopWindow>();
   const isUsable = (window: RetainedDesktopWindow) =>
     !window.isDestroyed() &&
@@ -48,15 +56,45 @@ export const createDesktopWindowRetention = () => {
   return {
     track(window: RetainedDesktopWindow, shouldRetain: () => boolean): void {
       let discarding = false;
+      let closedToTray = false;
+      let probe: ReturnType<typeof setTimeout> | undefined;
+      const cancelProbe = () => {
+        clearTimeout(probe);
+        probe = undefined;
+      };
       window.on("unresponsive", () => unresponsiveWindows.add(window));
       window.on("responsive", () => {
         if (!discarding) unresponsiveWindows.delete(window);
       });
+      window.on("hide", cancelProbe);
+      window.on("closed", cancelProbe);
+      window.on("show", () => {
+        if (!closedToTray) return;
+        closedToTray = false;
+        // A frozen renderer may not be reported until it receives input.
+        // Show the cached window first and check responsiveness in parallel.
+        const timeout = setTimeout(() => {
+          probe = undefined;
+          if (!shouldRetain() || window.isDestroyed() || !window.isVisible())
+            return;
+          unresponsiveWindows.add(window);
+          reopen();
+        }, retainedRendererTimeoutMs);
+        probe = timeout;
+        const finish = () => {
+          if (probe === timeout) cancelProbe();
+        };
+        void window.webContents
+          .executeJavaScript("void 0")
+          .then(finish, finish);
+      });
       window.on("close", (event) => {
         if (!shouldRetain() || window.webContents.isCrashed()) return;
         event.preventDefault();
-        if (isUsable(window)) window.hide();
-        else {
+        if (isUsable(window)) {
+          closedToTray = true;
+          window.hide();
+        } else {
           if (discarding) return;
           discarding = true;
           // Discard the frozen renderer after the native close handler returns.

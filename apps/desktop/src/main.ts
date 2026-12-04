@@ -161,7 +161,9 @@ if (!presentationPreferences.graphicsAcceleration)
 let themePreference: DesktopThemePreference = "system";
 let koedServer: KoedServerManager | null = null;
 let mainWindow: BrowserWindow | null = null;
-const desktopWindowRetention = createDesktopWindowRetention();
+const desktopWindowRetention = createDesktopWindowRetention(() => {
+  void showDesktopWindow();
+});
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
 let quitting = false;
