@@ -33,6 +33,8 @@ export type PersonalSelectionQuery = {
 };
 
 export type PersonalSourceReadOptions = {
+  /** Use a correlated approval lookup for already scoped recall candidates. */
+  correlatedApprovalLookup?: boolean;
   /** Server-owned parameter for an already enumerated native ID batch. */
   sessionIdsParameter?: string;
   includeInvalidated?: boolean;

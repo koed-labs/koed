@@ -27,7 +27,8 @@ const approvalActivityMetadataSql = (metadata: string): string => `(
  * The alias union is closed so callers cannot interpolate user-controlled SQL.
  */
 export const semanticMemoryEventEligibleSql = (
-  alias: MemoryEventAlias
+  alias: MemoryEventAlias,
+  correlatedLookup = false
 ): string => `
   not ${approvalActivityMetadataSql(
     `coalesce(${alias}.payload -> 'metadata', '{}'::jsonb)`
@@ -41,6 +42,7 @@ export const semanticMemoryEventEligibleSql = (
       and ${approvalActivityMetadataSql(
         "coalesce(approval_item.metadata, '{}'::jsonb)"
       )}
+    ${correlatedLookup ? "offset 0" : ""}
   )
 `;
 
