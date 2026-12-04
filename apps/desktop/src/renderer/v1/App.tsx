@@ -428,7 +428,7 @@ export function V1App({
     };
   }, [store, scopeKey, inventoryPhase, verifiedPhase]);
   const loadInventory = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: Parameters<PersonalMemoryStore["loadProjects"]>[0]) => {
       if (!store || scopeKeyRef.current !== scopeKey) return;
       try {
         await store.loadProjects(options);
@@ -460,16 +460,6 @@ export function V1App({
     if (onboardingFinished && apiHealthy && claudeHistoryCompletedAt)
       void loadInventory({ silent: true });
   }, [loadInventory, onboardingFinished, apiHealthy, claudeHistoryCompletedAt]);
-  // Change events can be missed while the window is in the background.
-  useEffect(() => {
-    if (status?.api.state !== "healthy") return;
-    const refresh = () => {
-      void statusStore.refresh();
-      void loadInventory({ silent: true });
-    };
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [loadInventory, statusStore, status?.api.state]);
   useEffect(() => {
     if (status?.api.state === "healthy") setError(null);
   }, [status?.api.state]);
@@ -1059,6 +1049,19 @@ export function V1App({
     conversationProject?.threads.find(matchesConversation) ??
     selectedDraft?.thread ??
     null;
+  // Change events can be missed while the window is in the background.
+  useEffect(() => {
+    if (status?.api.state !== "healthy") return;
+    const refresh = () => {
+      void statusStore.refresh();
+      void loadInventory({
+        silent: true,
+        revalidateThread: conversationThread
+      });
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [conversationThread, loadInventory, statusStore, status?.api.state]);
   const originId =
     route.kind === "conversation"
       ? (route.originGroupId ?? route.projectId)

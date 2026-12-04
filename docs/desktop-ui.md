@@ -262,22 +262,31 @@ For service and authorization details, see
 [Team Collaboration Architecture](team-collaboration.md). For runtime setup and
 operation, see [Running Koed](running-koed.md).
 
-Koed Desktop provides a menu-bar indicator on macOS and a system-tray indicator
-on Linux and Windows for its managed local services. Activating the Koed mark
-opens or focuses the Desktop window. The indicator's context menu shows the
-current running-service count and lists only services that are starting,
-stopped, unconfigured, unavailable, or need attention. Healthy services are
-omitted. It also provides explicit refresh, open, and quit actions. When Koed
-was stopped from outside Desktop (for example `koed stop`), the indicator and
-the Desktop health affordance show **Koed is stopped** with a **Start Koed**
-action instead of stale healthy status or a list of service faults. Closing the
-Desktop window leaves Koed running; select **Quit Koed** from the indicator menu
-to terminate an instance Desktop started. Quitting Desktop leaves a running
-instance that Desktop adopted (for example one started by the installed CLI)
-running. Setup and AI-client integration diagnostics remain in the full
-Desktop status surface. On Linux, the exact activation gesture and indicator
-location depend on the desktop environment and its StatusNotifierItem or legacy
-tray support.
+On macOS, the Koed icon appears in the menu bar. On Linux and Windows, it
+appears in the system tray. The system tray holds icons for running apps. On
+Linux, the desktop environment controls where the icon appears and how you
+open its menu. It needs support for StatusNotifierItem or a legacy system tray.
+
+Select the Koed icon to open the Desktop window or bring it to the front. If
+the icon is available, close the window to hide it. Desktop keeps your view
+in memory while the window is hidden. Select the icon again to see the same
+Projects and Conversations. Desktop loads updates in the background.
+If the window has crashed or stopped responding, Desktop opens a new window
+when you select the icon or the macOS Dock item.
+A Conversation or AI Models request from Floating Kin stays pending while
+Desktop replaces a window that stopped responding.
+
+The icon menu shows how many local Koed services are running. It lists services
+that are starting or stopped. It also lists services that need configuration,
+are unavailable, or need attention. Use the menu to refresh the status, open
+Desktop, or quit Koed. If you stop Koed outside Desktop, for example with
+`koed stop`, the menu and the Desktop status view show `Koed is stopped`.
+Select `Start Koed` to start the services again.
+
+Select `Quit Koed` from the icon menu to quit Desktop. Desktop also stops local
+services that it started. If Desktop connects to an instance that the installed
+`koed` command started, that instance keeps running after Desktop quits. Open
+the Desktop status view for details about setup and AI Client connections.
 
 General settings includes **Launch Koed at startup** in packaged builds. It is
 off by default and uses the operating system's login registration rather than
