@@ -1,19 +1,29 @@
 import { useRef, useState } from "react";
 import { Button, DialogFooter, Input } from "@koed-labs/ui";
+import {
+  HomeSidebarTour,
+  type HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
 import { ProjectError, ProjectPopup } from "./controls.js";
 import { projectErrorMessage } from "./use-organization-review.js";
 
 export function CreateProjectDialog({
   onClose,
-  onCreate
+  onCreate,
+  homeTour
 }: {
   onClose: () => void;
   onCreate: (name: string, requestId: string) => Promise<void>;
+  homeTour?: HomeSidebarTourState;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(homeTour?.project?.name ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const request = useRef<{ name: string; id: string } | undefined>(undefined);
+  const request = useRef<{ name: string; id: string } | undefined>(
+    homeTour?.project
+      ? { name: homeTour.project.name, id: homeTour.project.requestId }
+      : undefined
+  );
   const create = async () => {
     if (!name.trim() || busy) return;
     if (request.current?.name !== name.trim())
@@ -29,7 +39,12 @@ export function CreateProjectDialog({
     }
   };
   return (
-    <ProjectPopup title="Create Project" busy={busy} onClose={onClose}>
+    <ProjectPopup
+      title="Create Project"
+      busy={busy}
+      onClose={onClose}
+      withTour={!!homeTour}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -62,6 +77,13 @@ export function CreateProjectDialog({
           </Button>
         </DialogFooter>
       </form>
+      {homeTour && (
+        <HomeSidebarTour
+          tour={{ ...homeTour, onStep: onClose }}
+          inDialog
+          busy={busy}
+        />
+      )}
     </ProjectPopup>
   );
 }

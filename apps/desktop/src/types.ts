@@ -200,6 +200,7 @@ export interface DesktopLaunchAtStartupState {
 export interface DesktopApi {
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
+  previewSidebarTour?: boolean;
   kin?: DesktopKinBridge;
   invoke: <T = unknown>(
     command: string,

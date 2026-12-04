@@ -47,6 +47,8 @@ a five-second probe also picks up service readiness within the same supervisor
 epoch. Probing stops once the API is healthy; lifecycle events remain subscribed.
 The complete inventory loads concurrently through `personal.projects.list`.
 Named, Folder, and paginated source requests run independently. Source pages retain their stable sequential cursor boundary.
+After the API confirms Project creation, Desktop adds the returned Project to
+the sidebar and opens its settings while the complete inventory refreshes.
 Native metadata, available local Folders, and reconciliation status also start independently from source enumeration.
 Parallel Personal reads share one active API-origin status lookup.
 

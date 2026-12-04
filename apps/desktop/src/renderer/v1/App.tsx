@@ -31,8 +31,17 @@ import {
 } from "./settings.js";
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
-import { Home } from "./home/Home.js";
-import { useHomeStartup } from "./home/use-home-startup.js";
+import { Home, HomeOnboarding } from "./home/Home.js";
+import type {
+  HomeSidebarTourProject,
+  HomeSidebarTourState,
+  HomeSidebarTourStep
+} from "./home/HomeSidebarTour.js";
+import {
+  useHomeOnboardingHandoff,
+  useHomeOnboardingPhase,
+  useHomeStartup
+} from "./home/use-home-startup.js";
 import { homeProjectEntries } from "./home/home-model.js";
 import { useHomeClients } from "./home/use-home-clients.js";
 import "./app-layout.css";
@@ -53,11 +62,14 @@ import { withLocalProjectKinItems } from "./project-management/project-kin-prefe
 import { ConversationTags } from "./project-management/ConversationTags.js";
 import {
   buildProjectSidebar,
+  hasCapturedSidebarConversation,
   matchesSidebarConversation,
   NO_ANCHOR_ID,
   openSidebarConversation,
+  showSidebarDrops,
   resolveConversationByKey,
-  sidebarGroups
+  sidebarGroups,
+  type SidebarProjectReveal
 } from "./project-sidebar-model.js";
 import { useNavigationHistory } from "./use-navigation-history.js";
 import { openKinConversation as openKinConversationRow } from "./kin-conversation-open.js";
@@ -180,6 +192,17 @@ export function V1App({
   const [independentProject, setIndependentProject] =
     useState<DesktopProject | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [homeTourChoice, setHomeTourChoice] = useState<"start" | "skip">();
+  const [homeTourSkipError, setHomeTourSkipError] = useState(false);
+  const [homeTourStep, setHomeTourStep] = useState<HomeSidebarTourStep>(1);
+  const [homeTourProject, setHomeTourProject] =
+    useState<HomeSidebarTourProject>();
+  const previewSidebarTour = window.koedDesktop?.previewSidebarTour === true;
+  const [previewTourDismissed, setPreviewTourDismissed] = useState(false);
+  const savedHomeTour = profile?.onboarding.homeTour;
+  const homeTourPending = previewSidebarTour
+    ? !previewTourDismissed
+    : savedHomeTour === "pending" || savedHomeTour === "pending-replay";
   const [settingsTab, setSettingsTab] = useState<V1SettingsTab>("general");
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [clientTarget, setClientTarget] =
@@ -415,12 +438,11 @@ export function V1App({
     [store, scopeKey]
   );
   useEffect(() => {
-    if (profile?.onboarding.completed && canReadInventory) void loadInventory();
-  }, [loadInventory, profile?.onboarding.completed, canReadInventory]);
+    if (onboardingFinished && canReadInventory) void loadInventory();
+  }, [loadInventory, onboardingFinished, canReadInventory]);
   // Projects appear while history is processed, so refresh them with status.
   useEffect(() => {
-    if (!profile?.onboarding.completed || status?.api.state !== "healthy")
-      return;
+    if (!onboardingFinished || status?.api.state !== "healthy") return;
     const active = Object.values(status.historicalIngestion ?? {}).some(
       (item) =>
         item.lifecycle === "running" ||
@@ -428,20 +450,15 @@ export function V1App({
         item.lifecycle === "failed"
     );
     if (active) void loadInventory({ silent: true });
-  }, [loadInventory, profile?.onboarding.completed, status, statusRevision]);
+  }, [loadInventory, onboardingFinished, status, statusRevision]);
   const claudeHistoryCompletedAt =
     status?.historicalIngestion?.claude?.lifecycle === "completed"
       ? status.historicalIngestion.claude.lastProgressAt
       : null;
   useEffect(() => {
-    if (profile?.onboarding.completed && apiHealthy && claudeHistoryCompletedAt)
+    if (onboardingFinished && apiHealthy && claudeHistoryCompletedAt)
       void loadInventory({ silent: true });
-  }, [
-    loadInventory,
-    profile?.onboarding.completed,
-    apiHealthy,
-    claudeHistoryCompletedAt
-  ]);
+  }, [loadInventory, onboardingFinished, apiHealthy, claudeHistoryCompletedAt]);
   useEffect(() => {
     if (status?.api.state === "healthy") setError(null);
   }, [status?.api.state]);
@@ -464,12 +481,7 @@ export function V1App({
     return () => window.clearInterval(interval);
   }, [statusStore, status?.api.state]);
   useEffect(() => {
-    if (
-      !personalMemoryApi ||
-      !profile?.onboarding.completed ||
-      !canReadInventory
-    )
-      return;
+    if (!personalMemoryApi || !onboardingFinished || !canReadInventory) return;
     let active = true;
     let generation = 0;
     const load = async () => {
@@ -495,6 +507,8 @@ export function V1App({
           setRealtime(null);
           setIndependentProject(null);
           setSelectedProjectId(null);
+          setHomeTourStep(1);
+          setHomeTourProject(undefined);
           setRoute({ kind: "home" });
         }
         const value = await v1State().readProvenance();
@@ -520,7 +534,7 @@ export function V1App({
     managedConversations,
     scopeKey,
     refreshProvenance,
-    profile?.onboarding.completed,
+    onboardingFinished,
     canReadInventory
   ]);
   useEffect(() => {
@@ -846,6 +860,8 @@ export function V1App({
     () => homeProjectEntries(visibleProjects),
     [visibleProjects]
   );
+  const hasCapturedConversation =
+    verifiedPhase === "full" && hasCapturedSidebarConversation(sidebarProjects);
   const homeEntriesLoaded = Boolean(
     snapshot &&
     ((inventoryReady && (!snapshot.loading || homeEntries.length)) ||
@@ -853,10 +869,17 @@ export function V1App({
   );
   // There is no Project page: a Project's Kin opens its latest conversation,
   // and the sidebar expands that Project so the open conversation shows.
-  const [revealProject, setRevealProject] = useState<{
-    projectId: string;
-    key: number;
-  } | null>(null);
+  const [revealProject, setRevealProject] =
+    useState<SidebarProjectReveal | null>(null);
+  const revealSidebarProject = (
+    projectId: string,
+    conversation?: SidebarProjectReveal["conversation"]
+  ) =>
+    setRevealProject((previous) => ({
+      projectId,
+      conversation,
+      key: (previous?.key ?? 0) + 1
+    }));
   const startingKoed =
     busyCommand === "start" || busyCommand === "start_daemon";
   const { view: homeView, startupPending } = useHomeStartup(
@@ -865,7 +888,11 @@ export function V1App({
     {
       enabled: onboardingFinished,
       starting: startingKoed,
-      earlyInventory
+      earlyInventory,
+      showHomeWhileImporting:
+        hasCapturedConversation ||
+        savedHomeTour !== undefined ||
+        previewSidebarTour
     }
   );
   const serviceError =
@@ -926,10 +953,7 @@ export function V1App({
       ?.conversations.find((item) => item.key === key);
     if (!conversation) return;
     setRoute(openSidebarConversation(conversation, NO_ANCHOR_ID));
-    setRevealProject((previous) => ({
-      projectId: NO_ANCHOR_ID,
-      key: (previous?.key ?? 0) + 1
-    }));
+    revealSidebarProject(NO_ANCHOR_ID);
   };
   // A floor coin let go over a Project's Kin adds its conversation there.
   const dropLooseConversation = (key: string, projectId: string) => {
@@ -969,10 +993,7 @@ export function V1App({
       );
     if (!latest) return;
     setRoute(openSidebarConversation(latest, projectId));
-    setRevealProject((previous) => ({
-      projectId,
-      key: (previous?.key ?? 0) + 1
-    }));
+    revealSidebarProject(projectId);
   };
   const selectedExecution =
     route.kind === "conversation" ? route.executionId : undefined;
@@ -1069,12 +1090,70 @@ export function V1App({
   currentRoute.current = route;
   const currentSession = useRef(conversationThread?.sessionId);
   currentSession.current = conversationThread?.sessionId;
+  const dismissHomeTour = async () => {
+    if (previewSidebarTour) {
+      setPreviewTourDismissed(true);
+      return;
+    }
+    await saveProfile((current) =>
+      current.onboarding.homeTour !== "pending" &&
+      current.onboarding.homeTour !== "pending-replay"
+        ? current
+        : {
+            ...current,
+            onboarding: { ...current.onboarding, homeTour: "dismissed" }
+          }
+    );
+  };
+  const skipHomeOnboardingTour = async () => {
+    setHomeTourSkipError(false);
+    setHomeTourChoice("skip");
+    try {
+      await dismissHomeTour();
+    } catch {
+      setHomeTourSkipError(true);
+      setHomeTourChoice(undefined);
+    }
+  };
+  const canOfferHomeTour =
+    homeTourPending && onboardingFinished && !settingsOpen;
+  const tourStep =
+    route.kind === "home"
+      ? homeTourStep > 9
+        ? 9
+        : homeTourStep
+      : route.kind === "recall" && homeTourStep >= 9
+        ? homeTourStep === 9
+          ? 10
+          : homeTourStep
+        : undefined;
+  const homeTour: HomeSidebarTourState | undefined =
+    canOfferHomeTour && homeTourChoice === "start" && tourStep !== undefined
+      ? {
+          step: tourStep,
+          project: homeTourProject,
+          onStep: setHomeTourStep,
+          onDismiss: dismissHomeTour,
+          onFinish: async () => {
+            await dismissHomeTour();
+            setSelectedProjectId(null);
+            setRoute({ kind: "home" });
+          }
+        }
+      : undefined;
   const projectManagement = useProjectManagement({
     scopeKey,
     api: personalMemoryApi,
     store,
     onKinItemsSaved: () => setRevision((value) => value + 1),
     projects,
+    homeTour,
+    onTourProjectCreated: (project) => {
+      setHomeTourProject(project);
+      setHomeTourStep(6);
+    },
+    onConversationDropped: (projectId, row) =>
+      revealSidebarProject(projectId, openSidebarConversation(row)),
     onOrganized: (sessionId, nextProjects, preferredProjectId) => {
       const selectedRoute = currentRoute.current;
       if (
@@ -1122,7 +1201,7 @@ export function V1App({
   };
   const onSaveDraft = async (draft: OnboardingDraft) => {
     await saveProfile((current) =>
-      current.onboarding.completed
+      onboardingComplete && current.onboarding.completed
         ? current
         : {
             ...current,
@@ -1135,12 +1214,66 @@ export function V1App({
     );
   };
   const onComplete = async () => {
-    await completeOnboarding?.();
     await saveProfile((current) => ({
       ...current,
-      onboarding: { ...current.onboarding, completed: true, draft: undefined }
+      onboarding: {
+        ...current.onboarding,
+        completed: true,
+        draft: undefined,
+        homeTour: onboardingComplete ? "pending-replay" : "pending"
+      }
     }));
+    if (!onboardingComplete) await completeOnboarding?.();
+    setSelectedProjectId(null);
+    setRoute({ kind: "home" });
   };
+  const homeReady =
+    verifiedPhase === "full" &&
+    !snapshot?.error &&
+    !error &&
+    homeView.kind !== "loading" &&
+    homeView.kind !== "attention";
+  const showHomeTour =
+    homeTour &&
+    (homeTour.step === 1 ||
+      homeTour.step >= 9 ||
+      (homeReady && (homeTour.step <= 4 || homeTour.step === 8))) &&
+    !projectManagement.dialogOpen;
+  const ingestion = "ingestion" in homeView ? homeView.ingestion : undefined;
+  const discoveringHistory = homeClientList.some(
+    ({ id, state }) =>
+      state === "connected" &&
+      status?.historicalIngestion?.[id]?.lifecycle === "unknown"
+  );
+  const replayTour = previewSidebarTour || savedHomeTour === "pending-replay";
+  const startupPhase = useHomeOnboardingPhase({
+    pending: homeTourPending && onboardingFinished && !homeTourChoice,
+    replay: replayTour,
+    homeReady,
+    importing:
+      !hasCapturedConversation &&
+      (discoveringHistory ||
+        Boolean(
+          ingestion?.active &&
+          (ingestion.selected === null ||
+            ingestion.finished < ingestion.selected)
+        ))
+  });
+  const waitingForTour =
+    canOfferHomeTour &&
+    route.kind === "home" &&
+    !homeTourChoice &&
+    (replayTour ||
+      (!error &&
+        !snapshot?.error &&
+        !serviceError &&
+        homeView.kind !== "attention"));
+  const quietStart = waitingForTour ? startupPhase : null;
+  const handoff = useHomeOnboardingHandoff(
+    quietStart,
+    Boolean(homeTourChoice && route.kind === "home" && !settingsOpen)
+  );
+  const onboardingPhase = quietStart ?? handoff.phase;
   const showOnboarding =
     profile && shouldShowV1Onboarding(profile, onboardingComplete);
   const kin = useDesktopKin(
@@ -1201,7 +1334,35 @@ export function V1App({
         }}
       >
         <NavigationShell
-          projects={sidebarProjects}
+          projects={showSidebarDrops(
+            sidebarProjects,
+            projectManagement.sidebarDrops
+          )}
+          homeTour={
+            showHomeTour && !handoff.phase
+              ? {
+                  ...homeTour,
+                  waitingForInventory: homeTour.step === 1 && !homeReady,
+                  onStep: (step) => {
+                    if (step === 7) {
+                      const id = homeTour.project?.id;
+                      if (
+                        !id ||
+                        !projects.some((project) => project.id === id)
+                      ) {
+                        setHomeTourProject(undefined);
+                        setHomeTourStep(4);
+                        return;
+                      }
+                      projectManagement.openSettings(id, "conversations");
+                    }
+                    if (step === 9 && route.kind === "recall")
+                      setRoute({ kind: "home" });
+                    setHomeTourStep(step);
+                  }
+                }
+              : undefined
+          }
           update={update}
           revealProject={revealProject}
           route={route}
@@ -1228,7 +1389,11 @@ export function V1App({
           onForward={navigation.forward}
           canGoBack={navigation.canGoBack}
           canGoForward={navigation.canGoForward}
-          loading={inventoryLoading}
+          loading={
+            inventoryLoading ||
+            quietStart === "preparing" ||
+            quietStart === "importing"
+          }
           servicesStarting={servicesStarting}
           inventoryReady={inventoryReady}
           anchorInventoryReady={verifiedPhase === "full"}
@@ -1326,30 +1491,53 @@ export function V1App({
                   : "This conversation is no longer available. Choose another conversation from the sidebar."}
             </p>
           ) : (
-            <Home
-              view={homeView}
-              showStageHost={!window.koedDesktop?.kin}
-              statusError={statusError}
-              clients={homeClientList}
-              onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
-              entries={homeEntries}
-              agent={agent}
-              statusStore={statusStore}
-              onOpenProject={openProject}
-              looseConversations={looseConversations}
-              conversations={homeConversations}
-              conversationScope={
-                inventoryReady &&
-                verifiedPhase === "full" &&
-                provenanceScope === scopeKey
-                  ? scopeKey
-                  : null
-              }
-              onOpenConversation={openLooseConversation}
-              {...(projectManagement.management
-                ? { onDropConversation: dropLooseConversation }
-                : {})}
-            />
+            <div className="v1-home-scenes">
+              <div
+                className="v1-home-scene"
+                hidden={Boolean(quietStart)}
+                data-entering={Boolean(handoff.phase) || undefined}
+                onAnimationEnd={(event) => {
+                  if (event.target === event.currentTarget) handoff.finish();
+                }}
+              >
+                <Home
+                  view={homeView}
+                  showStageHost={!window.koedDesktop?.kin}
+                  statusError={statusError}
+                  clients={homeClientList}
+                  onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
+                  entries={homeEntries}
+                  agent={agent}
+                  statusStore={statusStore}
+                  onOpenProject={openProject}
+                  looseConversations={looseConversations}
+                  conversations={homeConversations}
+                  conversationScope={
+                    inventoryReady &&
+                    verifiedPhase === "full" &&
+                    provenanceScope === scopeKey
+                      ? scopeKey
+                      : null
+                  }
+                  onOpenConversation={openLooseConversation}
+                  {...(projectManagement.management
+                    ? { onDropConversation: dropLooseConversation }
+                    : {})}
+                />
+              </div>
+              {onboardingPhase && (
+                <HomeOnboarding
+                  agent={agent}
+                  phase={onboardingPhase}
+                  outgoing={Boolean(handoff.phase)}
+                  warnings={"warnings" in homeView ? homeView.warnings : []}
+                  statusStore={statusStore}
+                  onStartTour={() => setHomeTourChoice("start")}
+                  onSkipTour={skipHomeOnboardingTour}
+                  skipError={homeTourSkipError}
+                />
+              )}
+            </div>
           )}
           {projectManagement.overlays}
           {settingsOpen && (
@@ -1368,9 +1556,15 @@ export function V1App({
                   onboarding: {
                     ...current.onboarding,
                     completed: false,
-                    draft: undefined
+                    draft: undefined,
+                    homeTour: undefined
                   }
                 }));
+                setHomeTourStep(1);
+                setHomeTourChoice(undefined);
+                setHomeTourSkipError(false);
+                setHomeTourProject(undefined);
+                setPreviewTourDismissed(false);
                 setSettingsOpen(false);
               }}
             />

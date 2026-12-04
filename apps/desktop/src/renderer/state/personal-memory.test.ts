@@ -160,6 +160,66 @@ describe("PersonalMemoryStore", () => {
     expect(store.current().error).toBeNull();
   });
 
+  it("publishes a created Project immediately and supersedes older inventory reads", async () => {
+    const fixture = createProjectSourceFixture();
+    const reads: Array<(groups: typeof fixture.groups) => void> = [];
+    const store = new PersonalMemoryStore(
+      api({
+        listProjects: () =>
+          new Promise<typeof fixture.groups>((resolve) => reads.push(resolve))
+      })
+    );
+    const staleRead = store.loadProjects({ silent: true });
+    store.addCreatedProject(fixture.project.namedProject!);
+    expect(store.current().inventory.projects[0]?.id).toBe(fixture.projectId);
+    expect(
+      store.current().projectsById.get(fixture.projectId)?.threads
+    ).toEqual([]);
+    reads[0]!([]);
+    await staleRead;
+    expect(store.current().projectOrder).toContain(fixture.projectId);
+    reads[1]!(fixture.groups);
+    await vi.waitFor(() => {
+      expect(store.current().reading).toBe(false);
+      expect(
+        store.current().projectsById.get(fixture.projectId)?.threads
+      ).toHaveLength(fixture.project.threads.length);
+    });
+  });
+
+  it("removes a deleted Project immediately and ignores an older inventory read", async () => {
+    const fixture = createProjectSourceFixture();
+    const reads: Array<(groups: typeof fixture.groups) => void> = [];
+    const listProjects = vi
+      .fn<PersonalDesktopApi["listProjects"]>()
+      .mockResolvedValueOnce(fixture.groups)
+      .mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    const store = new PersonalMemoryStore(api({ listProjects }));
+    const before = await store.loadProjects();
+    const staleRead = store.loadProjects({ silent: true });
+    const refresh = store.removeDeletedProject(fixture.projectId);
+
+    expect(store.current().projectsById.has(fixture.projectId)).toBe(false);
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().inventory.projects).toEqual([]);
+    expect(store.current().inventory.gitSources).toBe(
+      before.inventory.gitSources
+    );
+    expect(store.current().inventory.folders).toBe(before.inventory.folders);
+    const memberKey = personalMemoryThreadKey(fixture.project.threads[0]!);
+    expect(before.threadsByKey.has(memberKey)).toBe(true);
+    expect(store.current().threadsByKey.has(memberKey)).toBe(false);
+
+    reads[0]!(fixture.groups);
+    await staleRead;
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().reading).toBe(true);
+    reads[1]!(fixture.groups.filter(({ id }) => id !== fixture.projectId));
+    await refresh;
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().reading).toBe(false);
+  });
+
   it("prepares eligible native Folders beside an unresolved checkout", async () => {
     const fixture = createProjectSourceFixture();
     const prepareLocalFolder = vi.fn(async () => fixture.localFolders[0]!);

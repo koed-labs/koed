@@ -394,7 +394,8 @@ const createWindow = async () => {
     createMainWindowOptions(
       appDir,
       desktopIconPath,
-      desktopThemeChromeColor(nativeTheme.shouldUseDarkColors)
+      desktopThemeChromeColor(nativeTheme.shouldUseDarkColors),
+      !app.isPackaged && process.env.KOED_DESKTOP_TOUR === "1"
     )
   );
   mainWindow = window;

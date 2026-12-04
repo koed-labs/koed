@@ -13,7 +13,14 @@ import {
 } from "../../../project-memory-ui.js";
 import type { PersonalMemoryStore } from "../../state/personal-memory.js";
 import type { SidebarManagement } from "../ProjectSidebar.js";
-import type { SidebarConversation } from "../project-sidebar-model.js";
+import type {
+  SidebarConversation,
+  SidebarDrop
+} from "../project-sidebar-model.js";
+import type {
+  HomeSidebarTourProject,
+  HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
 import {
   activeNamedProjects,
   excludedMembership,
@@ -58,6 +65,7 @@ type Modal =
       kind: "move" | "membership" | "context";
       target: ConversationManagementTarget;
       destinationId?: string;
+      droppedRow?: SidebarConversation;
       axis?: "git" | "folder";
     };
 // How long a confirmation, and its Undo, stay up.
@@ -74,6 +82,9 @@ export function useProjectManagement({
   store,
   projects,
   onKinItemsSaved,
+  homeTour,
+  onTourProjectCreated,
+  onConversationDropped,
   onOrganized
 }: {
   scopeKey: string | null;
@@ -81,6 +92,9 @@ export function useProjectManagement({
   store: PersonalMemoryStore | null;
   projects: readonly DesktopProject[];
   onKinItemsSaved?: () => void;
+  homeTour?: HomeSidebarTourState;
+  onTourProjectCreated?: (project: HomeSidebarTourProject) => void;
+  onConversationDropped?: (projectId: string, row: SidebarConversation) => void;
   onOrganized: (
     sessionId: string,
     projects: readonly DesktopProject[],
@@ -99,6 +113,10 @@ export function useProjectManagement({
     notice: Notice | null;
   }>({ scope: operationScope, modal: null, notice: null });
   const [busy, setBusy] = useState(false);
+  const [dropPreviews, setDropPreviews] = useState<{
+    scope: typeof operationScope;
+    drops: SidebarDrop[];
+  }>({ scope: operationScope, drops: [] });
   const alive = useRef(true);
   const locked = useRef(false);
   useEffect(() => {
@@ -110,7 +128,19 @@ export function useProjectManagement({
   const sameScope = (value: typeof state) => value.scope === operationScope;
   const scopeIsCurrent = () =>
     alive.current && scope.current === operationScope;
+  const clearSidebarDrop = (matches: (preview: SidebarDrop) => boolean) => {
+    setDropPreviews((previous) =>
+      previous.scope === operationScope
+        ? {
+            ...previous,
+            drops: previous.drops.filter((drop) => !matches(drop))
+          }
+        : previous
+    );
+  };
   const current = sameScope(state) ? state : { modal: null, notice: null };
+  const sidebarDrops =
+    dropPreviews.scope === operationScope ? dropPreviews.drops : [];
   const open = (modal: Modal | null) =>
     setState((old) => ({
       scope: operationScope,
@@ -283,7 +313,13 @@ export function useProjectManagement({
     sessionId: string,
     sourceId: string
   ) => {
-    const latest = await readLatestProjectInventory(check);
+    const latest = api!.listNamedProjects
+      ? mergeProjectSources(
+          await api!.listNamedProjects({ catalogOnly: true }),
+          []
+        )
+      : await readLatestProjectInventory(check);
+    check();
     const review = await reviewConversationOrganization(
       api!,
       latest,
@@ -300,7 +336,8 @@ export function useProjectManagement({
     target: ConversationManagementTarget,
     edit: PersonalConversationOrganizationInput,
     preferredProjectId?: string,
-    message = `Updated ${target.title}`
+    message = `Updated ${target.title}`,
+    droppedRow?: SidebarConversation
   ) => {
     check();
     const result = await api!.manageSourceContext!({
@@ -316,16 +353,60 @@ export function useProjectManagement({
       );
     open(null);
     forgetSuggestions();
-    notice({ message, undo: result.organization });
-    try {
-      await refresh(check, target.sessionId, preferredProjectId);
-    } catch (cause) {
-      check();
-      notice({
-        message,
-        undo: result.organization,
-        error: projectErrorMessage(cause)
+    const saved = { message, undo: result.organization };
+    notice(saved);
+    const affected = result.organization.after.projects;
+    const preview =
+      droppedRow &&
+      (droppedRow.sourceSessionIds?.length ?? 0) <= 1 &&
+      preferredProjectId &&
+      affected.some(
+        ({ project, explanation }) =>
+          project.projectId === preferredProjectId && explanation.included
+      )
+        ? {
+            row: droppedRow,
+            destinationId: preferredProjectId,
+            removedProjectIds: affected
+              .filter(({ explanation }) => !explanation.included)
+              .map(({ project }) => project.projectId)
+          }
+        : undefined;
+    if (preview) {
+      setDropPreviews((previous) => ({
+        scope: operationScope,
+        drops: [
+          ...(previous.scope === operationScope
+            ? previous.drops.filter(
+                (drop) => drop.row.sessionId !== target.sessionId
+              )
+            : []),
+          preview
+        ]
+      }));
+      onConversationDropped?.(preview.destinationId, preview.row);
+    }
+    const refreshing = refresh(check, target.sessionId, preferredProjectId)
+      .catch((cause) => {
+        if (!scopeIsCurrent()) return;
+        setState((old) =>
+          sameScope(old) && old.notice === saved
+            ? {
+                ...old,
+                notice: { ...saved, error: projectErrorMessage(cause) }
+              }
+            : old
+        );
+      })
+      .finally(() => {
+        if (preview && scopeIsCurrent())
+          clearSidebarDrop((drop) => drop === preview);
       });
+    if (!preview) {
+      await refreshing;
+      check();
+      if (droppedRow && preferredProjectId)
+        onConversationDropped?.(preferredProjectId, droppedRow);
     }
   };
   const action = (
@@ -375,7 +456,7 @@ export function useProjectManagement({
         (m) => m.project.id === destinationId
       );
       if (destination && excludedMembership(destination.explanation)) {
-        open({ kind: "move", target, destinationId });
+        open({ kind: "move", target, destinationId, droppedRow: row });
         return;
       }
       const edit = moveConversationEdit(
@@ -390,7 +471,8 @@ export function useProjectManagement({
           target,
           edit,
           destinationId,
-          name ? `Added ${target.title} to ${name}` : undefined
+          name ? `Added ${target.title} to ${name}` : undefined,
+          row
         );
         moved = true;
       }
@@ -408,7 +490,10 @@ export function useProjectManagement({
   const management: SidebarManagement | undefined = available
     ? {
         busy,
-        onCreateProject: () => open({ kind: "create" }),
+        onCreateProject: () => {
+          open({ kind: "create" });
+          if (homeTour?.step === 4) homeTour.onStep(5);
+        },
         onProjectSettings: (id) => {
           const projectId = id ?? activeNamedProjects(projects)[0]?.id;
           open(
@@ -420,6 +505,13 @@ export function useProjectManagement({
       }
     : undefined;
   const modal = current.modal;
+  const createTour = homeTour?.step === 5 ? homeTour : undefined;
+  const settingsTour =
+    modal?.kind === "settings" &&
+    (homeTour?.step === 6 || homeTour?.step === 7) &&
+    homeTour.project?.id === modal.projectId
+      ? homeTour
+      : undefined;
   const dialogProps =
     modal && "target" in modal && api
       ? {
@@ -438,7 +530,14 @@ export function useProjectManagement({
                   modal.target.sessionId,
                   modal.target.sourceProjectId
                 );
-              await perform(check, modal.target, edit, preferredProjectId);
+              await perform(
+                check,
+                modal.target,
+                edit,
+                preferredProjectId,
+                undefined,
+                modal.droppedRow
+              );
             })
         }
       : null;
@@ -457,6 +556,7 @@ export function useProjectManagement({
           edit
         });
         check();
+        clearSidebarDrop((drop) => drop.row.sessionId === sessionId);
         notice({ message: "Change undone" });
         try {
           await refresh(check, sessionId);
@@ -485,19 +585,38 @@ export function useProjectManagement({
       {modal?.kind === "create" && (
         <CreateProjectDialog
           key={scopeKey}
-          onClose={() => open(null)}
+          homeTour={createTour}
+          onClose={() => {
+            open(null);
+            createTour?.onStep(4);
+          }}
           onCreate={(name, requestId) =>
             run(async (check) => {
               check();
               const result = await api!.createProject!({ name, requestId });
               check();
-              open(null);
+              const openCreatedSettings = () => {
+                open({ kind: "settings", projectId: result.projectId });
+                if (createTour)
+                  onTourProjectCreated?.({
+                    id: result.projectId,
+                    name,
+                    requestId
+                  });
+              };
               notice({ message: `Created ${name}` });
+              if (result.project && !result.project.deletedAt) {
+                store!.addCreatedProject(result.project);
+                openCreatedSettings();
+                return;
+              }
+              open(null);
               try {
                 await refresh(check);
-                open({ kind: "settings", projectId: result.projectId });
+                openCreatedSettings();
               } catch (cause) {
                 check();
+                createTour?.onStep(4);
                 notice({
                   message: `Created ${name}`,
                   error: projectErrorMessage(cause)
@@ -513,11 +632,20 @@ export function useProjectManagement({
           api={api!}
           store={store!}
           projects={projects}
+          inventoryPending={sidebarDrops.length > 0}
           projectId={modal.projectId}
           page={modal.page}
           suggestions={suggestions}
+          homeTour={settingsTour}
+          onTourBack={() => {
+            if (!scopeIsCurrent()) return;
+            open({ kind: "create" });
+            settingsTour?.onStep(5);
+          }}
           onClose={() => {
-            if (scopeIsCurrent()) open(null);
+            if (!scopeIsCurrent()) return;
+            open(null);
+            settingsTour?.onStep(8);
           }}
           onRefresh={() => run(readLatestProjectInventory)}
           onSave={(project, changes, accepted, rejected, kinItems) =>
@@ -621,20 +749,34 @@ export function useProjectManagement({
           onDelete={(project) =>
             run(async (check) => {
               check();
-              await api!.manageProject!({
+              const result = await api!.manageProject!({
                 action: "delete",
                 projectId: project.id,
                 expectedVersion: project.namedProject!.version
               });
               check();
+              if (
+                result.project.projectId !== project.id ||
+                !result.project.deletedAt
+              )
+                throw new Error(
+                  "Koed did not confirm that this Project was removed."
+                );
               open(null);
-              notice({ message: `Removed ${project.name}` });
+              settingsTour?.onStep(8);
+              const message = `Removed ${project.name}`;
+              notice({ message });
               try {
-                await refresh(check);
+                const snapshot = await store!.removeDeletedProject(project.id);
+                check();
+                if (snapshot.error)
+                  throw new Error(
+                    `Saved, but the sidebar could not refresh. ${snapshot.error}`
+                  );
               } catch (cause) {
                 check();
                 notice({
-                  message: `Removed ${project.name}`,
+                  message,
                   error: projectErrorMessage(cause)
                 });
               }
@@ -697,14 +839,17 @@ export function useProjectManagement({
   );
   return {
     management,
+    sidebarDrops,
     overlays,
     busy,
+    dialogOpen: Boolean(modal),
     openContext: (
       target: ConversationManagementTarget,
       axis: "git" | "folder"
     ) => open({ kind: "context", target, axis }),
     openMemberships: (target: ConversationManagementTarget) =>
       open({ kind: "membership", target }),
-    openSettings: (projectId: string) => open({ kind: "settings", projectId })
+    openSettings: (projectId: string, page?: ProjectSettingsPage) =>
+      open({ kind: "settings", projectId, page })
   };
 }

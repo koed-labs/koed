@@ -1,6 +1,11 @@
 import { memoryModelFixture } from "./renderer/v1/onboarding/memory-model.fixture.js";
 import { homeStatus } from "./renderer/v1/home/home-status.fixture.js";
 import { createAccelerationValidation } from "./acceleration-validation.js";
+import {
+  createProjectManagementValidationApi,
+  validationIndependentProject,
+  validationOwner
+} from "./project-management-validation-api.js";
 import type { AccelerationChoice } from "@koed-labs/server";
 // Deterministic bridge used ONLY by the Vite validation entry, never the app entry.
 import type { V1Profile } from "./ipc/v1-state-protocol.js";
@@ -17,6 +22,7 @@ import {
 
 export function installOnboardingValidation() {
   const query = new URLSearchParams(location.search);
+  const fullApp = query.get("full") === "1";
   const scene = query.get("scene") ?? "ready";
   const outcome = query.get("outcome") ?? "partial";
   const listeners = new Set<(snapshot: DesktopSetupSnapshot) => void>();
@@ -24,9 +30,8 @@ export function installOnboardingValidation() {
     fail("CUDA setup cancelled. You can retry or continue with CPU.")
   );
   let preference =
-    (query.get("full") === "1"
-      ? localStorage.getItem("onboarding-theme")
-      : null) ?? (query.get("theme") === "dark" ? "dark" : "light");
+    (fullApp ? localStorage.getItem("onboarding-theme") : null) ??
+    (query.get("theme") === "dark" ? "dark" : "light");
   let snapshot: DesktopSetupSnapshot = {
     activeStage: null,
     error: null,
@@ -133,12 +138,15 @@ export function installOnboardingValidation() {
     if (scene === "setup-error") fail();
   }
   const failed = new Set<string>();
-  let profile: V1Profile =
-    query.get("full") === "1"
-      ? (JSON.parse(localStorage.getItem("onboarding-profile") ?? "null") ?? {
-          onboarding: { completed: false, selections: {} }
-        })
-      : { onboarding: { completed: false, selections: {} } };
+  const existingProfile = fullApp && query.has("existingProfile");
+  let profile: V1Profile = (fullApp &&
+    JSON.parse(localStorage.getItem("onboarding-profile") ?? "null")) || {
+    onboarding: {
+      completed: existingProfile,
+      selections: {},
+      ...(existingProfile ? { homeTour: "dismissed" } : {})
+    }
+  };
   const fixture = {
     acceleration,
     calls: () => calls,
@@ -166,6 +174,9 @@ export function installOnboardingValidation() {
     configurable: true,
     value: {
       acceleration: acceleration.api,
+      ...(fullApp && {
+        personalMemory: createProjectManagementValidationApi().api
+      }),
       localAiClients: memoryModelFixture(() =>
         clients
           .filter(
@@ -176,7 +187,11 @@ export function installOnboardingValidation() {
       v1State: {
         readProfile: async () => structuredClone(profile),
         writeProfile: async (next: V1Profile) => {
-          if (next.onboarding.completed && fixture.failCompletionWrites > 0) {
+          if (
+            (next.onboarding.homeTour === "pending" ||
+              next.onboarding.homeTour === "pending-replay") &&
+            fixture.failCompletionWrites > 0
+          ) {
             fixture.failCompletionWrites--;
             throw new Error("Profile save failed. Try again.");
           }
@@ -185,7 +200,7 @@ export function installOnboardingValidation() {
           return structuredClone(profile);
         },
         readIdentity: async () => ({
-          ownerId: "validation-owner",
+          ownerId: validationOwner,
           scopeKey: "validation-personal"
         }),
         readProvenance: async () => ({
@@ -242,6 +257,8 @@ export function installOnboardingValidation() {
       invoke: async (command: string, args?: Record<string, unknown>) => {
         calls = [...calls, { command, args }];
         if (command === "status") return structuredClone(status);
+        if (fullApp && command === "ensure_independent_project")
+          return { project: validationIndependentProject };
         const id = command.split("_")[1] as ClientId;
         if (!clients.some((c) => c.id === id))
           throw new Error(`Unexpected validation command ${command}`);

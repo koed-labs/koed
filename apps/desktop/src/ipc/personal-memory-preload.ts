@@ -394,12 +394,16 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Project creation result.");
       return result.data;
     },
-    listNamedProjects: async () => {
+    listNamedProjects: async (
+      options?: Parameters<
+        NonNullable<PersonalDesktopApi["listNamedProjects"]>
+      >[0]
+    ) => {
       const result = requireSuccess(
         await invokePersonalMemory(invoke, {
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
           operation: "personal.projects.named.list",
-          input: {}
+          input: options ?? {}
         })
       );
       if (result.operation !== "personal.projects.named.list")
