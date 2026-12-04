@@ -78,6 +78,20 @@ const safeSegment = (segment: PrivacySanitizedSourceChunkRecord) => ({
   sanitizedByteLength: segment.sanitizedByteLength
 });
 
+const safePublication = (record: PrivacySanitizedSourceManifest["record"]) => ({
+  id: record.id,
+  format: record.format,
+  formatVersion: record.formatVersion,
+  classifierHash: record.classifierHash,
+  effectivePolicyHash: record.effectivePolicyHash,
+  sourceFrontierHash: record.sourceFrontierHash,
+  sourceFrontierCursor: record.sourceFrontierCursor,
+  sourceSegmentCount: record.sourceSegmentCount,
+  chunkCount: record.chunkCount,
+  sanitizedByteCount: record.sanitizedByteCount,
+  readyAt: record.readyAt
+});
+
 const safeManifest = (
   access: TeamConversationSourceAccessRecord,
   manifest: PrivacySanitizedSourceManifest,
@@ -94,19 +108,8 @@ const safeManifest = (
     version: access.grant.version,
     lifecycle: access.grant.lifecycle
   },
-  artifact: {
-    id: manifest.record.id,
-    format: manifest.record.format,
-    formatVersion: manifest.record.formatVersion,
-    classifierHash: manifest.record.classifierHash,
-    effectivePolicyHash: manifest.record.effectivePolicyHash,
-    sourceFrontierHash: manifest.record.sourceFrontierHash,
-    sourceFrontierCursor: manifest.record.sourceFrontierCursor,
-    sourceSegmentCount: manifest.record.sourceSegmentCount,
-    chunkCount: manifest.record.chunkCount,
-    sanitizedByteCount: manifest.record.sanitizedByteCount,
-    readyAt: manifest.record.readyAt
-  },
+  artifact: safePublication(manifest.record),
+  earlierPublications: manifest.earlierPublications?.map(safePublication) ?? [],
   segments: segments.map(safeSegment)
 });
 
@@ -260,12 +263,18 @@ export const createTeamConversationSourceService = (options: {
 
   const readSanitizedManifest = async (
     viewerId: string,
-    shareGrantId: string
+    shareGrantId: string,
+    options?: {
+      publicationId?: string;
+      includeEarlierPublications?: boolean;
+      sourceGrantVersion?: number;
+    }
   ): Promise<PrivacySanitizedSourceManifest | null> => {
     const privacy = requirePrivacyBoundary();
     return privacy.repository.readLatestSanitizedSourceManifestByGrant({
       actor: { userId: viewerId },
-      shareGrantId
+      shareGrantId,
+      ...options
     });
   };
 
@@ -274,6 +283,8 @@ export const createTeamConversationSourceService = (options: {
     shareGrantId: string;
     sanitizedArtifactId: string;
     chunkId: string;
+    allowEarlierPublications?: boolean;
+    sourceGrantVersion?: number;
   }): Promise<DecryptedPrivacySanitizedSourceChunk | null> => {
     const privacy = requirePrivacyBoundary();
     return privacy.repository.readSanitizedSourceChunkByGrant({
@@ -281,7 +292,9 @@ export const createTeamConversationSourceService = (options: {
       provider: privacy.provider,
       shareGrantId: input.shareGrantId,
       sanitizedArtifactId: input.sanitizedArtifactId,
-      chunkId: input.chunkId
+      chunkId: input.chunkId,
+      allowEarlierPublications: input.allowEarlierPublications,
+      sourceGrantVersion: input.sourceGrantVersion
     });
   };
 
@@ -628,15 +641,24 @@ export const createTeamConversationSourceService = (options: {
       }
       const manifest = await readSanitizedManifest(
         viewer.id,
-        params.shareGrantId
+        params.shareGrantId,
+        {
+          publicationId: query.publicationId,
+          includeEarlierPublications: query.publicationId === undefined,
+          sourceGrantVersion: access.grant.version
+        }
       );
       if (!manifest) {
+        if (query.publicationId) throw notFound();
         throw Object.assign(
           new Error("Sanitized Team Conversation source is not ready"),
           { statusCode: 503 }
         );
       }
-      if (manifest.record.sourceArtifactId !== access.artifact.id) {
+      if (
+        !query.publicationId &&
+        manifest.record.sourceArtifactId !== access.artifact.id
+      ) {
         throw conflict("Conversation Source changed before manifest read");
       }
       const segments = manifest.chunks
@@ -670,7 +692,8 @@ export const createTeamConversationSourceService = (options: {
       }
       const manifest = await readSanitizedManifest(
         viewer.id,
-        params.shareGrantId
+        params.shareGrantId,
+        { sourceGrantVersion: access.grant.version }
       );
       if (!manifest) {
         throw Object.assign(
@@ -682,7 +705,9 @@ export const createTeamConversationSourceService = (options: {
         viewerId: viewer.id,
         shareGrantId: params.shareGrantId,
         sanitizedArtifactId: manifest.record.id,
-        chunkId: params.segmentId
+        chunkId: params.segmentId,
+        allowEarlierPublications: true,
+        sourceGrantVersion: access.grant.version
       });
       if (!sanitized) throw notFound();
       const bytes = Buffer.from(sanitized.chunk.text, "utf8");
@@ -709,11 +734,11 @@ export const createTeamConversationSourceService = (options: {
         .header("x-koed-content-digest", contentDigest)
         .header(
           "x-koed-privacy-classifier-hash",
-          manifest.record.classifierHash
+          sanitized.artifact.classifierHash
         )
         .header(
           "x-koed-privacy-policy-hash",
-          manifest.record.effectivePolicyHash
+          sanitized.artifact.effectivePolicyHash
         )
         .send(bytes);
     }

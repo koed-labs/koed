@@ -31,7 +31,9 @@ import {
   createDbPool,
   createMemorySourceRepository,
   createPersonalDeviceSyncRepository,
+  createPrivacyClassificationRepository,
   createSharedMemoryRepository,
+  privacySourceFrontierHash,
   runDbMigrations,
   SHARED_MEMORY_AUTHORITY,
   ConversationPresentationVersionConflictError,
@@ -44,6 +46,8 @@ import {
   CAPTURED_SESSION_SYNC_FORMAT,
   CAPTURED_SESSION_SYNC_FORMAT_VERSION,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  PINNED_PRIVACY_CLASSIFIER_GENERATION,
+  allPrivacyLabelsPolicy,
   canonicalizePdsJson,
   createPdsArtifactRecord,
   createLocalTestKeyEnvelopeEncryptionProvider,
@@ -13289,7 +13293,8 @@ describeDb("memory repository visibility", () => {
     const createArtifact = async (
       sourceCreatedAt: Date,
       withAuxiliary = false,
-      primaryAdapter: "codex" | "claude-code" = "codex"
+      primaryAdapter: "codex" | "claude-code" = "codex",
+      priorGenerationClosure?: Record<string, unknown>
     ) => {
       const claudePrimary = primaryAdapter === "claude-code";
       const sourceGenerationId = randomUUID();
@@ -13325,6 +13330,7 @@ describeDb("memory repository visibility", () => {
           originDeviceId: `device-${randomUUID()}`,
           originKeyId: `key-${randomUUID()}`,
           originPublicKey: "a".repeat(43),
+          priorGenerationClosure,
           redactedSourceLabel: claudePrimary
             ? "Claude Code session"
             : "Codex session"
@@ -13351,6 +13357,7 @@ describeDb("memory repository visibility", () => {
           randomBytes(32).toString("hex")
         ]
       );
+      const closureHash = randomBytes(32).toString("hex");
       await pool.query(
         `update conversation_source_artifacts
             set current_journal_sequence=0, provider_cursor_offset=24,
@@ -13360,12 +13367,7 @@ describeDb("memory repository visibility", () => {
                 closure_manifest='{"version":1}'::jsonb,
                 closure_signature=$4, finalized_at=$2
           where id=$1`,
-        [
-          artifact.id,
-          sourceCreatedAt,
-          randomBytes(32).toString("hex"),
-          "a".repeat(86)
-        ]
+        [artifact.id, sourceCreatedAt, closureHash, "a".repeat(86)]
       );
       let auxiliaryArtifactId: string | null = null;
       let auxiliarySegmentId: string | null = null;
@@ -13465,6 +13467,8 @@ describeDb("memory repository visibility", () => {
         artifactId: artifact.id,
         segmentId: segment.rows[0]!.id,
         sourceGenerationId,
+        closureHash,
+        finalizedAt: sourceCreatedAt.toISOString(),
         auxiliaryArtifactId,
         auxiliarySegmentId
       };
@@ -13621,10 +13625,128 @@ describeDb("memory repository visibility", () => {
       )
     ).resolves.toBeNull();
 
+    const privacy = createPrivacyClassificationRepository(pool, {
+      fingerprintKey: randomBytes(32).toString("hex")
+    });
+    const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+      randomBytes(32).toString("base64")
+    );
+    const existingDeploymentId = await privacy.getLocalDeploymentIdentityId();
+    const deploymentIdentityId = existingDeploymentId ?? randomUUID();
+    if (!existingDeploymentId)
+      await pool.query(
+        `insert into deployment_identities(id,protocol_deployment_id,locality,profile,display_name)
+          values ($1,$2,'local','developer','Transcript privacy fixture')`,
+        [deploymentIdentityId, randomUUID()]
+      );
+    const generation = await privacy.registerClassifierGeneration(
+      PINNED_PRIVACY_CLASSIFIER_GENERATION
+    );
+    const classifier = await privacy.activateClassifierGeneration(
+      generation.id
+    );
+    await privacy.createContentPolicyVersion({
+      scope: "deployment",
+      subject: { deploymentIdentityId },
+      labels: allPrivacyLabelsPolicy(),
+      expectedPreviousVersion: 0
+    });
+    const { effectivePolicyHash } = await privacy.resolveEffectiveContentPolicy(
+      {
+        deploymentIdentityId,
+        sourceOwnerUserId: owner.id,
+        teamId: team.id,
+        teamWorkspaceId: workspace!.id
+      }
+    );
+    const binding = await privacy.getOrCreateStructuralClassificationBinding({
+      actor: { userId: owner.id },
+      provider,
+      classifierHash: classifier.classifierHash
+    });
+    const publish = async (text: string) => {
+      const target = (
+        await privacy.listSourceMaterializationTargets({ limit: 100 })
+      ).find(({ shareGrantId: id }) => id === shareGrant.id)!;
+      return privacy.storeSanitizedSourceArtifact({
+        actor: { userId: owner.id },
+        provider,
+        shareGrantId: shareGrant.id,
+        sourceArtifactId: target.sourceArtifactId,
+        teamId: team.id,
+        teamWorkspaceId: workspace!.id,
+        classifierHash: classifier.classifierHash,
+        effectivePolicyHash,
+        sourceFrontierHash: privacySourceFrontierHash(target),
+        sourceFrontierCursor: target.sourceFrontierCursor,
+        sourceSegmentCount: target.sourceSegmentCount,
+        sourceClosureHash: target.sourceClosureHash,
+        format: "codex_sanitized_ndjson",
+        formatVersion: 1,
+        metadata: { version: 1 },
+        chunks: [
+          {
+            classificationResultId: binding.id,
+            sourceStartByte: 0,
+            sourceEndByte: target.sourceFrontierCursor,
+            text
+          }
+        ]
+      });
+    };
+    const readHistory = {
+      actor: { userId: member.id },
+      shareGrantId: shareGrant.id,
+      includeEarlierPublications: true
+    };
+    const earlier = await publish("earlier sanitized transcript\n");
+    const earlierManifest =
+      (await privacy.readLatestSanitizedSourceManifestByGrant(readHistory))!;
+    const earlierChunkId = earlierManifest.chunks[0]!.id;
+
     const second = await createArtifact(
       new Date("2026-08-10T00:01:00.000Z"),
-      true
+      true,
+      "codex",
+      {
+        sourceGenerationId: first.sourceGenerationId,
+        contentDigest: first.closureHash,
+        closedAt: first.finalizedAt
+      }
     );
+    const latest = await publish("current sanitized transcript\n");
+    await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant(readHistory)
+    ).resolves.toMatchObject({
+      record: { id: latest.id },
+      earlierPublications: [{ id: earlier.id }]
+    });
+    const readEarlierManifest = () =>
+      privacy.readLatestSanitizedSourceManifestByGrant({
+        ...readHistory,
+        publicationId: earlier.id
+      });
+    await expect(readEarlierManifest()).resolves.toMatchObject({
+      record: { id: earlier.id },
+      chunks: [{ id: earlierChunkId, sourceStartByte: 0 }]
+    });
+    const readEarlierChunk = (
+      userId = member.id,
+      sanitizedArtifactId = latest.id
+    ) =>
+      privacy.readSanitizedSourceChunkByGrant({
+        actor: { userId },
+        shareGrantId: shareGrant.id,
+        provider,
+        sanitizedArtifactId,
+        chunkId: earlierChunkId,
+        allowEarlierPublications: true
+      });
+    await expect(readEarlierChunk()).resolves.toMatchObject({
+      artifact: { id: earlier.id },
+      chunk: { text: "earlier sanitized transcript\n" }
+    });
+    await expect(readEarlierChunk(outsider.id)).resolves.toBeNull();
     await expect(
       repo.getTeamConversationSourceAccess(
         { userId: member.id },
@@ -13694,7 +13816,24 @@ describeDb("memory repository visibility", () => {
       maximumSegmentIndex: 0,
       version: 2
     });
-    await createArtifact(new Date("2026-08-10T00:02:00.000Z"));
+    await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant({
+        ...readHistory,
+        sourceGrantVersion: 1
+      })
+    ).resolves.toBeNull();
+    await expect(readEarlierManifest()).resolves.toBeNull();
+    await expect(readEarlierChunk()).resolves.toBeNull();
+    const third = await createArtifact(
+      new Date("2026-08-10T00:02:00.000Z"),
+      false,
+      "codex",
+      {
+        sourceGenerationId: second.sourceGenerationId,
+        contentDigest: second.closureHash,
+        closedAt: second.finalizedAt
+      }
+    );
     await expect(
       repo.getTeamConversationSourceAccess(
         { userId: member.id },
@@ -13794,6 +13933,9 @@ describeDb("memory repository visibility", () => {
     );
     expect(revoked).toMatchObject({ lifecycle: "revoked", version: 3 });
     await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant(readHistory)
+    ).resolves.toBeNull();
+    await expect(
       repo.revokeTeamConversationSourceGrant(
         { userId: owner.id },
         {
@@ -13830,6 +13972,42 @@ describeDb("memory repository visibility", () => {
       }
     );
     expect(reactivated).toMatchObject({ lifecycle: "active", version: 4 });
+    const regranted = await publish("newly granted sanitized transcript\n");
+    await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant(readHistory)
+    ).resolves.toMatchObject({
+      record: { id: regranted.id },
+      earlierPublications: []
+    });
+    await expect(readEarlierChunk(member.id, regranted.id)).resolves.toBeNull();
+
+    await createArtifact(new Date("2026-08-10T00:03:00.000Z"), false, "codex", {
+      sourceGenerationId: third.sourceGenerationId,
+      contentDigest: third.closureHash,
+      closedAt: third.finalizedAt
+    });
+    const postRegrant = await publish("later sanitized transcript\n");
+    await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant(readHistory)
+    ).resolves.toMatchObject({
+      record: { id: postRegrant.id },
+      earlierPublications: [{ id: regranted.id }]
+    });
+    await expect(
+      readEarlierChunk(member.id, postRegrant.id)
+    ).resolves.toBeNull();
+
+    await privacy.invalidateSanitizedSourceArtifact({
+      actor: { userId: owner.id },
+      artifactId: regranted.id,
+      reasonCode: "fixture_withdrawal"
+    });
+    await expect(
+      privacy.readLatestSanitizedSourceManifestByGrant(readHistory)
+    ).resolves.toMatchObject({
+      record: { id: postRegrant.id },
+      earlierPublications: []
+    });
     const ownerSession = await pool.query<{ id: string }>(
       `insert into user_sessions (user_id,session_hash,expires_at)
        values ($1,$2,now()+interval '1 hour') returning id`,

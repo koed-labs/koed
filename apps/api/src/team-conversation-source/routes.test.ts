@@ -210,6 +210,20 @@ const buildFixture = async (options?: {
       text: forkBytes.toString("utf8")
     }
   ];
+  const earlierRecord = {
+    ...sanitizedArtifact,
+    id: randomUUID(),
+    sourceArtifactId: randomUUID()
+  };
+  const earlierChunk = {
+    record: {
+      ...sanitizedChunks[0]!.record,
+      id: randomUUID(),
+      artifactId: earlierRecord.id
+    },
+    text: "earlier sanitized record\n"
+  };
+  let earlierAvailable = false;
   let authorized = options?.authorized !== false;
   let consentActive = true;
   let credentialAuthorized = true;
@@ -251,17 +265,28 @@ const buildFixture = async (options?: {
     }
   } as unknown as MemorySourceRepository;
   const privacyRepository = {
-    async readLatestSanitizedSourceManifestByGrant() {
-      return authorized && consentActive
-        ? {
-            record: sanitizedArtifact,
-            chunks: sanitizedChunks.map((chunk) => chunk.record)
-          }
-        : null;
+    async readLatestSanitizedSourceManifestByGrant(input: {
+      includeEarlierPublications?: boolean;
+      publicationId?: string;
+    }) {
+      if (!authorized || !consentActive) return null;
+      if (input.publicationId && input.publicationId !== sanitizedArtifact.id)
+        return earlierAvailable && input.publicationId === earlierRecord.id
+          ? { record: earlierRecord, chunks: [earlierChunk.record] }
+          : null;
+      return {
+        record: sanitizedArtifact,
+        chunks: sanitizedChunks.map((chunk) => chunk.record),
+        earlierPublications:
+          input.includeEarlierPublications && earlierAvailable
+            ? [earlierRecord]
+            : undefined
+      };
     },
     async readSanitizedSourceChunkByGrant(input: {
       sanitizedArtifactId: string;
       chunkId: string;
+      allowEarlierPublications?: boolean;
     }) {
       if (
         !authorized ||
@@ -273,7 +298,12 @@ const buildFixture = async (options?: {
       const chunk = sanitizedChunks.find(
         (candidate) => candidate.record.id === input.chunkId
       );
-      return chunk ? { artifact: sanitizedArtifact, chunk } : null;
+      if (chunk) return { artifact: sanitizedArtifact, chunk };
+      return input.allowEarlierPublications &&
+        earlierAvailable &&
+        input.chunkId === earlierChunk.record.id
+        ? { artifact: earlierRecord, chunk: earlierChunk }
+        : null;
     }
   } as unknown as PrivacyClassificationRepository;
   let notificationListener:
@@ -409,6 +439,17 @@ const buildFixture = async (options?: {
     },
     cleanup() {
       rmSync(koedHome, { recursive: true, force: true });
+    },
+    shareEarlierPublication() {
+      earlierAvailable = true;
+      return {
+        publicationId: earlierRecord.id,
+        segmentId: earlierChunk.record.id,
+        rawArtifactId: earlierRecord.sourceArtifactId
+      };
+    },
+    withdrawEarlierPublication() {
+      earlierAvailable = false;
     },
     appendSegment() {
       const text = `${JSON.stringify({
@@ -769,6 +810,55 @@ describe("Team Conversation source routes", () => {
     await fixture.service.close();
     await fixture.app.close();
     fixture.cleanup();
+  });
+
+  it("keeps earlier authorized publications readable without mixing their segment offsets", async () => {
+    const fixture = await buildFixture();
+    try {
+      const earlier = fixture.shareEarlierPublication();
+      const base = `/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript`;
+      const manifest = await fixture.app.inject(`${base}/manifest`);
+      expect(manifest.statusCode).toBe(200);
+      expect(manifest.json()).toMatchObject({
+        artifact: { id: fixture.ids.sanitizedArtifact, chunkCount: 1 },
+        segments: [{ id: fixture.ids.sanitizedChunk, segmentIndex: 0 }],
+        earlierPublications: [{ id: earlier.publicationId, chunkCount: 1 }]
+      });
+      expect(manifest.body).not.toContain(earlier.rawArtifactId);
+
+      const earlierManifest = await fixture.app.inject(
+        `${base}/manifest?publicationId=${earlier.publicationId}`
+      );
+      expect(earlierManifest.statusCode).toBe(200);
+      expect(earlierManifest.json()).toMatchObject({
+        artifact: { id: earlier.publicationId },
+        segments: [
+          { id: earlier.segmentId, segmentIndex: 0, sourceStartByte: 0 }
+        ]
+      });
+      const url = `${base}/segments/${earlier.segmentId}`;
+      const segment = await fixture.app.inject(url);
+      expect(segment.body).toBe("earlier sanitized record\n");
+      expect(segment.headers["cache-control"]).toBe("no-store");
+
+      fixture.withdrawEarlierPublication();
+      expect((await fixture.app.inject(url)).statusCode).toBe(404);
+      expect(
+        (
+          await fixture.app.inject(
+            `${base}/manifest?publicationId=${earlier.publicationId}`
+          )
+        ).statusCode
+      ).toBe(404);
+      expect(
+        (await fixture.app.inject(`${base}/manifest`)).json()
+          .earlierPublications
+      ).toEqual([]);
+    } finally {
+      await fixture.service.close();
+      await fixture.app.close();
+      fixture.cleanup();
+    }
   });
 
   it("fails closed for API Tokens, unauthorized viewers, and unavailable streaming", async () => {

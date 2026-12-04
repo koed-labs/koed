@@ -28,6 +28,7 @@ import {
   upsertEncryptedFieldPayloadWithClient,
   type EncryptedFieldSourceTable
 } from "./encrypted-payload-repository.js";
+import { workspaceSourceIsNotExcludedSql } from "./shared-memory-publication-authority-sql.js";
 import type { ActorContext } from "./types.js";
 
 const CLASSIFICATION_SOURCE: EncryptedFieldSourceTable =
@@ -40,6 +41,8 @@ const CLASSIFICATION_PAYLOAD_COLUMN = "detected_spans";
 const SANITIZED_METADATA_COLUMN = "sanitized_metadata";
 const SANITIZED_CHUNK_COLUMN = "sanitized_text";
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const MAX_EARLIER_PUBLICATION_GENERATIONS = 32;
+const MAX_TEAM_SOURCE_LINEAGE_DEPTH = 128;
 
 export type PrivacyClassifierGenerationStatus =
   | "staged"
@@ -189,6 +192,7 @@ export interface DecryptedPrivacySanitizedSourceArtifact {
 export interface PrivacySanitizedSourceManifest {
   record: PrivacySanitizedSourceArtifactRecord;
   chunks: PrivacySanitizedSourceChunkRecord[];
+  earlierPublications?: PrivacySanitizedSourceArtifactRecord[];
 }
 
 export interface DecryptedPrivacySanitizedSourceChunk {
@@ -684,6 +688,9 @@ export interface PrivacyClassificationRepository {
   readLatestSanitizedSourceManifestByGrant(input: {
     actor: ActorContext;
     shareGrantId: string;
+    publicationId?: string;
+    includeEarlierPublications?: boolean;
+    sourceGrantVersion?: number;
   }): Promise<PrivacySanitizedSourceManifest | null>;
   readSanitizedSourceChunkByGrant(input: {
     actor: ActorContext;
@@ -691,6 +698,8 @@ export interface PrivacyClassificationRepository {
     shareGrantId: string;
     sanitizedArtifactId: string;
     chunkId: string;
+    allowEarlierPublications?: boolean;
+    sourceGrantVersion?: number;
   }): Promise<DecryptedPrivacySanitizedSourceChunk | null>;
   invalidateSanitizedSourceArtifact(input: {
     actor: ActorContext;
@@ -777,6 +786,7 @@ export const createPrivacyClassificationRepository = (
       actor: ActorContext;
       shareGrantId: string;
       sanitizedArtifactId?: string;
+      sourceGrantVersion?: number;
     }
   ): Promise<PrivacySanitizedSourceManifest | null> => {
     const access = await client.query<Row>(
@@ -817,8 +827,14 @@ export const createPrivacyClassificationRepository = (
           and workspace_access.disabled_at is null
         where source_grant.share_grant_id=$1
           and source_grant.lifecycle='active' and source_grant.revoked_at is null
+          and ($3::integer is null or source_grant.version=$3)
+          and ${workspaceSourceIsNotExcludedSql({
+            ownerUserId: "share_grant.owner_user_id",
+            logicalMemoryId: "share_grant.logical_memory_id",
+            teamWorkspaceId: "share_grant.team_workspace_id"
+          })}
         limit 1`,
-      [input.shareGrantId, input.actor.userId]
+      [input.shareGrantId, input.actor.userId, input.sourceGrantVersion ?? null]
     );
     const authorized = access.rows[0];
     if (!authorized) return null;
@@ -896,7 +912,16 @@ export const createPrivacyClassificationRepository = (
       ]
     );
     if (!artifactResult.rows[0]) return null;
-    const record = mapSanitizedArtifact(artifactResult.rows[0]);
+    return readSanitizedManifestWithClient(
+      client,
+      mapSanitizedArtifact(artifactResult.rows[0])
+    );
+  };
+
+  const readSanitizedManifestWithClient = async (
+    client: pg.PoolClient,
+    record: PrivacySanitizedSourceArtifactRecord
+  ): Promise<PrivacySanitizedSourceManifest> => {
     if (!record.metadataBindingHash || !record.artifactBindingHash) {
       throw new PrivacyClassificationMismatchError(
         "Sanitized source artifact is missing ready-state bindings"
@@ -937,6 +962,84 @@ export const createPrivacyClassificationRepository = (
       );
     }
     return { record, chunks };
+  };
+
+  const readEarlierPublicationsWithClient = async (
+    client: pg.PoolClient,
+    current: PrivacySanitizedSourceArtifactRecord
+  ): Promise<PrivacySanitizedSourceArtifactRecord[]> => {
+    // Follow verified closure links back to the current grant's exact anchor.
+    // Timestamps and byte offsets do not prove continuity across rewrites.
+    const result = await client.query<Row>(
+      `with recursive grant_scope as (
+         select anchor.id, anchor.source_kind,
+                g.owner_user_id, g.session_id, g.logical_source_id
+           from team_conversation_source_grants g
+           join conversation_source_artifacts anchor
+             on anchor.id=g.artifact_id and anchor.owner_user_id=g.owner_user_id
+            and anchor.session_id=g.session_id and anchor.logical_source_id=g.logical_source_id
+            and anchor.source_component_id='main' and anchor.source_component_role='primary'
+          where g.share_grant_id=$1 and g.owner_user_id=$2
+            and g.team_id=$3 and g.team_workspace_id=$4
+            and g.mode='continuous' and g.lifecycle='active' and g.revoked_at is null
+       ), lineage as (
+         select source.id, source.prior_generation_closure, source.closure_hash,
+                source.provider_cursor_offset, source.current_journal_sequence,
+                array[source.id] as visited, 0 as depth
+           from conversation_source_artifacts source
+           join grant_scope g on source.owner_user_id=g.owner_user_id
+            and source.session_id=g.session_id and source.logical_source_id=g.logical_source_id
+            and source.source_kind=g.source_kind and source.source_component_id='main'
+            and source.source_component_role='primary'
+          where source.id=$5
+         union all
+         select parent.id, parent.prior_generation_closure, parent.closure_hash,
+                parent.provider_cursor_offset, parent.current_journal_sequence,
+                array_append(child.visited, parent.id), child.depth+1
+           from lineage child cross join grant_scope g
+           join conversation_source_artifacts parent
+             on parent.owner_user_id=g.owner_user_id and parent.session_id=g.session_id
+            and parent.logical_source_id=g.logical_source_id and parent.source_kind=g.source_kind
+            and parent.source_component_id='main' and parent.source_component_role='primary'
+            and parent.lifecycle='finalized'
+            and parent.source_generation_id::text=child.prior_generation_closure->>'sourceGenerationId'
+            and parent.closure_hash=child.prior_generation_closure->>'contentDigest'
+          where child.depth<$9 and child.id<>g.id and not (parent.id=any(child.visited))
+       )
+       select publication.*
+         from lineage
+         cross join lateral (
+           select a.* from privacy_sanitized_source_artifacts a
+            where a.source_artifact_id=lineage.id and a.share_grant_id=$1
+              and a.owner_user_id=$2 and a.team_id=$3 and a.team_workspace_id=$4
+              and a.classifier_generation_id=$6 and a.classifier_hash=$7
+              and a.effective_policy_hash=$8 and a.status='ready' and a.invalidated_at is null
+              and a.source_frontier_cursor<=lineage.provider_cursor_offset
+              and a.source_segment_count<=lineage.current_journal_sequence+1
+              and (a.source_closure_hash is null or a.source_closure_hash=lineage.closure_hash)
+            order by a.source_frontier_cursor desc, a.ready_at desc, a.id desc
+            limit 1
+         ) publication
+        where lineage.depth between 1 and $10
+          and exists (
+            select 1 from lineage anchor
+            join grant_scope g on g.id=anchor.id
+          )
+        order by lineage.depth desc`,
+      [
+        current.shareGrantId,
+        current.ownerUserId,
+        current.teamId,
+        current.teamWorkspaceId,
+        current.sourceArtifactId,
+        current.classifierGenerationId,
+        current.classifierHash,
+        current.effectivePolicyHash,
+        MAX_TEAM_SOURCE_LINEAGE_DEPTH,
+        MAX_EARLIER_PUBLICATION_GENERATIONS
+      ]
+    );
+    return result.rows.map(mapSanitizedArtifact);
   };
 
   const decryptSanitizedChunkWithClient = async (
@@ -2448,7 +2551,28 @@ export const createPrivacyClassificationRepository = (
     async readLatestSanitizedSourceManifestByGrant(input) {
       return withTransaction(async (client) => {
         await client.query("set transaction isolation level repeatable read");
-        return readCurrentSanitizedManifestWithClient(client, input);
+        const current = await readCurrentSanitizedManifestWithClient(
+          client,
+          input
+        );
+        if (
+          !current ||
+          (!input.publicationId && !input.includeEarlierPublications)
+        )
+          return current;
+        const earlierPublications = await readEarlierPublicationsWithClient(
+          client,
+          current.record
+        );
+        if (input.publicationId && input.publicationId !== current.record.id) {
+          const selected = earlierPublications.find(
+            (publication) => publication.id === input.publicationId
+          );
+          return selected
+            ? readSanitizedManifestWithClient(client, selected)
+            : null;
+        }
+        return { ...current, earlierPublications };
       });
     },
 
@@ -2458,20 +2582,45 @@ export const createPrivacyClassificationRepository = (
         const manifest = await readCurrentSanitizedManifestWithClient(client, {
           actor: input.actor,
           shareGrantId: input.shareGrantId,
-          sanitizedArtifactId: input.sanitizedArtifactId
+          sanitizedArtifactId: input.sanitizedArtifactId,
+          sourceGrantVersion: input.sourceGrantVersion
         });
         if (!manifest) return null;
-        const chunk = manifest.chunks.find(
+        let publication = manifest;
+        let chunk = publication.chunks.find(
           (candidate) => candidate.id === input.chunkId
         );
+        if (!chunk && input.allowEarlierPublications) {
+          const earlier = await readEarlierPublicationsWithClient(
+            client,
+            manifest.record
+          );
+          if (earlier.length) {
+            const result = await client.query<{ artifact_id: string }>(
+              `select artifact_id from privacy_sanitized_source_chunks
+                where id=$1 and artifact_id=any($2::uuid[]) and invalidated_at is null`,
+              [input.chunkId, earlier.map(({ id }) => id)]
+            );
+            const selected = earlier.find(
+              ({ id }) => id === result.rows[0]?.artifact_id
+            );
+            if (selected) {
+              publication = await readSanitizedManifestWithClient(
+                client,
+                selected
+              );
+              chunk = publication.chunks.find(({ id }) => id === input.chunkId);
+            }
+          }
+        }
         if (!chunk) return null;
         const text = await decryptSanitizedChunkWithClient(
           client,
           input.provider,
-          manifest.record,
+          publication.record,
           chunk
         );
-        return { artifact: manifest.record, chunk: { record: chunk, text } };
+        return { artifact: publication.record, chunk: { record: chunk, text } };
       });
     },
 

@@ -40,6 +40,15 @@ Source Artifact segment with `no-store` caching. The SSE stream carries
 source plaintext. Clients fetch new sanitized segments through the segment
 route.
 
+For continuous access, the latest manifest also lists `earlierPublications`
+from the same verified Conversation lineage, oldest first, up to 32 earlier
+source generations. Pass an entry's sanitized `id` as the manifest query
+parameter `publicationId` to read its pages, then fetch segment IDs as usual.
+Page indexes and byte offsets belong to a single publication and can repeat
+across publications. The SSE stream still follows the latest generation; on
+`generation_changed`, clients can refresh the manifest to discover earlier
+publications. Snapshot grants do not include earlier publications.
+
 Fork snapshots require a fresh browser session and return a bounded verified,
 sanitized NDJSON snapshot through a completed turn. Parent session, sanitized
 source generation, frontier, and digest are returned as response headers. The
@@ -79,6 +88,14 @@ mismatched resources return no source content.
   newly committed immutable records and publishes a new sanitized generation
   atomically. Classification or policy failure preserves the prior committed
   frontier and leaves new Team material pending.
+- Earlier transcript reads reuse independently encrypted ready publications.
+  They follow verified predecessors within the current continuous grant,
+  starting no earlier than the source generation it authorized. Withdrawn
+  publications and publications under a different classifier or effective
+  privacy policy are not readable. If Koed cannot verify the link back to the
+  grant's starting generation within its bounded lineage check, it only serves
+  the latest publication. Missing source is not reconstructed, and fork
+  exports still use a single publication.
 - The versioned content policy covers `account_number`, `private_address`,
   `private_email`, `private_person`, `private_phone`, `private_url`,
   `private_date`, and `secret`. Model spans are unioned with deterministic
