@@ -7,10 +7,7 @@ import {
   type PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 
-import {
-  compareConversationEvents,
-  mergeConversationEvents
-} from "../../desktop-conversation.js";
+import { mergeConversationEvents } from "../../desktop-conversation.js";
 import {
   partitionPersonalInventory,
   classifyPersonalInventory,
@@ -564,6 +561,14 @@ export class PersonalMemoryStore {
     this.#detailRefreshEventIds.set(key, pending);
   }
 
+  revalidateSelected(thread: PersonalDesktopProjectThread): void {
+    const key = personalMemoryThreadKey(thread);
+    if (this.#cache.has(key)) {
+      this.#detailRevalidationKeys.add(key);
+      this.#scheduleLiveRefresh();
+    }
+  }
+
   async loadInitial(
     thread: PersonalDesktopProjectThread,
     { refresh = false, revalidate = false } = {}
@@ -629,23 +634,10 @@ export class PersonalMemoryStore {
             : PERSONAL_DESKTOP_INITIAL_EVENT_LIMIT
       });
       if (this.#cache.get(key) !== entry) return entry;
-      // Keep older pages only when the new head overlaps and the inventory
-      // indicates growth without new invalidations.
-      let overlap = -1;
-      if (
-        revalidate &&
-        previous &&
-        thread.eventCount > previous.eventCount &&
-        thread.invalidatedCount === previous.invalidatedCount &&
-        events.length
-      ) {
-        const oldest = events.reduce((first, event) =>
-          compareConversationEvents(first, event) <= 0 ? first : event
-        );
-        overlap = entry.events.findIndex(({ id }) => id === oldest.id);
-      }
+      // An inventory refresh cannot tell us which older events changed.
+      // Resume pagination from the new page instead of keeping unverified rows.
       entry.events = mergeConversationEvents(
-        refresh ? entry.events : entry.events.slice(0, Math.max(0, overlap)),
+        refresh ? entry.events : [],
         events
       );
       entry.hasOlder = entry.events.length < thread.eventCount;
@@ -684,7 +676,9 @@ export class PersonalMemoryStore {
       if (
         previous?.eventCount === thread.eventCount &&
         previous.latestAt === thread.latestAt &&
-        previous.invalidatedCount === thread.invalidatedCount
+        previous.invalidatedCount === thread.invalidatedCount &&
+        previous.historicalEvidenceRevision ===
+          thread.historicalEvidenceRevision
       )
         continue;
       await this.loadInitial(thread, { revalidate: true });

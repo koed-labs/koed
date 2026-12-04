@@ -273,6 +273,8 @@ in memory while the window is hidden. Select the icon again to see the same
 Projects and Conversations. Desktop loads updates in the background.
 If the window has crashed or stopped responding, Desktop opens a new window
 when you select the icon or the macOS Dock item.
+A Conversation or AI Models request from Floating Kin stays pending while
+Desktop replaces a window that stopped responding.
 
 The icon menu shows how many local Koed services are running. It lists services
 that are starting or stopped. It also lists services that need configuration,

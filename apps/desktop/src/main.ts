@@ -17,6 +17,7 @@ import {
   ipcMain,
   Menu,
   MenuItem,
+  MessageChannelMain,
   type MessageBoxOptions,
   nativeImage,
   nativeTheme,
@@ -39,6 +40,10 @@ import {
   type KinPresentation
 } from "./ipc/floating-kin-protocol.js";
 import { resolveKinPlacement } from "./window/floating-kin-placement.js";
+import {
+  createFloatingKinNavigation,
+  type FloatingKinDestination
+} from "./window/floating-kin-navigation.js";
 import { registerDesktopUpdateIpc } from "./ipc/update.js";
 import {
   createUpdateDiscovery,
@@ -49,6 +54,7 @@ import { attachPackagedSmokeHarness } from "./packaged-smoke-harness.js";
 import type { DesktopCommandName } from "./ipc/protocol.js";
 import {
   desktopStatusChangedChannel,
+  desktopRendererProbeChannel,
   desktopRendererOrigin,
   personalDevicePairingLinkChannel,
   personalMemoryEventChannel
@@ -161,9 +167,24 @@ if (!presentationPreferences.graphicsAcceleration)
 let themePreference: DesktopThemePreference = "system";
 let koedServer: KoedServerManager | null = null;
 let mainWindow: BrowserWindow | null = null;
-const desktopWindowRetention = createDesktopWindowRetention(() => {
-  void showDesktopWindow();
-});
+const desktopWindowRetention = createDesktopWindowRetention<BrowserWindow>(
+  () => void showDesktopWindow(),
+  (window, signal, acknowledge) => {
+    const { port1, port2 } = new MessageChannelMain();
+    signal.addEventListener("abort", () => port1.close(), { once: true });
+    port1.once("message", acknowledge);
+    port1.start();
+    try {
+      window.webContents.postMessage(desktopRendererProbeChannel, null, [
+        port2
+      ]);
+    } catch {
+      // A disappearing renderer cannot receive the port. The timeout still
+      // checks whether the window needs to be replaced.
+      port2.close();
+    }
+  }
+);
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
 let quitting = false;
@@ -449,6 +470,7 @@ const showDesktopWindow = createDesktopWindowActivator({
   createWindow,
   getWindow: () =>
     quitting ? null : desktopWindowRetention.reusableWindow(mainWindow),
+  didReuse: desktopWindowRetention.didReuse,
   waitForBootstrap: async () => {
     await bootstrapPromise;
   }
@@ -502,8 +524,7 @@ const configureFloatingKin = (
   // A foreground launch has not handed off from the main window yet.
   let desktopAnchorAvailable = backgroundLaunchPending;
   let desktopReady = false;
-  let aiModelsRequested = false;
-  let conversationRequested: string | null = null;
+  const navigation = createFloatingKinNavigation();
   let dockWait: ReturnType<typeof setTimeout> | undefined;
   const clearDockWait = () => {
     clearTimeout(dockWait);
@@ -524,47 +545,32 @@ const configureFloatingKin = (
   const getWebContents = () => overlay.getWindow()?.webContents ?? null;
   const getDesktopContents = () =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
-  const showRequestedAiModels = () => {
+  const deliverNavigation = () => {
     const contents = getDesktopContents();
     if (
-      !aiModelsRequested ||
       !desktopReady ||
       !contents ||
       contents.isDestroyed() ||
       contents.getURL() !== desktopUrl
     )
       return;
-    aiModelsRequested = false;
-    contents.send(floatingKinChannels.showAiModels);
+    navigation.deliver((destination, id) => {
+      if (destination.kind === "ai-models")
+        contents.send(floatingKinChannels.showAiModels, id);
+      else
+        contents.send(
+          floatingKinChannels.showConversation,
+          destination.sessionId,
+          id
+        );
+    });
   };
-  const showRequestedConversation = () => {
-    const contents = getDesktopContents();
-    if (
-      !conversationRequested ||
-      !desktopReady ||
-      !contents ||
-      contents.isDestroyed() ||
-      contents.getURL() !== desktopUrl
-    )
-      return;
-    const sessionId = conversationRequested;
-    conversationRequested = null;
-    contents.send(floatingKinChannels.showConversation, sessionId);
-  };
-  const revealDesktop = (
-    request: { aiModels?: boolean; sessionId?: string } = {}
-  ) => {
+  const revealDesktop = (destination?: FloatingKinDestination) => {
     if (!overlay.isShowing() || quitting) return;
-    if (request.aiModels) aiModelsRequested = true;
-    if (request.sessionId) conversationRequested = request.sessionId;
+    if (destination) navigation.request(destination);
     void showDesktopWindow()
-      .then(() => {
-        showRequestedAiModels();
-        showRequestedConversation();
-      })
+      .then(deliverNavigation)
       .catch(() => {
-        if (request.aiModels) aiModelsRequested = false;
-        if (request.sessionId) conversationRequested = null;
         console.warn("Could not open Koed Desktop from Floating Kin.");
       });
   };
@@ -607,6 +613,7 @@ const configureFloatingKin = (
   };
   clearKinRenderer = () => {
     desktopReady = false;
+    navigation.resetDelivery();
     clearDockWait();
     if (!mainWindow) desktopAnchorAvailable = true;
     cancel("desktop");
@@ -623,8 +630,9 @@ const configureFloatingKin = (
     presentation: () => presentation,
     completeExit: overlay.completeExit,
     openDesktop: () => revealDesktop(),
-    openAiModels: () => revealDesktop({ aiModels: true }),
-    openConversation: (sessionId) => revealDesktop({ sessionId }),
+    openAiModels: () => revealDesktop({ kind: "ai-models" }),
+    openConversation: (sessionId) =>
+      revealDesktop({ kind: "conversation", sessionId }),
     desktop: {
       getWebContents: getDesktopContents,
       url: desktopUrl,
@@ -633,15 +641,13 @@ const configureFloatingKin = (
         Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized()),
       setShellVisible: (visible) => {
         desktopReady = visible;
-        if (visible) {
-          showRequestedAiModels();
-          showRequestedConversation();
-        }
+        if (visible) deliverNavigation();
         if (!visible && dockWait) {
           clearDockWait();
           reconcile();
         }
       },
+      acknowledgeNavigation: navigation.acknowledge,
       confirmPresentation: () => {
         if (!dockWait || presentation.placement !== "desktop") return;
         clearDockWait();
@@ -671,6 +677,7 @@ const configureFloatingKin = (
     const next = `${state.status}:${state.profile?.id ?? ""}`;
     if (next === accountKey) return;
     accountKey = next;
+    navigation.clear();
     invalidate();
   });
   const publishFocus = (focused: boolean, window: BrowserWindow) => {

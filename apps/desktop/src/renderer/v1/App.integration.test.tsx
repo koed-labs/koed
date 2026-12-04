@@ -124,6 +124,7 @@ vi.mock("../state/personal-memory.js", async (importOriginal) => {
     upsertThread = () => undefined;
   }
   return {
+    ...actual,
     PersonalMemoryStore: function (
       ...args: ConstructorParameters<typeof actual.PersonalMemoryStore>
     ) {
@@ -1124,89 +1125,103 @@ describe("V1App launch integration", () => {
     expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();
   });
 
-  it("revalidates the open Conversation on focus after a missed change notice", async () => {
-    const first: PersonalDesktopConversationEvent = {
-      id: uuid(1),
-      actor: "user",
-      eventType: "message",
-      timestamp: "2026-07-23T00:00:00.000Z",
-      sourceEventTime: null,
-      sourceSequence: 1,
-      content: "First captured message",
-      contentPreview: "First captured message",
-      invalidatedAt: null,
-      metadata: {}
-    };
-    const second = {
-      ...first,
-      id: uuid(2),
-      timestamp: "2026-07-23T00:00:01.000Z",
-      sourceSequence: 2,
-      content: "Second captured message"
-    };
-    const initialThread: PersonalDesktopProjectThread = {
-      id: uuid(98),
-      sessionId: uuid(98),
-      name: "External captured Conversation",
-      sourceAiClient: "codex",
-      projectId: "unassigned",
-      projectName: "Unresolved history",
-      projectPath: null,
-      projectAssignmentSource: null,
-      eventCount: 1,
-      invalidatedCount: 0,
-      latestAt: first.timestamp,
-      sample: "",
-      presentation: null
-    };
-    let thread = initialThread;
-    const detail = deferred<PersonalDesktopConversationEvent[]>();
-    const loadEventPage = vi
-      .fn(() => detail.promise)
-      .mockResolvedValueOnce([first]);
-    const api: PersonalDesktopApi = {
-      listProjects: async () => [
-        {
-          id: initialThread.projectId,
-          name: initialThread.projectName,
-          path: null,
-          eventCount: thread.eventCount,
-          threads: [thread]
-        }
-      ],
-      loadEventPage,
-      updateSessionTitle: async ({ title }) => ({ title }),
-      updateSessionPresentation: async () => {
-        throw new Error("not used");
-      },
-      subscribe: () => () => undefined
-    };
-    inventoryLoad.realApi = api;
-    await renderOwner();
-    const conversation = () =>
-      container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
-    await vi.waitFor(() => expect(conversation()).not.toBeNull());
-    await act(async () => conversation()!.click());
-    expect(container!.textContent).toContain(first.content);
-    expect(loadEventPage).toHaveBeenCalledOnce();
+  it.each(["on focus", "on selection"])(
+    "revalidates a cached Conversation %s after a missed change notice",
+    async (trigger) => {
+      const first: PersonalDesktopConversationEvent = {
+        id: uuid(1),
+        actor: "user",
+        eventType: "message",
+        timestamp: "2026-07-23T00:00:00.000Z",
+        sourceEventTime: null,
+        sourceSequence: 1,
+        content: "First captured message",
+        contentPreview: "First captured message",
+        invalidatedAt: null,
+        metadata: {}
+      };
+      const second = {
+        ...first,
+        id: uuid(2),
+        timestamp: "2026-07-23T00:00:01.000Z",
+        sourceSequence: 2,
+        content: "Second captured message"
+      };
+      const initialThread: PersonalDesktopProjectThread = {
+        id: uuid(98),
+        sessionId: uuid(98),
+        name: "External captured Conversation",
+        sourceAiClient: "codex",
+        projectId: "unassigned",
+        projectName: "Unresolved history",
+        projectPath: null,
+        projectAssignmentSource: null,
+        eventCount: 1,
+        invalidatedCount: 0,
+        latestAt: first.timestamp,
+        sample: "",
+        presentation: null
+      };
+      let thread = initialThread;
+      const detail = deferred<PersonalDesktopConversationEvent[]>();
+      const loadEventPage = vi
+        .fn(() => detail.promise)
+        .mockResolvedValueOnce([first]);
+      const api: PersonalDesktopApi = {
+        listProjects: async () => [
+          {
+            id: initialThread.projectId,
+            name: initialThread.projectName,
+            path: null,
+            eventCount: thread.eventCount,
+            threads: [thread]
+          }
+        ],
+        loadEventPage,
+        updateSessionTitle: async ({ title }) => ({ title }),
+        updateSessionPresentation: async () => {
+          throw new Error("not used");
+        },
+        subscribe: () => () => undefined
+      };
+      inventoryLoad.realApi = api;
+      await renderOwner();
+      const conversation = () =>
+        container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
+      await vi.waitFor(() => expect(conversation()).not.toBeNull());
+      await act(async () => conversation()!.click());
+      expect(container!.textContent).toContain(first.content);
+      expect(loadEventPage).toHaveBeenCalledOnce();
 
-    await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(loadEventPage).toHaveBeenCalledOnce();
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(loadEventPage).toHaveBeenCalledOnce();
 
-    thread = { ...thread, eventCount: 2, latestAt: second.timestamp };
-    await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(inventoryLoad.conversationProps?.thread).toMatchObject({
-      eventCount: 2
-    });
-    expect(loadEventPage).toHaveBeenCalledTimes(2);
-    expect(container!.textContent).toContain(first.content);
-    expect(container!.textContent).not.toContain(second.content);
+      if (trigger === "on selection") {
+        await act(async () =>
+          container!
+            .querySelector<HTMLButtonElement>('[aria-label="Koed, home"]')!
+            .click()
+        );
+      }
+      thread = { ...thread, eventCount: 2, latestAt: second.timestamp };
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      if (trigger === "on selection") {
+        expect(loadEventPage).toHaveBeenCalledOnce();
+        await act(async () => conversation()!.click());
+      }
+      expect(inventoryLoad.conversationProps?.thread).toMatchObject({
+        eventCount: 2
+      });
+      expect(loadEventPage).toHaveBeenCalledTimes(2);
+      expect(container!.textContent).toContain(first.content);
+      expect(container!.textContent).not.toContain(second.content);
 
-    await act(async () => detail.resolve([first, second]));
-    expect(container!.textContent).toContain(
-      `${first.content} | ${second.content}`
-    );
-  });
+      await act(async () => detail.resolve([first, second]));
+      expect(container!.textContent).toContain(
+        `${first.content} | ${second.content}`
+      );
+    }
+  );
 
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {
     vi.useFakeTimers();

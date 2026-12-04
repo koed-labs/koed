@@ -14,10 +14,7 @@ function retainedWindow() {
   let destroyed = false;
   const events = new EventEmitter();
   return Object.assign(events, {
-    webContents: {
-      isCrashed: vi.fn(() => false),
-      executeJavaScript: vi.fn<() => Promise<unknown>>(async () => undefined)
-    },
+    webContents: { isCrashed: vi.fn(() => false) },
     isVisible: () => visible,
     isDestroyed: () => destroyed,
     isMinimized: () => false,
@@ -31,7 +28,6 @@ function retainedWindow() {
     }),
     show: vi.fn(() => {
       visible = true;
-      events.emit("show");
     }),
     focus: vi.fn(),
     restore: vi.fn()
@@ -149,7 +145,7 @@ describe("Desktop window lifecycle", () => {
   });
 
   it("destroys a frozen window on close and creates a fresh one on reopen", async () => {
-    const retention = createDesktopWindowRetention(vi.fn());
+    const retention = createDesktopWindowRetention(vi.fn(), vi.fn());
     const window = retainedWindow();
     retention.track(window, () => true);
     window.emit("unresponsive");
@@ -174,7 +170,7 @@ describe("Desktop window lifecycle", () => {
   it.each([false, true])(
     "reuses a hidden window only if it recovered before tray reopen (%s)",
     async (recovered) => {
-      const retention = createDesktopWindowRetention(vi.fn());
+      const retention = createDesktopWindowRetention(vi.fn(), vi.fn());
       const window = retainedWindow();
       retention.track(window, () => true);
       window.emit("close", { preventDefault: vi.fn() });
@@ -196,38 +192,52 @@ describe("Desktop window lifecycle", () => {
   );
 
   it.each([
-    { scenario: "responsive", responds: true, closeAgain: false, replaced: 0 },
+    {
+      scenario: "responsive while loading",
+      responds: true,
+      closeAgain: false,
+      replaced: 0
+    },
     { scenario: "frozen", responds: false, closeAgain: false, replaced: 1 },
     { scenario: "closed again", responds: false, closeAgain: true, replaced: 0 }
   ])(
-    "shows the retained window immediately and checks its renderer ($scenario)",
+    "checks the retained window on reopen without a show event ($scenario)",
     async ({ responds, closeAgain, replaced }) => {
       vi.useFakeTimers();
       try {
         const window = retainedWindow();
-        if (!responds) {
-          window.webContents.executeJavaScript.mockReturnValue(
-            new Promise(() => {})
-          );
-        }
+        const probe = vi.fn(
+          (
+            _window: typeof window,
+            _signal: AbortSignal,
+            acknowledge: () => void
+          ) => {
+            if (responds) acknowledge();
+          }
+        );
         const createWindow = vi.fn(async () => undefined);
-        const retention = createDesktopWindowRetention(() => void activate());
+        const retention = createDesktopWindowRetention(
+          () => void activate(),
+          probe
+        );
         const activate = createDesktopWindowActivator({
           createWindow,
           getWindow: () => retention.reusableWindow(window),
+          didReuse: retention.didReuse,
           waitForBootstrap: async () => undefined
         });
         retention.track(window, () => true);
         window.emit("close", { preventDefault: vi.fn() });
-        expect(window.webContents.executeJavaScript).not.toHaveBeenCalled();
+        expect(probe).not.toHaveBeenCalled();
 
         await activate();
         expect(window.isVisible()).toBe(true);
-        expect(window.webContents.executeJavaScript).toHaveBeenCalledOnce();
+        expect(probe).toHaveBeenCalledOnce();
         expect(createWindow).not.toHaveBeenCalled();
 
         if (closeAgain) window.emit("close", { preventDefault: vi.fn() });
         await vi.advanceTimersByTimeAsync(5_000);
+        expect(probe.mock.calls[0]![1].aborted).toBe(true);
         expect(window.destroy).toHaveBeenCalledTimes(replaced);
         expect(createWindow).toHaveBeenCalledTimes(replaced);
       } finally {
@@ -237,7 +247,7 @@ describe("Desktop window lifecycle", () => {
   );
 
   it("recovers from the Dock when a crashed window is still visible", async () => {
-    const retention = createDesktopWindowRetention(vi.fn());
+    const retention = createDesktopWindowRetention(vi.fn(), vi.fn());
     const window = retainedWindow();
     retention.track(window, () => true);
     expect(retention.shouldActivate(window)).toBe(false);

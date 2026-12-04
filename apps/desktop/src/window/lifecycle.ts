@@ -31,35 +31,42 @@ interface RetainedDesktopWindow {
   isDestroyed(): boolean;
   isVisible(): boolean;
   on(
-    event: "show" | "hide" | "closed" | "responsive" | "unresponsive",
+    event: "hide" | "closed" | "responsive" | "unresponsive",
     listener: () => void
   ): unknown;
   on(
     event: "close",
     listener: (event: { preventDefault(): void }) => void
   ): unknown;
-  webContents: {
-    isCrashed(): boolean;
-    executeJavaScript(code: string): Promise<unknown>;
-  };
+  webContents: { isCrashed(): boolean };
 }
 
 const retainedRendererTimeoutMs = 5_000;
 
-export const createDesktopWindowRetention = (reopen: () => void) => {
-  const unresponsiveWindows = new WeakSet<RetainedDesktopWindow>();
-  const isUsable = (window: RetainedDesktopWindow) =>
+export const createDesktopWindowRetention = <
+  Window extends RetainedDesktopWindow
+>(
+  reopen: () => void,
+  probeRenderer: (
+    window: Window,
+    signal: AbortSignal,
+    acknowledge: () => void
+  ) => void
+) => {
+  const unresponsiveWindows = new WeakSet<Window>();
+  const onReuse = new WeakMap<Window, () => void>();
+  const isUsable = (window: Window) =>
     !window.isDestroyed() &&
     !window.webContents.isCrashed() &&
     !unresponsiveWindows.has(window);
 
   return {
-    track(window: RetainedDesktopWindow, shouldRetain: () => boolean): void {
+    track(window: Window, shouldRetain: () => boolean): void {
       let discarding = false;
       let closedToTray = false;
-      let probe: ReturnType<typeof setTimeout> | undefined;
+      let probe: AbortController | undefined;
       const cancelProbe = () => {
-        clearTimeout(probe);
+        probe?.abort();
         probe = undefined;
       };
       window.on("unresponsive", () => unresponsiveWindows.add(window));
@@ -68,25 +75,24 @@ export const createDesktopWindowRetention = (reopen: () => void) => {
       });
       window.on("hide", cancelProbe);
       window.on("closed", cancelProbe);
-      window.on("show", () => {
+      onReuse.set(window, () => {
         if (!closedToTray) return;
         closedToTray = false;
-        // A frozen renderer may not be reported until it receives input.
-        // Show the cached window first and check responsiveness in parallel.
+        const check = new AbortController();
+        probe = check;
         const timeout = setTimeout(() => {
-          probe = undefined;
+          cancelProbe();
           if (!shouldRetain() || window.isDestroyed() || !window.isVisible())
             return;
           unresponsiveWindows.add(window);
           reopen();
         }, retainedRendererTimeoutMs);
-        probe = timeout;
-        const finish = () => {
-          if (probe === timeout) cancelProbe();
-        };
-        void window.webContents
-          .executeJavaScript("void 0")
-          .then(finish, finish);
+        check.signal.addEventListener("abort", () => clearTimeout(timeout), {
+          once: true
+        });
+        probeRenderer(window, check.signal, () => {
+          if (probe === check) cancelProbe();
+        });
       });
       window.on("close", (event) => {
         if (!shouldRetain() || window.webContents.isCrashed()) return;
@@ -104,12 +110,13 @@ export const createDesktopWindowRetention = (reopen: () => void) => {
         }
       });
     },
-    shouldActivate(window: RetainedDesktopWindow | null): boolean {
+    didReuse(window: Window): void {
+      onReuse.get(window)?.();
+    },
+    shouldActivate(window: Window | null): boolean {
       return !window || !isUsable(window) || !window.isVisible();
     },
-    reusableWindow<T extends RetainedDesktopWindow>(
-      window: T | null
-    ): T | null {
+    reusableWindow(window: Window | null): Window | null {
       if (!window || window.isDestroyed()) return null;
       if (isUsable(window)) return window;
       window.destroy();
@@ -118,10 +125,13 @@ export const createDesktopWindowRetention = (reopen: () => void) => {
   };
 };
 
-export const createDesktopWindowActivator = (input: {
+export const createDesktopWindowActivator = <
+  Window extends DesktopWindowHandle
+>(input: {
   beforeOpen?: () => void | Promise<void>;
   createWindow: () => Promise<void>;
-  getWindow: () => DesktopWindowHandle | null;
+  getWindow: () => Window | null;
+  didReuse?: (window: Window) => void;
   waitForBootstrap: () => Promise<void>;
 }): (() => Promise<void>) => {
   let windowCreation: Promise<void> | null = null;
@@ -147,5 +157,6 @@ export const createDesktopWindowActivator = (input: {
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
+    input.didReuse?.(window);
   };
 };
