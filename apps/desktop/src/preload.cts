@@ -26,7 +26,10 @@ import { createLocalAiClientPreloadApi } from "./ipc/local-ai-client-preload.js"
 import { createManagedProjectPreloadApi } from "./ipc/managed-project-preload.js";
 import { createPersonalDevicePairingPreloadApi } from "./ipc/personal-device-pairing-preload.js";
 import { createDesktopUpdatePreloadApi } from "./ipc/update-preload.js";
-import { desktopFeatureFlagsFromEnvironment } from "./ipc/desktop-feature-flags.js";
+import {
+  desktopFeatureFlagsFromEnvironment,
+  desktopTourPreviewArgument
+} from "./ipc/desktop-feature-flags.js";
 import {
   cliInstallCommandChannel,
   cliInstallProgressChannel
@@ -55,6 +58,7 @@ contextBridge.exposeInMainWorld("koedDesktop", {
     ipcRenderer
   ),
   featureFlags: desktopFeatureFlagsFromEnvironment(process.env),
+  previewSidebarTour: process.argv.includes(desktopTourPreviewArgument),
   kin: createDesktopKinPreloadApi(ipcRenderer),
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (!allowedDesktopCommandNames.has(command)) {
