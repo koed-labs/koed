@@ -340,9 +340,16 @@ const historicalBatchLimit = (
   }
 };
 
-const isMalformedRecordError = (error: unknown): boolean =>
-  error instanceof Error &&
-  /malformed complete JSONL record/.test(error.message);
+// Malformed lines the parser passed over ahead of the offset it resolved.
+// One that lies behind a record the parser still holds back is read again
+// with that record, and counted then.
+const malformedLinesBefore = (
+  parsed: ReturnType<typeof parseTranscriptJournalBytes>,
+  resolvedOffset: number
+): number =>
+  (parsed.malformedLineOffsets ?? []).filter(
+    (offset) => offset < resolvedOffset
+  ).length;
 
 // The parser refuses a record that contradicts the state it resumed from: an
 // ordinal that does not advance, or a session header that changes the history
@@ -446,6 +453,9 @@ export const buildCodexHistoricalBatch = (input: {
     // Undated records wait for a dated one whatever the caps say, so a page
     // that resolved nothing at the caps keeps growing: parsing the same
     // bytes again cannot move it.
+    // A malformed line is passed over inside the page and does not end it:
+    // a record held back in front of such a line still needs the record
+    // behind it.
     let pageEnd = localOffset;
     let lastGoodPageEnd = localOffset;
     let recordsInPage = 0;
@@ -475,12 +485,15 @@ export const buildCodexHistoricalBatch = (input: {
           lineIndexOffset: line,
           prior: state,
           context,
-          deferPageEndingAssistantEvent: !atGrowthCap
+          deferPageEndingAssistantEvent: !atGrowthCap,
+          skipMalformedLines: true
         });
       } catch (error) {
-        const refused =
-          error instanceof Error && refusedHistoryCodes.has(error.message);
-        if (!refused && !isMalformedRecordError(error)) throw error;
+        if (
+          !(error instanceof Error) ||
+          !refusedHistoryCodes.has(error.message)
+        )
+          throw error;
         // The parser throws on the first record it cannot accept, in file
         // order, so a page that only just started failing must be failing
         // on the record most recently added to it: everything through
@@ -493,46 +506,41 @@ export const buildCodexHistoricalBatch = (input: {
             absoluteStartOffset: input.absoluteStartOffset + localOffset,
             lineIndexOffset: line,
             prior: state,
-            context
+            context,
+            skipMalformedLines: true
           });
           const combined = [
             ...items,
             ...historicalItemsFor(input, goodParsed.records, line)
           ];
-          if (refused) {
-            // The batch ends here, so the prefix follows the ordinary batch
-            // rules: it waits for the next batch when it does not fit with
-            // the items already collected, and the cursor moves only as far
-            // as the parser resolved, which stops before a record it still
-            // holds back.
-            const limit = historicalBatchLimit(input.config, combined);
-            if (limit && localOffset > 0) break recordLoop;
-            if (limit === "api") {
-              throw new Error(oversizedRecordCode, {
-                cause: error
-              });
-            }
-            localOffset =
-              goodParsed.checkpoint.offset - input.absoluteStartOffset;
+          // The batch ends here, so the prefix follows the ordinary batch
+          // rules: it waits for the next batch when it does not fit with
+          // the items already collected, and the cursor moves only as far
+          // as the parser resolved, which stops before a record it still
+          // holds back.
+          const limit = historicalBatchLimit(input.config, combined);
+          if (limit && localOffset > 0) break recordLoop;
+          if (limit === "api") {
+            throw new Error(oversizedRecordCode, {
+              cause: error
+            });
           }
+          malformedRecordCount += malformedLinesBefore(
+            goodParsed,
+            goodParsed.checkpoint.offset
+          );
+          localOffset =
+            goodParsed.checkpoint.offset - input.absoluteStartOffset;
           items = combined;
           state = parserState(goodParsed.checkpoint);
           line = goodParsed.checkpoint.lineCount;
         }
-        if (refused) {
-          // End the batch before the refused record, so every record the
-          // parser resolved ahead of it is committed. A batch that cannot
-          // commit anything ahead of the refused record fails, which marks
-          // the source as unimportable.
-          if (localOffset === 0) throw error;
-          break recordLoop;
-        }
-        // Treat the newly-added record as the isolated malformed one,
-        // exactly as a single-record page would have.
-        malformedRecordCount += 1;
-        localOffset = pageEnd;
-        line += 1;
-        continue recordLoop;
+        // End the batch before the refused record, so every record the
+        // parser resolved ahead of it is committed. A batch that cannot
+        // commit anything ahead of the refused record fails, which marks
+        // the source as unimportable.
+        if (localOffset === 0) throw error;
+        break recordLoop;
       }
       const resolvedThroughOffset = parsed.checkpoint.offset;
       const pageAbsoluteEnd = input.absoluteStartOffset + pageEnd;
@@ -567,6 +575,10 @@ export const buildCodexHistoricalBatch = (input: {
             parsed.checkpoint.assistantMessagePreference
         };
       }
+      malformedRecordCount += malformedLinesBefore(
+        parsed,
+        resolvedThroughOffset
+      );
       items = combined;
       state = parserState(parsed.checkpoint);
       line = parsed.checkpoint.lineCount;
