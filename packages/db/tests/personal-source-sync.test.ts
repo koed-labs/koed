@@ -163,6 +163,39 @@ describe.skipIf(!originUrl || !receiverUrl)(
           ? antigravityTurnCompletionEvent
           : "task_complete";
         const longReply = "A".repeat(100_000);
+        const appendSplitMetadata = async (sequence: number) => {
+          const rawJson = {
+            type: "session_meta",
+            payload: { instructions: "x".repeat(200_000) }
+          };
+          const chunks = rawConversationTransportItems({
+            sessionId: source.id,
+            externalSessionId: source.externalSessionId!,
+            externalThreadId: source.externalSessionId!,
+            externalItemId: `meta-${sequence}`,
+            sourceKind: adapter.sourceKind,
+            sourceAdapterVersion: adapter.sourceAdapterVersion,
+            sourceTransport: "transcript",
+            sourceRecordType: "session_meta",
+            sourceSequence: sequence,
+            rawJson,
+            metadata: { sourceRole: "system" },
+            sourceHash: createHash("sha256")
+              .update(JSON.stringify({ sequence, rawJson }))
+              .digest("hex"),
+            idempotencyKey: randomUUID(),
+            projectionStatus: "pending",
+            projectionVersion: adapter.sourceAdapterVersion
+          });
+          expect(chunks).toHaveLength(2);
+          await originRepo.createConversationItems(origin, {
+            items: chunks.map((chunk, index) => ({
+              ...chunk,
+              externalItemId: `meta-${sequence}-${index}`,
+              projectionStatus: "pending" as const
+            }))
+          });
+        };
         const append = async () => {
           const index = ordinal++;
           const items = ["agent_message", completion].map((type, offset) => ({
@@ -277,6 +310,30 @@ describe.skipIf(!originUrl || !receiverUrl)(
             async build(input) {
               if (withContext) expect(input.source.sourceContext).toBeDefined();
               expect(input.checkpoint).toBeDefined();
+              if (!isAntigravity && input.checkpoint!.ordinal === "0") {
+                // Reproduce the pre-upgrade publisher's one-record-per-row
+                // input. Sign it and persist its actual mappings, then use
+                // normal publication and receiver verification on every append.
+                const physical = await originPool.query<
+                  (typeof input.source.items)[number]
+                >(
+                  `select id, external_item_id as "externalItemId", source_kind as "sourceKind",
+                    source_record_type as "sourceRecordType", source_event_type as "sourceEventType",
+                    raw_json as "rawJson", raw_text as "rawText", metadata,
+                    coalesce(event_time, observed_at) as "eventTime", observed_at as "observedAt"
+                   from conversation_items where session_id=$1 order by source_sequence, observed_at, id`,
+                  [source.id]
+                );
+                expect(physical.rows).toHaveLength(4);
+                input.source.items = physical.rows.map(
+                  (row, sourceSequence) => ({
+                    ...row,
+                    sourceSequence,
+                    eventTime: new Date(row.eventTime).toISOString(),
+                    observedAt: new Date(row.observedAt).toISOString()
+                  })
+                );
+              }
               const manifest = createPdsSessionCheckpointManifest({
                 runtime: fixture.runtime(fixture.origin),
                 originDeploymentId: fixture.origin.deploymentId,
@@ -516,6 +573,7 @@ describe.skipIf(!originUrl || !receiverUrl)(
           );
           return runtime.retainVerified(record);
         };
+        if (!isAntigravity) await appendSplitMetadata(0);
         await append();
         const first = await publish();
         supports = false;
@@ -874,9 +932,14 @@ describe.skipIf(!originUrl || !receiverUrl)(
         } finally {
           legacyClient.release();
         }
+        // New split metadata gets one ordinal. The next checkpoint must
+        // preserve both the old physical records and this logical record.
+        if (!isAntigravity) await appendSplitMetadata(3);
         await append();
         const second = await publish();
-        expect(second.manifest.rawClosure.records).toHaveLength(4);
+        expect(second.manifest.rawClosure.records).toHaveLength(
+          isAntigravity ? 4 : 7
+        );
         if (isAntigravity)
           expect(
             JSON.parse(
@@ -886,9 +949,12 @@ describe.skipIf(!originUrl || !receiverUrl)(
               ).toString("utf8")
             )
           ).toMatchObject({ content: longReply, actor: "agent" });
-        expect(second.manifest.rawClosure.records.slice(0, 2)).toEqual(
-          first.manifest.rawClosure.records
-        );
+        expect(
+          second.manifest.rawClosure.records.slice(
+            0,
+            first.manifest.rawClosure.records.length
+          )
+        ).toEqual(first.manifest.rawClosure.records);
         expect(await receive(second.pkg)).toBe(remoteId);
         expect(
           (await receiverRepo.getPersonalSourceContext(receiver, remoteId))
@@ -1026,9 +1092,12 @@ describe.skipIf(!originUrl || !receiverUrl)(
         );
         await append();
         const third = await publish();
-        expect(third.manifest.rawClosure.records.slice(0, 4)).toEqual(
-          second.manifest.rawClosure.records
-        );
+        expect(
+          third.manifest.rawClosure.records.slice(
+            0,
+            second.manifest.rawClosure.records.length
+          )
+        ).toEqual(second.manifest.rawClosure.records);
         expect(await receive(third.pkg)).toBe(remoteId);
         expect(
           (await receiverRepo.getPersonalSourceContext(receiver, remoteId))

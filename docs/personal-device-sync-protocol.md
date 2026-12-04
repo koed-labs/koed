@@ -672,8 +672,10 @@ not become a Personal Device Sync grant.
 
 When raw ingestion splits a message into transport chunks, the publisher
 reconstructs the complete message before assigning its checkpoint ordinal.
-It uses the same chunk validation as Projection. The signed prefix contains
-one source record per logical message. An incomplete group stops publication
+It uses the same chunk validation as Projection. New messages get one source
+record each. If an older publisher already signed individual chunks at separate
+ordinals, later checkpoints retain those records in their original positions.
+An incomplete new group stops publication
 until the remaining chunks arrive. The usual source record size limits apply.
 
 The v4 manifest has exactly these top-level fields, with

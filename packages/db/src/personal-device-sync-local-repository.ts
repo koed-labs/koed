@@ -479,12 +479,32 @@ const pdsSourceColumns = `id,owner_user_id,visibility,session_id,turn_id,externa
   source_transport,source_record_type,source_event_type,metadata,logical_source_id,
   transport_chunk_count,transport_chunk_encoding,canonical_item_key,canonical_source_priority,idempotency_key`;
 
-// A checkpoint ordinal identifies a logical message. Keep its canonical row
-// identity stable across cumulative checkpoints, including legacy split rows.
+// Older publishers signed each physical chunk at a separate ordinal. Multiple
+// mappings in one group identify that format. A single mapping can represent
+// an already reconstructed message, which must still be read in full.
+const individuallySignedChunks = (
+  rows: PdsSourceRow[],
+  signed: ReadonlySet<string>
+) => {
+  const groups = new Map<string, string[]>();
+  for (const row of rows) {
+    if (row.transport_chunk_encoding === null || !signed.has(row.id)) continue;
+    const key = JSON.stringify([
+      row.logical_source_id,
+      row.metadata?.transportChunkGroupId
+    ]);
+    const group = groups.get(key);
+    if (group) group.push(row.id);
+    else groups.set(key, [row.id]);
+  }
+  return new Set([...groups.values()].filter((ids) => ids.length > 1).flat());
+};
+
 const pdsSourceItems = async (
   client: pg.Pool | pg.PoolClient,
   options: PersonalDeviceSyncLocalRepositoryOptions,
-  rows: PdsSourceRow[]
+  rows: PdsSourceRow[],
+  physicalChunks: ReadonlySet<string> = new Set()
 ): Promise<PdsClosureSource["items"]> => {
   const items: PdsClosureSource["items"] = [];
   const included = new Set(rows.map((row) => row.id));
@@ -492,7 +512,7 @@ const pdsSourceItems = async (
   for (const row of rows) {
     if (consumed.has(row.id)) continue;
     let item = row;
-    if (row.transport_chunk_encoding !== null) {
+    if (row.transport_chunk_encoding !== null && !physicalChunks.has(row.id)) {
       const logical = await loadChunkedConversationItem(
         client,
         options.envelopeEncryptionProvider,
@@ -2950,7 +2970,36 @@ async function publishPdsSource(
       });
       items.rows.splice(terminalIndex + 1);
     }
-    const sourceItems = await pdsSourceItems(client, options, items.rows);
+    const published = existing.rowCount
+      ? (
+          await client.query<{
+            conversation_item_id: string;
+            source_ordinal: string;
+          }>(
+            `select m.conversation_item_id,m.source_ordinal from pds_source_item_mappings m
+         join pds_session_closures c on c.id=m.closure_id
+         where c.group_id=$1 and c.source_session_id=$2 order by m.source_ordinal::numeric`,
+            [groupRow.id, input.sessionId]
+          )
+        ).rows
+      : [];
+    const sourceItems = await pdsSourceItems(
+      client,
+      options,
+      items.rows,
+      individuallySignedChunks(
+        items.rows,
+        new Set(published.map((row) => row.conversation_item_id))
+      )
+    );
+    if (
+      published.some(
+        (row) =>
+          sourceItems[Number(row.source_ordinal)]?.id !==
+          row.conversation_item_id
+      )
+    )
+      throw new Error("PdsCheckpointPrefixConflict");
     if (checkpointMode) {
       const previousCount = Number(
         existing.rows[0]?.terminal_item_count ?? "0"
@@ -2963,23 +3012,6 @@ async function publishPdsSource(
         await client.query("commit");
         return null;
       }
-      const published = await client.query<{
-        conversation_item_id: string;
-        source_ordinal: string;
-      }>(
-        `select m.conversation_item_id,m.source_ordinal from pds_source_item_mappings m
-           join pds_session_closures c on c.id=m.closure_id
-           where c.group_id=$1 and c.source_session_id=$2 order by m.source_ordinal::numeric`,
-        [groupRow.id, input.sessionId]
-      );
-      if (
-        published.rows.some(
-          (row) =>
-            sourceItems[Number(row.source_ordinal)]?.id !==
-            row.conversation_item_id
-        )
-      )
-        throw new Error("PdsCheckpointPrefixConflict");
     }
     const source: PdsClosureSource = {
       groupDbId: groupRow.id,
