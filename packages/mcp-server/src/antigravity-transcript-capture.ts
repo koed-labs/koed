@@ -45,6 +45,7 @@ const artifactSchema = z.object({
   sourceFingerprint: digest,
   antigravityCaptureScope: antigravityCaptureScopeSchema.optional(),
   journalStartOffset: position,
+  journalStartLine: position,
   providerCursorOffset: position,
   providerCursorLine: position,
   liveStartOffset: position,
@@ -332,17 +333,15 @@ interface AntigravitySourceInput {
 }
 
 type AntigravitySourceWork =
-  | { kind: "capture"; historyAuthorized?: () => boolean }
+  | { kind: "capture" }
   | { kind: "register-recall"; stillObserved: () => boolean };
 
 /** A true result keeps this observation queued for more Capture work. */
 export const captureAntigravityTranscript = async (
-  input: AntigravitySourceInput & { historyAuthorized?: () => boolean }
+  input: AntigravitySourceInput
 ): Promise<boolean> =>
-  (await processAntigravitySource(input, {
-    kind: "capture",
-    historyAuthorized: input.historyAuthorized
-  })) === "more-capture";
+  (await processAntigravitySource(input, { kind: "capture" })) ===
+  "more-capture";
 
 /** Bind a first request to a Conversation without writing transcript content. */
 export const registerAntigravityRecallSource = async (
@@ -458,10 +457,6 @@ const processAntigravitySource = async (
   };
   const captureNotBeforeMs = await getBoundary();
   if (captureNotBeforeMs === null) return "done";
-  // Preserve a completed-turn signal while the history writer owns the
-  // journal prefix. On withdrawal, resume strictly at or after the live frontier.
-  if (pendingHistory && work.kind === "capture" && work.historyAuthorized?.())
-    return "more-capture";
   const requireAuthorization = async () => {
     if ((await getBoundary()) !== captureNotBeforeMs)
       throw new Error("antigravity_capture_policy_changed");
@@ -556,6 +551,8 @@ const processAntigravitySource = async (
       });
       return artifactSchema.parse(result.artifact);
     };
+    // A live turn can close an unfinished historical prefix. The importer
+    // recovers it separately, up to this same frozen boundary.
     let position = {
       offset:
         pendingHistory?.liveStartOffset ?? artifact?.providerCursorOffset ?? 0,
@@ -660,7 +657,6 @@ const processAntigravitySource = async (
     if (checked.size !== observed.size || checked.mtimeMs !== observed.mtimeMs)
       throw new Error("antigravity_transcript_changed_during_read");
     await requireAuthorization();
-    if (pendingHistory && work.historyAuthorized?.()) return "more-capture";
     if (!artifact) artifact = await registerSource(range.start);
     else if (
       artifact.closureHash ||

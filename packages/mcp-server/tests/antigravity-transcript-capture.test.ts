@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createAntigravityHistoricalProviderAdapter } from "../src/antigravity-historical-import.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
 import {
   listAntigravityCaptureSignals,
   recordAntigravityCapture
@@ -170,7 +171,6 @@ const createFixture = async (surface: "cli" | "app") => {
   const capture = {
     consent: { revision: 1, updatedAt: consentAt },
     connected: true,
-    historyAuthorized: false,
     paused: false,
     captureNotBefore: null as string | null
   };
@@ -329,8 +329,7 @@ const createFixture = async (surface: "cli" | "app") => {
       externalSessionId,
       surface,
       observedTurn: turn ?? (await observeTurn(file, sourceEndOffset)),
-      readConsent: () => (capture.connected ? capture.consent : null),
-      historyAuthorized: () => capture.historyAuthorized
+      readConsent: () => (capture.connected ? capture.consent : null)
     };
     return registerOnly
       ? registerAntigravityRecallSource({
@@ -540,14 +539,20 @@ describe.skipIf(process.platform === "win32")(
       }));
 
     it.each([
+      {
+        surface: "cli",
+        alreadyCaptured: false,
+        removeFolder: false,
+        interrupt: true
+      },
       { surface: "cli", alreadyCaptured: false, removeFolder: false },
       { surface: "cli", alreadyCaptured: false, removeFolder: true },
       { surface: "cli", alreadyCaptured: true, removeFolder: false },
       { surface: "app", alreadyCaptured: false, removeFolder: false },
       { surface: "app", alreadyCaptured: true, removeFolder: false }
     ] as const)(
-      "imports a bounded $surface prefix (already captured: $alreadyCaptured, removed Folder: $removeFolder)",
-      ({ surface, alreadyCaptured, removeFolder }) =>
+      "imports a bounded $surface prefix (already captured: $alreadyCaptured, removed Folder: $removeFolder, interrupted: $interrupt)",
+      ({ surface, alreadyCaptured, removeFolder, interrupt = false }) =>
         fixture(
           async ({
             client,
@@ -692,6 +697,53 @@ describe.skipIf(process.platform === "win32")(
 
             admitted = true;
             let result = denied;
+            if (interrupt) {
+              // Freeze the historical range and register it. An unrelated
+              // Project then pauses only the uniform historical policy.
+              for (let i = 0; i < 2; i++)
+                result = await adapter.processNextBatch({
+                  candidate,
+                  selection: result.selection,
+                  runId
+                });
+              // The first batch is durable, but the importer has not yet
+              // accumulated the complete prefix required for Projection.
+              await client.appendConversationSourceSegment(
+                result.selection.artifactId!,
+                {
+                  expectedProviderOffset: 0,
+                  expectedProviderLine: 0,
+                  sourceEndOffset: Buffer.byteLength(older),
+                  sourceEndLine: 1,
+                  plaintextSize: Buffer.byteLength(older),
+                  plaintextDigest: createHash("sha256")
+                    .update(older)
+                    .digest("hex"),
+                  bytesBase64: Buffer.from(older).toString("base64")
+                }
+              );
+              historical.effectiveCapturePolicy.mockResolvedValueOnce({
+                policy: {
+                  captureState: "disabled",
+                  visibility: "personal",
+                  paused: false,
+                  captureNotBefore: null
+                }
+              });
+              expect(
+                (
+                  await adapter.processNextBatch({
+                    candidate,
+                    selection: result.selection,
+                    runId
+                  })
+                ).state
+              ).toBe("waiting");
+              expect(await pass(completeBytes)).toBe(true);
+              expect(projected()).toEqual(["live Conversation"]);
+              expect(retained()).toBe(older + newer);
+            }
+            const separateHistory = alreadyCaptured || interrupt;
             for (
               let pass = 0;
               pass < 12 && result.state !== "completed";
@@ -711,7 +763,7 @@ describe.skipIf(process.platform === "win32")(
                 liveStartOffset: olderBytes,
                 liveStartLine: 2,
                 antigravityHistoryConsentId: consentId,
-                ...(alreadyCaptured
+                ...(separateHistory
                   ? {
                       sourceComponentId: "history",
                       sourceComponentRole: "auxiliary",
@@ -743,18 +795,17 @@ describe.skipIf(process.platform === "win32")(
             ).toHaveBeenCalledExactlyOnceWith(
               expect.objectContaining({ maxFrontierOffset: olderBytes })
             );
-            expect(retained()).toBe(
-              alreadyCaptured ? newer + older + olderReply : older + olderReply
-            );
+            const journalBeforeImport =
+              (interrupt ? older : "") + (separateHistory ? newer : "");
+            expect(retained()).toBe(journalBeforeImport + older + olderReply);
             expect(projected()).toEqual(
-              alreadyCaptured ? ["live Conversation"] : []
+              separateHistory ? ["live Conversation"] : []
             );
 
             currentGrant = undefined;
             await expect(adapter.discoverCandidates!()).rejects.toThrow(
               "antigravity_historical_consent_changed"
             );
-            capture.historyAuthorized = false;
             await pass(completeBytes);
             const historyArtifactId = result.selection.artifactId;
             const liveArtifact = (
@@ -781,13 +832,13 @@ describe.skipIf(process.platform === "win32")(
             expect(
               (
                 await client.lookupConversationSourceArtifact({
-                  ...(alreadyCaptured
+                  ...(separateHistory
                     ? { sourceComponentId: "history" }
                     : { earliestJournalStart: true })
                 })
               ).artifact.id
             ).toBe(historyArtifactId);
-            if (!alreadyCaptured) {
+            if (!separateHistory) {
               expect(
                 client.createConversationSourceSuccessorGeneration
               ).toHaveBeenCalledOnce();
@@ -815,15 +866,71 @@ describe.skipIf(process.platform === "win32")(
               historical.ingestHistoricalImportBatch
             ).toHaveBeenCalledOnce();
             expect(retained()).toBe(
-              alreadyCaptured
-                ? newer + older + olderReply
-                : older + olderReply + newer
+              journalBeforeImport +
+                older +
+                olderReply +
+                (separateHistory ? "" : newer)
             );
             expect(projected()).toEqual(["live Conversation"]);
           },
           surface
         )
     );
+    it("skips an oversized historical record and journals the next Conversation", () =>
+      fixture(async ({ client, home, cwd, file, retained }) => {
+        await writeFile(
+          file,
+          line({ index: 0, seconds: -2, text: "x".repeat(4 * 1024 * 1024) }) +
+            line({ index: 1, seconds: -1, text: "valid tail", assistant: true })
+        );
+        const nextId = randomUUID();
+        const nextFile = file.replace(externalSessionId, nextId);
+        const next = line({ index: 0, seconds: -3, text: "next Conversation" });
+        await mkdir(path.dirname(nextFile), { recursive: true });
+        await writeFile(nextFile, next);
+        const adapter = createAntigravityHistoricalProviderAdapter({
+          client: {
+            ...client,
+            effectiveCapturePolicy: client.getEffectiveCapturePolicy,
+            historicalImportAdmission: async () =>
+              retained()
+                ? { admitted: false, reason: "live_projection_pressure" }
+                : { admitted: true }
+          } as unknown as MemoryApiClient,
+          home,
+          koedHome: home,
+          executablePath: "/not-executed/agy",
+          env: {},
+          liveAfterMs: Date.parse(consentAt),
+          consentId: "grant",
+          readConsentId: () => "grant",
+          signal: new AbortController().signal,
+          discoverFolders: async () =>
+            new Map([
+              [externalSessionId, cwd],
+              [nextId, cwd]
+            ])
+        });
+        const onError = vi.fn();
+        const coordinator = startHistoricalIngestionCoordinator({
+          adapter,
+          koedHome: home,
+          retryMs: 1000,
+          onError
+        });
+        try {
+          await vi.waitFor(() => expect(retained()).toBe(next));
+          expect(
+            coordinator.selectionFor(externalSessionId)?.terminalState
+          ).toBe("skipped");
+          expect(onError).toHaveBeenCalledExactlyOnceWith(
+            "antigravity_transcript_record_too_large"
+          );
+        } finally {
+          await coordinator.stop();
+        }
+      }));
+
     it("rejects a historical Folder redirected after discovery", () =>
       fixture(async ({ client, cwd, file, home, retained }) => {
         await writeFile(
@@ -1108,12 +1215,11 @@ describe.skipIf(process.platform === "win32")(
         }, surface)
     );
 
-    it("leaves an authorized historical prefix to its own writer and skips it after withdrawal", () =>
+    it("resumes live Capture at the frozen frontier even with unfinished history", () =>
       fixture(
         async ({
           pass,
           file,
-          capture,
           client,
           retained,
           projected,
@@ -1127,11 +1233,6 @@ describe.skipIf(process.platform === "win32")(
           const live = line({ index: 1, seconds: 2, text: "Live request" });
           registerHistoryFrontier(historical);
           await writeFile(file, historical + live);
-          capture.historyAuthorized = true;
-          expect(await pass()).toBe(true);
-          expect(client.appendConversationSourceSegment).not.toHaveBeenCalled();
-          expect(projected()).toEqual([]);
-          capture.historyAuthorized = false;
           expect(await pass()).toBe(true);
           expect(
             client.createConversationSourceSuccessorGeneration
@@ -1604,6 +1705,47 @@ describe.skipIf(process.platform === "win32")(
           client.createConversationItems.mock.calls[1]
         );
         expect(client.advanceConversationSourceCursor).toHaveBeenCalledTimes(1);
+      }));
+
+    it("keeps an interrupted turn under its blocked Folder when a later turn removes it", () =>
+      fixture(async ({ client, home, cwd, file, projected }) => {
+        const secondary = path.join(home, "old-mount");
+        const run = async (workspacePaths?: string[]) =>
+          captureAntigravityTranscript({
+            client: client as unknown as MemoryApiClient,
+            home,
+            koedHome: home,
+            cwd,
+            workspacePaths,
+            externalSessionId,
+            observedTurn: await observeTurn(file),
+            readConsent: () => ({ revision: 1, updatedAt: consentAt })
+          });
+        await writeFile(
+          file,
+          line({ index: 0, seconds: 1, text: "Blocked request" })
+        );
+        client.createConversationItems.mockRejectedValueOnce(
+          new Error("interrupted")
+        );
+        await expect(run([secondary, cwd].sort())).rejects.toThrow(
+          "interrupted"
+        );
+        client.createConversationItems.mockClear();
+        const allowed = await client.getEffectiveCapturePolicy();
+        client.getEffectiveCapturePolicy.mockImplementation(
+          async (scope?: { projectId?: string }) =>
+            scope?.projectId === secondary
+              ? { policy: { ...allowed.policy, paused: true } }
+              : allowed
+        );
+        await appendFile(
+          file,
+          line({ index: 1, seconds: 2, text: "Later request" })
+        );
+        expect(await run()).toBe(true);
+        expect(projected()).toEqual(["Later request"]);
+        expect(client.advanceConversationSourceCursor).toHaveBeenCalledOnce();
       }));
 
     it("recovers an interrupted mounted generation before advancing to a new scope", () =>

@@ -30,7 +30,6 @@ export const startAntigravityTranscriptWatcher = async ({
   home,
   surface = "cli",
   readConsent,
-  historyAuthorized,
   onError
 }: {
   client: MemoryApiClient;
@@ -40,7 +39,6 @@ export const startAntigravityTranscriptWatcher = async ({
   home: string;
   surface?: "app" | "cli";
   readConsent: () => AntigravityCaptureConsent | null;
-  historyAuthorized?: () => boolean;
   onError: (code: string) => void;
 }): Promise<{ scanNow(): Promise<void>; stop(): Promise<void> }> => {
   const controller = new AbortController();
@@ -163,8 +161,7 @@ export const startAntigravityTranscriptWatcher = async ({
             externalSessionId: observation.sessionId,
             observedTurn: observation.turn,
             surface,
-            readConsent: consent,
-            historyAuthorized
+            readConsent: consent
           }))
         )
           await rm(file, { force: true });

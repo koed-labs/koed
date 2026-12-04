@@ -226,6 +226,7 @@ export {
   type AntigravityCaptureScope,
   antigravityWorkspaceMetadataSchema,
   antigravityHistoricalSourceComponent,
+  antigravityBackfillLimit,
   antigravityTurnCompletionEvent,
   antigravitySourceIdentity,
   antigravitySourceAdapters,

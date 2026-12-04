@@ -286,10 +286,12 @@ Antigravity proof; other source adapters do not send it.
 
 After a generation is explicitly finalized at that signed completed frontier,
 the next eligible turn can resume in a linked generation without changing the
-Conversation or its recorded Folder. At an adjacent frontier the server requires
-the canonical Capture cursor to have consumed the complete predecessor and
-requires both byte and line positions to match. It does not reopen the signed
-predecessor or add the new bytes to an existing snapshot.
+Conversation or its recorded Folder. At an adjacent frontier the byte and line
+positions must match. Normally, Capture finishes processing the previous
+generation first. If a removed Folder now blocks that work, the server checks
+its Capture Policy and allows the next authorized scope to start separately.
+The previous generation keeps its original cursor. Its pending records stay
+under the previous scope.
 
 The local Historical Import API can register a separate, earlier journal
 frontier for either Antigravity source kind only with the current explicit
@@ -297,10 +299,14 @@ history grant for that surface and Koed home. Appending before the live
 frontier also requires the grant and cannot cross the frontier. Import reads
 verified journal ranges using the artifact's parser and rechecks the grant
 before ingesting items. The historical cursor stores only the positions
-needed to recover message and turn identity across batches. Withdrawing
-history does not change the live consent boundary; the watcher may skip an
-unwritten historical prefix through a successor generation and continue at
-or after the live frontier. A new verified local Antigravity connection grants
+needed to recover message and turn identity across batches. If a live turn
+arrives during an unfinished import, the watcher closes the partial journal
+and continues at or after the live frontier in a successor generation.
+Historical Import consumes a prefix only after the journal holds the entire
+range. When permission and capacity allow, it can therefore recover the
+interrupted prefix in a separate history component up to the original live
+frontier. Withdrawing history preserves the live consent boundary.
+A new verified local Antigravity connection grants
 Historical Import by default. An existing live-only connection keeps its
 history setting until the User changes it. Live Capture and Historical Import
 read the registered regular profile. Memory Model workers use a separate
@@ -313,6 +319,9 @@ the Folder was removed. It rejects non-canonical paths and paths redirected
 by symlinks instead of assigning the Conversation to a new location.
 The shared Historical Import coordinator freezes a recent selection and
 bounds each pass through the usual Capture Policy and admission checks.
+If a native record exceeds the 4 MiB read limit, the importer records
+`antigravity_transcript_record_too_large`, skips that Conversation for the
+current run and continues with the next one.
 Antigravity CLI participates in the shared ordering by latest native
 activity. Only complete, newline-terminated user or assistant records can
 establish that timestamp; file modification time and a partial tail cannot

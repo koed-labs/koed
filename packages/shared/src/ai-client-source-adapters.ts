@@ -24,6 +24,26 @@ export type AntigravitySourceAdapter =
   (typeof antigravitySourceAdapters)[number];
 
 export const antigravityHistoricalSourceComponent = "history";
+// Historical Import only consumes a prefix after it has been fully journaled.
+// If live Capture closed it early, the whole prefix can be recovered separately.
+export const antigravityBackfillLimit = (source: {
+  closureHash?: string | null;
+  providerCursorOffset: number;
+  journalStartOffset: number;
+  journalStartLine: number;
+  liveStartOffset: number;
+  liveStartLine: number;
+}) => {
+  if (
+    source.closureHash &&
+    source.providerCursorOffset < source.liveStartOffset
+  )
+    return { offset: source.liveStartOffset, line: source.liveStartLine };
+  if (source.journalStartOffset === source.liveStartOffset)
+    return { offset: source.journalStartOffset, line: source.journalStartLine };
+  return null;
+};
+
 export const antigravityTurnCompletionEvent = "antigravity_turn_completed";
 
 const antigravityFolderPathSchema = z

@@ -15554,6 +15554,7 @@ describe("account and access flows", () => {
     /** Lines per journal segment; one segment for all lines by default. */
     segmentLineCounts?: number[];
     attachToLive?: boolean;
+    interruptedHistory?: boolean;
     withoutRecordedFolder?: boolean;
   }) => {
     const repository = createFakeRepository();
@@ -15688,15 +15689,19 @@ describe("account and access flows", () => {
         headers,
         payload
       });
-    const liveArtifact = input.attachToLive
+    const liveArtifact = input.interruptedHistory
       ? jsonBody<{ artifact: ConversationSourceArtifactRecord }>(
-          await register({
-            ...artifactPayload,
-            journalStartOffset: journalLength,
-            journalStartLine: input.lines.length
-          })
+          await register({ ...artifactPayload, ...consent })
         ).artifact
-      : undefined;
+      : input.attachToLive
+        ? jsonBody<{ artifact: ConversationSourceArtifactRecord }>(
+            await register({
+              ...artifactPayload,
+              journalStartOffset: journalLength,
+              journalStartLine: input.lines.length
+            })
+          ).artifact
+        : undefined;
     const component = liveArtifact
       ? {
           sourceComponentId: "history",
@@ -15705,6 +15710,15 @@ describe("account and access flows", () => {
         }
       : {};
     if (liveArtifact) {
+      if (input.interruptedHistory) {
+        const closed = await app.inject({
+          method: "POST",
+          url: `/v1/conversation-source-artifacts/${liveArtifact.id}/finalize`,
+          headers,
+          payload: { expectedProviderOffset: 0, expectedProviderLine: 0 }
+        });
+        expect(closed.statusCode, closed.body).toBe(200);
+      }
       const overlap = await register({
         ...artifactPayload,
         ...consent,
@@ -15766,7 +15780,7 @@ describe("account and access flows", () => {
       segmentOffset += bytes.byteLength;
       segmentLine += lineCount;
     }
-    if (liveArtifact) {
+    if (liveArtifact && !input.interruptedHistory) {
       const live = Buffer.from('{"content":"separate live record"}\n');
       const append = (id: string) =>
         app.inject({
@@ -15876,6 +15890,12 @@ describe("account and access flows", () => {
       "antigravity-app",
       "antigravity_app_transcript_jsonl",
       true
+    ],
+    [
+      "antigravity",
+      "antigravity-cli",
+      "antigravity_cli_transcript_jsonl",
+      "interrupted"
     ]
   ] as const)(
     "imports signed %s history only while the matching grant is valid (%s, %s, attached=%s)",
@@ -15912,7 +15932,8 @@ describe("account and access flows", () => {
         sourceKind: aiClient,
         sourceRuntime,
         artifactFormat,
-        attachToLive,
+        attachToLive: attachToLive === true,
+        interruptedHistory: attachToLive === "interrupted",
         withoutRecordedFolder: aiClient === "antigravity-app" && !attachToLive,
         lines
       });

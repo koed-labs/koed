@@ -8,6 +8,7 @@ import {
   antigravityCaptureScopeSchema,
   antigravityCaptureScopeRewriteDigest,
   antigravityHistoricalSourceComponent,
+  antigravityBackfillLimit,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
   isAntigravityLiveSource,
@@ -490,6 +491,7 @@ export const registerConversationSourceJournalRoutes = (
             { userId: user.id },
             { ...primaryIdentity, earliestJournalStart: true }
           ));
+        const limit = earliest && antigravityBackfillLimit(earliest);
         if (
           !historyParent ||
           !earliest ||
@@ -497,10 +499,11 @@ export const registerConversationSourceJournalRoutes = (
           earliest.sessionId !== historyParent.sessionId ||
           earliest.sourceFingerprint !== historyParent.sourceFingerprint ||
           historyParent.sourceFingerprint !== input.sourceFingerprint ||
-          input.liveStartOffset > earliest.journalStartOffset ||
-          input.liveStartLine > earliest.journalStartLine ||
-          (input.liveStartOffset === earliest.journalStartOffset) !==
-            (input.liveStartLine === earliest.journalStartLine) ||
+          !limit ||
+          input.liveStartOffset > limit.offset ||
+          input.liveStartLine > limit.line ||
+          (input.liveStartOffset === limit.offset) !==
+            (input.liveStartLine === limit.line) ||
           (existing &&
             (existing.sessionId !== historyParent.sessionId ||
               existing.logicalSourceId !== historyParent.logicalSourceId ||
@@ -1385,6 +1388,7 @@ export const registerConversationSourceJournalRoutes = (
       const antigravity = findAntigravitySourceAdapter(parent.sourceKind);
       const isAntigravity = Boolean(antigravity);
       if (isAntigravity && hosted) requireHostedAntigravityLiveJournal(parent);
+      let legacyParentScope: AntigravityCaptureScope | undefined;
       if (
         isAntigravity &&
         (!input.sourceRewrite ||
@@ -1442,6 +1446,8 @@ export const registerConversationSourceJournalRoutes = (
             session
           );
           const updatedScope = input.sourceRewrite.antigravityCaptureScope;
+          if (updatedScope && !parent.antigravityCaptureScope)
+            legacyParentScope = priorScope;
           if (
             updatedScope &&
             (isDeepStrictEqual(updatedScope, priorScope) ||
@@ -1500,6 +1506,7 @@ export const registerConversationSourceJournalRoutes = (
           { userId: user.id },
           {
             parentArtifactId: artifactId,
+            ...(legacyParentScope ? { legacyParentScope } : {}),
             expectedParentClosureHash: input.expectedParentClosureHash,
             sourceGenerationId: input.sourceGenerationId,
             originDeploymentId: signer.deploymentId,

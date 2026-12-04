@@ -31,6 +31,8 @@ import {
   type SignedConversationSourceSetClosureManifest
 } from "@koed-labs/shared";
 import type pg from "pg";
+import { createDb } from "./connection.js";
+import { createSettingsRepository } from "./settings-repository.js";
 import { createCapturedSessionRepository } from "./captured-session-repository.js";
 import type {
   ActorContext,
@@ -56,6 +58,36 @@ import type {
   PersonalSourceReplicationPolicyRecord,
   SourceRuntime
 } from "./types.js";
+
+const removedFolderBlocksCapture = async (
+  client: pg.PoolClient,
+  actor: ActorContext,
+  sessionId: string,
+  prior: AntigravityCaptureScope,
+  next: AntigravityCaptureScope
+): Promise<boolean> => {
+  const folders = (scope: AntigravityCaptureScope) =>
+    scope.workspacePaths ?? (scope.cwd ? [scope.cwd] : []);
+  const retained = new Set(folders(next));
+  await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `capture-policy:${actor.userId}`
+  ]);
+  const settings = createSettingsRepository(createDb(client));
+  for (const projectId of folders(prior)) {
+    if (retained.has(projectId)) continue;
+    const policy = await settings.getEffectiveCapturePolicy(actor, {
+      sessionId,
+      projectId
+    });
+    if (
+      policy.captureState !== "enabled" ||
+      policy.paused ||
+      policy.visibility !== "personal"
+    )
+      return true;
+  }
+  return false;
+};
 
 export interface EnsureConversationSourceArtifactInput {
   sessionId: string;
@@ -1154,6 +1186,7 @@ export interface ConversationSourceJournalRepository {
     actor: ActorContext,
     input: {
       parentArtifactId: string;
+      legacyParentScope?: AntigravityCaptureScope;
       expectedParentClosureHash: string;
       sourceGenerationId: string;
       originDeploymentId: string;
@@ -1557,6 +1590,22 @@ export const createConversationSourceJournalRepository = (
         contentDigest: parent.closure_hash,
         closedAt: parent.finalized_at.toISOString()
       };
+      const existing = await client.query<ArtifactRow>(
+        `select ${ARTIFACT_COLUMNS}
+           from conversation_source_artifacts
+          where owner_user_id = $1
+            and logical_source_id = $2
+            and source_component_id = $4
+            and prior_generation_closure = $3::jsonb
+            and lifecycle <> 'deleted'
+          limit 1`,
+        [
+          actor.userId,
+          parent.logical_source_id,
+          priorGenerationClosure,
+          parent.source_component_id
+        ]
+      );
       if (input.sourceRewrite) {
         const rewrite = input.sourceRewrite;
         const resumeSourceKind = captureResumeRewriteSourceKind(rewrite.kind);
@@ -1581,6 +1630,14 @@ export const createConversationSourceJournalRepository = (
                 .digest("hex"));
         const parentOffset = Number(parent.provider_cursor_offset);
         const parentLine = parent.provider_cursor_line;
+        const interruptedHistory =
+          antigravity && parentOffset < Number(parent.live_start_offset);
+        const crossesHistoryBoundary =
+          interruptedHistory &&
+          (rewrite.liveStartOffset < Number(parent.live_start_offset) ||
+            rewrite.liveStartLine < parent.live_start_line ||
+            (rewrite.liveStartOffset === Number(parent.live_start_offset)) !==
+              (rewrite.liveStartLine === parent.live_start_line));
         const offsetRewound = rewrite.journalStartOffset < parentOffset;
         const lineRewound = rewrite.journalStartLine < parentLine;
         const offsetAdjacent = rewrite.journalStartOffset === parentOffset;
@@ -1670,6 +1727,7 @@ export const createConversationSourceJournalRepository = (
           rewrite.journalStartOffset < 0 ||
           (captureResume
             ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
+              crossesHistoryBoundary ||
               offsetRewound ||
               (!allowsAdjacent && offsetAdjacent) ||
               rewrite.redactedSourceLabel !== undefined
@@ -1708,7 +1766,7 @@ export const createConversationSourceJournalRepository = (
             "conversation_source_rewrite_invalid"
           );
         }
-        if (transition !== "gap") {
+        if (!existing.rowCount && transition !== "gap" && !interruptedHistory) {
           const {
             rows: [cursor]
           } = await client.query<{
@@ -1723,11 +1781,26 @@ export const createConversationSourceJournalRepository = (
             (transition === "scope-change" || transition === "separate-history"
               ? parent.live_start_offset
               : NaN);
-          if (
+          const incomplete =
             Number(offset) !== parentOffset ||
             (transition === "completed-turn" &&
-              cursor?.source_line !== parentLine)
-          )
+              cursor?.source_line !== parentLine);
+          // A removed Folder may now prohibit draining the signed parent.
+          // Leave its cursor untouched and start the child under its own scope.
+          const priorScope =
+            parent.antigravity_capture_scope ?? input.legacyParentScope;
+          const blockedParent =
+            incomplete &&
+            scope &&
+            priorScope &&
+            (await removedFolderBlocksCapture(
+              client,
+              actor,
+              parent.session_id,
+              priorScope,
+              scope
+            ));
+          if (incomplete && !blockedParent)
             throw statusError(
               "Conversation source canonical capture is incomplete",
               409,
@@ -1735,22 +1808,6 @@ export const createConversationSourceJournalRepository = (
             );
         }
       }
-      const existing = await client.query<ArtifactRow>(
-        `select ${ARTIFACT_COLUMNS}
-           from conversation_source_artifacts
-          where owner_user_id = $1
-            and logical_source_id = $2
-            and source_component_id = $4
-            and prior_generation_closure = $3::jsonb
-            and lifecycle <> 'deleted'
-          limit 1`,
-        [
-          actor.userId,
-          parent.logical_source_id,
-          priorGenerationClosure,
-          parent.source_component_id
-        ]
-      );
       if (existing.rows[0]) {
         const replay = existing.rows[0];
         if (

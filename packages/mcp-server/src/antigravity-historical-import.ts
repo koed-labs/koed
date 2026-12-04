@@ -5,6 +5,7 @@ import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   antigravityHistoricalSourceComponent,
+  antigravityBackfillLimit,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -31,6 +32,7 @@ import {
   verifyAntigravityProviderEdge
 } from "./antigravity-transcript-capture.js";
 import {
+  AntigravityOversizedRecordError,
   antigravityTranscriptMaximumBytes,
   readAntigravityHistoricalPrefix
 } from "./antigravity-transcript-range.js";
@@ -266,17 +268,21 @@ export const createAntigravityHistoricalProviderAdapter = ({
             "antigravity_historical_source_identity_changed"
           );
       }
-      // Keep the immutable live journal and its consumer cursor untouched.
-      const backfill = Boolean(
-        main &&
-        main.journalStartOffset === main.liveStartOffset &&
-        (!origin || origin.journalStartOffset === origin.liveStartOffset)
-      );
+      // A closed, unfinished prefix can resume in the same history component
+      // used when live Capture registered the Conversation first.
+      if (main && !origin) return result("waiting");
+      if (origin && origin.sessionId !== main?.sessionId)
+        return result(
+          "skipped",
+          selection,
+          "antigravity_historical_source_identity_changed"
+        );
+      const backfill = origin && antigravityBackfillLimit(origin);
       let artifact = backfill
         ? await getAntigravitySourceArtifact(client, id, source, {
             sourceComponentId: antigravityHistoricalSourceComponent
           })
-        : (origin ?? main);
+        : origin;
       if (
         artifact &&
         (artifact.sourceFingerprint !== fingerprint ||
@@ -341,15 +347,9 @@ export const createAntigravityHistoricalProviderAdapter = ({
               "antigravity_historical_source_identity_changed"
             );
           if (!artifact && selection.frontierLine < 0) {
-            const earliest = backfill ? origin : null;
-            if (
-              backfill &&
-              (!earliest || earliest.sessionId !== main?.sessionId)
-            )
-              return result("waiting");
             const size = Math.min(
               selection.frontierOffset,
-              earliest?.journalStartOffset ?? Infinity
+              backfill?.offset ?? Infinity
             );
             const range = await readAntigravityHistoricalPrefix({
               file,
@@ -383,6 +383,12 @@ export const createAntigravityHistoricalProviderAdapter = ({
             );
           }
           if (!artifact) {
+            if (
+              backfill &&
+              origin &&
+              origin.providerCursorOffset < origin.liveStartOffset
+            )
+              await verifyAntigravityProviderEdge(client, file, origin);
             requireConsent();
             artifact = antigravitySourceArtifactSchema.parse(
               (
@@ -513,6 +519,10 @@ export const createAntigravityHistoricalProviderAdapter = ({
             ...consent
           });
           return result("progress", { ...selection, artifactId: artifact.id });
+        } catch (error) {
+          if (!(error instanceof AntigravityOversizedRecordError)) throw error;
+          requireConsent();
+          return result("skipped", selection, error.message);
         } finally {
           await file.close();
         }

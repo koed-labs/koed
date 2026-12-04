@@ -568,8 +568,6 @@ export const startDefaultLocalAiRuntimeServices = async (
           readAntigravityHistoricalImportConsent(koedHome, aiClient)?.id;
         const readLiveConsent = () =>
           readAntigravityLiveCaptureConsent(koedHome, aiClient);
-        const activeHistory = () =>
-          history?.consentId === readConsentId() ? history : undefined;
         try {
           const registration = readAntigravityCaptureRegistration(
             koedHome,
@@ -620,7 +618,6 @@ export const startDefaultLocalAiRuntimeServices = async (
               koedHome,
               env: environment,
               readConsent: readLiveConsent,
-              historyAuthorized: () => Boolean(activeHistory()),
               onError: (code) =>
                 logger.warn(
                   { aiClient, code },

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
@@ -18,6 +18,7 @@ import {
   CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   generateConversationSourceReplicationOriginKeyPair,
   signConversationSourceClosureManifest,
+  signStoredConversationSourceClosure,
   signConversationSourceReplicationManifest,
   type ConversationSourceOriginKeyPair,
   type ConversationSourcePriorGenerationClosure
@@ -181,7 +182,9 @@ const createJournalFixture = async (
     aiClient?: "codex" | "pi";
     antigravity?: AntigravitySourceAdapter;
     legacyCaptureScope?: boolean;
+    blockedMount?: boolean;
     historicalOnly?: boolean;
+    historicalFrontier?: { offset: number; line: number };
     completedFrontier?: boolean;
   }
 ): Promise<JournalFixture> => {
@@ -192,6 +195,9 @@ const createJournalFixture = async (
   const keys = generateConversationSourceReplicationOriginKeyPair();
   const pi = input.aiClient === "pi";
   const cwd = "/projects/original";
+  const workspacePaths = input.blockedMount
+    ? [cwd, "/projects/removed"]
+    : undefined;
   const session = await repo.createCapturedSession(
     { userId: input.ownerId },
     {
@@ -224,22 +230,30 @@ const createJournalFixture = async (
       externalSessionId,
       sourceFingerprint: input.antigravity
         ? digest(
-            antigravitySourceIdentity(input.antigravity, externalSessionId, cwd)
+            antigravitySourceIdentity(
+              input.antigravity,
+              externalSessionId,
+              cwd,
+              workspacePaths
+            )
           )
         : digest(`artifact:${externalSessionId}`),
       artifactFormat:
         input.antigravity?.artifactFormat ??
         (pi ? "pi_session_jsonl" : "codex_rollout_jsonl"),
       ...(input.antigravity && !input.legacyCaptureScope
-        ? { antigravityCaptureScope: { cwd } }
+        ? { antigravityCaptureScope: { cwd, workspacePaths } }
         : {}),
       artifactFormatVersion: 1,
       journalStartOffset: 0,
       journalStartLine: 0,
       liveStartOffset:
-        input.antigravity && !input.historicalOnly ? 0 : frontier,
-      liveStartLine: input.antigravity && !input.historicalOnly ? 0 : 2,
-      currentSourceLength: sourceLength,
+        input.historicalFrontier?.offset ??
+        (input.antigravity && !input.historicalOnly ? 0 : frontier),
+      liveStartLine:
+        input.historicalFrontier?.line ??
+        (input.antigravity && !input.historicalOnly ? 0 : 2),
+      currentSourceLength: input.historicalFrontier?.offset ?? sourceLength,
       storageProvider: "test",
       storagePrefix: `artifact-${externalSessionId}`,
       redactedSourceLabel: pi ? `${externalSessionId}.jsonl` : "rollout.jsonl"
@@ -279,7 +293,7 @@ const createJournalFixture = async (
       storedSize: sourceLength,
       storageKey: `test/${artifact.id}/${segmentDigest}`,
       storageProvider: "test",
-      currentSourceLength: sourceLength,
+      currentSourceLength: input.historicalFrontier?.offset ?? sourceLength,
       ...segmentProof
     }
   );
@@ -329,12 +343,88 @@ describeDb("journal-backed historical import repository", () => {
     await pool?.end();
   });
 
+  it("resumes after partially written history and a Folder change only at or beyond the frozen live boundary", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `partial-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const fixture = await createJournalFixture(repo, {
+      ownerId: owner.id,
+      antigravity: antigravityCliSourceAdapter,
+      historicalFrontier: { offset: 256, line: 4 }
+    });
+    const { artifact: parent } = await repo.finalizeConversationSourceArtifact(
+      actor,
+      {
+        artifactId: fixture.artifactId,
+        signedClosure: signStoredConversationSourceClosure({
+          source: fixture.artifact,
+          contentDigests: [fixture.segmentContentDigest],
+          closedAt: new Date().toISOString(),
+          sign: (payload) =>
+            sign(null, payload, fixture.keys.privateKey).toString("base64url")
+        })
+      }
+    );
+    const resume = (offset: number, line: number) => {
+      const scope = {
+        cwd: "/projects/original",
+        workspacePaths: ["/projects/added", "/projects/original"]
+      };
+      const frontier = {
+        kind: "antigravity_capture_resume" as const,
+        journalStartOffset: offset,
+        journalStartLine: line,
+        liveStartOffset: offset,
+        liveStartLine: line,
+        currentSourceLength: 320
+      };
+      const prefixDigest = antigravityCaptureScopeRewriteDigest(
+        frontier,
+        scope
+      );
+      const keys = generateConversationSourceReplicationOriginKeyPair();
+      return repo.createConversationSourceSuccessorGeneration(actor, {
+        parentArtifactId: parent.id,
+        expectedParentClosureHash: parent.closureHash!,
+        sourceGenerationId: conversationSourceRewriteGenerationId(
+          parent.sourceGenerationId,
+          prefixDigest
+        ),
+        originDeploymentId: parent.originDeploymentId,
+        originDeviceId: parent.originDeviceId,
+        originKeyId: keys.originKeyId,
+        originPublicKey: keys.publicKeyBase64url,
+        sourceCreatedAt,
+        storageProvider: "test",
+        storagePrefix: randomUUID(),
+        sourceRewrite: {
+          ...frontier,
+          prefixDigest,
+          antigravityCaptureScope: scope
+        }
+      });
+    };
+    await expect(resume(192, 3)).rejects.toMatchObject({
+      code: "conversation_source_rewrite_invalid"
+    });
+    await expect(resume(256, 4)).resolves.toMatchObject({
+      artifact: { sessionId: parent.sessionId, providerCursorOffset: 256 }
+    });
+  });
+
   it.each([
     { journalStartOffset: 0 },
     { journalStartOffset: 64 },
     { journalStartOffset: 256 },
     { journalStartOffset: 128, antigravity: antigravityCliSourceAdapter },
     { journalStartOffset: 128, antigravity: antigravityAppSourceAdapter },
+    {
+      journalStartOffset: 128,
+      antigravity: antigravityCliSourceAdapter,
+      blockedMount: true
+    },
     {
       journalStartOffset: 128,
       antigravity: antigravityCliSourceAdapter,
@@ -365,6 +455,7 @@ describeDb("journal-backed historical import repository", () => {
     async ({
       journalStartOffset,
       antigravity,
+      blockedMount,
       legacyCaptureScope,
       historicalOnly,
       completedFrontier
@@ -389,6 +480,7 @@ describeDb("journal-backed historical import repository", () => {
         ownerId: owner.id,
         aiClient: piResume ? "pi" : "codex",
         antigravity,
+        blockedMount,
         legacyCaptureScope,
         historicalOnly,
         completedFrontier
@@ -403,7 +495,8 @@ describeDb("journal-backed historical import repository", () => {
           segmentIndex: fixture.segmentIndex,
           lastVerifiedDigest: fixture.segmentDigest
         });
-      if (!historicalOnly && !completedFrontier) await consumeParent();
+      if (!historicalOnly && !completedFrontier && !blockedMount)
+        await consumeParent();
       const parent = (
         await repo.finalizeConversationSourceArtifact(actor, {
           artifactId: fixture.artifactId,
@@ -489,6 +582,19 @@ describeDb("journal-backed historical import repository", () => {
         storagePrefix: `rewrite-${randomUUID()}`,
         sourceRewrite
       };
+      if (blockedMount) {
+        await expect(
+          repo.createConversationSourceSuccessorGeneration(actor, input)
+        ).rejects.toMatchObject({
+          code: "conversation_source_rewrite_capture_incomplete"
+        });
+        await repo.upsertCapturePolicy(actor, {
+          targetType: "project",
+          projectId: "/projects/removed",
+          captureState: "disabled",
+          visibility: "personal"
+        });
+      }
       if (completedFrontier) {
         await expect(
           repo.createConversationSourceSuccessorGeneration(actor, input)
@@ -500,6 +606,20 @@ describeDb("journal-backed historical import repository", () => {
       const child = (
         await repo.createConversationSourceSuccessorGeneration(actor, input)
       ).artifact;
+      if (blockedMount) {
+        expect(
+          await repo.getConversationSourceConsumerCursor(actor, {
+            artifactId: parent.id,
+            consumerKind: "canonical_live"
+          })
+        ).toBeNull();
+        await repo.upsertCapturePolicy(actor, {
+          targetType: "project",
+          projectId: "/projects/removed",
+          captureState: "enabled",
+          visibility: "personal"
+        });
+      }
       expect(child).toMatchObject({
         sessionId: parent.sessionId,
         logicalSourceId: parent.logicalSourceId,
@@ -543,7 +663,9 @@ describeDb("journal-backed historical import repository", () => {
           .replayed
       ).toBe(true);
       if (antigravity) {
-        const unchanged = { cwd: "/projects/original" };
+        const unchanged = parent.antigravityCaptureScope ?? {
+          cwd: "/projects/original"
+        };
         const unchangedDigest = antigravityCaptureScopeRewriteDigest(
           sourceRewrite,
           unchanged

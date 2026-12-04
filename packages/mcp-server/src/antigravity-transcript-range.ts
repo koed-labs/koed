@@ -230,7 +230,7 @@ export const readAntigravityHistoricalPrefix = async ({
       Math.min(available, antigravityTranscriptBatchBytes)
     );
     if (buffer.length < available && buffer.indexOf(10) < 0)
-      throw new Error("antigravity_transcript_record_too_large");
+      throw new AntigravityOversizedRecordError();
   }
 
   const decoder = new TextDecoder("utf-8", { fatal: true });
