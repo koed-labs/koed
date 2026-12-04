@@ -29,6 +29,7 @@ import {
 import { Power } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
   type IntegrationMutationCommand
@@ -42,6 +43,8 @@ import {
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { wakePixelkins, type PixelkinCuriosity } from "../pixelkin/stage.js";
 import { KinSpin } from "../onboarding/kin-spin.js";
+import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
+import { antigravityProfileReady } from "../client-health.js";
 import type { ClientId } from "../onboarding/model.js";
 import { projectKinLook, type AgentLook } from "../pixelkin/agent-kin.js";
 import {
@@ -287,8 +290,7 @@ function Hinted({
   );
 }
 
-// A detected client can be connected and a client needing attention
-// repaired, with the same consent step as Settings.
+// A detected client can be connected and a client needing attention repaired.
 const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
   client.state === "detected"
     ? `setup_${client.id}`
@@ -299,12 +301,14 @@ const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
 function ClientAction({
   client,
   statusStore,
+  onProfile,
   variant,
   label,
   reasons = []
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
+  onProfile: () => void;
   // A pill under a keycap or a caption button.
   variant: "pill" | "primary" | "secondary";
   label?: string;
@@ -322,12 +326,31 @@ function ClientAction({
   });
   if (!command) return null;
   const connect = client.state === "detected";
+  const direct = command === "setup_antigravity";
   const copy = integrationConsentCopy[command];
   const run = async () => {
     setOpen(false);
     setBusy(true);
     setError(null);
     try {
+      if (direct) {
+        const { result, status } = await statusStore.runWithStatus<{
+          ok: boolean;
+          error?: string;
+          message?: string;
+          clientVersion?: string;
+        }>("setup_antigravity", { operatorConsented: true });
+        if (!result.ok)
+          throw new Error(
+            result.error ??
+              result.message ??
+              "Koed could not connect Antigravity."
+          );
+        // Only the CLI can run a Memory Model. The standalone App can capture on its own.
+        const cli = status?.antigravity?.configured ?? !!result.clientVersion;
+        if (cli && !antigravityProfileReady(status)) onProfile();
+        return;
+      }
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
         command,
         { operatorConsented: true }
@@ -338,7 +361,7 @@ function ClientAction({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
-      void statusStore.refresh();
+      if (!direct) void statusStore.refresh();
     }
   };
   return (
@@ -352,13 +375,14 @@ function ClientAction({
             className={`v1-home-${variant}`}
             data-repair={!connect || undefined}
             disabled={busy}
-            aria-expanded={open}
+            aria-expanded={direct ? undefined : open}
             aria-label={
               label
                 ? undefined
                 : `${connect ? "Connect" : "Repair"} ${client.name}`
             }
             onClick={() => {
+              if (direct) return void run();
               setError(null);
               setOpen((value) => !value);
             }}
@@ -401,6 +425,7 @@ function ClientAction({
               type="button"
               className="v1-home-primary"
               onClick={() => {
+                if (direct) return void run();
                 setError(null);
                 setOpen(true);
               }}
@@ -421,10 +446,12 @@ type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
 
 function KeycapPill({
   client,
-  statusStore
+  statusStore,
+  onProfile
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
+  onProfile: () => void;
 }) {
   const { action, text, reasons } = keycapPill(client);
   if (action)
@@ -432,6 +459,7 @@ function KeycapPill({
       <ClientAction
         client={client}
         statusStore={statusStore}
+        onProfile={onProfile}
         variant="pill"
         reasons={reasons}
       />
@@ -455,10 +483,12 @@ function KeycapPill({
 function Keycaps({
   clients,
   statusStore,
+  onProfile,
   onOpen
 }: {
   clients: readonly HomeClient[];
   statusStore: DesktopStatusStore;
+  onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
   if (!clients.length) return null;
@@ -480,7 +510,11 @@ function Keycaps({
           >
             <AiClientLogo id={client.id} />
           </button>
-          <KeycapPill client={client} statusStore={statusStore} />
+          <KeycapPill
+            client={client}
+            statusStore={statusStore}
+            onProfile={onProfile}
+          />
         </li>
       ))}
     </ul>
@@ -1042,7 +1076,7 @@ type Coin = {
 export type HomeConversation = {
   key: string;
   aliases: readonly string[];
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   projectIds: readonly string[];
 };
 
@@ -1137,7 +1171,7 @@ export type HomeLooseConversation = {
   aliases?: readonly string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
 };
 // A dragged coin must stay over a Kin this long before letting go adds its
 // conversation, so one flung across the stage doesn't add by accident.
@@ -2336,22 +2370,7 @@ export function HomeOnboarding({
   );
 }
 
-export function Home({
-  view,
-  clients,
-  entries,
-  agent,
-  statusStore,
-  onOpenProject,
-  onOpenAiClient,
-  looseConversations = [],
-  onOpenConversation,
-  onDropConversation,
-  conversations,
-  conversationScope = "home",
-  statusError = null,
-  showStageHost = true
-}: {
+type HomeProps = {
   view: HomeView;
   statusError?: string | null;
   showStageHost?: boolean;
@@ -2367,7 +2386,44 @@ export function Home({
   onOpenConversation?: (key: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
-}) {
+};
+
+// Connecting removes the action and can switch Home to the import screen.
+// Keep the sign-in dialog mounted across both changes.
+export function Home(props: HomeProps) {
+  const [profileOpen, setProfileOpen] = useState(false);
+  const close = () => setProfileOpen(false);
+  return (
+    <>
+      <HomeContent {...props} onProfile={() => setProfileOpen(true)} />
+      {profileOpen && (
+        <AntigravityProfileDialog
+          open
+          statusStore={props.statusStore}
+          onClose={close}
+        />
+      )}
+    </>
+  );
+}
+
+function HomeContent({
+  view,
+  clients,
+  entries,
+  agent,
+  statusStore,
+  onProfile,
+  onOpenProject,
+  onOpenAiClient,
+  looseConversations = [],
+  onOpenConversation,
+  onDropConversation,
+  conversations,
+  conversationScope = "home",
+  statusError = null,
+  showStageHost = true
+}: HomeProps & { onProfile: () => void }) {
   const arrivals = useLooseArrivals(
     looseConversations,
     conversations !== undefined,
@@ -2499,6 +2555,7 @@ export function Home({
               <Keycaps
                 clients={clients}
                 statusStore={statusStore}
+                onProfile={onProfile}
                 onOpen={onOpenAiClient}
               />
               {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
@@ -2525,6 +2582,7 @@ export function Home({
                       key={client.id}
                       client={client}
                       statusStore={statusStore}
+                      onProfile={onProfile}
                       variant={index === 0 ? "primary" : "secondary"}
                       label={`Connect ${client.name}`}
                     />
@@ -2547,6 +2605,7 @@ export function Home({
             <Keycaps
               clients={clients}
               statusStore={statusStore}
+              onProfile={onProfile}
               onOpen={onOpenAiClient}
             />
             {view.ingestion && <HistoryImport ingestion={view.ingestion} />}

@@ -69,6 +69,7 @@ import {
   showSidebarDrops,
   resolveConversationByKey,
   sidebarGroups,
+  type SidebarConversation,
   type SidebarProjectReveal
 } from "./project-sidebar-model.js";
 import { useNavigationHistory } from "./use-navigation-history.js";
@@ -912,7 +913,7 @@ export function V1App({
       {
         key: string;
         aliases: string[];
-        client: "codex" | "claude" | "pi" | null;
+        client: SidebarConversation["client"];
         projectIds: string[];
       }
     >();

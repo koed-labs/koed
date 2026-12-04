@@ -39,7 +39,7 @@ export function MemoryModelSettings({
             new Set(
               picker.savedSelections.map(
                 (setting) =>
-                  `${clients.find(({ id }) => id === setting.provider)?.label} · ${setting.model} · ${setting.reasoningEffort}`
+                  `${clients.find(({ id }) => id === setting.provider)?.label} · ${setting.model}${setting.provider === "antigravity" ? "" : ` · ${setting.reasoningEffort}`}`
               )
             )
           ).join("; ")}

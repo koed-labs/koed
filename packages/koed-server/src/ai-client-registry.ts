@@ -71,6 +71,8 @@ const validateExecutableCandidate = (
   return "valid";
 };
 
+export class ExecutableNotFoundError extends Error {}
+
 export const resolveExecutablePath = (
   requestedPath: string,
   environment: NodeJS.ProcessEnv,
@@ -106,7 +108,9 @@ export const resolveExecutablePath = (
   if (invalid === "not-executable") {
     throw new Error(`AI Client executable is not executable: ${requested}`);
   }
-  throw new Error(`AI Client executable was not found: ${requested}`);
+  throw new ExecutableNotFoundError(
+    `AI Client executable was not found: ${requested}`
+  );
 };
 
 export const resolveExecutablePathWithPlatformFallbacks = (

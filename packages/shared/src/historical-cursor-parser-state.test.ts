@@ -45,6 +45,24 @@ describe("safeHistoricalCursorParserState", () => {
     ).toEqual({ currentTurnId: "turn-1" });
   });
 
+  it("stores bounded Antigravity step positions without persisting content", () => {
+    expect(
+      safeHistoricalCursorParserState({
+        version: 1,
+        antigravityLastStepIndex: 4,
+        antigravityUserStepIndex: 0,
+        captureNotBeforeMs: 21,
+        rawTranscript: "must-not-be-stored"
+      })
+    ).toEqual({ antigravityLastStepIndex: 4, antigravityUserStepIndex: 0 });
+    expect(
+      safeHistoricalCursorParserState({
+        antigravityLastStepIndex: 2_147_483_648,
+        antigravityUserStepIndex: "0"
+      })
+    ).toEqual({});
+  });
+
   it("drops a known field whose value has another form", () => {
     expect(
       safeHistoricalCursorParserState({

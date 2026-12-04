@@ -203,6 +203,9 @@ const executeRepositoryOperation = async <T>(
 export interface SharedMemoryRouteContext {
   requireSharedMemoryRepository(): SharedMemoryRepository;
   requireTeamConversationSourceRepository(): TeamConversationSourceRepository;
+  signAntigravityClosure?: Parameters<
+    TeamConversationSourceRepository["putTeamConversationSourceGrant"]
+  >[1]["signAntigravityClosure"];
   requireCollaborationRepository(): CollaborationRepository;
   requireHighRiskRepository(): Pick<
     HighRiskActionRepository,
@@ -1917,6 +1920,9 @@ export const registerSharedMemoryRoutes = (
                 teamId: input.teamId,
                 expectedVersion: input.expectedVersion,
                 mode: input.mode,
+                ...(context.signAntigravityClosure
+                  ? { signAntigravityClosure: context.signAntigravityClosure }
+                  : {}),
                 creatorAuthority: `${authenticated.authority.source}:${authenticated.authority.referenceId}`
               }
             );

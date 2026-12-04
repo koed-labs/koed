@@ -1,14 +1,24 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+  ConversationSourceArtifactRecord,
   ConversationSourceSegmentRecord,
   PrivacyClassificationRepository
 } from "@koed-labs/db";
 import {
   allPrivacyLabelsPolicy,
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent,
+  CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+  calculateConversationSourceReplicationContentDigest,
+  calculateConversationSourceReplicationManifestDigest,
+  generateConversationSourceReplicationOriginKeyPair,
+  signConversationSourceReplicationManifest,
   createLocalTestKeyEnvelopeEncryptionProvider,
   privacyContentPolicyHash,
   type PrivacyClassificationResponse,
@@ -80,7 +90,8 @@ const targetFor = (segment: ConversationSourceSegmentRecord) => ({
   sourceSegmentCount: segment.segmentIndex + 1,
   throughSegmentIndex: segment.segmentIndex,
   headContentDigest: segment.contentDigest,
-  sourceClosureHash: null
+  sourceClosureHash: null as string | null,
+  needsCompletedTurnProof: false
 });
 
 const writeSegment = async (input: {
@@ -263,9 +274,13 @@ const fixture = async (input?: {
   const provider = createLocalTestKeyEnvelopeEncryptionProvider(
     randomBytes(32).toString("base64")
   );
+  const getSourceArtifact = vi.fn<
+    () => Promise<ConversationSourceArtifactRecord | null>
+  >(async () => null);
   const service = createPrivacyMaterializationService({
     privacyRepository: repository,
     sourceRepository: {
+      getConversationSourceArtifact: getSourceArtifact,
       listConversationSourceSegmentsByIndex: vi.fn(async (_actor, request) =>
         segments.filter(
           (segment) =>
@@ -290,6 +305,7 @@ const fixture = async (input?: {
   return {
     classify,
     findReadySanitizedSourceArtifact,
+    getSourceArtifact,
     koedHome,
     logger,
     repository,
@@ -306,6 +322,320 @@ const fixture = async (input?: {
 };
 
 describe("privacy materialization service", () => {
+  it.each([
+    { adapter: antigravityCliSourceAdapter, lifecycle: "finalized" },
+    { adapter: antigravityAppSourceAdapter, lifecycle: "finalized" },
+    { adapter: antigravityCliSourceAdapter, lifecycle: "active" },
+    { adapter: antigravityAppSourceAdapter, lifecycle: "active" }
+  ] as const)(
+    "verifies the completed turn in a $lifecycle $adapter.sourceKind Team publication",
+    async ({ adapter, lifecycle }) => {
+      const context = await fixture();
+      try {
+        const createdAt = "2026-08-13T00:00:00.000Z";
+        const common = { status: "DONE", created_at: createdAt };
+        const records = [
+          {
+            ...common,
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            content: "<USER_REQUEST>\nAsk alice@example.test\n</USER_REQUEST>"
+          },
+          {
+            ...common,
+            step_index: 1,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            content: "Done."
+          }
+        ];
+        const bytes = Buffer.from(
+          records.map((record) => JSON.stringify(record)).join("\n") + "\n"
+        );
+        const segment = await writeSegment({
+          koedHome: context.koedHome,
+          bytes
+        });
+        const keys = generateConversationSourceReplicationOriginKeyPair();
+        const logicalSourceId = randomUUID();
+        const closureHash = lifecycle === "finalized" ? "a".repeat(64) : null;
+        const artifact = {
+          ...adapter,
+          id: sourceArtifactId,
+          logicalSourceId,
+          sourceGenerationId: generationId,
+          originKeyId: keys.originKeyId,
+          originPublicKey: keys.publicKeyBase64url,
+          closureHash,
+          lifecycle,
+          journalStartOffset: 0,
+          journalStartLine: 0,
+          liveStartOffset: 0,
+          liveStartLine: 0,
+          sessionId: randomUUID(),
+          externalSessionId: randomUUID(),
+          sourceFingerprint: "e".repeat(64)
+        } as ConversationSourceArtifactRecord;
+        context.getSourceArtifact.mockResolvedValue(artifact);
+        const signed = signConversationSourceReplicationManifest(
+          {
+            protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+            sourceComponentSchemaVersion: 1,
+            sourceComponentId: "main",
+            sourceComponentRole: "primary",
+            parentSourceComponentId: null,
+            contentFraming: "jsonl",
+            logicalSourceId,
+            sourceGenerationId: generationId,
+            originKeyId: keys.originKeyId,
+            segmentIndex: 0,
+            startByteCursor: 0,
+            endByteCursor: bytes.length,
+            startItemCursor: 0,
+            endItemCursor: 2,
+            previousContentDigest: null,
+            plaintextDigest: segment.plaintextDigest,
+            sourceFormat: adapter.artifactFormat,
+            adapterVersion: adapter.sourceAdapterVersion,
+            sourceCreatedAt: createdAt,
+            priorGenerationClosure: null,
+            antigravityCompletedTurn: {
+              startOffset: 0,
+              endOffset: bytes.length,
+              digest: segment.plaintextDigest
+            }
+          },
+          keys.privateKey
+        );
+        const signedSegment = {
+          ...segment,
+          signedManifest: { ...signed.manifest },
+          originSignature: signed.signature,
+          manifestDigest: calculateConversationSourceReplicationManifestDigest(
+            signed.manifest
+          ),
+          contentDigest:
+            calculateConversationSourceReplicationContentDigest(signed)
+        };
+        context.setTargets([
+          {
+            ...targetFor(signedSegment),
+            ...adapter,
+            sourceClosureHash: closureHash,
+            needsCompletedTurnProof: lifecycle === "active"
+          }
+        ]);
+        context.setSegments([
+          { ...signedSegment, originSignature: "A".repeat(86) }
+        ]);
+        expect(await context.service.processOnce()).toMatchObject({
+          materialized: 0,
+          unavailable: 1
+        });
+        expect(context.storedArtifacts).toHaveLength(0);
+        context.setSegments([signedSegment]);
+        expect(await context.service.processOnce()).toMatchObject({
+          materialized: 1
+        });
+        const [stored] = context.storedArtifacts as {
+          chunks: { text: string }[];
+        }[];
+        const text = stored!.chunks.map((chunk) => chunk.text).join("");
+        expect(text).toContain("[PRIVATE_EMAIL]");
+        expect(text).not.toContain("alice@example.test");
+        expect(text).not.toContain(segment.plaintextDigest);
+        expect(
+          text.endsWith(
+            JSON.stringify({
+              type: antigravityTurnCompletionEvent,
+              role: "system"
+            }) + "\n"
+          )
+        ).toBe(true);
+      } finally {
+        await rm(context.koedHome, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+    "publishes only classified visible messages for $sourceKind",
+    async (adapter) => {
+      const context = await fixture();
+      try {
+        const createdAt = "2026-08-13T00:00:00.000Z";
+        const common = { status: "DONE", created_at: createdAt };
+        const records = [
+          {
+            ...common,
+            step_index: 0,
+            source: "USER_EXPLICIT",
+            type: "USER_INPUT",
+            content:
+              "<USER_REQUEST>\nAsk alice@example.test\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nNATIVE_REQUEST_METADATA_CANARY\n</ADDITIONAL_METADATA>"
+          },
+          {
+            ...common,
+            step_index: 1,
+            source: "SYSTEM",
+            type: "SYSTEM_MESSAGE",
+            content: "SYSTEM_INSTRUCTIONS_CANARY"
+          },
+          {
+            ...common,
+            step_index: 2,
+            source: "MODEL",
+            type: "GENERIC",
+            content: "OPAQUE_TOOL_OUTPUT_CANARY"
+          },
+          {
+            ...common,
+            step_index: 3,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            content: "A visible reply.",
+            model: "NATIVE_MODEL_CANARY",
+            tool_calls: [
+              { name: "HIDDEN_TOOL_CANARY", args: "TOOL_PAYLOAD_CANARY" }
+            ],
+            thought: "INTERNAL_REASONING_CANARY"
+          },
+          {
+            ...common,
+            step_index: 4,
+            source: "MODEL",
+            type: "PLANNER_RESPONSE",
+            status: "ERROR",
+            content: "UNFINISHED_RESPONSE_CANARY"
+          }
+        ];
+        const segment = await writeSegment({
+          koedHome: context.koedHome,
+          bytes: Buffer.from(
+            records.map((record) => JSON.stringify(record)).join("\n") + "\n"
+          )
+        });
+        const keys = generateConversationSourceReplicationOriginKeyPair();
+        const logicalSourceId = randomUUID();
+        const closureHash = "a".repeat(64);
+        context.getSourceArtifact.mockResolvedValue({
+          ...adapter,
+          id: sourceArtifactId,
+          logicalSourceId,
+          sourceGenerationId: generationId,
+          originKeyId: keys.originKeyId,
+          originPublicKey: keys.publicKeyBase64url,
+          closureHash,
+          lifecycle: "finalized",
+          journalStartOffset: 0,
+          journalStartLine: 0,
+          liveStartOffset: 0,
+          liveStartLine: 0,
+          sessionId: randomUUID(),
+          externalSessionId: randomUUID(),
+          sourceFingerprint: "e".repeat(64)
+        } as ConversationSourceArtifactRecord);
+        const signed = signConversationSourceReplicationManifest(
+          {
+            protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+            sourceComponentSchemaVersion: 1,
+            sourceComponentId: "main",
+            sourceComponentRole: "primary",
+            parentSourceComponentId: null,
+            contentFraming: "jsonl",
+            logicalSourceId,
+            sourceGenerationId: generationId,
+            originKeyId: keys.originKeyId,
+            segmentIndex: 0,
+            startByteCursor: 0,
+            endByteCursor: segment.sourceEndOffset,
+            startItemCursor: 0,
+            endItemCursor: segment.sourceEndLine,
+            previousContentDigest: null,
+            plaintextDigest: segment.plaintextDigest,
+            sourceFormat: adapter.artifactFormat,
+            adapterVersion: adapter.sourceAdapterVersion,
+            sourceCreatedAt: createdAt,
+            priorGenerationClosure: null,
+            antigravityCompletedTurn: {
+              startOffset: 0,
+              endOffset: segment.sourceEndOffset,
+              digest: segment.plaintextDigest
+            }
+          },
+          keys.privateKey
+        );
+        const signedSegment = {
+          ...segment,
+          signedManifest: { ...signed.manifest },
+          originSignature: signed.signature,
+          manifestDigest: calculateConversationSourceReplicationManifestDigest(
+            signed.manifest
+          ),
+          contentDigest:
+            calculateConversationSourceReplicationContentDigest(signed)
+        };
+        context.setSegments([signedSegment]);
+        context.setTargets([
+          {
+            ...targetFor(signedSegment),
+            ...adapter,
+            sourceClosureHash: closureHash,
+            needsCompletedTurnProof: true
+          }
+        ]);
+        expect(await context.service.processOnce()).toEqual({
+          materialized: 1,
+          ready: 0,
+          unavailable: 0
+        });
+        expect(
+          context.classify.mock.calls.map(([fields]) =>
+            fields.map((field) => field.text)
+          )
+        ).toEqual([["Ask alice@example.test"], ["A visible reply."]]);
+        expect(context.storedArtifacts).toEqual([
+          expect.objectContaining({
+            format: antigravitySanitizedTeamSourceFormat,
+            metadata: expect.objectContaining({
+              includedRecordCount: 2,
+              droppedRecordCount: 3
+            }),
+            chunks: [
+              expect.objectContaining({
+                text:
+                  JSON.stringify({
+                    type: "message",
+                    actor: "user",
+                    createdAt,
+                    text: "Ask [PRIVATE_EMAIL]"
+                  }) + "\n"
+              }),
+              expect.objectContaining({
+                text:
+                  JSON.stringify({
+                    type: "message",
+                    actor: "assistant",
+                    createdAt,
+                    text: "A visible reply."
+                  }) +
+                  "\n" +
+                  JSON.stringify({
+                    type: antigravityTurnCompletionEvent,
+                    role: "system"
+                  }) +
+                  "\n"
+              })
+            ]
+          })
+        ]);
+      } finally {
+        await rm(context.koedHome, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("deliberately activates the pinned generation and all-eight secret policy", async () => {
     const labels = allPrivacyLabelsPolicy();
     const createContentPolicyVersion = vi.fn(async () => ({}));

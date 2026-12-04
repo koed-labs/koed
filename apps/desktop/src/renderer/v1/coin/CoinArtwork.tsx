@@ -1,7 +1,7 @@
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 
-export type CoinClient = SupportedAiClientDriverId | null;
+export type CoinClient = SupportedMemoryModelDriverId | null;
 
 /**
  * A Conversation's coin as vector art: the fallback when kin-engine can't

@@ -1,4 +1,5 @@
-.lp-workspace {
+.lp-workspace,
+.lp-profile-dialog {
   color-scheme: light;
   --lp-font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --lp-background: light-dark(#f0f0f4, #1c1c1f);
@@ -19,6 +20,34 @@
   --lp-error: light-dark(#a62d3b, #f3a0a8);
   --lp-error-surface: light-dark(#f5e3e6, #38262c);
   --lp-error-border: light-dark(#d9a1aa, #89515e);
+  font-family: var(--lp-font);
+}
+
+.lp-profile-dialog {
+  --background: var(--lp-background);
+  --foreground: var(--lp-text);
+  --popover: var(--lp-card);
+  --popover-foreground: var(--lp-text);
+  --primary: var(--lp-button);
+  --primary-foreground: var(--lp-text);
+  --muted: var(--lp-background);
+  --muted-foreground: var(--lp-secondary);
+  --accent: var(--lp-button-hover);
+  --accent-foreground: var(--lp-text);
+  --border: var(--lp-border);
+  --input: var(--lp-border-selected);
+  --ring: var(--lp-accent);
+  --destructive: var(--lp-error);
+}
+
+.lp-profile-copy:focus-visible {
+  background: var(--lp-accent);
+  color: var(--lp-background);
+  box-shadow: none;
+  outline: none;
+}
+
+.lp-workspace {
   height: 100svh;
   min-height: 0;
   box-sizing: border-box;
@@ -30,13 +59,13 @@
   align-items: safe center;
   background: var(--lp-background);
   color: var(--lp-text);
-  font-family: var(--lp-font);
   position: relative;
   isolation: isolate;
 }
 
 @media (prefers-color-scheme: dark) {
-  .lp-workspace {
+  .lp-workspace,
+  .lp-profile-dialog {
     color-scheme: dark;
   }
 }
@@ -226,6 +255,10 @@
   opacity: 0.4;
   cursor: default;
 }
+.lp-profile-dialog .lp-primary-button {
+  min-height: 34px;
+  padding: 6px 12px;
+}
 .lp-next-button {
   margin-top: 28px;
   min-width: 122px;
@@ -286,14 +319,20 @@
   margin: 0 0 9px;
   font-size: clamp(25px, 3vw, 31px);
   line-height: 1.15;
+  outline: none;
+}
+.lp-client-panel h1,
+.lp-profile-dialog [data-slot="dialog-title"] {
   font-weight: 500;
   letter-spacing: -0.045em;
-  outline: none;
 }
 .lp-client-intro {
   min-height: 37px;
   margin: 0 0 23px;
   max-width: 380px;
+}
+.lp-client-intro,
+.lp-profile-dialog [data-slot="dialog-description"] {
   color: var(--lp-secondary);
   font-size: 12px;
   line-height: 1.6;
@@ -361,6 +400,10 @@
   width: 30px;
   height: 30px;
   margin-inline: -2px;
+}
+.lp-client-icon-antigravity {
+  background: none;
+  color: var(--lp-text);
 }
 .lp-client-name {
   display: flex;
@@ -471,8 +514,11 @@
     font-size: 25px;
   }
   .lp-client-intro {
-    font-size: 11px;
     margin-bottom: 17px;
+  }
+  .lp-client-intro,
+  .lp-profile-dialog [data-slot="dialog-description"] {
+    font-size: 11px;
   }
   .lp-client-card {
     padding: 16px 13px;

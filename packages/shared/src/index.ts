@@ -4,6 +4,13 @@ export * from "./personal-inventory-classification.js";
 export * from "./personal-folder-execution-id.js";
 export { PRIVACY_CLASSIFICATION_STREAM_TYPE } from "./privacy-classification-transport.js";
 export {
+  antigravityObservedTurnMaximumBytes,
+  antigravityObservedTurnSchema,
+  antigravityTranscriptMaximumBytes,
+  readAttestedAntigravityTurn,
+  type AntigravityObservedTurn
+} from "./antigravity-signed-turn.js";
+export {
   readPiToolProvenance,
   resolvePiToolProvenance,
   type PiToolProvenance
@@ -131,6 +138,11 @@ export type {
   CodexTeamSourceDropReason,
   PreparedCodexTeamSourceRecord
 } from "./codex-team-source-privacy.js";
+export { parseAntigravityTranscriptMessage } from "./antigravity-transcript-message.js";
+export {
+  antigravitySanitizedTeamSourceFormat,
+  prepareAntigravityTeamSourceRecord
+} from "./antigravity-team-source-privacy.js";
 export {
   intersectSharedMemoryFidelityCeilings,
   sharedMemoryCeilingAuthorizes,
@@ -207,6 +219,20 @@ export type {
 } from "./managed-development-preview.js";
 export {
   aiClientSourceAdapterRegistry,
+  antigravityCliSourceAdapter,
+  antigravityAppSourceAdapter,
+  antigravityWorkspacePathsSchema,
+  antigravityCaptureScopeSchema,
+  type AntigravityCaptureScope,
+  antigravityWorkspaceMetadataSchema,
+  antigravityHistoricalSourceComponent,
+  antigravityBackfillLimit,
+  antigravityTurnCompletionEvent,
+  antigravitySourceIdentity,
+  antigravitySourceAdapters,
+  findAntigravitySourceAdapter,
+  isAntigravityLiveSource,
+  type AntigravitySourceAdapter,
   assertSupportedAiClientSourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   isSupportedAiClientSourceAdapter,
@@ -295,7 +321,12 @@ export type {
   AiClientPermissionModeSupport,
   AiClientRecoveryAction,
   AiClientRecoveryActionId,
-  SupportedAiClientDriverId
+  SupportedAiClientDriverId,
+  SupportedMemoryModelDriverId
+} from "./ai-client-contract.js";
+export {
+  isSupportedMemoryModelDriverId,
+  supportedMemoryModelDriverIds
 } from "./ai-client-contract.js";
 export {
   codeDefaultAssignmentFor,
@@ -360,6 +391,8 @@ export {
   calculateConversationSourceOriginKeyRegistrationDigest,
   calculateConversationSourceRootDigest,
   conversationSourceRewriteGenerationId,
+  captureResumeRewriteSourceKind,
+  antigravityCaptureScopeRewriteDigest,
   calculateConversationSourceComponentSetDigest,
   calculateConversationSourceSetClosureDigest,
   calculateConversationSourceReplicationContentDigest,
@@ -385,6 +418,7 @@ export {
   parseSignedConversationSourceReplicationManifest,
   parseSignedConversationSourceSetClosureManifest,
   signConversationSourceClosureManifest,
+  signStoredConversationSourceClosure,
   signConversationSourceReplicationManifest,
   signConversationSourceSetClosureManifest,
   verifyConversationSourceClosureManifestSignature,
@@ -1168,6 +1202,7 @@ export {
   CAPTURED_SESSION_SYNC_MAX_CONTRIBUTORS_PER_EVENT,
   CAPTURED_SESSION_SYNC_MAX_PACKAGE_BYTES,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  capturedSessionSyncSourceRuntimeSchema,
   capturedSessionSyncUploadPackageManifestSchema,
   crossIdentitySyncDeterministicUuid,
   crossIdentitySyncDigest,

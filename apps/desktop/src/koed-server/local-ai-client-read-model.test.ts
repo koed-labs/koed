@@ -137,6 +137,43 @@ describe("local AI Client read model", () => {
     });
   });
 
+  it.each([
+    ["antigravity_profile_customized", "authenticated"],
+    ["antigravity_private_profile_required", "authenticated"],
+    ["antigravity_private_profile_sign_in_required", "unauthenticated"]
+  ])(
+    "carries %s without marking synthesis ready",
+    (code, authenticationState) => {
+      const model = readLocalAiClientReadModel(
+        {
+          capabilitySnapshots: [
+            {
+              instanceId: "antigravity.default",
+              authenticationState,
+              healthState: "healthy",
+              capabilities: {
+                descriptors: {
+                  local_synthesis: {
+                    support: "supported",
+                    readiness: "not_ready",
+                    diagnostics: [{ code }]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {}
+      );
+
+      expect(model.capabilitySnapshots[0]).toMatchObject({
+        authenticationState,
+        requiresAntigravityPrivateProfile: true,
+        localSynthesis: { support: "supported", readiness: "not_ready" }
+      });
+    }
+  );
+
   it("maps missing lifecycle descriptors to unknown instead of enabling controls", () => {
     const model = readLocalAiClientReadModel(
       {

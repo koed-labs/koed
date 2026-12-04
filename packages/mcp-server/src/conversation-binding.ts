@@ -1,3 +1,4 @@
+import { personalProjectNativeRecallSourceSchema } from "@koed-labs/shared";
 import type { LocalRuntimeConversationBinding } from "./local-runtime-protocol.js";
 
 const validId = (value: unknown): value is string =>
@@ -11,14 +12,13 @@ const nativeBinding = (
   source: unknown
 ): LocalRuntimeConversationBinding | undefined => {
   if (id === undefined && source === undefined) return undefined;
-  if (
-    !validId(id) ||
-    !["codex-cli", "claude-code", "pi"].includes(source as string)
-  )
+  const parsedSource =
+    personalProjectNativeRecallSourceSchema.safeParse(source);
+  if (!validId(id) || !parsedSource.success)
     throw new Error("Koed requires a valid native Conversation ID and source.");
   return {
     externalSessionId: id,
-    sourceRuntime: source as "codex-cli" | "claude-code" | "pi"
+    sourceRuntime: parsedSource.data
   };
 };
 

@@ -1596,6 +1596,132 @@ describe("Home", () => {
     version: "2.1.312"
   };
 
+  const antigravity = {
+    ...claude,
+    id: "antigravity" as const,
+    name: "Antigravity"
+  };
+  const click = async (label: string, scope: ParentNode = document.body) =>
+    act(async () => {
+      const button = [...scope.querySelectorAll("button")].find(
+        (item) =>
+          item.textContent === label ||
+          item.getAttribute("aria-label") === label
+      );
+      expect(button).toBeDefined();
+      button!.click();
+    });
+
+  it.each(["keycap", "empty stage"])(
+    "connects Antigravity directly from the %s and keeps sign-in open across Home updates",
+    async (entryPoint) => {
+      const statusStore = new DesktopStatusStore();
+      const check = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+        result: { ok: true },
+        status: { antigravity: { configured: true } } as never
+      });
+      const run = vi
+        .spyOn(statusStore, "run")
+        .mockResolvedValue({ ok: true, loginCommand: "example login" });
+      const save = vi.fn();
+      const writeText = vi.fn();
+      vi.stubGlobal("koedDesktop", {
+        localAiClients: { setMemoryModel: save },
+        clipboard: { writeText }
+      });
+      await render({
+        view: { kind: "empty", warnings: [] },
+        entries: [],
+        clients: [antigravity],
+        statusStore
+      });
+      await click(
+        "Connect Antigravity",
+        container.querySelector(
+          entryPoint === "keycap" ? ".v1-home-keycaps" : ".v1-home-actions"
+        )!
+      );
+      expect(check).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
+        operatorConsented: true
+      });
+      expect(container.querySelector(".v1-home-consent")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      await render({ entries: [], clients: [], statusStore });
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain(
+        "Your current Memory Model stays the same"
+      );
+      await click("Set up private profile", dialog);
+      expect(run).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
+        operatorConsented: true
+      });
+      await click("Copy sign-in command", dialog);
+      expect(writeText).toHaveBeenCalledWith("example login");
+      await click("Check Antigravity", dialog);
+      expect(dialog.textContent).toContain("Sign in from your terminal");
+      check.mockResolvedValue({
+        result: { ok: true },
+        status: {
+          antigravity: { details: { privateMemoryProfile: "selected" } },
+          aiClients: {
+            antigravity: {
+              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
+            }
+          }
+        } as never
+      });
+      await click("Check Antigravity", dialog);
+      expect(check).toHaveBeenLastCalledWith("check_antigravity");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+    }
+  );
+
+  it("can cancel the optional profile without undoing the Home connection", async () => {
+    const statusStore = new DesktopStatusStore();
+    const setup = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+      result: { ok: true },
+      status: { antigravity: { configured: true } } as never
+    });
+    await render({ entries: [], clients: [antigravity], statusStore });
+    await click("Connect Antigravity");
+    await click("Cancel");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(setup).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
+      operatorConsented: true
+    });
+  });
+
+  it.each(["App only", "already signed in", "failed setup"])(
+    "skips Antigravity profile setup for %s",
+    async (scenario) => {
+      const statusStore = new DesktopStatusStore();
+      vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+        result: { ok: scenario !== "failed setup", error: "Setup failed" },
+        status: {
+          antigravity: {
+            configured: scenario !== "App only",
+            details: {
+              privateMemoryProfile:
+                scenario === "already signed in" ? "selected" : "not_selected"
+            }
+          },
+          antigravityApp: { configured: true },
+          aiClients: {
+            antigravity: {
+              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
+            }
+          }
+        } as never
+      });
+      await render({ entries: [], clients: [antigravity], statusStore });
+      await click("Connect Antigravity");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      if (scenario === "failed setup")
+        expect(container.textContent).toContain("Setup failed");
+    }
+  );
+
   it("connects a detected AI Client from its keycap after consent", async () => {
     const statusStore = new DesktopStatusStore();
     const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });

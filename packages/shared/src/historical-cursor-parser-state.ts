@@ -8,6 +8,9 @@ const stringOrBoolean = (value: unknown): value is StoredValue =>
 const recordOrdinal = (value: unknown): value is StoredValue =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const antigravityStepIndex = (value: unknown): value is StoredValue =>
+  typeof value === "number" && recordOrdinal(value) && value <= 2_147_483_647;
+
 // The parser state an importer resumes from is stored with the historical
 // cursor and returned to the importer. Only the fields listed here are kept,
 // each only in the form its check accepts, so the column is not free-form
@@ -25,7 +28,9 @@ const storedFields: Record<string, (value: unknown) => value is StoredValue> = {
     value === "legacy" || value === "paginated",
   subagentHistoryStartOrdinal: recordOrdinal,
   lastRecordOrdinal: recordOrdinal,
-  approvalHelperConversation: (value): value is StoredValue => value === true
+  approvalHelperConversation: (value): value is StoredValue => value === true,
+  antigravityLastStepIndex: antigravityStepIndex,
+  antigravityUserStepIndex: antigravityStepIndex
 };
 
 export const safeHistoricalCursorParserState = (

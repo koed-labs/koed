@@ -209,6 +209,13 @@ describe("desktop IPC command registry", () => {
         "repair_codex",
         "remove_codex",
         "setup_pi",
+        "setup_antigravity",
+        "repair_antigravity",
+        "remove_antigravity",
+        "enable_antigravity_history",
+        "disable_antigravity_history",
+        "enable_antigravity_memory_profile",
+        "disable_antigravity_memory_profile",
         "repair_pi",
         "remove_pi",
         "setup_claude",
@@ -217,10 +224,9 @@ describe("desktop IPC command registry", () => {
       ].map((command) => [command, vi.fn(async () => ({ ok: true }))])
     );
     const checkHandlers = Object.fromEntries(
-      ["check_codex", "check_pi", "check_claude"].map((command) => [
-        command,
-        vi.fn(async () => ({ ok: true }))
-      ])
+      ["check_codex", "check_pi", "check_antigravity", "check_claude"].map(
+        (command) => [command, vi.fn(async () => ({ ok: true }))]
+      )
     );
     registerDesktopCommandHandlers(
       {

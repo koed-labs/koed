@@ -337,7 +337,14 @@ export const personalDesktopProjectThreadSchema = z
       .nullable()
       .optional(),
     sourceAiClient: z
-      .enum(["codex", "codex-cli", "claude-code", "pi"])
+      .enum([
+        "codex",
+        "codex-cli",
+        "claude-code",
+        "pi",
+        "antigravity-cli",
+        "antigravity-app"
+      ])
       .nullable(),
     projectId: identifierSchema,
     projectName: projectNameSchema,
