@@ -81,6 +81,10 @@
   padding: 0;
   overflow: hidden;
 }
+[data-home-tour-dialog] {
+  anchor-name: --v1-tour-dialog;
+}
+
 .v1-pm-settings-nav {
   width: 188px;
   flex: none;
@@ -527,7 +531,7 @@ label.v1-pm-choice-row:hover {
 .v1-pm-dragging {
   opacity: 0.45;
 }
-.v1-pm-drag-ghost {
+.v1-app.v1-pm-drag-ghost {
   position: fixed;
   inset: 0 auto auto 0;
   z-index: 100;
@@ -535,15 +539,18 @@ label.v1-pm-choice-row:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 250px;
-  padding: 10px 12px;
+  width: max-content;
+  max-width: 250px;
+  height: auto;
+  padding: 7px 10px;
   border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--popover);
-  color: var(--foreground);
+  border: 1px solid var(--v1-border);
+  background: var(--v1-card);
+  font-size: 12px;
   box-shadow: 0 8px 28px #0004;
 }
-.v1-pm-drag-ghost span {
+.v1-pm-drag-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -762,12 +769,6 @@ label.v1-pm-choice-row:hover {
   .v1-pm-kin-preview {
     height: 160px;
   }
-}
-
-.v1-nav-project-kin {
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
 }
 
 /* Project suggestion review: the conversations lead; the controls stay quiet. */
@@ -1115,7 +1116,14 @@ button.v1-pm-row-action svg {
 }
 /* A Project option shows its Kin beside its name. */
 .v1-pm-select-option {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+}
+.v1-pm-select-label {
+  min-width: 0;
+}
+[data-slot="select-value"] .v1-pm-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

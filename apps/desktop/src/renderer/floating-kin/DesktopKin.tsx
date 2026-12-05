@@ -157,15 +157,31 @@ export function useDesktopKin(
   const [presentation, setPresentation] = useState<KinPresentation | null>(
     null
   );
+  const receipts = useRef<Array<() => void>>([]);
+  const [, requestReceiptCommit] = useState(0);
+  const acknowledgeAfterNavigation = useCallback((acknowledge: () => void) => {
+    receipts.current.push(acknowledge);
+    requestReceiptCommit((revision) => revision + 1);
+  }, []);
+  useLayoutEffect(() => {
+    for (const acknowledge of receipts.current.splice(0)) acknowledge();
+  });
   useLayoutEffect(() => bridge?.onPresentation(setPresentation), [bridge]);
   useLayoutEffect(() => {
-    if (openAiModels) return bridge?.onOpenAiModels(openAiModels);
-  }, [bridge, openAiModels]);
+    if (openAiModels)
+      return bridge?.onOpenAiModels((acknowledge) => {
+        openAiModels();
+        acknowledgeAfterNavigation(acknowledge);
+      });
+  }, [bridge, openAiModels, acknowledgeAfterNavigation]);
   const openSummarySettings = navigation?.openSummarySettings;
   useLayoutEffect(() => {
     if (openSummarySettings)
-      return bridge?.onOpenSummarySettings?.(() => openSummarySettings());
-  }, [bridge, openSummarySettings]);
+      return bridge?.onOpenSummarySettings?.((acknowledge) => {
+        openSummarySettings();
+        acknowledgeAfterNavigation(acknowledge);
+      });
+  }, [bridge, openSummarySettings, acknowledgeAfterNavigation]);
   // A request from the overlay can arrive before Desktop has the row: while
   // it is still loading, or before a refresh brings in a newly captured
   // Conversation. Hold it, and retry whenever the rows change, until it
@@ -173,6 +189,7 @@ export function useDesktopKin(
   const [pendingOpen, setPendingOpen] = useState<{
     sessionId: string;
     route: unknown;
+    acknowledge?: () => void;
     // A title click in a docked panel belongs to that opening of the panel:
     // closing, replacing or reopening it cancels the request, and success
     // closes only it.
@@ -188,17 +205,23 @@ export function useDesktopKin(
   const panelOpening = useRef(0);
   useLayoutEffect(() => {
     if (openConversation)
-      return bridge?.onOpenConversation((sessionId) => {
-        setPendingOpen(
-          openConversation(sessionId)
-            ? null
-            : { sessionId, route: latestRoute.current }
-        );
+      return bridge?.onOpenConversation((sessionId, acknowledge) => {
+        if (openConversation(sessionId)) {
+          acknowledgeAfterNavigation(acknowledge);
+          setPendingOpen(null);
+        } else {
+          setPendingOpen({
+            sessionId,
+            route: latestRoute.current,
+            acknowledge
+          });
+        }
       });
-  }, [bridge, openConversation]);
+  }, [bridge, openConversation, acknowledgeAfterNavigation]);
   useEffect(() => {
     if (!pendingOpen || !openConversation) return;
     if (pendingOpen.route !== route) {
+      pendingOpen.acknowledge?.();
       setPendingOpen(null);
       return;
     }
@@ -210,6 +233,8 @@ export function useDesktopKin(
       return;
     }
     if (openConversation(pendingOpen.sessionId, { refresh: false })) {
+      if (pendingOpen.acknowledge)
+        acknowledgeAfterNavigation(pendingOpen.acknowledge);
       setPendingOpen(null);
       if (pendingOpen.fromPanel) closePanel.current();
       return;
@@ -218,13 +243,18 @@ export function useDesktopKin(
     // on its way), so give the rows time to settle before giving up. Any
     // change to the rows re-runs this and restarts the wait.
     if (!rowsLoaded) return;
-    const timer = window.setTimeout(
-      () =>
-        setPendingOpen((current) => (current === pendingOpen ? null : current)),
-      pendingSettleMs
-    );
+    const timer = window.setTimeout(() => {
+      pendingOpen.acknowledge?.();
+      setPendingOpen((current) => (current === pendingOpen ? null : current));
+    }, pendingSettleMs);
     return () => window.clearTimeout(timer);
-  }, [openConversation, pendingOpen, route, rowsLoaded]);
+  }, [
+    openConversation,
+    pendingOpen,
+    route,
+    rowsLoaded,
+    acknowledgeAfterNavigation
+  ]);
   useLayoutEffect(() => {
     bridge?.setShellVisible(shellVisible);
   }, [bridge, shellVisible]);
@@ -248,6 +278,7 @@ export function useDesktopKin(
   const openFromPanel = useCallback(
     (sessionId: string) => {
       if (!openConversation) return;
+      pendingOpen?.acknowledge?.();
       if (openConversation(sessionId)) {
         setPendingOpen(null);
         closePanel.current();
@@ -258,7 +289,7 @@ export function useDesktopKin(
           fromPanel: panelOpening.current
         });
     },
-    [openConversation]
+    [openConversation, pendingOpen]
   );
   const summary = useKinSummaryPanel({
     sample,

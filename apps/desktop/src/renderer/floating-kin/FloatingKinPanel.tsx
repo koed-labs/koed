@@ -13,6 +13,8 @@ import "../v1/conversation/conversation-summary.css";
 
 export type Conversation = FloatingKinActivity["conversations"][number];
 export const clientNames = {
+  "antigravity-app": "Antigravity",
+  "antigravity-cli": "Antigravity",
   codex: "Codex",
   "claude-code": "Claude Code",
   pi: "Pi"
@@ -21,7 +23,15 @@ export const clientNames = {
 export function ClientMark({ client }: { client: Conversation["client"] }) {
   return (
     <span className="fk-client">
-      <AiClientLogo id={client === "claude-code" ? "claude" : client} />
+      <AiClientLogo
+        id={
+          client === "claude-code"
+            ? "claude"
+            : client === "antigravity-cli"
+              ? "antigravity"
+              : client
+        }
+      />
     </span>
   );
 }
@@ -33,7 +43,7 @@ function CaptureTime({ iso }: { iso: string }) {
 const failures = {
   no_evidence: "No captured evidence for this summary.",
   client_unavailable:
-    "Floating Kin summaries require a ready Codex or Pi assignment under Settings → AI models.",
+    "Floating Kin summaries require a ready Codex, Pi or Antigravity assignment under Settings → AI models.",
   unavailable: "Summary unavailable. Try again from Floating Kin.",
   cancelled: "Summary cancelled.",
   busy: "A summary is already in progress.",

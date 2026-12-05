@@ -25,6 +25,7 @@ import {
   type FloatingKinEvidence,
   type PersonalProjectRule
 } from "@koed-labs/shared";
+import { setupAntigravity } from "@koed-labs/server";
 import {
   grantAiClientConnection,
   revokeAiClientConnection
@@ -149,7 +150,13 @@ async function fixture({
   );
   cleanups.push(async () => rmSync(home, { recursive: true, force: true }));
   const executablePath = join(home, "fixture-client");
-  writeFileSync(executablePath, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  writeFileSync(
+    executablePath,
+    provider === "antigravity"
+      ? '#!/bin/sh\ntest "$1" = "--version" && printf "1.5.22\\n"\n'
+      : "#!/bin/sh\nexit 1\n",
+    { mode: 0o700 }
+  );
   const configHome = join(home, "validated-profile");
   const otherConfigHome = join(home, "other-profile");
   mkdirSync(configHome);
@@ -173,6 +180,23 @@ async function fixture({
     executablePath,
     configHome
   };
+  if (provider === "antigravity") {
+    const dist = join(home, "packages", "mcp-server", "dist");
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(dist, "cli.js"), "");
+    writeFileSync(join(dist, "capture-hook.js"), "");
+    expect(
+      await setupAntigravity({
+        ...process.env,
+        HOME: configHome,
+        KOED_HOME: home,
+        KOED_REPO_ROOT: home,
+        KOED_ANTIGRAVITY_EXECUTABLE: executablePath,
+        MEMORY_NODE_COMMAND: process.execPath
+      })
+    ).toMatchObject({ ok: true });
+    grantAiClientConnection(home, "antigravity", 0);
+  }
   const capabilities = capabilitiesFor(
     instanceId,
     provider,
@@ -603,7 +627,8 @@ it("rejects malformed or free-text actions before retrieval", async () => {
 it.each([
   ["pi", "pi", "PI_CODING_AGENT_DIR"],
   ["claude", "claude-code", "CLAUDE_CONFIG_DIR"],
-  ["codex", "codex", "CODEX_HOME"]
+  ["codex", "codex", "CODEX_HOME"],
+  ["antigravity", "antigravity-cli", null]
 ])(
   "uses the validated %s launch binding and returns captured provenance",
   async (provider, client, configKey) => {
@@ -628,7 +653,7 @@ it.each([
       provider,
       model: "assigned-model",
       executablePath,
-      env: { [configKey]: configHome },
+      ...(configKey ? { env: { [configKey]: configHome } } : {}),
       isolatedSummary: true
     });
     expect(run.mock.calls[0]?.[1].signal).toBeInstanceOf(AbortSignal);

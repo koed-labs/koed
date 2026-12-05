@@ -52,6 +52,7 @@ const CLIENTS = [
   ["codex", "Codex"],
   ["claude", "Claude Code"],
   ["pi", "Pi"],
+  ["antigravity", "Antigravity"],
   [null, "Unknown client"]
 ] as const;
 

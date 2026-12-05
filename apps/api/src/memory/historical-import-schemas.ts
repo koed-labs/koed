@@ -1,4 +1,6 @@
 import {
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
   HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
   HISTORICAL_IMPORT_BATCH_MAX_ITEMS
 } from "@koed-labs/shared";
@@ -79,7 +81,14 @@ export const createHistoricalImportSourceSchema = z
   .object({
     runId: z.string().uuid(),
     artifactId: z.string().uuid(),
-    aiClient: z.enum(["codex", "claude", "pi"]),
+    aiClient: z.enum([
+      "codex",
+      "claude",
+      "pi",
+      antigravityCliSourceAdapter.sourceKind,
+      antigravityAppSourceAdapter.sourceKind
+    ]),
+    antigravityHistoryConsentId: z.uuid().optional(),
     maxFrontierOffset: boundedOffset.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
     sourceEventTo: z.string().datetime({ offset: true }).optional(),
@@ -180,7 +189,9 @@ const historicalConversationItem = (maximumTextLength: number) =>
         .enum([
           "codex-transcript-v1",
           "claude-code-transcript-v1",
-          "pi-session-v1"
+          "pi-session-v1",
+          antigravityCliSourceAdapter.sourceAdapterVersion,
+          antigravityAppSourceAdapter.sourceAdapterVersion
         ])
         .optional(),
       metadata: historicalItemMetadataSchema
@@ -255,6 +266,7 @@ export const historicalImportBatchSchema = z
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),
     lastVerifiedDigest: digest,
     parserState: z.record(z.string(), z.unknown()).optional(),
+    antigravityHistoryConsentId: z.uuid().optional(),
     skippedRecordCount: boundedCounter.optional(),
     malformedRecordCount: boundedCounter.optional(),
     sourceEventFrom: z.string().datetime({ offset: true }).optional(),
@@ -320,6 +332,7 @@ export const historicalImportJournalRangeSchema = z
     sourceOffset: boundedOffset,
     segmentIndex: z.number().int().nonnegative().max(2_147_483_647),
     lastVerifiedDigest: digest,
+    antigravityHistoryConsentId: z.uuid().optional(),
     // Codex items depend on the thread they belong to, which only the
     // importer's selection knows.
     threadKind: z.enum(["conversation", "subagent"]).optional(),

@@ -390,22 +390,38 @@
   }
 
   .client-row {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    container-type: inline-size;
     gap: 10px;
   }
   .client-row:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
-  .client-row .row-copy {
-    flex: 1;
+  .client-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
   .client-model-note {
-    flex-basis: 100%;
-    padding-inline-start: 44px;
+    grid-column: 2;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
     display: grid;
     gap: 4px;
     color: var(--muted-foreground);
+  }
+  @container (width < 410px) {
+    .client-row .row-copy,
+    .client-actions,
+    .client-model-note {
+      grid-column: 2 / -1;
+    }
+    .client-actions {
+      flex-wrap: wrap;
+    }
   }
   .client-model-note > div {
     display: flex;

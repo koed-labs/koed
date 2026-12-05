@@ -669,6 +669,215 @@ describe("V1Settings", () => {
   };
 
   it.each([
+    [
+      "antigravity",
+      "Antigravity",
+      false,
+      "Allow import",
+      "Allow import",
+      "enable_antigravity_history"
+    ],
+    [
+      "antigravity",
+      "Antigravity",
+      true,
+      "Stop import",
+      "Withdraw access",
+      "disable_antigravity_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity",
+      false,
+      "Allow import",
+      "Allow import",
+      "enable_antigravity_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity",
+      true,
+      "Stop import",
+      "Withdraw access",
+      "disable_antigravity_history"
+    ]
+  ])(
+    "changes %s History only after confirmation (%s, previously authorized=%s)",
+    async (key, clientLabel, authorized, label, confirm, command) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [String(key)]: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: { captureConnected: true, historyAuthorized: authorized }
+          }
+        } as never
+      };
+      await render("ai");
+      const choose = async () => {
+        await clickButton(`${clientLabel} actions`);
+        await act(async () =>
+          [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+            .find((item) => item.textContent === label)!
+            .click()
+        );
+      };
+      await choose();
+      await clickButton("Cancel");
+      expect(run).not.toHaveBeenCalled();
+      await choose();
+      expect(run).not.toHaveBeenCalled();
+      await clickButton(confirm);
+      expect(run).toHaveBeenCalledExactlyOnceWith(command, {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it.each(["antigravity", "antigravityApp"])(
+    "keeps Disconnect and Repair available when the %s hook breaks",
+    async (key) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [key]: {
+            configured: false,
+            detected: true,
+            state: "not_configured",
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              version: "1.5.24"
+            }
+          }
+        } as never
+      };
+      await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"]')?.textContent
+      ).toContain("1.5.24");
+      await clickButton("Antigravity actions");
+      const items = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(items.map((item) => item.textContent)).toEqual(
+        expect.arrayContaining([
+          "Repair integration",
+          "Stop import",
+          "Disconnect"
+        ])
+      );
+      await act(async () =>
+        items.find((item) => item.textContent === "Disconnect")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Disconnect");
+      expect(run).toHaveBeenCalledExactlyOnceWith("remove_antigravity", {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it.each([true, false])(
+    "places the Antigravity action beside the badge and only shows model advice when connected (%s)",
+    async (connected) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: connected,
+            detected: true,
+            state: connected ? "healthy" : "not_configured",
+            details: { captureConnected: connected }
+          }
+        } as never
+      };
+      const fixture = memoryModelFixture(
+        () => ["antigravity"],
+        () => true
+      );
+      const { readModel } = await fixture.list();
+      readModel.instances[0]!.enabled = connected;
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          list: async () => ({ operation: "list", readModel }),
+          refresh: async () => ({ operation: "refresh", readModel }),
+          set: vi.fn(),
+          reset: vi.fn()
+        }
+      });
+      const row = container.querySelector('[data-client="antigravity"]')!;
+      expect(row.querySelector(".client-actions button")?.textContent).toBe(
+        connected ? "Check again" : "Connect"
+      );
+      expect(!!row.querySelector(".client-model-note")).toBe(connected);
+      expect(row.textContent).not.toContain("Antigravity is disabled");
+      if (connected) {
+        await clickButton("Check again");
+        expect(run).toHaveBeenCalledWith("check_antigravity");
+      }
+    }
+  );
+
+  it.each([undefined, "selected"])(
+    "provides an Antigravity sign-in command from the action menu (private profile=%s)",
+    async (privateMemoryProfile) => {
+      const writeText = vi.fn(async () => {});
+      window.koedDesktop = {
+        invoke: vi.fn(),
+        clipboard: { writeText }
+      } as never;
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              privateMemoryProfile
+            }
+          },
+          aiClients: {
+            antigravity: { installed: { state: "healthy" }, version: "1.5.23" }
+          }
+        } as never
+      };
+      run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
+      await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"] .row-copy small')
+          ?.textContent
+      ).toBe("Capture ready · MCP installed · 1.5.23");
+      await clickButton("Antigravity actions");
+      const menuItems = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(
+        menuItems.some((item) => item.textContent === "Deselect profile")
+      ).toBe(!!privateMemoryProfile);
+      await act(async () =>
+        menuItems.find((item) => item.textContent === "Sign in")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Set up private profile");
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "enable_antigravity_memory_profile",
+        { operatorConsented: true }
+      );
+      await clickButton("Copy sign-in command");
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+      await clickButton("Cancel");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+    }
+  );
+
+  it.each([
     ["claude", "claudeCode", "Claude Code", "consent"],
     ["pi", "pi", "Pi", "consent"],
     ["codex", "codex", "Codex", "hook"],

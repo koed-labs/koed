@@ -1,5 +1,8 @@
 import type { PersonalProjectKin } from "@koed-labs/shared";
-import type { HistoricalIngestionLifecycle } from "@koed-labs/shared/historical-ingestion-progress";
+import type {
+  HistoricalIngestionLifecycle,
+  HistoricalIngestionProgress
+} from "@koed-labs/shared/historical-ingestion-progress";
 import type { ComponentStatus, KoedServerStatus } from "../../../types.js";
 import {
   projectLatestAt,
@@ -30,7 +33,7 @@ export type HomeView =
   | { kind: "loading" }
   | { kind: "attention"; problems: HomeProblem[]; primary: HomeProblem | null }
   | { kind: "ingesting"; warnings: HomeProblem[]; ingestion: HomeIngestion }
-  | { kind: "empty"; warnings: HomeProblem[] }
+  | { kind: "empty"; warnings: HomeProblem[]; ingestion?: HomeIngestion }
   // While history is still processed the Projects found so far take the
   // stage, with that progress alongside.
   | { kind: "projects"; warnings: HomeProblem[]; ingestion?: HomeIngestion };
@@ -73,7 +76,13 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
         : null
     });
   }
-  if (unhealthy(status.captureHook))
+  const otherCaptureReady = clients.some(
+    ({ id }) => id !== "codex" && aiClientHealth(id, status).captureReady
+  );
+  if (
+    unhealthy(status.captureHook) &&
+    (status.codex.configured || !otherCaptureReady)
+  )
     problems.push({
       id: "capture-hook",
       title: "Capture Hook",
@@ -95,7 +104,8 @@ const blocking = (status: KoedServerStatus) =>
 
 export function selectHomeView(
   status: KoedServerStatus | null,
-  projects: readonly HomeProjectEntry[] | null
+  projects: readonly HomeProjectEntry[] | null,
+  showHomeWhileImporting = false
 ): HomeView {
   if (!status) return { kind: "loading" };
   const problems = homeProblems(status);
@@ -166,14 +176,11 @@ export function selectHomeView(
   // Wait for inventory before choosing an empty-stage presentation. Startup
   // status can arrive before existing Projects have been loaded.
   if (!projects) return { kind: "loading" };
-  if (ingestion.active)
-    // Keep the startup spinner until the first Project appears.
-    return projects?.length
-      ? { kind: "projects", warnings, ingestion }
-      : { kind: "ingesting", warnings, ingestion };
   return projects.length
-    ? { kind: "projects", warnings }
-    : { kind: "empty", warnings };
+    ? { kind: "projects", warnings, ...(ingestion.active && { ingestion }) }
+    : ingestion.active && !showHomeWhileImporting
+      ? { kind: "ingesting", warnings, ingestion }
+      : { kind: "empty", warnings, ...(ingestion.active && { ingestion }) };
 }
 
 export type HomeIngestionClient = {
@@ -209,26 +216,73 @@ export function homeIngestion(
   now = Date.now()
 ): HomeIngestion {
   const listed = clients.flatMap(({ id, label: name }) => {
-    const progress = status.historicalIngestion?.[id];
-    if (!progress || progress.lifecycle === "unknown") return [];
+    const samples = [
+      status.historicalIngestion?.[id],
+      ...(id === "antigravity"
+        ? [status.historicalIngestion?.["antigravity-app"]]
+        : [])
+    ].filter(
+      (progress): progress is HistoricalIngestionProgress =>
+        progress !== undefined && progress.lifecycle !== "unknown"
+    );
+    if (!samples.length) return [];
     // Koed reads only connected AI Clients; progress left from before a
     // client was disconnected isn't ingestion happening now.
     if (!aiClientHealth(id, status).configured) return [];
+    const priority = [
+      "failed",
+      "running",
+      "waiting",
+      "completed",
+      "idle",
+      "cancelled"
+    ];
+    const progress = [...samples].sort(
+      (a, b) => priority.indexOf(a.lifecycle) - priority.indexOf(b.lifecycle)
+    )[0]!;
+    const activities = samples.flatMap(({ activity }) =>
+      activity ? [activity] : []
+    );
+    const activity =
+      activities.length === samples.length
+        ? activities.reduce(
+            (total, sample) => ({
+              recordsRead: total.recordsRead + sample.recordsRead,
+              embedded: total.embedded + sample.embedded,
+              eligible: total.eligible + sample.eligible
+            }),
+            { recordsRead: 0, embedded: 0, eligible: 0 }
+          )
+        : undefined;
     return [
       {
         id,
         name,
         lifecycle: progress.lifecycle,
-        selected: progress.selected,
-        completed: progress.completed,
-        skipped: progress.skipped,
+        selected: samples.some((sample) => sample.selected === null)
+          ? null
+          : samples.reduce(
+              (total, sample) => total + (sample.selected ?? 0),
+              0
+            ),
+        completed: samples.reduce(
+          (total, sample) => total + sample.completed,
+          0
+        ),
+        skipped: samples.reduce((total, sample) => total + sample.skipped, 0),
         lastErrorCode: progress.lastErrorCode,
-        lastProgressAt: progress.lastProgressAt,
-        activity: progress.activity,
-        stuck:
-          progress.lifecycle === "failed" &&
-          progress.failingSince !== null &&
-          now - Date.parse(progress.failingSince) >= HOME_STUCK_MS
+        lastProgressAt:
+          samples
+            .map((sample) => sample.lastProgressAt ?? "")
+            .sort()
+            .at(-1) || undefined,
+        activity,
+        stuck: samples.some(
+          (sample) =>
+            sample.lifecycle === "failed" &&
+            sample.failingSince !== null &&
+            now - Date.parse(sample.failingSince) >= HOME_STUCK_MS
+        )
       }
     ];
   });

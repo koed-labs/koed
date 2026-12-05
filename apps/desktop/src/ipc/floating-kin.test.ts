@@ -78,6 +78,7 @@ function setup(placement: KinPlacement = "desktop") {
   });
   const overlayVisible = vi.fn(() => true);
   const confirmPresentation = vi.fn();
+  const acknowledgeNavigation = vi.fn();
   const completeExit = vi.fn();
   const openDesktop = vi.fn();
   const openAiModels = vi.fn();
@@ -133,6 +134,7 @@ function setup(placement: KinPlacement = "desktop") {
       url: desktopFrame.url,
       isShellVisible: () => shellVisible,
       setShellVisible,
+      acknowledgeNavigation,
       confirmPresentation
     }
   });
@@ -150,6 +152,7 @@ function setup(placement: KinPlacement = "desktop") {
     preview,
     overlayVisible,
     setShellVisible,
+    acknowledgeNavigation,
     confirmPresentation,
     event,
     frame,
@@ -350,6 +353,21 @@ it("lets the main renderer see the activity and report shell visibility, but not
   });
   expect(setShellVisible).toHaveBeenCalledExactlyOnceWith(true);
   expect(resize).not.toHaveBeenCalled();
+});
+
+it("accepts navigation acknowledgements only from the current Desktop main frame", () => {
+  const { desktopEvent, event, sends, acknowledgeNavigation } =
+    setup("desktop");
+  const acknowledge = sends.get(channels.acknowledgeNavigation)!;
+  acknowledge(event as IpcMainEvent, 1);
+  acknowledge(desktopEvent as IpcMainEvent, "1");
+  acknowledge(
+    { ...desktopEvent, senderFrame: { url: "koed://app/" } } as IpcMainEvent,
+    1
+  );
+  acknowledge(desktopEvent as IpcMainEvent, 1);
+
+  expect(acknowledgeNavigation).toHaveBeenCalledExactlyOnceWith(1);
 });
 
 it("lets Desktop read activity while the Kin floats, but not preview it", async () => {

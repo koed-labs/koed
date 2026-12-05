@@ -30,6 +30,7 @@ import {
 import {
   loadPersonalInventory,
   loadNamedPersonalInventory,
+  loadNamedPersonalProjectCatalog,
   personalProjectsData
 } from "./personal-inventory.js";
 import { v1OwnerScope } from "../v1-state.js";
@@ -121,6 +122,8 @@ import {
 import { personalDesktopConversationRecallDataSchema } from "@koed-labs/shared/personal-desktop";
 import {
   discoverProjectMetadata,
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction,
   listProjectMetadata,
   loadRepoEnv,
   resolveKoedHome,
@@ -5122,7 +5125,9 @@ export const createKoedServerManager = ({
       case "personal.notes.update":
         return updatePersonalNote(request.input);
       case "personal.projects.named.list":
-        return listNamedPersonalProjects();
+        return request.input.catalogOnly
+          ? loadNamedPersonalProjectCatalog(requestPersonalInventory)
+          : listNamedPersonalProjects();
       case "personal.projects.list":
         return listPersonalProjects();
       case "personal.conversations.recent.list":
@@ -5279,7 +5284,10 @@ export const createKoedServerManager = ({
       | "setup-claude"
       | "repair-claude"
       | "setup-pi"
-      | "repair-pi",
+      | "repair-pi"
+      | "setup-antigravity"
+      | "repair-antigravity"
+      | AntigravityPreferenceAction,
     startup = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
@@ -6568,23 +6576,12 @@ export const createKoedServerManager = ({
     return hardwareAccelerationState();
   };
 
-  const runMutatingAiClient = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["setup" | "repair" | "remove", "codex" | "claude" | "pi"]
-  ) => {
-    let result: unknown;
-    if (createSupervisorInvocation && args[0] !== "remove") {
-      const action = `${args[0]}-${args[1]}` as
-        | "setup-codex"
-        | "repair-codex"
-        | "setup-claude"
-        | "repair-claude"
-        | "setup-pi"
-        | "repair-pi";
-      if (desktopSupervisorNonce)
-        result = await requestDesktopStatusRpc(action);
-      else
-        result = await withLifecycleOperation(async () => {
+  const runPrivateAiClientAction = (
+    action: Parameters<typeof requestDesktopStatusRpc>[0]
+  ): Promise<unknown> =>
+    desktopSupervisorNonce
+      ? requestDesktopStatusRpc(action)
+      : withLifecycleOperation(async () => {
           if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
           const session = await openStoppedManagementSession();
           try {
@@ -6599,6 +6596,51 @@ export const createKoedServerManager = ({
             session.child.kill("SIGTERM");
           }
         });
+
+  const runAntigravityPreference = async (
+    action: AntigravityPreferenceAction
+  ) => {
+    const result = createSupervisorInvocation
+      ? await runPrivateAiClientAction(action)
+      : changeAntigravityPreference(
+          resolveKoedHome(environment),
+          action,
+          environment
+        );
+    if (!resultOk(result))
+      throw new Error(
+        resultMessage(result, "The Antigravity setting could not be updated.")
+      );
+    pendingStatus = null;
+    if (action.endsWith("memory-profile"))
+      await refreshLocalAiRuntime({
+        fetch: personalMemoryFetch,
+        koedHome: resolveKoedHome(environment),
+        driverId: "antigravity"
+      }).catch(() => undefined);
+    pendingStatus = null;
+    return result;
+  };
+
+  const runMutatingAiClient = async (
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: [
+      "setup" | "repair" | "remove",
+      "codex" | "claude" | "pi" | "antigravity"
+    ]
+  ) => {
+    let result: unknown;
+    if (createSupervisorInvocation && args[0] !== "remove") {
+      const action = `${args[0]}-${args[1]}` as
+        | "setup-codex"
+        | "repair-codex"
+        | "setup-claude"
+        | "repair-claude"
+        | "setup-pi"
+        | "repair-pi"
+        | "setup-antigravity"
+        | "repair-antigravity";
+      result = await runPrivateAiClientAction(action);
     } else result = await runJson(args, 120_000);
     if (!resultOk(result)) {
       throw new Error(
@@ -6606,7 +6648,7 @@ export const createKoedServerManager = ({
       );
     }
     pendingStatus = null;
-    if (args[0] === "remove") return result;
+    if (args[0] === "remove" && args[1] !== "antigravity") return result;
     try {
       const capabilityRefresh = await refreshLocalAiRuntime({
         fetch: personalMemoryFetch,
@@ -6630,8 +6672,8 @@ export const createKoedServerManager = ({
   };
 
   const runAiClientCheck = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["check", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: ["check", "codex" | "claude" | "pi" | "antigravity"]
   ) => {
     const refreshStartedAt = new Date().toISOString();
     let capabilitiesRefreshed = false;
@@ -6657,7 +6699,7 @@ export const createKoedServerManager = ({
       refreshError =
         "Koed could not confirm that AI Client capability discovery completed. Try again shortly.";
     }
-    if (refreshError) {
+    if (refreshError && args[1] !== "antigravity") {
       return {
         ok: false,
         client: args[1],
@@ -6983,6 +7025,22 @@ export const createKoedServerManager = ({
       check_pi: () => runAiClientCheck("Pi", ["check", "pi"]),
       repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
+      setup_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["setup", "antigravity"]),
+      check_antigravity: () =>
+        runAiClientCheck("Antigravity", ["check", "antigravity"]),
+      repair_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["repair", "antigravity"]),
+      remove_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["remove", "antigravity"]),
+      enable_antigravity_history: () =>
+        runAntigravityPreference("enable-antigravity-history"),
+      disable_antigravity_history: () =>
+        runAntigravityPreference("disable-antigravity-history"),
+      enable_antigravity_memory_profile: () =>
+        runAntigravityPreference("enable-antigravity-memory-profile"),
+      disable_antigravity_memory_profile: () =>
+        runAntigravityPreference("disable-antigravity-memory-profile"),
       setup_claude: () =>
         runMutatingAiClient("Claude Code", ["setup", "claude"]),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),

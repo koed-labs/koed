@@ -62,7 +62,10 @@ import {
   type MemoryAnswerToolInput
 } from "./memory-tool-schemas.js";
 import { resolveProjectTeamWorkspaceRoute } from "./project-team-workspace-links.js";
-import { discoverTeamWorkspaces } from "./team-workspace-discovery.js";
+import {
+  discoverRemoteTeamWorkspaces,
+  discoverTeamWorkspaces
+} from "./team-workspace-discovery.js";
 import type {
   LocalRuntimeCallerContext,
   LocalRuntimeToolName
@@ -331,12 +334,19 @@ export class MemoryToolExecutor {
     switch (name) {
       case "memory_workspaces": {
         const input = memoryWorkspacesInputSchema.parse(rawInput);
-        const discovery = await discoverTeamWorkspaces(
-          this.client,
-          this.environment,
-          input.team_backend_id,
-          signal
-        );
+        const discovery =
+          this.environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1"
+            ? await discoverRemoteTeamWorkspaces(
+                this.client,
+                input.team_backend_id,
+                signal
+              )
+            : await discoverTeamWorkspaces(
+                this.client,
+                this.environment,
+                input.team_backend_id,
+                signal
+              );
         return {
           ...discovery,
           instructions:
@@ -887,7 +897,8 @@ export class MemoryToolExecutor {
         if (
           provider !== "codex" &&
           provider !== "claude" &&
-          provider !== "pi"
+          provider !== "pi" &&
+          provider !== "antigravity"
         ) {
           throw new Error(
             "Cannot attribute Memory Answer usage to an unknown worker"

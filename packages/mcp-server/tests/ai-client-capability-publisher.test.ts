@@ -7,6 +7,7 @@ import type {
   AiClientCapabilityDescriptor,
   AiClientModelCapability
 } from "@koed-labs/shared";
+import { revokeAiClientConnection } from "@koed-labs/shared/ai-client-connections";
 import { MemoryApiClient } from "../src/index.js";
 import { localAiClientInstanceConfigIdentity } from "../src/ai-client-instance-registry.js";
 import {
@@ -108,11 +109,49 @@ describe("AI Client capability publisher", () => {
 
     await expect(
       publishAiClientCapabilities(apiClient, {
+        KOED_HOME: root,
         KOED_AI_CLIENT_INSTANCE_REGISTRY: registryPath
       })
     ).resolves.toEqual([]);
     expect(apiClient.upsertAiClientInstance).not.toHaveBeenCalled();
     expect(apiClient.recordAiClientCapabilitySnapshot).not.toHaveBeenCalled();
+  });
+
+  it("withdraws disconnected Antigravity capabilities without deleting the instance", async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), "koed-antigravity-disconnect-")
+    );
+    roots.push(root);
+    revokeAiClientConnection(root, "antigravity");
+    const apiClient = {
+      listAiClientInstances: vi.fn(async () => ({
+        instances: [
+          {
+            instanceId: "antigravity.default",
+            driverId: "antigravity",
+            enabled: true,
+            configIdentityHash: "a".repeat(64)
+          },
+          { instanceId: "codex.default", driverId: "codex", enabled: true }
+        ]
+      })),
+      upsertAiClientInstance: vi.fn(async () => ({})),
+      recordAiClientCapabilitySnapshot: vi.fn(async () => ({}))
+    } as unknown as MemoryApiClient;
+    await publishAiClientCapabilities(
+      apiClient,
+      { KOED_HOME: root },
+      { driverId: "antigravity" }
+    );
+    expect(apiClient.upsertAiClientInstance).toHaveBeenCalledExactlyOnceWith(
+      "antigravity.default",
+      {
+        driver_id: "antigravity",
+        display_name: "Antigravity CLI",
+        enabled: false,
+        config_identity_hash: "a".repeat(64)
+      }
+    );
   });
 
   it.each([

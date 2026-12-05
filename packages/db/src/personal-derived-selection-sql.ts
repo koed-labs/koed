@@ -62,7 +62,7 @@ const eventEligibleSql = (
   source_ev.id is not null and source_ev.owner_user_id=${ownerSql(selection)}
   and source_ev.visibility='personal'
   and ${options.includeInvalidated ? "true" : "source_ev.invalidated_at is null and source_ev.personal_deleted_at is null"} and ${curated ? "(source_ev.include_in_embedding=true or source_ev.include_in_lcm=true)" : "source_ev.include_in_lcm=true"}
-  and (${semanticMemoryEventEligibleSql("source_ev", options.approvalItems)})
+  and (${semanticMemoryEventEligibleSql("source_ev", options.approvalItems ?? options.correlatedApprovalLookup)})
   and ${options.authorizedSession ? `source_ev.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_ev.source_event_time,source_ev.captured_at)", after, before)}
 )`;
@@ -82,7 +82,8 @@ const messageEligibleSql = (
           ? "and source_msg.idempotency_key=approval_item.message_key"
           : `and source_msg.idempotency_key='message:' || coalesce(approval_item.metadata->>'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
       and ${approvalConversationItemSql("approval_item")}`
-      })
+      }
+      ${options.correlatedApprovalLookup ? "offset 0" : ""})
   and ${options.authorizedSession ? `source_msg.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_msg.source_event_time,source_msg.captured_at)", after, before)}
 )`;

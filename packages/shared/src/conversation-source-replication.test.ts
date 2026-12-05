@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { antigravitySourceAdapters } from "./ai-client-source-adapters.js";
+import { readAttestedAntigravityTurn } from "./antigravity-signed-turn.js";
 import {
   CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   assertConversationSourceReplicationJsonlSegment,
@@ -79,6 +81,69 @@ const manifestFor = (
   },
   ...overrides
 });
+
+it.each(antigravitySourceAdapters)(
+  "binds $sourceRuntime completed-turn proof to the signed segment frontier",
+  async ({ artifactFormat, sourceAdapterVersion }) => {
+    const keys = generateConversationSourceReplicationOriginKeyPair();
+    const second = Buffer.from('{"type":"reply"}\n');
+    const turn = Buffer.concat([bytes, second]);
+    const proof = {
+      startOffset: 10,
+      endOffset: 10 + turn.length,
+      digest: calculateConversationSourceReplicationPlaintextDigest(turn)
+    };
+    const manifest = manifestFor(keys.originKeyId, {
+      sourceFormat: artifactFormat,
+      adapterVersion: sourceAdapterVersion,
+      startByteCursor: 10 + bytes.length,
+      endByteCursor: proof.endOffset,
+      antigravityCompletedTurn: proof
+    });
+    const signed = signConversationSourceReplicationManifest(
+      manifest,
+      keys.privateKey
+    );
+    expect(
+      verifyConversationSourceReplicationManifestSignature(
+        signed,
+        keys.publicKey
+      )
+    ).toBe(true);
+    expect(
+      verifyConversationSourceReplicationManifestSignature(
+        {
+          ...signed,
+          manifest: {
+            ...signed.manifest,
+            antigravityCompletedTurn: { ...proof, digest: "f".repeat(64) }
+          }
+        },
+        keys.publicKey
+      )
+    ).toBe(false);
+    expect(() =>
+      parseConversationSourceReplicationManifest({
+        ...manifest,
+        endByteCursor: proof.endOffset + 1
+      })
+    ).toThrow();
+    const read = async (offset: number) =>
+      offset < manifest.startByteCursor
+        ? { startOffset: 10, endOffset: manifest.startByteCursor, bytes }
+        : {
+            startOffset: manifest.startByteCursor,
+            endOffset: proof.endOffset,
+            bytes: second
+          };
+    await expect(readAttestedAntigravityTurn(proof, read)).resolves.toEqual(
+      turn
+    );
+    await expect(
+      readAttestedAntigravityTurn({ ...proof, digest: "f".repeat(64) }, read)
+    ).resolves.toBeNull();
+  }
+);
 
 const registrationFor = (
   originKeyId: string,

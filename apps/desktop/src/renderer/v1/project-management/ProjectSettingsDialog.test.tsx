@@ -707,7 +707,13 @@ it("discloses unverified recording origin from collapsed bulk Add through Save c
       [ordinary, historical],
       []
     );
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(button("General").getAttribute("aria-current")).toBe("page");
+    expect(
+      document.querySelector<HTMLInputElement>("#v1-pm-project-name")?.value
+    ).toBe(project.name);
+    expect(description(button("Save changes"))).toBeNull();
+    expect(button("Save changes").disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();

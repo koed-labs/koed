@@ -350,6 +350,51 @@ describe("automatic historical ingestion selection", () => {
 });
 
 describe("provider-owned historical discovery", () => {
+  it.each([0, 1])(
+    "finishes %i skipped selections locally without scheduling retries",
+    async (count) => {
+      vi.useFakeTimers();
+      const koedHome = temporaryDirectory();
+      const completeRun = vi.fn();
+      const discoverCandidates = vi.fn(async () => (count ? ["skip"] : []));
+      const adapter: HistoricalProviderAdapter<string> = {
+        aiClient: "local-only",
+        discoverCandidates,
+        candidateId: (id) => id,
+        selectCandidates: (entries) =>
+          entries.map((candidateId) => ({
+            aiClient: "local-only",
+            candidateId,
+            frontierOffset: 1,
+            frontierLine: 1,
+            latestActivityAt: "2026-08-17T00:00:00.000Z"
+          })),
+        processNextBatch: async ({ selection }) => ({
+          state: "skipped",
+          selection
+        }),
+        completeRun
+      };
+      const start = () =>
+        startHistoricalIngestionCoordinator({ adapter, koedHome, retryMs: 50 });
+      let coordinator = start();
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(coordinator.snapshot().runCompleted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+        await coordinator.stop();
+        coordinator = start();
+        expect(coordinator.snapshot().runCompleted).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(discoverCandidates).toHaveBeenCalledTimes(1);
+        expect(completeRun).not.toHaveBeenCalled();
+      } finally {
+        await coordinator.stop();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it("offers discovered candidates without requiring a Transcript Watcher signal", async () => {
     const processed: string[] = [];
     const adapter: HistoricalProviderAdapter<{ id: string }> = {
@@ -3547,7 +3592,10 @@ describe("provider-neutral historical ingestion coordination", () => {
       expect(coordinator.snapshot().runCompleted).toBe(true)
     );
     expect(discoverCandidates).toHaveBeenCalledTimes(1);
-    expect(discoverCandidates).toHaveBeenCalledWith(["conversation-restart"]);
+    expect(discoverCandidates).toHaveBeenCalledWith(
+      ["conversation-restart"],
+      undefined
+    );
     expect(processed).toEqual(["/private/rehydrated.jsonl"]);
     expect(
       readFileSync(

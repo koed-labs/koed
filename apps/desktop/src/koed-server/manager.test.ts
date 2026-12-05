@@ -653,6 +653,8 @@ describe("Koed server desktop manager", () => {
           );
         if (path === "/v1/personal/projects" && init?.method === "POST")
           return new Response(JSON.stringify({ project }));
+        if (path === "/v1/personal/projects" && init?.method === "GET")
+          return new Response(JSON.stringify({ projects: [project] }));
         if (path.endsWith("/rules/preview"))
           return new Response(
             JSON.stringify({
@@ -762,7 +764,10 @@ describe("Koed server desktop manager", () => {
           operation: "personal.projects.create",
           input: { name: "  Planning  " }
         })
-      ).toMatchObject({ ok: true, data: { projectId: project.projectId } });
+      ).toMatchObject({
+        ok: true,
+        data: { projectId: project.projectId, project }
+      });
       const requestId = "5a439f0d-8f85-4cb8-ae6c-b27fcf54476b";
       expect(
         await manager.personalMemory({
@@ -770,7 +775,10 @@ describe("Koed server desktop manager", () => {
           operation: "personal.projects.create",
           input: { name: "Planning", requestId }
         })
-      ).toMatchObject({ ok: true, data: { projectId: project.projectId } });
+      ).toMatchObject({
+        ok: true,
+        data: { projectId: project.projectId, project }
+      });
       expect(
         personalMemoryFetch.mock.calls.some(
           ([url, init]) =>
@@ -795,6 +803,26 @@ describe("Koed server desktop manager", () => {
           .slice(beforeInitial)
           .map(([url]) => new URL(String(url)).pathname)
       ).toEqual(["/v1/personal/projects/inventory"]);
+      const beforeCatalog = personalMemoryFetch.mock.calls.length;
+      expect(
+        await manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.projects.named.list",
+          input: { catalogOnly: true }
+        })
+      ).toMatchObject({
+        ok: true,
+        data: {
+          projects: [
+            { id: project.projectId, namedProject: project, threads: [] }
+          ]
+        }
+      });
+      expect(
+        personalMemoryFetch.mock.calls
+          .slice(beforeCatalog)
+          .map(([url]) => new URL(String(url)).pathname)
+      ).toEqual(["/v1/personal/projects"]);
       expect(
         await manager.personalMemory({
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
   createLocalTestKeyEnvelopeEncryptionProvider,
   personalFolderHintEvidenceSchema,
   type RepositoryIdentity
@@ -735,6 +737,137 @@ describe.skipIf(!databaseUrl)("Folder hint evidence in PostgreSQL", () => {
         gitAnchorKnown: true,
         gitInferenceEligibility: false,
         gitRevision: 2
+      });
+    }
+  );
+
+  it.each([
+    { adapter: antigravityCliSourceAdapter, backfill: false },
+    { adapter: antigravityCliSourceAdapter, backfill: true },
+    { adapter: antigravityAppSourceAdapter, backfill: false }
+  ])(
+    "uses the committed Antigravity start ($adapter.sourceKind, backfill=$backfill)",
+    async ({ adapter, backfill }) => {
+      const repo = createMemorySourceRepository(pool, options);
+      const actor = {
+        userId: (
+          await repo.createUser({ email: `${randomUUID()}@example.test` })
+        ).id
+      };
+      const externalSessionId = randomUUID();
+      const startedAt = "2026-08-01T10:20:30.000Z";
+      const importedAt = "2026-08-06T00:00:00.000Z";
+      const fingerprint = "a".repeat(64);
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: adapter.sourceRuntime,
+        cwd: portable.root
+      });
+      const logicalSourceId = randomUUID();
+      const generationId = randomUUID();
+      const addArtifact = (component: "main" | "history", liveOnly: boolean) =>
+        pool.query<{ id: string }>(
+          `insert into conversation_source_artifacts
+       (owner_user_id,session_id,logical_source_id,source_generation_id,replica_role,
+        source_kind,source_runtime,external_session_id,source_fingerprint,artifact_format,
+        artifact_format_version,source_adapter_version,live_start_offset,live_start_line,
+        current_source_length,source_created_at,storage_provider,storage_prefix,
+        origin_deployment_id,origin_device_id,origin_key_id,origin_public_key,redacted_source_label,
+        source_component_id,source_component_role,parent_source_component_id,antigravity_capture_scope,
+        journal_start_offset,journal_start_line,provider_cursor_offset,provider_cursor_line)
+       values($1,$2,$3,$4,'origin_local',$5,$6,$7,$8,$9,1,$10,100,6,100,$11,'test',
+        $4::uuid::text,'deployment','device','test-key',repeat('a',43),'transcript.jsonl',
+        $12,$13,$14,$15,$16,$17,$16,$17) returning id`,
+          [
+            actor.userId,
+            session.id,
+            logicalSourceId,
+            generationId,
+            adapter.sourceKind,
+            adapter.sourceRuntime,
+            externalSessionId,
+            fingerprint,
+            adapter.artifactFormat,
+            adapter.sourceAdapterVersion,
+            importedAt,
+            component,
+            component === "history" ? "auxiliary" : "primary",
+            component === "history" ? "main" : null,
+            { cwd: portable.root },
+            liveOnly ? 100 : 0,
+            liveOnly ? 6 : 0
+          ]
+        );
+      if (backfill) await addArtifact("main", true);
+      const artifact = await addArtifact(backfill ? "history" : "main", false);
+      const artifactId = artifact.rows[0]!.id;
+      const run = await repo.createHistoricalImportRun(actor);
+      const imported = await pool.query<{ id: string }>(
+        `insert into historical_import_sources(run_id,owner_user_id,artifact_id,ai_client,raw_ingested_record_count)
+       values($1,$2,$3,$4,1) returning id`,
+        [run.id, actor.userId, artifactId, adapter.sourceKind]
+      );
+      const importSourceId = imported.rows[0]!.id;
+      await repo.createConversationItems(actor, {
+        items: [
+          {
+            sessionId: session.id,
+            sourceKind: adapter.sourceKind,
+            sourceAdapterVersion: adapter.sourceAdapterVersion,
+            sourceTransport: "historical_import",
+            externalSessionId,
+            externalItemId: "step:4",
+            sourceRecordType: "user_message",
+            sourceEventType: "user_message",
+            sourceLineNumber: 4,
+            sourceSequence: 4,
+            eventTime: startedAt,
+            importObservedAt: importedAt,
+            rawJson: {
+              type: "user_message",
+              role: "user",
+              stepIndex: 4,
+              text: "Prompt"
+            },
+            metadata: {
+              historicalImportSourceId: importSourceId,
+              conversationSourceArtifactId: artifactId,
+              sourceFingerprint: fingerprint
+            },
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID()
+          }
+        ]
+      });
+      const evidence = async () =>
+        (
+          await repo.getPersonalFolderHintEvidence(actor, {
+            sessionIds: [session.id]
+          })
+        ).evidence[0];
+      await expect(evidence()).resolves.toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
+      });
+      await pool.query(
+        `insert into conversation_source_consumer_cursors(artifact_id, consumer_kind, source_line, source_offset)
+       values ($1, 'canonical_historical', 6, 100)`,
+        [artifactId]
+      );
+      await expect(evidence()).resolves.toMatchObject({
+        firstConversationAt: startedAt,
+        recordedCwd: portable.root,
+        recordingDeviceProvenance: "assumed-local-import",
+        importAuthority: { artifactId, importSourceId },
+        gitInferenceEligibility: true
+      });
+      await pool.query(
+        "update conversation_source_artifacts set antigravity_capture_scope = $2 where id = $1",
+        [artifactId, { cwd: null }]
+      );
+      await expect(evidence()).resolves.toMatchObject({
+        firstConversationAt: null,
+        gitInferenceEligibility: false
       });
     }
   );

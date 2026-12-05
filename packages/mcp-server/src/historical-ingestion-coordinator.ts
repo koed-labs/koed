@@ -31,7 +31,8 @@ export interface HistoricalProviderBatchResult {
 export interface HistoricalProviderAdapter<Candidate> {
   readonly aiClient: string;
   discoverCandidates?(
-    candidateIds?: readonly string[]
+    candidateIds?: readonly string[],
+    onDiagnostic?: (code: string) => void
   ): Promise<readonly Candidate[]>;
   candidateId(candidate: Candidate): string;
   selectCandidates(
@@ -41,6 +42,9 @@ export interface HistoricalProviderAdapter<Candidate> {
   restoreSelections?(
     selections: HistoricalCandidateSelection[]
   ): HistoricalCandidateSelection[];
+  rediscoverSkippedSelection?(
+    selections: readonly HistoricalCandidateSelection[]
+  ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
     selection: HistoricalCandidateSelection;
@@ -144,6 +148,7 @@ export const createHistoricalBatchScheduler = (
 
 export interface HistoricalIngestionCoordinatorState {
   version: number;
+  selectionScope?: string;
   selectionFrozen: boolean;
   runCompleted: boolean;
   runId?: string;
@@ -195,7 +200,10 @@ const validSelection = (
   );
 };
 
-const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
+const loadState = (
+  statePath: string,
+  selectionScope?: string
+): HistoricalIngestionCoordinatorState => {
   try {
     const value = JSON.parse(readFileSync(statePath, "utf8")) as Record<
       string,
@@ -203,6 +211,7 @@ const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
     >;
     if (
       value.version !== STATE_VERSION ||
+      value.selectionScope !== selectionScope ||
       typeof value.selectionFrozen !== "boolean" ||
       (value.runCompleted !== undefined &&
         typeof value.runCompleted !== "boolean") ||
@@ -215,6 +224,7 @@ const loadState = (statePath: string): HistoricalIngestionCoordinatorState => {
     const progress = readHistoricalIngestionProgressRecord(value.progress);
     return {
       version: STATE_VERSION,
+      ...(selectionScope === undefined ? {} : { selectionScope }),
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
       ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
@@ -263,7 +273,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   adapter: HistoricalProviderAdapter<Candidate>;
   koedHome: string;
   retryMs: number;
+  discoveryRetryMs?: number;
   batchScheduler?: HistoricalBatchScheduler;
+  selectionScope?: string;
   now?: () => Date;
   onError?: (code: string) => void;
 }): HistoricalIngestionCoordinatorHandle<Candidate> => {
@@ -272,7 +284,18 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     "state",
     `${input.adapter.aiClient}-historical-ingestion.json`
   );
-  let state = loadState(statePath);
+  let state = loadState(statePath, input.selectionScope);
+  if (
+    state.selectionFrozen &&
+    !state.runCompleted &&
+    !state.runId &&
+    state.selections.every(
+      (selection) => selection.terminalState === "skipped"
+    ) &&
+    input.adapter.rediscoverSkippedSelection?.(state.selections)
+  ) {
+    state = emptyState();
+  }
   if (input.adapter.restoreSelections) {
     state.selections = input.adapter.restoreSelections(state.selections);
   }
@@ -324,7 +347,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
-    if (stopped) return;
+    if (stopped || state.runCompleted) return;
     requested = true;
     if (running) return;
     if (timer) {
@@ -338,15 +361,19 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }, delayMs);
     timer.unref();
   };
+  const finish = () => {
+    const completed = { ...state, runCompleted: true };
+    persistState(statePath, completed);
+    state = completed;
+    completionPending = false;
+    if (discoveryTimer) clearTimeout(discoveryTimer);
+  };
   const pass = async (): Promise<boolean> => {
     if (completionPending) {
-      const completed = { ...state, runCompleted: true };
-      persistState(statePath, completed);
-      state = completed;
-      completionPending = false;
+      finish();
       return false;
     }
-    if (state.runCompleted || state.selections.length === 0) return false;
+    if (state.runCompleted || !state.selectionFrozen) return false;
     let progressed = false;
     let allTerminal = true;
     for (let position = 0; position < state.selections.length;) {
@@ -403,13 +430,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       position += 1;
     }
     if (stopped) return false;
-    if (allTerminal && state.runId && input.adapter.completeRun) {
-      await input.adapter.completeRun(state.runId);
+    if (allTerminal) {
+      if (state.runId && input.adapter.completeRun)
+        await input.adapter.completeRun(state.runId);
       completionPending = true;
-      const completed = { ...state, runCompleted: true };
-      persistState(statePath, completed);
-      state = completed;
-      completionPending = false;
+      finish();
     }
     return progressed;
   };
@@ -437,7 +462,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     })().finally(() => {
       running = null;
       if (requested) schedule();
-      else if (!stopped && !state.runCompleted && state.selections.length > 0) {
+      else if (!stopped && !state.runCompleted && state.selectionFrozen) {
         schedule(input.retryMs);
       }
     });
@@ -456,6 +481,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       const previousState = state;
       state = {
         version: STATE_VERSION,
+        ...(input.selectionScope === undefined
+          ? {}
+          : { selectionScope: input.selectionScope }),
         selectionFrozen: true,
         runCompleted: false,
         selections: input.adapter.selectCandidates(
@@ -517,7 +545,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           .map((selection) => selection.candidateId)
       : undefined;
     discovery = input.adapter
-      .discoverCandidates(candidateIds)
+      .discoverCandidates(candidateIds, input.onError)
       .then(offerCandidates)
       .catch((error) => {
         if (stopped) return;
@@ -533,11 +561,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       })
       .finally(() => {
         discovery = null;
-        scheduleDiscovery(input.retryMs);
+        scheduleDiscovery(input.discoveryRetryMs ?? input.retryMs);
       });
   };
   discover();
-  if (state.selectionFrozen && !state.runCompleted && state.selections.length) {
+  if (state.selectionFrozen && !state.runCompleted) {
     schedule();
   }
 

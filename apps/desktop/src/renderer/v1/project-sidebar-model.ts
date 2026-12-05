@@ -8,6 +8,10 @@ import type { DesktopProject } from "../../project-memory-ui.js";
 import { sessionSelectionId } from "../../project-memory-ui.js";
 import type { V1ConversationIntent } from "../../ipc/v1-state-protocol.js";
 import type { ManagedConversationDraft } from "../state/use-managed-conversation-lifecycle.js";
+import {
+  conversationClient,
+  type ConversationClient
+} from "./conversation/presentation.js";
 
 export type ConversationRoute = {
   kind: "conversation";
@@ -24,12 +28,17 @@ export type NavigationRoute =
   | { kind: "recall" }
   | { kind: "project"; projectId: string }
   | ConversationRoute;
+export type SidebarProjectReveal = {
+  projectId: string;
+  key: number;
+  conversation?: ConversationRoute;
+};
 export type SidebarConversation = {
   key: string;
   aliases: string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   route: ConversationRoute;
   projectName: string;
   sessionId?: string;
@@ -56,6 +65,11 @@ export type SidebarProject = {
   kinItems?: string[];
   // An unnamed group of captures sharing a Git Anchor or Folder.
   source?: "git" | "folder";
+};
+export type SidebarDrop = {
+  row: SidebarConversation;
+  destinationId: string;
+  removedProjectIds: readonly string[];
 };
 const timestamp = (value: string) => Date.parse(value) || 0;
 const activityOrder = <
@@ -128,14 +142,9 @@ export function buildProjectSidebar(
         title: displayConversationTitle(thread.name) ?? "Conversation",
         latestAt: thread.latestAt ?? "",
         client:
-          thread.sourceAiClient === "claude-code"
-            ? "claude"
-            : thread.sourceAiClient === "pi"
-              ? "pi"
-              : thread.sourceAiClient === "codex" ||
-                  thread.sourceAiClient === "codex-cli"
-                ? "codex"
-                : (intent?.aiClientDriverId ?? null),
+          conversationClient(thread.sourceAiClient).id ??
+          intent?.aiClientDriverId ??
+          null,
         route: {
           kind: "conversation",
           projectId: project.id,
@@ -210,6 +219,55 @@ export function buildProjectSidebar(
       group.conversations.sort(activityOrder);
       group.latestAt = group.conversations[0]?.latestAt ?? "";
       return group;
+    })
+    .sort(activityOrder);
+}
+
+export function hasCapturedSidebarConversation(
+  projects: readonly SidebarProject[]
+) {
+  return projects.some((project) =>
+    project.conversations.some((row) => row.sessionId && !row.managementPending)
+  );
+}
+
+/** Show confirmed drops while the next inventory read is in flight. */
+export function showSidebarDrops(
+  projects: readonly SidebarProject[],
+  drops: readonly SidebarDrop[]
+): readonly SidebarProject[] {
+  if (!drops.length) return projects;
+  return projects
+    .map((project) => {
+      let conversations = project.conversations;
+      for (const { row, destinationId, removedProjectIds } of drops) {
+        const matches = (candidate: SidebarConversation) =>
+          matchesSidebarConversation(openSidebarConversation(row), candidate);
+        if (project.id === destinationId && !conversations.some(matches)) {
+          conversations = [
+            ...conversations,
+            {
+              ...row,
+              projectName: project.name,
+              sourceProjectId: project.id,
+              managementPending: true
+            }
+          ].sort(activityOrder);
+        } else if (removedProjectIds.includes(project.id)) {
+          conversations = conversations.filter(
+            (candidate) =>
+              (candidate.sourceSessionIds?.length ?? 0) > 1 ||
+              !matches(candidate)
+          );
+        }
+      }
+      return conversations === project.conversations
+        ? project
+        : {
+            ...project,
+            conversations,
+            latestAt: conversations[0]?.latestAt ?? ""
+          };
     })
     .sort(activityOrder);
 }

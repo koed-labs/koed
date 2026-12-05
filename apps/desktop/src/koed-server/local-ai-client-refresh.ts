@@ -22,7 +22,7 @@ const validPublication = (value: unknown): boolean => {
 export const refreshLocalAiRuntime = async (input: {
   fetch: typeof globalThis.fetch;
   koedHome: string;
-  driverId?: "codex" | "claude" | "pi";
+  driverId?: "codex" | "claude" | "pi" | "antigravity";
 }): Promise<{ refreshed: boolean; refreshError: string | null }> => {
   const registration = readLocalRuntimeRegistration(input.koedHome);
   const url = new URL("/v1/capabilities/refresh", registration.url);

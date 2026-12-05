@@ -468,7 +468,14 @@ export const personalDesktopProjectThreadSchema = z
       .nullable()
       .optional(),
     sourceAiClient: z
-      .enum(["codex", "codex-cli", "claude-code", "pi"])
+      .enum([
+        "codex",
+        "codex-cli",
+        "claude-code",
+        "pi",
+        "antigravity-cli",
+        "antigravity-app"
+      ])
       .nullable(),
     projectId: identifierSchema,
     projectName: projectNameSchema,
@@ -972,7 +979,7 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
       operation: z.literal("personal.projects.named.list"),
-      input: z.object({}).strict()
+      input: z.object({ catalogOnly: z.literal(true).optional() }).strict()
     })
     .strict(),
   z
@@ -1107,8 +1114,14 @@ export const personalDesktopEventsDataSchema = z
   .strict();
 
 export const personalDesktopProjectCreateDataSchema = z
-  .object({ projectId: identifierSchema })
-  .strict();
+  .object({
+    projectId: identifierSchema,
+    project: personalNamedProjectSchema.optional()
+  })
+  .strict()
+  .refine(
+    ({ projectId, project }) => !project || project.projectId === projectId
+  );
 
 export const personalDesktopSessionTitleDataSchema = z
   .object({
@@ -1609,7 +1622,9 @@ export interface PersonalDesktopApi {
     input: z.infer<typeof personalDesktopProjectCreateInputSchema>
   ) => Promise<z.infer<typeof personalDesktopProjectCreateDataSchema>>;
   listProjects: () => Promise<PersonalDesktopProject[]>;
-  listNamedProjects?: () => Promise<PersonalDesktopProject[]>;
+  listNamedProjects?: (options?: {
+    catalogOnly?: true;
+  }) => Promise<PersonalDesktopProject[]>;
   projectStatus?: () => Promise<{ reconciliationPending: boolean }>;
   folderHints?: (
     input: z.infer<typeof personalDesktopFolderHintInputSchema>

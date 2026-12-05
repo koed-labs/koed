@@ -79,9 +79,13 @@ export type DesktopKinBridge = KinSurfaceBridge & {
   projectSummary?: PageSummaryBridge;
   setShellVisible: (visible: boolean) => void;
   confirmPresentation: (revision: number) => void;
-  onOpenAiModels: (listener: () => void) => () => void;
-  onOpenSummarySettings?: (listener: () => void) => () => void;
-  onOpenConversation: (listener: (sessionId: string) => void) => () => void;
+  onOpenAiModels: (listener: (acknowledge: () => void) => void) => () => void;
+  onOpenSummarySettings?: (
+    listener: (acknowledge: () => void) => void
+  ) => () => void;
+  onOpenConversation: (
+    listener: (sessionId: string, acknowledge: () => void) => void
+  ) => () => void;
   onPresentation: (listener: (state: KinPresentation) => void) => () => void;
 };
 
@@ -127,5 +131,6 @@ export const floatingKinChannels = {
   showSummarySettings: "koed:floating-kin:show-summary-settings",
   openConversation: "koed:floating-kin:open-conversation",
   showConversation: "koed:floating-kin:show-conversation",
+  acknowledgeNavigation: "koed:floating-kin:acknowledge-navigation",
   presentationChanged: "koed:floating-kin:presentation-changed"
 } as const;
