@@ -483,7 +483,7 @@ export async function validateSidebarTour({
     "the confirmed drop"
   );
   await waitFor(
-    `document.querySelector('${destination} .v1-nav-project')?.getAttribute('aria-expanded') === 'true' &&
+    `document.querySelector('${destination} .v1-nav-project-disclosure')?.getAttribute('aria-expanded') === 'true' &&
       [...document.querySelectorAll('${destination} .v1-nav-conversation')].some(row => row.textContent.includes(${JSON.stringify(title)}))`,
     "the destination opening and showing the Conversation while inventory is paused"
   );
@@ -535,7 +535,7 @@ export async function validateSidebarTour({
     "tour completion to be saved"
   );
   await waitFor(
-    "document.querySelector('.v1-navigation-title')?.textContent.trim() === 'Home' && !document.querySelector('[data-home-tour]')",
+    "!!document.querySelector('.v1-home[data-mood=projects]') && !document.querySelector('[data-home-tour]')",
     "Finish to return to Home and close the tour"
   );
   await window.loadFile(page, { query: { projects: "1" } });

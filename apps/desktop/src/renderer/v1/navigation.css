@@ -382,7 +382,9 @@
   font-size: 9px;
 }
 .v1-nav-project-link {
-  padding-inline-start: 26px;
+  padding-inline-start: calc(
+    8px + var(--v1-nav-chevron-width) + var(--v1-nav-row-gap)
+  );
 }
 .v1-nav-project-disclosure {
   position: absolute;

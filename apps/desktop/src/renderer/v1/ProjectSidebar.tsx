@@ -443,16 +443,17 @@ export function ProjectSidebar({
                     onSelect({ kind: "project", projectId: project.id })
                   }
                 >
-                  <Pixelkin
-                    look={projectKinLook(
-                      project.id,
-                      project.kin,
-                      project.kinItems
-                    )}
-                    size={26}
-                    className="v1-nav-project-kin"
-                    motion="still"
-                  />
+                  <span className="v1-nav-group-icon" aria-hidden="true">
+                    <Pixelkin
+                      look={projectKinLook(
+                        project.id,
+                        project.kin,
+                        project.kinItems
+                      )}
+                      size={26}
+                      motion="still"
+                    />
+                  </span>
                   {name}
                 </SidebarMenuButton>
               </>
@@ -461,13 +462,15 @@ export function ProjectSidebar({
                 render={<SidebarMenuButton className="v1-nav-project" />}
               >
                 {chevron}
-                {project.source === "git" ? (
-                  <GitFork />
-                ) : open ? (
-                  <FolderOpen />
-                ) : (
-                  <Folder />
-                )}
+                <span className="v1-nav-group-icon" aria-hidden="true">
+                  {project.source === "git" ? (
+                    <GitFork />
+                  ) : open ? (
+                    <FolderOpen />
+                  ) : (
+                    <Folder />
+                  )}
+                </span>
                 {name}
               </Collapsible.Trigger>
             )}

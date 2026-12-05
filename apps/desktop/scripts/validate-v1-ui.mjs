@@ -88,7 +88,8 @@ const run = async () => {
     );
     const sidebarColumns = (section) =>
       evaluate(`(() => {
-      const group = document.querySelector('.v1-nav-${section} .v1-nav-project[aria-expanded="true"]');
+      const disclosure = document.querySelector('.v1-nav-${section} :is(.v1-nav-project, .v1-nav-project-disclosure)[aria-expanded="true"]');
+      const group = disclosure?.closest('.v1-pm-project-row')?.querySelector('.v1-nav-project');
       const conversation = group?.closest('li')?.querySelector('.v1-nav-conversation');
       if (!conversation) return null;
       const center = (element) => {
@@ -206,7 +207,7 @@ const run = async () => {
         });
       await paint();
     };
-    await pointerClick('button[aria-label="Toggle sidebar"]');
+    await pointerClick('button[aria-label="Open navigation"]');
     const waitFor = async (code, label) => {
       for (let attempt = 0; attempt < 50; attempt++) {
         if (await evaluate(code)) return;
