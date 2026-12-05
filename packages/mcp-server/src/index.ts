@@ -12,6 +12,8 @@ import {
   personalSelectionCompatibilityError,
   personalProjectRecallResolutionInputSchema,
   personalProjectRecallResolutionSchema,
+  personalNamedProjectSchema,
+  personalProjectRuleSchema,
   memoryAnswerTaskResponseSchema,
   memoryAnswerTaskHeartbeatResponseSchema,
   type AcceptMemoryAnswerTaskInput,
@@ -1166,6 +1168,42 @@ export class MemoryApiClient {
     return this.request("GET", "/v1/memory/local-agent-settings", undefined, {
       signal
     });
+  }
+
+  async readProjectSummaryMetadata(
+    projectId: string,
+    runtimeAuthorization: string,
+    signal: AbortSignal
+  ) {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Project summary requires a loopback Personal Memory API"
+      );
+    const payload = await this.request<{ project: unknown; rules: unknown[] }>(
+      "GET",
+      `/v1/personal/projects/${encodeURIComponent(projectId)}/rules`,
+      undefined,
+      { runtimeAuthorization, signal }
+    );
+    const project = personalNamedProjectSchema.parse(payload.project);
+    const rules = payload.rules.map((rule) =>
+      personalProjectRuleSchema.parse(rule)
+    );
+    if (
+      project.projectId !== projectId ||
+      project.deletedAt ||
+      rules.some((rule) => rule.projectId !== projectId)
+    )
+      throw new Error(
+        "Project summary metadata belongs to a different Project"
+      );
+    return { project, rules: rules.filter(({ removedAt }) => !removedAt) };
   }
 
   async listAiClientInstances(signal?: AbortSignal): Promise<{

@@ -17,6 +17,12 @@ export function createKinSurfacePreloadApi(ipc: KinIpc) {
     cancel: (revision) => ipc.invoke(channels.cancel, revision),
     latest: (target, revision) => ipc.invoke(channels.latest, target, revision),
     reopen: (target, revision) => ipc.invoke(channels.reopen, target, revision),
+    recentConversationSummary: {
+      read: (id, revision) =>
+        ipc.invoke(channels.readRecentConversationSummary, id, revision),
+      refresh: (id, revision) =>
+        ipc.invoke(channels.refreshRecentConversationSummary, id, revision)
+    },
     onPresentation(listener) {
       let changed = false;
       const receive = (_event: unknown, presentation: KinPresentation) => {
@@ -43,6 +49,17 @@ export function createKinSurfacePreloadApi(ipc: KinIpc) {
 export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
   return {
     ...createKinSurfacePreloadApi(ipc),
+    conversationSummary: {
+      read: (sessionId) =>
+        ipc.invoke(channels.readConversationSummary, sessionId),
+      refresh: (sessionId) =>
+        ipc.invoke(channels.refreshConversationSummary, sessionId)
+    },
+    projectSummary: {
+      read: (projectId) => ipc.invoke(channels.readProjectSummary, projectId),
+      refresh: (projectId) =>
+        ipc.invoke(channels.refreshProjectSummary, projectId)
+    },
     setShellVisible: (visible) => ipc.send(channels.setShellVisible, visible),
     onOpenAiModels(listener) {
       const receive = (_event: unknown, id: unknown) => {
@@ -52,6 +69,15 @@ export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
       };
       ipc.on(channels.showAiModels, receive);
       return () => ipc.removeListener(channels.showAiModels, receive);
+    },
+    onOpenSummarySettings(listener) {
+      const receive = (_event: unknown, id: unknown) => {
+        if (typeof id === "number" && Number.isSafeInteger(id)) {
+          listener(() => ipc.send(channels.acknowledgeNavigation, id));
+        }
+      };
+      ipc.on(channels.showSummarySettings, receive);
+      return () => ipc.removeListener(channels.showSummarySettings, receive);
     },
     onOpenConversation(listener) {
       const receive = (_event: unknown, sessionId: unknown, id: unknown) => {

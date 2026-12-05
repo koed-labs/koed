@@ -557,6 +557,8 @@ const configureFloatingKin = (
     navigation.deliver((destination, id) => {
       if (destination.kind === "ai-models")
         contents.send(floatingKinChannels.showAiModels, id);
+      else if (destination.kind === "summary-settings")
+        contents.send(floatingKinChannels.showSummarySettings, id);
       else
         contents.send(
           floatingKinChannels.showConversation,
@@ -631,6 +633,7 @@ const configureFloatingKin = (
     completeExit: overlay.completeExit,
     openDesktop: () => revealDesktop(),
     openAiModels: () => revealDesktop({ kind: "ai-models" }),
+    openSummarySettings: () => revealDesktop({ kind: "summary-settings" }),
     openConversation: (sessionId) =>
       revealDesktop({ kind: "conversation", sessionId }),
     desktop: {

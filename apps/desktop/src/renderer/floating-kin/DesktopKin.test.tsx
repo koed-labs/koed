@@ -16,10 +16,13 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
   const root = createRoot(mount);
   let change: (state: KinPresentation) => void = () => {};
   let showAiModels: () => void = () => {};
+  let showSummarySettings: () => void = () => {};
   let showConversation: (sessionId: string) => void = () => {};
   const acknowledgeAiModels = vi.fn();
+  const acknowledgeSummarySettings = vi.fn();
   const acknowledgeConversation = vi.fn();
   const openAiModels = vi.fn();
+  const openSummarySettings = vi.fn();
   const openConversation = vi.fn((_sessionId: string) => true);
   const bridge: DesktopKinBridge = {
     onPresentation: (listener) => {
@@ -29,6 +32,10 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     setShellVisible: vi.fn(),
     onOpenAiModels: (listener) => {
       showAiModels = () => listener(acknowledgeAiModels);
+      return () => {};
+    },
+    onOpenSummarySettings: (listener) => {
+      showSummarySettings = () => listener(acknowledgeSummarySettings);
       return () => {};
     },
     onOpenConversation: (listener) => {
@@ -84,7 +91,8 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
       null,
       true,
       openAiModels,
-      openConversation
+      openConversation,
+      { route, rowsLoaded: true, openSummarySettings }
     );
     return (
       <NavigationShell
@@ -146,7 +154,7 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     expect(avatar()).toBe(railAvatar);
     expect(bridge.setShellVisible).toHaveBeenCalledExactlyOnceWith(true);
     const toggle = mount.querySelector<HTMLButtonElement>(
-      '[aria-label="Toggle navigation"]'
+      '[aria-label="Toggle sidebar"]'
     )!;
     await act(async () => toggle.click());
     expect(mount.querySelectorAll(".fk-rail-kin")).toHaveLength(1);
@@ -220,6 +228,9 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     await act(async () => showAiModels());
     expect(openAiModels).toHaveBeenCalledTimes(2);
     expect(acknowledgeAiModels).toHaveBeenCalledOnce();
+    await act(async () => showSummarySettings());
+    expect(openSummarySettings).toHaveBeenCalledOnce();
+    expect(acknowledgeSummarySettings).toHaveBeenCalledOnce();
     await act(async () => showConversation("session-from-overlay"));
     expect(openConversation).toHaveBeenLastCalledWith("session-from-overlay");
     expect(acknowledgeConversation).toHaveBeenCalledOnce();

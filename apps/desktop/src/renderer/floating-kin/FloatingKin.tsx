@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,6 +15,7 @@ import type {
   KinPlacement
 } from "../../ipc/floating-kin-protocol.js";
 import { KoedLogo } from "../KoedLogo.js";
+import { useConversationSummaryCards } from "../v1/conversation/use-conversation-summary.js";
 import { Pixelkin } from "../v1/pixelkin/Pixelkin.js";
 import {
   DEFAULT_AGENT_LOOK,
@@ -38,6 +41,12 @@ import { useKinInteraction } from "./use-kin-interaction.js";
 import "./floating-kin.css";
 
 export type { FloatingKinBridge } from "../../ipc/floating-kin-protocol.js";
+
+const ConversationSummaryCard = lazy(() =>
+  import("../v1/conversation/ConversationSummaryCard.js").then((module) => ({
+    default: module.ConversationSummaryCard
+  }))
+);
 
 const chipLimit = 3;
 const recentSeconds = 60;
@@ -483,6 +492,8 @@ export function useKinSummaryPanel({
   surface,
   visible = true,
   openAiModels,
+  openSummarySettings,
+  summarySettingsOpen,
   openConversation
 }: {
   sample: ReturnType<typeof useKinActivity>;
@@ -490,6 +501,8 @@ export function useKinSummaryPanel({
   surface: RefObject<HTMLElement | null>;
   visible?: boolean;
   openAiModels?: () => void;
+  openSummarySettings?: (opener: HTMLButtonElement) => void;
+  summarySettingsOpen?: boolean;
   openConversation?: (sessionId: string) => void;
 }) {
   const { at, recent } = sample;
@@ -498,11 +511,29 @@ export function useKinSummaryPanel({
   const deadlines = recent.map(workingDeadline);
   const workingNow = useWorkingClock(deadlines, at);
   const { view, summarize, reopen, cancel, isCancelling } = useSummary(bridge);
+  const recentSummaries = bridge?.recentConversationSummary;
+  const cancelRecent = useCallback(() => {
+    if (recentSummaries) void bridge?.cancel().catch(() => undefined);
+  }, [bridge, recentSummaries]);
+  const cancelSelection = useCallback(
+    (dismiss: boolean) => {
+      if (dismiss) cancelRecent();
+      return cancel(dismiss);
+    },
+    [cancel, cancelRecent]
+  );
   const { selected, close, dismiss, toggle } = useSelection(
     recent,
-    cancel,
+    cancelSelection,
     surface,
     visible
+  );
+  const cards = useConversationSummaryCards(
+    openSummarySettings ? recentSummaries : undefined,
+    visible ? (selected?.sessionId ?? null) : null,
+    0,
+    openSummarySettings ?? (() => undefined),
+    summarySettingsOpen
   );
   const preview = useCapturedPreview(bridge, visible ? selected : undefined);
   const selectedView =
@@ -537,6 +568,25 @@ export function useKinSummaryPanel({
     visible && selected ? (
       <FloatingKinPanel
         conversation={selected}
+        summaryCard={
+          cards && (
+            <Suspense
+              fallback={
+                <p role="status" className="fk-note">
+                  Checking for a summary…
+                </p>
+              }
+            >
+              <ConversationSummaryCard
+                cards={cards}
+                sessionId={selected.sessionId}
+                variant="popover"
+                autoRefresh={false}
+                onCancel={cancelRecent}
+              />
+            </Suspense>
+          )
+        }
         preview={preview}
         isCancelling={isCancelling}
         view={staleProjectView ? null : selectedView}
@@ -591,6 +641,7 @@ export function KinActivityContent({
   visible = true,
   showStatus = false,
   openAiModels,
+  openSummarySettings,
   openConversation
 }: {
   sample: ReturnType<typeof useKinActivity>;
@@ -599,6 +650,7 @@ export function KinActivityContent({
   visible?: boolean;
   showStatus?: boolean;
   openAiModels?: () => void;
+  openSummarySettings?: () => void;
   openConversation?: (sessionId: string) => void;
 }) {
   const { activity } = sample;
@@ -608,6 +660,7 @@ export function KinActivityContent({
     surface,
     visible,
     openAiModels,
+    openSummarySettings,
     openConversation
   });
   return (
@@ -733,12 +786,14 @@ function OverlayKinContent({
   bridge,
   surface,
   openAiModels,
+  openSummarySettings,
   openConversation,
   onReady
 }: {
   bridge?: KinActivityBridge;
   surface: RefObject<HTMLElement | null>;
   openAiModels?: () => void;
+  openSummarySettings?: () => void;
   openConversation?: (sessionId: string) => void;
   // Called once the first activity read has settled the content's size.
   onReady?: () => void;
@@ -755,6 +810,7 @@ function OverlayKinContent({
         surface={surface}
         showStatus
         openAiModels={openAiModels}
+        openSummarySettings={openSummarySettings}
         openConversation={openConversation}
       />
     </>
@@ -846,6 +902,11 @@ export function FloatingKin({ bridge }: { bridge?: FloatingKinBridge }) {
           openAiModels={
             bridge && revision !== undefined
               ? () => bridge.openAiModels(revision)
+              : undefined
+          }
+          openSummarySettings={
+            bridge?.openSummarySettings && revision !== undefined
+              ? () => bridge.openSummarySettings?.(revision)
               : undefined
           }
           openConversation={

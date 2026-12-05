@@ -166,6 +166,32 @@ model, and reasoning effort when available.
    This path creates neither a Conversation nor a durable Memory Answer.
    It does not start, continue, interrupt, or hand off any captured work.
 
+Conversation summaries shown on the Project and Conversation pages reuse
+the same evidence selection, owner checks, isolated synthesis, and Memory
+Model assignment. The separate, bounded Local AI Runtime page caches expire
+after 24 hours or on runtime restart. Reading a card revalidates admitted
+evidence and checks for newer eligible items or a changed Memory Model
+assignment without a synthesis call. Automatic refresh requires newer
+evidence. A manual refresh can also apply a changed AI Client, model, or
+reasoning effort to the same evidence. Refresh uses the newest eligible
+evidence and a two-bullet task prompt. The runtime returns the current
+verified summary when both the evidence and model assignment are unchanged
+and admits only one refresh at a time per Conversation or Project.
+
+The Project page also has a Project-wide summary. The authenticated Personal
+Memory API selects eligible sealed Memory from Conversations included in that
+named Project directly or through an Anchor. The runtime combines bounded
+newest and oldest samples, up to 32 unique Memory items within 48 KB. It adds
+the Project name and up to eight local Anchor sources within 14 KB. It reads
+top-level README excerpts from verified Git Anchor checkouts and first-level
+file and folder names from available Folder Anchors. These sources supply the
+Project overview, which can be generated from a verified README before
+Memory is sealed. Recent priorities use the recent sealed Memory. The runtime
+checks Project context and all admitted Memory before showing a cached summary.
+The evidence count includes unique admitted Memory items and eligible Anchor
+sources. It compares the current inputs with the verified cached summary and
+counts all eligible inputs when there is no verified summary.
+
 See [Desktop settings](desktop-settings.md#general),
 [Raw ingestion and Projection](raw-ingestion-projection.md), and
 [AI Client synthesis only](adr/0001-ai-client-synthesis-only.md).

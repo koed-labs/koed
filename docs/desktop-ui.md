@@ -58,9 +58,11 @@ and a **Load More** button; the Projects and Anchors lists themselves load more
 groups as their end comes into view, including when the first page fits without
 scrolling. **Projects** and **Anchors** collapse from their headings;
 **Anchors** starts collapsed. Each scrolls on its own with its heading kept in
-view. Opening a Conversation from another group doesn't change which
-Conversation is open: the clicked group sets the breadcrumb and primary
-highlight, and other visible copies are marked more quietly.
+view. Opening a Conversation from another group keeps the same Conversation
+open. The clicked group sets the primary sidebar highlight, and other visible
+copies are marked more quietly. On macOS, the sidebar toggle sits beside the
+native window controls. The back and forward buttons align with the right
+edge of the open sidebar.
 
 Pinning a Conversation puts it first within its Projects and Anchors. Pinning
 a named Project keeps it at the top of **Projects**. From a named
@@ -166,15 +168,14 @@ appear above Home.
   its status message as manual guidance.
 - **Quiet stage** shows when Projects have loaded and none exist. It offers to
   connect up to two detected AI Clients, the same step their keycaps offer.
-- **Projects** shows a Kin for each named Project with a Conversation to open, up to seven
+- **Projects** shows a Kin for each named Project with a Conversation, up to seven
   on the stage with the most recent in the spotlight; the caption says how many
   more are in the sidebar, which is the full list. The stage is laid out in
   design units and scaled to fit the window, so Kin grow and shrink with it
   while their labels keep a fixed size; the spotlight follows the lead Kin, and
-  the back row stays out of its beam and shows names only. There is no Project
-  page, so a Kin opens its Project's most recent conversation and the sidebar
-  expands that Project to show it highlighted, scrolling to it when the sidebar
-  is showing; a hidden sidebar stays hidden. Dragging a Kin sideways spins it,
+  the back row stays out of its beam and shows names only. Clicking a Kin opens
+  its Project page, as does the Project's name in the sidebar. The sidebar's
+  disclosure expands the Project to show its Conversations. Dragging a Kin sideways spins it,
   as with the onboarding Kin, and it springs back to face front; a drag does
   not open anything.
   Counts are the stored captured events of the conversations the sidebar lists
@@ -205,6 +206,7 @@ appear above Home.
   the window is focused and the pointer is over the stage; the sidebar order
   is independent. Reduced motion keeps re-ranking without movement or tile
   drops.
+
 - **AI Client keycaps** list clients that are detected or configured. Their
   health comes from the same reading as Settings: the client's integration
   check (`status.codex`, `status.claudeCode`, `status.pi`) and its
@@ -239,6 +241,71 @@ presentation and onboarding checks. The validation entry also provides sidebar
 and Project management fixtures using the current production components. These
 fixtures do not configure local AI Clients or certify a live model response or
 performance measurement.
+
+### Project and Conversation pages
+
+The Project page opens with its live Kin, name, and the same three-dot actions
+menu as the sidebar Project row. Use it to open Project settings or pin and
+unpin the Project. The Kin reacts to pointer movement and spins when dragged,
+as on Home. The **Summary** uses Project-wide evidence to describe the Project
+and show recent priorities. One newest-first list shows the Project's
+Conversations and loads older rows as you scroll. Pinned Conversations sit at
+the top in the same order as in the sidebar.
+Up to three recent rows open by default, and any captured Conversation can be
+expanded while its activity loads. Expanded rows show the corresponding
+Conversation summary, aligned with its title. The disclosure sits on the left,
+and the row actions sit beside the title. Last-active dates and Recall markers
+sit on the right. Each marker shows whether
+Recall covers all, some, or none of its captured messages. Row status loads as
+rows are added to the list. The Project's overall Recall status sits opposite
+the **Conversations** title and connects to the row markers on the same rail.
+An outlined marker identifies a row whose coverage
+has yet to be checked or could not be checked. While the first check runs,
+the heading says **Checking Recall…**. Hover, focus, or click the info button
+to see counts of fully and partly available Conversations, any without Recall
+coverage, and any with messages queued or processing.
+
+A **Memory Question** link opens the existing Recall activity detail for the
+recorded request. A Conversation with multiple recorded requests offers a
+newest-first chooser. A request appears on a row only when Koed has that
+Conversation's verified caller identity.
+
+Git Anchor and Folder chips sit below the Project title. Select a chip to open
+Project settings focused on that Anchor. The **Settings** button beside the
+chips opens **Project settings → Conversations**. Under **Anchors**, choose
+**Add Anchor** and select an available Git Anchor or Folder, then choose
+**Save changes**. **Add Anchor** appears when Koed has an eligible Anchor
+that is available to add to the Project.
+
+The Conversation page places the AI Client logo beside its title, with
+Project membership, Git Anchor, and Folder chips beneath the title when
+available. The Conversation header and Project
+Conversation rows share the sidebar Conversation actions. Each **Summary**
+heading is followed by Refresh and a status showing **Up to date** or the count
+of new eligible evidence items.
+Refresh becomes available when Koed finds new eligible evidence or the
+configured Memory Model has changed since the last summary. The cog opens
+**Settings → Summaries** for cadence, ingredients, prompt, and model details.
+The Kin popup shows the same saved Conversation summary alongside the last
+captured request and reply. The popup refreshes on demand and uses the same
+evidence and model checks. The settings cog opens **Settings → Summaries**.
+
+The Conversation timeline describes which captured messages are available
+for Recall, with **Newest first** on the right. The info button appears when
+details are available. It opens immediately and shows counts of captured
+messages available for Recall, covered by LCM summaries, queued or processing,
+or with unknown processing status.
+When all pending messages are newer or earlier than the available messages,
+the status says so. The 60px column on the left shows the time on each row,
+with the date above the first timestamp of each day. As you scroll, the
+current timestamp stays at the top left until the next entry pushes it out.
+The overall Recall marker shares the vertical rail on the right with the
+message markers.
+Green marks messages with verified searchable evidence in
+Personal Memory, and grey marks captured messages with no verified search
+coverage. Tool groups and messages whose coverage is unknown show a timestamp
+and a neutral rail. Scroll to load earlier messages and their coverage. Open an
+item's Source details to inspect its recorded content and metadata.
 
 ## Full desktop capabilities (baseline reference)
 

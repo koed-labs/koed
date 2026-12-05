@@ -22,8 +22,10 @@ export function MemoryModelSettings({
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   return (
     <section
+      id="v1-memory-model"
       className="memory-model-settings v1-project-ui"
       aria-label="Memory Model"
+      tabIndex={-1}
       ref={setPortal}
     >
       <h4>Memory Model</h4>

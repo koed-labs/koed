@@ -98,6 +98,7 @@ export function ProjectPopup({
   description,
   settings = false,
   busy = false,
+  opener,
   withTour = false,
   children,
   onClose
@@ -106,6 +107,7 @@ export function ProjectPopup({
   description?: string;
   settings?: boolean;
   busy?: boolean;
+  opener?: HTMLElement | undefined;
   withTour?: boolean;
   children: ReactNode;
   onClose: () => void;
@@ -121,6 +123,9 @@ export function ProjectPopup({
         data-home-tour-dialog={withTour ? "" : undefined}
         className={`v1-app v1-project-ui v1-pm-dialog ${settings ? "v1-pm-settings" : "v1-pm-action"}`}
         showCloseButton={false}
+        finalFocus={
+          opener ? () => (opener.isConnected ? opener : undefined) : undefined
+        }
       >
         {settings ? (
           <DialogTitle className="sr-only">{title}</DialogTitle>

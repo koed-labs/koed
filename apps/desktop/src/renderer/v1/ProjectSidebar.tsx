@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -11,10 +12,6 @@ import { createPortal } from "react-dom";
 import {
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuPopup,
-  DropdownMenuItem,
   Collapsible,
   SidebarContent,
   SidebarGroup,
@@ -36,11 +33,7 @@ import {
   GitFork,
   MessageCircle,
   Pin,
-  PinOff,
   Search,
-  ArrowRight,
-  Ellipsis,
-  MessageSquareText,
   Plus,
   Settings2,
   X
@@ -63,7 +56,12 @@ import {
   type SidebarProjectReveal,
   type NavigationRoute
 } from "./project-sidebar-model.js";
-import { useSidebarPins } from "./use-sidebar-pins.js";
+import { SidebarPinsContext } from "./use-sidebar-pins.js";
+import {
+  ConversationActions,
+  type ConversationAction
+} from "./project-management/ConversationActions.js";
+import { ProjectActions } from "./project-management/ProjectActions.js";
 import type { HomeSidebarTourStep } from "./home/HomeSidebarTour.js";
 import { useConversationDrag } from "./project-management/use-conversation-drag.js";
 import "./project-management/project-management.css";
@@ -85,10 +83,10 @@ export type SidebarLive = {
 
 export type SidebarManagement = {
   onCreateProject: () => void;
-  onProjectSettings: (projectId?: string) => void;
+  onProjectSettings: (projectId?: string, opener?: HTMLElement) => void;
   onConversationAction: (
     row: SidebarConversation,
-    action: "move" | "membership" | "context"
+    action: ConversationAction
   ) => void;
   onDrop: (row: SidebarConversation, projectId: string) => Promise<unknown>;
   busy?: boolean;
@@ -103,54 +101,6 @@ function ConversationIcon({
     <span className={`v1-nav-client-mark ${client ?? ""}`} aria-hidden="true">
       {client ? <AiClientLogo id={client} /> : <MessageCircle />}
     </span>
-  );
-}
-
-function ProjectActions({
-  name,
-  settings,
-  settingsBusy,
-  pinned,
-  canPin,
-  onTogglePin
-}: {
-  name: string;
-  settings?: () => void;
-  settingsBusy?: boolean;
-  pinned: boolean;
-  canPin: boolean;
-  onTogglePin: () => void;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            className="v1-pm-row-menu"
-            aria-label={`Actions for Project ${name}`}
-          >
-            <Ellipsis />
-          </Button>
-        }
-      />
-      <DropdownMenuPopup
-        className="v1-app v1-project-ui v1-pm-menu"
-        align="start"
-      >
-        {settings && (
-          <DropdownMenuItem disabled={settingsBusy} onClick={settings}>
-            <Settings2 />
-            Project settings
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem disabled={!canPin} onClick={onTogglePin}>
-          {pinned ? <PinOff /> : <Pin />}
-          {pinned ? "Unpin Project" : "Pin Project"}
-        </DropdownMenuItem>
-      </DropdownMenuPopup>
-    </DropdownMenu>
   );
 }
 
@@ -195,7 +145,6 @@ function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
 export function ProjectSidebar({
   projects,
   route,
-  scopeKey,
   onSelect,
   searchRef,
   loading,
@@ -213,7 +162,6 @@ export function ProjectSidebar({
 }: {
   projects: readonly SidebarProject[];
   route: NavigationRoute;
-  scopeKey: string | null;
   onSelect: (route: NavigationRoute) => void;
   searchRef: RefObject<HTMLInputElement | null>;
   loading?: boolean;
@@ -239,7 +187,7 @@ export function ProjectSidebar({
   const [projectCount, setProjectCount] = useState(GROUPS_PER_PAGE);
   const [anchorCount, setAnchorCount] = useState(GROUPS_PER_PAGE);
   const [now, setNow] = useState(Date.now);
-  const { pins, toggle, ready, error: pinError } = useSidebarPins(scopeKey);
+  const { pins, error: pinError } = useContext(SidebarPinsContext);
   const drag = useConversationDrag(
     management?.busy
       ? undefined
@@ -274,7 +222,10 @@ export function ProjectSidebar({
       ? (route.originGroupId ?? route.projectId)
       : undefined;
   const primaryGroup =
-    matchingGroups.find((group) => group.id === originId) ?? matchingGroups[0];
+    route.kind === "project"
+      ? groups.find((group) => group.id === route.projectId)
+      : (matchingGroups.find((group) => group.id === originId) ??
+        matchingGroups[0]);
   const primaryGroupId = primaryGroup?.id;
   const primaryRowKey = primaryGroup?.conversations.find(selected)?.key;
   const primaryIsAnchor =
@@ -440,6 +391,17 @@ export function ProjectSidebar({
             (project.id === tourSourceId && row.key === tourSourceKey)
         );
     const remaining = project.conversations.length - shown.length;
+    const currentProject =
+      route.kind === "project" && route.projectId === project.id;
+    const name = (
+      <span>
+        {pins.includes(pinKey) && (
+          <Pin className="v1-nav-pin-mark" aria-label="Pinned" />
+        )}
+        {project.name}
+      </span>
+    );
+    const chevron = open ? <ChevronDown /> : <ChevronRight />;
     const tourDestination = project.id === tourDestinationId;
     return (
       <SidebarMenuItem
@@ -462,49 +424,64 @@ export function ProjectSidebar({
           <div
             className={`v1-pm-project-row ${project.managed ? "v1-pm-has-menu" : ""}`}
           >
-            <Collapsible.Trigger
-              render={<SidebarMenuButton className="v1-nav-project" />}
-              ref={tourDestination ? onTourAnchor : undefined}
-              data-home-tour-target={project.managed ? "project" : undefined}
-              data-home-tour-highlight={tourDestination ? true : undefined}
-            >
-              {open ? <ChevronDown /> : <ChevronRight />}
-              <span className="v1-nav-group-icon" aria-hidden="true">
-                {project.managed ? (
-                  <Pixelkin
-                    look={projectKinLook(
-                      project.id,
-                      project.kin,
-                      project.kinItems
-                    )}
-                    size={26}
-                    motion="still"
-                  />
-                ) : project.source === "git" ? (
-                  <GitFork />
-                ) : open ? (
-                  <FolderOpen />
-                ) : (
-                  <Folder />
-                )}
-              </span>
-              <span>
-                {pins.includes(pinKey) && (
-                  <Pin className="v1-nav-pin-mark" aria-label="Pinned" />
-                )}
-                {project.name}
-              </span>
-            </Collapsible.Trigger>
+            {project.managed ? (
+              <>
+                <Collapsible.Trigger
+                  className="v1-nav-project-disclosure"
+                  aria-label={`${open ? "Collapse" : "Expand"} ${project.name}`}
+                >
+                  {chevron}
+                </Collapsible.Trigger>
+                <SidebarMenuButton
+                  ref={tourDestination ? onTourAnchor : undefined}
+                  data-home-tour-target="project"
+                  data-home-tour-highlight={tourDestination || undefined}
+                  className="v1-nav-project v1-nav-project-link"
+                  aria-current={currentProject ? "page" : undefined}
+                  isActive={currentProject}
+                  onClick={() =>
+                    onSelect({ kind: "project", projectId: project.id })
+                  }
+                >
+                  <span className="v1-nav-group-icon" aria-hidden="true">
+                    <Pixelkin
+                      look={projectKinLook(
+                        project.id,
+                        project.kin,
+                        project.kinItems
+                      )}
+                      size={26}
+                      motion="still"
+                    />
+                  </span>
+                  {name}
+                </SidebarMenuButton>
+              </>
+            ) : (
+              <Collapsible.Trigger
+                render={<SidebarMenuButton className="v1-nav-project" />}
+              >
+                {chevron}
+                <span className="v1-nav-group-icon" aria-hidden="true">
+                  {project.source === "git" ? (
+                    <GitFork />
+                  ) : open ? (
+                    <FolderOpen />
+                  ) : (
+                    <Folder />
+                  )}
+                </span>
+                {name}
+              </Collapsible.Trigger>
+            )}
             {project.managed && (
               <ProjectActions
-                name={project.name}
+                project={project}
                 settings={
-                  management && (() => management.onProjectSettings(project.id))
+                  management &&
+                  ((opener) => management.onProjectSettings(project.id, opener))
                 }
                 settingsBusy={management?.busy}
-                pinned={pins.includes(pinKey)}
-                canPin={ready}
-                onTogglePin={() => toggle(pinKey, [pinKey])}
               />
             )}
           </div>
@@ -555,16 +532,12 @@ export function ProjectSidebar({
     const projectIds = new Set(
       row.aliases.flatMap((alias) => [...(memberships.get(alias) ?? [])])
     );
-    // "Move to Project" replaces a single named membership.
-    const moveSource = projectIds.size === 1 ? [...projectIds][0] : undefined;
     // A drag moves the row out of the Project it was dragged from, even when
     // the Conversation is in other Projects too; from an Anchor it only adds.
     const dragRow =
       row.sourceProjectId && projectIds.has(row.sourceProjectId)
         ? row
         : { ...row, sourceProjectId: undefined };
-    const canManage =
-      row.sessionId && !row.managementPending && !management?.busy;
     const dragging =
       drag.ghost?.groupId === groupId && drag.ghost.row.key === row.key;
     const marker = live?.marker(row) ?? null;
@@ -610,81 +583,22 @@ export function ProjectSidebar({
           </time>
         </SidebarMenuSubButton>
         {marker}
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="v1-pm-row-menu"
-                aria-label={`Actions for ${row.title}`}
-              >
-                <Ellipsis />
-              </Button>
-            }
-          />
-          <DropdownMenuPopup
-            className="v1-app v1-project-ui v1-pm-menu"
-            align="start"
-          >
-            {showPreview && (
-              <DropdownMenuItem
-                onClick={() => {
-                  const anchor = document.querySelector<HTMLButtonElement>(
-                    `[data-row-key=${JSON.stringify(`${groupId}:${row.key}`)}] .fk-row-live`
-                  );
-                  if (anchor) showPreview(anchor);
-                }}
-              >
-                <MessageSquareText />
-                Show captured context
-              </DropdownMenuItem>
-            )}
-            {management && (
-              <>
-                <DropdownMenuItem
-                  disabled={!canManage}
-                  onClick={() =>
-                    management.onConversationAction(row, "membership")
-                  }
-                >
-                  <Folder />
-                  Project memberships
-                </DropdownMenuItem>
-                {moveSource && (
-                  <DropdownMenuItem
-                    disabled={!canManage}
-                    onClick={() =>
-                      management.onConversationAction(
-                        { ...row, sourceProjectId: moveSource },
-                        "move"
-                      )
-                    }
-                  >
-                    <ArrowRight />
-                    Move to Project
-                  </DropdownMenuItem>
-                )}
-              </>
-            )}
-            <DropdownMenuItem
-              disabled={!ready}
-              onClick={() => toggle(row.key, row.aliases)}
-            >
-              {isPinned ? <PinOff /> : <Pin />}
-              {isPinned ? "Unpin" : "Pin"}
-            </DropdownMenuItem>
-            {management && (
-              <DropdownMenuItem
-                disabled={!canManage}
-                onClick={() => management.onConversationAction(row, "context")}
-              >
-                <Settings2 />
-                Correct source context
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuPopup>
-        </DropdownMenu>
+        <ConversationActions
+          row={row}
+          memberships={memberships}
+          busy={management?.busy}
+          onAction={management?.onConversationAction}
+          preview={
+            showPreview
+              ? (trigger) => {
+                  const marker = trigger
+                    .closest("[data-row-key]")
+                    ?.querySelector<HTMLButtonElement>(".fk-row-live");
+                  if (marker) showPreview(marker);
+                }
+              : undefined
+          }
+        />
       </SidebarMenuSubItem>
     );
   }

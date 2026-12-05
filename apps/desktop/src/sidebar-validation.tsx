@@ -211,8 +211,6 @@ export function SidebarValidation({
         projects={groups}
         route={navigation.route}
         scopeKey={scope}
-        title={current?.title}
-        projectName={current?.projectName}
         onSelect={navigation.navigate}
         onHome={() => navigation.navigate({ kind: "home" })}
         onSettings={() =>

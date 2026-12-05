@@ -475,6 +475,13 @@ label.v1-pm-choice-row:hover {
 .v1-pm-project-row {
   position: relative;
 }
+.v1-project-actions-trigger {
+  border: 0;
+  color: var(--v1-muted);
+}
+.v1-project-actions-trigger:hover {
+  color: var(--v1-fg);
+}
 .v1-pm-row-menu {
   position: absolute;
   right: 8px;
@@ -565,14 +572,62 @@ label.v1-pm-choice-row:hover {
   stroke-width: 1.5;
   color: var(--v1-muted);
 }
+.v1-conversation-header {
+  flex: none;
+  padding: 22px clamp(14px, 3vw, 28px) 8px;
+  background: radial-gradient(
+    ellipse at top left,
+    var(--v1-accent-soft),
+    transparent 64%
+  );
+}
+.v1-conversation-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+.v1-conversation-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  margin-inline-start: auto;
+}
+.v1-conversation-heading > .v1-conversation-client {
+  width: 68px;
+  height: 68px;
+}
+.v1-conversation-heading > .v1-conversation-client svg {
+  width: 42px;
+  height: 42px;
+}
+.v1-conversation-heading > .v1-conversation-client.pi svg {
+  /* Pi's mark has more padding inside the shared viewBox. */
+  width: 68px;
+  height: 68px;
+}
+.v1-conversation-title {
+  min-width: 0;
+}
+.v1-conversation-header h1 {
+  margin: 0;
+  color: var(--v1-fg);
+  font-size: clamp(22px, 2.5vw, 34px);
+  font-weight: 650;
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .v1-pm-tags {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 0 20px 12px;
-  border-bottom: 1px solid var(--v1-hairline);
-  flex: none;
+  margin-top: 8px;
 }
 .v1-pm-tags > button {
   display: inline-flex;
@@ -590,7 +645,7 @@ label.v1-pm-choice-row:hover {
 }
 .v1-pm-tags [data-slot="badge"] {
   border-color: var(--v1-hairline);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
   font-weight: 400;
   gap: 5px;

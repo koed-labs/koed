@@ -1,5 +1,6 @@
 import type { RuntimeLifecycleObservation } from "@koed-labs/server";
 import {
+  conversationSummaryStateSchema,
   fetchBoundedJson,
   floatingKinActivitySchema,
   floatingKinPreviewSchema,
@@ -26,6 +27,14 @@ const summaryTimeoutMs = 35_000;
 const maxResponseBytes = 256 * 1024;
 const launchWaitMs = 60_000;
 const registrationWaitAfterResumeMs = 12_000;
+type PageSummaryTarget = { sessionId: string } | { projectId: string };
+type PageSummaryReadRoute =
+  | "summary/conversation/read"
+  | "summary/project/read";
+type SummaryRunRoute =
+  | "summary"
+  | "summary/conversation/refresh"
+  | "summary/project/refresh";
 
 export function createFloatingKinLaunchState(now = Date.now) {
   let deadline = now() + launchWaitMs;
@@ -56,13 +65,11 @@ export const createFloatingKinRuntime = ({
     route:
       | "activity"
       | "preview"
-      | "summary"
       | "summary/latest"
-      | "summary/open",
-    body?:
-      | FloatingKinPreviewRequest
-      | FloatingKinSummaryRequest
-      | KinSummaryTarget,
+      | "summary/open"
+      | PageSummaryReadRoute
+      | SummaryRunRoute,
+    body?: FloatingKinSummaryRequest | KinSummaryTarget | PageSummaryTarget,
     signal?: AbortSignal
   ) => {
     signal?.throwIfAborted();
@@ -88,15 +95,18 @@ export const createFloatingKinRuntime = ({
         ...(body ? { body: JSON.stringify(body) } : {})
       },
       {
-        timeoutMs: route === "summary" ? summaryTimeoutMs : activityTimeoutMs,
+        timeoutMs:
+          route === "summary" || route.endsWith("/refresh")
+            ? summaryTimeoutMs
+            : activityTimeoutMs,
         maxBytes: maxResponseBytes
       }
     );
   };
 
   const readContext = async (
-    route: "preview" | "summary/latest" | "summary/open",
-    target: FloatingKinPreviewRequest | KinSummaryTarget,
+    route: "preview" | "summary/latest" | "summary/open" | PageSummaryReadRoute,
+    target: KinSummaryTarget | PageSummaryTarget,
     signal: AbortSignal
   ): Promise<unknown> => {
     try {
@@ -110,6 +120,38 @@ export const createFloatingKinRuntime = ({
     } catch {
       return null;
     }
+  };
+
+  const runSummary = async (
+    route: SummaryRunRoute,
+    input: FloatingKinSummaryRequest | PageSummaryTarget,
+    signal: AbortSignal
+  ): Promise<FloatingKinSummary> => {
+    try {
+      signal.throwIfAborted();
+      if (lifecycle() !== "running") return { status: "unavailable" };
+      const key = accountKey();
+      const { response, payload } = await request(route, input, signal);
+      signal.throwIfAborted();
+      if (response.ok && lifecycle() === "running" && accountKey() === key)
+        return floatingKinSummarySchema.parse(payload);
+    } catch (error) {
+      if (signal.aborted) return { status: "cancelled" };
+      if (error instanceof RemoteRequestTimeoutError)
+        return { status: "timed_out" };
+    }
+    return { status: "unavailable" };
+  };
+
+  const readPageSummary = async (
+    route: PageSummaryReadRoute,
+    target: PageSummaryTarget,
+    signal: AbortSignal
+  ) => {
+    const result = conversationSummaryStateSchema
+      .nullable()
+      .safeParse(await readContext(route, target, signal));
+    return result.success ? result.data : null;
   };
 
   return {
@@ -139,6 +181,22 @@ export const createFloatingKinRuntime = ({
         await readContext("summary/open", target, signal)
       );
       return result.success ? result.data : null;
+    },
+    readConversationSummary(sessionId: string, signal: AbortSignal) {
+      return readPageSummary(
+        "summary/conversation/read",
+        { sessionId },
+        signal
+      );
+    },
+    refreshConversationSummary(sessionId: string, signal: AbortSignal) {
+      return runSummary("summary/conversation/refresh", { sessionId }, signal);
+    },
+    readProjectSummary(projectId: string, signal: AbortSignal) {
+      return readPageSummary("summary/project/read", { projectId }, signal);
+    },
+    refreshProjectSummary(projectId: string, signal: AbortSignal) {
+      return runSummary("summary/project/refresh", { projectId }, signal);
     },
     async activity(signal?: AbortSignal): Promise<FloatingKinActivityState> {
       try {
@@ -172,24 +230,8 @@ export const createFloatingKinRuntime = ({
       }
       return { state: "unavailable" };
     },
-    async summarize(
-      input: FloatingKinSummaryRequest,
-      signal: AbortSignal
-    ): Promise<FloatingKinSummary> {
-      try {
-        signal.throwIfAborted();
-        if (lifecycle() !== "running") return { status: "unavailable" };
-        const key = accountKey();
-        const { response, payload } = await request("summary", input, signal);
-        signal.throwIfAborted();
-        if (response.ok && lifecycle() === "running" && accountKey() === key)
-          return floatingKinSummarySchema.parse(payload);
-      } catch (error) {
-        if (signal.aborted) return { status: "cancelled" };
-        if (error instanceof RemoteRequestTimeoutError)
-          return { status: "timed_out" };
-      }
-      return { status: "unavailable" };
+    summarize(input: FloatingKinSummaryRequest, signal: AbortSignal) {
+      return runSummary("summary", input, signal);
     }
   };
 };

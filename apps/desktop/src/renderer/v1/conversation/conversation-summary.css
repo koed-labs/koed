@@ -1,0 +1,112 @@
+.v1-conversation-summary {
+  --v1-summary-accent: var(--v1-heat-2, light-dark(#14946f, #4fd1a5));
+  min-width: 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--v1-border);
+  border-radius: 0.55rem;
+  color: var(--v1-fg);
+}
+
+.v1-conversation-summary:not(.is-row) {
+  border-top: 2px solid
+    color-mix(in srgb, var(--v1-summary-accent) 55%, var(--v1-border));
+  background: color-mix(in srgb, var(--v1-field) 95%, var(--v1-summary-accent));
+}
+
+.v1-conversation-summary.is-conversation {
+  flex: none;
+  margin: 0.35rem clamp(14px, 3vw, 28px);
+}
+
+.v1-conversation-summary.is-row {
+  margin-top: 0.4rem;
+  border-width: 0 0 0 2px;
+  border-radius: 0;
+  padding: 0.1rem 0.5rem;
+}
+
+.v1-conversation-summary.is-project {
+  --v1-summary-accent: var(--v1-project-kin, var(--v1-heat-2));
+  padding: 0.65rem 1.1rem 0.9rem;
+}
+
+.v1-conversation-summary-heading {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.v1-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.v1-conversation-summary-heading :is(h2, h4) {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.v1-conversation-summary.is-project h2 {
+  font-size: 1rem;
+}
+
+.v1-conversation-summary.is-row h4 {
+  font-size: 0.8rem;
+}
+
+.v1-app .v1-summary-action,
+.fk-body .v1-summary-action {
+  border-color: transparent;
+  background: transparent;
+  color: var(--v1-muted);
+}
+
+.v1-app .v1-summary-action:hover:not(:disabled),
+.fk-body .v1-summary-action:hover:not(:disabled) {
+  background: var(--v1-surface);
+  color: var(--v1-fg);
+}
+
+.v1-conversation-summary .v1-summary-overview {
+  margin: 0.25rem 0;
+  max-width: 75ch;
+  overflow-wrap: anywhere;
+  font-size: 0.925rem;
+  line-height: 1.5;
+}
+
+.v1-conversation-summary .v1-summary-priorities-heading {
+  margin: 0.55rem 0 0.1rem;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.v1-summary-refresh-tooltip {
+  display: inline-flex;
+  border-radius: var(--radius);
+}
+
+.v1-summary-refresh-tooltip > button:disabled {
+  pointer-events: none;
+}
+
+.v1-conversation-summary .v1-conversation-summary-bullets {
+  max-height: 10rem;
+  margin: 0.15rem 0 0.25rem;
+  padding-inline-start: 1rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  list-style: disc;
+  font-size: 0.8125rem;
+}
+
+.v1-conversation-summary .v1-summary-status {
+  margin: 0;
+  color: var(--v1-muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}

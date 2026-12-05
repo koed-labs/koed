@@ -16,12 +16,14 @@ import {
 import http from "node:http";
 import path from "node:path";
 import {
+  conversationSummaryRequestSchema,
   floatingKinPreviewRequestSchema,
   floatingKinSummaryRequestSchema,
   floatingKinSummaryTargetSchema,
   type FloatingKinSummaryLatest,
   isLoopbackHostname,
   personalDesktopAskSubmitInputSchema,
+  projectPageSummaryRequestSchema,
   watchKoedLocalWork
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -93,7 +95,7 @@ import {
   BlockingAnswerAdmission
 } from "./answer-admission.js";
 import { MemoryToolExecutor } from "./memory-tool-executor.js";
-import { summarizeFloatingKin } from "./floating-kin.js";
+import { readPageSummary, summarizeFloatingKin } from "./floating-kin.js";
 import { FloatingKinHistory } from "./floating-kin-history.js";
 import {
   MemoryAnswerTaskScheduler,
@@ -964,6 +966,19 @@ export const startLocalAiRuntime = async ({
     answerAdmission,
     authorization
   );
+  const conversationSummaryHistory = new FloatingKinHistory(
+    apiClient,
+    answerAdmission,
+    authorization,
+    24 * 60 * 60_000
+  );
+  const projectSummaryHistory = new FloatingKinHistory(
+    apiClient,
+    answerAdmission,
+    authorization,
+    24 * 60 * 60_000
+  );
+  const pendingPageSummaries = new Set<string>();
 
   const server = http.createServer((request, response) => {
     void (async () => {
@@ -1107,6 +1122,64 @@ export const startLocalAiRuntime = async ({
             floatingKinHistory
           );
           if (!requestAbort.signal.aborted) json(response, 200, summary);
+          return;
+        }
+        const pageSummaryPath =
+          /^\/v1\/desktop\/floating-kin\/summary\/(conversation|project)\/(read|refresh)$/u.exec(
+            requestUrl.pathname
+          );
+        if (request.method === "POST" && pageSummaryPath) {
+          const body = await readJsonBody(request);
+          const input =
+            pageSummaryPath[1] === "project"
+              ? {
+                  action: "project" as const,
+                  ...projectPageSummaryRequestSchema.parse(body)
+                }
+              : {
+                  action: "conversation" as const,
+                  ...conversationSummaryRequestSchema.parse(body)
+                };
+          const history =
+            input.action === "project"
+              ? projectSummaryHistory
+              : conversationSummaryHistory;
+          if (pageSummaryPath[2] === "read") {
+            const state = await readPageSummary(
+              apiClient,
+              environment,
+              input,
+              authorization,
+              requestAbort.signal,
+              history
+            );
+            if (!requestAbort.signal.aborted) json(response, 200, state);
+            return;
+          }
+          const key =
+            input.action === "project"
+              ? `project:${input.projectId}`
+              : `conversation:${input.sessionId}`;
+          if (pendingPageSummaries.has(key)) {
+            json(response, 200, { status: "busy" });
+            return;
+          }
+          pendingPageSummaries.add(key);
+          try {
+            const summary = await summarizeFloatingKin(
+              apiClient,
+              answerAdmission,
+              environment,
+              input,
+              authorization,
+              requestAbort.signal,
+              history,
+              { page: true }
+            );
+            if (!requestAbort.signal.aborted) json(response, 200, summary);
+          } finally {
+            pendingPageSummaries.delete(key);
+          }
           return;
         }
         if (
@@ -1320,6 +1393,8 @@ export const startLocalAiRuntime = async ({
         closed = true;
         removeOwnedRegistration(registrationPath);
         floatingKinHistory.close();
+        conversationSummaryHistory.close();
+        projectSummaryHistory.close();
         for (const controller of activeRequests) {
           controller.abort(new Error("Koed local AI runtime is shutting down"));
         }
@@ -1334,6 +1409,8 @@ export const startLocalAiRuntime = async ({
     };
   } catch (error) {
     floatingKinHistory.close();
+    conversationSummaryHistory.close();
+    projectSummaryHistory.close();
     if (server.listening) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

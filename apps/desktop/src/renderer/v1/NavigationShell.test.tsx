@@ -99,7 +99,7 @@ describe("Projects and Anchors sidebar resizing", () => {
     await pointer(handle, "pointerup", 460);
 
     const toggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle navigation"]'
+      'button[aria-label="Toggle sidebar"]'
     )!;
     await act(async () => toggle.click());
     expect(resizeHandle()).toBeNull();

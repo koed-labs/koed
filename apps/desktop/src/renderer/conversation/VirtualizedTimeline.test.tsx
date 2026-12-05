@@ -24,6 +24,7 @@ const deferredPage = () => {
 
 type MockListProps = {
   data: Event[];
+  initialScrollAtEnd?: boolean;
   maintainVisibleContentPosition: unknown;
   onEndReached?: () => void;
   onScroll?: () => void;
@@ -42,15 +43,27 @@ type MockListProps = {
 };
 
 const listMock = vi.hoisted(() => ({
-  getState: vi.fn(() => ({
-    contentLength: 1_000,
-    isAtEnd: true,
-    isStartReached: false,
-    scroll: 600,
-    scrollLength: 500
-  })),
+  getState: vi.fn(
+    () =>
+      ({
+        contentLength: 1_000,
+        isAtEnd: true,
+        isAtStart: false,
+        isStartReached: false,
+        scroll: 600,
+        scrollLength: 500
+      }) as {
+        contentLength: number;
+        isAtEnd: boolean;
+        isAtStart?: boolean;
+        isStartReached: boolean;
+        scroll: number;
+        scrollLength: number;
+      }
+  ),
   props: null as MockListProps | null,
-  scrollToEnd: vi.fn(() => Promise.resolve())
+  scrollToEnd: vi.fn(() => Promise.resolve()),
+  scrollToOffset: vi.fn(() => Promise.resolve())
 }));
 
 vi.mock("@legendapp/list/react", async () => {
@@ -63,7 +76,8 @@ vi.mock("@legendapp/list/react", async () => {
       listMock.props = props;
       React.useImperativeHandle(ref, () => ({
         getState: listMock.getState,
-        scrollToEnd: listMock.scrollToEnd
+        scrollToEnd: listMock.scrollToEnd,
+        scrollToOffset: listMock.scrollToOffset
       }));
       return React.createElement(
         "div",
@@ -94,6 +108,7 @@ describe("VirtualizedTimeline compatibility callbacks", () => {
     root = createRoot(container);
     listMock.props = null;
     listMock.scrollToEnd.mockClear();
+    listMock.scrollToOffset.mockClear();
     listMock.getState.mockReturnValue({
       contentLength: 1_000,
       isAtEnd: true,
@@ -125,8 +140,10 @@ describe("VirtualizedTimeline compatibility callbacks", () => {
     controllerRef?: Ref<VirtualizedTimelineHandle>;
     events?: Event[];
     hasOlderEvents?: boolean;
+    newestFirst?: boolean;
     olderPageKey?: string;
     onAtEndChange?: (atEnd: boolean) => void;
+    onAtLatestChange?: (atLatest: boolean) => void;
     onLoadOlder?: () => Promise<void> | void;
     onLoadingOlderChange?: (loading: boolean) => void;
     onPageLoadError?: (error: unknown, direction: "newer" | "older") => void;
@@ -222,6 +239,57 @@ describe("VirtualizedTimeline compatibility callbacks", () => {
       events: [event("e1"), event("e2"), event("e3"), event("e4")]
     });
     expect(listMock.scrollToEnd).toHaveBeenCalled();
+  });
+
+  it("pins newest-first timelines at the top and loads older pages at the bottom", async () => {
+    const controllerRef = createRef<VirtualizedTimelineHandle>();
+    const onLoadOlder = vi.fn();
+    const onAtLatestChange = vi.fn();
+    listMock.getState.mockReturnValue({
+      contentLength: 2100,
+      scrollLength: 500,
+      isAtEnd: false,
+      isAtStart: true,
+      isStartReached: true,
+      scroll: 0
+    });
+    await renderTimeline({
+      newestFirst: true,
+      controllerRef,
+      onLoadOlder,
+      onAtLatestChange
+    });
+    expect(listMock.props?.initialScrollAtEnd).toBe(false);
+    expect(listMock.scrollToOffset).toHaveBeenCalledWith({
+      offset: 0,
+      animated: false
+    });
+    await act(async () => {
+      listMock.props?.onScroll?.();
+      listMock.props?.onStartReached?.();
+    });
+    expect(onAtLatestChange).toHaveBeenLastCalledWith(true);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+    listMock.getState.mockReturnValue({
+      contentLength: 2100,
+      scrollLength: 500,
+      isAtEnd: false,
+      isAtStart: false,
+      isStartReached: false,
+      scroll: 1400
+    });
+    await act(async () => {
+      listMock.props?.onScroll?.();
+      listMock.props?.onEndReached?.();
+    });
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    expect(onAtLatestChange).toHaveBeenLastCalledWith(false);
+    listMock.scrollToOffset.mockClear();
+    act(() => controllerRef.current?.scrollToLatest());
+    expect(listMock.scrollToOffset).toHaveBeenCalledWith({
+      offset: 0,
+      animated: false
+    });
   });
 
   it("captures synchronous page failures and prevents duplicate loads", async () => {

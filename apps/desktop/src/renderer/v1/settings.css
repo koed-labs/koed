@@ -154,7 +154,9 @@
     font-weight: 540;
   }
   .row-copy p,
-  .row-copy small {
+  .row-copy small,
+  .v1-summary-ingredients,
+  .v1-summary-details p {
     display: block;
     margin: 2px 0 0;
     font-size: 12px;
@@ -169,6 +171,48 @@
   }
   .setting-row > [data-slot="switch"] {
     flex: none;
+  }
+  .v1-summary-cadence {
+    flex: none;
+    width: auto;
+  }
+  .v1-summary-ingredients {
+    list-style: disc;
+    padding-inline-start: 17px;
+  }
+  .v1-summary-disclosure > summary {
+    cursor: pointer;
+    list-style: none;
+  }
+  .v1-summary-disclosure > summary::-webkit-details-marker {
+    display: none;
+  }
+  .v1-summary-disclosure > summary:hover {
+    background: var(--v1-surface-hover);
+  }
+  .v1-summary-disclosure > summary:focus-visible {
+    outline-offset: -2px;
+  }
+  .v1-summary-disclosure > summary > svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .v1-summary-disclosure[open] > summary > svg {
+    transform: rotate(90deg);
+  }
+  .v1-summary-details {
+    display: grid;
+    gap: 10px;
+    padding: 0 15px 11px;
+  }
+  .v1-summary-details strong {
+    font-size: 12px;
+    font-weight: 540;
+  }
+  .v1-summary-details p {
+    white-space: pre-wrap;
   }
   .setting-row [data-slot="switch"][data-checked] {
     --primary: var(--v1-accent);
@@ -578,8 +622,16 @@
       gap: 8px;
     }
     .row-copy p,
-    .row-copy small {
+    .row-copy small,
+    .v1-summary-ingredients,
+    .v1-summary-details p {
       font-size: 11px;
+    }
+    .v1-summary-details {
+      padding: 0 10px 10px;
+    }
+    .client-row {
+      flex-wrap: wrap;
     }
     .client-row [data-slot="badge"] {
       font-size: 10px;

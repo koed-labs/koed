@@ -183,9 +183,9 @@ export async function validateSidebarTour({
   await waitFor(tipAligned("right"), "the aligned tip while resizing");
   await mouse("mouseUp", end);
   assert.equal(await width(), initialWidth + 88);
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   await waitFor(tipAligned("bottom"), "the tip beneath the navigation toggle");
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   assert.equal(await width(), initialWidth + 88);
   await waitFor(tipAligned("right"), "the aligned tip after reopening");
 
@@ -221,7 +221,7 @@ export async function validateSidebarTour({
   );
   await checkActions(["Skip tour", "Back", "Next"]);
   await capture("sidebar-tour-manage-projects");
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   await waitFor(
     tipAligned("bottom", "navigation"),
     "the Projects tip with the sidebar closed"
@@ -230,7 +230,7 @@ export async function validateSidebarTour({
     await evaluate(`!!document.querySelector('[data-home-tour-highlight]')`),
     false
   );
-  await pointerClick('[aria-label="Toggle navigation"]');
+  await pointerClick('[aria-label="Toggle sidebar"]');
   await waitFor(
     tipAligned("right", "projects"),
     "the Projects tip after reopening the sidebar"
@@ -483,7 +483,7 @@ export async function validateSidebarTour({
     "the confirmed drop"
   );
   await waitFor(
-    `document.querySelector('${destination} .v1-nav-project')?.getAttribute('aria-expanded') === 'true' &&
+    `document.querySelector('${destination} .v1-nav-project-disclosure')?.getAttribute('aria-expanded') === 'true' &&
       [...document.querySelectorAll('${destination} .v1-nav-conversation')].some(row => row.textContent.includes(${JSON.stringify(title)}))`,
     "the destination opening and showing the Conversation while inventory is paused"
   );
@@ -535,7 +535,7 @@ export async function validateSidebarTour({
     "tour completion to be saved"
   );
   await waitFor(
-    "document.querySelector('.v1-navigation-title')?.textContent.trim() === 'Home' && !document.querySelector('[data-home-tour]')",
+    "!!document.querySelector('.v1-home[data-mood=projects]') && !document.querySelector('[data-home-tour]')",
     "Finish to return to Home and close the tour"
   );
   await window.loadFile(page, { query: { projects: "1" } });
