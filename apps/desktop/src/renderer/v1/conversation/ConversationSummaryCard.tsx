@@ -1,5 +1,5 @@
 import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "@koed-labs/ui";
-import { RefreshCw, Settings } from "lucide-react";
+import { RefreshCw, Settings, X } from "lucide-react";
 import {
   useConversationSummary,
   type ConversationSummaryCards
@@ -43,13 +43,19 @@ export function ConversationSummaryCard({
   projectId,
   visible = true,
   autoRefresh = true,
+  onCancel,
   variant = "conversation"
 }: {
   cards: ConversationSummaryCards;
   visible?: boolean;
   autoRefresh?: boolean;
+  onCancel?: () => void;
 } & (
-  | { sessionId: string; projectId?: never; variant?: "conversation" | "row" }
+  | {
+      sessionId: string;
+      projectId?: never;
+      variant?: "conversation" | "row" | "popover";
+    }
   | { sessionId?: never; projectId: string; variant: "project" }
 )) {
   const project = variant === "project";
@@ -70,6 +76,7 @@ export function ConversationSummaryCard({
     ? summaryLines(summary.inferred, sourceIds).slice(0, 2 - captured.length)
     : [];
   const Heading = variant === "row" ? "h4" : "h2";
+  const popover = variant === "popover";
   const action = summary ? "Refresh summary" : "Generate summary";
   const canRefresh = Boolean(
     !pending && (data?.hasNewEvidence || data?.hasModelChanged)
@@ -128,7 +135,28 @@ export function ConversationSummaryCard({
       <div className="v1-conversation-summary-heading">
         <div className="v1-summary-title">
           <Heading>Summary</Heading>
-          {upToDate ? (
+          {pending && onCancel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="v1-summary-action"
+              title="Cancel summary"
+              aria-label="Cancel summary"
+              onClick={onCancel}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          ) : upToDate && popover ? (
+            <span
+              className="v1-summary-refresh-tooltip"
+              tabIndex={0}
+              title="Summary is up to date"
+              aria-label="Summary is up to date"
+            >
+              {refreshButton}
+            </span>
+          ) : upToDate ? (
             <Tooltip>
               <TooltipTrigger
                 render={

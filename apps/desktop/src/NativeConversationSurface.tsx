@@ -8,7 +8,10 @@ import {
 } from "./renderer/markdown/SecureMarkdown.js";
 import { SourceDiff } from "./renderer/conversation/SourceDiff.js";
 import { VirtualizedTimeline } from "./renderer/conversation/VirtualizedTimeline.js";
-import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
+import type {
+  PersonalDesktopConversationRecall,
+  PersonalDesktopConversationRecallData
+} from "@koed-labs/shared/personal-desktop";
 import {
   Fragment,
   memo,
@@ -76,6 +79,11 @@ export type NativeConversationSurfaceProps =
       newestFirst?: boolean;
       recall?: PersonalDesktopConversationRecall | null;
       recallIndexAvailable?: boolean;
+      transcriptCoverage?: ReadonlyMap<string, boolean>;
+      loadTranscriptRecall?: (
+        transcriptIds: string[]
+      ) => Promise<PersonalDesktopConversationRecallData>;
+      transcriptRecallRevision?: string;
       onLoadOlder: () => Promise<void> | void;
       onRetry: () => Promise<void> | void;
     });

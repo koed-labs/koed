@@ -125,6 +125,21 @@ const summaryRequests = (runtime: FloatingKinRuntime) => {
         (signal) => runtime.reopen(input.data, signal),
         null
       );
+    },
+    refreshConversation(sessionId: string, visible: () => boolean) {
+      const refresh = runtime.refreshConversationSummary;
+      if (!visible() || !refresh) return { status: "unavailable" as const };
+      if (pending) return { status: "busy" as const };
+      return run<FloatingKinSummary>(
+        async (signal) => {
+          const preview = await runtime.preview({ sessionId }, signal);
+          if (!preview || signal.aborted || !visible())
+            return { status: "unavailable" };
+          const result = await refresh(sessionId, signal);
+          return visible() ? result : { status: "cancelled" };
+        },
+        { status: "cancelled" }
+      );
     }
   };
 };
@@ -187,6 +202,7 @@ export const registerFloatingKinIpc = ({
   completeExit,
   openDesktop,
   openAiModels,
+  openSummarySettings,
   openConversation,
   interactive,
   resize,
@@ -203,6 +219,7 @@ export const registerFloatingKinIpc = ({
   completeExit: (revision: number) => void;
   openDesktop: () => void;
   openAiModels: () => void;
+  openSummarySettings?: () => void;
   openConversation: (sessionId: string) => void;
   interactive: (value: boolean) => void;
   resize: (size: FloatingKinSize) => void;
@@ -305,6 +322,15 @@ export const registerFloatingKinIpc = ({
       return null;
     return inApp ? desktopRequests : overlayRequests;
   };
+  const visibleOn = (requests: typeof desktopRequests, revision: unknown) => {
+    const state = presentation();
+    if (state.revision !== revision) return false;
+    return requests === desktopRequests
+      ? state.placement === "sidebar" &&
+          !state.sidebarPending &&
+          Boolean(desktop?.isShellVisible())
+      : state.placement === "desktop" && overlayVisible();
+  };
   ipcMain.handle(channels.mainWindowFocused, (event) => {
     assertTrusted(event);
     return mainWindowFocused();
@@ -329,19 +355,50 @@ export const registerFloatingKinIpc = ({
     (event, value: unknown, revision: unknown) => {
       const requests = requestsFor(event, revision);
       if (!requests) return null;
-      const visible = () => {
-        const state = presentation();
-        if (state.revision !== revision) return false;
-        return requests === desktopRequests
-          ? state.placement === "sidebar" &&
-              !state.sidebarPending &&
-              desktop?.isShellVisible()
-          : state.placement === "desktop" && overlayVisible();
-      };
+      const visible = () => visibleOn(requests, revision);
       if (!visible()) return null;
       return requests.preview
         .run(value)
         .then((result) => (visible() ? result : null));
+    }
+  );
+  ipcMain.handle(
+    channels.readRecentConversationSummary,
+    (event, id: unknown, revision: unknown) => {
+      const requests = requestsFor(event, revision);
+      const read = runtime.readConversationSummary;
+      const input = conversationSummaryRequestSchema.safeParse({
+        sessionId: id
+      });
+      if (
+        !requests ||
+        !input.success ||
+        !read ||
+        !visibleOn(requests, revision)
+      )
+        return null;
+      const signal = AbortSignal.timeout(6000);
+      // The same recent-capture check used by the preview limits the popup's access.
+      const visible = () => !signal.aborted && visibleOn(requests, revision);
+      return runtime.preview(input.data, signal).then(async (preview) => {
+        if (!preview || !visible()) return null;
+        const result = await read(input.data.sessionId, signal);
+        return visible() ? result : null;
+      });
+    }
+  );
+  ipcMain.handle(
+    channels.refreshRecentConversationSummary,
+    (event, id: unknown, revision: unknown) => {
+      const requests = requestsFor(event, revision);
+      const input = conversationSummaryRequestSchema.safeParse({
+        sessionId: id
+      });
+      return requests && input.success
+        ? requests.summaries.refreshConversation(input.data.sessionId, () =>
+            visibleOn(requests, revision)
+          )
+        : { status: "unavailable" };
     }
   );
   ipcMain.handle(
@@ -377,6 +434,7 @@ export const registerFloatingKinIpc = ({
     if (desktopTrusted(event) && typeof value === "boolean") {
       if (!value) {
         desktopRequests.preview.cancel();
+        desktopRequests.summaries.cancel();
         cancelPageSummaryRefreshes();
       }
       desktop?.setShellVisible(value);
@@ -401,6 +459,12 @@ export const registerFloatingKinIpc = ({
     if (!trusted(event)) return;
     const { placement, revision } = presentation();
     if (placement === "desktop" && value === revision) openAiModels();
+  });
+  ipcMain.on(channels.openSummarySettings, (event, value: unknown) => {
+    if (!trusted(event)) return;
+    const { placement, revision } = presentation();
+    if (placement === "desktop" && value === revision && overlayVisible())
+      openSummarySettings?.();
   });
   ipcMain.on(
     channels.openConversation,

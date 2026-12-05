@@ -235,6 +235,10 @@ describe("conversation inspector presentation", () => {
     );
     expect(response?.querySelector('[data-slot="message-header"]')).toBeNull();
     expect(response?.textContent).not.toContain("Claude Code");
+    expect(response?.querySelector(".v1-conversation-time")).not.toBeNull();
+    expect(
+      container.querySelector(".v1-conversation-timeline-time")
+    ).toBeNull();
     await click('[aria-label="Copy response"]');
     expect(adapters.writeClipboard).toHaveBeenCalledWith(
       "  Keep this whitespace.\n"
@@ -248,6 +252,7 @@ describe("conversation inspector presentation", () => {
       sessionId: "session",
       captureCount: 2,
       searchableCaptureCount: 1,
+      pendingRecall: { count: 1, position: "recent" },
       lcmCaptureCount: 1,
       latestCapture: {
         id: "recent",
@@ -287,8 +292,15 @@ describe("conversation inspector presentation", () => {
       recall,
       recallIndexAvailable: true
     });
-    expect(container.textContent).toContain("Conversation timeline");
-    expect(container.textContent).toContain("Newest first");
+    const heading = container.querySelector(
+      ".v1-conversation-timeline-heading"
+    );
+    expect(heading?.querySelector("h2.sr-only")?.textContent).toBe(
+      "Conversation timeline"
+    );
+    expect(
+      heading?.querySelector(".v1-conversation-timeline-order")?.textContent
+    ).toBe("Newest first");
     expect(container.textContent).not.toContain("Memory Events");
     expect(container.textContent).not.toContain("LCM Summaries");
     expect(container.textContent).not.toContain("Evidence text");
@@ -300,26 +312,46 @@ describe("conversation inspector presentation", () => {
     expect(captures).toHaveLength(2);
     expect(captures[0]?.textContent).toContain("New capture");
     expect(captures[1]?.textContent).toContain("Indexed response");
-    expect(container.textContent).toContain(
-      "1 of 2 captured messages searchable"
+    const status = () =>
+      container.querySelector(
+        ".v1-conversation-timeline-heading .v1-conversation-recall-status"
+      );
+    expect(status()?.textContent).toBe(
+      "1 recent message being prepared for Recall"
     );
-    expect(container.querySelectorAll("[data-coverage]")).toHaveLength(2);
+    expect(
+      status()?.querySelector('button[aria-label="Recall coverage details"]')
+    ).not.toBeNull();
     await act(async () => timelineMock.onAtLatestChange?.(false));
     await click(".v1-conversation-latest");
     expect(timelineMock.scrollToLatest).toHaveBeenCalledOnce();
-    await render(events, {
-      newestFirst: true,
-      recall: { ...recall, searchableCaptureCount: 2 },
-      recallIndexAvailable: true
-    });
-    const coverage = container.querySelector(".v1-conversation-coverage-bar");
-    expect(container.textContent).toContain(
-      "2 of 2 captured messages searchable"
-    );
-    expect(coverage?.children).toHaveLength(1);
-    expect(coverage?.firstElementChild?.getAttribute("data-coverage")).toBe(
-      "searchable"
-    );
+    const cases = [
+      [
+        { ...recall, pendingRecall: { count: 1, position: "earlier" } },
+        "1 earlier message being prepared for Recall"
+      ],
+      [
+        { ...recall, pendingRecall: { count: 1, position: "mixed" } },
+        "1 message being prepared for Recall"
+      ],
+      [
+        { ...recall, pendingRecall: undefined },
+        "1 captured message unavailable for Recall"
+      ],
+      [
+        { ...recall, searchableCaptureCount: 2, pendingRecall: undefined },
+        "All captured messages available for Recall"
+      ]
+    ] satisfies Array<[PersonalDesktopConversationRecall, string]>;
+    for (const [coverage, label] of cases) {
+      await render(events, {
+        newestFirst: true,
+        recall: coverage,
+        recallIndexAvailable: true
+      });
+      expect(status()?.textContent).toBe(label);
+    }
+    expect(status()?.getAttribute("data-tone")).toBe("ready");
   });
 
   it("keeps the transcript readable when Recall coverage cannot be checked", async () => {
@@ -348,10 +380,95 @@ describe("conversation inspector presentation", () => {
       recallIndexAvailable: false,
       recall
     });
-    expect(container.textContent).toContain("Recall readiness unavailable");
+    expect(
+      container.querySelector(".v1-conversation-recall-status")?.textContent
+    ).toBe("Recall unavailable");
+    expect(
+      container.querySelector('button[aria-label="Recall coverage details"]')
+    ).toBeNull();
     expect(container.textContent).toContain("Recorded answer");
     expect(container.textContent).not.toContain("Evidence text");
     expect(container.querySelector(".v1-conversation-coverage-bar")).toBeNull();
+  });
+
+  it("dates the newest-first transcript and marks only messages with known Recall coverage", async () => {
+    const stamps = [1600, 1039, 1040, 1041, 1042, 1043].map((time, index) =>
+      new Date(
+        2026,
+        11,
+        index === 0 ? 3 : 4,
+        Math.floor(time / 100),
+        time % 100
+      ).toISOString()
+    );
+    const tool = (id: string, timestamp: string) =>
+      event(id, {
+        actor: "tool",
+        timestamp,
+        presentation: {
+          mode: "expanded",
+          renderer: "tool_result",
+          policyKey: null,
+          policyRevision: 0,
+          reason: "test"
+        }
+      });
+    await render(
+      [
+        event("indexed", { timestamp: stamps[0] }),
+        tool("older-tool", stamps[1]!),
+        tool("newer-tool", stamps[2]!),
+        event("unknown", { timestamp: stamps[3] }),
+        event("live", { timestamp: stamps[4], responseStreaming: true }),
+        event("captured", { actor: "user", timestamp: stamps[5] })
+      ],
+      {
+        newestFirst: true,
+        transcriptCoverage: new Map([
+          ["indexed", true],
+          ["newer-tool", true],
+          ["live", true],
+          ["captured", false]
+        ])
+      }
+    );
+    const timeValues = (selector: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLTimeElement>(selector),
+        (time) => time.dateTime
+      );
+    expect(
+      timeValues(
+        ".v1-conversation-timeline-entry[data-day-start] .v1-conversation-time-label time"
+      )
+    ).toEqual([stamps[5], stamps[0]]);
+    expect(
+      timeValues(
+        ".v1-conversation-time-label time:has(.v1-conversation-time-date)"
+      )
+    ).toEqual([stamps[5], stamps[0]]);
+    expect(timeValues(".v1-conversation-timeline-time time")).toEqual([
+      stamps[5],
+      stamps[4],
+      stamps[3],
+      stamps[2],
+      stamps[0]
+    ]);
+    const marks = [
+      ...container.querySelectorAll(".v1-conversation-recall-mark")
+    ];
+    expect(marks.map((mark) => mark.getAttribute("data-searchable"))).toEqual([
+      "false",
+      "true"
+    ]);
+    expect(marks[0]?.parentElement?.textContent).toContain("Captured only");
+    expect(marks[1]?.parentElement?.textContent).toContain(
+      "Searchable in Personal Memory"
+    );
+    expect(timeValues(".v1-conversation-actions time")).toEqual([
+      stamps[2],
+      stamps[1]
+    ]);
   });
 
   it("shows a central loading status only while the initial conversation is loading", async () => {

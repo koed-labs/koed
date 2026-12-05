@@ -96,7 +96,8 @@ import { useSlashCommandDiscovery } from "./use-slash-command-discovery.js";
 
 import {
   NativeConversationSurface,
-  type ConversationSurfaceModel
+  type ConversationSurfaceModel,
+  type NativeConversationSurfaceProps
 } from "../../../NativeConversationSurface.js";
 import {
   projectIdForSession,
@@ -1368,6 +1369,8 @@ export function StoreConversation({
   newestFirst,
   recall,
   recallIndexAvailable,
+  loadTranscriptRecall,
+  transcriptRecallRevision,
   onRetryManagedConversation,
   onInspectEvent,
   project,
@@ -1387,6 +1390,11 @@ export function StoreConversation({
   newestFirst?: boolean;
   recall?: PersonalDesktopConversationRecall | null;
   recallIndexAvailable?: boolean;
+  loadTranscriptRecall?: Extract<
+    NativeConversationSurfaceProps,
+    { model: ConversationSurfaceModel }
+  >["loadTranscriptRecall"];
+  transcriptRecallRevision?: string;
   onRetryManagedConversation: (() => void) | null;
   onInspectEvent?: (selection: PersonalMemoryInspectorEvent) => void;
   project: PersonalDesktopProject;
@@ -1772,6 +1780,8 @@ export function StoreConversation({
             newestFirst={newestFirst}
             recall={recall}
             recallIndexAvailable={recallIndexAvailable}
+            loadTranscriptRecall={loadTranscriptRecall}
+            transcriptRecallRevision={transcriptRecallRevision}
             onInspectEvent={
               onInspectEvent
                 ? (event) => onInspectEvent({ event, project, thread })

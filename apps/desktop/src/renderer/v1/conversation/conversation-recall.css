@@ -1,0 +1,40 @@
+.v1-conversation-recall-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--v1-muted);
+  font-size: 0.75rem;
+}
+
+.v1-app .v1-recall-info {
+  color: var(--v1-muted);
+  border: 0;
+  flex: none;
+}
+
+.v1-recall-marker {
+  width: 5px;
+  height: 0.85rem;
+  border-radius: 2px;
+  background: var(--v1-faint);
+  flex: none;
+}
+
+.v1-conversation-recall-status:not([data-compact]) .v1-recall-marker {
+  height: 22px;
+}
+
+.v1-conversation-recall-status[data-tone="ready"] .v1-recall-marker,
+.v1-recall-marker[data-searchable="true"] {
+  background: var(--v1-heat-2);
+}
+
+.v1-conversation-recall-status[data-tone="partial"] .v1-recall-marker {
+  background: linear-gradient(var(--v1-heat-2) 50%, var(--v1-faint) 50%);
+}
+
+.v1-conversation-recall-status:is([data-tone="checking"], [data-tone="unknown"])
+  .v1-recall-marker {
+  background: var(--v1-bg);
+  border: 1px solid var(--v1-faint);
+}

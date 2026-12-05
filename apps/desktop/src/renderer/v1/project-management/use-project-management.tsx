@@ -711,8 +711,11 @@ export function useProjectManagement({
     ) => open({ kind: "context", target, axis }),
     openMemberships: (target: ConversationManagementTarget) =>
       open({ kind: "membership", target }),
-    openSettings: (projectId: string, opener?: HTMLElement) =>
-      open({ kind: "settings", projectId, opener }),
+    openSettings: (
+      projectId: string,
+      opener?: HTMLElement,
+      page?: ProjectSettingsPage
+    ) => open({ kind: "settings", projectId, opener, page }),
     openAnchor: (projectId: string, anchorId: string, opener: HTMLElement) =>
       open({
         kind: "settings",

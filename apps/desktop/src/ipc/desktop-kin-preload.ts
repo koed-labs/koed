@@ -17,6 +17,12 @@ export function createKinSurfacePreloadApi(ipc: KinIpc) {
     cancel: (revision) => ipc.invoke(channels.cancel, revision),
     latest: (target, revision) => ipc.invoke(channels.latest, target, revision),
     reopen: (target, revision) => ipc.invoke(channels.reopen, target, revision),
+    recentConversationSummary: {
+      read: (id, revision) =>
+        ipc.invoke(channels.readRecentConversationSummary, id, revision),
+      refresh: (id, revision) =>
+        ipc.invoke(channels.refreshRecentConversationSummary, id, revision)
+    },
     onPresentation(listener) {
       let changed = false;
       const receive = (_event: unknown, presentation: KinPresentation) => {
@@ -59,6 +65,11 @@ export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
       const receive = () => listener();
       ipc.on(channels.showAiModels, receive);
       return () => ipc.removeListener(channels.showAiModels, receive);
+    },
+    onOpenSummarySettings(listener) {
+      const receive = () => listener();
+      ipc.on(channels.showSummarySettings, receive);
+      return () => ipc.removeListener(channels.showSummarySettings, receive);
     },
     onOpenConversation(listener) {
       const receive = (_event: unknown, sessionId: unknown) => {

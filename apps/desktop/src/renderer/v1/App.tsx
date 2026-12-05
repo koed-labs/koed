@@ -6,10 +6,7 @@ import {
   useState,
   useSyncExternalStore
 } from "react";
-import type {
-  PersonalDesktopApi,
-  PersonalDesktopConversationRecallData
-} from "@koed-labs/shared/personal-desktop";
+import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
 import type { ManagedConversationDesktopApi } from "../../ipc/managed-conversation-protocol.js";
 import type {
   V1ConversationIntent,
@@ -56,13 +53,14 @@ import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
 import { RecallActivityDetail } from "./RecallActivityDetail.js";
 import { ProjectPage } from "./project-page/ProjectPage.js";
-import { ProjectAnchorChips } from "./project-page/ProjectAnchorChips.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
 import { ConversationTags } from "./project-management/ConversationTags.js";
+import { ConversationActions } from "./project-management/ConversationActions.js";
 import {
   buildProjectSidebar,
   matchesSidebarConversation,
+  namedMemberships,
   NO_ANCHOR_ID,
   openSidebarConversation,
   resolveConversationByKey,
@@ -182,11 +180,6 @@ export function V1App({
   const navigation = useNavigationHistory(scopeKey);
   const { route, navigate: setRoute } = navigation;
   const [recallRefresh, setRecallRefresh] = useState(0);
-  const [conversationRecall, setConversationRecall] = useState<{
-    scopeKey: string;
-    sessionId: string;
-    data: PersonalDesktopConversationRecallData | null;
-  } | null>(null);
   const [question, setQuestion] = useState<{
     scopeKey: string;
     projectId: string;
@@ -207,8 +200,8 @@ export function V1App({
   const summarySettingsOpener = useRef<HTMLButtonElement>(null);
   const [clientTarget, setClientTarget] =
     useState<V1SettingsProps["clientTarget"]>(null);
-  const openSummarySettings = useCallback((opener: HTMLButtonElement) => {
-    summarySettingsOpener.current = opener;
+  const openSummarySettings = useCallback((opener?: HTMLButtonElement) => {
+    summarySettingsOpener.current = opener ?? null;
     setClientTarget(null);
     setSettingsTab("summaries");
     setSettingsRevision((revision) => revision + 1);
@@ -891,6 +884,10 @@ export function V1App({
         : [],
     [projects, provenance, lifecycle.drafts, revision, scopeKey, inventoryScope]
   );
+  const conversationMemberships = useMemo(
+    () => namedMemberships(sidebarProjects),
+    [sidebarProjects]
+  );
   const homeEntries = useMemo(
     () => homeProjectEntries(visibleProjects),
     [visibleProjects]
@@ -1102,6 +1099,15 @@ export function V1App({
   const conversationRouteId =
     selectedExecution ??
     (conversationThread ? sessionSelectionId(conversationThread) : "");
+  const conversationRow =
+    route.kind === "conversation"
+      ? (conversationOrigin?.conversations.find((row) =>
+          matchesSidebarConversation(route, row)
+        ) ??
+        sidebarProjects
+          .flatMap((group) => group.conversations)
+          .find((row) => matchesSidebarConversation(route, row)))
+      : undefined;
   const currentRoute = useRef(route);
   currentRoute.current = route;
   const currentSession = useRef(conversationThread?.sessionId);
@@ -1130,30 +1136,19 @@ export function V1App({
       unsubscribe?.();
     };
   }, [readsRecall, personalMemoryApi]);
-  useEffect(() => {
-    if (!loadRecall || !scopeKey || !recallSessionId) return;
-    let active = true;
-    const read = (data: PersonalDesktopConversationRecallData | null) => {
-      if (active && scopeKeyRef.current === scopeKey) {
-        setConversationRecall({
-          scopeKey,
-          sessionId: recallSessionId,
-          data
-        });
+  const loadTranscriptRecall = useMemo(() => {
+    if (!loadRecall || !scopeKey || !recallSessionId) return undefined;
+    const input = { sessionIds: [recallSessionId] };
+    return async (transcriptIds: string[]) => {
+      if (!transcriptIds.length) return loadRecall(input);
+      try {
+        return await loadRecall({ ...input, transcriptIds });
+      } catch {
+        // An older backend can still supply the Conversation's totals.
+        return loadRecall(input);
       }
     };
-    void loadRecall({ sessionIds: [recallSessionId] }).then(read, () =>
-      read(null)
-    );
-    return () => {
-      active = false;
-    };
-  }, [loadRecall, scopeKey, recallSessionId, dataRevision, recallRefresh]);
-  const activeRecall =
-    conversationRecall?.scopeKey === scopeKey &&
-    conversationRecall?.sessionId === recallSessionId
-      ? conversationRecall?.data
-      : undefined;
+  }, [loadRecall, scopeKey, recallSessionId]);
   const selectedQuestion =
     route.kind === "project" &&
     question &&
@@ -1246,6 +1241,8 @@ export function V1App({
     openKinConversation,
     {
       route,
+      openSummarySettings,
+      summarySettingsOpen: settingsOpen,
       // Rows count as loaded only once the latest read, including silent
       // background refreshes, has finished.
       rowsLoaded:
@@ -1254,6 +1251,16 @@ export function V1App({
           snapshot && ((inventoryReady && !snapshot.loading) || snapshot.error)
         )
     }
+  );
+  const renderConversationActions = (row: SidebarConversation) => (
+    <ConversationActions
+      row={row}
+      memberships={conversationMemberships}
+      placement="page"
+      busy={projectManagement.busy}
+      onAction={projectManagement.management?.onConversationAction}
+      preview={kin.live?.preview?.(row) ?? undefined}
+    />
   );
   if (!profile)
     return profileReadError ? (
@@ -1360,22 +1367,28 @@ export function V1App({
                 active={route.kind === "project"}
                 revision={`${dataRevision}:${recallRefresh}`}
                 summaryCards={summaryCards}
-                anchorChips={
-                  <ProjectAnchorChips
-                    project={pageProject}
-                    onOpen={
-                      projectManagement.management
-                        ? (anchorId, opener) =>
-                            projectManagement.openAnchor(
-                              pageProject.id,
-                              anchorId,
-                              opener
-                            )
-                        : undefined
-                    }
-                  />
+                onOpenAnchor={
+                  projectManagement.management
+                    ? (anchorId, opener) =>
+                        projectManagement.openAnchor(
+                          pageProject.id,
+                          anchorId,
+                          opener
+                        )
+                    : undefined
                 }
                 onOpenConversation={openProjectConversation}
+                onOpenConversationSettings={
+                  projectManagement.management
+                    ? (opener) =>
+                        projectManagement.openSettings(
+                          pageProject.id,
+                          opener,
+                          "conversations"
+                        )
+                    : undefined
+                }
+                renderConversationActions={renderConversationActions}
                 onOpenQuestion={(id, opener) => {
                   if (scopeKey)
                     setQuestion({
@@ -1420,6 +1433,9 @@ export function V1App({
                 }
                 onProject={openProject}
                 onContext={projectManagement.openContext}
+                actions={
+                  conversationRow && renderConversationActions(conversationRow)
+                }
               />
               {summaryCards?.resources.conversation &&
                 capturedProject &&
@@ -1443,13 +1459,9 @@ export function V1App({
                 store={store}
                 thread={conversationThread}
                 newestFirst={Boolean(recallSessionId)}
-                recall={
-                  activeRecall?.conversations.find(
-                    (item) => item.sessionId === recallSessionId
-                  ) ??
-                  (activeRecall === undefined && loadRecall ? undefined : null)
-                }
-                recallIndexAvailable={activeRecall?.indexAvailable}
+                loadTranscriptRecall={loadTranscriptRecall}
+                transcriptRecallRevision={`${dataRevision}:${recallRefresh}`}
+                recall={loadTranscriptRecall ? undefined : null}
               />
             </>
           ) : route.kind === "recall" ? (

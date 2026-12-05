@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -8,8 +9,14 @@ import {
   type CSSProperties,
   type ReactNode
 } from "react";
-import { Button } from "@koed-labs/ui";
-import { ChevronDown, Database, MessageCircle } from "lucide-react";
+import { Badge, Button, TooltipProvider } from "@koed-labs/ui";
+import {
+  ChevronDown,
+  Database,
+  MessageCircle,
+  Pin,
+  Settings
+} from "lucide-react";
 import type {
   PersonalDesktopApi,
   PersonalDesktopConversationRecall
@@ -17,24 +24,30 @@ import type {
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import { conversationTime } from "../conversation/presentation.js";
+import {
+  ConversationRecallStatus,
+  ProjectRecallStatus
+} from "../conversation/ConversationRecall.js";
 import { ConversationSummaryCard } from "../conversation/ConversationSummaryCard.js";
 import type { ConversationSummaryCards } from "../conversation/use-conversation-summary.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { projectKinLook } from "../pixelkin/agent-kin.js";
 import { useKinSpin } from "../pixelkin/use-kin-spin.js";
 import { ProjectActions } from "../project-management/ProjectActions.js";
-import type {
-  SidebarConversation,
-  SidebarProject
+import {
+  pinnedConversationsFirst,
+  type SidebarConversation,
+  type SidebarProject
 } from "../project-sidebar-model.js";
 import { recallQuestionPreview } from "../recall-activity-model.js";
-import { ProjectAnchorMap } from "./ProjectAnchorMap.js";
-import { ProjectAnchorsPanel } from "./ProjectAnchorsPanel.js";
+import { SidebarPinsContext } from "../use-sidebar-pins.js";
+import { ProjectAnchorChips } from "./ProjectAnchorChips.js";
 import "./project-page.css";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_EXPANDED = 3;
 const PAGE_SIZE = 25;
+const RECALL_BATCH_CONCURRENCY = 2;
 const CLIENTS = [
   ["codex", "Codex"],
   ["claude", "Claude Code"],
@@ -49,7 +62,9 @@ type ProjectPageProps = {
   active?: boolean;
   revision: number | string;
   summaryCards?: ConversationSummaryCards | null;
-  anchorChips?: ReactNode;
+  onOpenAnchor?: (anchorId: string, opener: HTMLElement) => void;
+  onOpenConversationSettings?: (opener: HTMLElement) => void;
+  renderConversationActions?: (row: SidebarConversation) => ReactNode;
   onOpenConversation: (row: SidebarConversation) => void;
   onOpenQuestion: (questionId: string, opener: HTMLElement) => void;
   onProjectSettings?: ((opener: HTMLElement) => void) | undefined;
@@ -59,40 +74,89 @@ type ProjectPageProps = {
 type RecallResult = Awaited<
   ReturnType<NonNullable<PersonalDesktopApi["loadConversationRecall"]>>
 >;
-type RecallBatch = { sessionIds: string; result: RecallResult | null };
+type RecallLoader = NonNullable<PersonalDesktopApi["loadConversationRecall"]>;
+type RecallBatch = {
+  sessionIds: string;
+  load: RecallLoader;
+  revision: string;
+  result: RecallResult | null;
+};
 
 function ReadRecallBatch({
   sessionIds,
+  projectId,
   load,
   revision,
   onRead
 }: {
   sessionIds: string;
-  load: NonNullable<PersonalDesktopApi["loadConversationRecall"]>;
+  projectId?: string;
+  load: RecallLoader;
   revision: string;
   onRead: (batch: RecallBatch) => void;
 }) {
+  const latestRevision = useRef(revision);
+  latestRevision.current = revision;
   useEffect(() => {
+    const requestedRevision = latestRevision.current;
     let cancelled = false;
     const finish = (result: RecallResult | null) => {
-      if (!cancelled) onRead({ sessionIds, result });
+      if (!cancelled)
+        onRead({ sessionIds, load, revision: requestedRevision, result });
     };
-    void load({ sessionIds: sessionIds.split(",") }).then(finish, () =>
-      finish(null)
-    );
+    void load({
+      sessionIds: sessionIds.split(","),
+      ...(projectId && { projectId })
+    }).then(finish, () => finish(null));
     return () => {
       cancelled = true;
     };
-  }, [sessionIds, load, revision, onRead]);
+  }, [sessionIds, projectId, load, onRead]);
   return null;
 }
 
-function recallStatus(recall: PersonalDesktopConversationRecall) {
-  if (recall.latestSearchableAt === null)
-    return { label: "No Recall evidence yet", tone: "none" };
-  if (recall.searchableCaptureCount < recall.captureCount)
-    return { label: "Partly searchable", tone: "partial" };
-  return { label: "Searchable", tone: "ready" };
+function ProjectRecallHeading({
+  projectId,
+  sessionIds,
+  active,
+  load,
+  revision,
+  checkingRows
+}: {
+  projectId: string;
+  sessionIds: string;
+  active: boolean;
+  load: RecallLoader;
+  revision: string;
+  checkingRows: boolean;
+}) {
+  const [read, setRead] = useState<RecallBatch | null>(null);
+  const current =
+    read?.load === load && read.sessionIds === sessionIds ? read : null;
+  const coverage = current?.result?.projectRecall;
+  const checked =
+    coverage?.conversationCount === sessionIds.split(",").length
+      ? coverage
+      : null;
+  return (
+    <>
+      {active && current?.revision !== revision && (
+        <ReadRecallBatch
+          key={`${sessionIds}:${current?.revision ?? "unread"}`}
+          projectId={projectId}
+          sessionIds={sessionIds}
+          load={load}
+          revision={revision}
+          onRead={setRead}
+        />
+      )}
+      <TooltipProvider>
+        <ProjectRecallStatus
+          recall={current && !checkingRows ? checked : undefined}
+        />
+      </TooltipProvider>
+    </>
+  );
 }
 
 function ProjectTime({
@@ -177,26 +241,29 @@ function ProjectConversation({
   row,
   recall,
   indexAvailable,
+  pinned,
   defaultExpanded,
   active,
   summaryCards,
   now,
   onOpen,
-  onOpenQuestion
+  onOpenQuestion,
+  actions
 }: {
   row: SidebarConversation;
   recall: PersonalDesktopConversationRecall | undefined;
-  indexAvailable: boolean;
+  indexAvailable?: boolean;
+  pinned: boolean;
   defaultExpanded: boolean;
   active: boolean;
   summaryCards: ProjectPageProps["summaryCards"];
   now: number;
   onOpen: ProjectPageProps["onOpenConversation"];
   onOpenQuestion: ProjectPageProps["onOpenQuestion"];
+  actions?: ReactNode;
 }) {
   const bodyId = useId();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const status = recall && indexAvailable ? recallStatus(recall) : null;
   const clientLabel = CLIENTS.find(([client]) => client === row.client)?.[1];
   const summarySessionId = summaryCards?.resources.conversation
     ? row.sessionId
@@ -204,29 +271,6 @@ function ProjectConversation({
   return (
     <li className="v1-project-conversation">
       <div className="v1-project-conversation-head">
-        <span
-          className="v1-project-client-mark"
-          title={clientLabel}
-          role="img"
-          aria-label={clientLabel}
-        >
-          {row.client ? (
-            <AiClientLogo id={row.client} />
-          ) : (
-            <MessageCircle aria-hidden="true" />
-          )}
-        </span>
-        <h3>
-          <button type="button" onClick={() => onOpen(row)}>
-            {row.title}
-          </button>
-        </h3>
-        {status && (
-          <span className="v1-project-recall-status" data-tone={status.tone}>
-            {status.label}
-          </span>
-        )}
-        {row.latestAt && <ProjectTime value={row.latestAt} now={now} />}
         {summarySessionId && (
           <button
             type="button"
@@ -239,6 +283,40 @@ function ProjectConversation({
             <ChevronDown aria-hidden="true" />
           </button>
         )}
+        <span
+          className="v1-project-client-mark"
+          title={clientLabel}
+          role="img"
+          aria-label={clientLabel}
+        >
+          {row.client ? (
+            <AiClientLogo id={row.client} />
+          ) : (
+            <MessageCircle aria-hidden="true" />
+          )}
+        </span>
+        {pinned && (
+          <Pin
+            className="v1-nav-pin-mark v1-project-conversation-pin"
+            role="img"
+            aria-label="Pinned"
+          />
+        )}
+        <div className="v1-project-conversation-title">
+          <h3>
+            <button type="button" onClick={() => onOpen(row)}>
+              {row.title}
+            </button>
+          </h3>
+          {actions && (
+            <div className="v1-project-conversation-actions">{actions}</div>
+          )}
+        </div>
+        {row.latestAt && <ProjectTime value={row.latestAt} now={now} />}
+        <ConversationRecallStatus
+          recall={recall}
+          indexAvailable={indexAvailable}
+        />
       </div>
       {summaryCards && summarySessionId && (
         <div
@@ -275,7 +353,9 @@ export function ProjectPage({
   active = true,
   revision,
   summaryCards,
-  anchorChips,
+  onOpenAnchor,
+  onOpenConversationSettings,
+  renderConversationActions,
   onOpenConversation,
   onOpenQuestion,
   onProjectSettings,
@@ -292,8 +372,12 @@ export function ProjectPage({
     new Map()
   );
   const [retry, setRetry] = useState(0);
-  const rows = group.conversations;
-  const firstRows = rows
+  const { pins } = useContext(SidebarPinsContext);
+  const rows = useMemo(
+    () => pinnedConversationsFirst(group.conversations, pins),
+    [group.conversations, pins]
+  );
+  const firstRows = group.conversations
     .filter((row) => row.sessionId)
     .slice(0, DEFAULT_EXPANDED);
   const visibleRows = rows.slice(0, loadedCount);
@@ -319,6 +403,21 @@ export function ProjectPage({
     return batches;
   }, [rows, loadedCount]);
   const loadRecall = api?.loadConversationRecall;
+  const projectId = project.namedProject?.projectId;
+  const projectSessionIds = useMemo(
+    () =>
+      [
+        ...new Set(
+          group.conversations.flatMap(({ sessionId }) =>
+            sessionId ? [sessionId] : []
+          )
+        )
+      ]
+        .sort()
+        .join(","),
+    [group.conversations]
+  );
+  const recallRevision = `${revision}:${retry}`;
   const activeBatches = useMemo(() => new Set(batchKeys), [batchKeys]);
   const recordBatch = useCallback((batch: RecallBatch) => {
     setResponses((previous) => new Map(previous).set(batch.sessionIds, batch));
@@ -330,26 +429,38 @@ export function ProjectPage({
       return new Map([...previous].filter(([key]) => activeBatches.has(key)));
     });
   }, [activeBatches]);
-  const responseBatches = batchKeys.flatMap((key) => {
+  const recallBySession = new Map<
+    string,
+    { entry?: PersonalDesktopConversationRecall; indexAvailable: boolean }
+  >();
+  let error = false;
+  for (const key of batchKeys) {
     const response = responses.get(key);
-    return response ? [response.result] : [];
-  });
-  const error = Boolean(loadRecall && responseBatches.includes(null));
-  const indexUnavailable = responseBatches.some(
-    (response) => response && !response.indexAvailable
+    if (!response || response.load !== loadRecall) continue;
+    const result = response.result;
+    error ||= result === null;
+    for (const id of key.split(","))
+      recallBySession.set(id, { indexAvailable: false });
+    if (result)
+      for (const entry of result.conversations) {
+        recallBySession.set(entry.sessionId, {
+          entry,
+          indexAvailable: result.indexAvailable
+        });
+      }
+  }
+  // Read newly loaded Conversation rows before refreshing completed batches.
+  // A new revision never restarts a request that's already in flight.
+  const unreadBatches = batchKeys.filter(
+    (key) => responses.get(key)?.load !== loadRecall
   );
-  const recallBySession = new Map(
-    responseBatches.flatMap(
-      (response) =>
-        response?.conversations.map(
-          (entry) =>
-            [
-              entry.sessionId,
-              { entry, indexAvailable: response.indexAvailable }
-            ] as const
-        ) ?? []
-    )
-  );
+  const pendingBatches = (
+    unreadBatches.length > 0
+      ? unreadBatches
+      : batchKeys.filter(
+          (key) => responses.get(key)?.revision !== recallRevision
+        )
+  ).slice(0, RECALL_BATCH_CONCURRENCY);
 
   useEffect(() => {
     if (!active) return;
@@ -416,10 +527,24 @@ export function ProjectPage({
             </div>
             <div className="v1-project-page-title">
               <h1>{project.name}</h1>
-              <p>
-                {rows.length.toLocaleString()}{" "}
-                {rows.length === 1 ? "Conversation" : "Conversations"}
-              </p>
+              <ProjectAnchorChips project={project} onOpen={onOpenAnchor}>
+                {onOpenConversationSettings && (
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-label="Project Conversation settings"
+                    disabled={settingsBusy}
+                    onClick={(event) =>
+                      onOpenConversationSettings(event.currentTarget)
+                    }
+                  >
+                    <Badge variant="outline">
+                      <Settings aria-hidden="true" />
+                      Settings
+                    </Badge>
+                  </button>
+                )}
+              </ProjectAnchorChips>
             </div>
             {active && group.managed && (
               <ProjectActions
@@ -442,68 +567,90 @@ export function ProjectPage({
             className="v1-project-conversations"
             aria-labelledby={conversationsId}
           >
-            <div className="v1-project-section-title">
-              <h2 id={conversationsId}>Conversations</h2>
-            </div>
-            {active &&
-              loadRecall &&
-              batchKeys.map((sessionIds) => (
-                <ReadRecallBatch
-                  key={sessionIds}
-                  sessionIds={sessionIds}
-                  load={loadRecall}
-                  revision={`${revision}:${retry}`}
-                  onRead={recordBatch}
-                />
-              ))}
-            {indexUnavailable && (
-              <p className="v1-project-page-muted">
-                Recall readiness is unavailable.
-              </p>
-            )}
-            {error && (
-              <div className="v1-project-page-notice" role="status">
-                Conversation activity could not be loaded.
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setRetry((attempt) => attempt + 1)}
-                >
-                  Retry
-                </Button>
+            <div className="v1-project-conversation-rail">
+              <div className="v1-project-recall-heading">
+                <h2 id={conversationsId}>Conversations</h2>
+                {loadRecall && projectId && projectSessionIds ? (
+                  <ProjectRecallHeading
+                    key={projectId}
+                    projectId={projectId}
+                    sessionIds={projectSessionIds}
+                    active={active}
+                    load={loadRecall}
+                    revision={recallRevision}
+                    checkingRows={
+                      unreadBatches.length > 0 && recallBySession.size === 0
+                    }
+                  />
+                ) : loadRecall && unreadBatches.length > 0 ? (
+                  <ProjectRecallStatus />
+                ) : null}
               </div>
-            )}
-            {rows.length > 0 ? (
-              <ul className="v1-project-conversation-list" ref={list}>
-                {visibleRows.map((row) => {
-                  const recall = row.sessionId
-                    ? recallBySession.get(row.sessionId)
-                    : undefined;
-                  return (
-                    <ProjectConversation
-                      key={row.key}
-                      row={row}
-                      recall={recall?.entry}
-                      indexAvailable={recall?.indexAvailable ?? false}
-                      active={active}
-                      summaryCards={summaryCards}
-                      defaultExpanded={
-                        Boolean(row.sessionId) &&
-                        firstRows.includes(row) &&
-                        Date.parse(row.latestAt) >= now - DAY_MS
-                      }
-                      now={now}
-                      onOpen={onOpenConversation}
-                      onOpenQuestion={onOpenQuestion}
-                    />
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="v1-project-page-muted">
-                No Conversations in this Project yet.
-              </p>
-            )}
+              {active &&
+                loadRecall &&
+                pendingBatches.map((sessionIds) => (
+                  <ReadRecallBatch
+                    key={`${sessionIds}:${responses.get(sessionIds)?.revision ?? "unread"}`}
+                    sessionIds={sessionIds}
+                    load={loadRecall}
+                    revision={recallRevision}
+                    onRead={recordBatch}
+                  />
+                ))}
+              <div className="v1-project-conversation-track">
+                {error && (
+                  <div className="v1-project-page-notice" role="status">
+                    Conversation activity could not be loaded.
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRetry((attempt) => attempt + 1)}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                )}
+                {rows.length > 0 ? (
+                  <ul className="v1-project-conversation-list" ref={list}>
+                    {visibleRows.map((row) => {
+                      const recall = row.sessionId
+                        ? recallBySession.get(row.sessionId)
+                        : undefined;
+                      return (
+                        <ProjectConversation
+                          key={row.key}
+                          row={row}
+                          recall={recall?.entry}
+                          indexAvailable={
+                            row.sessionId && loadRecall
+                              ? recall?.indexAvailable
+                              : false
+                          }
+                          pinned={row.aliases.some((alias) =>
+                            pins.includes(alias)
+                          )}
+                          active={active}
+                          summaryCards={summaryCards}
+                          defaultExpanded={
+                            Boolean(row.sessionId) &&
+                            firstRows.includes(row) &&
+                            Date.parse(row.latestAt) >= now - DAY_MS
+                          }
+                          now={now}
+                          onOpen={onOpenConversation}
+                          onOpenQuestion={onOpenQuestion}
+                          actions={active && renderConversationActions?.(row)}
+                        />
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="v1-project-page-muted">
+                    No Conversations in this Project yet.
+                  </p>
+                )}
+              </div>
+            </div>
             {hasMore && (
               <Button
                 ref={sentinel}
@@ -525,15 +672,6 @@ export function ProjectPage({
           </section>
         </div>
       </article>
-      <ProjectAnchorsPanel anchorChips={anchorChips}>
-        <ProjectAnchorMap
-          project={project}
-          rows={rows}
-          now={now}
-          onOpen={onOpenConversation}
-          onProjectSettings={onProjectSettings}
-        />
-      </ProjectAnchorsPanel>
     </div>
   );
 }

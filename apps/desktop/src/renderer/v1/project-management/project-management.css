@@ -471,6 +471,13 @@ label.v1-pm-choice-row:hover {
 .v1-pm-project-row {
   position: relative;
 }
+.v1-project-actions-trigger {
+  border: 0;
+  color: var(--v1-muted);
+}
+.v1-project-actions-trigger:hover {
+  color: var(--v1-fg);
+}
 .v1-pm-row-menu {
   position: absolute;
   right: 8px;
@@ -572,6 +579,13 @@ label.v1-pm-choice-row:hover {
   align-items: center;
   gap: 0.9rem;
 }
+.v1-conversation-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+  margin-inline-start: auto;
+}
 .v1-conversation-heading > .v1-conversation-client {
   width: 68px;
   height: 68px;
@@ -601,20 +615,12 @@ label.v1-pm-choice-row:hover {
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
-.v1-conversation-title p {
-  margin: 0.25rem 0 0;
-  color: var(--v1-muted);
-  font-size: 0.875rem;
-}
 .v1-pm-tags {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
-}
-.v1-pm-tags.v1-pm-project-anchor-chips {
-  margin-top: 0;
 }
 .v1-pm-tags > button {
   display: inline-flex;

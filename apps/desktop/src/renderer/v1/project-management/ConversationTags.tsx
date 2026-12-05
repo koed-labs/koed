@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Badge, Button } from "@koed-labs/ui";
 import { displayConversationTitle } from "@koed-labs/shared/conversation-title";
 import type { PersonalSourceContextState } from "@koed-labs/shared";
@@ -28,6 +28,7 @@ export function ConversationTags({
   sourceProjectId,
   revision,
   busy,
+  actions,
   onProject,
   onContext
 }: {
@@ -37,6 +38,7 @@ export function ConversationTags({
   sourceProjectId?: string;
   revision: number;
   busy?: boolean;
+  actions?: ReactNode;
   onProject: (id: string) => void;
   onContext: (
     target: ConversationManagementTarget,
@@ -49,7 +51,6 @@ export function ConversationTags({
   const sessionId = thread.sessionId;
   const title = displayConversationTitle(thread.name) ?? "Conversation";
   const client = conversationClient(thread.sourceAiClient);
-  const eventCount = thread.eventCount ?? 0;
   useEffect(() => {
     if (!sessionId || !api?.manageSourceContext) return;
     let current = true;
@@ -108,61 +109,68 @@ export function ConversationTags({
         <ConversationClientMark client={client} labelled />
         <div className="v1-conversation-title">
           <h1>{title}</h1>
-          <p>
-            {eventCount.toLocaleString()}{" "}
-            {eventCount === 1 ? "event" : "events"}
-          </p>
+          {(memberships.length > 0 || source || error) && (
+            <div
+              className="v1-pm-tags"
+              aria-label="Conversation tags"
+              role="group"
+            >
+              {memberships.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  onClick={() => onProject(p.id)}
+                  title={`Open ${p.name}`}
+                >
+                  <Badge variant="outline">
+                    <Pixelkin
+                      look={projectKinLook(
+                        p.id,
+                        p.namedProject?.kin,
+                        p.kinItems
+                      )}
+                      size={20}
+                      motion="still"
+                    />
+                    {p.name}
+                  </Badge>
+                </button>
+              ))}
+              {source && target && (
+                <>
+                  <AnchorChip
+                    kind="git"
+                    label={gitName ?? emptyLabel("git")}
+                    onClick={() => onContext(target, "git")}
+                    disabled={busy}
+                    title={gitName ?? "Assign Git Anchor"}
+                  />
+                  <AnchorChip
+                    kind="folder"
+                    label={folderName ?? emptyLabel("folder")}
+                    onClick={() => onContext(target, "folder")}
+                    disabled={busy}
+                    title={folderDescription ?? "Assign Folder"}
+                  />
+                </>
+              )}
+              {error && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  title={error}
+                  onClick={() => setRetry((v) => v + 1)}
+                >
+                  Retry source tags
+                </Button>
+              )}
+            </div>
+          )}
         </div>
+        {actions && (
+          <div className="v1-conversation-header-actions">{actions}</div>
+        )}
       </div>
-      {(memberships.length > 0 || source || error) && (
-        <div className="v1-pm-tags" aria-label="Conversation tags" role="group">
-          {memberships.map((p) => (
-            <button
-              type="button"
-              key={p.id}
-              onClick={() => onProject(p.id)}
-              title={`Open ${p.name}`}
-            >
-              <Badge variant="outline">
-                <Pixelkin
-                  look={projectKinLook(p.id, p.namedProject?.kin, p.kinItems)}
-                  size={20}
-                  motion="still"
-                />
-                {p.name}
-              </Badge>
-            </button>
-          ))}
-          {source && target && (
-            <>
-              <AnchorChip
-                kind="git"
-                label={gitName ?? emptyLabel("git")}
-                onClick={() => onContext(target, "git")}
-                disabled={busy}
-                title={gitName ?? "Assign Git Anchor"}
-              />
-              <AnchorChip
-                kind="folder"
-                label={folderName ?? emptyLabel("folder")}
-                onClick={() => onContext(target, "folder")}
-                disabled={busy}
-                title={folderDescription ?? "Assign Folder"}
-              />
-            </>
-          )}
-          {error && (
-            <Button
-              variant="ghost"
-              size="xs"
-              title={error}
-              onClick={() => setRetry((v) => v + 1)}
-            >
-              Retry source tags
-            </Button>
-          )}
-        </div>
-      )}
     </header>
   );
 }

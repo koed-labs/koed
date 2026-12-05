@@ -368,6 +368,61 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 
+  it("keeps the latest captured request and reply beside the shared summary during a refresh", async () => {
+    await import("../v1/conversation/ConversationSummaryCard.js");
+    bridge.onPresentation = (listener) => {
+      listener({ placement: "desktop", revision: 7 });
+      return () => {};
+    };
+    bridge.openSummarySettings = vi.fn();
+    const refresh = deferred<FloatingKinSummary>();
+    bridge.recentConversationSummary = {
+      read: vi.fn(async () => ({
+        summary: answered,
+        hasNewEvidence: true,
+        hasModelChanged: false,
+        newEvidenceCount: 1
+      })),
+      refresh: vi.fn(() => refresh.promise)
+    };
+    vi.mocked(bridge.preview).mockResolvedValue({
+      title: "Check release readiness",
+      projectName: null,
+      request: { text: "Which checks are outstanding?", occurredAt: asOf },
+      reply: { text: "The typecheck passed.", occurredAt: asOf }
+    });
+    await render();
+    await click("Conversation 1");
+    await act(async () => vi.dynamicImportSettled());
+    const panel = mount.querySelector('[role="dialog"]')!;
+    const card = panel.querySelector(".v1-conversation-summary.is-popover")!;
+    const snippets = [...panel.querySelectorAll(".fk-preview")];
+    expect(
+      snippets.map((section) => section.querySelector("p")?.textContent)
+    ).toEqual(["Which checks are outstanding?", "The typecheck passed."]);
+    expect(card.textContent).toContain(answered.captured);
+    expect(card.textContent).toContain("1 item since summary");
+    expect(
+      bridge.recentConversationSummary.read
+    ).toHaveBeenCalledExactlyOnceWith(sessionId, 7);
+    await click("Summary settings");
+    expect(bridge.openSummarySettings).toHaveBeenCalledExactlyOnceWith(7);
+    await click("Refresh summary");
+    expect(
+      bridge.recentConversationSummary.refresh
+    ).toHaveBeenCalledExactlyOnceWith(sessionId, 7);
+    expect(card.textContent).toContain("Preparing summary…");
+    expect(card.textContent).toContain(answered.captured);
+    expect([...panel.querySelectorAll(".fk-preview")]).toEqual(snippets);
+    await act(async () =>
+      refresh.resolve({ ...answered, captured: "Reviewed the latest changes." })
+    );
+    expect(card.textContent).toContain("Reviewed the latest changes.");
+    expect(card.textContent).toContain("Up to date");
+    expect([...panel.querySelectorAll(".fk-preview")]).toEqual(snippets);
+    expect(bridge.summarize).not.toHaveBeenCalled();
+  });
+
   it("doesn't show a closed panel's old excerpt while a reopened panel reads again", async () => {
     vi.mocked(bridge.preview).mockResolvedValueOnce({
       title: "Old title",

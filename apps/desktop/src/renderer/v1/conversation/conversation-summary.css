@@ -1,9 +1,16 @@
 .v1-conversation-summary {
+  --v1-summary-accent: var(--v1-heat-2, light-dark(#14946f, #4fd1a5));
   min-width: 0;
   padding: 0.55rem 0.75rem;
   border: 1px solid var(--v1-border);
   border-radius: 0.55rem;
   color: var(--v1-fg);
+}
+
+.v1-conversation-summary:not(.is-row) {
+  border-top: 2px solid
+    color-mix(in srgb, var(--v1-summary-accent) 55%, var(--v1-border));
+  background: color-mix(in srgb, var(--v1-field) 95%, var(--v1-summary-accent));
 }
 
 .v1-conversation-summary.is-conversation {
@@ -19,6 +26,7 @@
 }
 
 .v1-conversation-summary.is-project {
+  --v1-summary-accent: var(--v1-project-kin, var(--v1-heat-2));
   padding: 0.65rem 1.1rem 0.9rem;
 }
 
@@ -49,13 +57,15 @@
   font-size: 0.8rem;
 }
 
-.v1-app .v1-summary-action {
+.v1-app .v1-summary-action,
+.fk-body .v1-summary-action {
   border-color: transparent;
   background: transparent;
   color: var(--v1-muted);
 }
 
-.v1-app .v1-summary-action:hover:not(:disabled) {
+.v1-app .v1-summary-action:hover:not(:disabled),
+.fk-body .v1-summary-action:hover:not(:disabled) {
   background: var(--v1-surface);
   color: var(--v1-fg);
 }

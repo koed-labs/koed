@@ -11,10 +11,6 @@ import { createPortal } from "react-dom";
 import {
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuPopup,
-  DropdownMenuItem,
   Collapsible,
   SidebarContent,
   SidebarGroup,
@@ -36,11 +32,8 @@ import {
   GitFork,
   MessageCircle,
   Pin,
-  PinOff,
   Search,
   ArrowRight,
-  Ellipsis,
-  MessageSquareText,
   Plus,
   Settings2,
   X
@@ -63,6 +56,10 @@ import {
   type NavigationRoute
 } from "./project-sidebar-model.js";
 import { SidebarPinsContext } from "./use-sidebar-pins.js";
+import {
+  ConversationActions,
+  type ConversationAction
+} from "./project-management/ConversationActions.js";
 import { ProjectActions } from "./project-management/ProjectActions.js";
 import { useConversationDrag } from "./project-management/use-conversation-drag.js";
 import "./project-management/project-management.css";
@@ -85,7 +82,7 @@ export type SidebarManagement = {
   onProjectSettings: (projectId?: string, opener?: HTMLElement) => void;
   onConversationAction: (
     row: SidebarConversation,
-    action: "move" | "membership" | "context"
+    action: ConversationAction
   ) => void;
   onDrop: (row: SidebarConversation, projectId: string) => Promise<unknown>;
   busy?: boolean;
@@ -169,12 +166,7 @@ export function ProjectSidebar({
   const [projectCount, setProjectCount] = useState(GROUPS_PER_PAGE);
   const [anchorCount, setAnchorCount] = useState(GROUPS_PER_PAGE);
   const [now, setNow] = useState(Date.now);
-  const {
-    pins,
-    toggle,
-    ready,
-    error: pinError
-  } = useContext(SidebarPinsContext);
+  const { pins, error: pinError } = useContext(SidebarPinsContext);
   const drag = useConversationDrag(
     management?.busy
       ? undefined
@@ -413,16 +405,12 @@ export function ProjectSidebar({
     const projectIds = new Set(
       row.aliases.flatMap((alias) => [...(memberships.get(alias) ?? [])])
     );
-    // "Move to Project" replaces a single named membership.
-    const moveSource = projectIds.size === 1 ? [...projectIds][0] : undefined;
     // A drag moves the row out of the Project it was dragged from, even when
     // the Conversation is in other Projects too; from an Anchor it only adds.
     const dragRow =
       row.sourceProjectId && projectIds.has(row.sourceProjectId)
         ? row
         : { ...row, sourceProjectId: undefined };
-    const canManage =
-      row.sessionId && !row.managementPending && !management?.busy;
     const marker = live?.marker(row) ?? null;
     const showPreview = live?.preview?.(row) ?? null;
     return (
@@ -466,81 +454,22 @@ export function ProjectSidebar({
           </time>
         </SidebarMenuSubButton>
         {marker}
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                className="v1-pm-row-menu"
-                aria-label={`Actions for ${row.title}`}
-              >
-                <Ellipsis />
-              </Button>
-            }
-          />
-          <DropdownMenuPopup
-            className="v1-app v1-project-ui v1-pm-menu"
-            align="start"
-          >
-            {showPreview && (
-              <DropdownMenuItem
-                onClick={() => {
-                  const anchor = document.querySelector<HTMLButtonElement>(
-                    `[data-row-key=${JSON.stringify(`${groupId}:${row.key}`)}] .fk-row-live`
-                  );
-                  if (anchor) showPreview(anchor);
-                }}
-              >
-                <MessageSquareText />
-                Show captured context
-              </DropdownMenuItem>
-            )}
-            {management && (
-              <>
-                <DropdownMenuItem
-                  disabled={!canManage}
-                  onClick={() =>
-                    management.onConversationAction(row, "membership")
-                  }
-                >
-                  <Folder />
-                  Project memberships
-                </DropdownMenuItem>
-                {moveSource && (
-                  <DropdownMenuItem
-                    disabled={!canManage}
-                    onClick={() =>
-                      management.onConversationAction(
-                        { ...row, sourceProjectId: moveSource },
-                        "move"
-                      )
-                    }
-                  >
-                    <ArrowRight />
-                    Move to Project
-                  </DropdownMenuItem>
-                )}
-              </>
-            )}
-            <DropdownMenuItem
-              disabled={!ready}
-              onClick={() => toggle(row.key, row.aliases)}
-            >
-              {isPinned ? <PinOff /> : <Pin />}
-              {isPinned ? "Unpin" : "Pin"}
-            </DropdownMenuItem>
-            {management && (
-              <DropdownMenuItem
-                disabled={!canManage}
-                onClick={() => management.onConversationAction(row, "context")}
-              >
-                <Settings2 />
-                Correct source context
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuPopup>
-        </DropdownMenu>
+        <ConversationActions
+          row={row}
+          memberships={memberships}
+          busy={management?.busy}
+          onAction={management?.onConversationAction}
+          preview={
+            showPreview
+              ? (trigger) => {
+                  const marker = trigger
+                    .closest("[data-row-key]")
+                    ?.querySelector<HTMLButtonElement>(".fk-row-live");
+                  if (marker) showPreview(marker);
+                }
+              : undefined
+          }
+        />
       </SidebarMenuSubItem>
     );
   }

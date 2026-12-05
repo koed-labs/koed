@@ -44,6 +44,7 @@ const olderPrefetchScreens = 1;
 export function VirtualizedTimeline<T extends TimelineItem>({
   ariaLabel,
   className,
+  listHeaderClassName,
   controllerRef,
   estimatedItemHeight = 156,
   events,
@@ -63,6 +64,7 @@ export function VirtualizedTimeline<T extends TimelineItem>({
 }: {
   ariaLabel?: string;
   className?: string;
+  listHeaderClassName?: string;
   controllerRef?: Ref<VirtualizedTimelineHandle>;
   estimatedItemHeight?: number;
   events: T[];
@@ -126,8 +128,14 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     [renderEvent]
   );
   const listHeader = useMemo(
-    () => <div aria-hidden="true" style={{ height: 16 }} />,
-    []
+    () => (
+      <div
+        aria-hidden="true"
+        className={listHeaderClassName}
+        style={{ height: 16 }}
+      />
+    ),
+    [listHeaderClassName]
   );
   const listFooter = useMemo(
     () => <div aria-hidden="true" style={{ height: 16 }} />,

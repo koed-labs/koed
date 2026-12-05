@@ -51,11 +51,15 @@ type RowProps = {
   client: ConversationClient;
   adapters: MarkdownPlatformAdapters;
   expanded: ReadonlyMap<string, boolean>;
+  timelineRail?: boolean;
   onExpand: (id: string, open: boolean) => void;
   onInspect: (event: DesktopConversationEvent) => void;
   onError: (message: string) => void;
 };
-type EventProps = Omit<RowProps, "item"> & { event: DesktopConversationEvent };
+type EventProps = Omit<RowProps, "item"> & {
+  event: DesktopConversationEvent;
+  showFooterTime?: boolean;
+};
 
 function Invalidation({ event }: { event: DesktopConversationEvent }) {
   return event.invalidatedAt ? (
@@ -64,7 +68,13 @@ function Invalidation({ event }: { event: DesktopConversationEvent }) {
     </Badge>
   ) : null;
 }
-function EventFooter({ event, adapters, onInspect, onError }: EventProps) {
+function EventFooter({
+  event,
+  adapters,
+  onInspect,
+  onError,
+  showFooterTime = true
+}: EventProps) {
   const text = event.content ?? event.contentPreview ?? "";
   return (
     <MessageFooter className="v1-conversation-actions">
@@ -82,7 +92,9 @@ function EventFooter({ event, adapters, onInspect, onError }: EventProps) {
       >
         <Code2 />
       </ConversationIconButton>
-      <ConversationTime value={event.sourceEventTime ?? event.timestamp} />
+      {showFooterTime && (
+        <ConversationTime value={event.sourceEventTime ?? event.timestamp} />
+      )}
       <Invalidation event={event} />
     </MessageFooter>
   );
@@ -160,13 +172,13 @@ function ActivityEvent(props: EventProps) {
 export const ConversationEvent = memo(function ConversationEvent(
   props: RowProps
 ) {
-  const { item, expanded, onExpand, client, adapters, onError } = props;
+  const { item, expanded, onExpand, client, adapters, onError, timelineRail } =
+    props;
+  const role = timelineRail ? undefined : "listitem";
   if (item.kind === "tool-group") {
+    const steps = timelineRail ? [...item.events].reverse() : item.events;
     return (
-      <div
-        className="v1-conversation-row v1-conversation-activity"
-        role="listitem"
-      >
+      <div className="v1-conversation-row v1-conversation-activity" role={role}>
         <Trace>
           <TraceCollapsible
             open={
@@ -190,7 +202,7 @@ export const ConversationEvent = memo(function ConversationEvent(
             </TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
               <Trace className="v1-conversation-activity-list">
-                {item.events.map((event) => (
+                {steps.map((event) => (
                   <ActivityEvent key={event.id} {...props} event={event} />
                 ))}
               </Trace>
@@ -207,7 +219,7 @@ export const ConversationEvent = memo(function ConversationEvent(
     return (
       <section
         className="v1-conversation-row v1-conversation-approval"
-        role="listitem"
+        role={role}
         aria-label="Auto approval"
       >
         <header>
@@ -226,7 +238,7 @@ export const ConversationEvent = memo(function ConversationEvent(
           adapters={adapters}
           onError={onError}
         />
-        <EventFooter {...props} event={event} />
+        <EventFooter {...props} event={event} showFooterTime={!timelineRail} />
       </section>
     );
   }
@@ -236,12 +248,13 @@ export const ConversationEvent = memo(function ConversationEvent(
     !["user", "agent", "assistant"].includes(event.actor ?? "")
   ) {
     return (
-      <div
-        className="v1-conversation-row v1-conversation-activity"
-        role="listitem"
-      >
+      <div className="v1-conversation-row v1-conversation-activity" role={role}>
         <Trace>
-          <ActivityEvent {...props} event={event} />
+          <ActivityEvent
+            {...props}
+            event={event}
+            showFooterTime={!timelineRail}
+          />
         </Trace>
       </div>
     );
@@ -257,10 +270,14 @@ export const ConversationEvent = memo(function ConversationEvent(
     <Message
       align={user ? "end" : "start"}
       className={`v1-conversation-row v1-conversation-message ${user ? "is-user" : "is-assistant"}`}
-      role="listitem"
+      role={role}
     >
       <MessageContent>
-        {user && <MessageHeader>You</MessageHeader>}
+        {user && (
+          <MessageHeader className={timelineRail ? "sr-only" : undefined}>
+            You
+          </MessageHeader>
+        )}
         {user ? (
           <Bubble align="end" variant="muted">
             <BubbleContent>{content}</BubbleContent>
@@ -268,7 +285,7 @@ export const ConversationEvent = memo(function ConversationEvent(
         ) : (
           content
         )}
-        <EventFooter {...props} event={event} />
+        <EventFooter {...props} event={event} showFooterTime={!timelineRail} />
       </MessageContent>
     </Message>
   );

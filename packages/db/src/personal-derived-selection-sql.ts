@@ -17,6 +17,21 @@ const windowSql = (time: string, after: string, before: string) => `(
   and (${before}::timestamptz is null or ${time} < ${before}::timestamptz)
 )`;
 
+type DerivedReadOptions = PersonalSourceReadOptions & {
+  /** The source must belong to this already authorized Session in the same query snapshot. */
+  authorizedSession?: "a.id";
+  approvalItems?: "approval_items";
+};
+
+const derivedSourceSessionSql = (
+  alias: string,
+  selection: string,
+  options: DerivedReadOptions
+) =>
+  options.authorizedSession
+    ? `${alias}.id=${options.authorizedSession}`
+    : personalSourceSelectionSql(alias, selection, options);
+
 /** Traverse current, eligible owner-bound nodes only. Depth is bounded even for malformed cycles. */
 export const personalNodeLineageSql = (
   root: string,
@@ -42,13 +57,13 @@ const eventEligibleSql = (
   after: string,
   before: string,
   curated = false,
-  options: PersonalSourceReadOptions = {}
+  options: DerivedReadOptions = {}
 ) => `(
   source_ev.id is not null and source_ev.owner_user_id=${ownerSql(selection)}
   and source_ev.visibility='personal'
   and ${options.includeInvalidated ? "true" : "source_ev.invalidated_at is null and source_ev.personal_deleted_at is null"} and ${curated ? "(source_ev.include_in_embedding=true or source_ev.include_in_lcm=true)" : "source_ev.include_in_lcm=true"}
-  and (${semanticMemoryEventEligibleSql("source_ev")})
-  and ${personalSourceSelectionSql("source_session", selection, options)}
+  and (${semanticMemoryEventEligibleSql("source_ev", options.approvalItems)})
+  and ${options.authorizedSession ? `source_ev.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_ev.source_event_time,source_ev.captured_at)", after, before)}
 )`;
 
@@ -56,15 +71,19 @@ const messageEligibleSql = (
   selection: string,
   after: string,
   before: string,
-  options: PersonalSourceReadOptions = {}
+  options: DerivedReadOptions = {}
 ) => `(
   source_msg.id is not null and source_msg.owner_user_id=${ownerSql(selection)}
   and source_msg.visibility='personal' and ${options.includeInvalidated ? "true" : "source_msg.invalidated_at is null"} and source_msg.recall_eligible=true
-  and not exists (select 1 from conversation_items approval_item
+  and not exists (select 1 from ${options.approvalItems ?? "conversation_items"} approval_item
     where approval_item.owner_user_id=source_msg.owner_user_id
-      and source_msg.idempotency_key='message:' || coalesce(approval_item.metadata->>'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
-      and ${approvalConversationItemSql("approval_item")})
-  and ${personalSourceSelectionSql("source_session", selection, options)}
+      ${
+        options.approvalItems
+          ? "and source_msg.idempotency_key=approval_item.message_key"
+          : `and source_msg.idempotency_key='message:' || coalesce(approval_item.metadata->>'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
+      and ${approvalConversationItemSql("approval_item")}`
+      })
+  and ${options.authorizedSession ? `source_msg.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_msg.source_event_time,source_msg.captured_at)", after, before)}
 )`;
 
@@ -94,7 +113,7 @@ export const personalMemoryNodeSelectionSql = (
   selection: string,
   after: string,
   before: string,
-  options: PersonalSourceReadOptions = {}
+  options: DerivedReadOptions = {}
 ): string => `exists (
   ${personalNodeLineageSql(root, selection, options)}
   select 1 where exists(select 1 from selection_nodes)
@@ -109,9 +128,18 @@ export const personalMemoryNodeSelectionSql = (
           and not exists(select 1 from selection_nodes child where child.id=edge.child_memory_node_id))
         or exists (
           select 1 from memory_node_sources ref
-          left join memory_events source_ev on source_ev.id=ref.memory_event_id
+          ${
+            options.authorizedSession
+              ? `left join lateral (
+            select * from memory_events where id=ref.memory_event_id offset 0
+          ) source_ev on true
+          left join lateral (
+            select * from messages where id=ref.message_id offset 0
+          ) source_msg on true`
+              : `left join memory_events source_ev on source_ev.id=ref.memory_event_id
           left join messages source_msg on source_msg.id=ref.message_id
-          left join sessions source_session on source_session.id=coalesce(source_ev.session_id,source_msg.session_id)
+          left join sessions source_session on source_session.id=coalesce(source_ev.session_id,source_msg.session_id)`
+          }
           where ref.memory_node_id=lineage.id and not coalesce((
             (ref.memory_event_id is not null and ref.message_id is null and ref.tool_event_id is null and ${eventEligibleSql(selection, after, before, false, options)})
             or (ref.message_id is not null and ref.memory_event_id is null and ref.tool_event_id is null and ${messageEligibleSql(selection, after, before, options)})
@@ -124,7 +152,7 @@ export const personalMemoryNodeSelectionSql = (
             and selected_node.lcm_algorithm_version is null and selected_node.source_event_count=0
             and (selected_node.source_items_json='[]'::jsonb or selected_node.source_items_json is null)
             and exists(select 1 from (select 1) marker left join sessions s on s.id=selected_node.session_id
-              where ${personalSourceSelectionSql("s", selection, options)})
+              where ${derivedSourceSessionSql("s", selection, options)})
             and ${windowSql("selected_node.captured_at", after, before)}),false)
         )
     )

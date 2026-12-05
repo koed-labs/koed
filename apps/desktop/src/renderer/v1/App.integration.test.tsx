@@ -418,6 +418,20 @@ describe("V1App launch integration", () => {
       [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
         (item) => item.textContent?.trim() === label
       );
+    const conversationSettings = container.querySelector<HTMLButtonElement>(
+      '.v1-project-page-title button[aria-label="Project Conversation settings"]'
+    )!;
+    await act(async () => conversationSettings.click());
+    expect(document.querySelector(".v1-pm-page-heading h2")?.textContent).toBe(
+      "Conversations"
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Close Project settings"]'
+        )!
+        .click()
+    );
     await act(async () => projectMenu.click());
     expect(menuItem("Project settings")).toBeDefined();
     await act(async () => menuItem("Pin Project")!.click());
@@ -467,11 +481,32 @@ describe("V1App launch integration", () => {
     const conversationLink = container.querySelector<HTMLButtonElement>(
       ".v1-project-conversation-head h3 button"
     )!;
+    const conversationActions =
+      '[aria-label="Actions for External captured Conversation"]';
+    const rowMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-project-conversation-head ${conversationActions}`
+    )!;
+    expect(
+      conversationLink.parentElement?.nextElementSibling?.contains(rowMenu)
+    ).toBe(true);
+    await act(async () => rowMenu.click());
+    expect(menuItem("Project memberships")).toBeDefined();
+    expect(menuItem("Move to Project")).toBeDefined();
+    expect(menuItem("Correct source context")).toBeDefined();
+    await act(async () => menuItem("Pin")!.click());
     loadConversationRecall.mockClear();
     await act(async () => conversationLink.click());
-    expect(loadConversationRecall).toHaveBeenCalledWith({
-      sessionIds: [sessionId]
-    });
+    const readTranscriptRecall = inventoryLoad.conversationProps
+      ?.loadTranscriptRecall as (transcriptIds: string[]) => Promise<unknown>;
+    const transcriptIds = [uuid(79)];
+    loadConversationRecall.mockRejectedValueOnce(
+      new Error("This backend does not accept transcript IDs")
+    );
+    await readTranscriptRecall(transcriptIds);
+    expect(loadConversationRecall.mock.calls).toEqual([
+      [{ sessionIds: [sessionId], transcriptIds }],
+      [{ sessionIds: [sessionId] }]
+    ]);
     const heading = container.querySelector(".v1-conversation-heading");
     expect(heading?.querySelector("h1")?.textContent).toBe(
       "External captured Conversation"
@@ -479,7 +514,18 @@ describe("V1App launch integration", () => {
     expect(
       heading?.querySelector('[role="img"][aria-label="Pi"] svg')
     ).not.toBeNull();
-    expect(heading?.querySelector("h1 + p")?.textContent).toBe("150 events");
+    expect(
+      heading?.querySelector('h1 + [aria-label="Conversation tags"]')
+        ?.textContent
+    ).toContain(project.name);
+    const conversationMenu =
+      heading?.querySelector<HTMLButtonElement>(conversationActions);
+    expect(conversationMenu).toBeTruthy();
+    await act(async () => conversationMenu?.click());
+    expect(menuItem("Project memberships")).toBeDefined();
+    expect(menuItem("Move to Project")).toBeDefined();
+    expect(menuItem("Correct source context")).toBeDefined();
+    await act(async () => menuItem("Unpin")!.click());
     const conversationSummary = container.querySelector(
       ".v1-conversation-summary.is-conversation"
     )!;

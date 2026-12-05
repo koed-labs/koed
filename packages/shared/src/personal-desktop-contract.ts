@@ -293,8 +293,10 @@ const timestampSchema = z.string().max(64).datetime({ offset: true });
 
 export const personalDesktopConversationRecallInputSchema = z
   .object({
-    sessionIds: z.array(z.uuid().toLowerCase()).min(1).max(50),
+    sessionIds: z.array(z.uuid().toLowerCase()).min(1).max(5_000),
+    projectId: z.uuid().toLowerCase().optional(),
     includeTimeline: z.boolean().optional(),
+    transcriptIds: z.array(z.uuid()).max(250).optional(),
     includeEvidence: z
       .object({
         kind: z.enum(["memory-event", "lcm-summary"]),
@@ -304,12 +306,32 @@ export const personalDesktopConversationRecallInputSchema = z
       .optional()
   })
   .strict()
+  .refine(
+    ({
+      projectId,
+      sessionIds,
+      includeTimeline,
+      transcriptIds,
+      includeEvidence
+    }) =>
+      projectId
+        ? includeTimeline === undefined &&
+          transcriptIds === undefined &&
+          includeEvidence === undefined
+        : sessionIds.length <= 50,
+    { message: "Load Project Recall status or Conversation Recall details" }
+  )
   .refine((input) => !input.includeTimeline || input.sessionIds.length === 1, {
     message: "Load a timeline for one Conversation at a time"
   })
   .refine((input) => !input.includeEvidence || input.includeTimeline === true, {
     message: "Load a timeline to include specific Recall evidence"
-  });
+  })
+  .refine(
+    (input) =>
+      input.transcriptIds === undefined || input.sessionIds.length === 1,
+    { message: "Load transcript coverage for one Conversation at a time" }
+  );
 
 const personalDesktopCaptureSnippetSchema = z
   .object({
@@ -325,6 +347,13 @@ const personalDesktopRecallEvidenceSchema =
     transcriptIds: z.array(z.uuid()).max(500)
   });
 
+const pendingRecallSchema = z
+  .object({
+    count: z.number().int().safe().positive(),
+    position: z.enum(["recent", "earlier", "mixed"])
+  })
+  .strict();
+
 const personalDesktopConversationRecallSchema = z
   .object({
     sessionId: z.uuid(),
@@ -333,6 +362,11 @@ const personalDesktopConversationRecallSchema = z
     searchableCaptureCount: z.number().int().safe().nonnegative(),
     lcmCaptureCount: z.number().int().safe().nonnegative(),
     captureCount: z.number().int().safe().nonnegative(),
+    pendingRecall: pendingRecallSchema.optional(),
+    transcriptCoverage: z
+      .array(z.object({ id: z.uuid(), searchable: z.boolean() }).strict())
+      .max(250)
+      .optional(),
     memoryEvents: z.array(personalDesktopRecallEvidenceSchema).max(50),
     lcmSummaries: z
       .array(
@@ -357,10 +391,24 @@ const personalDesktopConversationRecallSchema = z
   })
   .strict();
 
+const personalDesktopProjectRecallSchema = z
+  .object({
+    conversationCount: z.number().int().safe().nonnegative(),
+    recallableCount: z.number().int().safe().nonnegative(),
+    fullyRecallableCount: z.number().int().safe().nonnegative(),
+    pendingRecall: pendingRecallSchema.optional()
+  })
+  .strict();
+
+export type PersonalDesktopProjectRecall = z.infer<
+  typeof personalDesktopProjectRecallSchema
+>;
+
 export const personalDesktopConversationRecallDataSchema = z
   .object({
     conversations: z.array(personalDesktopConversationRecallSchema).max(50),
-    indexAvailable: z.boolean()
+    indexAvailable: z.boolean(),
+    projectRecall: personalDesktopProjectRecallSchema.optional()
   })
   .strict();
 

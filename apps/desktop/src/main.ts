@@ -495,7 +495,7 @@ const configureFloatingKin = (
   // A foreground launch has not handed off from the main window yet.
   let desktopAnchorAvailable = backgroundLaunchPending;
   let desktopReady = false;
-  let aiModelsRequested = false;
+  let settingsRequested: "ai" | "summaries" | null = null;
   let conversationRequested: string | null = null;
   let dockWait: ReturnType<typeof setTimeout> | undefined;
   const clearDockWait = () => {
@@ -517,18 +517,22 @@ const configureFloatingKin = (
   const getWebContents = () => overlay.getWindow()?.webContents ?? null;
   const getDesktopContents = () =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
-  const showRequestedAiModels = () => {
+  const showRequestedSettings = () => {
     const contents = getDesktopContents();
     if (
-      !aiModelsRequested ||
+      !settingsRequested ||
       !desktopReady ||
       !contents ||
       contents.isDestroyed() ||
       contents.getURL() !== desktopUrl
     )
       return;
-    aiModelsRequested = false;
-    contents.send(floatingKinChannels.showAiModels);
+    const channel =
+      settingsRequested === "ai"
+        ? floatingKinChannels.showAiModels
+        : floatingKinChannels.showSummarySettings;
+    settingsRequested = null;
+    contents.send(channel);
   };
   const showRequestedConversation = () => {
     const contents = getDesktopContents();
@@ -545,18 +549,18 @@ const configureFloatingKin = (
     contents.send(floatingKinChannels.showConversation, sessionId);
   };
   const revealDesktop = (
-    request: { aiModels?: boolean; sessionId?: string } = {}
+    request: { settings?: "ai" | "summaries"; sessionId?: string } = {}
   ) => {
     if (!overlay.isShowing() || quitting) return;
-    if (request.aiModels) aiModelsRequested = true;
+    if (request.settings) settingsRequested = request.settings;
     if (request.sessionId) conversationRequested = request.sessionId;
     void showDesktopWindow()
       .then(() => {
-        showRequestedAiModels();
+        showRequestedSettings();
         showRequestedConversation();
       })
       .catch(() => {
-        if (request.aiModels) aiModelsRequested = false;
+        if (request.settings === settingsRequested) settingsRequested = null;
         if (request.sessionId) conversationRequested = null;
         console.warn("Could not open Koed Desktop from Floating Kin.");
       });
@@ -616,7 +620,8 @@ const configureFloatingKin = (
     presentation: () => presentation,
     completeExit: overlay.completeExit,
     openDesktop: () => revealDesktop(),
-    openAiModels: () => revealDesktop({ aiModels: true }),
+    openAiModels: () => revealDesktop({ settings: "ai" }),
+    openSummarySettings: () => revealDesktop({ settings: "summaries" }),
     openConversation: (sessionId) => revealDesktop({ sessionId }),
     desktop: {
       getWebContents: getDesktopContents,
@@ -627,7 +632,7 @@ const configureFloatingKin = (
       setShellVisible: (visible) => {
         desktopReady = visible;
         if (visible) {
-          showRequestedAiModels();
+          showRequestedSettings();
           showRequestedConversation();
         }
         if (!visible && dockWait) {

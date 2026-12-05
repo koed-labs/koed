@@ -20,8 +20,10 @@ import {
 import { createRendererPlatform } from "../../services/platform.js";
 import { ConversationEvent } from "./ConversationEvent.js";
 import { ConversationSourceSheet } from "./ConversationSourceSheet.js";
-import { RecallCoverage } from "./ConversationRecall.js";
+import { ConversationRecallStatus } from "./ConversationRecall.js";
+import { TimelineTime, timelineItemTime } from "./ConversationTimelineTime.js";
 import { conversationClient } from "./presentation.js";
+import { useTranscriptRecall } from "./use-transcript-recall.js";
 import "./conversation.css";
 
 type ModelProps = Extract<NativeConversationSurfaceProps, { model: object }>;
@@ -38,7 +40,10 @@ function ConversationSurface(props: ModelProps) {
     thread,
     newestFirst = false,
     recall,
-    recallIndexAvailable
+    recallIndexAvailable,
+    transcriptCoverage,
+    loadTranscriptRecall,
+    transcriptRecallRevision
   } = props;
   const platform = useMemo(() => createRendererPlatform(), []);
   const adapters = useMemo(
@@ -80,6 +85,23 @@ function ConversationSurface(props: ModelProps) {
     () => (newestFirst ? [...items].reverse() : items),
     [items, newestFirst]
   );
+  const dayStartIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!newestFirst) return ids;
+    let previousDay: string | undefined;
+    for (const row of rows) {
+      const day = new Date(timelineItemTime(row)).toDateString();
+      if (day !== previousDay) ids.add(row.id);
+      previousDay = day;
+    }
+    return ids;
+  }, [newestFirst, rows]);
+  const transcriptRecall = useTranscriptRecall({
+    rows,
+    load: newestFirst ? loadTranscriptRecall : undefined,
+    revision: transcriptRecallRevision
+  });
+  const coverage = transcriptRecall.coverage ?? transcriptCoverage;
   const sourceEvents = useMemo(
     () => new Map(model.events.map((event) => [event.id, event])),
     [model.events]
@@ -126,19 +148,58 @@ function ConversationSurface(props: ModelProps) {
     []
   );
   const renderTranscript = useCallback(
-    (item: DesktopConversationTimelineItem) => (
-      <ConversationEvent
-        key={item.id}
-        item={item}
-        client={client}
-        adapters={adapters}
-        expanded={expanded}
-        onExpand={onExpand}
-        onInspect={inspect}
-        onError={setActionError}
-      />
-    ),
-    [client, adapters, expanded, onExpand, inspect]
+    (item: DesktopConversationTimelineItem) => {
+      const transcript = (
+        <ConversationEvent
+          key={item.id}
+          item={item}
+          client={client}
+          adapters={adapters}
+          expanded={expanded}
+          timelineRail={newestFirst}
+          onExpand={onExpand}
+          onInspect={inspect}
+          onError={setActionError}
+        />
+      );
+      if (!newestFirst) return transcript;
+      const event = item.kind === "event" ? item.event : undefined;
+      const timestamp = timelineItemTime(item);
+      const dayStart = dayStartIds.has(item.id);
+      const searchable =
+        event &&
+        !event.responseStreaming &&
+        !event.approvalDecisionDisplay &&
+        (event.actor === "user" ||
+          event.actor === "assistant" ||
+          event.actor === "agent")
+          ? coverage?.get(event.id)
+          : undefined;
+      return (
+        <div
+          role="listitem"
+          className="v1-conversation-timeline-entry"
+          data-day-start={dayStart || undefined}
+        >
+          <TimelineTime
+            value={timestamp}
+            showDate={dayStart}
+            searchable={searchable}
+          />
+          {transcript}
+        </div>
+      );
+    },
+    [
+      client,
+      adapters,
+      expanded,
+      newestFirst,
+      onExpand,
+      inspect,
+      coverage,
+      dayStartIds
+    ]
   );
   const source = selectedSourceId
     ? (sourceEvents.get(selectedSourceId) ?? null)
@@ -156,18 +217,6 @@ function ConversationSurface(props: ModelProps) {
             : "v1-conversation-content"
         }
       >
-        {newestFirst && (
-          <>
-            <RecallCoverage
-              recall={recall}
-              indexAvailable={recallIndexAvailable}
-            />
-            <div className="v1-conversation-timeline-heading">
-              <h2>Conversation timeline</h2>
-              <span>Newest first</span>
-            </div>
-          </>
-        )}
         {model.error && (
           <div className="v1-conversation-notice" role="alert">
             {model.error}
@@ -202,6 +251,26 @@ function ConversationSurface(props: ModelProps) {
             </Button>
           </div>
         )}
+        {newestFirst && (
+          <div
+            className="v1-conversation-timeline-heading"
+            data-has-rows={rows.length > 0 || undefined}
+          >
+            <h2 className="sr-only">Conversation timeline</h2>
+            <span className="v1-conversation-timeline-order">Newest first</span>
+            <ConversationRecallStatus
+              variant="timeline"
+              recall={
+                transcriptRecall.recall === undefined
+                  ? recall
+                  : transcriptRecall.recall
+              }
+              indexAvailable={
+                transcriptRecall.indexAvailable ?? recallIndexAvailable
+              }
+            />
+          </div>
+        )}
         <div
           className="v1-conversation-scroll-host"
           aria-busy={loadingInitial || loadingOlder}
@@ -230,6 +299,11 @@ function ConversationSurface(props: ModelProps) {
           <VirtualizedTimeline
             ariaLabel="Conversation messages"
             className="v1-conversation-scroll"
+            listHeaderClassName={
+              newestFirst && rows.length > 0
+                ? "v1-conversation-timeline-rail-start"
+                : undefined
+            }
             controllerRef={timeline}
             events={rows}
             hasOlderEvents={model.hasOlderEvents}
@@ -240,6 +314,11 @@ function ConversationSurface(props: ModelProps) {
             onAtLatestChange={newestFirst ? setAtLatest : undefined}
             onAtEndChange={newestFirst ? undefined : setAtLatest}
             onPageLoadError={() => setOlderLoadFailed(true)}
+            onVisibleRangeChange={
+              newestFirst && loadTranscriptRecall
+                ? transcriptRecall.onVisibleRangeChange
+                : undefined
+            }
             threadKey={threadSelectionKey(thread)}
             renderEvent={renderTranscript}
           />

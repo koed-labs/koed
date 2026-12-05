@@ -442,6 +442,25 @@ that model cannot be verified. The same endpoint can return a bounded page of
 Memory Events and completed LCM Summaries with captured source links. Callers
 that request this evidence can include a specific eligible item within the page
 limit.
+Desktop can also request search-index coverage for up to 250 exact transcript
+message IDs in a single Conversation. This uses the same evidence links as the
+aggregate counts and does not depend on the timeline evidence page. Coverage
+omits IDs outside the authorized Conversation messages and is unavailable
+when the active index or the Session cannot be verified for Recall.
+For these exact-message requests, Koed also counts currently uncovered
+captured messages linked to eligible Memory Events with undispatched
+projection work or a pending or active local embedding job. The count covers
+the whole Conversation. Its timing describes those messages relative to the
+available captured messages. Project row requests omit this processing detail.
+The Project heading uses a separate aggregate request for the same Recall
+coverage and processing signals. Desktop supplies the representative Captured
+Session IDs for every Conversation in the list, including rows below the fold.
+The server verifies ownership and current Project membership for each ID.
+It returns counts without loading Conversation snippets or decrypting Memory
+Questions. It describes queued Conversations as recent or older based on
+their latest capture times relative to fully recallable Conversations.
+PostgreSQL bounds the coverage read to eight seconds so a read cannot keep
+occupying the connection after Desktop has moved on.
 
 The read attaches up to ten recent Memory Questions per Conversation, from
 the owner's latest 500 eligible Personal Project-union questions. It opens

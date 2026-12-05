@@ -8,7 +8,10 @@ import {
   it,
   vi
 } from "vitest";
-import { createLocalTestKeyEnvelopeEncryptionProvider } from "@koed-labs/shared";
+import {
+  createLocalTestKeyEnvelopeEncryptionProvider,
+  memoryEmbedQueueName
+} from "@koed-labs/shared";
 import {
   personalDesktopConversationRecallDataSchema,
   type PersonalDesktopConversationRecallInput
@@ -63,7 +66,9 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const covered = randomUUID();
       const coveredBySummary = randomUUID();
       // UUID order is opposite source order for these tied captures.
-      const [newest, previous] = [randomUUID(), randomUUID()].sort();
+      const tiedIds: [string, string] = [randomUUID(), randomUUID()];
+      tiedIds.sort();
+      const [newest, previous] = tiedIds;
       await pool.query(
         `insert into messages
         (id,session_id,owner_user_id,role,content,source_runtime,capture_method,captured_at,presentation_mode,transcript_item_id)
@@ -84,6 +89,22 @@ describe.skipIf(!process.env.DATABASE_URL)(
           timestamp(6),
           timestamp(10),
           previous
+        ]
+      );
+      const unrelatedMessage = randomUUID();
+      const foreignMessage = randomUUID();
+      await pool.query(
+        `insert into messages
+          (id,session_id,owner_user_id,role,content,source_runtime,capture_method)
+          values ($1,$2,$3,'user','Unrelated message','codex','transcript'),
+            ($4,$5,$6,'user','Foreign message','codex','transcript')`,
+        [
+          unrelatedMessage,
+          anotherSessionId,
+          owner.userId,
+          foreignMessage,
+          foreignSessionId,
+          otherOwner.userId
         ]
       );
       const createEvent = async (
@@ -188,7 +209,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
         [summary, first, later, placeholder]
       );
       const addEmbedding = async (
-        source: "memory_event_id" | "memory_node_id",
+        source: "memory_event_id" | "memory_node_id" | "message_id",
         id: string
       ) => {
         const nodeReference = source === "memory_node_id";
@@ -254,7 +275,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
       const read = (
         sessionIds: string[],
         includeTimeline = false,
-        healthy = true
+        healthy = true,
+        transcriptIds?: string[]
       ) => {
         vi.stubGlobal("fetch", async () =>
           Response.json(
@@ -266,7 +288,11 @@ describe.skipIf(!process.env.DATABASE_URL)(
           )
         );
         return repo
-          .getConversationRecall(owner, { sessionIds, includeTimeline })
+          .getConversationRecall(owner, {
+            sessionIds,
+            includeTimeline,
+            transcriptIds
+          })
           .then((value) =>
             personalDesktopConversationRecallDataSchema.parse(value)
           );
@@ -275,6 +301,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       expect(timeline.indexAvailable).toBe(true);
       expect(timeline.conversations).toHaveLength(1);
       const record = timeline.conversations[0]!;
+      expect(record.transcriptCoverage).toBeUndefined();
       expect(record).toMatchObject({
         sessionId,
         captureCount: 4,
@@ -301,6 +328,26 @@ describe.skipIf(!process.env.DATABASE_URL)(
         memoryQuestions: [{ id: question.id, text: "What was the decision?" }]
       });
 
+      const railIds = [
+        newest,
+        covered,
+        coveredBySummary,
+        unrelatedMessage,
+        foreignMessage,
+        toolId,
+        covered
+      ];
+      const withCoverage = await read([sessionId], true, true, railIds);
+      expect(withCoverage.conversations[0]?.transcriptCoverage).toEqual([
+        { id: newest, searchable: false },
+        { id: covered, searchable: true },
+        { id: coveredBySummary, searchable: true }
+      ]);
+      expect(
+        (await read([foreignSessionId], true, true, [foreignMessage]))
+          .conversations
+      ).toEqual([]);
+
       const batch = await read([sessionId, anotherSessionId, foreignSessionId]);
       expect(
         batch.conversations.map(({ sessionId }) => sessionId).sort()
@@ -314,7 +361,8 @@ describe.skipIf(!process.env.DATABASE_URL)(
           .find((row) => row.sessionId === sessionId)
           ?.memoryEvents.map(({ id }) => id)
       ).toEqual([first]);
-      const offline = await read([sessionId], false, false);
+      const offline = await read([sessionId], false, false, railIds);
+      expect(offline.conversations[0]?.transcriptCoverage).toBeUndefined();
       expect(offline).toMatchObject({
         indexAvailable: false,
         conversations: [
@@ -337,11 +385,144 @@ describe.skipIf(!process.env.DATABASE_URL)(
         lcmSummaries: [{ id: summary, searchable: false }]
       });
       await addEmbedding("memory_event_id", later);
-      const restrictedSource = await read([sessionId], true);
+      const restrictedSource = await read([sessionId], true, true, railIds);
       expect(restrictedSource.conversations[0]).toMatchObject({
         searchableCaptureCount: 1,
+        transcriptCoverage: [
+          { id: newest, searchable: false },
+          { id: covered, searchable: true },
+          { id: coveredBySummary, searchable: false }
+        ],
         memoryEvents: [{ id: later, searchable: true }, { id: first }]
       });
+
+      const awaitingDispatch = await createEvent(
+        newest,
+        timestamp(9),
+        "Waiting for dispatch"
+      );
+      await pool.query(
+        `insert into conversation_projection_processing_outbox
+          (event_id,owner_user_id,visibility,work_class,include_in_embedding,include_in_lcm)
+          values ($1,$2,'personal','live_capture_projection',true,false)`,
+        [awaitingDispatch, owner.userId]
+      );
+      const readPending = async () =>
+        (await read([sessionId], false, true, [covered])).conversations[0]
+          ?.pendingRecall;
+      expect(await readPending()).toEqual({ count: 1, position: "recent" });
+      expect(
+        (await read([sessionId])).conversations[0]?.pendingRecall
+      ).toBeUndefined();
+
+      await pool.query(`update messages set captured_at=$2 where id=$1`, [
+        newest,
+        timestamp(-1)
+      ]);
+      expect(await readPending()).toEqual({ count: 1, position: "earlier" });
+
+      const queued = await createEvent(
+        previous,
+        timestamp(9),
+        "Waiting for embedding"
+      );
+      await pool.query(
+        `insert into local_work_queue(queue_name,job_name,job_key,data,status)
+          values ($1,'embed-source',$2,jsonb_build_object('sourceId',$3::text,'sourceType','memory_event'),'pending')`,
+        [memoryEmbedQueueName, `projection-embed-${queued}`, queued]
+      );
+      expect(await readPending()).toEqual({ count: 2, position: "mixed" });
+
+      const firstMember = await repo.addPersonalProjectSession(
+        owner,
+        project.projectId,
+        {
+          sessionId,
+          expectedVersion: project.version
+        }
+      );
+      await repo.addPersonalProjectSession(owner, project.projectId, {
+        sessionId: anotherSessionId,
+        expectedVersion: firstMember.project.version
+      });
+      await addEmbedding("message_id", unrelatedMessage);
+      const projectInput = {
+        sessionIds: [sessionId, anotherSessionId],
+        projectId: project.projectId
+      };
+      const readProject = async (
+        actor = owner,
+        listedSessions = projectInput.sessionIds
+      ) =>
+        personalDesktopConversationRecallDataSchema.parse(
+          await repo.getConversationRecall(actor, {
+            ...projectInput,
+            sessionIds: listedSessions
+          })
+        );
+      await pool.query(`update messages set captured_at=$2 where id=$1`, [
+        unrelatedMessage,
+        timestamp(15)
+      ]);
+      expect(await readProject()).toEqual({
+        indexAvailable: true,
+        conversations: [],
+        projectRecall: {
+          conversationCount: 2,
+          recallableCount: 2,
+          fullyRecallableCount: 1,
+          pendingRecall: { count: 1, position: "earlier" }
+        }
+      });
+      const nonMember = await makeSession(owner);
+      expect(
+        (
+          await readProject(owner, [
+            anotherSessionId,
+            anotherSessionId,
+            nonMember
+          ])
+        ).projectRecall
+      ).toEqual({
+        conversationCount: 1,
+        recallableCount: 1,
+        fullyRecallableCount: 1
+      });
+      await pool.query(`update messages set captured_at=$2 where id=$1`, [
+        unrelatedMessage,
+        timestamp(-2)
+      ]);
+      expect((await readProject()).projectRecall?.pendingRecall).toEqual({
+        count: 1,
+        position: "recent"
+      });
+      expect((await readProject(otherOwner)).projectRecall).toEqual({
+        conversationCount: 0,
+        recallableCount: 0,
+        fullyRecallableCount: 0
+      });
+
+      await pool.query(
+        `update conversation_projection_processing_outbox set dispatched_at=now() where event_id=$1`,
+        [awaitingDispatch]
+      );
+      await pool.query(
+        `update local_work_queue set status='failed' where queue_name=$1 and job_key=$2`,
+        [memoryEmbedQueueName, `projection-embed-${queued}`]
+      );
+      expect(await readPending()).toBeUndefined();
+      expect(
+        (await readProject()).projectRecall?.pendingRecall
+      ).toBeUndefined();
+
+      await pool.query(
+        `insert into memory_node_sources (memory_node_id,message_id,source_order) values ($1,$2,2)`,
+        [summary, unrelatedMessage]
+      );
+      const crossSessionSource = await read([sessionId], true);
+      expect(
+        crossSessionSource.conversations[0]?.lcmSummaries.map(({ id }) => id)
+      ).not.toContain(summary);
     });
 
     it("includes an older exact evidence target within the bounded newest-first timeline", async () => {

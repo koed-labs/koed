@@ -10,6 +10,7 @@ import type {
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { ConversationSummaryCards } from "../conversation/use-conversation-summary.js";
 import type { SidebarProject } from "../project-sidebar-model.js";
+import { SidebarPinsContext } from "../use-sidebar-pins.js";
 import { ProjectPage } from "./ProjectPage.js";
 
 vi.mock("../conversation/ConversationSummaryCard.js", () => ({
@@ -249,7 +250,22 @@ it("keeps Recall details and opens the Conversation from its title without showi
   expect(container.querySelector(".v1-project-active-clients")).toBeNull();
   expect(container.textContent).not.toContain("active in the last 24h");
   expect(recent.querySelector("h3")?.textContent).toBe(activeTitle);
-  expect(recent.textContent).toContain("Partly searchable");
+  const recentDate = recent.querySelector(
+    ".v1-project-conversation-head > time"
+  );
+  expect(recentDate?.getAttribute("datetime")).toBe(newer);
+  const recentMarker = recentDate?.nextElementSibling;
+  expect(recentMarker?.querySelector(".sr-only")?.textContent).toBe(
+    "Partly recallable"
+  );
+  expect(
+    recent.querySelector(
+      '.v1-conversation-recall-status[data-tone="partial"] .v1-recall-marker'
+    )
+  ).not.toBeNull();
+  expect(
+    container.querySelector(".v1-project-recall-heading [role=status]")
+  ).toBeNull();
   expect(recent.textContent).not.toMatch(/Latest capture|Latest searchable/);
   expect(recent.textContent).not.toContain("Both Anchors were verified");
   expect(recent.textContent).not.toContain("Show its Git Anchor?");
@@ -281,6 +297,102 @@ it("keeps Recall details and opens the Conversation from its title without showi
   expect(onOpenQuestion).toHaveBeenCalledWith("question-quiet", singleQuestion);
 });
 
+it("puts pinned Conversations first and reads Project Recall once independently of the rows", async () => {
+  const loadConversationRecall = vi.fn<
+    NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+  >(async (input) =>
+    input.projectId
+      ? {
+          conversations: [],
+          indexAvailable: true,
+          projectRecall: {
+            conversationCount: input.sessionIds.length,
+            recallableCount: input.sessionIds.length,
+            fullyRecallableCount: input.sessionIds.length
+          }
+        }
+      : {
+          conversations: [activeRecall, quietRecall].map((recall) => ({
+            ...recall,
+            searchableCaptureCount: recall.captureCount
+          })),
+          indexAvailable: true
+        }
+  );
+  const api = { loadConversationRecall } as unknown as PersonalDesktopApi;
+  const namedProject: DesktopProject = {
+    ...project,
+    namedProject: {
+      projectId,
+      name: project.name,
+      version: 1,
+      headRevisionId: revisionId,
+      deletedAt: null,
+      createdAt: older,
+      updatedAt: newer
+    }
+  };
+  const render = async (pins: string[]) =>
+    act(async () =>
+      root.render(
+        <SidebarPinsContext.Provider
+          value={{ pins, toggle: () => false, ready: true, error: null }}
+        >
+          <ProjectPage
+            project={namedProject}
+            group={group}
+            api={api}
+            revision={1}
+            onOpenConversation={() => {}}
+            onOpenQuestion={() => {}}
+          />
+        </SidebarPinsContext.Provider>
+      )
+    );
+  const titles = () =>
+    Array.from(
+      container.querySelectorAll(".v1-project-conversation h3 button"),
+      (button) => button.textContent
+    );
+  await render([]);
+  expect(titles()).toEqual([activeTitle, quietTitle]);
+  const status = container.querySelector(
+    ".v1-project-recall-heading .v1-conversation-recall-status"
+  );
+  const track = container.querySelector(".v1-project-conversation-rail")!;
+  expect(status?.parentElement?.querySelector("h2")?.textContent).toBe(
+    "Conversations"
+  );
+  expect(track.querySelectorAll(".v1-project-conversation")).toHaveLength(2);
+  expect(status?.textContent).toBe(
+    "All captured Conversations available for Recall"
+  );
+  expect(status?.getAttribute("data-tone")).toBe("ready");
+  expect(
+    container.querySelectorAll(
+      '.v1-project-conversation-head [data-tone="ready"]'
+    )
+  ).toHaveLength(2);
+  expect(
+    status?.querySelector('button[aria-label="Recall coverage details"]')
+  ).not.toBeNull();
+  expect(loadConversationRecall).toHaveBeenCalledWith({
+    projectId,
+    sessionIds: [active, quiet]
+  });
+
+  await render([`session:${quiet}`]);
+  expect(titles()).toEqual([quietTitle, activeTitle]);
+  expect(
+    container.querySelector(
+      '.v1-project-conversation-head > [aria-label="Pinned"]'
+    )
+  ).not.toBeNull();
+  await render([]);
+  expect(titles()).toEqual([activeTitle, quietTitle]);
+  expect(loadConversationRecall).toHaveBeenCalledTimes(2);
+});
+
 it("scopes the Project summary and expandable Conversation summaries independently of Recall details", async () => {
   let resolveActivity!: (value: PersonalDesktopConversationRecallData) => void;
   const activity = new Promise<PersonalDesktopConversationRecallData>(
@@ -309,6 +421,16 @@ it("scopes the Project summary and expandable Conversation summaries independent
   const [recent, older] = container.querySelectorAll(
     ".v1-project-conversation"
   );
+  const heading = container.querySelector(".v1-project-recall-heading")!;
+  expect(heading.textContent).toContain("Checking Recall…");
+  expect(
+    heading.querySelector('button[aria-label="Recall coverage details"]')
+  ).toBeNull();
+  expect(
+    recent?.querySelector(
+      '.v1-conversation-recall-status[data-tone="checking"]'
+    )
+  ).not.toBeNull();
   const disclosure = (row: Element) =>
     row.querySelector<HTMLButtonElement>(".v1-project-row-disclosure")!;
   const body = (row: Element) =>
@@ -325,6 +447,9 @@ it("scopes the Project summary and expandable Conversation summaries independent
       ?.getAttribute("data-session-id")
   ).toBe(active);
   expect(body(older!).querySelector('[data-summary-variant="row"]')).toBeNull();
+  expect(
+    recent?.querySelector(".v1-project-conversation-head")?.firstElementChild
+  ).toBe(disclosure(recent!));
   expect(disclosure(recent!).getAttribute("aria-expanded")).toBe("true");
   expect(disclosure(older!).getAttribute("aria-expanded")).toBe("false");
   await act(async () => {
@@ -351,93 +476,37 @@ it("scopes the Project summary and expandable Conversation summaries independent
   );
 });
 
-it("restores the Anchor floor, its read-only preview, and canonical Conversation links", async () => {
-  const onOpenConversation = vi.fn();
-  const sourceSessionId = "0ddac96a-dcf7-4054-9f25-be77769dd74c";
-  const mappedGroup = {
-    ...group,
-    conversations: group.conversations.map((row) =>
-      row.sessionId === active
-        ? { ...row, sourceSessionIds: [sourceSessionId] }
-        : row
-    )
-  };
-  const sourceProject = {
-    ...project,
-    threads: project.threads.map((thread) =>
-      thread.sessionId === active
-        ? { ...thread, sessionId: sourceSessionId }
-        : thread
-    )
-  };
+it("opens Anchor and Conversation settings from the Project title", async () => {
+  const onOpenAnchor = vi.fn();
+  const onOpenConversationSettings = vi.fn();
   await act(async () =>
     root.render(
       <ProjectPage
-        project={sourceProject}
-        group={mappedGroup}
+        project={project}
+        group={group}
         api={null}
         revision={1}
-        onOpenConversation={onOpenConversation}
+        onOpenAnchor={onOpenAnchor}
+        onOpenConversationSettings={onOpenConversationSettings}
+        onOpenConversation={() => {}}
         onOpenQuestion={() => {}}
       />
     )
   );
-  expect(container.querySelector(".v1-project-floor")).toBeNull();
-  const anchors = container.querySelector<HTMLButtonElement>(
-    ".v1-project-anchors-disclosure"
+  const subtitle = container.querySelector(
+    ".v1-project-page-title h1 + [role=group]"
   )!;
-  await act(async () => anchors.click());
-  expect(anchors.getAttribute("aria-expanded")).toBe("true");
-  const floor = container.querySelector(".v1-project-floor")!;
-  expect(floor.querySelectorAll(".v1-project-glow")).toHaveLength(3);
-  const coins = [
-    ...floor.querySelectorAll<HTMLButtonElement>("button.v1-project-coin")
-  ];
-  expect(coins).toHaveLength(2);
-  const sharedCoin = coins.find((coin) =>
-    coin.getAttribute("aria-label")?.startsWith(activeTitle)
+  const chip = subtitle.querySelector<HTMLButtonElement>(
+    'button[title="github.com/org/koed"]'
   )!;
-  expect(sharedCoin.getAttribute("aria-label")).toContain("projects/desktop");
-  expect(sharedCoin.getAttribute("aria-label")).toContain(
-    "github.com/org/koed"
-  );
-  expect(
-    coins
-      .find((coin) => coin.getAttribute("aria-label")?.startsWith(quietTitle))
-      ?.getAttribute("aria-label")
-  ).toContain("added directly");
-  const inspector = container.querySelector(".v1-project-inspector")!;
-  expect(inspector.querySelector(".v1-project-list")).toBeNull();
-
-  const anchor = floor.querySelector<HTMLButtonElement>(
-    '[aria-label^="Git Anchor "]'
+  const settings = subtitle.querySelector<HTMLButtonElement>(
+    'button[aria-label="Project Conversation settings"]'
   )!;
-  await act(async () => anchor.click());
-  const preview = inspector.querySelector<HTMLButtonElement>(
-    '[aria-pressed="false"]'
-  )!;
-  await act(async () => preview.click());
-  expect(inspector.querySelector('[role="status"]')?.textContent).toContain(
-    "No Conversation leaves Koed"
-  );
-  expect(floor.querySelectorAll(".v1-project-glow[data-off]")).toHaveLength(1);
-  expect(inspector.textContent).not.toContain("Remove Anchor");
-  await act(async () => preview.click());
-  expect(floor.querySelector(".v1-project-glow[data-off]")).toBeNull();
-
-  await act(async () => sharedCoin.click());
-  const open = [
-    ...inspector.querySelectorAll<HTMLButtonElement>("button")
-  ].find((button) => button.textContent === "Open Conversation")!;
-  await act(async () => open.click());
-  expect(onOpenConversation).toHaveBeenCalledWith(mappedGroup.conversations[0]);
-  await act(async () => {
-    open.focus();
-    open.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
-    );
-  });
-  expect(document.activeElement).toBe(sharedCoin);
+  expect(container.querySelector(".v1-project-anchors")).toBeNull();
+  await act(async () => chip.click());
+  expect(onOpenAnchor).toHaveBeenCalledWith(ruleIds[0], chip);
+  await act(async () => settings.click());
+  expect(onOpenConversationSettings).toHaveBeenCalledWith(settings);
 });
 
 it("appends Conversations at the scroll boundary and keeps per-batch Recall status", async () => {
@@ -481,14 +550,22 @@ it("appends Conversations at the scroll boundary and keeps per-batch Recall stat
     const expandedGroup = { ...group, conversations };
     const loadConversationRecall = vi.fn<
       NonNullable<PersonalDesktopApi["loadConversationRecall"]>
-    >(async ({ sessionIds }) => ({
-      indexAvailable: true,
-      conversations: sessionIds.map((sessionId) => ({
-        ...activeRecall,
-        sessionId,
-        memoryQuestions: []
-      }))
-    }));
+    >(async ({ sessionIds }) => {
+      return {
+        indexAvailable: true,
+        conversations: sessionIds.map((sessionId) => {
+          const fullyRecallable = Number(sessionId.slice(-12)) >= 60;
+          return {
+            ...activeRecall,
+            sessionId,
+            searchableCaptureCount: fullyRecallable
+              ? activeRecall.captureCount
+              : activeRecall.searchableCaptureCount,
+            memoryQuestions: []
+          };
+        })
+      };
+    });
     const api = { loadConversationRecall } as unknown as PersonalDesktopApi;
     const render = async (isActive: boolean) => {
       await act(async () =>
@@ -528,17 +605,23 @@ it("appends Conversations at the scroll boundary and keeps per-batch Recall stat
 
     await render(true);
     expect(rows()).toHaveLength(25);
+    expect(loadConversationRecall).toHaveBeenCalledTimes(1);
     const first = rows()[0];
-    expect(first?.textContent).toContain("Partly searchable");
+    expect(first?.textContent).toContain("Partly recallable");
     await showEnd();
     expect(rows()).toHaveLength(50);
+    expect(loadConversationRecall).toHaveBeenCalledTimes(2);
     await showEnd();
     expect(rows()).toHaveLength(75);
+    expect(loadConversationRecall).toHaveBeenCalledTimes(3);
     expect(rows()[0]).toBe(first);
-    expect(rows()[51]?.textContent).toContain("Partly searchable");
+    expect(rows()[51]?.textContent).toContain("Partly recallable");
 
     await act(async () => fallback()?.click());
     expect(rows()).toHaveLength(78);
+    expect(
+      rows()[77]?.querySelector(".v1-conversation-recall-status")?.textContent
+    ).toBe("Recallable");
     expect(fallback()).toBeNull();
     expect(document.activeElement?.textContent).toBe("Conversation 76");
     expect(
@@ -558,7 +641,7 @@ it("appends Conversations at the scroll boundary and keeps per-batch Recall stat
     await render(true);
     expect(rows()).toHaveLength(78);
     expect(rows()[0]).toBe(first);
-    expect(first?.textContent).toContain("Partly searchable");
+    expect(first?.textContent).toContain("Partly recallable");
   } finally {
     vi.unstubAllGlobals();
   }

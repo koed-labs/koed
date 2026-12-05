@@ -81,6 +81,7 @@ function setup(placement: KinPlacement = "desktop") {
   const completeExit = vi.fn();
   const openDesktop = vi.fn();
   const openAiModels = vi.fn();
+  const openSummarySettings = vi.fn();
   const openConversation = vi.fn();
   const preview = vi.fn<
     NonNullable<
@@ -122,6 +123,7 @@ function setup(placement: KinPlacement = "desktop") {
     completeExit,
     openDesktop,
     openAiModels,
+    openSummarySettings,
     openConversation,
     interactive,
     resize,
@@ -140,6 +142,7 @@ function setup(placement: KinPlacement = "desktop") {
     completeExit,
     openDesktop,
     openAiModels,
+    openSummarySettings,
     openConversation,
     latest,
     reopen,
@@ -231,6 +234,57 @@ it("uses the Project summary channels from the Desktop preload", async () => {
     [channels.refreshProjectSummary, projectId]
   ]);
   expect(createKinSurfacePreloadApi(ipc)).not.toHaveProperty("projectSummary");
+});
+
+it("shares page summaries with the active Kin surface only for recent Conversations", async () => {
+  const {
+    invokes,
+    event,
+    desktopEvent,
+    presentation,
+    preview,
+    overlayVisible,
+    pageSummaries,
+    sends,
+    openSummarySettings
+  } = setup();
+  const id = "d861e091-bbd9-45c3-9907-463cb3c42744";
+  const read = invokes.get(channels.readRecentConversationSummary)!;
+  const refresh = invokes.get(channels.refreshRecentConversationSummary)!;
+  expect(read(event, id, 1)).toBeNull();
+  expect(read(desktopEvent, id, 0)).toBeNull();
+  expect(await read(event, id, 0)).toBeNull();
+  expect(await refresh(event, id, 0)).toEqual({ status: "unavailable" });
+  expect(pageSummaries.Conversation.read).not.toHaveBeenCalled();
+  expect(pageSummaries.Conversation.refresh).not.toHaveBeenCalled();
+  preview.mockResolvedValue({
+    title: "Captured work",
+    projectName: null,
+    request: null,
+    reply: null
+  });
+  expect(await read(event, id, 0)).toEqual(pageSummaryState);
+  const pending = refresh(event, id, 0);
+  await Promise.resolve();
+  expect(pageSummaries.Conversation.refresh).toHaveBeenCalledExactlyOnceWith(
+    id,
+    expect.any(AbortSignal)
+  );
+  expect(refresh(event, id, 0)).toEqual({ status: "busy" });
+  invokes.get(channels.cancel)!(event, 0);
+  expect(await pending).toEqual({ status: "cancelled" });
+  const settings = sends.get(channels.openSummarySettings)!;
+  settings(desktopEvent as IpcMainEvent, 0);
+  settings(event as IpcMainEvent, 1);
+  settings(event as IpcMainEvent, 0);
+  overlayVisible.mockReturnValue(false);
+  settings(event as IpcMainEvent, 0);
+  expect(read(event, id, 0)).toBeNull();
+  expect(openSummarySettings).toHaveBeenCalledTimes(1);
+  presentation.placement = "sidebar";
+  expect(read(desktopEvent, id, 0)).toBeNull();
+  sends.get(channels.setShellVisible)!(desktopEvent as IpcMainEvent, true);
+  expect(await read(desktopEvent, id, 0)).toEqual(pageSummaryState);
 });
 
 it("rejects all overlay channels from another window, a subframe, or a different document", () => {
