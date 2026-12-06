@@ -9,9 +9,17 @@ import {
   type CSSProperties,
   type ReactNode
 } from "react";
-import { Badge, Button, TooltipProvider } from "@koed-labs/ui";
+import {
+  Badge,
+  Button,
+  Tooltip,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger
+} from "@koed-labs/ui";
 import {
   ChevronDown,
+  ChevronRight,
   Database,
   MessageCircle,
   Pin,
@@ -42,6 +50,7 @@ import {
 import { recallQuestionPreview } from "../recall-activity-model.js";
 import { SidebarPinsContext } from "../use-sidebar-pins.js";
 import { ProjectAnchorChips } from "./ProjectAnchorChips.js";
+import { ProjectAnchorMap } from "./ProjectAnchorMap.js";
 import "./project-page.css";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -363,6 +372,12 @@ export function ProjectPage({
   settingsBusy
 }: ProjectPageProps) {
   const conversationsId = useId();
+  const anchorMapId = useId();
+  const [anchorMapState, setAnchorMapState] = useState<
+    "unopened" | "open" | "closed"
+  >("unopened");
+  const anchorMapOpen = anchorMapState === "open";
+  const anchorMapAction = anchorMapOpen ? "Hide Anchor map" : "Show Anchor map";
   const scroll = useRef<HTMLElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const sentinel = useRef<HTMLButtonElement>(null);
@@ -505,14 +520,14 @@ export function ProjectPage({
   const kinSpin = useKinSpin();
 
   return (
-    <div className="v1-project-layout">
+    <div className="v1-detail-page">
       <article
         ref={scroll}
         className="v1-project-page"
         style={{ "--v1-project-kin": kin.palette.base } as CSSProperties}
       >
         <div className="v1-project-page-main">
-          <header className="v1-project-page-hero">
+          <header className="v1-detail-header v1-project-page-hero">
             <div
               className="v1-project-title-kin"
               aria-hidden="true"
@@ -526,9 +541,45 @@ export function ProjectPage({
                 spin={active ? kinSpin.spin : null}
               />
             </div>
-            <div className="v1-project-page-title">
+            <div className="v1-detail-title v1-project-page-title">
               <h1>{project.name}</h1>
-              <ProjectAnchorChips project={project} onOpen={onOpenAnchor}>
+              <ProjectAnchorChips
+                project={project}
+                onOpen={onOpenAnchor}
+                disclosure={
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="v1-project-anchor-map-toggle"
+                            aria-label={anchorMapAction}
+                            aria-expanded={anchorMapOpen}
+                            aria-controls={anchorMapId}
+                            onClick={() =>
+                              setAnchorMapState((previous) =>
+                                previous === "open" ? "closed" : "open"
+                              )
+                            }
+                          />
+                        }
+                      >
+                        {anchorMapOpen ? (
+                          <ChevronDown aria-hidden="true" />
+                        ) : (
+                          <ChevronRight aria-hidden="true" />
+                        )}
+                      </TooltipTrigger>
+                      <TooltipPopup role="tooltip">
+                        {anchorMapAction}
+                      </TooltipPopup>
+                    </Tooltip>
+                  </TooltipProvider>
+                }
+              >
                 {onOpenConversationSettings && (
                   <button
                     type="button"
@@ -556,6 +607,22 @@ export function ProjectPage({
               />
             )}
           </header>
+          <section
+            id={anchorMapId}
+            className="v1-project-anchor-map"
+            aria-label="Anchor map"
+            hidden={!anchorMapOpen}
+          >
+            {anchorMapState !== "unopened" && (
+              <ProjectAnchorMap
+                project={project}
+                rows={rows}
+                now={now}
+                onOpen={onOpenConversation}
+                onProjectSettings={onOpenConversationSettings}
+              />
+            )}
+          </section>
           {summaryCards?.resources.project && (
             <ConversationSummaryCard
               cards={summaryCards}

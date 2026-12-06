@@ -476,7 +476,7 @@ it("scopes the Project summary and expandable Conversation summaries independent
   );
 });
 
-it("opens Anchor and Conversation settings from the Project title", async () => {
+it("reveals the inline map and opens settings independently from the Project title", async () => {
   const onOpenAnchor = vi.fn();
   const onOpenConversationSettings = vi.fn();
   await act(async () =>
@@ -486,6 +486,11 @@ it("opens Anchor and Conversation settings from the Project title", async () => 
         group={group}
         api={null}
         revision={1}
+        summaryCards={
+          {
+            resources: { project: {} }
+          } as unknown as ConversationSummaryCards
+        }
         onOpenAnchor={onOpenAnchor}
         onOpenConversationSettings={onOpenConversationSettings}
         onOpenConversation={() => {}}
@@ -502,9 +507,38 @@ it("opens Anchor and Conversation settings from the Project title", async () => 
   const settings = subtitle.querySelector<HTMLButtonElement>(
     'button[aria-label="Project Conversation settings"]'
   )!;
-  expect(container.querySelector(".v1-project-anchors")).toBeNull();
+  const disclosure = subtitle.querySelector<HTMLButtonElement>(
+    'button[aria-label="Show Anchor map"]'
+  )!;
+  const panel = container.querySelector<HTMLElement>(".v1-project-anchor-map")!;
+  expect(subtitle.firstElementChild).toBe(disclosure);
+  expect(disclosure.getAttribute("aria-controls")).toBe(panel.id);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(panel.hidden).toBe(true);
+  expect(panel.childElementCount).toBe(0);
+  expect(panel.nextElementSibling?.getAttribute("data-summary-variant")).toBe(
+    "project"
+  );
   await act(async () => chip.click());
   expect(onOpenAnchor).toHaveBeenCalledWith(ruleIds[0], chip);
+  expect(panel.hidden).toBe(true);
+
+  await act(async () => disclosure.click());
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(panel.hidden).toBe(false);
+  const anchor = panel.querySelector<HTMLButtonElement>(
+    '.v1-project-floor [aria-label^="Git Anchor "]'
+  )!;
+  await act(async () => anchor.click());
+  expect(anchor.getAttribute("aria-pressed")).toBe("true");
+
+  await act(async () => disclosure.click());
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(panel.hidden).toBe(true);
+  await act(async () => disclosure.click());
+  expect(panel.hidden).toBe(false);
+  expect(anchor.isConnected).toBe(true);
+  expect(anchor.getAttribute("aria-pressed")).toBe("true");
   await act(async () => settings.click());
   expect(onOpenConversationSettings).toHaveBeenCalledWith(settings);
 });

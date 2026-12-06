@@ -13,9 +13,9 @@
   background: color-mix(in srgb, var(--v1-field) 95%, var(--v1-summary-accent));
 }
 
-.v1-conversation-summary.is-conversation {
-  flex: none;
-  margin: 0.35rem clamp(14px, 3vw, 28px);
+.v1-conversation-summary:is(.is-conversation, .is-project) {
+  margin-block-start: var(--v1-detail-gap);
+  padding: 16px;
 }
 
 .v1-conversation-summary.is-row {
@@ -27,7 +27,6 @@
 
 .v1-conversation-summary.is-project {
   --v1-summary-accent: var(--v1-project-kin, var(--v1-heat-2));
-  padding: 0.65rem 1.1rem 0.9rem;
 }
 
 .v1-conversation-summary-heading {
@@ -49,7 +48,7 @@
   font-weight: 650;
 }
 
-.v1-conversation-summary.is-project h2 {
+.v1-conversation-summary:is(.is-conversation, .is-project) h2 {
   font-size: 1rem;
 }
 

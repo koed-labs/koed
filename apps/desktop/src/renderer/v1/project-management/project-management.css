@@ -572,30 +572,18 @@ label.v1-pm-choice-row:hover {
   stroke-width: 1.5;
   color: var(--v1-muted);
 }
-.v1-conversation-header {
-  flex: none;
-  padding: 22px clamp(14px, 3vw, 28px) 8px;
-  background: radial-gradient(
-    ellipse at top left,
-    var(--v1-accent-soft),
-    transparent 64%
-  );
-}
 .v1-conversation-heading {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
+  --v1-detail-title-size: clamp(22px, 2.5cqi, 34px);
+  --v1-detail-title-line: calc(var(--v1-detail-title-size) * 1.18);
 }
 .v1-conversation-header-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   flex: none;
-  margin-inline-start: auto;
 }
 .v1-conversation-heading > .v1-conversation-client {
-  width: 68px;
-  height: 68px;
+  height: auto;
 }
 .v1-conversation-heading > .v1-conversation-client svg {
   width: 42px;
@@ -606,13 +594,10 @@ label.v1-pm-choice-row:hover {
   width: 68px;
   height: 68px;
 }
-.v1-conversation-title {
-  min-width: 0;
-}
 .v1-conversation-header h1 {
   margin: 0;
   color: var(--v1-fg);
-  font-size: clamp(22px, 2.5vw, 34px);
+  font-size: var(--v1-detail-title-size);
   font-weight: 650;
   line-height: 1.18;
   letter-spacing: -0.035em;

@@ -105,9 +105,9 @@ export function ConversationTags({
         : "Add";
   return (
     <header className="v1-project-ui v1-conversation-header">
-      <div className="v1-conversation-heading">
+      <div className="v1-detail-header v1-conversation-heading">
         <ConversationClientMark client={client} labelled />
-        <div className="v1-conversation-title">
+        <div className="v1-detail-title v1-conversation-title">
           <h1>{title}</h1>
           {(memberships.length > 0 || source || error) && (
             <div

@@ -1,21 +1,10 @@
-.v1-project-layout {
-  --v1-project-content-width: 74rem;
-  --v1-project-content-padding: clamp(1rem, 3.5cqi, 2.5rem);
-  container-type: inline-size;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-inline-size: 0;
-  min-block-size: 0;
-}
-
 .v1-project-page {
   --v1-project-wash: color-mix(in srgb, var(--v1-project-kin) 7%, var(--v1-bg));
   --v1-project-link: light-dark(#386049, #a3c5ae);
-  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
   background: linear-gradient(
     155deg,
@@ -25,9 +14,7 @@
 }
 
 .v1-project-page-main {
-  width: min(100%, var(--v1-project-content-width));
-  margin-inline: auto;
-  padding: var(--v1-project-content-padding);
+  padding: var(--v1-detail-gutter) var(--v1-detail-inset);
 }
 
 .v1-project-page :is(h1, h2, h3, p, dl, dd, ul) {
@@ -40,11 +27,8 @@
 }
 
 .v1-project-page-hero {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.4rem 0.9rem;
-  margin-block-end: 1.3rem;
+  --v1-detail-title-size: clamp(1.8rem, 4cqi, 2.65rem);
+  --v1-detail-title-line: calc(var(--v1-detail-title-size) * 1.12);
 }
 
 .v1-project-title-kin:has(canvas) {
@@ -56,18 +40,35 @@
   cursor: grabbing;
 }
 
-.v1-project-page-title {
-  min-width: 0;
-  flex: 1 1 10rem;
-}
-
 .v1-project-page-title h1 {
   color: var(--v1-fg);
   overflow-wrap: anywhere;
-  font-size: clamp(1.8rem, 4cqi, 2.65rem);
+  font-size: var(--v1-detail-title-size);
   font-weight: 650;
   letter-spacing: -0.045em;
   line-height: 1.12;
+}
+
+.v1-project-anchor-controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-block-start: 8px;
+}
+
+.v1-project-anchor-controls .v1-pm-tags {
+  min-inline-size: 0;
+  margin-block-start: 0;
+}
+
+.v1-project-anchor-controls > .v1-project-anchor-map-toggle {
+  inline-size: 1.4rem;
+  block-size: 1.4rem;
+  color: var(--v1-muted);
+}
+
+.v1-project-anchor-map {
+  margin-block-start: var(--v1-detail-gap);
 }
 
 .v1-project-page-muted {
@@ -110,7 +111,7 @@
 }
 
 .v1-project-conversations {
-  margin-block-start: 1.25rem;
+  margin-block-start: var(--v1-detail-gap);
 }
 
 .v1-project-conversation-rail {
@@ -385,10 +386,4 @@
 
 .v1-project-load-more {
   margin-block-start: 0.35rem;
-}
-
-@container (max-width: 25rem) {
-  .v1-project-page-title {
-    flex-basis: 0;
-  }
 }

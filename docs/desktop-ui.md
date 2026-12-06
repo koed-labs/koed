@@ -270,8 +270,10 @@ recorded request. A Conversation with multiple recorded requests offers a
 newest-first chooser. A request appears on a row only when Koed has that
 Conversation's verified caller identity.
 
-Git Anchor and Folder chips sit below the Project title. Select a chip to open
-Project settings focused on that Anchor. The **Settings** button beside the
+Git Anchor and Folder chips sit below the Project title. The chevron before the
+chips opens the Anchor map above **Summary**. It starts collapsed. Select a coin
+or an Anchor on the map to inspect the Conversations associated with it.
+Select a chip to open Project settings focused on that Anchor. The **Settings** button beside the
 chips opens **Project settings → Conversations**. Under **Anchors**, choose
 **Add Anchor** and select an available Git Anchor or Folder, then choose
 **Save changes**. **Add Anchor** appears when Koed has an eligible Anchor

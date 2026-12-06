@@ -46,7 +46,7 @@
   scrollbar-color: var(--v1-border) transparent;
 }
 .v1-conversation-content.has-recall-timeline {
-  --v1-conversation-inset: clamp(14px, 3vw, 28px);
+  --v1-conversation-inset: var(--v1-detail-inset, clamp(14px, 3vw, 28px));
   --v1-timeline-time-width: 60px;
   --v1-timeline-time-gap: 24px;
   --v1-timeline-date-height: 15px;
@@ -60,7 +60,8 @@
   justify-content: flex-end;
   align-items: center;
   column-gap: 1rem;
-  margin: 14px var(--v1-conversation-inset) 0;
+  margin-block-start: 14px;
+  padding-inline: var(--v1-conversation-inset);
   padding-block-end: var(--v1-timeline-heading-gap);
   overflow: hidden;
   scrollbar-gutter: stable;
@@ -82,6 +83,12 @@
 }
 .v1-app .has-recall-timeline .v1-conversation-scroll {
   padding-inline: var(--v1-conversation-inset);
+}
+.v1-conversation-page .v1-conversation-timeline-heading {
+  margin-block-start: 0;
+}
+.v1-app .v1-conversation-page .v1-conversation-scroll {
+  padding-inline: var(--v1-detail-inset);
 }
 .has-recall-timeline .v1-conversation-row {
   padding: var(--v1-timeline-date-space) 4px 9px;

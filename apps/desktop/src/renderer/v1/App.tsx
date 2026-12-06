@@ -1584,39 +1584,42 @@ export function V1App({
           conversationProject &&
           conversationThread &&
           store ? (
-            <>
-              <ConversationTags
-                key={`${scopeKey}:${conversationThread.sessionId}`}
-                api={personalMemoryApi}
-                projects={projects}
-                thread={conversationThread}
-                sourceProjectId={
-                  conversationOrigin?.managed
-                    ? conversationOrigin.id
-                    : undefined
-                }
-                revision={snapshot?.revision ?? 0}
-                busy={
-                  projectManagement.busy ||
-                  Boolean(
-                    selectedIntent?.presentationProjectId &&
-                    !selectedIntent.projectMembershipConfirmed
-                  )
-                }
-                onProject={openProject}
-                onContext={projectManagement.openContext}
-                actions={
-                  conversationRow && renderConversationActions(conversationRow)
-                }
-              />
-              {summaryCards?.resources.conversation &&
-                capturedProject &&
-                conversationThread.sessionId && (
-                  <ConversationSummaryCard
-                    cards={summaryCards}
-                    sessionId={conversationThread.sessionId}
-                  />
-                )}
+            <div className="v1-detail-page v1-conversation-page">
+              <div className="v1-conversation-intro">
+                <ConversationTags
+                  key={`${scopeKey}:${conversationThread.sessionId}`}
+                  api={personalMemoryApi}
+                  projects={projects}
+                  thread={conversationThread}
+                  sourceProjectId={
+                    conversationOrigin?.managed
+                      ? conversationOrigin.id
+                      : undefined
+                  }
+                  revision={snapshot?.revision ?? 0}
+                  busy={
+                    projectManagement.busy ||
+                    Boolean(
+                      selectedIntent?.presentationProjectId &&
+                      !selectedIntent.projectMembershipConfirmed
+                    )
+                  }
+                  onProject={openProject}
+                  onContext={projectManagement.openContext}
+                  actions={
+                    conversationRow &&
+                    renderConversationActions(conversationRow)
+                  }
+                />
+                {summaryCards?.resources.conversation &&
+                  capturedProject &&
+                  conversationThread.sessionId && (
+                    <ConversationSummaryCard
+                      cards={summaryCards}
+                      sessionId={conversationThread.sessionId}
+                    />
+                  )}
+              </div>
               <StoreConversation
                 key={conversationRouteId}
                 managedConversationRevision={revision}
@@ -1635,7 +1638,7 @@ export function V1App({
                 transcriptRecallRevision={`${dataRevision}:${recallRefresh}`}
                 recall={loadTranscriptRecall ? undefined : null}
               />
-            </>
+            </div>
           ) : route.kind === "recall" ? (
             <RecallActivityPage
               key={scopeKey}

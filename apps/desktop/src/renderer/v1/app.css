@@ -19,6 +19,57 @@ body {
 .v1-app button:disabled {
   cursor: default;
 }
+.v1-detail-page {
+  --v1-detail-gutter: clamp(16px, 3.5cqi, 36px);
+  --v1-detail-inset: calc(
+    var(--v1-detail-gutter) + max(0px, (100cqi - 74rem) / 2)
+  );
+  --v1-detail-gap: 20px;
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+.v1-detail-header {
+  display: flex;
+  align-items: flex-start;
+  gap: clamp(8px, 2cqi, 0.9rem);
+}
+.v1-detail-title {
+  flex: 1;
+  min-inline-size: 0;
+}
+.v1-detail-header > :is(.v1-project-title-kin, .v1-conversation-client) {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 68px;
+  align-self: stretch;
+  contain: size;
+}
+.v1-detail-header
+  > :is(.v1-project-actions-trigger, .v1-conversation-header-actions) {
+  margin-block-start: calc(var(--v1-detail-title-line) / 2);
+  translate: 0 -50%;
+}
+.v1-conversation-intro {
+  flex: none;
+  padding: var(--v1-detail-gutter) var(--v1-detail-inset) 0;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  background: radial-gradient(
+    ellipse at top left,
+    var(--v1-accent-soft),
+    transparent 64%
+  );
+}
+.v1-conversation-page > .personal-conversation-shell {
+  flex: 1;
+  margin-block-start: var(--v1-detail-gap);
+}
 .v1-app .v1-runtime-input {
   position: relative;
   flex-shrink: 0;
