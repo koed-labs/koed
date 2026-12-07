@@ -44,15 +44,24 @@ export const semanticMemoryEventEligibleSql = (
   )
 `;
 
-export const approvalMessageKeySql = `'message:' || coalesce(
-  approval_item.metadata->>'canonicalConversationItemKey', approval_item.canonical_item_key,
-  approval_item.logical_source_id, approval_item.id::text
-)`;
+type ApprovalItemAlias = "ci" | "approval_item";
+const qualifier = (alias?: ApprovalItemAlias) => (alias ? `${alias}.` : "");
+
+export const approvalMessageKeySql = (alias?: ApprovalItemAlias) => {
+  const q = qualifier(alias);
+  return `'message:' || coalesce(${q}metadata->>'canonicalConversationItemKey', ${q}canonical_item_key, ${q}logical_source_id, ${q}id::text)`;
+};
+
+// The index uses a fixed-width key; callers must also check exact equality.
+export const approvalMessageKeyHashSql = (alias?: ApprovalItemAlias) =>
+  `md5(${approvalMessageKeySql(alias)})`;
 
 export const approvalConversationItemSql = (
-  alias: "ci" | "approval_item"
+  alias?: ApprovalItemAlias
 ): string =>
-  approvalActivityMetadataSql(`coalesce(${alias}.metadata, '{}'::jsonb)`);
+  approvalActivityMetadataSql(
+    `coalesce(${qualifier(alias)}metadata, '{}'::jsonb)`
+  );
 
 /**
  * Require every direct Curated Memory evidence source to resolve to one

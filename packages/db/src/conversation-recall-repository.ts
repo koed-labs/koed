@@ -119,8 +119,7 @@ const nodeSelection = personalMemoryNodeSelectionSql(
   {
     inspection: true,
     authorizedSession: "a.id",
-    correlatedApprovalLookup: true,
-    approvalMessageKeys: "lcm_approval_message_keys"
+    correlatedApprovalLookup: true
   }
 );
 const currentVectors = (
@@ -156,7 +155,7 @@ const conversationCoverageSql = (
           : `s.id=any($2::uuid[]) and ${ownerInspection}`
       }
     ), transcript_approval_keys as materialized (
-      select approval_item.session_id, ${approvalMessageKeySql} as message_key
+      select approval_item.session_id, ${approvalMessageKeySql("approval_item")} as message_key
       from authorized a join conversation_items approval_item on approval_item.session_id=a.id
       where approval_item.owner_user_id=$1 and ${approvalConversationItemSql("approval_item")}
     ), transcript as materialized (
@@ -219,19 +218,6 @@ const conversationCoverageSql = (
       where mn.owner_user_id=$1 and mn.visibility='personal'
         and mn.invalidated_at is null and mn.personal_deleted_at is null
         and mn.summary_model is not null
-    ), lcm_message_keys as materialized (
-      select distinct m.idempotency_key as message_key
-      from (select distinct session_id from summary_candidates ${scope === "project" ? "where searchable" : ""}) candidates
-      join messages m on m.session_id=candidates.session_id
-      where m.owner_user_id=$1 and m.visibility='personal' and m.invalidated_at is null
-        and m.recall_eligible and m.idempotency_key is not null
-    ), lcm_approval_message_keys as materialized (
-      -- LCM eligibility matches owner and key, even if the approval item is in another session.
-      select distinct approval_item.owner_user_id, wanted.message_key
-      from lcm_message_keys wanted
-      join conversation_items approval_item on approval_item.owner_user_id=$1
-        and wanted.message_key=${approvalMessageKeySql}
-      where ${approvalConversationItemSql("approval_item")}
     ), summaries as materialized (
       select mn.* from summary_candidates mn join authorized a on a.id=mn.session_id
       where ${scope === "project" ? "mn.searchable and " : ""}${nodeSelection}

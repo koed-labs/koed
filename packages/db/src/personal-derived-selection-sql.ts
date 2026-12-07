@@ -3,6 +3,7 @@ import { contributingCuratedMemorySourceSql } from "./curated-memory-source-role
 import {
   approvalConversationItemSql,
   approvalMessageKeySql,
+  approvalMessageKeyHashSql,
   semanticMemoryEventEligibleSql
 } from "./approval-activity-sql.js";
 import {
@@ -21,7 +22,6 @@ const windowSql = (time: string, after: string, before: string) => `(
 type DerivedReadOptions = PersonalSourceReadOptions & {
   /** The source must belong to this already authorized Session in the same query snapshot. */
   authorizedSession?: "a.id";
-  approvalMessageKeys?: "lcm_approval_message_keys";
 };
 
 const derivedSourceSessionSql = (
@@ -76,14 +76,11 @@ const messageEligibleSql = (
 ) => `(
   source_msg.id is not null and source_msg.owner_user_id=${ownerSql(selection)}
   and source_msg.visibility='personal' and ${options.includeInvalidated ? "true" : "source_msg.invalidated_at is null"} and source_msg.recall_eligible=true
-  and not exists (select 1 from ${options.approvalMessageKeys ?? "conversation_items"} approval_item
+  and not exists (select 1 from conversation_items approval_item
     where approval_item.owner_user_id=source_msg.owner_user_id
-      ${
-        options.approvalMessageKeys
-          ? "and source_msg.idempotency_key=approval_item.message_key"
-          : `and source_msg.idempotency_key=${approvalMessageKeySql}
-      and ${approvalConversationItemSql("approval_item")}`
-      }
+      and ${approvalMessageKeyHashSql("approval_item")}=md5(source_msg.idempotency_key)
+      and source_msg.idempotency_key=${approvalMessageKeySql("approval_item")}
+      and ${approvalConversationItemSql("approval_item")}
       ${options.correlatedApprovalLookup ? "offset 0" : ""})
   and ${options.authorizedSession ? `source_msg.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_msg.source_event_time,source_msg.captured_at)", after, before)}

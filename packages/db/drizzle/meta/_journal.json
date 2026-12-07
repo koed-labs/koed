@@ -43,6 +43,13 @@
       "when": 1796231500528,
       "tag": "0005_antigravity_capture",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796634607095,
+      "tag": "0006_approval_message_key_index",
+      "breakpoints": true
     }
   ]
 }
