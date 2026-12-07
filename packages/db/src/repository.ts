@@ -1,3 +1,4 @@
+import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
   hydrateConversationProjectionRow,
@@ -6570,6 +6571,7 @@ export const createMemorySourceRepository = (
     async getConversationProjectionBacklog() {
       const result = await pool.query<{
         live_projection_rows: string;
+        live_sources: string[] | null;
         parked_live_projection_rows: string;
         historical_import_rows: string;
         historical_import_bytes: string;
@@ -6579,6 +6581,7 @@ export const createMemorySourceRepository = (
           select
             ci.owner_user_id,
             ci.visibility,
+            ci.source_kind,
             -- Same turn boundary as Projection selection.
             coalesce(ci.session_id::text, ci.external_session_id)
               as boundary_session,
@@ -6646,6 +6649,10 @@ export const createMemorySourceRepository = (
             where bi.projection_work_class = 'live_capture_projection'
               and t.boundary_session is null
           )::text as live_projection_rows,
+          array_agg(distinct bi.source_kind) filter (
+            where bi.projection_work_class = 'live_capture_projection'
+              and t.boundary_session is null
+          ) as live_sources,
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
@@ -6668,6 +6675,10 @@ export const createMemorySourceRepository = (
       const row = result.rows[0];
       return {
         liveProjectionRows: Number(row?.live_projection_rows ?? 0),
+        // Never expose arbitrary source strings in local diagnostics.
+        liveClients: AI_CLIENT_CONNECTION_IDS.filter((id) =>
+          row?.live_sources?.includes(id === "claude" ? "claude-code" : id)
+        ),
         parkedLiveProjectionRows: Number(row?.parked_live_projection_rows ?? 0),
         historicalImportRows: Number(row?.historical_import_rows ?? 0),
         historicalImportBytes: Number(row?.historical_import_bytes ?? 0)

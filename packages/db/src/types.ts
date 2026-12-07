@@ -1,3 +1,4 @@
+import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import type {
   AiClientSourceRuntime,
   AntigravityCaptureScope,
@@ -1660,6 +1661,7 @@ export interface HistoricalProjectionLease {
 export interface ConversationProjectionBacklog {
   // Live rows the Worker can project now; these pause historical admission.
   liveProjectionRows: number;
+  liveClients?: AiClientConnectionId[];
   // Live rows in an open agent turn that are waiting for its seal.
   parkedLiveProjectionRows: number;
   historicalImportRows: number;

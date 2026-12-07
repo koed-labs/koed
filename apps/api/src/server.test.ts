@@ -10918,6 +10918,7 @@ describe("account and access flows", () => {
     const repository = createFakeRepository();
     repository.getConversationProjectionBacklog = async () => ({
       liveProjectionRows: 3,
+      liveClients: ["codex", "claude"],
       parkedLiveProjectionRows: 7,
       historicalImportRows: 120,
       historicalImportBytes: 4_096
@@ -10931,10 +10932,13 @@ describe("account and access flows", () => {
     const app = await buildServer({
       repository,
       embeddingCapacityRepository: createFakeEmbeddingCapacityRepository(),
-      historicalImportAdmission: async () => ({
-        admitted: false,
-        reason: "live_projection_pressure"
-      })
+      historicalImportAdmission: async (sample) =>
+        sample?.liveClients?.includes("claude")
+          ? {
+              admitted: false,
+              reason: "live_projection_pressure"
+            }
+          : { admitted: true }
     });
     const owner = await app.inject({
       method: "POST",
@@ -10973,6 +10977,7 @@ describe("account and access flows", () => {
       calibration: { mode: "refined" },
       projection: {
         liveRows: 3,
+        liveClients: ["codex", "claude"],
         waitingForAgentTurnRows: 7,
         historicalRows: 120,
         historicalBytes: 4_096

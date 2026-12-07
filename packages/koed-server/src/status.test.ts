@@ -60,6 +60,98 @@ const response = (
   }) as Response;
 
 describe("historical activity", () => {
+  it.each(["signed out", "unknown", "expired"] as const)(
+    "reports an actionable LCM wait only for a current signed-out assignment (%s)",
+    async (authentication) => {
+      const root = tempDir();
+      const now = new Date("2026-01-01T00:01:00.000Z");
+      const state = resolve(root, "state");
+      mkdirSync(state);
+      writeFileSync(
+        resolve(state, "codex-historical-ingestion.json"),
+        JSON.stringify({
+          version: 2,
+          selectionFrozen: true,
+          selections: [{ candidateId: "codex", rawExhausted: true }],
+          progress: {
+            updatedAt: now.toISOString(),
+            lastBatchState: "source_exhausted",
+            waitReason: "lcm_summary"
+          }
+        })
+      );
+      const instanceId = "codex.default";
+      const status = await collectKoedServerStatus(
+        {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_RUNTIME_MODE: "external",
+          KOED_DEPENDENCY_MODE: "external",
+          MEMORY_API_TOKEN: "local-token"
+        },
+        {
+          now: () => now,
+          spawnSync: () => spawnResult(""),
+          fetch: async (url) => {
+            if (
+              new URL(String(url)).pathname !==
+              "/v1/memory/local-agent-settings"
+            )
+              return response(true, 200, { checks: [] });
+            return response(true, 200, {
+              settings: [
+                {
+                  flowKey: "lcm_summary",
+                  provider: "codex",
+                  aiClientInstanceId: instanceId,
+                  model: "test-model",
+                  reasoningEffort: "low",
+                  timeoutMs: 30_000,
+                  maxAttempts: 1
+                }
+              ],
+              defaults: {},
+              instances: [
+                {
+                  instanceId,
+                  driverId: "codex",
+                  displayName: "Codex",
+                  configIdentityHash: "identity"
+                }
+              ],
+              capabilitySnapshots: [
+                {
+                  instanceId,
+                  installationIdentityHash: "identity",
+                  authenticationState:
+                    authentication === "unknown"
+                      ? "unknown"
+                      : "unauthenticated",
+                  healthState: "healthy",
+                  observedAt: "2026-01-01T00:00:00.000Z",
+                  expiresAt:
+                    authentication === "expired"
+                      ? "2026-01-01T00:00:30.000Z"
+                      : "2026-01-01T00:10:00.000Z",
+                  models: [],
+                  capabilities: {}
+                }
+              ]
+            });
+          }
+        }
+      );
+      expect(status.historicalIngestion.codex).toMatchObject({
+        phase: "processing",
+        lifecycle: "waiting",
+        waitReason:
+          authentication === "signed out"
+            ? "lcm_summary_sign_in_required"
+            : "lcm_summary"
+      });
+    }
+  );
+
   it("reports Antigravity App-only progress under the enabled product grant", async () => {
     const koedHome = tempDir();
     const now = new Date("2026-08-10T00:00:00.000Z");

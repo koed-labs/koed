@@ -17,6 +17,7 @@ export interface KoedAiClientFlowReadiness extends KoedServerComponentStatus {
   flowKey: LocalAiClientFlowKey;
   source: "setting" | "environment" | "code" | "unavailable";
   assignment: LocalAiClientRuntimeAssignment | null;
+  reason?: "authentication_required";
 }
 
 export interface KoedAiClientReadiness {

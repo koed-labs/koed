@@ -31436,8 +31436,15 @@ describeDb("memory repository visibility", () => {
        where metadata ->> 'transcriptType' = 'agent_message'`
     );
 
+    // Pi only has parked rows. Unknown source strings never enter diagnostics.
+    await pool.query(`update conversation_items set source_kind = case
+      when source_sequence in (0,1,6) then 'pi'
+      when source_sequence = 2 then 'claude-code'
+      when source_sequence = 4 then 'unrecognised-source'
+      else source_kind end`);
     await expect(repo.getConversationProjectionBacklog()).resolves.toEqual({
       liveProjectionRows: 6,
+      liveClients: ["codex", "claude"],
       parkedLiveProjectionRows: 3,
       historicalImportRows: 0,
       historicalImportBytes: 0
@@ -31450,6 +31457,7 @@ describeDb("memory repository visibility", () => {
         repo.getConversationProjectionBacklog()
       ).resolves.toMatchObject({
         liveProjectionRows: 9,
+        liveClients: ["codex", "claude", "pi"],
         parkedLiveProjectionRows: 0
       });
     } finally {
@@ -31545,6 +31553,7 @@ describeDb("memory repository visibility", () => {
       repo.getConversationProjectionBacklog()
     ).resolves.toMatchObject({
       liveProjectionRows: 0,
+      liveClients: [],
       parkedLiveProjectionRows: 1
     });
     const marked = await pool.query<{ transcript_type: string }>(

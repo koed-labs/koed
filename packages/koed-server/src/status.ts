@@ -2698,9 +2698,14 @@ const flowAssignmentReadiness = (input: {
     );
   }
   if (snapshot.authenticationState !== "authenticated") {
-    return unavailable(
-      `AI Client instance "${instance.instanceId}" is not authenticated.`
-    );
+    return {
+      ...unavailable(
+        `AI Client instance "${instance.instanceId}" is not authenticated.`
+      ),
+      ...(snapshot.authenticationState === "unauthenticated"
+        ? { reason: "authentication_required" }
+        : {})
+    };
   }
   if (snapshot.healthState !== "healthy") {
     return unavailable(
@@ -3671,11 +3676,18 @@ export const collectKoedServerStatus = async (
           readFile: (file) => String(deps.readFileSync(file, "utf8"))
         })
       : null;
-  if (activity)
-    for (const client of historicalIngestionClients) {
-      const progress = historicalIngestion[client];
-      if (progress && activity[client]) progress.activity = activity[client];
-    }
+  for (const client of historicalIngestionClients) {
+    const progress = historicalIngestion[client];
+    if (!progress) continue;
+    const totals = activity?.[client];
+    if (totals) progress.activity = totals;
+    if (
+      progress.phase === "processing" &&
+      progress.waitReason === "lcm_summary" &&
+      aiClientFlowReadiness.lcm_summary.reason === "authentication_required"
+    )
+      progress.waitReason = "lcm_summary_sign_in_required";
+  }
   const statusWithoutState = {
     ok: false,
     state: "starting" as KoedServerComponentState,
