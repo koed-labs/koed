@@ -1,3 +1,4 @@
+import { historyChannel } from "./history-channel.js";
 import { performanceChannel } from "./performance-protocol.js";
 import { LocalApiRateLimitError } from "../local-api-errors.js";
 import { EventEmitter } from "node:events";
@@ -170,6 +171,10 @@ describe("desktop IPC command registry", () => {
       }
     );
     let hardwareAccelerationEnabled = true;
+    const history = {
+      inspect: vi.fn(async () => ({ snapshot: null, operation: null })),
+      apply: vi.fn(async () => ({ snapshot: null, operation: null }))
+    };
     const performance = {
       inspect: vi.fn(async () => ({ snapshot: null, operation: null })),
       apply: vi.fn(async () => ({ snapshot: null, operation: null }))
@@ -284,6 +289,7 @@ describe("desktop IPC command registry", () => {
         getHardwareAcceleration,
         acceleration,
         performance,
+        history,
         setHardwareAcceleration,
         getLaunchAtStartup,
         setLaunchAtStartup,
@@ -305,6 +311,7 @@ describe("desktop IPC command registry", () => {
       getHardwareAcceleration,
       acceleration,
       performance,
+      history,
       setHardwareAcceleration,
       getLaunchAtStartup,
       setLaunchAtStartup,
@@ -742,6 +749,44 @@ describe("desktop IPC command registry", () => {
     ).rejects.toThrow("Untrusted Desktop IPC sender");
   });
 
+  it("restricts history changes to trusted senders and exact, bounded choices", async () => {
+    const { registered, history } = register();
+    const invoke = registered.get(historyChannel)!;
+    const choice = {
+      lookbackDays: 45,
+      expectedRuntimeEpoch: "one",
+      expectedRevision: "a".repeat(64)
+    };
+    await expect(
+      invoke(renderer("https://foreign.invalid"), {
+        operation: "apply",
+        choice
+      })
+    ).rejects.toThrow("Untrusted");
+    const frame = renderer();
+    frame.senderFrame = { url: "koed://app/" };
+    await expect(invoke(frame, { operation: "inspect" })).rejects.toThrow(
+      "Untrusted"
+    );
+    for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER, "90", null])
+      await expect(
+        invoke(renderer(), {
+          operation: "apply",
+          choice: { ...choice, lookbackDays: invalid }
+        })
+      ).rejects.toThrow();
+    await expect(
+      invoke(renderer(), {
+        operation: "apply",
+        choice: { ...choice, path: "other" }
+      })
+    ).rejects.toThrow();
+    expect(history.apply).not.toHaveBeenCalled();
+    await invoke(renderer(), { operation: "inspect" });
+    expect(history.inspect).toHaveBeenCalledOnce();
+    await invoke(renderer(), { operation: "apply", choice });
+    expect(history.apply).toHaveBeenCalledWith(choice);
+  });
   it("validates performance choices and restricts them to trusted top-level renderers", async () => {
     const { registered, performance } = register();
     const invoke = registered.get(performanceChannel)!;

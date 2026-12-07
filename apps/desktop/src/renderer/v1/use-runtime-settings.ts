@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  PerformanceChoice,
-  DesktopPerformanceApi,
-  DesktopPerformanceState
+  DesktopSettingsApi,
+  DesktopSettingsState
 } from "@koed-labs/server";
-
-export function usePerformance(
-  api: DesktopPerformanceApi | undefined = window.koedDesktop?.performance
+export function useRuntimeSettings<S, C>(
+  api: DesktopSettingsApi<S, C> | undefined
 ) {
-  const [state, setState] = useState<DesktopPerformanceState>({
+  const [state, setState] = useState<DesktopSettingsState<S>>({
     snapshot: null,
     operation: null
   });
@@ -21,7 +19,7 @@ export function usePerformance(
   // Inspection queues behind manager lifecycle work; never stack timer polls.
   const pollInFlight = useRef(false);
   const accept = useCallback(
-    (next: DesktopPerformanceState, request: number) => {
+    (next: DesktopSettingsState<S>, request: number) => {
       if (!mounted.current || request < committedSequence.current) return;
       committedSequence.current = request;
       setState(next);
@@ -41,7 +39,7 @@ export function usePerformance(
         setError(
           cause instanceof Error
             ? cause.message
-            : "Performance status could not be checked."
+            : "Settings could not be checked."
         );
     }
   }, [api, accept]);
@@ -66,7 +64,7 @@ export function usePerformance(
     );
     return () => window.clearInterval(interval);
   }, [api, inspect, state.operation?.state]);
-  const apply = async (choice: PerformanceChoice) => {
+  const apply = async (choice: C) => {
     if (!api || actionLock.current) return;
     actionLock.current = true;
     setPending(true);
@@ -78,7 +76,7 @@ export function usePerformance(
         setError(
           cause instanceof Error
             ? cause.message
-            : "Performance could not be changed."
+            : "Settings could not be changed."
         );
     } finally {
       actionLock.current = false;

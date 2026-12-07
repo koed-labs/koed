@@ -1346,7 +1346,7 @@ describe("start supervisor", () => {
         mkdirSync(resolve(root, "config"), { recursive: true });
         writeFileSync(
           resolve(root, "config/server.json"),
-          JSON.stringify(saved)
+          JSON.stringify({ ...saved, historicalImportLookbackDays: 45 })
         );
       }
       mkdirSync(resolve(root, "models"));
@@ -1360,6 +1360,11 @@ describe("start supervisor", () => {
           "DATABASE_URL=postgres://wrong:wrong@localhost:15432/wrong",
           "WORK_QUEUE_BACKEND=bullmq",
           "EMBEDDING_LLAMA_EMBEDDING_SERVER_PORT=18080",
+          ...(saved
+            ? ["MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS="]
+            : threadOverride
+              ? ["MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=90"]
+              : []),
           ...(threadOverride ? ["EMBEDDING_LLAMA_N_THREADS="] : []),
           ...(threadOverride === "file" ? ["LLAMA_N_THREADS=8"] : []),
           ""
@@ -1490,6 +1495,11 @@ describe("start supervisor", () => {
           entry.args.some((arg) => arg.endsWith("local-runtime-cli.js"))
         )?.env?.MEMORY_CODEX_TRANSCRIPT_POLL_MS
       ).toBe(poll);
+      expect(
+        spawned.find((entry) =>
+          entry.args.some((arg) => arg.endsWith("local-runtime-cli.js"))
+        )?.env?.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
+      ).toBe(saved ? "45" : threadOverride ? "90" : undefined);
     }
   );
 

@@ -1,4 +1,8 @@
 import {
+  createHistoryManagement,
+  createDesktopHistoryRpcHandler
+} from "./history-management.js";
+import {
   createPerformanceManagement,
   createDesktopPerformanceRpcHandler
 } from "./performance-management.js";
@@ -194,6 +198,15 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     nonce: handshake.nonce,
     send: sendDesktopSupervisorStatus
   });
+  const handleHistoryRpc = createDesktopHistoryRpcHandler({
+    manager: createHistoryManagement({
+      paths,
+      capability,
+      environment: () => supervisorEnvironment
+    }),
+    nonce: handshake.nonce,
+    send: sendDesktopSupervisorStatus
+  });
   const handlePerformanceRpc = createDesktopPerformanceRpcHandler({
     manager: createPerformanceManagement({
       paths,
@@ -207,14 +220,16 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     // Read-only inspection can describe a foreign owner. Each mutation separately
     // acquires stopped-runtime authority using this verified bundle capability.
     process.on("message", (message: unknown) => {
-      if (!handleAccelerationRpc(message)) handlePerformanceRpc(message);
+      if (!handleAccelerationRpc(message) && !handlePerformanceRpc(message))
+        handleHistoryRpc(message);
     });
     process.once("disconnect", () => {
       // Abort downloads/probes and let the installer release locks and staging
       // before exiting. A completed activation is reconciled by the next main.
       void Promise.allSettled([
         handleAccelerationRpc.close(),
-        handlePerformanceRpc.close()
+        handlePerformanceRpc.close(),
+        handleHistoryRpc.close()
       ]).finally(() => process.exit(0));
     });
     process.send?.({
@@ -304,7 +319,8 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
       handleStatusRpc(message) ||
       handlePrivacyRpc(message) ||
       handleAccelerationRpc(message) ||
-      handlePerformanceRpc(message)
+      handlePerformanceRpc(message) ||
+      handleHistoryRpc(message)
     )
       return;
     if (

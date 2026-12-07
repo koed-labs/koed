@@ -2429,6 +2429,45 @@ describe("Koed server desktop manager", () => {
     });
   });
 
+  it("saves history through the stopped manager without starting services", async () => {
+    lifecycleControl.current = { ...stoppedManagedLifecycle };
+    const scratch = resolve("../../scratch");
+    mkdirSync(scratch, { recursive: true });
+    const home = mkdtempSync(resolve(scratch, "desktop-history-"));
+    try {
+      const unexpected = vi.fn(() => {
+        throw new Error("Unexpected service invocation");
+      });
+      const manager = createKoedServerManager({
+        repoRoot: home,
+        cliPath: "unused",
+        environment: { KOED_HOME: home, KOED_REPO_ROOT: home },
+        createCliInvocation: unexpected,
+        existsSync,
+        execFile: unexpected,
+        spawn: unexpected,
+        openExternal: unexpected
+      });
+      const { snapshot } = await manager.history.inspect();
+      expect(snapshot?.runtimeState).toBe("stopped");
+      await manager.history.apply({
+        lookbackDays: 45,
+        expectedRevision: snapshot!.revision,
+        expectedRuntimeEpoch: snapshot!.runtimeEpoch
+      });
+      await vi.waitFor(async () =>
+        expect((await manager.history.inspect()).operation?.state).toBe(
+          "complete"
+        )
+      );
+      expect(
+        JSON.parse(readFileSync(resolve(home, "config/server.json"), "utf8"))
+      ).toMatchObject({ historicalImportLookbackDays: 45 });
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   it("persists hardware acceleration without starting a stopped runtime", async () => {
     lifecycleControl.current = { ...stoppedManagedLifecycle };
     mkdirSync("scratch", { recursive: true });

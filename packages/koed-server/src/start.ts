@@ -404,6 +404,14 @@ const localServiceEnv = (
       ...environment
     }),
     KOED_HOME: paths.koedHome,
+    ...(!modelEnvironment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS?.trim() &&
+    serverConfig.historicalImportLookbackDays !== undefined
+      ? {
+          MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: String(
+            serverConfig.historicalImportLookbackDays
+          )
+        }
+      : {}),
     KOED_RUNTIME_MODE: serverConfig.runtimeMode,
     KOED_DEPENDENCY_MODE: serverConfig.dependencyMode,
     PDS_RUNTIME_SECRET_REF:

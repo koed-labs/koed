@@ -2,6 +2,8 @@ import {
   performanceChannel,
   performanceRequestSchema
 } from "./performance-protocol.js";
+import { historyChannel } from "./history-channel.js";
+import { historyChoiceSchema, type DesktopHistoryApi } from "@koed-labs/server";
 import type { DesktopPerformanceApi } from "@koed-labs/server";
 import {
   presentationPreferencesGetChannel,
@@ -225,6 +227,7 @@ export const registerDesktopCommandHandlers = (
     };
     acceleration?: DesktopAccelerationApi;
     performance?: DesktopPerformanceApi;
+    history?: DesktopHistoryApi;
     getHardwareAcceleration?: () => Promise<{
       enabled: boolean;
       managedByEnvironment: boolean;
@@ -380,6 +383,21 @@ export const registerDesktopCommandHandlers = (
     return options.setThemePreference(value);
   });
 
+  const historyRequest = z.discriminatedUnion("operation", [
+    z.object({ operation: z.literal("inspect") }).strict(),
+    z
+      .object({ operation: z.literal("apply"), choice: historyChoiceSchema })
+      .strict()
+  ]);
+  ipcMain.handle(historyChannel, async (event, value: unknown) => {
+    if (!trustedSender(event, options.allowedRendererOrigins))
+      throw new Error("Untrusted Desktop IPC sender.");
+    const request = historyRequest.parse(value);
+    if (!options.history) throw new Error("History settings are unavailable.");
+    return request.operation === "inspect"
+      ? options.history.inspect()
+      : options.history.apply(request.choice);
+  });
   ipcMain.handle(performanceChannel, async (event, value: unknown) => {
     if (!trustedSender(event, options.allowedRendererOrigins))
       throw new Error("Untrusted Desktop IPC sender.");

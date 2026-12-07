@@ -984,6 +984,7 @@ const bootstrap = async () => {
     },
     acceleration: server.acceleration,
     performance: server.performance,
+    history: server.history,
     getHardwareAcceleration: () => server.hardwareAcceleration.get(),
     setHardwareAcceleration: (enabled) =>
       server.hardwareAcceleration.set(enabled),

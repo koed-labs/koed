@@ -1,0 +1,123 @@
+import { existsSync, readFileSync } from "node:fs";
+import { inspectHistoricalIngestion } from "./status.js";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import {
+  MAX_HISTORY_DAYS,
+  parseHistoryLookback,
+  type HistoryLookback
+} from "@koed-labs/shared/historical-ingestion-progress";
+import { writeHistoryPreference } from "./config.js";
+import { withStoppedRuntime } from "./generation-lifecycle.js";
+import {
+  SettingsChoiceRejectedError,
+  type DesktopSettingsApi,
+  type RuntimeSettingsSnapshot
+} from "./runtime-settings-contract.js";
+import {
+  createSettingsContext,
+  createSettingsRpc,
+  type SettingsOptions
+} from "./runtime-settings.js";
+
+export interface HistorySnapshot extends RuntimeSettingsSnapshot {
+  // null inherits each coordinator's saved range, or all history on first use.
+  lookbackDays: HistoryLookback | null;
+  enabled: boolean;
+  // Desktop deliberately skips the full service probe for verified stopped installs.
+  stoppedProgress?: ReturnType<typeof inspectHistoricalIngestion>;
+}
+const historySaveSchema = z
+  .object({
+    lookbackDays: z.union([
+      z.literal("all"),
+      z.number().int().min(1).max(MAX_HISTORY_DAYS)
+    ]),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
+  })
+  .strict();
+// Desktop checks the pre-stop epoch. The supervisor validates the saved
+// revision again once Desktop has stopped the runtime.
+export const historyChoiceSchema = historySaveSchema.extend({
+  expectedRuntimeEpoch: z.string().min(1)
+});
+export type HistoryChoice = z.infer<typeof historyChoiceSchema>;
+export type DesktopHistoryApi = DesktopSettingsApi<
+  HistorySnapshot,
+  HistoryChoice
+>;
+
+export function createHistoryManagement(options: SettingsOptions) {
+  const { owner, read } = createSettingsContext(options, "history");
+  async function inspect(): Promise<HistorySnapshot> {
+    const { environment, config, lifecycle, readOnlyReason } = await read();
+    const override = parseHistoryLookback(
+      environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
+    );
+    const enabled =
+      environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
+        "false" && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1";
+    const lookbackDays =
+      override ?? config.historicalImportLookbackDays ?? null;
+    const reason =
+      readOnlyReason ??
+      (!enabled
+        ? "Automatic history import is disabled by the environment."
+        : override !== undefined
+          ? "The environment sets this range through MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS."
+          : null);
+    // Runtime epochs change during the intentional stop between inspect and save.
+    const revision = createHash("sha256")
+      .update(
+        JSON.stringify([
+          lookbackDays,
+          reason,
+          enabled,
+          owner,
+          config.runtimeMode
+        ])
+      )
+      .digest("hex");
+    return {
+      revision,
+      lookbackDays,
+      enabled,
+      readOnlyReason: reason,
+      runtimeEpoch: lifecycle.epoch,
+      runtimeState: lifecycle.state,
+      ...(lifecycle.state === "stopped"
+        ? {
+            stoppedProgress: inspectHistoricalIngestion(options.paths, {
+              existsSync,
+              readFileSync,
+              now: () => new Date()
+            })
+          }
+        : {})
+    };
+  }
+  return {
+    inspect,
+    async save(input: unknown) {
+      const choice = historySaveSchema.parse(input);
+      return withStoppedRuntime(options.paths, owner, async () => {
+        const current = await inspect();
+        if (current.readOnlyReason)
+          throw new SettingsChoiceRejectedError(current.readOnlyReason);
+        if (current.revision !== choice.expectedRevision)
+          throw new SettingsChoiceRejectedError(
+            "History settings changed. Review the current range and try again."
+          );
+        writeHistoryPreference(options.paths, choice.lookbackDays);
+        return inspect();
+      });
+    }
+  };
+}
+export function createDesktopHistoryRpcHandler(options: {
+  manager: ReturnType<typeof createHistoryManagement>;
+  nonce: string;
+  send: (value: Record<string, unknown>) => void;
+}) {
+  return createSettingsRpc("history", historySaveSchema, options);
+}

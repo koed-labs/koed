@@ -251,6 +251,7 @@ export interface DesktopApi {
   presentationPreferences?: PresentationPreferencesApi;
   acceleration?: DesktopAccelerationApi;
   performance?: DesktopPerformanceApi;
+  history?: import("@koed-labs/server").DesktopHistoryApi;
   hardwareAcceleration?: {
     get: () => Promise<{
       enabled: boolean;
