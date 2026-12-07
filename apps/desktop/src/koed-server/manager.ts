@@ -4961,7 +4961,7 @@ export const createKoedServerManager = ({
           koedHome: resolveKoedHome(environment)
         }));
       } catch {
-        refreshError = "Capability refresh could not be completed.";
+        refreshError = "Koed couldn’t check which models are available.";
       }
     } else if (
       request.operation === "set" ||

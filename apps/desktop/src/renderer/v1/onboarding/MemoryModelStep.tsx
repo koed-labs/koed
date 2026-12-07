@@ -136,6 +136,19 @@ export function MemoryModelStep({
       {!profileOpen && picker.error && (
         <p className="lp-error" role="alert">
           {picker.error}
+          {picker.hasClients && picker.loadError && !setupUnavailable && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="lp-text-button"
+                disabled={picker.saving || picker.refreshing}
+                onClick={picker.retry}
+              >
+                Try again
+              </button>
+            </>
+          )}
         </p>
       )}
       <div className="lp-client-actions">
@@ -191,7 +204,12 @@ export function MemoryModelStep({
               });
             }}
           >
-            {picker.saving ? "Saving…" : "Save and continue"} <Arrow />
+            {picker.saving
+              ? "Saving…"
+              : picker.refreshing
+                ? "Checking models…"
+                : "Save and continue"}{" "}
+            <Arrow />
           </button>
         )}
       </div>

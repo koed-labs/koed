@@ -1460,6 +1460,32 @@ describe("desktop onboarding", () => {
     );
   });
 
+  it("shows progress while checking saved models and allows a retry if that check fails", async () => {
+    const memoryApi = memoryModelFixture(() => ["codex"]);
+    const ready = await memoryApi.refresh();
+    const pending = deferred<typeof ready>();
+    const refresh = vi
+      .spyOn(memoryApi, "refresh")
+      .mockImplementationOnce(() => pending.promise);
+    const { click } = await render({
+      draft: { version: 2, step: "memory-model", selected: ["codex"] },
+      memoryApi
+    });
+    expect(text()).toContain("Checking models…");
+    expect(text()).not.toContain("Try again");
+    const message = "Koed couldn’t check which models are available.";
+    const failed = { ...ready, refreshed: false, refreshError: message };
+    await act(async () => pending.resolve(failed));
+    expect(text()).toContain(message);
+    expect(text()).toContain("Codex");
+    await click("Try again");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(text()).not.toContain(message);
+    expect(text()).not.toContain("Try again");
+    await click("Save and continue");
+    expect(text()).toContain("You’re all set.");
+  });
+
   it("offers Back and Set up later when connected clients have no usable model", async () => {
     const memoryApi = memoryModelFixture(() => []);
     const save = vi.spyOn(memoryApi, "setMemoryModel");
