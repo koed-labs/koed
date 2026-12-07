@@ -165,6 +165,26 @@ describe("History settings", () => {
       "skipped and partially imported conversations as finished"
     );
   });
+  it("can stop history while keeping live capture and later widen the range", async () => {
+    await render();
+    await act(async () =>
+      mount
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="New conversations only"]'
+        )!
+        .click()
+    );
+    await click("Apply and restart");
+    expect(api.apply).toHaveBeenCalledWith(
+      expect.objectContaining({ lookbackDays: "none" })
+    );
+    expect(field().placeholder).toBe("New only");
+    await type("65");
+    await click("Apply and restart");
+    expect(api.apply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ lookbackDays: 65 })
+    );
+  });
   it("keeps precise edits local until confirmation and refreshes the status after applying", async () => {
     await render();
     await type("45");

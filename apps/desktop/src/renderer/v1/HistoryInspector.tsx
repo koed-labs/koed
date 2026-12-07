@@ -62,11 +62,7 @@ function notes(client: Client) {
       " · " +
       describeHistoryReason(reason)
   );
-  if (client.logo === "antigravity")
-    entries.push(
-      "Antigravity uses separate consent and its own history range."
-    );
-  else if (s.lookbackDays !== undefined)
+  if (s.lookbackDays !== undefined)
     entries.push("Recorded import range · " + rangeName(s.lookbackDays));
   if (s.window) entries.push("Import window · " + historyPeriod(s.window));
   if (

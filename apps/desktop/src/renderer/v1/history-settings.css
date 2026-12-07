@@ -440,7 +440,7 @@
     .history-settings .ticks button {
       font-size: 10px;
     }
-    .history-settings .ticks button:nth-child(even) span {
+    .history-settings .ticks button:nth-child(even):not(:last-child) span {
       visibility: hidden;
     }
     .history-settings .inspection dd {

@@ -3,20 +3,25 @@ import { Input, Slider } from "@koed-labs/ui";
 import {
   MAX_HISTORY_DAYS,
   isHistoryLookback,
-  type HistoryLookback
+  type HistoryPreference
 } from "@koed-labs/shared/historical-ingestion-progress";
 
-const presets = [1, 7, 30, 90, 180, 365, "all"] as const;
+const presets = ["none", 1, 7, 30, 90, 180, 365, "all"] as const;
 const last = presets.length - 1;
-export const rangeName = (days: HistoryLookback) =>
-  days === "all"
-    ? "All history"
-    : days.toLocaleString() + (days === 1 ? " day" : " days");
+export const rangeName = (days: HistoryPreference) =>
+  days === "none"
+    ? "New conversations only"
+    : days === "all"
+      ? "All history"
+      : days.toLocaleString() + (days === 1 ? " day" : " days");
 
 // Keep preset positions stable when the number field specifies an intermediate range.
-function position(days: HistoryLookback) {
+function position(days: HistoryPreference) {
+  if (days === "none") return 0;
   if (days === "all") return last;
-  const upper = presets.findIndex((n) => n === "all" || n > days);
+  const upper = presets.findIndex(
+    (n) => n === "all" || (typeof n === "number" && n > days)
+  );
   const lower = Number(presets[upper - 1]);
   const fraction =
     upper === last
@@ -31,16 +36,16 @@ export function HistoryLookbackControl({
   onChange,
   children
 }: {
-  value: HistoryLookback | null;
+  value: HistoryPreference | null;
   disabled: boolean;
-  onChange: (value: HistoryLookback | null) => void;
+  onChange: (value: HistoryPreference | null) => void;
   children: ReactNode;
 }) {
   const [text, setText] = useState<string | null>(null);
   const start = useRef(value);
   const invalid = text !== null;
   const index = position(value ?? "all");
-  const select = (next: HistoryLookback | null) => {
+  const select = (next: HistoryPreference | null) => {
     setText(null);
     onChange(next);
   };
@@ -67,7 +72,9 @@ export function HistoryLookbackControl({
         <div>
           <h3>History lookback</h3>
           <p>
-            Koed counts back from the first scan of Codex, Claude Code and Pi.
+            {value === "none"
+              ? "Koed saves new conversations and skips earlier ones."
+              : "Koed counts back from the first scan of each connected client."}
           </p>
         </div>
         <label className="range-value">
@@ -89,7 +96,13 @@ export function HistoryLookbackControl({
                   : rangeName(value)
             }
             value={text ?? (typeof value === "number" ? String(value) : "")}
-            placeholder={value === null ? "Varies" : "All history"}
+            placeholder={
+              value === null
+                ? "Varies"
+                : value === "none"
+                  ? "New only"
+                  : "All history"
+            }
             onFocus={(e) => {
               start.current = value;
               e.currentTarget.select();
@@ -148,11 +161,18 @@ export function HistoryLookbackControl({
             disabled={disabled}
             style={{ left: (100 * i) / last + "%" }}
             aria-label={rangeName(n)}
+            title={rangeName(n)}
             aria-pressed={value === n}
             onClick={() => select(n)}
           >
             <span>
-              {n === "all" ? "All" : n === 365 ? "1 year" : rangeName(n)}
+              {n === "none"
+                ? "New"
+                : n === "all"
+                  ? "All"
+                  : n === 365
+                    ? "1 year"
+                    : rangeName(n)}
             </span>
           </button>
         ))}

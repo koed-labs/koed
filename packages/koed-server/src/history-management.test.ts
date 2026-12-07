@@ -81,6 +81,28 @@ describe("Desktop history management", () => {
       "WINDOW_DAYS=2"
     );
   });
+  it("persists new conversations only, allows widening later and honours a managed range", async () => {
+    const { manager, environment } = fixture();
+    const initial = await manager.inspect();
+    await manager.save({
+      lookbackDays: "none",
+      expectedRevision: initial.revision
+    });
+    const live = await manager.inspect();
+    expect(live).toMatchObject({
+      enabled: true,
+      lookbackDays: "none",
+      managedBy: null
+    });
+    expect(
+      await manager.save({ lookbackDays: 90, expectedRevision: live.revision })
+    ).toMatchObject({ lookbackDays: 90 });
+    environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS = "none";
+    expect(await manager.inspect()).toMatchObject({
+      managedBy: "environment",
+      lookbackDays: "none"
+    });
+  });
   it("respects environment precedence, disabled imports and external ownership", async () => {
     const { manager, environment, file, root } = fixture();
     writeFileSync(file, '{"historicalImportLookbackDays":7}');
@@ -101,7 +123,9 @@ describe("Desktop history management", () => {
     expect(disabled.enabled).toBe(false);
     expect(disabled.readOnlyReason).toContain("disabled");
     environment.KOED_RUNTIME_MODE = "external";
-    expect((await manager.inspect()).readOnlyReason).toContain("external");
+    const external = await manager.inspect();
+    expect(external.managedBy).toBe("external");
+    expect(external.readOnlyReason).toContain("external");
     expect(readFileSync(file, "utf8")).toBe(
       '{"historicalImportLookbackDays":7}'
     );

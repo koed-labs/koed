@@ -1,6 +1,6 @@
 import {
-  isHistoryLookback,
-  type HistoryLookback
+  isHistoryPreference,
+  type HistoryPreference
 } from "@koed-labs/shared/historical-ingestion-progress";
 import { resourceOverridesSchema } from "./performance-schema.js";
 import type {
@@ -38,7 +38,7 @@ export interface KoedServerConfig {
   hardwareAcceleration: HardwareAccelerationPreference;
   resourceProfile: ResourceProfile;
   resourceOverrides?: ResourceOverrides;
-  historicalImportLookbackDays?: HistoryLookback;
+  historicalImportLookbackDays?: HistoryPreference;
   external?: {
     databaseUrl?: string;
     redisUrl?: string;
@@ -193,10 +193,10 @@ const readConfig = (
     }
     if (
       record.historicalImportLookbackDays !== undefined &&
-      !isHistoryLookback(record.historicalImportLookbackDays)
+      !isHistoryPreference(record.historicalImportLookbackDays)
     )
       throw new Error(
-        "historicalImportLookbackDays must be all or a positive whole number of days"
+        "historicalImportLookbackDays must be none, all or a positive whole number of days"
       );
     resourceOverridesSchema.parse(record.resourceOverrides ?? {});
     resourceProfilePreference(
@@ -317,7 +317,7 @@ export const resolveKoedServerConfig = (
         "server.json hardwareAcceleration"
       ) ??
       defaultKoedServerConfig.hardwareAcceleration,
-    ...(isHistoryLookback(file.historicalImportLookbackDays)
+    ...(isHistoryPreference(file.historicalImportLookbackDays)
       ? { historicalImportLookbackDays: file.historicalImportLookbackDays }
       : {}),
     resourceOverrides: deps.strict
@@ -437,9 +437,9 @@ export function writePerformancePreference(
 }
 export function writeHistoryPreference(
   paths: KoedServerPaths,
-  lookbackDays: HistoryLookback
+  lookbackDays: HistoryPreference
 ) {
-  if (!isHistoryLookback(lookbackDays))
+  if (!isHistoryPreference(lookbackDays))
     throw new Error("Invalid history lookback.");
   patchPreferences(paths, { historicalImportLookbackDays: lookbackDays });
 }

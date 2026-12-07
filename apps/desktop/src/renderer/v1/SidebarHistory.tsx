@@ -98,7 +98,8 @@ export function SidebarHistory({
   const runtime = {
     stopped,
     unavailable,
-    enabled: snapshot?.enabled !== false
+    enabled: snapshot?.enabled !== false,
+    newOnly: snapshot?.lookbackDays === "none"
   };
   const available = !stopped && !unavailable && !starting;
   const projection = status?.embeddingState?.projection;
@@ -115,9 +116,13 @@ export function SidebarHistory({
     stopped ? snapshot?.stoppedProgress : status?.historicalIngestion,
     liveIds ?? noClients
   );
-  const importing = available && runtime.enabled && clients.some(isActive);
+  const importingClients = clients.filter(
+    (c) => !runtime.newOnly && isActive(c)
+  );
+  const importing = available && runtime.enabled && importingClients.length > 0;
   const live = useLiveCapture(liveIds, importing && priority, importing);
-  const period = importing && !live ? sharedWindow(clients) : undefined;
+  const period =
+    importing && !live ? sharedWindow(importingClients) : undefined;
   const { title, summary, detail, Icon, tone, fraction } = summarize(
     clients,
     runtime,
@@ -134,7 +139,7 @@ export function SidebarHistory({
     setOpen(false);
     const target =
       clients.find((client) => historyState(client, runtime)[0] === "warn") ??
-      clients.find(isActive);
+      importingClients[0];
     onOpen(target?.id, trigger.current);
   }
   return (
@@ -288,6 +293,7 @@ function HistoryRows({
             : null;
         const active =
           runtime.enabled &&
+          !runtime.newOnly &&
           !runtime.stopped &&
           !runtime.unavailable &&
           isActive(client);

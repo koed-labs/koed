@@ -42,12 +42,13 @@ export function createSettingsContext(
       strict: true
     });
     const lifecycle = observeRuntimeLifecycle(paths);
-    let readOnlyReason: string | null =
+    const externalReason =
       config.runtimeMode === "external"
         ? section === "performance"
           ? "Performance is managed by the external runtime."
           : "History is managed by the external runtime."
         : null;
+    let ownershipError: string | null = null;
     try {
       const current =
         lifecycle.state === "stopped"
@@ -57,17 +58,23 @@ export function createSettingsContext(
         lifecycle.state === "unavailable" ||
         (lifecycle.state !== "stopped" && !current)
       )
-        readOnlyReason = `Runtime ownership could not be verified. Check service status before changing ${section}.`;
+        ownershipError = `Runtime ownership could not be verified. Check service status before changing ${section}.`;
       else if (
         current &&
         (current.kind !== owner.kind ||
           current.installationId !== owner.installationId)
       )
-        readOnlyReason = `Another Koed installation owns this runtime. Change ${section} from that installation.`;
+        ownershipError = `Another Koed installation owns this runtime. Change ${section} from that installation.`;
     } catch {
-      readOnlyReason = `Runtime ownership could not be verified. Check service status before changing ${section}.`;
+      ownershipError = `Runtime ownership could not be verified. Check service status before changing ${section}.`;
     }
-    return { environment, config, lifecycle, readOnlyReason };
+    return {
+      environment,
+      config,
+      lifecycle,
+      readOnlyReason: ownershipError ?? externalReason,
+      externallyManaged: externalReason !== null && !ownershipError
+    };
   };
   return { read, owner };
 }

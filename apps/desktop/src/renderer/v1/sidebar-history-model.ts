@@ -44,8 +44,8 @@ export function summarize(
   starting: boolean,
   period: string | undefined
 ) {
-  const active = clients.filter(isActive);
-  const connected = clients.filter((c) => c.configured);
+  const connected = clients.filter((c) => c.configured && !runtime.newOnly);
+  const active = connected.filter(isActive);
   const warning = (active.length ? active : connected).find(
     (c) => historyState(c, runtime)[0] === "warn"
   );
@@ -138,6 +138,12 @@ export function summarize(
   }
   if (!runtime.enabled)
     return plain("History disabled", "History settings", historyCopy.disabled);
+  if (!connected.length && runtime.newOnly && clients.some((c) => c.configured))
+    return plain(
+      "New conversations only",
+      "History settings",
+      "Koed saves new conversations and skips earlier ones."
+    );
   if (!connected.length)
     return plain(
       "History",

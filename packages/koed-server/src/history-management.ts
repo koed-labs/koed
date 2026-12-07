@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   MAX_HISTORY_DAYS,
-  parseHistoryLookback,
-  type HistoryLookback
+  parseHistoryPreference,
+  type HistoryPreference
 } from "@koed-labs/shared/historical-ingestion-progress";
 import { writeHistoryPreference } from "./config.js";
 import { withStoppedRuntime } from "./generation-lifecycle.js";
@@ -22,8 +22,10 @@ import {
 
 export interface HistorySnapshot extends RuntimeSettingsSnapshot {
   // null inherits each coordinator's saved range, or all history on first use.
-  lookbackDays: HistoryLookback | null;
+  lookbackDays: HistoryPreference | null;
+  // Global operator switch, independent of the user’s saved range.
   enabled: boolean;
+  managedBy?: "environment" | "external" | null;
   // Desktop deliberately skips the full service probe for verified stopped installs.
   stoppedProgress?: ReturnType<typeof inspectHistoricalIngestion>;
 }
@@ -31,6 +33,7 @@ const historySaveSchema = z
   .object({
     lookbackDays: z.union([
       z.literal("all"),
+      z.literal("none"),
       z.number().int().min(1).max(MAX_HISTORY_DAYS)
     ]),
     expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
@@ -50,8 +53,14 @@ export type DesktopHistoryApi = DesktopSettingsApi<
 export function createHistoryManagement(options: SettingsOptions) {
   const { owner, read } = createSettingsContext(options, "history");
   async function inspect(): Promise<HistorySnapshot> {
-    const { environment, config, lifecycle, readOnlyReason } = await read();
-    const override = parseHistoryLookback(
+    const {
+      environment,
+      config,
+      lifecycle,
+      readOnlyReason,
+      externallyManaged
+    } = await read();
+    const override = parseHistoryPreference(
       environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
     );
     const enabled =
@@ -83,6 +92,11 @@ export function createHistoryManagement(options: SettingsOptions) {
       lookbackDays,
       enabled,
       readOnlyReason: reason,
+      managedBy: externallyManaged
+        ? "external"
+        : !readOnlyReason && (!enabled || override !== undefined)
+          ? "environment"
+          : null,
       runtimeEpoch: lifecycle.epoch,
       runtimeState: lifecycle.state,
       ...(lifecycle.state === "stopped"

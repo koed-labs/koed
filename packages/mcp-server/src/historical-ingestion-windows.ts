@@ -55,6 +55,10 @@ export const historicalWindowStateSchema = z.object({
   )
 });
 
+export function newConversationsOnly(env: NodeJS.ProcessEnv) {
+  return env.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS?.trim() === "none";
+}
+
 export function readHistoricalWindowConfig(
   env: NodeJS.ProcessEnv
 ): HistoricalWindowConfig {

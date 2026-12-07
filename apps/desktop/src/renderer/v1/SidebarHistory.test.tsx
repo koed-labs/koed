@@ -351,6 +351,31 @@ describe("Sidebar history", () => {
     await click(popup()!.querySelector(".history-more")!);
     expect(onOpen).toHaveBeenCalledWith("codex", button());
   });
+  it("hides stale imports in new-only mode and still identifies live capture", async () => {
+    vi.stubGlobal("koedDesktop", {
+      history: {
+        inspect: async () => ({
+          snapshot: { enabled: true, lookbackDays: "none" }
+        })
+      }
+    });
+    await render(status());
+    expect(button().getAttribute("aria-label")).toContain(
+      "New conversations only"
+    );
+    expect(button().textContent).not.toContain("4 of 10");
+    await render(
+      status(reading, {
+        embeddingState: {
+          projection: { liveRows: 1, liveClients: ["codex"] }
+        } as KoedServerStatus["embeddingState"]
+      })
+    );
+    await click(button());
+    expect(popup()?.textContent).toContain("Capturing live");
+    expect(popup()?.textContent).toContain("Codex");
+    expect(popup()?.textContent).not.toContain("4 / 10");
+  });
   it("shows saved counts while stopped and discards them on restart", async () => {
     const inspect = vi.fn(async () => ({
       snapshot: { enabled: true, stoppedProgress: { claude: reading } }

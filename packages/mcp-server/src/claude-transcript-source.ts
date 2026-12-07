@@ -206,6 +206,8 @@ export const journalClaudeTranscript = async (input: {
   artifact?: SourceArtifact | null;
   historicalFrontierOffset?: number;
   futureCaptureOnly?: boolean;
+  // A local preference applies to new journals. Existing journals keep their original boundaries.
+  startAtActivation?: boolean;
   maxAppendBytes?: number;
 }): Promise<SourceArtifact> => {
   const file = await stat(input.transcriptPath);
@@ -279,12 +281,14 @@ export const journalClaudeTranscript = async (input: {
       }),
       artifactFormat: "claude_session_jsonl",
       artifactFormatVersion: 1,
-      journalStartOffset: input.futureCaptureOnly
-        ? input.index.activationOffset
-        : 0,
-      journalStartLine: input.futureCaptureOnly
-        ? input.index.activationLine
-        : 0,
+      journalStartOffset:
+        input.futureCaptureOnly || input.startAtActivation
+          ? input.index.activationOffset
+          : 0,
+      journalStartLine:
+        input.futureCaptureOnly || input.startAtActivation
+          ? input.index.activationLine
+          : 0,
       liveStartOffset: input.index.activationOffset,
       liveStartLine: input.index.activationLine,
       currentSourceLength: file.size,

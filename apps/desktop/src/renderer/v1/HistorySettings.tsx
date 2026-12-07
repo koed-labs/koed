@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "@koed-labs/ui";
 import { Info } from "lucide-react";
 import type { DesktopHistoryApi } from "@koed-labs/server";
-import type { HistoryLookback } from "@koed-labs/shared/historical-ingestion-progress";
+import type { HistoryPreference } from "@koed-labs/shared/historical-ingestion-progress";
 import type {
   DesktopStatusStore,
   StatusSnapshot
@@ -29,7 +29,7 @@ export function HistorySettings({
   const { snapshot, operation, error, busy, inspect, apply } =
     useRuntimeSettings(api);
   const [draft, setDraft] = useState<{
-    value: HistoryLookback;
+    value: HistoryPreference;
     revision: string;
   } | null>(null);
   const [dismissed, setDismissed] = useState<string>();
@@ -41,13 +41,10 @@ export function HistorySettings({
   );
   const client = clients.find((item) => item.id === selected) ?? clients[0];
   // An unset preference inherits the range saved by each automatic import.
-  // Antigravity uses a separate consent-scoped import.
   const depths = new Set(
     clients
       .filter(
-        (item) =>
-          item.logo !== "antigravity" &&
-          (item.configured || item.progress?.lookbackDays !== undefined)
+        (item) => item.configured || item.progress?.lookbackDays !== undefined
       )
       .map((item) => item.progress?.lookbackDays ?? "all")
   );
@@ -218,6 +215,7 @@ export function HistorySettings({
         }
         stopped={snapshot?.runtimeState === "stopped"}
         enabled={snapshot?.enabled !== false}
+        newOnly={snapshot?.lookbackDays === "none"}
       />
     </div>
   );

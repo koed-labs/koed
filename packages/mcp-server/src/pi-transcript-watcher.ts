@@ -1,3 +1,4 @@
+import { newConversationsOnly } from "./historical-ingestion-windows.js";
 import { piCaptureRegistrationContext } from "./capture-repository-context.js";
 import { createHash } from "node:crypto";
 import { conversationSourceRewriteGenerationId } from "@koed-labs/shared";
@@ -355,7 +356,9 @@ export const processPiTranscriptSignal = async (
     throw new Error("pi_session_truncated");
   const journalStartOffset =
     artifact?.journalStartOffset ??
-    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" ? captureBaseline : 0);
+    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env)
+      ? captureBaseline
+      : 0);
   const journalStartLine =
     artifact?.journalStartLine ??
     (await countTranscriptLines(target, journalStartOffset));

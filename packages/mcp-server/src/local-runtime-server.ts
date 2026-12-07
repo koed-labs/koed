@@ -1,4 +1,7 @@
-import { readHistoricalWindowConfig } from "./historical-ingestion-windows.js";
+import {
+  newConversationsOnly,
+  readHistoricalWindowConfig
+} from "./historical-ingestion-windows.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   discoverConnectedAntigravityInstallations,
@@ -497,6 +500,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       }
     );
     const historicalEnabled =
+      !newConversationsOnly(environment) &&
       environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
       environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
         "false";

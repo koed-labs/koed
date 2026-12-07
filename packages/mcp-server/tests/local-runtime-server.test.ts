@@ -568,56 +568,72 @@ describe("Local AI Runtime", () => {
     expect(curatedStop).toHaveBeenCalledTimes(1);
   });
 
-  it("starts independent automatic-history adapters for Claude Code and Pi", async () => {
-    const historicalAdapter = (aiClient: string) => ({
-      aiClient,
-      discoverCandidates: async () => [],
-      candidateId: (candidate: { id: string }) => candidate.id,
-      selectCandidates: () => [],
-      processNextBatch: vi.fn()
-    });
-    const createClaudeHistoricalProviderAdapter = vi.fn(() =>
-      historicalAdapter("claude")
-    );
-    const createPiHistoricalProviderAdapter = vi.fn(() =>
-      historicalAdapter("pi")
-    );
-    const dependencies = {
-      startLcmSummaryService: vi.fn(() => null),
-      watchKoedLocalWork: vi.fn(),
-      startCuratedMemoryReviewService: vi.fn(() => ({ stop: vi.fn() })),
-      startCodexTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
-      startClaudeTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
-      startPiTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
-      createClaudeHistoricalProviderAdapter,
-      createPiHistoricalProviderAdapter,
-      createExecutor: vi.fn(() => defaultExecutor())
-    } as unknown as LocalAiRuntimeServiceDependencies;
-    const apiClient = new MemoryApiClient({
-      apiUrl: "http://127.0.0.1:3300",
-      apiToken: "test-token"
-    });
-    const environment = {
-      KOED_HOME: connectedHome({ codex: true, claude: true, pi: true })
-    };
+  it.each(["all", "none"])(
+    "keeps live watchers running with history set to %s",
+    async (range) => {
+      const historicalAdapter = (aiClient: string) => ({
+        aiClient,
+        discoverCandidates: async () => [],
+        candidateId: (candidate: { id: string }) => candidate.id,
+        selectCandidates: () => [],
+        processNextBatch: vi.fn()
+      });
+      const createClaudeHistoricalProviderAdapter = vi.fn(() =>
+        historicalAdapter("claude")
+      );
+      const createPiHistoricalProviderAdapter = vi.fn(() =>
+        historicalAdapter("pi")
+      );
+      const dependencies = {
+        startLcmSummaryService: vi.fn(() => null),
+        watchKoedLocalWork: vi.fn(),
+        startCuratedMemoryReviewService: vi.fn(() => ({ stop: vi.fn() })),
+        startCodexTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
+        startClaudeTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
+        startPiTranscriptWatcher: vi.fn(() => ({ stop: vi.fn() })),
+        createClaudeHistoricalProviderAdapter,
+        createPiHistoricalProviderAdapter,
+        createExecutor: vi.fn(() => defaultExecutor())
+      } as unknown as LocalAiRuntimeServiceDependencies;
+      const apiClient = new MemoryApiClient({
+        apiUrl: "http://127.0.0.1:3300",
+        apiToken: "test-token"
+      });
+      const environment = {
+        MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: range,
+        KOED_HOME: connectedHome({ codex: true, claude: true, pi: true })
+      };
 
-    const services = await startDefaultLocalAiRuntimeServices(
-      { apiClient, environment, koedHome: environment.KOED_HOME },
-      dependencies
-    );
+      const services = await startDefaultLocalAiRuntimeServices(
+        { apiClient, environment, koedHome: environment.KOED_HOME },
+        dependencies
+      );
 
-    const backgroundClient = vi.mocked(dependencies.startCodexTranscriptWatcher)
-      .mock.calls[0]?.[0];
-    expect(createClaudeHistoricalProviderAdapter).toHaveBeenCalledWith({
-      client: backgroundClient,
-      env: environment
-    });
-    expect(createPiHistoricalProviderAdapter).toHaveBeenCalledWith({
-      client: backgroundClient,
-      env: environment
-    });
-    await services.close();
-  });
+      const backgroundClient = vi.mocked(
+        dependencies.startCodexTranscriptWatcher
+      ).mock.calls[0]?.[0];
+      expect(dependencies.startClaudeTranscriptWatcher).toHaveBeenCalledOnce();
+      expect(dependencies.startPiTranscriptWatcher).toHaveBeenCalledOnce();
+      expect(dependencies.startCodexTranscriptWatcher).toHaveBeenCalledOnce();
+      if (range === "none") {
+        expect(
+          vi.mocked(dependencies.startCodexTranscriptWatcher).mock.calls[0]?.[2]
+        ).toBeUndefined();
+        expect(createClaudeHistoricalProviderAdapter).not.toHaveBeenCalled();
+        expect(createPiHistoricalProviderAdapter).not.toHaveBeenCalled();
+      } else {
+        expect(createClaudeHistoricalProviderAdapter).toHaveBeenCalledWith({
+          client: backgroundClient,
+          env: environment
+        });
+        expect(createPiHistoricalProviderAdapter).toHaveBeenCalledWith({
+          client: backgroundClient,
+          env: environment
+        });
+      }
+      await services.close();
+    }
+  );
 
   it("propagates initial watcher failure even when historical discovery stalls", async () => {
     let finishDiscovery!: (candidates: never[]) => void;

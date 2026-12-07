@@ -121,7 +121,9 @@ export type Runtime = {
   unavailable: boolean;
   stopped: boolean;
   enabled: boolean;
+  newOnly?: boolean;
 };
+
 export type State = [
   tone: "quiet" | "idle" | "active" | "busy" | "warn" | "done",
   label: string,
@@ -144,6 +146,12 @@ export function historyState(client: Client, runtime: Runtime): State {
       "This client is disconnected. Any counts shown are from its last import."
     ];
   if (!runtime.enabled) return ["quiet", "Disabled", historyCopy.disabled];
+  if (runtime.newOnly)
+    return [
+      "idle",
+      "New only",
+      "Koed saves new conversations and skips earlier ones."
+    ];
   if (s?.lifecycle === "completed") {
     if (s.outcomes?.partiallyImported || s.outcomes?.skipped || s.skipped)
       return [
@@ -164,7 +172,7 @@ export function historyState(client: Client, runtime: Runtime): State {
       "quiet",
       "No current status",
       client.logo === "antigravity"
-        ? "Antigravity history requires separate consent and uses its own range."
+        ? "Check that Antigravity allows history import in AI model settings."
         : "No active import has been reported."
     ];
   if (s.lifecycle === "idle")

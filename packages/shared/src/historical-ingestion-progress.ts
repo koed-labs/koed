@@ -53,6 +53,18 @@ export interface HistoricalIngestionOutcomes {
 }
 
 export type HistoryLookback = number | "all";
+// "none" controls automatic capture. It is never a date range in a saved import.
+export type HistoryPreference = HistoryLookback | "none";
+export function isHistoryPreference(
+  value: unknown
+): value is HistoryPreference {
+  return value === "none" || isHistoryLookback(value);
+}
+export function parseHistoryPreference(
+  raw: string | undefined
+): HistoryPreference | undefined {
+  return raw?.trim() === "none" ? "none" : parseHistoryLookback(raw);
+}
 export const MAX_HISTORY_DAYS = Math.floor(
   Number.MAX_SAFE_INTEGER / 86_400_000
 );
