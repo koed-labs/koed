@@ -242,7 +242,32 @@ export type FloatingKinEvidence = z.infer<typeof floatingKinEvidenceSchema>;
 export type FloatingKinSummaryRequest = z.infer<
   typeof floatingKinSummaryRequestSchema
 >;
-export type PageSummaryRequest =
-  | Extract<FloatingKinSummaryRequest, { action: "conversation" }>
-  | (z.infer<typeof projectPageSummaryRequestSchema> & { action: "project" });
+export const pageSummaryBatchLimit = 12;
+const pageSummaryRequestSchema = z.discriminatedUnion("action", [
+  conversationSummaryRequestSchema.extend({
+    action: z.literal("conversation")
+  }),
+  projectPageSummaryRequestSchema.extend({ action: z.literal("project") })
+]);
+export type PageSummaryRequest = z.infer<typeof pageSummaryRequestSchema>;
+
+export const pageSummaryBatchRequestSchema = z.strictObject({
+  targets: z.array(pageSummaryRequestSchema).min(1).max(pageSummaryBatchLimit)
+});
+export const pageSummaryBatchResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("ready"),
+    states: z
+      .array(conversationSummaryStateSchema.nullable())
+      .max(pageSummaryBatchLimit)
+  }),
+  z.strictObject({
+    status: z.literal("busy"),
+    retryAfterMs: z.number().int().min(1).max(120_000)
+  }),
+  z.strictObject({ status: z.literal("unavailable") })
+]);
+export type PageSummaryBatchResult = z.infer<
+  typeof pageSummaryBatchResultSchema
+>;
 export type FloatingKinSummary = z.infer<typeof floatingKinSummarySchema>;

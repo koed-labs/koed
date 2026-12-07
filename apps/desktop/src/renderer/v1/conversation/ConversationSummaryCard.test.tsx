@@ -2,7 +2,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import type { ConversationSummaryState } from "@koed-labs/shared";
+import type {
+  ConversationSummaryState,
+  PageSummaryBatchResult,
+  PageSummaryRequest
+} from "@koed-labs/shared";
 import { ConversationSummaryCard } from "./ConversationSummaryCard.js";
 import { useConversationSummaryCards } from "./use-conversation-summary.js";
 
@@ -110,11 +114,128 @@ it("shares a Conversation summary across cards and auto-refreshes only when due 
       '.v1-conversation-summary.is-conversation [aria-label="Refresh summary"]'
     )!;
     expect(manual.disabled).toBe(false);
+    expect(container.textContent).toContain("Memory Model changed");
     await act(async () => manual.click());
     expect(bridge.refresh).toHaveBeenCalledTimes(3);
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("batches eleven visible cards with auto-generation off, backs off, and checks returning rows", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const intersections = new Map<Element, (visible: boolean) => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        intersections.set(target, (isIntersecting) =>
+          this.callback(
+            [{ target, isIntersecting }] as IntersectionObserverEntry[],
+            this as unknown as IntersectionObserver
+          )
+        );
+      }
+      unobserve(target: Element) {
+        intersections.delete(target);
+      }
+      disconnect() {
+        intersections.clear();
+      }
+    }
+  );
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const ids = Array.from(
+    { length: 11 },
+    (_, index) =>
+      `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`
+  );
+  const empty: ConversationSummaryState = {
+    summary: null,
+    hasNewEvidence: true,
+    newEvidenceCount: 1,
+    hasModelChanged: false
+  };
+  const bridge = {
+    read: vi.fn(async () => empty),
+    refresh: vi.fn(async () => ({ status: "busy" }) as const)
+  };
+  const batch = vi.fn(
+    async (
+      targets: readonly PageSummaryRequest[]
+    ): Promise<PageSummaryBatchResult> => ({
+      status: "ready",
+      states: targets.map(() => empty)
+    })
+  );
+  const openSettings = vi.fn();
+  function Rows() {
+    const cards = useConversationSummaryCards(
+      bridge,
+      "scope",
+      0,
+      openSettings,
+      false,
+      undefined,
+      batch
+    )!;
+    return ids.map((id) => (
+      <ConversationSummaryCard
+        key={id}
+        cards={cards}
+        sessionId={id}
+        variant="row"
+      />
+    ));
+  }
+  try {
+    await act(async () => root.render(<Rows />));
+    expect(batch).not.toHaveBeenCalled();
+    const rowIntersections = [...intersections.values()];
+    expect(rowIntersections).toHaveLength(11);
+    await act(async () => {
+      rowIntersections.forEach((emit) => emit(true));
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch.mock.calls[0]?.[0]).toEqual(
+      ids.map((sessionId) => ({ action: "conversation", sessionId }))
+    );
+    expect(bridge.read).not.toHaveBeenCalled();
+    expect(bridge.refresh).not.toHaveBeenCalled();
+
+    const generate = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Generate summary"]'
+    )!;
+    await act(async () => generate.click());
+    expect(container.textContent).toContain("The Memory Model is busy");
+    batch.mockResolvedValueOnce({ status: "busy", retryAfterMs: 45_000 });
+    await act(async () => {
+      rowIntersections[10]?.(false);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(15_001));
+    expect(batch).toHaveBeenCalledTimes(2);
+    expect(batch.mock.calls[1]?.[0]).toHaveLength(10);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(batch).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      rowIntersections[10]?.(true);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(15_001));
+    expect(batch).toHaveBeenCalledTimes(3);
+    expect(batch.mock.calls[2]?.[0]).toHaveLength(11);
+    expect(container.textContent).not.toContain("The Memory Model is busy");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
   }

@@ -1,5 +1,6 @@
 import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "@koed-labs/ui";
 import { RefreshCw, Settings, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import {
   useConversationSummary,
   type ConversationSummaryCards
@@ -59,11 +60,26 @@ export function ConversationSummaryCard({
   | { sessionId?: never; projectId: string; variant: "project" }
 )) {
   const project = variant === "project";
+  const section = useRef<HTMLElement>(null);
+  const observe =
+    variant === "row" &&
+    cards.observeRows &&
+    typeof IntersectionObserver !== "undefined";
+  const [inViewport, setInViewport] = useState(false);
+  useEffect(() => {
+    if (!observe || !section.current) return;
+    const observer = new IntersectionObserver(([entry]) =>
+      setInViewport(Boolean(entry?.isIntersecting))
+    );
+    observer.observe(section.current);
+    return () => observer.disconnect();
+  }, [observe]);
+  const checking = visible && (!observe || inViewport);
   const { data, pending, problem, refresh } = useConversationSummary(
     cards,
     project ? "project" : "conversation",
     projectId ?? sessionId ?? "",
-    visible,
+    checking,
     autoRefresh
   );
   const summary = data?.summary;
@@ -82,7 +98,7 @@ export function ConversationSummaryCard({
     !pending && (data?.hasNewEvidence || data?.hasModelChanged)
   );
   const upToDate = Boolean(
-    visible &&
+    checking &&
     summary &&
     !pending &&
     !data?.hasNewEvidence &&
@@ -124,10 +140,13 @@ export function ConversationSummaryCard({
   const newItems = data?.newEvidenceCount ?? 0;
   const freshness =
     newItems === 0
-      ? "Up to date"
+      ? data?.hasModelChanged
+        ? "Memory Model changed"
+        : "Up to date"
       : `${newItems} ${newItems === 1 ? "item" : "items"} since summary`;
   return (
     <section
+      ref={section}
       aria-label={project ? "Project summary" : "Summary"}
       aria-busy={pending || undefined}
       className={`v1-conversation-summary is-${variant}`}

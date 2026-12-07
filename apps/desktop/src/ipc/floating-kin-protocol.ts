@@ -7,7 +7,9 @@ import type {
   FloatingKinSummaryLatest,
   FloatingKinSummaryOpen,
   FloatingKinSummaryRequest,
-  FloatingKinSummaryTarget
+  FloatingKinSummaryTarget,
+  PageSummaryBatchResult,
+  PageSummaryRequest
 } from "@koed-labs/shared";
 
 export type FloatingKinActivityState =
@@ -74,7 +76,12 @@ export type PageSummaryBridge = {
   refresh: (id: string) => Promise<FloatingKinSummary>;
 };
 
+export type ReadPageSummaryBatch = (
+  targets: readonly PageSummaryRequest[]
+) => Promise<PageSummaryBatchResult>;
+
 export type DesktopKinBridge = KinSurfaceBridge & {
+  readPageSummaryBatch?: ReadPageSummaryBatch;
   conversationSummary?: PageSummaryBridge;
   projectSummary?: PageSummaryBridge;
   setShellVisible: (visible: boolean) => void;
@@ -113,6 +120,7 @@ export const floatingKinChannels = {
   refreshRecentConversationSummary:
     "koed:floating-kin:refresh-conversation-summary",
   readProjectSummary: "koed:project-summary:read",
+  readPageSummaryBatch: "koed:page-summaries:read-batch",
   refreshProjectSummary: "koed:project-summary:refresh",
   cancel: "koed:floating-kin:cancel",
   setInteractive: "koed:floating-kin:set-interactive",

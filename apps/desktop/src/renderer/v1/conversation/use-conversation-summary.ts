@@ -1,15 +1,14 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore
-} from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ConversationSummaryState,
-  FloatingKinSummary
+  FloatingKinSummary,
+  PageSummaryRequest
 } from "@koed-labs/shared";
-import type { PageSummaryBridge } from "../../../ipc/floating-kin-protocol.js";
+import type {
+  PageSummaryBridge,
+  ReadPageSummaryBatch
+} from "../../../ipc/floating-kin-protocol.js";
+import { createSummaryChecks } from "./summary-checks.js";
 
 type SummaryProblem = Exclude<FloatingKinSummary["status"], "answered">;
 type SummaryView = {
@@ -19,7 +18,6 @@ type SummaryView = {
 };
 
 const initial: SummaryView = {};
-const checkInterval = 15_000;
 const maximumCached = 128;
 
 function createSummaries(
@@ -29,7 +27,6 @@ function createSummaries(
   const views = new Map<string, SummaryView>();
   const listeners = new Map<string, Set<() => void>>();
   const reads = new Map<string, Promise<void>>();
-  const lastChecks = new Map<string, number>();
   const lastAttempts = new Map<string, number>();
   let refreshing: string | null = null;
 
@@ -42,33 +39,33 @@ function createSummaries(
     for (const key of views.keys()) {
       if (key === refreshing || listeners.has(key) || reads.has(key)) continue;
       views.delete(key);
-      lastChecks.delete(key);
       lastAttempts.delete(key);
       if (views.size <= maximumCached) break;
     }
   };
 
-  const read = (id: string, force: boolean) => {
+  const read = (
+    id: string,
+    load: () => Promise<ConversationSummaryState | null>
+  ) => {
+    if (refreshing === id) return;
     const current = reads.get(id);
     if (current) return current;
-    if (
-      refreshing === id ||
-      (!force && Date.now() - (lastChecks.get(id) ?? -Infinity) < checkInterval)
-    )
-      return;
-    lastChecks.set(id, Date.now());
     const task = Promise.resolve()
-      .then(() => bridge.read(id))
-      .then(
-        (data) => {
-          const view = get(id);
-          set(id, { ...view, data });
-        },
-        () => set(id, { data: null })
-      )
-      .finally(() => reads.delete(id));
+      .then(load)
+      .catch(() => null)
+      .then((data) => {
+        if (reads.get(id) !== task) return;
+        reads.delete(id);
+        set(id, { data, ...(data === null && { problem: get(id).problem }) });
+      });
     reads.set(id, task);
     return task;
+  };
+
+  const fail = (id: string, problem: SummaryProblem) => {
+    const data = get(id).data;
+    set(id, { data: data ? { ...data, summary: null } : null, problem });
   };
 
   const refresh = async (id: string, cadence?: number) => {
@@ -113,21 +110,25 @@ function createSummaries(
           }
         });
       } else {
-        set(id, { data: get(id).data ?? null, problem: result.status });
+        fail(id, result.status);
       }
     } catch {
-      set(id, { data: get(id).data ?? null, problem: "unavailable" });
+      fail(id, "unavailable");
     } finally {
       refreshing = null;
       gate.pending = false;
-      lastChecks.set(id, Date.now());
     }
   };
 
   return {
     get,
+    load: bridge.read,
     read,
     refresh,
+    deactivate(id: string) {
+      reads.delete(id);
+      if (refreshing !== id) set(id, initial);
+    },
     subscribe(id: string, notify: () => void) {
       const subscribers = listeners.get(id) ?? new Set();
       subscribers.add(notify);
@@ -146,20 +147,30 @@ export function useConversationSummaryCards(
   cadence: number,
   onOpenSettings: (opener: HTMLButtonElement) => void,
   settingsOpen = false,
-  projectBridge?: PageSummaryBridge
+  projectBridge?: PageSummaryBridge,
+  batch?: ReadPageSummaryBatch
 ) {
   const resources = useMemo(() => {
     if (!scope || (!bridge && !projectBridge)) return null;
     const gate = { pending: false };
     return {
       conversation: bridge ? createSummaries(bridge, gate) : null,
-      project: projectBridge ? createSummaries(projectBridge, gate) : null
+      project: projectBridge ? createSummaries(projectBridge, gate) : null,
+      checks: createSummaryChecks(batch)
     };
-  }, [bridge, projectBridge, scope]);
+  }, [batch, bridge, projectBridge, scope]);
   return useMemo(
     () =>
-      resources ? { resources, cadence, onOpenSettings, settingsOpen } : null,
-    [resources, cadence, onOpenSettings, settingsOpen]
+      resources
+        ? {
+            resources,
+            cadence,
+            onOpenSettings,
+            settingsOpen,
+            observeRows: Boolean(batch)
+          }
+        : null,
+    [resources, cadence, onOpenSettings, settingsOpen, batch]
   );
 }
 
@@ -185,28 +196,35 @@ export function useConversationSummary(
     [resource, id]
   );
   const view: SummaryView = useSyncExternalStore(subscribe, getSnapshot);
-  const wasSettingsOpen = useRef(settingsOpen);
   useEffect(() => {
-    const settingsClosed = wasSettingsOpen.current && !settingsOpen;
-    wasSettingsOpen.current = settingsOpen;
     if (!resource || !id || !visible || settingsOpen) return;
-    let active = true;
-    const check = async (force = false) => {
-      if (document.hidden) return;
-      await resource.read(id, force);
-      if (active && !document.hidden && autoRefresh)
-        void resource.refresh(id, cadence);
-    };
-    void check(settingsClosed);
-    const recheck = () => void check();
-    const timer = window.setInterval(recheck, checkInterval);
-    document.addEventListener("visibilitychange", recheck);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", recheck);
-    };
-  }, [resource, id, cadence, visible, autoRefresh, settingsOpen]);
+    const target: PageSummaryRequest =
+      kind === "project"
+        ? { action: kind, projectId: id }
+        : { action: kind, sessionId: id };
+    return resources.checks.watch(
+      `${kind}:${id}`,
+      {
+        target,
+        load: () => resource.load(id),
+        read: (load) => resource.read(id, load),
+        afterRead: () => {
+          if (!document.hidden && autoRefresh)
+            void resource.refresh(id, cadence);
+        }
+      },
+      () => resource.deactivate(id)
+    );
+  }, [
+    resource,
+    resources,
+    kind,
+    id,
+    cadence,
+    visible,
+    autoRefresh,
+    settingsOpen
+  ]);
   return {
     ...view,
     data: resource ? view.data : null,

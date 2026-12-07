@@ -334,7 +334,8 @@ export function V1App({
     summaryRefresh.value.conversation,
     openSummarySettings,
     settingsOpen,
-    window.koedDesktop?.kin?.projectSummary
+    window.koedDesktop?.kin?.projectSummary,
+    window.koedDesktop?.kin?.readPageSummaryBatch
   );
   const snapshot = useSyncExternalStore(
     store?.subscribe ?? (() => () => undefined),

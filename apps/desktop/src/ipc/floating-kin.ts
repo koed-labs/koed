@@ -4,12 +4,15 @@ import {
   floatingKinPreviewRequestSchema,
   floatingKinSummaryRequestSchema,
   floatingKinSummaryTargetSchema,
+  pageSummaryBatchRequestSchema,
   projectPageSummaryRequestSchema,
   type ConversationSummaryState,
   type FloatingKinPreview,
   type FloatingKinPreviewRequest,
   type FloatingKinSummary,
-  type FloatingKinSummaryRequest
+  type FloatingKinSummaryRequest,
+  type PageSummaryBatchResult,
+  type PageSummaryRequest
 } from "@koed-labs/shared";
 import {
   floatingKinChannels as channels,
@@ -49,6 +52,10 @@ type FloatingKinRuntime = {
     target: KinSummaryTarget,
     signal: AbortSignal
   ) => Promise<KinReopenedSummary>;
+  readPageSummaryBatch?: (
+    targets: readonly PageSummaryRequest[],
+    signal: AbortSignal
+  ) => Promise<PageSummaryBatchResult>;
   readConversationSummary?: ReadPageSummary;
   refreshConversationSummary?: RefreshPageSummary;
   readProjectSummary?: ReadPageSummary;
@@ -311,6 +318,28 @@ export const registerFloatingKinIpc = ({
         ?.projectId ?? null,
     runtime.readProjectSummary,
     runtime.refreshProjectSummary
+  );
+  ipcMain.handle(
+    channels.readPageSummaryBatch,
+    (
+      event,
+      targets: unknown
+    ): PageSummaryBatchResult | Promise<PageSummaryBatchResult> => {
+      if (!desktopTrusted(event))
+        throw new Error("Untrusted page summary IPC sender.");
+      const parsed = pageSummaryBatchRequestSchema.safeParse({ targets });
+      if (
+        !desktop?.isShellVisible() ||
+        !parsed.success ||
+        !runtime.readPageSummaryBatch
+      )
+        return { status: "unavailable" };
+      return runtime
+        .readPageSummaryBatch(parsed.data.targets, AbortSignal.timeout(6_000))
+        .then((result) =>
+          desktop.isShellVisible() ? result : { status: "unavailable" }
+        );
+    }
   );
   const requestsFor = (event: IpcMainInvokeEvent, revision: unknown) => {
     const inApp = desktopTrusted(event);

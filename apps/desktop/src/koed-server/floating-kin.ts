@@ -7,11 +7,14 @@ import {
   floatingKinSummaryLatestSchema,
   floatingKinSummaryOpenSchema,
   floatingKinSummarySchema,
+  pageSummaryBatchResultSchema,
   RemoteRequestTimeoutError,
   type FloatingKinPreview,
   type FloatingKinPreviewRequest,
   type FloatingKinSummary,
-  type FloatingKinSummaryRequest
+  type FloatingKinSummaryRequest,
+  type PageSummaryBatchResult,
+  type PageSummaryRequest
 } from "@koed-labs/shared";
 import type {
   FloatingKinActivityState,
@@ -31,6 +34,8 @@ type PageSummaryTarget = { sessionId: string } | { projectId: string };
 type PageSummaryReadRoute =
   | "summary/conversation/read"
   | "summary/project/read";
+const batchReadRoute = "summary/read-batch";
+type BatchTarget = { targets: readonly PageSummaryRequest[] };
 type SummaryRunRoute =
   | "summary"
   | "summary/conversation/refresh"
@@ -68,8 +73,13 @@ export const createFloatingKinRuntime = ({
       | "summary/latest"
       | "summary/open"
       | PageSummaryReadRoute
+      | typeof batchReadRoute
       | SummaryRunRoute,
-    body?: FloatingKinSummaryRequest | KinSummaryTarget | PageSummaryTarget,
+    body?:
+      | FloatingKinSummaryRequest
+      | KinSummaryTarget
+      | PageSummaryTarget
+      | BatchTarget,
     signal?: AbortSignal
   ) => {
     signal?.throwIfAborted();
@@ -99,14 +109,19 @@ export const createFloatingKinRuntime = ({
           route === "summary" || route.endsWith("/refresh")
             ? summaryTimeoutMs
             : activityTimeoutMs,
-        maxBytes: maxResponseBytes
+        maxBytes: route === batchReadRoute ? 512 * 1024 : maxResponseBytes
       }
     );
   };
 
   const readContext = async (
-    route: "preview" | "summary/latest" | "summary/open" | PageSummaryReadRoute,
-    target: KinSummaryTarget | PageSummaryTarget,
+    route:
+      | "preview"
+      | "summary/latest"
+      | "summary/open"
+      | PageSummaryReadRoute
+      | typeof batchReadRoute,
+    target: KinSummaryTarget | PageSummaryTarget | BatchTarget,
     signal: AbortSignal
   ): Promise<unknown> => {
     try {
@@ -181,6 +196,15 @@ export const createFloatingKinRuntime = ({
         await readContext("summary/open", target, signal)
       );
       return result.success ? result.data : null;
+    },
+    async readPageSummaryBatch(
+      targets: readonly PageSummaryRequest[],
+      signal: AbortSignal
+    ): Promise<PageSummaryBatchResult> {
+      const result = pageSummaryBatchResultSchema.safeParse(
+        await readContext(batchReadRoute, { targets }, signal)
+      );
+      return result.success ? result.data : { status: "unavailable" };
     },
     readConversationSummary(sessionId: string, signal: AbortSignal) {
       return readPageSummary(

@@ -23,6 +23,7 @@ import {
   type FloatingKinSummaryLatest,
   isLoopbackHostname,
   personalDesktopAskSubmitInputSchema,
+  pageSummaryBatchRequestSchema,
   projectPageSummaryRequestSchema,
   watchKoedLocalWork
 } from "@koed-labs/shared";
@@ -95,7 +96,11 @@ import {
   BlockingAnswerAdmission
 } from "./answer-admission.js";
 import { MemoryToolExecutor } from "./memory-tool-executor.js";
-import { readPageSummary, summarizeFloatingKin } from "./floating-kin.js";
+import {
+  readPageSummaries,
+  readPageSummary,
+  summarizeFloatingKin
+} from "./floating-kin.js";
 import { FloatingKinHistory } from "./floating-kin-history.js";
 import {
   MemoryAnswerTaskScheduler,
@@ -1122,6 +1127,27 @@ export const startLocalAiRuntime = async ({
             floatingKinHistory
           );
           if (!requestAbort.signal.aborted) json(response, 200, summary);
+          return;
+        }
+        if (
+          request.method === "POST" &&
+          requestUrl.pathname === "/v1/desktop/floating-kin/summary/read-batch"
+        ) {
+          const { targets } = pageSummaryBatchRequestSchema.parse(
+            await readJsonBody(request)
+          );
+          const result = await readPageSummaries(
+            apiClient,
+            environment,
+            targets,
+            authorization,
+            requestAbort.signal,
+            (target) =>
+              target.action === "project"
+                ? projectSummaryHistory
+                : conversationSummaryHistory
+          );
+          if (!requestAbort.signal.aborted) json(response, 200, result);
           return;
         }
         const pageSummaryPath =

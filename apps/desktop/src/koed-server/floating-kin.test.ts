@@ -334,6 +334,8 @@ it("posts named Project summary requests and discards responses from a previous 
     hasModelChanged: false
   };
   const readPath = "/v1/desktop/floating-kin/summary/project/read";
+  const batchPath = "/v1/desktop/floating-kin/summary/read-batch";
+  const targets = [{ action: "project", projectId }] as const;
   const refreshPath = "/v1/desktop/floating-kin/summary/project/refresh";
   const calls: unknown[] = [];
   const signedIn = "signed_in:original-user";
@@ -354,6 +356,8 @@ it("posts named Project summary requests and discards responses from a previous 
     if (request.url === readPath) {
       const data = malformed ? { ...state, newEvidenceCount: -1 } : state;
       response.end(JSON.stringify(data));
+    } else if (request.url === batchPath) {
+      response.end(JSON.stringify({ status: "ready", states: [state] }));
     } else if (request.url === refreshPath) {
       response.end(JSON.stringify(summary));
     } else {
@@ -401,11 +405,26 @@ it("posts named Project summary requests and discards responses from a previous 
       ])
     );
 
+    expect(await runtime.readPageSummaryBatch(targets, signal)).toEqual({
+      status: "ready",
+      states: [state]
+    });
+    expect(calls.at(-1)).toEqual([
+      "POST",
+      batchPath,
+      authorization,
+      JSON.stringify({ targets })
+    ]);
+
     malformed = true;
     expect(await runtime.readProjectSummary(projectId, signal)).toBeNull();
     malformed = false;
     switchAccount = true;
     expect(await runtime.readProjectSummary(projectId, signal)).toBeNull();
+    accountKey = signedIn;
+    expect(await runtime.readPageSummaryBatch(targets, signal)).toEqual({
+      status: "unavailable"
+    });
     accountKey = signedIn;
     expect(await runtime.refreshProjectSummary(projectId, signal)).toEqual({
       status: "unavailable"

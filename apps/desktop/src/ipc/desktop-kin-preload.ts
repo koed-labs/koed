@@ -49,6 +49,8 @@ export function createKinSurfacePreloadApi(ipc: KinIpc) {
 export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
   return {
     ...createKinSurfacePreloadApi(ipc),
+    readPageSummaryBatch: (targets) =>
+      ipc.invoke(channels.readPageSummaryBatch, targets),
     conversationSummary: {
       read: (sessionId) =>
         ipc.invoke(channels.readConversationSummary, sessionId),

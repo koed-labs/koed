@@ -12,6 +12,7 @@ import {
   type FloatingKinEvidence,
   type FloatingKinSummary,
   type FloatingKinSummaryRequest,
+  type PageSummaryBatchResult,
   type PageSummaryRequest
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -586,43 +587,89 @@ export async function readPageSummary(
   callerSignal: AbortSignal,
   history: FloatingKinHistory
 ): Promise<ConversationSummaryState | null> {
+  const result = await readPageSummaries(
+    client,
+    environment,
+    [request],
+    runtimeAuthorization,
+    callerSignal,
+    () => history
+  );
+  return result.status === "ready" ? (result.states[0] ?? null) : null;
+}
+
+const isThrottled = (error: unknown): error is MemoryApiError =>
+  error instanceof MemoryApiError && error.status === 429;
+
+export async function readPageSummaries(
+  client: MemoryApiClient,
+  environment: NodeJS.ProcessEnv,
+  requests: readonly PageSummaryRequest[],
+  runtimeAuthorization: string,
+  callerSignal: AbortSignal,
+  historyFor: (request: PageSummaryRequest) => FloatingKinHistory
+): Promise<PageSummaryBatchResult> {
   const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(5_000)]);
   const readOwner = () =>
     client.readFloatingKinHistoryOwner(runtimeAuthorization, signal);
   try {
     const owner = await readOwner();
-    if (!owner) return null;
-    const inputs = await readSummaryInputs(
-      client,
-      environment,
-      runtimeAuthorization,
-      request,
-      signal
+    if (!owner) return { status: "unavailable" };
+    let model: Promise<string | null> | undefined;
+    const readModel = () =>
+      (model ??= configuredMemoryModelIdentity(() =>
+        client.listLocalMemoryAgentSettings(signal)
+      ).catch((error: unknown) => {
+        if (isThrottled(error)) throw error;
+        return null;
+      }));
+    const states = await Promise.all(
+      requests.map(async (request) => {
+        try {
+          const inputs = await readSummaryInputs(
+            client,
+            environment,
+            runtimeAuthorization,
+            request,
+            signal
+          );
+          const projectContext = inspectProjectContext(inputs);
+          const { assignmentIdentity, ...state } = await historyFor(
+            request
+          ).inspectPage(
+            owner,
+            request,
+            inputs.evidence,
+            signal,
+            projectContext
+          );
+          const current =
+            assignmentIdentity &&
+            (inputs.recent.items.length || projectContext?.eligibleSourceCount)
+              ? await readModel()
+              : null;
+          return {
+            ...state,
+            hasModelChanged: current !== null && current !== assignmentIdentity
+          };
+        } catch (error) {
+          if (isThrottled(error)) throw error;
+          return null;
+        }
+      })
     );
-    const projectContext = inspectProjectContext(inputs);
-    const { assignmentIdentity, ...state } = await history.inspectPage(
-      owner,
-      request,
-      inputs.evidence,
-      signal,
-      projectContext
-    );
-    const currentAssignment =
-      assignmentIdentity &&
-      (inputs.recent.items.length > 0 ||
-        Boolean(projectContext?.eligibleSourceCount))
-        ? await configuredMemoryModelIdentity(() =>
-            client.listLocalMemoryAgentSettings(signal)
-          ).catch(() => null)
-        : null;
-    if ((await readOwner()) !== owner) return null;
+    if ((await readOwner()) !== owner) return { status: "unavailable" };
     signal.throwIfAborted();
-    return {
-      ...state,
-      hasModelChanged:
-        currentAssignment !== null && currentAssignment !== assignmentIdentity
-    };
-  } catch {
-    return null;
+    return { status: "ready", states };
+  } catch (error) {
+    return isThrottled(error)
+      ? {
+          status: "busy",
+          retryAfterMs: Math.max(
+            1_000,
+            Math.min(120_000, error.retryAfterMs ?? 60_000)
+          )
+        }
+      : { status: "unavailable" };
   }
 }

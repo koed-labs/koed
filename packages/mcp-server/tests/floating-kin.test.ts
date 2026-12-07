@@ -961,6 +961,34 @@ it("summarizes the exact named Project with separate overview and priorities evi
   expect(run).toHaveBeenCalledOnce();
 });
 
+it("shares owner and model reads across a batch without sharing evidence", async () => {
+  const { request, upstream } = await fixture();
+  expect(
+    await (await request("summary/conversation/refresh", { sessionId })).json()
+  ).toMatchObject({ status: "answered" });
+  upstream.mockClear();
+  const targets = [
+    { action: "conversation", sessionId },
+    { action: "project", projectId: namedProjectId }
+  ];
+  const response = await request("summary/read-batch", { targets });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    status: "ready",
+    states: [{ summary: { status: "answered" } }, { summary: null }]
+  });
+  const paths = upstream.mock.calls.map(
+    ([url]) => new URL(String(url)).pathname
+  );
+  expect(paths.filter((path) => path === "/v1/access/check")).toHaveLength(2);
+  expect(
+    paths.filter((path) => path === "/v1/memory/local-agent-settings")
+  ).toHaveLength(1);
+  expect(
+    paths.filter((path) => path === "/v1/memory/floating-kin/evidence")
+  ).toHaveLength(4);
+});
+
 it("requires runtime authorization and rejects free text on page summary endpoints", async () => {
   const { request, upstream } = await fixture();
   for (const [route, input] of [
