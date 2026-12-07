@@ -302,7 +302,9 @@ The Conversation timeline shows the newest messages first. The status on the
 right describes which captured messages are available for Recall. The info button appears when
 details are available. It opens immediately and shows counts of captured
 messages available for Recall, covered by LCM summaries, queued or processing,
-or with unknown processing status.
+or with unknown processing status. Pending work includes both Projection
+and standard embedding jobs for eligible Memory Events and is counted once
+per captured message.
 When all pending messages are newer or earlier than the available messages,
 the status says so. The 60px column on the left shows the time on each row,
 with the date above the first timestamp of each day. As you scroll, the

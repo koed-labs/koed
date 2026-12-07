@@ -184,7 +184,6 @@ const conversationCoverageSql = (
       where $7::boolean and job.queue_name='${memoryEmbedQueueName}'
         and job.job_name='embed-source' and job.status in ('pending','active')
         and job.data->>'sourceType'='memory_event'
-        and job.job_key='projection-embed-' || (job.data->>'sourceId')
     ), events as materialized (
       select me.id,me.session_id,me.message_id,me.tool_event_id,me.include_in_embedding,
         me.payload#>'{metadata,semanticItemManifest}' as source_manifest,

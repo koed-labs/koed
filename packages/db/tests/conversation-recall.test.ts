@@ -10,6 +10,7 @@ import {
 } from "vitest";
 import {
   createLocalTestKeyEnvelopeEncryptionProvider,
+  embeddingQueueJobId,
   memoryEmbedQueueName
 } from "@koed-labs/shared";
 import {
@@ -426,12 +427,26 @@ describe.skipIf(!process.env.DATABASE_URL)(
         timestamp(9),
         "Waiting for embedding"
       );
-      await pool.query(
-        `insert into local_work_queue(queue_name,job_name,job_key,data,status)
-          values ($1,'embed-source',$2,jsonb_build_object('sourceId',$3::text,'sourceType','memory_event'),'pending')`,
-        [memoryEmbedQueueName, `projection-embed-${queued}`, queued]
+      const standardKey = embeddingQueueJobId(
+        "fixture-model",
+        "memory_event",
+        queued
       );
+      const projectionKey = `projection-embed-${queued}`;
+      const queueEvent = (key: string, status: "pending" | "active") =>
+        pool.query(
+          `insert into local_work_queue(queue_name,job_name,job_key,data,status)
+          values ($1,'embed-source',$2,jsonb_build_object('sourceId',$3::text,'sourceType','memory_event'),$4)`,
+          [memoryEmbedQueueName, key, queued, status]
+        );
+      await queueEvent(standardKey, "active");
       expect(await readPending()).toEqual({ count: 2, position: "mixed" });
+      await queueEvent(projectionKey, "pending");
+      expect(await readPending()).toEqual({ count: 2, position: "mixed" });
+      await pool.query(
+        `delete from local_work_queue where queue_name=$1 and job_key=$2`,
+        [memoryEmbedQueueName, projectionKey]
+      );
 
       const firstMember = await repo.addPersonalProjectSession(
         owner,
@@ -508,7 +523,7 @@ describe.skipIf(!process.env.DATABASE_URL)(
       );
       await pool.query(
         `update local_work_queue set status='failed' where queue_name=$1 and job_key=$2`,
-        [memoryEmbedQueueName, `projection-embed-${queued}`]
+        [memoryEmbedQueueName, standardKey]
       );
       expect(await readPending()).toBeUndefined();
       expect(
