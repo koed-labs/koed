@@ -384,9 +384,17 @@ async function synthesize(
       })
     };
   }
+  const emptyProject =
+    page &&
+    !("sessionId" in request) &&
+    generatedProject?.overview === null &&
+    !generated.captured &&
+    generated.inferred === null &&
+    !sources.length;
   const datedEvidence = page ? recent.items : sources;
   return floatingKinSummarySchema.parse({
     status: "answered",
+    ...(emptyProject && { empty: true }),
     captured: generated.captured,
     inferred: generated.inferred,
     sources,

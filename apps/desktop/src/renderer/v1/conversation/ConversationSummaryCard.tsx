@@ -203,6 +203,11 @@ export function ConversationSummaryCard({
           <Settings aria-hidden="true" />
         </Button>
       </div>
+      {project && summary?.empty && (
+        <p className="v1-summary-overview">
+          No supported overview or recent priorities.
+        </p>
+      )}
       {overview && <p className="v1-summary-overview">{overview}</p>}
       {captured.length + inferred.length > 0 && (
         <>

@@ -147,6 +147,7 @@ export const floatingKinEvidenceSchema = z
 const floatingKinAnsweredSummarySchema = z
   .strictObject({
     status: z.literal("answered"),
+    empty: z.literal(true).optional(),
     captured: z.string().max(8192),
     inferred: z.string().min(1).max(8192).nullable(),
     asOf: capturedAt,
@@ -175,11 +176,13 @@ const floatingKinAnsweredSummarySchema = z
     model: z.string().min(1).max(256),
     effort: z.string().min(1).max(256).nullable()
   })
-  .refine(({ captured, inferred, sources, overview }) =>
-    captured.length > 0
+  .refine(({ empty, captured, inferred, sources, overview }) => {
+    if (empty)
+      return !captured && inferred === null && !sources.length && !overview;
+    return captured.length > 0
       ? sources.length > 0
-      : inferred === null && sources.length === 0 && Boolean(overview)
-  );
+      : inferred === null && sources.length === 0 && Boolean(overview);
+  });
 
 export const conversationSummaryStateSchema = z.strictObject({
   summary: floatingKinAnsweredSummarySchema.nullable(),

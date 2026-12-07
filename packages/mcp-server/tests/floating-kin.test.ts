@@ -1081,6 +1081,42 @@ it("summarizes a verified Git Anchor README before Memory is sealed and counts M
   });
 });
 
+it("caches a successful empty Project outcome and refreshes when evidence changes", async () => {
+  const { request, run, setProjectEvidence } = await fixture();
+  const project = { projectId: namedProjectId };
+  const first = { ...item, kind: "memory_event" as const };
+  setProjectEvidence({ recent: [first], older: [] });
+  const emptyResult = {
+    text: JSON.stringify({
+      captured: "",
+      inferred: null,
+      sourceIds: [],
+      overview: null
+    }),
+    model: "effective-model"
+  };
+  run.mockResolvedValue(emptyResult);
+  const refresh = async () =>
+    (await request("summary/project/refresh", project)).json();
+  const read = async () =>
+    (await request("summary/project/read", project)).json();
+  const cached = await refresh();
+  expect(cached).toMatchObject({ status: "answered", empty: true });
+  expect(await read()).toMatchObject({
+    summary: cached,
+    hasNewEvidence: false
+  });
+  expect(await refresh()).toEqual(cached);
+  expect(run).toHaveBeenCalledOnce();
+  setProjectEvidence({
+    recent: [first, { ...first, id: sessionId }],
+    older: []
+  });
+  expect(await read()).toMatchObject({ summary: cached, hasNewEvidence: true });
+  expect(await refresh()).toMatchObject({ status: "answered", empty: true });
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
 it("admits a single refresh per Conversation without blocking read-only inspection", async () => {
   const { request, run } = await fixture();
   let finish!: () => void;

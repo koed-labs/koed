@@ -176,7 +176,9 @@ Reading a card also checks for newer eligible items or a changed Memory Model
 assignment without a synthesis call. Desktop polls visible cards in bounded
 batches, rechecking rows that return to view and backing off when throttled.
 Each batch shares the owner and Memory Model checks, not evidence validation.
-Automatic refresh requires newer evidence. A manual refresh can also apply a changed AI Client, model, or
+Automatic refresh requires newer evidence. If the Memory Model finds no
+supported overview or priorities for a named Project, Desktop remembers that
+successful result rather than retrying with the same evidence. A manual refresh can also apply a changed AI Client, model, or
 reasoning effort to the same evidence. Refresh uses the newest eligible
 evidence and a two-bullet task prompt. The runtime returns the current
 verified summary when both the evidence and model assignment are unchanged
