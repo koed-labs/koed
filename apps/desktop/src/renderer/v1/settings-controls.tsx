@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cpu,
   Gauge,
+  History,
   Info,
   Layers3,
   Settings2,
@@ -32,6 +33,12 @@ export const sections = {
     label: "AI models",
     icon: Cpu,
     description: "Connect your AI Clients and choose a Memory Model."
+  },
+  history: {
+    label: "History",
+    icon: History,
+    description:
+      "Choose how far back Koed imports conversations and follow progress for each AI client."
   },
   services: {
     label: "Services",

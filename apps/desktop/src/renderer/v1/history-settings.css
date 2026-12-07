@@ -1,0 +1,462 @@
+@scope (.v1-settings-popup.v1-app.v1-project-ui) {
+  .settings-scroll:has(.history-settings) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .history-settings {
+    --good: #147553;
+    --warn: #9d570d;
+    --progress: #606bce;
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto auto minmax(315px, 1fr);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  @scope (.history-settings) {
+    :scope :is(h3, p, dl, dd) {
+      margin: 0;
+    }
+    :scope :is(strong, h3, b) {
+      font-size: inherit;
+      font-weight: 590;
+    }
+    .history-card {
+      border: 1px solid var(--v1-border);
+      border-radius: 11px;
+      background: var(--v1-field);
+      box-shadow: 0 1px 2px #00000005;
+      min-width: 0;
+    }
+    .lookback {
+      padding: 17px 19px 10px;
+    }
+    .range-heading,
+    .apply-row,
+    .apply-row > div,
+    .range-note,
+    .line,
+    .inspector-title,
+    .note-actions,
+    .note-actions span,
+    .note-actions button {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .range-heading,
+    .apply-row,
+    .line,
+    .inspector-title,
+    .note-actions {
+      justify-content: space-between;
+    }
+    .range-heading h3 {
+      font-size: 14px;
+      letter-spacing: -0.018em;
+    }
+    .range-heading p,
+    .range-note,
+    .apply-row small,
+    .inspection p,
+    .inspector-title span,
+    .empty {
+      color: var(--v1-muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .range-heading p,
+    .inspection > p {
+      margin-top: 3px;
+    }
+    .range-value {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 116px;
+      color: var(--v1-muted);
+    }
+    .range-value [data-slot="input-control"] {
+      flex: 1;
+      min-width: 0;
+    }
+    /* Keep Chromium's native number arrows centred inside the shared Input. */
+    .range-value input {
+      line-height: 20px;
+    }
+    .range-value input::-webkit-inner-spin-button {
+      opacity: 1;
+      height: 20px;
+      margin-right: -4px;
+      clip-path: inset(0 round 4px);
+    }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      height: 32px;
+      margin: 13px 9px 0;
+      --primary: var(--progress);
+    }
+    .slider-wrap [data-slot="slider-thumb"] {
+      border-color: var(--primary);
+    }
+    .slider-wrap[data-mixed="true"] {
+      --primary: var(--v1-border);
+    }
+    .slider-wrap[data-mixed="true"]
+      [data-slot="slider-thumb"]:not(:focus-within) {
+      opacity: 0;
+    }
+    .ticks {
+      position: relative;
+      margin: 0 9px;
+      height: 24px;
+    }
+    .ticks button {
+      position: absolute;
+      transform: translateX(-50%);
+      width: min(13%, 72px);
+      font-size: 11.5px;
+      color: var(--v1-muted);
+      height: 26px;
+      white-space: nowrap;
+      border-radius: 5px;
+    }
+    .ticks button:first-child {
+      transform: none;
+      margin-left: -9px;
+      text-align: left;
+    }
+    .ticks button:last-child {
+      margin-left: 9px;
+      transform: translateX(-100%);
+      text-align: right;
+    }
+    .ticks button:is(:enabled:hover, [aria-pressed="true"]) {
+      color: var(--v1-accent-text);
+      font-weight: 625;
+    }
+    .ticks button:disabled,
+    .note-actions button:disabled {
+      opacity: 0.55;
+    }
+    .lookback :is(.range-note, .apply-row) {
+      min-height: 39px;
+      margin-top: 9px;
+    }
+    .apply-row small {
+      max-width: 385px;
+      overflow-wrap: anywhere;
+    }
+    .apply-row > div {
+      flex: none;
+    }
+    .lookback [role="alert"],
+    .warn {
+      color: var(--warn);
+    }
+    .inspector-title {
+      margin: 23px 0 9px;
+    }
+    .inspector-title h3,
+    .inspector-title button {
+      display: flex;
+      align-items: center;
+    }
+    .inspector-title button {
+      padding: 4px;
+      margin: -4px 0 -4px 2px;
+      color: var(--v1-muted);
+      cursor: help;
+    }
+    .empty {
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .inspector {
+      display: grid;
+      grid-template-columns: 183px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      overflow: clip;
+    }
+    .choose {
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      border-right: 1px solid var(--v1-border);
+      background: color-mix(in srgb, var(--v1-rail) 54%, transparent);
+      padding: 8px;
+    }
+    .choose button {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      text-align: left;
+      border-radius: 8px;
+      width: 100%;
+      padding: 12px 9px;
+    }
+    .choose button:hover {
+      background: var(--v1-surface);
+    }
+    .choose button[aria-pressed="true"] {
+      background: var(--v1-accent-soft);
+    }
+    .choose button:focus-visible {
+      outline: 2px solid var(--progress);
+      outline-offset: -2px;
+    }
+    .client-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      flex: none;
+      color: white;
+      background: #353741;
+    }
+    .client-mark svg {
+      width: 19px;
+      height: 19px;
+      fill: currentColor;
+    }
+    .codex {
+      background: #238263;
+    }
+    .claude {
+      background: #c86545;
+    }
+    .pi {
+      background: #5657ac;
+    }
+    .pi svg {
+      width: 26px;
+      height: 26px;
+    }
+    .state {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 495;
+    }
+    .choose .state {
+      display: flex;
+      font-size: 11px;
+      margin-top: 3px;
+    }
+    .state i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex: none;
+    }
+    .state svg,
+    .note-actions svg {
+      width: 15px;
+      height: 15px;
+      flex: none;
+    }
+    .quiet,
+    .idle {
+      color: var(--v1-muted);
+    }
+    .active {
+      color: var(--v1-accent-text);
+    }
+    .busy i {
+      background: #bf8b32;
+    }
+    .done {
+      color: var(--good);
+    }
+    .inspection {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      padding: 20px 22px;
+      overflow-wrap: anywhere;
+    }
+    .inspection .line strong {
+      font-size: 16px;
+      letter-spacing: -0.012em;
+    }
+    .inspection-progress {
+      margin: 19px 0 16px;
+      font-size: 12px;
+      color: var(--v1-muted);
+    }
+    .inspection-progress b {
+      color: var(--v1-fg);
+      font-size: 14px;
+    }
+    .meter {
+      display: flex;
+      margin-top: 8px;
+      height: 6px;
+      border-radius: 100px;
+      overflow: hidden;
+      background: var(--v1-border);
+    }
+    .meter i {
+      background: var(--progress);
+    }
+    .meter .green {
+      background: #2e9c76;
+    }
+    .meter .mixed {
+      background: #d89f46;
+    }
+    .meter .skipped {
+      background: var(--v1-faint);
+    }
+    .inspection dl,
+    .notes {
+      border-top: 1px solid var(--v1-hairline);
+      padding-top: 15px;
+    }
+    .inspection dl {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 9px 12px;
+      font-size: 12px;
+    }
+    .inspection dt {
+      color: var(--v1-muted);
+    }
+    .inspection dd {
+      text-align: right;
+      font-weight: 510;
+    }
+    .notes p + p {
+      margin-top: 8px;
+    }
+    .note-actions {
+      margin-top: auto;
+      font-size: 12px;
+    }
+    .note-actions button {
+      padding: 5px 0;
+      color: var(--v1-accent-text);
+      font-size: 12px;
+      gap: 5px;
+    }
+    .note-actions button:enabled:hover {
+      text-decoration: underline;
+    }
+  }
+  @media (max-height: 770px), (max-width: 870px) {
+    .settings-scroll:has(.history-settings) {
+      padding: 18px 20px;
+    }
+    .settings-scroll:has(.history-settings) .page-heading {
+      margin-bottom: 12px;
+    }
+    .history-settings {
+      grid-template-rows: auto auto minmax(254px, 1fr);
+    }
+    .history-settings .lookback {
+      padding: 12px 15px 8px;
+    }
+    .history-settings .slider-wrap {
+      margin-top: 4px;
+    }
+    .history-settings .inspector-title {
+      margin: 12px 0 7px;
+    }
+    .history-settings .inspection {
+      padding: 14px 17px;
+    }
+    .history-settings .inspection-progress {
+      margin: 10px 0;
+    }
+    .history-settings .inspection dl,
+    .history-settings .notes {
+      gap: 5px 10px;
+      padding-top: 10px;
+    }
+  }
+  @media (max-height: 690px), (max-width: 870px) {
+    .settings-scroll:has(.history-settings) .page-heading p {
+      display: none;
+    }
+  }
+  @media (max-width: 870px) {
+    .history-settings {
+      grid-template-rows: auto auto minmax(320px, 1fr);
+    }
+    .history-settings .inspector {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .history-settings .choose {
+      display: flex;
+      border: 0;
+      border-bottom: 1px solid var(--v1-border);
+      padding: 5px;
+    }
+    .history-settings .choose button {
+      width: auto;
+      flex: 1 0 auto;
+      justify-content: center;
+      padding: 7px 12px;
+    }
+    .history-settings .choose .state {
+      display: none;
+    }
+    .history-settings .lookback :is(.range-note, .apply-row) {
+      min-height: 54px;
+    }
+  }
+  @media (max-width: 720px) {
+    .settings-scroll:has(.history-settings) {
+      padding: 12px 15px;
+    }
+    .history-settings .apply-row {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: center;
+      gap: 2px;
+    }
+    .history-settings .apply-row > div,
+    .history-settings .apply-row > button {
+      align-self: flex-end;
+    }
+    .history-settings .lookback :is(.range-note, .apply-row) {
+      min-height: 70px;
+      margin-top: 4px;
+    }
+    .history-settings .range-heading p,
+    .history-settings .choose .client-mark {
+      display: none;
+    }
+    .history-settings .ticks button {
+      font-size: 10px;
+    }
+    .history-settings .ticks button:nth-child(even) span {
+      visibility: hidden;
+    }
+    .history-settings .inspection dd {
+      max-width: 145px;
+    }
+    .history-settings .inspection {
+      padding: 10px 12px;
+    }
+    .history-settings .apply-row small {
+      font-size: 11px;
+      line-height: 1.3;
+    }
+  }
+}
+.dark .history-settings {
+  --progress: #929afa;
+  --good: #6adcaf;
+  --warn: #ffc077;
+}
