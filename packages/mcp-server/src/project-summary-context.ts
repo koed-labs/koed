@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, opendir, realpath, stat } from "node:fs/promises";
+import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import {
-  listProjectMetadata,
-  probeGitProject,
+  readProjectCheckoutSnapshot,
+  readCurrentProjectCheckoutIdentity,
   resolveKoedServerPaths,
-  resolveRepositoryIdentity
+  type KoedServerPaths
 } from "@koed-labs/server";
 import {
   personalFolderScopeId,
@@ -103,11 +103,12 @@ async function readFolderNames(root: string) {
 
 async function verifiedCheckout(
   repo: GitAnchor,
-  candidates: NonNullable<ReturnType<typeof listProjectMetadata>["projects"]>,
-  profile: string,
+  snapshot: NonNullable<ReturnType<typeof readProjectCheckoutSnapshot>>,
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv,
   signal: AbortSignal
 ) {
-  for (const candidate of candidates
+  for (const candidate of snapshot.projects
     .filter((project) =>
       repositoryIdentityMatches(project.repository ?? null, repo)
     )
@@ -124,46 +125,15 @@ async function verifiedCheckout(
       const root = await realpath(
         resolve(candidate.path.projectRoot ?? candidate.path.cwd)
       );
-      const observation = await probeGitProject({
-        cwd: root,
-        profile,
-        deviceSalt: repo.originatingDeviceId
-      });
-      // An initialized or detached checkout may have no branch or HEAD yet.
-      const verifiedGitRoot =
-        observation.status === "git" ||
-        (observation.status === "failed" &&
-          observation.failedCommands.every((command) =>
-            ["branch --show-current", "rev-parse HEAD"].includes(command)
-          ));
-      if (!verifiedGitRoot || observation.root !== root) continue;
-      if (repo.kind === "portable_repository") {
-        const local = candidate.repository;
-        const remotes = observation.remotes.filter(
-          ({ name }) => name === local?.selectedRemote
-        );
-        if (
-          !remotes.length ||
-          remotes.some(({ fingerprint }) => fingerprint !== repo.key)
-        )
-          continue;
-      } else {
-        if (!observation.commonDir) continue;
-        const marker = await stat(observation.commonDir);
-        const identity = resolveRepositoryIdentity({
-          observation,
-          cwd: root,
-          deviceSalt: repo.originatingDeviceId,
-          checkoutId: candidate.repository?.checkoutId ?? null,
-          commonDirMarker: JSON.stringify([
-            marker.dev,
-            marker.ino,
-            marker.birthtimeMs
-          ])
-        });
-        if (!repositoryIdentityMatches(identity, repo)) continue;
-      }
-      return root;
+      const identity = await readCurrentProjectCheckoutIdentity(
+        paths,
+        snapshot,
+        root,
+        candidate.repository?.checkoutId,
+        environment,
+        signal
+      );
+      if (repositoryIdentityMatches(identity, repo)) return root;
     } catch {
       // Try the next registered checkout.
     }
@@ -185,7 +155,9 @@ export async function readProjectSummaryContext(
   const sources: ProjectSummaryContext["sources"] = [];
   if (!rules.length) return { name: project.name, sources };
   const paths = resolveKoedServerPaths(environment);
-  const metadata = listProjectMetadata(paths).projects ?? [];
+  const snapshot = rules.some(({ target }) => target.kind === "repository")
+    ? readProjectCheckoutSnapshot(paths)
+    : null;
   const folders = rules.some(({ target }) => target.kind === "folder")
     ? readAvailablePersonalFolders(paths.koedHome, environment)
     : [];
@@ -205,12 +177,15 @@ export async function readProjectSummaryContext(
       ]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const root = await verifiedCheckout(
-        repository,
-        metadata,
-        paths.projectMetadataPath,
-        signal
-      );
+      const root =
+        snapshot &&
+        (await verifiedCheckout(
+          repository,
+          snapshot,
+          paths,
+          environment,
+          signal
+        ));
       const readme = root && (await readRootReadme(root));
       if (root && readme)
         source = {

@@ -2,15 +2,18 @@ import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   discoverProjectMetadata,
-  resolveKoedServerPaths
+  resolveKoedServerPaths,
+  setProjectRepositoryAnchor
 } from "@koed-labs/server";
 import {
   conversationSummaryInstructions,
@@ -457,7 +460,7 @@ async function fixture({
     setProjectEvidence: (next: typeof projectItems) => {
       projectItems = next;
     },
-    async addProjectReadme(text: string) {
+    async addProjectReadme(text: string, pin = false) {
       const cwd = join(home, "test-checkout");
       mkdirSync(cwd);
       execFileSync("git", ["init", "--quiet", cwd]);
@@ -470,10 +473,8 @@ async function fixture({
         "https://example.test/koed/project.git"
       ]);
       writeFileSync(join(cwd, "README.md"), text);
-      const { project } = await discoverProjectMetadata(
-        resolveKoedServerPaths(environment),
-        { cwd }
-      );
+      const paths = resolveKoedServerPaths(environment);
+      const { project } = await discoverProjectMetadata(paths, { cwd });
       if (project?.repository?.kind !== "portable_repository")
         throw new Error("Test Project Git Anchor could not be resolved");
       projectRules.push({
@@ -484,6 +485,14 @@ async function fixture({
         headRevisionId: sessionId,
         removedAt: null
       });
+      if (pin && project.repository.checkoutId) {
+        await setProjectRepositoryAnchor(paths, {
+          localProjectId: project.localProjectId,
+          expectedCheckoutId: project.repository.checkoutId,
+          remoteName: "origin"
+        });
+      }
+      return { cwd, metadata: paths.projectMetadataPath };
     },
     setMemoryModel: (next: Partial<typeof memoryModel>) => {
       memoryModel = { ...memoryModel, ...next };
@@ -1004,6 +1013,71 @@ it("requires runtime authorization and rejects free text on page summary endpoin
   }
   expect(upstream).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "rechecks current Git Anchor selection without rewriting metadata (pinned=%s)",
+  async (pin) => {
+    const { addProjectReadme, request, run, setProjectEvidence } =
+      await fixture();
+    setProjectEvidence({ recent: [], older: [] });
+    const { cwd, metadata } = await addProjectReadme(
+      "README describing the approved Project.",
+      pin
+    );
+    const saved = readFileSync(metadata, "utf8");
+    const before = statSync(metadata);
+    const project = { projectId: namedProjectId };
+    const read = async () =>
+      (await request("summary/project/read", project)).json();
+    const refresh = async () =>
+      (await request("summary/project/refresh", project)).json();
+    run.mockResolvedValue({
+      text: JSON.stringify({
+        captured: "",
+        inferred: null,
+        sourceIds: [],
+        overview: { text: "Approved Project", sourceIds: ["anchor-1"] }
+      }),
+      model: "effective-model"
+    });
+    expect(await refresh()).toMatchObject({ status: "answered" });
+    execFileSync("git", [
+      "-C",
+      cwd,
+      "remote",
+      "add",
+      "upstream",
+      "https://example.test/other/project.git"
+    ]);
+    if (pin) {
+      expect(await read()).toMatchObject({ summary: { status: "answered" } });
+      expect(await refresh()).toMatchObject({ status: "answered" });
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "config",
+        "--add",
+        "remote.origin.url",
+        "https://example.test/other/project.git"
+      ]);
+      execFileSync("git", [
+        "-C",
+        cwd,
+        "config",
+        "remote.origin.pushurl",
+        "https://example.test/koed/project.git"
+      ]);
+    }
+    expect(await read()).toMatchObject({ summary: null });
+    expect(await refresh()).toEqual({ status: "no_evidence" });
+    expect(run).toHaveBeenCalledOnce();
+    expect(readFileSync(metadata, "utf8")).toBe(saved);
+    expect(statSync(metadata)).toMatchObject({
+      ino: before.ino,
+      mtimeMs: before.mtimeMs
+    });
+  }
+);
 
 it("summarizes a verified Git Anchor README before Memory is sealed and counts Memory added later", async () => {
   const { request, run, addProjectReadme, setProjectEvidence } =

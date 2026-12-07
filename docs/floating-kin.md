@@ -190,8 +190,10 @@ named Project directly or through an Anchor. The runtime combines bounded
 newest and oldest samples, up to 32 unique Memory items within 48 KB. It adds
 the Project name and up to eight local Anchor sources within 14 KB. It reads
 top-level README excerpts from verified Git Anchor checkouts and first-level
-file and folder names from available Folder Anchors. These sources supply the
-Project overview, which can be generated from a verified README before
+file and folder names from available Folder Anchors. Before reading a README,
+the runtime checks current Git remote selection and all effective fetch and
+push URLs. It respects explicit checkout pins and does not write Project
+metadata. These sources supply the Project overview, which can be generated from a verified README before
 Memory is sealed. Recent priorities use the recent sealed Memory. The runtime
 checks Project context and all admitted Memory before showing a cached summary.
 The evidence count includes unique admitted Memory items and eligible Anchor
