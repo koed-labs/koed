@@ -8,6 +8,7 @@ import {
   type HistoryPreference
 } from "@koed-labs/shared/historical-ingestion-progress";
 import { writeHistoryPreference } from "./config.js";
+import { pendingHistoryUpgrade } from "./history-upgrade.js";
 import { withStoppedRuntime } from "./generation-lifecycle.js";
 import {
   SettingsChoiceRejectedError,
@@ -67,7 +68,10 @@ export function createHistoryManagement(options: SettingsOptions) {
       environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
         "false" && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1";
     const lookbackDays =
-      override ?? config.historicalImportLookbackDays ?? null;
+      override ??
+      config.historicalImportLookbackDays ??
+      pendingHistoryUpgrade(options.paths, config)?.lookbackDays ??
+      null;
     const reason =
       readOnlyReason ??
       (!enabled

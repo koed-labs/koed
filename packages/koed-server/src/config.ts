@@ -424,8 +424,8 @@ export const writeCodexGlobalMemoryGuidancePreference = (
   );
 };
 
-// Patch only the requested Desktop fields and preserve unrelated Operator data.
-// The caller holds stopped-runtime authority while reading and replacing the file.
+// Preserve unrelated Operator data. Settings holds stopped-runtime authority.
+// The history upgrade holds the supervisor lock before services start.
 export function writePerformancePreference(
   paths: KoedServerPaths,
   preference: PerformancePreference

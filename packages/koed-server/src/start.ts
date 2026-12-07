@@ -42,6 +42,7 @@ import {
   runtimeOwnedBy
 } from "./runtime-lifecycle.js";
 import { resolveKoedServerConfig, type KoedServerConfig } from "./config.js";
+import { migrateHistoryRange } from "./history-upgrade.js";
 import {
   resolveActiveIntegrationApiToken,
   resolveLocalApiToken,
@@ -1061,6 +1062,10 @@ export const startKoedServer = async ({
     };
     const desktopManagedLocal = environment.KOED_AUTO_PORTS === "1";
     const startupConfig = effectiveRuntimeConfig.config;
+    startupPhase = "history range migration";
+    await initializeUnderSupervisorLock(() =>
+      migrateHistoryRange(paths, startupConfig)
+    );
     const bundledPersonal =
       startupConfig.runtimeMode === "local-personal" &&
       startupConfig.dependencyMode === "bundled-local";

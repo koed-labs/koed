@@ -509,9 +509,16 @@ progress. A headless remote runtime never connects a client when it starts;
 its descriptor alone does not restart capture after a removal. Stopping keeps the coordinator's
 state, so a client that is connected again resumes its frozen cohort.
 
+Before launching the Local AI Runtime on upgrade, the supervisor saves the
+original 30-day range for previously used profiles that lack a shared preference.
+This includes clients with no checkpoint and clients connected after the upgrade.
+The migration leaves checkpoints, permissions and imported Conversations intact.
+An environment override still takes precedence. New Desktop installations wait
+for the User to choose a range.
+
 For Codex, Claude Code, and Pi, the first successful full discovery establishes
-a fixed window anchor per connected AI Client. Fresh profiles for these clients
-select all available eligible history by default. Each seven-day window can
+a fixed window anchor per connected AI Client. Without a configured range or
+saved selection, the importer selects all eligible history. Each seven-day window can
 fill several pages of 50 Conversations. Latest source
 activity places a Conversation in a window. A shared boundary timestamp belongs
 to the newer window, and the oldest finite cutoff is inclusive. Codex subagents

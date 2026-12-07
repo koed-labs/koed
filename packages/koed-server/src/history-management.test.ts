@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -8,6 +9,9 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { grantAiClientConnection } from "@koed-labs/shared/ai-client-connections";
+import { resolveKoedServerConfig } from "./config.js";
+import { migrateHistoryRange } from "./history-upgrade.js";
 import {
   createDesktopHistoryRpcHandler,
   createHistoryManagement
@@ -34,8 +38,95 @@ function fixture() {
     paths,
     environment: () => environment
   });
-  return { manager, environment, root, file: paths.serverConfigPath };
+  const migrate = () =>
+    migrateHistoryRange(paths, resolveKoedServerConfig(paths, environment));
+  return {
+    manager,
+    environment,
+    root,
+    paths,
+    migrate,
+    file: paths.serverConfigPath
+  };
 }
+describe("shared history range on upgrade", () => {
+  it("covers clients without a checkpoint and clients connected later, even under an override", async () => {
+    const { manager, environment, root, migrate, file } = fixture();
+    expect(grantAiClientConnection(root, "codex", 0)).toBe(true);
+    environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS = "none";
+    migrate();
+    expect(await manager.inspect()).toMatchObject({
+      lookbackDays: "none",
+      managedBy: "environment"
+    });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      historicalImportLookbackDays: 30
+    });
+    delete environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS;
+    expect(grantAiClientConnection(root, "pi", 0)).toBe(true);
+    migrate();
+    expect((await manager.inspect()).lookbackDays).toBe(30);
+  });
+
+  it.each(["all", "none", 7] as const)(
+    "keeps the saved choice %s",
+    async (lookbackDays) => {
+      const { manager, root, migrate, file } = fixture();
+      grantAiClientConnection(root, "claude", 0);
+      const original = JSON.stringify({
+        historicalImportLookbackDays: lookbackDays
+      });
+      writeFileSync(file, original);
+      migrate();
+      expect(readFileSync(file, "utf8")).toBe(original);
+      expect((await manager.inspect()).lookbackDays).toBe(lookbackDays);
+    }
+  );
+
+  it("keeps fresh setup unset across restarts, even after verification and connection", async () => {
+    const { manager, root, paths, migrate, file } = fixture();
+    mkdirSync(paths.runDir);
+    writeFileSync(paths.lastVerificationPath, '{"ok":false}');
+    writeFileSync(file, '{"hardwareAcceleration":"cpu"}');
+    migrate();
+    writeFileSync(paths.lastVerificationPath, '{"ok":true}');
+    grantAiClientConnection(root, "codex", 0, undefined, {
+      deferHistory: true
+    });
+    migrate();
+    expect((await manager.inspect()).lookbackDays).toBeNull();
+    expect(readFileSync(file, "utf8")).toBe('{"hardwareAcceleration":"cpu"}');
+  });
+
+  it("leaves an external runtime alone and upgrades a verified profile on local start", async () => {
+    const { manager, environment, paths, migrate, file } = fixture();
+    mkdirSync(paths.runDir);
+    writeFileSync(paths.lastVerificationPath, '{"ok":true}');
+    environment.KOED_RUNTIME_MODE = "external";
+    migrate();
+    expect((await manager.inspect()).lookbackDays).toBeNull();
+    expect(existsSync(file)).toBe(false);
+    delete environment.KOED_RUNTIME_MODE;
+    migrate();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      historicalImportLookbackDays: 30
+    });
+  });
+
+  it("retries after a failed migration without replacing malformed settings", () => {
+    const { root, migrate, file } = fixture();
+    grantAiClientConnection(root, "pi", 0);
+    writeFileSync(file, "{broken");
+    expect(migrate).toThrow("Cannot read");
+    expect(readFileSync(file, "utf8")).toBe("{broken");
+    writeFileSync(file, "{}");
+    migrate();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      historicalImportLookbackDays: 30
+    });
+  });
+});
+
 describe("Desktop history management", () => {
   it("inherits until explicitly set, preserves unrelated configuration and rejects stale edits", async () => {
     const { manager, file, root } = fixture();
@@ -131,7 +222,7 @@ describe("Desktop history management", () => {
     );
   });
   it("reads saved progress without starting a verified stopped installation", async () => {
-    const { manager, root } = fixture();
+    const { manager, root, file } = fixture();
     mkdirSync(resolve(root, "state"), { recursive: true });
     writeFileSync(
       resolve(root, "state/codex-historical-ingestion.json"),
@@ -142,11 +233,20 @@ describe("Desktop history management", () => {
         runCompleted: true
       })
     );
-    expect((await manager.inspect()).stoppedProgress?.codex).toMatchObject({
+    const beforeStart = await manager.inspect();
+    expect(beforeStart.lookbackDays).toBe(30);
+    expect(existsSync(file)).toBe(false);
+    expect(beforeStart.stoppedProgress?.codex).toMatchObject({
       lookbackDays: 30,
       selected: 1,
       completed: 1
     });
+    expect(
+      await manager.save({
+        lookbackDays: 90,
+        expectedRevision: beforeStart.revision
+      })
+    ).toMatchObject({ lookbackDays: 90 });
   });
   it("rejects invalid settings and preserves malformed files", async () => {
     const { manager, file } = fixture();

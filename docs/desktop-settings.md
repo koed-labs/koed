@@ -83,6 +83,10 @@ Select the progress ring in the sidebar, then **Show more** to open
 Client to see its current import window, outcomes, and reasons for skipped
 Conversations. When services are stopped, Koed shows saved progress.
 
+If you upgrade from the 30-day version, Koed keeps **30 days** for all clients,
+including any you connect later. If you already saved a range, Koed keeps it.
+You can change the range here.
+
 During setup, select your AI Clients and choose **Connect**. Check the
 connection results, then choose **Continue** to set the history range.
 Koed can save new Conversations from newly connected clients right away.
