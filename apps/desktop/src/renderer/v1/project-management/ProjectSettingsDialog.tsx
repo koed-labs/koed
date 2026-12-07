@@ -77,6 +77,8 @@ export function ProjectSettingsDialog({
   inventoryPending = false,
   projectId,
   page = "general",
+  anchorId,
+  opener,
   suggestions,
   homeTour,
   onTourBack,
@@ -92,6 +94,8 @@ export function ProjectSettingsDialog({
   inventoryPending?: boolean;
   projectId: string;
   page?: ProjectSettingsPage;
+  anchorId?: string | null;
+  opener?: HTMLElement | undefined;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };
   homeTour?: HomeSidebarTourState;
@@ -386,6 +390,7 @@ export function ProjectSettingsDialog({
       title="Project settings"
       settings
       busy={busy}
+      opener={opener}
       onClose={close}
       withTour={!!settingsTour}
     >
@@ -528,6 +533,7 @@ export function ProjectSettingsDialog({
             <ConversationsPanel
               homeTour={settingsTour?.step === 7 ? settingsTour : undefined}
               draft={draft}
+              anchorId={draft.project.id === projectId ? anchorId : undefined}
               busy={busy}
               query={query}
               onQuery={setQuery}

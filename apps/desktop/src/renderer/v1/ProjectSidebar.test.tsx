@@ -162,7 +162,10 @@ describe("Project sidebar interactions", () => {
     await act(async () => button("Actions for Project Koed")?.click());
     expect(menuItem("Project settings")).toBeDefined();
     await act(async () => menuItem("Project settings").click());
-    expect(onProjectSettings).toHaveBeenCalledWith("a");
+    expect(onProjectSettings).toHaveBeenCalledWith(
+      "a",
+      button("Actions for Project Koed")
+    );
   });
 
   it("pins Projects and nested Conversations per account/backend scope", async () => {
@@ -670,12 +673,53 @@ describe("Project sidebar interactions", () => {
         .querySelectorAll(".v1-nav-conversation")
     ).toHaveLength(2);
 
-    await act(async () => heading("Projects").click());
+    await act(async () => button("Collapse Projects").click());
     expect(section("Projects")).toEqual([]);
     expect(section("Anchors")).toHaveLength(3);
     await act(async () => heading("Anchors").click());
     expect(section("Anchors")).toEqual([]);
     expect(button("Collapse all Projects")).toBeNull();
+  });
+
+  it("opens the Kin overview from Projects without toggling the list", async () => {
+    const named = {
+      ...projectWithConversations("named", "Koed", 1),
+      managed: true
+    };
+    await act(async () => root.render(<Harness data={[named]} />));
+    const route = () =>
+      JSON.parse(
+        container.querySelector('[data-testid="route"]')!.textContent!
+      );
+    const heading = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-projects-home"
+    )!;
+    expect(heading.textContent).toBe("Projects");
+    expect(heading.getAttribute("data-slot")).toBe("sidebar-menu-button");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(".v1-nav-project-link")!
+        .click()
+    );
+    expect(route().kind).toBe("project");
+    expect(heading.hasAttribute("aria-current")).toBe(false);
+    await act(async () => heading.click());
+    expect(route().kind).toBe("home");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    expect(button("Collapse Projects").getAttribute("aria-expanded")).toBe(
+      "true"
+    );
+    await act(async () => button("Go back").click());
+    await act(async () => button("Collapse Projects").click());
+    expect(route().kind).toBe("project");
+    expect(heading.hasAttribute("aria-current")).toBe(false);
+    await act(async () => heading.click());
+    expect(route().kind).toBe("home");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    expect(button("Expand Projects").getAttribute("aria-expanded")).toBe(
+      "false"
+    );
   });
 
   it("starts with Anchors collapsed and loads more Projects and Anchors as they scroll", async () => {
@@ -741,8 +785,8 @@ describe("Project sidebar interactions", () => {
 
   it("opens one Project at a time, reveals five Conversations at a time, and resets on collapse and owner changes", async () => {
     const data = [
-      projectWithConversations("a", "Alpha", 12),
-      projectWithConversations("b", "Beta", 7)
+      { ...projectWithConversations("a", "Alpha", 12), managed: true },
+      { ...projectWithConversations("b", "Beta", 7), managed: true }
     ];
     const projectButton = (name: string) =>
       [
@@ -759,11 +803,11 @@ describe("Project sidebar interactions", () => {
         '[data-slot="badge"]'
       )?.textContent
     ).toContain("Load More");
-    await act(async () => projectButton("Beta").click());
+    await act(async () => button("Expand Beta").click());
     // Opening one Project closes the one that was open.
     expect(rows("Alpha")).toHaveLength(0);
     expect(rows("Beta")).toHaveLength(5);
-    await act(async () => projectButton("Alpha").click());
+    await act(async () => button("Expand Alpha").click());
     expect(rows("Beta")).toHaveLength(0);
     expect(rows("Alpha")).toHaveLength(5);
     await act(async () => button("Load more conversations in Alpha").click());
@@ -771,8 +815,8 @@ describe("Project sidebar interactions", () => {
     await act(async () => button("Load more conversations in Alpha").click());
     expect(rows("Alpha")).toHaveLength(12);
     expect(button("Load more conversations in Alpha")).toBeNull();
-    await act(async () => projectButton("Alpha").click());
-    await act(async () => projectButton("Alpha").click());
+    await act(async () => button("Collapse Alpha").click());
+    await act(async () => button("Expand Alpha").click());
     expect(rows("Alpha")).toHaveLength(5);
     await act(async () => button("Load more conversations in Alpha").click());
     await act(async () => root.render(<Harness scope="owner-b" data={data} />));
@@ -825,7 +869,7 @@ describe("Project sidebar interactions", () => {
     expect(
       [...actions].map((button) => button.getAttribute("aria-label"))
     ).toEqual(["Recall activity", "Settings", "Account menu: Account"]);
-    await act(async () => button("Toggle navigation").click());
+    await act(async () => button("Toggle sidebar").click());
     expect(
       button("Account menu: Account").closest(".v1-nav-rail")
     ).not.toBeNull();
@@ -838,7 +882,7 @@ describe("Project sidebar interactions", () => {
     expect(
       container.querySelectorAll('.v1-nav-rail [data-slot="sidebar-footer"] li')
     ).toHaveLength(2);
-    await act(async () => button("Toggle navigation").click());
+    await act(async () => button("Toggle sidebar").click());
     expect(button("Settings")).not.toBeNull();
   });
 

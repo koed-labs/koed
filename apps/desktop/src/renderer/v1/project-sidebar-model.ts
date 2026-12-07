@@ -21,10 +21,12 @@ export type ConversationRoute = {
   threadId?: string;
   executionId?: string;
   sessionId?: string;
+  fromProjectPage?: boolean;
 };
 export type NavigationRoute =
   | { kind: "home" }
   | { kind: "recall" }
+  | { kind: "project"; projectId: string }
   | ConversationRoute;
 export type SidebarProjectReveal = {
   projectId: string;
@@ -463,6 +465,15 @@ function pinnedFirstBy<T>(
     .map(({ item }) => item);
 }
 
+export function pinnedConversationsFirst(
+  conversations: SidebarConversation[],
+  pins: readonly string[]
+) {
+  return pins.length
+    ? pinnedFirstBy(conversations, pins, (row) => row.aliases)
+    : conversations;
+}
+
 /**
  * Pins work in two places. Pinned Projects lead the Projects list, and within
  * each Project its pinned Conversations come first. Both keep pin order; the
@@ -476,11 +487,7 @@ export function pinnedFirst(
   return pinnedFirstBy(
     projects.map((project) => ({
       ...project,
-      conversations: pinnedFirstBy(
-        project.conversations,
-        pins,
-        (row) => row.aliases
-      )
+      conversations: pinnedConversationsFirst(project.conversations, pins)
     })),
     pins,
     (project) => (project.managed ? [projectPinKey(project.id)] : [])

@@ -60,6 +60,8 @@ type Modal =
       kind: "settings";
       projectId: string;
       page?: ProjectSettingsPage;
+      anchorId?: string | null;
+      opener?: HTMLElement | undefined;
     }
   | {
       kind: "move" | "membership" | "context";
@@ -494,10 +496,12 @@ export function useProjectManagement({
           open({ kind: "create" });
           if (homeTour?.step === 4) homeTour.onStep(5);
         },
-        onProjectSettings: (id) => {
+        onProjectSettings: (id, opener) => {
           const projectId = id ?? activeNamedProjects(projects)[0]?.id;
           open(
-            projectId ? { kind: "settings", projectId } : { kind: "create" }
+            projectId
+              ? { kind: "settings", projectId, opener }
+              : { kind: "create" }
           );
         },
         onConversationAction: action,
@@ -635,6 +639,8 @@ export function useProjectManagement({
           inventoryPending={sidebarDrops.length > 0}
           projectId={modal.projectId}
           page={modal.page}
+          anchorId={modal.anchorId}
+          opener={modal.opener}
           suggestions={suggestions}
           homeTour={settingsTour}
           onTourBack={() => {
@@ -849,7 +855,22 @@ export function useProjectManagement({
     ) => open({ kind: "context", target, axis }),
     openMemberships: (target: ConversationManagementTarget) =>
       open({ kind: "membership", target }),
-    openSettings: (projectId: string, page?: ProjectSettingsPage) =>
-      open({ kind: "settings", projectId, page })
+    openSettings: (
+      projectId: string,
+      page?: ProjectSettingsPage,
+      opener?: HTMLElement
+    ) => open({ kind: "settings", projectId, opener, page }),
+    openAnchor: (
+      projectId: string,
+      anchorId: string | null,
+      opener: HTMLElement
+    ) =>
+      open({
+        kind: "settings",
+        projectId,
+        page: "conversations",
+        anchorId,
+        opener
+      })
   };
 }

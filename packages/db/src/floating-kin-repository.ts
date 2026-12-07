@@ -419,15 +419,16 @@ export const readFloatingKinSealedRows = <Row extends pg.QueryResultRow>(
   select me.*, (select count(*)::int from memory_event_sources ref
     where ref.memory_event_id=me.id and ref.source_role='derived_from'
       and ref.conversation_item_id=$8::uuid) as matching_raw_count
-  from anchor cross join memory_events me join sessions s on s.id=me.session_id
+  from memory_events me join sessions s on s.id=me.session_id
+  left join anchor on true
   where me.owner_user_id=$1 and me.visibility='personal' and me.event_type='captured'
     and me.invalidated_at is null and me.personal_deleted_at is null
     and me.include_in_lcm and me.seal_reason is not null and me.source_event_time <= now()
     and ${personalSourceSelectionSql("s", "$2")} and ${regularConversationSql("s")}
     and (${semanticMemoryEventEligibleSql("me")}) ${eligibleSealedLineageSql}
     and (case when $4='conversation' then s.id=anchor.id else exists (
-      select 1 from personal_named_projects p where p.project_id::text=anchor.project_id
-      and anchor.project_id=$6::text
+      select 1 from personal_named_projects p where p.project_id::text=$6::text
+      and ($3::uuid is null or anchor.project_id=$6::text)
       and ${personalSessionProjectMembershipSql("s", "p")}
     ) end)
     and (case when $8::uuid is not null then exists (
@@ -435,11 +436,11 @@ export const readFloatingKinSealedRows = <Row extends pg.QueryResultRow>(
         and ref.source_role='derived_from' and ref.conversation_item_id=$8::uuid
     ) when $7::uuid[] is not null then me.id=any($7::uuid[])
     else true end)
-  order by me.source_event_time desc, me.id limit $5`,
+  order by me.source_event_time ${input.action === "project" && input.order === "oldest" ? "asc" : "desc"}, me.id limit $5`,
     [
       actor.userId,
       floatingKinOwnerSelection(actor),
-      input.sessionId,
+      input.sessionId ?? null,
       input.action,
       rawId
         ? 2

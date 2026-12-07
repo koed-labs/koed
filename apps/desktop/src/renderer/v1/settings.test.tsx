@@ -15,6 +15,13 @@ import type {
 import type { ThemeStore, ThemeSnapshot } from "../state/theme.js";
 import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import { V1Settings } from "./settings.js";
+import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
+import {
+  conversationSummaryIngredients,
+  conversationSummaryPrompt,
+  projectSummaryIngredients,
+  projectSummaryPrompt
+} from "@koed-labs/shared/floating-kin";
 import type {
   AccountDesktopApi,
   AccountState
@@ -64,7 +71,7 @@ describe("V1Settings", () => {
     setKinResolution("max");
   });
   const render = async (
-    initialTab: "general" | "agent" | "ai" | "services" = "general",
+    initialTab: ComponentProps<typeof V1Settings>["initialTab"] = "general",
     overrides: Partial<ComponentProps<typeof V1Settings>> = {}
   ) => {
     await act(async () =>
@@ -101,6 +108,107 @@ describe("V1Settings", () => {
     expect(container.querySelector('[aria-label="Theme"]')).not.toBeNull();
     expect(accountApi.getState).not.toHaveBeenCalled();
     expect(accountApi.onStateChanged).not.toHaveBeenCalled();
+  });
+  it("keeps summary generation manual and shows collapsed Project and Conversation details", async () => {
+    const api = {
+      ...memoryModelFixture(() => ["codex"]),
+      set: vi.fn(),
+      reset: vi.fn()
+    };
+    const scope = "settings-summary-test";
+    const storageKey = `koed:summary-refresh:${scope}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({ conversation: 5, project: 60 })
+    );
+    function SettingsWithSummaryCadence() {
+      const summaryRefresh = useSummaryRefresh(scope);
+      return (
+        <>
+          <output aria-label="Effective summary cadence">
+            {summaryRefresh.value.conversation}
+          </output>
+          <V1Settings
+            initialTab="summaries"
+            statusStore={statusStore}
+            themeStore={themeStore}
+            onClose={() => {}}
+            summaryRefresh={summaryRefresh}
+            localAiClients={api}
+          />
+        </>
+      );
+    }
+    try {
+      await render("summaries");
+      expect(
+        container.querySelector('[aria-label="Summaries auto-refresh"]')
+      ).toBeNull();
+
+      await act(async () => root.render(<SettingsWithSummaryCadence />));
+      const panel = container.querySelector('[role="tabpanel"]')!;
+      const groups = [...panel.querySelectorAll(".group-block")];
+      for (const [title, expectedIngredients, expectedPrompt] of [
+        [
+          "Conversation summaries",
+          conversationSummaryIngredients,
+          conversationSummaryPrompt
+        ],
+        ["Project summaries", projectSummaryIngredients, projectSummaryPrompt]
+      ] as const) {
+        const group = groups.find(
+          (node) => node.querySelector("h3")?.textContent === title
+        );
+        expect(group).toBeDefined();
+        const [ingredients, prompt] =
+          group!.querySelectorAll<HTMLDetailsElement>(".v1-summary-disclosure");
+        expect(ingredients?.firstElementChild?.textContent).toBe("Ingredients");
+        expect(prompt?.firstElementChild?.textContent).toBe("Prompt");
+        expect(ingredients?.open).toBe(false);
+        expect(prompt?.open).toBe(false);
+        expect(prompt?.textContent).toContain(expectedPrompt);
+        expect(
+          Array.from(ingredients!.querySelectorAll("li")).map(
+            (item) => item.textContent
+          )
+        ).toEqual(expectedIngredients);
+      }
+      const model = (await api.list()).readModel.defaults.mcp_memory_answer
+        .assignment;
+      expect(model).not.toBeNull();
+      expect(panel.textContent).toContain(model!.model);
+      expect(panel.textContent).toContain(
+        `${model!.reasoning_effort} reasoning effort`
+      );
+
+      expect(
+        panel.querySelector('[aria-label="Summaries auto-refresh"]')
+      ).toBeNull();
+      expect(
+        container.querySelector('[aria-label="Effective summary cadence"]')
+          ?.textContent
+      ).toBe("0");
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({
+        conversation: 5,
+        project: 60
+      });
+
+      await act(async () =>
+        panel
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Open Memory Model settings"]'
+          )!
+          .click()
+      );
+      expect(
+        container
+          .querySelector("#v1-settings-tab-ai")
+          ?.getAttribute("aria-selected")
+      ).toBe("true");
+      expect(document.activeElement?.id).toBe("v1-memory-model");
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
   });
   it("writes theme through the existing ThemeStore", async () => {
     await render();

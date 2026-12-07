@@ -1,5 +1,6 @@
 export type FloatingKinDestination =
   | { kind: "ai-models" }
+  | { kind: "summary-settings" }
   | { kind: "conversation"; sessionId: string };
 
 export function createFloatingKinNavigation() {
