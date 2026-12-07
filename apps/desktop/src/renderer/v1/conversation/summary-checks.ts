@@ -2,7 +2,7 @@ import {
   pageSummaryBatchLimit,
   type ConversationSummaryState,
   type PageSummaryRequest
-} from "@koed-labs/shared";
+} from "@koed-labs/shared/floating-kin";
 import type { ReadPageSummaryBatch } from "../../../ipc/floating-kin-protocol.js";
 
 const checkInterval = 15_000;

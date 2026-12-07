@@ -283,12 +283,6 @@ describe("V1App launch integration", () => {
     const questionId = uuid(81);
     const cadenceKey = `koed:summary-refresh:${scopeKey}`;
     localStorage.setItem(cadenceKey, JSON.stringify({ conversation: 0 }));
-    const readSummary = vi.fn(async () => ({
-      summary: null,
-      hasNewEvidence: true,
-      newEvidenceCount: 1,
-      hasModelChanged: false
-    }));
     const generatedSummary = {
       status: "answered" as const,
       captured: "Keep both Anchor membership reasons.",
@@ -307,7 +301,17 @@ describe("V1App launch integration", () => {
       model: "test-model",
       effort: "low"
     };
-    const refreshSummary = vi.fn(async () => generatedSummary);
+    let savedSummary: typeof generatedSummary | null = null;
+    const readSummary = vi.fn(async () => ({
+      summary: savedSummary,
+      hasNewEvidence: savedSummary === null,
+      newEvidenceCount: savedSummary === null ? 1 : 0,
+      hasModelChanged: false
+    }));
+    const refreshSummary = vi.fn(async () => {
+      savedSummary = generatedSummary;
+      return generatedSummary;
+    });
     const projectEvidence = {
       id: uuid(79),
       sessionId,
