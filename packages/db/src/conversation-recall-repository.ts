@@ -13,6 +13,7 @@ import type {
 import type pg from "pg";
 import {
   approvalConversationItemSql,
+  approvalMessageKeySql,
   semanticMemoryEventEligibleSql
 } from "./approval-activity-sql.js";
 import {
@@ -118,7 +119,8 @@ const nodeSelection = personalMemoryNodeSelectionSql(
   {
     inspection: true,
     authorizedSession: "a.id",
-    approvalItems: "approval_items"
+    correlatedApprovalLookup: true,
+    approvalMessageKeys: "lcm_approval_message_keys"
   }
 );
 const currentVectors = (
@@ -153,11 +155,10 @@ const conversationCoverageSql = (
           ? `s.id=any($8::uuid[]) and s.owner_user_id=$1 and ${projectInspection}`
           : `s.id=any($2::uuid[]) and ${ownerInspection}`
       }
-    ), approval_items as materialized (
-      select approval_item.id,approval_item.owner_user_id,approval_item.session_id,
-        'message:' || coalesce(approval_item.metadata->>'canonicalConversationItemKey',
-          approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text) as message_key
-      from conversation_items approval_item where ${approvalConversationItemSql("approval_item")}
+    ), transcript_approval_keys as materialized (
+      select approval_item.session_id, ${approvalMessageKeySql} as message_key
+      from authorized a join conversation_items approval_item on approval_item.session_id=a.id
+      where approval_item.owner_user_id=$1 and ${approvalConversationItemSql("approval_item")}
     ), transcript as materialized (
       select m.id,m.session_id,m.idempotency_key,
         coalesce(m.source_event_time,m.captured_at) as timestamp,
@@ -170,9 +171,8 @@ const conversationCoverageSql = (
         and m.role in ('user','assistant') and m.invalidated_at is null
         and m.presentation_mode is distinct from 'hidden'
         and not exists (
-          select 1 from approval_items approval_item
-          where approval_item.session_id=m.session_id and approval_item.owner_user_id=$1
-            and m.idempotency_key=approval_item.message_key
+          select 1 from transcript_approval_keys approval_item
+          where approval_item.session_id=m.session_id and m.idempotency_key=approval_item.message_key
         )
     ), pending_events as materialized (
       select outbox.event_id::text as id
@@ -199,7 +199,7 @@ const conversationCoverageSql = (
         and me.invalidated_at is null and me.personal_deleted_at is null
         and (me.include_in_embedding or me.include_in_lcm)
         and coalesce(me.payload#>>'{metadata,semanticUnitType}','') <> 'personal_note'
-        and ${semanticMemoryEventEligibleSql("me", "approval_items")}
+        and ${semanticMemoryEventEligibleSql("me", true)}
     ), summary_candidates as materialized (
       select mn.id,mn.session_id,${
         scope === "conversation"
@@ -219,6 +219,19 @@ const conversationCoverageSql = (
       where mn.owner_user_id=$1 and mn.visibility='personal'
         and mn.invalidated_at is null and mn.personal_deleted_at is null
         and mn.summary_model is not null
+    ), lcm_message_keys as materialized (
+      select distinct m.idempotency_key as message_key
+      from (select distinct session_id from summary_candidates ${scope === "project" ? "where searchable" : ""}) candidates
+      join messages m on m.session_id=candidates.session_id
+      where m.owner_user_id=$1 and m.visibility='personal' and m.invalidated_at is null
+        and m.recall_eligible and m.idempotency_key is not null
+    ), lcm_approval_message_keys as materialized (
+      -- LCM eligibility matches owner and key, even if the approval item is in another session.
+      select distinct approval_item.owner_user_id, wanted.message_key
+      from lcm_message_keys wanted
+      join conversation_items approval_item on approval_item.owner_user_id=$1
+        and wanted.message_key=${approvalMessageKeySql}
+      where ${approvalConversationItemSql("approval_item")}
     ), summaries as materialized (
       select mn.* from summary_candidates mn join authorized a on a.id=mn.session_id
       where ${scope === "project" ? "mn.searchable and " : ""}${nodeSelection}

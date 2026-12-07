@@ -2,6 +2,7 @@ import type pg from "pg";
 import { contributingCuratedMemorySourceSql } from "./curated-memory-source-roles.js";
 import {
   approvalConversationItemSql,
+  approvalMessageKeySql,
   semanticMemoryEventEligibleSql
 } from "./approval-activity-sql.js";
 import {
@@ -20,7 +21,7 @@ const windowSql = (time: string, after: string, before: string) => `(
 type DerivedReadOptions = PersonalSourceReadOptions & {
   /** The source must belong to this already authorized Session in the same query snapshot. */
   authorizedSession?: "a.id";
-  approvalItems?: "approval_items";
+  approvalMessageKeys?: "lcm_approval_message_keys";
 };
 
 const derivedSourceSessionSql = (
@@ -62,7 +63,7 @@ const eventEligibleSql = (
   source_ev.id is not null and source_ev.owner_user_id=${ownerSql(selection)}
   and source_ev.visibility='personal'
   and ${options.includeInvalidated ? "true" : "source_ev.invalidated_at is null and source_ev.personal_deleted_at is null"} and ${curated ? "(source_ev.include_in_embedding=true or source_ev.include_in_lcm=true)" : "source_ev.include_in_lcm=true"}
-  and (${semanticMemoryEventEligibleSql("source_ev", options.approvalItems ?? options.correlatedApprovalLookup)})
+  and (${semanticMemoryEventEligibleSql("source_ev", options.correlatedApprovalLookup)})
   and ${options.authorizedSession ? `source_ev.session_id=${options.authorizedSession}` : personalSourceSelectionSql("source_session", selection, options)}
   and ${windowSql("coalesce(source_ev.source_event_time,source_ev.captured_at)", after, before)}
 )`;
@@ -75,12 +76,12 @@ const messageEligibleSql = (
 ) => `(
   source_msg.id is not null and source_msg.owner_user_id=${ownerSql(selection)}
   and source_msg.visibility='personal' and ${options.includeInvalidated ? "true" : "source_msg.invalidated_at is null"} and source_msg.recall_eligible=true
-  and not exists (select 1 from ${options.approvalItems ?? "conversation_items"} approval_item
+  and not exists (select 1 from ${options.approvalMessageKeys ?? "conversation_items"} approval_item
     where approval_item.owner_user_id=source_msg.owner_user_id
       ${
-        options.approvalItems
+        options.approvalMessageKeys
           ? "and source_msg.idempotency_key=approval_item.message_key"
-          : `and source_msg.idempotency_key='message:' || coalesce(approval_item.metadata->>'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
+          : `and source_msg.idempotency_key=${approvalMessageKeySql}
       and ${approvalConversationItemSql("approval_item")}`
       }
       ${options.correlatedApprovalLookup ? "offset 0" : ""})

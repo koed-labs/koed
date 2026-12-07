@@ -530,6 +530,79 @@ describe.skipIf(!process.env.DATABASE_URL)(
         (await readProject()).projectRecall?.pendingRecall
       ).toBeUndefined();
 
+      const approvalKey = randomUUID();
+      const addApproval = async (actor: typeof owner, inSession: string) => {
+        const { rows } = await pool.query<{ id: string }>(
+          `insert into conversation_items (owner_user_id,session_id,source_kind,
+            source_adapter_version,source_transport,source_record_type,
+            raw_json,source_hash,idempotency_key,canonical_item_key,projection_status,metadata)
+          values ($1,$2,'codex','codex-transcript-v1','transcript','event_msg',
+            '{}',$3,$3,$3,'projected',jsonb_build_object(
+              'approvalReview',true,'canonicalConversationItemKey',$4::text)) returning id`,
+          [actor.userId, inSession, randomUUID(), approvalKey]
+        );
+        return rows[0]!.id;
+      };
+      const splitApproval = await addApproval(owner, anotherSessionId);
+      await pool.query(
+        `insert into memory_event_sources (memory_event_id,conversation_item_id,source_order,source_role)
+         values ($1,$2,2,'derived_from')`,
+        [later, splitApproval]
+      );
+      const afterLink = (await read([sessionId], true)).conversations[0]!;
+      expect(afterLink.memoryEvents.map(({ id }) => id)).not.toContain(later);
+      expect(afterLink.lcmSummaries.map(({ id }) => id)).not.toContain(summary);
+
+      await pool.query(
+        `delete from memory_node_sources where memory_node_id=$1 and memory_event_id=$2`,
+        [summary, later]
+      );
+      await pool.query(
+        `insert into memory_node_sources (memory_node_id,message_id,source_order) values ($1,$2,1)`,
+        [summary, coveredBySummary]
+      );
+      await pool.query(
+        `update messages set idempotency_key='message:' || $2 where id=$1`,
+        [coveredBySummary, approvalKey]
+      );
+      const ownerMatch = (await read([sessionId], true, true, railIds))
+        .conversations[0]!;
+      expect(ownerMatch.transcriptCoverage?.map(({ id }) => id)).toContain(
+        coveredBySummary
+      );
+      expect(ownerMatch.lcmSummaries.map(({ id }) => id)).not.toContain(
+        summary
+      );
+
+      await pool.query(
+        `delete from memory_event_sources where memory_event_id=$1 and conversation_item_id=$2`,
+        [later, splitApproval]
+      );
+      await pool.query(`delete from conversation_items where id=$1`, [
+        splitApproval
+      ]);
+      await addApproval(otherOwner, foreignSessionId);
+      expect(
+        (await read([sessionId], true)).conversations[0]?.lcmSummaries.map(
+          ({ id }) => id
+        )
+      ).toContain(summary);
+      await addApproval(owner, sessionId);
+      expect(
+        (
+          await read([sessionId], true, true, railIds)
+        ).conversations[0]?.transcriptCoverage?.map(({ id }) => id)
+      ).not.toContain(coveredBySummary);
+      await pool.query(
+        `update messages set idempotency_key='message:' || $2 where id=$1`,
+        [coveredBySummary, sourceKey]
+      );
+      expect(
+        (await read([sessionId], true)).conversations[0]?.lcmSummaries.map(
+          ({ id }) => id
+        )
+      ).toContain(summary);
+
       await pool.query(
         `insert into memory_node_sources (memory_node_id,message_id,source_order) values ($1,$2,2)`,
         [summary, unrelatedMessage]
