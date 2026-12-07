@@ -54,6 +54,7 @@ import {
 import {
   connectSupervisor,
   desktopSupervisorManagementTimeoutMs,
+  DesktopSupervisorRequestInterruptedError,
   DesktopSupervisorStartupError,
   requestSupervisor,
   type PrivateSupervisorSession
@@ -5295,7 +5296,11 @@ export const createKoedServerManager = ({
     }
   };
 
-  const requestDesktopStatusRpc = (
+  // The live RPC fast path bypasses the stopped-authority queue. Apart from
+  // status, these commands change state (doctor writes a verification receipt).
+  let liveSupervisorMutations = 0;
+  const uncertainSupervisorMutations = new WeakSet<ChildProcess>();
+  const requestDesktopStatusRpc = async (
     action:
       | "status"
       | "doctor"
@@ -5316,15 +5321,27 @@ export const createKoedServerManager = ({
       return Promise.reject(
         new Error("Private Desktop supervisor is unavailable.")
       );
-    return requestSupervisor(
-      { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
-      "status",
-      action,
-      { startup },
-      action.startsWith("setup-") || action.startsWith("repair-")
-        ? 330_000
-        : statusCommandTimeoutMs
-    );
+    const child = desktopSupervisorProcess;
+    const mutates = action !== "status";
+    if (mutates) liveSupervisorMutations++;
+    try {
+      return await requestSupervisor(
+        { child, nonce: desktopSupervisorNonce },
+        "status",
+        action,
+        { startup },
+        action.startsWith("setup-") || action.startsWith("repair-")
+          ? 330_000
+          : statusCommandTimeoutMs
+      );
+    } catch (error) {
+      // A timed-out/disconnected caller cannot attest the mutation ended.
+      if (mutates && error instanceof DesktopSupervisorRequestInterruptedError)
+        uncertainSupervisorMutations.add(child);
+      throw error;
+    } finally {
+      if (mutates) liveSupervisorMutations--;
+    }
   };
   type ManagedLifecycle = RuntimeLifecycleObservation & { owned: boolean };
   // Ownership comes from the live pin checked by the verified management
@@ -6965,6 +6982,7 @@ export const createKoedServerManager = ({
       throw new UpdatePreparationError("unknown");
     if (
       pendingLifecycleOperations ||
+      liveSupervisorMutations ||
       pendingStops ||
       nativeMutationActive ||
       setupPreparing ||
@@ -6983,6 +7001,8 @@ export const createKoedServerManager = ({
     try {
       const before = observeForUpdate();
       const child = desktopSupervisorProcess;
+      if (child && uncertainSupervisorMutations.has(child))
+        throw new UpdatePreparationError("unsettled");
       if (before.state === "unavailable")
         throw new UpdatePreparationError("unknown");
       if (!child && before.state !== "stopped")

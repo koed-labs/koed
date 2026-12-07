@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 
 const messages = {
   busy: "Wait for the current Koed operation to finish and close any managed terminals, then try the update again.",
+  unsettled:
+    "Koed could not confirm that a setup or repair operation finished. Check its status, stop local services when it is safe, then retry the update.",
   external:
     "Another process owns the local Koed services. Stop them from the CLI or Desktop that started them, then try again.",
   processes:

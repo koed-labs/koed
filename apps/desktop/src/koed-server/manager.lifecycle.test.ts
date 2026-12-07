@@ -64,6 +64,7 @@ const harness = (
     invalidManagementHandshake?: boolean;
     supervisorStopped?: () => void;
     stopExitCode?: number;
+    statusReply?: (action: string) => Promise<Record<string, unknown>>;
     verifyExclusiveUpdateExecutable?: () => Promise<void>;
   } = {}
 ) => {
@@ -131,7 +132,10 @@ const harness = (
           const result =
             message.action === "lifecycle"
               ? lifecycleResult()
-              : { ok: true, api: { state: "healthy" } };
+              : (options.statusReply?.(String(message.action)) ?? {
+                  ok: true,
+                  api: { state: "healthy" }
+                });
           void Promise.resolve(result).then((resolvedResult) =>
             queueMicrotask(() =>
               child.emit("message", {
@@ -417,6 +421,81 @@ describe("Desktop manager shared lifecycle", () => {
       ok: true,
       startedPid: 4003
     });
+  });
+
+  it.each([
+    ["setup_core", "setup-core"],
+    ["repair_codex", "repair-codex"]
+  ] as const)(
+    "refuses updates during live %s and refuses new mutations during update preparation",
+    async (command, action) => {
+      let finishMutation!: (reply: Record<string, unknown>) => void;
+      const mutation = new Promise<Record<string, unknown>>((resolve) => {
+        finishMutation = resolve;
+      });
+      let confirmOwner!: (reply: Record<string, unknown>) => void;
+      const ownership = new Promise<Record<string, unknown>>((resolve) => {
+        confirmOwner = resolve;
+      });
+      const stoppedSpy = vi.fn(() => {
+        observed.current = { ...stopped };
+      });
+      const { manager, actions } = harness(
+        verifiedHome(),
+        () =>
+          observed.current.state === "running"
+            ? ownership
+            : lifecycleReply(stopped, false),
+        { supervisorStopped: stoppedSpy, statusReply: async () => mutation }
+      );
+      await manager.handlers.start_daemon();
+      observed.current = live(4001);
+      const pending = manager.handlers[command]();
+      expect(actions).toContain(action);
+      await expect(manager.prepareForUpdate()).rejects.toThrow(
+        /current Koed operation/
+      );
+      expect(stoppedSpy).not.toHaveBeenCalled();
+      finishMutation({ ok: true });
+      await pending;
+      const preparation = manager.prepareForUpdate();
+      expect(actions.at(-1)).toBe("lifecycle");
+      await expect(manager.handlers[command]()).rejects.toThrow(
+        /preparing to install/
+      );
+      expect(actions.filter((item) => item === action)).toHaveLength(1);
+      confirmOwner(lifecycleReply(observed.current, true));
+      await preparation;
+      expect(stoppedSpy).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("does not treat a timed-out live mutation as confirmed complete", async () => {
+    const stoppedSpy = vi.fn();
+    const { manager } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        statusReply: () => new Promise(() => {}),
+        supervisorStopped: stoppedSpy
+      }
+    );
+    await manager.handlers.start_daemon();
+    observed.current = live(4001);
+    vi.useFakeTimers();
+    try {
+      const pending = expect(manager.handlers.setup_core()).rejects.toThrow(
+        /timed out/
+      );
+      await vi.advanceTimersByTimeAsync(330_000);
+      await pending;
+      await expect(manager.prepareForUpdate()).rejects.toThrow(
+        /could not confirm.*finished/
+      );
+      expect(stoppedSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["koed-server.lock", "runtime-generation.json", "koed-server.json"])(
