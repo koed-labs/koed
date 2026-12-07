@@ -806,6 +806,31 @@ it("reads Conversation page summaries and refreshes only for newly eligible evid
   expect(run).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ["read", { summary: null }],
+  ["refresh", { status: "unavailable" }]
+] as const)(
+  "requires current eligibility for all saved Conversation evidence on %s",
+  async (operation, expected) => {
+    const uncited = { ...item, id: sessionId, text: "Other admitted context" };
+    const { request, setReopenedItems } = await fixture({
+      items: [item, uncited]
+    });
+    const saved = await request("summary/conversation/refresh", { sessionId });
+    expect(await saved.json()).toMatchObject({
+      status: "answered",
+      sources: [source]
+    });
+
+    // The latest sample is unchanged; the exact eligibility check excludes one item.
+    setReopenedItems([item]);
+    const result = await request(`summary/conversation/${operation}`, {
+      sessionId
+    });
+    expect(await result.json()).toMatchObject(expected);
+  }
+);
+
 it.each([{ model: "replacement-model" }, { reasoningEffort: "high" }])(
   "regenerates from the same evidence after changing the Memory Model to %j",
   async (newSetting) => {

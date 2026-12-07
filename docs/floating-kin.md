@@ -169,8 +169,10 @@ model, and reasoning effort when available.
 Conversation summaries shown on the Project and Conversation pages reuse
 the same evidence selection, owner checks, isolated synthesis, and Memory
 Model assignment. The separate, bounded Local AI Runtime page caches expire
-after 24 hours or on runtime restart. Reading a card revalidates admitted
-evidence and checks for newer eligible items or a changed Memory Model
+after 24 hours or on runtime restart. Before returning a cached summary on
+read or refresh, the runtime verifies that every admitted item is still
+eligible, including uncited items and items that match the latest sample.
+Reading a card also checks for newer eligible items or a changed Memory Model
 assignment without a synthesis call. Automatic refresh requires newer
 evidence. A manual refresh can also apply a changed AI Client, model, or
 reasoning effort to the same evidence. Refresh uses the newest eligible

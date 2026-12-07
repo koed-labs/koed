@@ -142,10 +142,8 @@ export class FloatingKinHistory {
       this.entries.delete(key);
       return missing;
     }
-    if (
-      entry.fingerprints.size &&
-      !matchesFloatingKinEvidence(entry.fingerprints, evidence)
-    ) {
+    // The latest sample does not enforce exact-ID eligibility for each source.
+    if (entry.fingerprints.size) {
       const refreshed = await this.client.readFloatingKinEvidence(
         { ...request, evidenceIds: [...entry.fingerprints.keys()] },
         this.runtimeAuthorization,
