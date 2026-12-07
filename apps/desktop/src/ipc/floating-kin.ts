@@ -239,7 +239,7 @@ export const registerFloatingKinIpc = ({
     acknowledgeNavigation: (id: number) => void;
     confirmPresentation: (revision: number) => void;
   };
-}): ((surface?: "overlay" | "desktop" | "all") => void) => {
+}): ((surface?: "overlay" | "desktop" | "kin" | "all") => void) => {
   const trusted = (event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) =>
     event.sender === getWebContents() &&
     event.senderFrame === event.sender.mainFrame &&
@@ -532,7 +532,7 @@ export const registerFloatingKinIpc = ({
     const input = dragFrom(value);
     if (input) drag(input);
   });
-  return (surface: "overlay" | "desktop" | "kin" | "all" = "overlay") => {
+  return (surface = "overlay") => {
     if (surface !== "desktop") {
       overlayRequests.activity.cancel();
       overlayRequests.summaries.cancel();
