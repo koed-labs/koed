@@ -527,7 +527,7 @@ export const startDefaultLocalAiRuntimeServices = async (
           adapter,
           koedHome,
           retryMs: 1_000,
-          config: options ? undefined : historyConfig,
+          config: historyConfig,
           ...options,
           batchScheduler: historicalBatchScheduler,
           onError: (code) =>

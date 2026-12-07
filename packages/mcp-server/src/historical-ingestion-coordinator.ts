@@ -166,6 +166,7 @@ export const createHistoricalBatchScheduler = (
 export interface HistoricalIngestionCoordinatorState {
   version: number;
   selectionScope?: string;
+  fullInventory?: true;
   history?: HistoricalWindowState;
   selectionFrozen: boolean;
   runCompleted: boolean;
@@ -265,6 +266,7 @@ const loadState = (
     return {
       version: value.version,
       ...(selectionScope === undefined ? {} : { selectionScope }),
+      ...(value.fullInventory === true ? { fullInventory: true as const } : {}),
       ...(history ? { history } : {}),
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
@@ -332,6 +334,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   let state = loadState(statePath, input.selectionScope);
   if (
     state.selectionFrozen &&
+    !state.fullInventory &&
     !state.runCompleted &&
     !state.runId &&
     state.selections.every(
@@ -344,11 +347,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   if (input.adapter.restoreSelections) {
     state.selections = input.adapter.restoreSelections(state.selections);
   }
-  const config =
-    input.config ??
-    readHistoricalWindowConfig(
-      input.selectionScope === undefined ? process.env : {}
-    );
+  const config = input.config ?? readHistoricalWindowConfig(process.env);
   const legacyAnchor =
     input.selectionScope === undefined &&
     state.selectionFrozen &&
@@ -361,7 +360,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       state.history?.lookbackDays,
       state.selectionFrozen
     );
+  // Consent-scoped Antigravity inventories used to stop after 50 recent
+  // conversations, even when the checkpoint recorded an unlimited range.
+  // Replan once, preserving completed work and the original scan boundary.
+  const cappedInventory =
+    input.selectionScope !== undefined && !state.fullInventory;
   let needsPlan =
+    cappedInventory ||
     !state.selectionFrozen ||
     Boolean(legacyAnchor) ||
     Boolean(
@@ -620,8 +625,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       );
       // Previously selected ranges own their frontiers. Never replace them
       // with later file lengths when continuing or widening catch-up.
+      // A legacy Antigravity selection may include unfinished work outside
+      // the newly chosen range. Let the planner filter those entries too.
+      const resumeLegacy = !state.history && !cappedInventory;
       const retained = state.selections.filter(
-        (s) => s.terminalState || !state.history
+        (s) => s.terminalState || resumeLegacy
       );
       const previous = new Map(state.selections.map((s) => [s.candidateId, s]));
       const discovered = new Set(ordered.map((s) => s.candidateId));
@@ -636,7 +644,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         retained
       );
       const incompleteLegacy =
-        !state.history && retained.some((s) => !s.terminalState);
+        resumeLegacy && retained.some((s) => !s.terminalState);
       if (incompleteLegacy) {
         planned.history.pages.unshift({
           start: 0,
@@ -652,7 +660,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         version: STATE_VERSION,
         ...(input.selectionScope === undefined
           ? {}
-          : { selectionScope: input.selectionScope }),
+          : { selectionScope: input.selectionScope, fullInventory: true }),
         selectionFrozen: true,
         runCompleted: planned.history.pages.length === 0,
         ...(!previousState.runCompleted &&

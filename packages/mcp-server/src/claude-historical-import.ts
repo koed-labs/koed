@@ -27,7 +27,7 @@ import {
   historicalCompletionOutcome,
   isHistoricalRunClosed,
   resolveAutomaticHistoricalJournalBatchBytes,
-  selectRecentHistoricalCandidates,
+  selectHistoricalCandidates,
   skipAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import type {
@@ -804,9 +804,8 @@ export const createClaudeHistoricalProviderAdapter = (input: {
       discoverClaudeHistoricalCandidates(env, candidateIds),
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates: (candidates, now) =>
-      selectRecentHistoricalCandidates({
+      selectHistoricalCandidates({
         aiClient: "claude",
-        allWindows: true,
         candidates,
         now,
         adapterState: (candidate) => ({

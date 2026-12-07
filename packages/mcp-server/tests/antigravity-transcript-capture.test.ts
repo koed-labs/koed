@@ -499,7 +499,7 @@ describe.skipIf(process.platform === "win32")(
 describe.skipIf(process.platform === "win32")(
   "Antigravity Historical Import",
   () => {
-    it("selects recent native activity rather than filesystem recency or an incomplete tail", () =>
+    it("discovers older conversations using native activity and ignores incomplete tails", () =>
       fixture(async ({ home, cwd, file }) => {
         const consentId = randomUUID();
         const older = new Date(Date.now() - 40 * 86_400_000);
@@ -535,7 +535,107 @@ describe.skipIf(process.platform === "win32")(
           line({ index: 0, seconds: -40 * 86_400, text: "Stale request" }) +
             incomplete
         );
-        await expect(adapter.discoverCandidates!()).resolves.toEqual([]);
+        expect(await adapter.discoverCandidates!()).toMatchObject([
+          {
+            latestActivityAt: new Date(
+              Date.parse(consentAt) - 40 * 86400000
+            ).toISOString()
+          }
+        ]);
+      }));
+
+    it("extends a capped checkpoint across pages, preserves completed work and honours a shorter range", () =>
+      fixture(async ({ home, cwd, file }) => {
+        const folders = new Map<string, string>();
+        for (let i = 0; i < 53; i++) {
+          const id = i === 0 ? externalSessionId : randomUUID();
+          const target = file.replace(externalSessionId, id);
+          await mkdir(path.dirname(target), { recursive: true });
+          await writeFile(
+            target,
+            line({
+              index: 0,
+              seconds: i === 52 ? -45 * 86400 : -i - 1,
+              text: "Earlier conversation"
+            })
+          );
+          folders.set(id, cwd);
+        }
+        const discoverFolders = vi.fn(async () => folders);
+        const adapter = createAntigravityHistoricalProviderAdapter({
+          client: {} as MemoryApiClient,
+          home,
+          koedHome: home,
+          executablePath: "/not-executed/agy",
+          env: {},
+          liveAfterMs: Date.parse(consentAt),
+          consentId: "grant",
+          readConsentId: () => "grant",
+          signal: new AbortController().signal,
+          discoverFolders
+        });
+        const anchorAt = new Date().toISOString();
+        const state = path.join(home, "state");
+        await mkdir(state, { recursive: true });
+        await writeFile(
+          path.join(state, "antigravity-historical-ingestion.json"),
+          JSON.stringify({
+            version: 2,
+            selectionScope: "grant",
+            selectionFrozen: true,
+            runCompleted: true,
+            history: {
+              anchorAt,
+              lookbackDays: "all",
+              windowDays: 7,
+              pages: [],
+              pageIndex: 0
+            },
+            selections: [
+              {
+                aiClient: "antigravity",
+                candidateId: externalSessionId,
+                frontierOffset: 10,
+                frontierLine: 1,
+                latestActivityAt: consentAt,
+                terminalState: "completed"
+              }
+            ]
+          })
+        );
+        const processNextBatch: typeof adapter.processNextBatch = async ({
+          selection
+        }) => ({ state: "waiting", selection });
+        const start = (lookbackDays: "all" | number) =>
+          startHistoricalIngestionCoordinator({
+            adapter: { ...adapter, processNextBatch },
+            koedHome: home,
+            selectionScope: "grant",
+            retryMs: 1000,
+            config: { lookbackDays, windowDays: 7 }
+          });
+        const first = start("all");
+        try {
+          await vi.waitFor(() =>
+            expect(first.snapshot().selections).toHaveLength(53)
+          );
+          expect(first.snapshot().history?.pages).toHaveLength(3);
+          expect(first.selectionFor(externalSessionId)).toMatchObject({
+            frontierOffset: 10,
+            terminalState: "completed"
+          });
+        } finally {
+          await first.stop();
+        }
+        const narrow = start(7);
+        try {
+          await vi.waitFor(() =>
+            expect(narrow.snapshot().selections).toHaveLength(52)
+          );
+          expect(narrow.snapshot().history?.anchorAt).toBe(anchorAt);
+        } finally {
+          await narrow.stop();
+        }
       }));
 
     it.each([

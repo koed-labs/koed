@@ -1,20 +1,9 @@
-import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
-  type HistoricalAdmissionDecision
-} from "@koed-labs/shared";
-
+import type { HistoricalAdmissionDecision } from "@koed-labs/shared";
 import type {
   HistoricalCandidateSelection,
   HistoricalProviderBatchResult
 } from "./historical-ingestion-coordinator.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
-
-// Shared so Desktop can describe the same limits.
-export {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
-};
 
 export const resolveAutomaticHistoricalJournalBatchBytes = (
   env: NodeJS.ProcessEnv = process.env
@@ -37,25 +26,18 @@ export interface AutomaticHistoricalCandidate {
   frontierLine?: number;
 }
 
-export const selectRecentHistoricalCandidates = <
+export const selectHistoricalCandidates = <
   Candidate extends AutomaticHistoricalCandidate
 >(input: {
   aiClient: string;
   candidates: readonly Candidate[];
-  allWindows?: boolean;
   now: Date;
   adapterState(candidate: Candidate): Record<string, unknown>;
 }): HistoricalCandidateSelection[] => {
-  const cutoff =
-    input.now.getTime() - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 86_400_000;
   const byConversation = new Map<string, Candidate>();
   for (const candidate of input.candidates) {
     const activity = Date.parse(candidate.latestActivityAt);
-    if (
-      !Number.isFinite(activity) ||
-      activity > input.now.getTime() ||
-      (!input.allWindows && activity < cutoff)
-    ) {
+    if (!Number.isFinite(activity) || activity > input.now.getTime()) {
       continue;
     }
     const existing = byConversation.get(candidate.sourceSessionId);
@@ -69,10 +51,6 @@ export const selectRecentHistoricalCandidates = <
       (left, right) =>
         right.latestActivityAt.localeCompare(left.latestActivityAt) ||
         left.sourceSessionId.localeCompare(right.sourceSessionId)
-    )
-    .slice(
-      0,
-      input.allWindows ? undefined : AUTOMATIC_HISTORICAL_CONVERSATION_CAP
     )
     .map((candidate) => ({
       aiClient: input.aiClient,

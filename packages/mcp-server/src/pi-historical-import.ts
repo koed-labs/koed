@@ -27,7 +27,7 @@ import {
   createHistoricalSourceInOpenRun,
   historicalObjectValue,
   resolveAutomaticHistoricalJournalBatchBytes,
-  selectRecentHistoricalCandidates,
+  selectHistoricalCandidates,
   skipAutomaticHistoricalSource,
   skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
@@ -731,9 +731,8 @@ export const createPiHistoricalProviderAdapter = (input: {
       discoverPiHistoricalCandidates(env, candidateIds),
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates: (candidates, now) =>
-      selectRecentHistoricalCandidates({
+      selectHistoricalCandidates({
         aiClient: "pi",
-        allWindows: true,
         candidates,
         now,
         adapterState: (candidate) => ({ projectId: candidate.cwd })

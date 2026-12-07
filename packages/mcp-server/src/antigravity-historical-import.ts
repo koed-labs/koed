@@ -5,9 +5,7 @@ import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   antigravityHistoricalSourceComponent,
-  antigravityBackfillLimit,
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
+  antigravityBackfillLimit
 } from "@koed-labs/shared";
 import { z } from "zod";
 import { antigravityCaptureRegistrationContext } from "./capture-repository-context.js";
@@ -19,7 +17,7 @@ import {
   createHistoricalSourceInOpenRun,
   historicalObjectValue,
   resolveAutomaticHistoricalJournalBatchBytes,
-  selectRecentHistoricalCandidates,
+  selectHistoricalCandidates,
   skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
@@ -150,7 +148,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
     candidateId: (candidate) => candidate.sourceSessionId,
     // Older versions could freeze a full selection of live-only Conversations.
     rediscoverSkippedSelection: (selections) =>
-      selections.length === AUTOMATIC_HISTORICAL_CONVERSATION_CAP &&
+      selections.length === 50 &&
       selections.every(
         (selection) =>
           !selection.artifactId &&
@@ -171,7 +169,6 @@ export const createAntigravityHistoricalProviderAdapter = ({
               signal
             });
       const wanted = candidateIds && new Set(candidateIds);
-      const cutoff = Date.now() - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 86_400_000;
       const candidates: AntigravityHistoricalCandidate[] = [];
       for (const [sourceSessionId, folder] of folders) {
         requireConsent();
@@ -202,14 +199,10 @@ export const createAntigravityHistoricalProviderAdapter = ({
                   parseAntigravityTranscriptMessage(record)?.eventTime,
                 { allowPartialTail: true, maximumScanBytes: 16 * 1024 * 1024 }
               );
-          if (
-            !latestActivityAt ||
-            (!wanted && Date.parse(latestActivityAt) < cutoff)
-          )
-            continue;
+          if (!latestActivityAt) continue;
           if (!wanted) {
             // History stops at the first ineligible record. Probe that record
-            // before applying the cap, including when the tail is live.
+            // before scheduling, including when the tail is live.
             try {
               const first = await readAntigravityHistoricalPrefix({
                 file,
@@ -223,7 +216,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
             } catch (error) {
               if (!(error instanceof AntigravityRecordError)) throw error;
               // A bad first record leaves no importable prefix. Report it
-              // before selection so it cannot displace an older Conversation.
+              // during discovery and keep scanning other Conversations.
               requireConsent();
               onDiagnostic?.(error.message);
               continue;
@@ -244,7 +237,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
       return candidates;
     },
     selectCandidates: (candidates, now) =>
-      selectRecentHistoricalCandidates({
+      selectHistoricalCandidates({
         aiClient: source.sourceKind,
         candidates,
         now,
