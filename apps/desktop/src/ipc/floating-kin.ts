@@ -532,7 +532,7 @@ export const registerFloatingKinIpc = ({
     const input = dragFrom(value);
     if (input) drag(input);
   });
-  return (surface = "overlay") => {
+  return (surface: "overlay" | "desktop" | "kin" | "all" = "overlay") => {
     if (surface !== "desktop") {
       overlayRequests.activity.cancel();
       overlayRequests.summaries.cancel();
@@ -542,7 +542,7 @@ export const registerFloatingKinIpc = ({
       desktopRequests.activity.cancel();
       desktopRequests.summaries.cancel();
       desktopRequests.preview.cancel();
-      cancelPageSummaryRefreshes();
+      if (surface !== "kin") cancelPageSummaryRefreshes();
     }
   };
 };

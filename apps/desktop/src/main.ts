@@ -590,7 +590,7 @@ const configureFloatingKin = (
       mainFocused
     });
     if (placement !== presentation.placement) {
-      cancel("all");
+      cancel("kin");
       // Commit removal in Desktop before showing the native panel. On return,
       // reveal the sidebar Kin only after the native panel is actually hidden.
       clearDockWait();

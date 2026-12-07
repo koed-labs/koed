@@ -220,6 +220,32 @@ it.each([
   }
 );
 
+it("cancels Kin surfaces on placement changes without cancelling a visible page", async () => {
+  const {
+    desktopEvent,
+    event,
+    invokes,
+    sends,
+    pageSummaries,
+    dismiss,
+    summarize
+  } = setup();
+  const id = "803c2792-c18b-4484-a699-b33c7d8a7576";
+  sends.get(channels.setShellVisible)!(desktopEvent as IpcMainEvent, true);
+  const refresh = invokes.get(channels.refreshProjectSummary)!;
+  const page = refresh(desktopEvent, id);
+  void invokes.get(channels.summarize)!(
+    event,
+    { action: "conversation", sessionId: id },
+    0
+  );
+  dismiss("kin");
+  expect(summarize.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(pageSummaries.Project.refresh.mock.calls[0]?.[1].aborted).toBe(false);
+  dismiss("all");
+  expect(await page).toEqual({ status: "cancelled" });
+});
+
 it("uses the Project summary channels from the Desktop preload", async () => {
   const invoke = vi.fn(async () => null);
   const ipc = {
