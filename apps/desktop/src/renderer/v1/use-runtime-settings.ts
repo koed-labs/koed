@@ -70,7 +70,9 @@ export function useRuntimeSettings<S, C>(
     setPending(true);
     const request = ++requestSequence.current;
     try {
-      accept(await api.apply(choice), request);
+      const next = await api.apply(choice);
+      accept(next, request);
+      return next;
     } catch (cause) {
       if (mounted.current)
         setError(

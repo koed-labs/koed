@@ -130,6 +130,8 @@ contextBridge.exposeInMainWorld("koedDesktop", {
     set: (value) => ipcRenderer.invoke(presentationPreferencesSetChannel, value)
   }),
   history: Object.freeze({
+    confirm: (choice: import("./ipc/history-channel.js").HistoryConfirmation) =>
+      ipcRenderer.invoke(historyChannel, { operation: "confirm", choice }),
     inspect: () => ipcRenderer.invoke(historyChannel, { operation: "inspect" }),
     apply: (choice: import("@koed-labs/server").HistoryChoice) =>
       ipcRenderer.invoke(historyChannel, { operation: "apply", choice })

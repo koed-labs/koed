@@ -172,6 +172,7 @@ describe("desktop IPC command registry", () => {
     );
     let hardwareAccelerationEnabled = true;
     const history = {
+      confirm: vi.fn(async () => {}),
       inspect: vi.fn(async () => ({ snapshot: null, operation: null })),
       apply: vi.fn(async () => ({ snapshot: null, operation: null }))
     };
@@ -786,6 +787,22 @@ describe("desktop IPC command registry", () => {
     expect(history.inspect).toHaveBeenCalledOnce();
     await invoke(renderer(), { operation: "apply", choice });
     expect(history.apply).toHaveBeenCalledWith(choice);
+    const confirmation = {
+      expectedRevision: choice.expectedRevision,
+      expectedRuntimeEpoch: choice.expectedRuntimeEpoch
+    };
+    await expect(
+      invoke(renderer("https://foreign.invalid"), {
+        operation: "confirm",
+        choice: confirmation
+      })
+    ).rejects.toThrow("Untrusted");
+    await expect(
+      invoke(renderer(), { operation: "confirm", choice })
+    ).rejects.toThrow();
+    expect(history.confirm).not.toHaveBeenCalled();
+    await invoke(renderer(), { operation: "confirm", choice: confirmation });
+    expect(history.confirm).toHaveBeenCalledWith(confirmation);
   });
   it("validates performance choices and restricts them to trusted top-level renderers", async () => {
     const { registered, performance } = register();

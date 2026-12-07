@@ -2,8 +2,11 @@ import {
   performanceChannel,
   performanceRequestSchema
 } from "./performance-protocol.js";
-import { historyChannel } from "./history-channel.js";
-import { historyChoiceSchema, type DesktopHistoryApi } from "@koed-labs/server";
+import {
+  historyChannel,
+  type DesktopHistoryBridge
+} from "./history-channel.js";
+import { historyChoiceSchema } from "@koed-labs/server";
 import type { DesktopPerformanceApi } from "@koed-labs/server";
 import {
   presentationPreferencesGetChannel,
@@ -227,7 +230,7 @@ export const registerDesktopCommandHandlers = (
     };
     acceleration?: DesktopAccelerationApi;
     performance?: DesktopPerformanceApi;
-    history?: DesktopHistoryApi;
+    history?: DesktopHistoryBridge;
     getHardwareAcceleration?: () => Promise<{
       enabled: boolean;
       managedByEnvironment: boolean;
@@ -384,6 +387,15 @@ export const registerDesktopCommandHandlers = (
   });
 
   const historyRequest = z.discriminatedUnion("operation", [
+    z
+      .object({
+        operation: z.literal("confirm"),
+        choice: historyChoiceSchema.pick({
+          expectedRevision: true,
+          expectedRuntimeEpoch: true
+        })
+      })
+      .strict(),
     z.object({ operation: z.literal("inspect") }).strict(),
     z
       .object({ operation: z.literal("apply"), choice: historyChoiceSchema })
@@ -394,6 +406,8 @@ export const registerDesktopCommandHandlers = (
       throw new Error("Untrusted Desktop IPC sender.");
     const request = historyRequest.parse(value);
     if (!options.history) throw new Error("History settings are unavailable.");
+    if (request.operation === "confirm")
+      return options.history.confirm(request.choice);
     return request.operation === "inspect"
       ? options.history.inspect()
       : options.history.apply(request.choice);

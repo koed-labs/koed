@@ -1,10 +1,11 @@
+import { confirmPendingHistory } from "@koed-labs/shared/ai-client-connections";
+import type { DesktopHistoryBridge } from "../ipc/history-channel.js";
 import { createRuntimeSettingsController } from "./runtime-settings-controller.js";
 import {
   createPerformanceManagement,
   createHistoryManagement,
   type HistoryChoice,
   type HistorySnapshot,
-  type DesktopHistoryApi,
   type PerformanceChoice,
   type RuntimeSettingsSnapshot,
   type PerformanceSnapshot,
@@ -328,7 +329,7 @@ export interface KoedServerManagerOptions {
 export interface KoedServerManager {
   acceleration: DesktopAccelerationApi;
   performance: DesktopPerformanceApi;
-  history: DesktopHistoryApi;
+  history: DesktopHistoryBridge;
   handlers: Record<DesktopCommandName, DesktopCommandHandler>;
   personalMemory: PersonalMemoryDesktopHandler;
   localAiClients: LocalAiClientDesktopHandler;
@@ -1766,7 +1767,8 @@ export const createKoedServerManager = ({
   const runJson = (
     args: string[],
     timeout = 30_000,
-    onProgress?: (value: ModelProgress) => void
+    onProgress?: (value: ModelProgress) => void,
+    deferHistory = false
   ) =>
     new Promise<unknown>((resolvePromise) => {
       if (!existsSync(cliPath)) {
@@ -1781,7 +1783,9 @@ export const createKoedServerManager = ({
         invocation.args,
         {
           cwd: repoRoot,
-          env: invocation.env,
+          env: deferHistory
+            ? { ...invocation.env, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+            : invocation.env,
           timeout
         },
         (error, stdout, stderr) => {
@@ -5280,7 +5284,8 @@ export const createKoedServerManager = ({
       | "setup-antigravity"
       | "repair-antigravity"
       | AntigravityPreferenceAction,
-    startup = false
+    startup = false,
+    deferHistory = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
       return Promise.reject(
@@ -5290,7 +5295,7 @@ export const createKoedServerManager = ({
       { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
       "status",
       action,
-      { startup },
+      { startup, ...(deferHistory ? { deferHistory: true } : {}) },
       action.startsWith("setup-") || action.startsWith("repair-")
         ? 330_000
         : statusCommandTimeoutMs
@@ -6595,19 +6600,24 @@ export const createKoedServerManager = ({
   };
 
   const runPrivateAiClientAction = (
-    action: Parameters<typeof requestDesktopStatusRpc>[0]
+    action: Parameters<typeof requestDesktopStatusRpc>[0],
+    deferHistory = false
   ): Promise<unknown> =>
     desktopSupervisorNonce
-      ? requestDesktopStatusRpc(action)
+      ? requestDesktopStatusRpc(action, false, deferHistory)
       : withLifecycleOperation(async () => {
-          if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
+          if (desktopSupervisorNonce)
+            return requestDesktopStatusRpc(action, false, deferHistory);
           const session = await openStoppedManagementSession();
           try {
             return await requestSupervisor(
               session,
               "status",
               action,
-              { startup: false },
+              {
+                startup: false,
+                ...(deferHistory ? { deferHistory: true } : {})
+              },
               330_000
             );
           } finally {
@@ -6645,7 +6655,8 @@ export const createKoedServerManager = ({
     args: [
       "setup" | "repair" | "remove",
       "codex" | "claude" | "pi" | "antigravity"
-    ]
+    ],
+    deferHistory = false
   ) => {
     let result: unknown;
     if (createSupervisorInvocation && args[0] !== "remove") {
@@ -6658,8 +6669,8 @@ export const createKoedServerManager = ({
         | "repair-pi"
         | "setup-antigravity"
         | "repair-antigravity";
-      result = await runPrivateAiClientAction(action);
-    } else result = await runJson(args, 120_000);
+      result = await runPrivateAiClientAction(action, deferHistory);
+    } else result = await runJson(args, 120_000, undefined, deferHistory);
     if (!resultOk(result)) {
       throw new Error(
         resultMessage(result, `${client} integration operation failed.`)
@@ -6918,7 +6929,27 @@ export const createKoedServerManager = ({
     localAiClients,
     acceleration,
     performance,
-    history,
+    history: {
+      ...history,
+      async confirm(choice) {
+        // A saved range is not an acknowledgement. Release holds only after
+        // rechecking the running generation, including environment overrides.
+        const { snapshot, operation } = await history.inspect();
+        if (
+          !snapshot ||
+          operation?.state === "running" ||
+          history.isRunning() ||
+          snapshot.runtimeState !== "running" ||
+          snapshot.runtimeEpoch !== choice.expectedRuntimeEpoch ||
+          snapshot.revision !== choice.expectedRevision ||
+          (snapshot.readOnlyReason && !snapshot.managedBy)
+        )
+          throw new Error(
+            "History settings changed. Review your choice and try again."
+          );
+        confirmPendingHistory(resolveKoedHome(environment));
+      }
+    },
     hardwareAcceleration: {
       get: hardwareAccelerationState,
       set: setHardwareAcceleration
@@ -7036,20 +7067,44 @@ export const createKoedServerManager = ({
         }
         return result;
       },
-      setup_codex: () => runMutatingAiClient("Codex", ["setup", "codex"]),
+      setup_codex: (args) =>
+        runMutatingAiClient(
+          "Codex",
+          ["setup", "codex"],
+          args?.deferHistory === true
+        ),
       check_codex: () => runAiClientCheck("Codex", ["check", "codex"]),
-      repair_codex: () => runMutatingAiClient("Codex", ["repair", "codex"]),
+      repair_codex: (args) =>
+        runMutatingAiClient(
+          "Codex",
+          ["repair", "codex"],
+          args?.deferHistory === true
+        ),
       remove_codex: () => runMutatingAiClient("Codex", ["remove", "codex"]),
-      setup_pi: () => runMutatingAiClient("Pi", ["setup", "pi"]),
+      setup_pi: (args) =>
+        runMutatingAiClient("Pi", ["setup", "pi"], args?.deferHistory === true),
       check_pi: () => runAiClientCheck("Pi", ["check", "pi"]),
-      repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
+      repair_pi: (args) =>
+        runMutatingAiClient(
+          "Pi",
+          ["repair", "pi"],
+          args?.deferHistory === true
+        ),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
-      setup_antigravity: () =>
-        runMutatingAiClient("Antigravity", ["setup", "antigravity"]),
+      setup_antigravity: (args) =>
+        runMutatingAiClient(
+          "Antigravity",
+          ["setup", "antigravity"],
+          args?.deferHistory === true
+        ),
       check_antigravity: () =>
         runAiClientCheck("Antigravity", ["check", "antigravity"]),
-      repair_antigravity: () =>
-        runMutatingAiClient("Antigravity", ["repair", "antigravity"]),
+      repair_antigravity: (args) =>
+        runMutatingAiClient(
+          "Antigravity",
+          ["repair", "antigravity"],
+          args?.deferHistory === true
+        ),
       remove_antigravity: () =>
         runMutatingAiClient("Antigravity", ["remove", "antigravity"]),
       enable_antigravity_history: () =>
@@ -7060,11 +7115,19 @@ export const createKoedServerManager = ({
         runAntigravityPreference("enable-antigravity-memory-profile"),
       disable_antigravity_memory_profile: () =>
         runAntigravityPreference("disable-antigravity-memory-profile"),
-      setup_claude: () =>
-        runMutatingAiClient("Claude Code", ["setup", "claude"]),
+      setup_claude: (args) =>
+        runMutatingAiClient(
+          "Claude Code",
+          ["setup", "claude"],
+          args?.deferHistory === true
+        ),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),
-      repair_claude: () =>
-        runMutatingAiClient("Claude Code", ["repair", "claude"]),
+      repair_claude: (args) =>
+        runMutatingAiClient(
+          "Claude Code",
+          ["repair", "claude"],
+          args?.deferHistory === true
+        ),
       remove_claude: () =>
         runMutatingAiClient("Claude Code", ["remove", "claude"]),
       runtime_status: () => runRuntimeStatusJson(),

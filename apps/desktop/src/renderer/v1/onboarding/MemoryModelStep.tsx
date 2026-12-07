@@ -145,7 +145,7 @@ export function MemoryModelStep({
           disabled={picker.saving || profileOpen}
           onClick={onBack}
         >
-          Back to AI Clients
+          Back to history
         </button>
         {!setupUnavailable && !empty && picker.canSetUpPrivateProfile && (
           <button
