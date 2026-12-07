@@ -61,6 +61,7 @@ export type ProjectStage = {
   pouch: StageCoin[];
   /** Members the inventory gave no reasons for. */
   unsorted: StageCoin[];
+  kinPile: { coins: StageCoin[]; rolls: CoinRoll[] };
   total: number;
 };
 
@@ -207,6 +208,23 @@ export function compressCluster(coins: readonly StageCoin[]): {
   return { coins: loose, rolls };
 }
 
+function rollPile(
+  coinsToPack: readonly StageCoin[],
+  unrolled: ReadonlySet<string>
+) {
+  const { coins, rolls } = compressCluster(coinsToPack);
+  // Group first so unrolling one batch does not repack the others.
+  const remaining = rolls.flatMap((roll) => {
+    const packed = roll.coins.filter((coin) => {
+      if (!unrolled.has(coin.sessionId)) return true;
+      coins.push(coin);
+      return false;
+    });
+    return packed.length ? [{ ...roll, coins: packed }] : [];
+  });
+  return { coins, rolls: remaining };
+}
+
 export function buildProjectStage(
   project: DesktopProject,
   now = new Date(),
@@ -254,20 +272,9 @@ export function buildProjectStage(
   }
   const clusters = magnets.map((magnet) => {
     const here = resting.get(magnet.id)!;
-    const { coins, rolls } = compressCluster(here);
-    // Group first so unrolling one batch does not repack the others.
-    const remaining = rolls.flatMap((roll) => {
-      const packed = roll.coins.filter((coin) => {
-        if (!unrolled.has(coin.sessionId)) return true;
-        coins.push(coin);
-        return false;
-      });
-      return packed.length ? [{ ...roll, coins: packed }] : [];
-    });
     return {
       magnet,
-      coins,
-      rolls: remaining,
+      ...rollPile(here, unrolled),
       reachedElsewhere: reached.get(magnet.id)! - here.length
     };
   });
@@ -275,6 +282,7 @@ export function buildProjectStage(
     clusters,
     pouch: pouch.sort(newestFirst),
     unsorted: unsorted.sort(newestFirst),
+    kinPile: rollPile([...pouch, ...unsorted], unrolled),
     total: threads.length
   };
 }

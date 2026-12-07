@@ -108,6 +108,52 @@ describe("the Project floor", () => {
     }
   });
 
+  it("fits all three long Anchor buttons inside a 640px floor", () => {
+    const layout = layoutFloor(demo, 640, { labelWidth: () => 350 });
+    const labels = [...layout.labels.values()].sort((a, b) => a.x - b.x);
+    expect(labels).toHaveLength(3);
+    let right = 0;
+    for (const label of labels) {
+      expect(label.width).toBeGreaterThan(0);
+      expect(label.x - label.width / 2).toBeGreaterThanOrEqual(right);
+      right = label.x + label.width / 2;
+    }
+    expect(right).toBeLessThanOrEqual(640);
+  });
+
+  it("packs large direct-only Projects and reveals a bounded batch of older Conversations", () => {
+    const direct = { kind: "session" as const, inclusionId: "direct" };
+    const threads = Array.from({ length: 2_000 }, (_, i) =>
+      stageThread(`conversation-${i}`, [direct])
+    );
+    const project = stageProject(threads, []);
+    const packed = layoutFloor(buildProjectStage(project, now), 900);
+    expect(packed.coins.length).toBeLessThan(30);
+    expect(packed.rolls.length).toBeGreaterThan(0);
+    for (const roll of packed.rolls) {
+      expect(roll.x).toBeGreaterThan(0);
+      expect(roll.x).toBeLessThan(900);
+      expect(roll.y).toBeLessThan(packed.height);
+    }
+    const oldestRoll = packed.rolls.at(-1)!;
+    const expandedIds = new Set(oldestRoll.coins.map((coin) => coin.sessionId));
+    const expanded = layoutFloor(
+      buildProjectStage(project, now, expandedIds),
+      900
+    );
+    const visibleIds = expanded.coins.map(({ coin }) => coin.sessionId);
+    expect(visibleIds.length).toBeLessThan(130);
+    expect(visibleIds).toEqual(expect.arrayContaining([...expandedIds]));
+    expect(
+      [
+        ...visibleIds,
+        ...expanded.rolls.flatMap((roll) =>
+          roll.coins.map((coin) => coin.sessionId)
+        )
+      ].sort()
+    ).toEqual(threads.map((thread) => thread.sessionId).sort());
+  });
+
   it("gives a Project without Anchors just the Kin's area", () => {
     const stage = buildProjectStage(
       stageProject(

@@ -32,7 +32,7 @@ export type FloorCoin = {
 };
 export type FloorRoll = {
   id: string;
-  magnetId: string;
+  magnetId: string | null;
   kind: "roll" | "ingot";
   coins: readonly StageCoin[];
   x: number;
@@ -46,7 +46,7 @@ export type FloorLayout = {
   kinArea: Ellipse;
   areas: Map<string, FloorArea>;
   /** Each label's top centre, under its area. */
-  labels: Map<string, { x: number; y: number }>;
+  labels: Map<string, { x: number; y: number; width: number }>;
   kinLabel: { x: number; y: number };
   coins: FloorCoin[];
   rolls: FloorRoll[];
@@ -78,6 +78,32 @@ const MIN_HEIGHT = 300;
 /** A roll takes about as much floor as this many loose coins. */
 const ROLL_LOAD = 3;
 const ROLL_STEP = 34;
+const LABEL_GAP = 10;
+const LABEL_GUTTER = 12;
+
+function labelsInRow(
+  row: FloorArea[],
+  width: number,
+  desiredWidth: (id: string) => number
+) {
+  const available = width - 2 * LABEL_GUTTER - (row.length - 1) * LABEL_GAP;
+  const widths = row.map(({ magnetId }) =>
+    Math.min(desiredWidth(magnetId), available / row.length)
+  );
+  let start = LABEL_GUTTER;
+  let remaining =
+    widths.reduce((sum, size) => sum + size, 0) + (row.length - 1) * LABEL_GAP;
+  return row.map((area, index) => {
+    const size = widths[index]!;
+    const left = Math.max(
+      start,
+      Math.min(area.cx - size / 2, width - LABEL_GUTTER - remaining)
+    );
+    start = left + size + LABEL_GAP;
+    remaining -= size + LABEL_GAP;
+    return { x: left + size / 2, y: area.cy + area.ry + 8, width: size };
+  });
+}
 
 export const regionKey = (region: FloorRegion) =>
   region.kind === "area"
@@ -159,7 +185,7 @@ export function layoutFloor(
   } = {}
 ): FloorLayout {
   const loose = stage.clusters.flatMap((cluster) => cluster.coins);
-  const direct = [...stage.pouch, ...stage.unsorted];
+  const direct = stage.kinPile.coins;
   const ids = stage.clusters.map((cluster) => cluster.magnet.id);
 
   // Every pair of Anchors that reach the same Conversations.
@@ -204,6 +230,23 @@ export function layoutFloor(
     size: KIN_SIZE
   };
   const kinLabel = { x: kinArea.cx, y: kinArea.cy + kinArea.ry + 8 };
+  const kinRollAcross = Math.max(1, Math.floor((width - 2 * SIDE) / ROLL_STEP));
+  const kinRollRows = Math.ceil(stage.kinPile.rolls.length / kinRollAcross);
+  const kinRolls: FloorRoll[] = stage.kinPile.rolls.map((roll, index) => {
+    const rowStart = Math.floor(index / kinRollAcross) * kinRollAcross;
+    const rowSize = Math.min(
+      kinRollAcross,
+      stage.kinPile.rolls.length - rowStart
+    );
+    return {
+      id: `kin-roll:${roll.id}`,
+      magnetId: null,
+      kind: roll.kind,
+      coins: roll.coins,
+      x: kin.x + (index - rowStart - (rowSize - 1) / 2) * ROLL_STEP,
+      y: kinLabel.y + LABEL_ROOM + Math.floor(index / kinRollAcross) * ROLL_STEP
+    };
+  });
 
   // Anchors in rows, front row first; neighbours that share overlap.
   const order = chain(ids, load, shares);
@@ -252,37 +295,25 @@ export function layoutFloor(
 
   // Back rows first, under the Kin's label.
   const areas = new Map<string, FloorArea>();
-  const labels = new Map<string, { x: number; y: number }>();
-  let cursor = kinLabel.y + LABEL_ROOM;
+  const labels: FloorLayout["labels"] = new Map();
+  let cursor = kinLabel.y + LABEL_ROOM + kinRollRows * ROLL_STEP;
   for (const row of [...placedRows].reverse()) {
     const deepest = Math.max(...row.map((area) => area.ry));
     const cy = cursor + deepest;
     // Labels sit under their areas, nudged apart where areas overlap.
-    let right = -Infinity;
     for (const area of row) {
       area.cy = cy;
       areas.set(area.magnetId, area);
-      const half = labelWidth(area.magnetId) / 2;
-      const x = Math.max(area.cx, right + 10 + half);
-      labels.set(area.magnetId, { x, y: cy + area.ry + 8 });
-      right = x + half;
     }
-    const last = row.at(-1);
-    const overflow = last ? right - (width - 12) : 0;
-    if (overflow > 0)
-      for (const area of row) {
-        const label = labels.get(area.magnetId)!;
-        label.x -= overflow;
-      }
+    labelsInRow(row, width, labelWidth).forEach((label, index) =>
+      labels.set(row[index]!.magnetId, label)
+    );
     cursor = cy + deepest + LABEL_ROOM;
   }
-  const height = Math.max(
-    MIN_HEIGHT,
-    Math.round(rows.length ? cursor : kinLabel.y + LABEL_ROOM)
-  );
+  const height = Math.max(MIN_HEIGHT, Math.round(cursor));
 
-  // Rolls lie along the back of their area, from the middle rightwards.
-  const rolls: FloorRoll[] = [];
+  // Anchor rolls lie along the back of their area, from the middle rightwards.
+  const rolls: FloorRoll[] = [...kinRolls];
   for (const cluster of stage.clusters) {
     const area = areas.get(cluster.magnet.id)!;
     const across = Math.max(1, Math.floor((area.rx * 0.75) / ROLL_STEP));

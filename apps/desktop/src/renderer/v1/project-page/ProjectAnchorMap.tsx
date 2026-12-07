@@ -124,6 +124,10 @@ const rollDate = new Intl.DateTimeFormat(undefined, {
 });
 const rollLabel = (roll: FloorRoll) =>
   roll.kind === "ingot" ? "Ingot" : "Roll";
+const rollRegion = (roll: FloorRoll): FloorRegion =>
+  roll.magnetId === null
+    ? { kind: "kin" }
+    : { kind: "area", id: roll.magnetId };
 
 /** The floor's width, measured before the first paint so coins start in
  * place. */
@@ -232,7 +236,7 @@ export function ProjectAnchorMap({
           // About the label's rendered width: its name in a monospace face
           // beside an icon, or its count line.
           return magnet
-            ? Math.max(shortLabel(magnet).length * 7.3 + 42, 150)
+            ? Math.min(260, Math.max(shortLabel(magnet).length * 7.3 + 42, 150))
             : 160;
         }
       }),
@@ -289,14 +293,17 @@ export function ProjectAnchorMap({
   const unroll = (roll: FloorRoll) => {
     const moved = rested.get(roll.id);
     const from =
-      moved?.key === `area:${roll.magnetId}|${floorKey}` ? moved : roll;
+      moved?.key === `${regionKey(rollRegion(roll))}|${floorKey}`
+        ? moved
+        : roll;
     const origin = { x: from.x, y: from.y };
     scrollRef.current
       ?.querySelector(".v1-project-roll[data-selected]")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     nextFocus.current = `${coinIdPrefix}-${roll.coins[0]!.sessionId}`;
-    setLaunches((current) => {
-      const next = new Map(current);
+    setLaunches(() => {
+      // Keep at most one roll or ingot unrolled across the whole floor.
+      const next = new Map<string, ReleasedCoin>();
       roll.coins.forEach((coin, index) => {
         // Spread around the roll at different speeds and heights.
         const angle = index * Math.PI * (3 - Math.sqrt(5));
@@ -339,7 +346,9 @@ export function ProjectAnchorMap({
     for (const roll of destinations) {
       const moved = rested.get(roll.id);
       const target =
-        moved?.key === `area:${roll.magnetId}|${floorKey}` ? moved : roll;
+        moved?.key === `${regionKey(rollRegion(roll))}|${floorKey}`
+          ? moved
+          : roll;
       for (const coin of roll.coins) {
         if (!members.has(coin.sessionId)) continue;
         focusId ??= `${coinIdPrefix}-${roll.id}`;
@@ -559,7 +568,8 @@ export function ProjectAnchorMap({
 
           {layout.rolls.map((roll) => {
             const { id } = roll;
-            const key = `area:${roll.magnetId}|${floorKey}`;
+            const region = rollRegion(roll);
+            const key = `${regionKey(region)}|${floorKey}`;
             const moved = rested.get(id);
             const title = `${rollLabel(roll)} of ${plural(roll.coins.length, "Conversation")}`;
             const look: CoinLook = {
@@ -567,9 +577,10 @@ export function ProjectAnchorMap({
               turns: 0,
               age: "aged",
               count: roll.coins.length,
-              ...(roll.magnetId === previewId && {
-                membership: "outside" as const
-              })
+              ...(roll.magnetId !== null &&
+                roll.magnetId === previewId && {
+                  membership: "outside" as const
+                })
             };
             return (
               <ThrowableCoin
@@ -579,8 +590,11 @@ export function ProjectAnchorMap({
                 className="v1-project-roll"
                 spot={moved?.key === key ? moved : roll}
                 home={roll}
-                // Its own Anchor's area, clear of any overlap with another.
-                contains={(x, y) => layout.inOwnArea(roll.magnetId, x, y)}
+                contains={(x, y) =>
+                  roll.magnetId === null
+                    ? layout.contains(region, x, y)
+                    : layout.inOwnArea(roll.magnetId, x, y)
+                }
                 size={layout}
                 face={() => <CoinFace look={look} />}
                 tip={<CoinTip client={null} title={title} />}
@@ -600,9 +614,7 @@ export function ProjectAnchorMap({
                     new Map(current).set(id, { x, y, key })
                   )
                 }
-                onAway={(away) =>
-                  setCalling(away ? { kind: "area", id: roll.magnetId } : null)
-                }
+                onAway={(away) => setCalling(away ? region : null)}
               />
             );
           })}
@@ -782,7 +794,7 @@ function AreaLabel({
   label,
   onSelect
 }: {
-  at: { x: number; y: number };
+  at: { x: number; y: number; width?: number };
   colour: string;
   icon?: ReactNode;
   name: string;
@@ -796,14 +808,21 @@ function AreaLabel({
     <button
       type="button"
       className="v1-project-area-label"
-      style={{ left: at.x, top: at.y, "--glow": colour } as CSSProperties}
+      style={
+        {
+          left: at.x,
+          top: at.y,
+          width: at.width,
+          "--glow": colour
+        } as CSSProperties
+      }
       aria-pressed={selected}
       aria-label={label}
       onClick={onSelect}
     >
       <span className="v1-project-area-name" data-mono={mono ? "" : undefined}>
         {icon ?? <i aria-hidden="true" />}
-        {name}
+        <span>{name}</span>
       </span>
       <span className="v1-project-area-detail">{detail}</span>
     </button>

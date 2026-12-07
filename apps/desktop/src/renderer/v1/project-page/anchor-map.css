@@ -115,6 +115,7 @@
   z-index: 1500;
   display: grid;
   gap: 2px;
+  box-sizing: border-box;
   max-width: 260px;
   padding: 6px 11px 7px;
   border: 1px solid var(--v1-border);
@@ -147,6 +148,11 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--v1-fg);
+}
+.v1-project-area-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .v1-project-area-name[data-mono] {
   font-family: "Geist Mono", ui-monospace, monospace;
