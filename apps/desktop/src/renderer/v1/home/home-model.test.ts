@@ -230,58 +230,6 @@ describe("ingestion", () => {
     expect(selectHomeView(waiting, []).kind).toBe("ingesting");
   });
 
-  it("reports live priority only while history waits for live capture", () => {
-    const withAdmission = (
-      lifecycle: string,
-      admission: Record<string, unknown> | null
-    ) =>
-      homeStatus({
-        historicalIngestion: { codex: progress(lifecycle, 10, 3) },
-        embeddingState: {
-          historicalAdmission: admission
-        } as unknown as KoedServerStatus["embeddingState"]
-      } as Partial<KoedServerStatus>);
-    const livePriority = (status: KoedServerStatus) =>
-      selectHomeView(status, []).kind === "ingesting"
-        ? (
-            selectHomeView(status, []) as {
-              ingestion: { livePriority: boolean };
-            }
-          ).ingestion.livePriority
-        : null;
-
-    expect(
-      livePriority(
-        withAdmission("waiting", {
-          admitted: false,
-          reason: "live_projection_pressure"
-        })
-      )
-    ).toBe(true);
-    expect(
-      livePriority(
-        withAdmission("waiting", {
-          admitted: false,
-          reason: "embedding_service_degraded"
-        })
-      )
-    ).toBe(false);
-    expect(livePriority(withAdmission("running", { admitted: true }))).toBe(
-      false
-    );
-    expect(livePriority(withAdmission("running", null))).toBe(false);
-    // No active history run: nothing to prioritise against.
-    expect(
-      selectHomeView(
-        withAdmission("completed", {
-          admitted: false,
-          reason: "live_projection_pressure"
-        }),
-        []
-      ).kind
-    ).toBe("empty");
-  });
-
   it("shows Projects with their progress once any exist during ingestion", () => {
     const running = homeStatus({
       historicalIngestion: { codex: progress("running", 10, 3) }

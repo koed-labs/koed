@@ -49,11 +49,13 @@ import {
   type SidebarProjectReveal
 } from "./project-sidebar-model.js";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle.js";
+import { SidebarHistory, type SidebarHistoryProps } from "./SidebarHistory.js";
 import "./navigation.css";
 
 type Props = {
   children: ReactNode;
   projects: readonly SidebarProject[];
+  history?: SidebarHistoryProps;
   homeTour?: HomeSidebarTourState;
   route: NavigationRoute;
   scopeKey: string | null;
@@ -178,6 +180,19 @@ function ShellContent(
     props.onBack,
     props.onForward
   ]);
+  const history = props.history && (
+    <SidebarHistory
+      {...props.history}
+      compact={!projectsVisible}
+      onOpen={(id, opener) => {
+        if (isMobile && openMobile) {
+          setOpenMobile(false);
+          opener = tourNavigation ?? opener;
+        }
+        props.history?.onOpen(id, opener);
+      }}
+    />
+  );
   const railButton = (
     label: string,
     icon: ReactNode,
@@ -232,6 +247,7 @@ function ShellContent(
           <div className="fk-rail-activity">{props.kinChips}</div>
         )}
         <SidebarFooter>
+          {!projectsVisible && history}
           <SidebarMenu>
             {railButton(
               "Recall activity",
@@ -281,6 +297,7 @@ function ShellContent(
           tourProjectId={tour?.project?.id}
           onTourAnchor={setTourAnchor}
         />
+        {projectsVisible && history}
         {tourInMobileSidebar && tourCard}
         {props.update ? <DesktopUpdateNotice update={props.update} /> : null}
       </Sidebar>

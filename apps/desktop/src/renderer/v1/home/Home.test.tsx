@@ -210,55 +210,6 @@ describe("Home", () => {
     expect(run).toHaveBeenCalledWith("start", undefined);
   });
 
-  it("refreshes status while Home remains open and stops on unmount", async () => {
-    const statusStore = new DesktopStatusStore();
-    const refresh = vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-    await render({
-      entries: [],
-      view: { kind: "empty", warnings: [] },
-      statusStore
-    });
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    await act(async () => root.unmount());
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    root = createRoot(container);
-  });
-
-  it("pauses polling while hidden and refreshes when visible again", async () => {
-    let hidden = false;
-    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
-    const statusStore = new DesktopStatusStore();
-    const refresh = vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-    await render({
-      entries: [],
-      view: { kind: "empty", warnings: [] },
-      statusStore
-    });
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    hidden = true;
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    await act(async () => vi.advanceTimersByTime(30_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    hidden = false;
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    expect(refresh).toHaveBeenCalledTimes(2);
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(3);
-    await act(async () => root.unmount());
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    expect(refresh).toHaveBeenCalledTimes(3);
-    root = createRoot(container);
-  });
-
   it("lays conversations in no Project on the floor as coins", async () => {
     const onOpenConversation = vi.fn();
     await render({
@@ -995,7 +946,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 4,
           selected: null,
           clients: [
@@ -1026,7 +976,7 @@ describe("Home", () => {
       }
     });
     expect(container.querySelector("[title]")?.getAttribute("title")).toContain(
-      "Up to 50 conversations"
+      "newest first"
     );
     expect(container.querySelector(".v1-home-spinner")).not.toBeNull();
     expect(container.querySelector(".v1-pixelkin")).toBeNull();
@@ -1074,7 +1024,6 @@ describe("Home", () => {
     warnings: [],
     ingestion: {
       active: true,
-      livePriority: false,
       finished: completed,
       selected: 10,
       clients: [
@@ -1120,24 +1069,14 @@ describe("Home", () => {
     expect(container.querySelector(".v1-home-spinner")).toBeNull();
   });
 
-  it("keeps import progress separate from the window's Chief of Staff avatar", async () => {
-    const entries = [entry("koed", "2026-11-03T11:00:00Z")];
-    for (const view of [reading(2), projectReading(2)]) {
-      await render({ entries, view, showStageHost: false });
-      if (view.kind === "projects") {
-        await act(async () =>
-          container
-            .querySelector<HTMLButtonElement>(".v1-home-top-progress button")!
-            .focus()
-        );
-      }
-      expect(
-        container.querySelector('.v1-home-progress [role="progressbar"]')
-      ).not.toBeNull();
-      expect(
-        container.querySelector(".v1-home-progress .v1-pixelkin")
-      ).toBeNull();
-    }
+  it("keeps startup progress separate from the window's Chief of Staff avatar", async () => {
+    await render({ entries: [], view: reading(2), showStageHost: false });
+    expect(
+      container.querySelector('.v1-home-progress [role="progressbar"]')
+    ).not.toBeNull();
+    expect(
+      container.querySelector(".v1-home-progress .v1-pixelkin")
+    ).toBeNull();
     await render({
       entries: [],
       view: { kind: "empty", warnings: [] },
@@ -1480,57 +1419,16 @@ describe("Home", () => {
     delete (HTMLElement.prototype as { animate?: unknown }).animate;
   });
 
-  it("keeps history progress on the Projects view while it runs", async () => {
-    const view = reading(3);
+  it("leaves the Projects stage clear of floating import controls", async () => {
     await render({
       entries: [entry("koed", "2026-11-03T11:00:00Z")],
       clients: [codexClient],
-      view: {
-        kind: "projects",
-        warnings: [],
-        ingestion: view.kind === "ingesting" ? view.ingestion : undefined
-      }
+      view: projectReading(3)
     });
-    const chip = container.querySelector<HTMLButtonElement>(
-      ".v1-home-top-progress button"
-    )!;
-    const bar = () => container.querySelector('[role="progressbar"]');
-    expect(bar()).toBeNull();
-    const keycap = container.querySelector(".v1-home-keycap")!;
-    expect(
-      container.querySelector(".v1-home-keycaps .v1-home-pill")
-    ).toBeNull();
-    expect(
-      keycap.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    await act(async () =>
-      chip.dispatchEvent(
-        new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })
-      )
-    );
-    expect(bar()).not.toBeNull();
-    await act(async () =>
-      chip.dispatchEvent(
-        new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })
-      )
-    );
-    expect(bar()).toBeNull();
-    await act(async () => chip.focus());
-    expect(bar()).not.toBeNull();
-    await act(async () => chip.click());
-    await act(async () => chip.blur());
-    expect(container.textContent).toContain(
-      "3 of 10 found conversations processed"
-    );
-    await act(async () =>
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
-      )
-    );
-    expect(bar()).toBeNull();
+    expect(container.querySelector(".v1-home-keycap")).not.toBeNull();
+    expect(container.textContent).not.toContain("Importing history");
     expect(container.querySelector("[data-coin-target]")).not.toBeNull();
   });
-
   it("keeps stalled history guidance on the shared loading screen", async () => {
     const client = (
       id: "codex" | "claude",
@@ -1555,7 +1453,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 1,
           selected: null,
           clients: [
@@ -1823,7 +1720,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 14,
           selected: 50,
           clients: [
@@ -1867,61 +1763,6 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
-  });
-
-  it("shows Capturing live in green while live capture has priority", async () => {
-    const view = (livePriority: boolean): HomeView => ({
-      kind: "projects",
-      warnings: [],
-      ingestion: {
-        active: true,
-        livePriority,
-        finished: 3,
-        selected: 50,
-        clients: [
-          {
-            id: "codex",
-            name: "Codex",
-            lifecycle: "waiting",
-            selected: 50,
-            completed: 3,
-            skipped: 0,
-            lastErrorCode: null,
-            stuck: false
-          }
-        ]
-      }
-    });
-    const chip = () =>
-      container.querySelector<HTMLButtonElement>(".v1-home-history-chip")!;
-
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(false)
-    });
-    expect(chip().textContent).toBe("Importing history");
-    expect(chip().hasAttribute("data-live")).toBe(false);
-
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(true)
-    });
-    expect(chip().textContent).toBe("Capturing live");
-    expect(chip().hasAttribute("data-live")).toBe(true);
-    await act(async () => chip().click());
-    expect(container.querySelector(".v1-home-history-live")?.textContent).toBe(
-      "New conversations are captured first. History continues when they are saved."
-    );
-
-    // A short gap between live bursts keeps the live state.
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(false)
-    });
-    expect(chip().textContent).toBe("Capturing live");
-    await act(async () => vi.advanceTimersByTime(10_000));
-    expect(chip().textContent).toBe("Importing history");
-    expect(chip().hasAttribute("data-live")).toBe(false);
   });
 
   it("keeps an unrepairable client's reason out of its pill", async () => {

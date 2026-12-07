@@ -202,8 +202,6 @@ export const HOME_STUCK_MS = 10 * 60 * 1_000;
 export type HomeIngestion = {
   // Running, waiting, or retrying; stale and unknown runs do not hold Home here.
   active: boolean;
-  // History is paused because new live conversations are captured first.
-  livePriority: boolean;
   clients: HomeIngestionClient[];
   // Finished Conversations (completed or skipped) out of the selection; the
   // total is null until every listed client knows its selection.
@@ -292,14 +290,8 @@ export function homeIngestion(
       lifecycle === "waiting" ||
       lifecycle === "failed"
   );
-  // The same admission decision the importer receives before each batch.
-  const admission = status.embeddingState?.historicalAdmission;
   return {
     active,
-    livePriority:
-      active &&
-      admission?.admitted === false &&
-      admission.reason === "live_projection_pressure",
     clients: listed,
     finished: listed.reduce(
       (sum, client) => sum + client.completed + client.skipped,

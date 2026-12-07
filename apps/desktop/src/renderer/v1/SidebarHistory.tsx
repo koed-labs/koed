@@ -1,0 +1,360 @@
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Popover } from "@koed-labs/ui";
+import { ArrowRight, ChevronUp, TriangleAlert } from "lucide-react";
+import {
+  isActive,
+  sharedWindow,
+  summarize,
+  type LiveCapture
+} from "./sidebar-history-model.js";
+import type { HistorySnapshot } from "@koed-labs/server";
+import type { KoedServerStatus } from "../../types.js";
+import { AiClientLogo } from "../views/personal/AiClientLogo.js";
+import {
+  historyClients,
+  historyState,
+  historyPeriod,
+  shortHistoryWindow,
+  type Client,
+  type Runtime
+} from "./history-clients.js";
+import "./sidebar-history.css";
+
+export type SidebarHistoryProps = {
+  status: KoedServerStatus | null;
+  onOpen: (client: string | undefined, opener: HTMLElement) => void;
+};
+const number = (n: number) => n.toLocaleString();
+
+const noClients: readonly string[] = [];
+// Hold the names and the live indicator together across short gaps between
+// batches. A fresh live sample replaces all names, even if its source is unknown.
+function useLiveCapture(
+  ids: readonly string[] | null,
+  paused: boolean,
+  importing: boolean
+) {
+  const [held, setHeld] = useState<LiveCapture | null>(null);
+  useEffect(() => {
+    if (!importing) {
+      setHeld(null);
+      return;
+    }
+    if (ids || paused) {
+      setHeld({ ids: ids ?? noClients, paused });
+      return;
+    }
+    const timer = window.setTimeout(() => setHeld(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [ids, paused, importing]);
+  if (ids || paused) return { ids: ids ?? noClients, paused };
+  return importing ? held : null;
+}
+
+// The environment override and stopped checkpoints come from Settings.
+// Read once per service generation. Live counts come from regular status updates.
+function useHistorySnapshot(status: KoedServerStatus | null) {
+  const state =
+      status?.lifecycle?.state ?? (status ? "running" : "unavailable"),
+    epoch = status?.lifecycle?.epoch;
+  const api = window.koedDesktop?.history;
+  const [result, setResult] = useState<{
+    state: typeof state;
+    epoch: typeof epoch;
+    snapshot: HistorySnapshot | null;
+  }>();
+  useEffect(() => {
+    if (!api || state === "starting" || state === "unavailable") return;
+    let current = true;
+    void api.inspect().then(
+      ({ snapshot }) => {
+        if (current) setResult({ state, epoch, snapshot });
+      },
+      () => {
+        if (current) setResult(undefined);
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, state, epoch]);
+  return result && result.state === state && result.epoch === epoch
+    ? result.snapshot
+    : null;
+}
+
+export function SidebarHistory({
+  status,
+  onOpen,
+  compact
+}: { compact: boolean } & SidebarHistoryProps) {
+  const snapshot = useHistorySnapshot(status);
+  const stopped = status?.lifecycle?.state === "stopped";
+  const starting = status?.lifecycle?.state === "starting";
+  const unavailable =
+    !status ||
+    status.lifecycle?.state === "unavailable" ||
+    (!!status.diagnostic && !stopped && !starting);
+  const runtime = {
+    stopped,
+    unavailable,
+    enabled: snapshot?.enabled !== false
+  };
+  const available = !stopped && !unavailable && !starting;
+  const projection = status?.embeddingState?.projection;
+  const admission = status?.embeddingState?.historicalAdmission;
+  const priority =
+    admission?.admitted === false &&
+    admission.reason === "live_projection_pressure";
+  const liveIds =
+    available && projection?.liveRows
+      ? (projection.liveClients ?? noClients)
+      : null;
+  const clients = historyClients(
+    status,
+    stopped ? snapshot?.stoppedProgress : status?.historicalIngestion,
+    liveIds ?? noClients
+  );
+  const importing = available && runtime.enabled && clients.some(isActive);
+  const live = useLiveCapture(liveIds, importing && priority, importing);
+  const period = importing && !live ? sharedWindow(clients) : undefined;
+  const { title, summary, detail, Icon, tone, fraction } = summarize(
+    clients,
+    runtime,
+    live,
+    starting,
+    period
+  );
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const openingSettings = useRef(false);
+  function showMore() {
+    if (!trigger.current) return;
+    openingSettings.current = true;
+    setOpen(false);
+    const target =
+      clients.find((client) => historyState(client, runtime)[0] === "warn") ??
+      clients.find(isActive);
+    onOpen(target?.id, trigger.current);
+  }
+  return (
+    <aside
+      className="sidebar-history"
+      data-compact={compact}
+      data-tone={tone}
+      aria-label="Capture and history"
+    >
+      <Popover.Root
+        open={open}
+        onOpenChange={(next) => {
+          if (next) openingSettings.current = false;
+          setOpen(next);
+        }}
+      >
+        <Popover.Trigger
+          ref={trigger}
+          className="history-trigger"
+          aria-label={title + " · " + summary + " · Show details"}
+          title={compact ? title + " · " + summary : undefined}
+        >
+          <span className="history-ring" aria-hidden="true">
+            <Icon size={compact ? 13 : 15} />
+            {fraction !== null && (
+              <svg viewBox="0 0 32 32">
+                <circle cx="16" cy="16" r="14" />
+                {fraction > 0 && (
+                  <circle
+                    cx="16"
+                    cy="16"
+                    r="14"
+                    pathLength="100"
+                    strokeDasharray={fraction * 100 + " 100"}
+                  />
+                )}
+              </svg>
+            )}
+          </span>
+          {!compact && (
+            <>
+              <span className="history-copy">
+                <b>{title}</b>
+                <small>{summary}</small>
+              </span>
+              <ChevronUp size={16} />
+            </>
+          )}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner
+            className="sidebar-history-position"
+            side={compact ? "right" : "top"}
+            align={compact ? "end" : "start"}
+            sideOffset={9}
+            collisionPadding={12}
+          >
+            <Popover.Popup
+              className="v1-app sidebar-history-popup"
+              data-tone={tone}
+              finalFocus={() => !openingSettings.current}
+            >
+              <Popover.Title>
+                <Icon size={17} />
+                {title}
+              </Popover.Title>
+              <Popover.Description>{detail}</Popover.Description>
+              {period && (
+                <div className="history-period">Current window · {period}</div>
+              )}
+              <HistoryRows
+                clients={clients}
+                runtime={runtime}
+                period={period}
+                live={live}
+              />
+              <button
+                type="button"
+                className="history-more"
+                title="Open History settings"
+                onClick={showMore}
+              >
+                Show more
+                <ArrowRight size={14} />
+              </button>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
+    </aside>
+  );
+}
+
+function ClientLogo({ client }: { client: Client }) {
+  return (
+    <span
+      className="history-logo"
+      style={{ background: "var(--v1-client-" + client.logo + ")" }}
+    >
+      <AiClientLogo id={client.logo} />
+    </span>
+  );
+}
+
+// Keep each client mounted when its icon joins the stack. Position from
+// the bottom so the footer stays put as the popup grows or shrinks.
+function HistoryRows({
+  clients,
+  runtime,
+  period,
+  live
+}: {
+  clients: Client[];
+  runtime: Runtime;
+  period?: string;
+  live: LiveCapture | null;
+}) {
+  if (!clients.length) return null;
+  const rows = clients.map((client) => {
+    const state = historyState(client, runtime);
+    const capturing = !!live?.ids.includes(client.id);
+    const idle =
+      !capturing &&
+      (state[0] === "done" ||
+        state[0] === "idle" ||
+        (!!live?.ids.length && isActive(client) && state[0] !== "warn"));
+    return { client, state, capturing, idle };
+  });
+  const individual = rows
+    .filter((row) => !row.idle)
+    .sort((a, b) => Number(b.capturing) - Number(a.capturing));
+  const idle = rows.filter((row) => row.idle);
+  const names = idle.map((row) => row.client.name).join(", ");
+  const size = individual.length + (idle.length ? 1 : 0);
+  return (
+    <ul
+      className="history-rows"
+      aria-label="AI client status"
+      style={{ "--rows": size } as CSSProperties}
+    >
+      {rows.map((row) => {
+        const {
+          client,
+          state: [kind, label, reason],
+          capturing
+        } = row;
+        const p = client.progress;
+        const counts =
+          p?.selected != null
+            ? number(p.completed + p.skipped) + " / " + number(p.selected)
+            : null;
+        const active =
+          runtime.enabled &&
+          !runtime.stopped &&
+          !runtime.unavailable &&
+          isActive(client);
+        const showCounts =
+          counts &&
+          (runtime.stopped ||
+            runtime.unavailable ||
+            (active && kind !== "warn"));
+        const window = active ? p?.window : undefined;
+        const sub = capturing
+          ? kind === "warn"
+            ? label
+            : null
+          : !row.idle && !period && shortHistoryWindow(window);
+        const slot = row.idle ? 0 : size - 1 - individual.indexOf(row);
+        const stack = row.idle ? idle.indexOf(row) : 0;
+        return (
+          <li
+            key={client.id}
+            className="history-provider"
+            data-idle={row.idle}
+            data-live={capturing}
+            style={{ "--slot": slot, "--stack": stack } as CSSProperties}
+            aria-hidden={row.idle || undefined}
+            title={
+              capturing
+                ? "Capturing live"
+                : window && kind !== "warn"
+                  ? historyPeriod(window)
+                  : reason
+            }
+            aria-label={
+              client.name +
+              " · " +
+              (capturing
+                ? "Capturing live" + (kind === "warn" ? " · " + label : "")
+                : label + (counts ? " · " + counts + " finished" : ""))
+            }
+          >
+            <ClientLogo client={client} />
+            <span className="history-copy">
+              <span>{client.name}</span>
+              {sub && <small>{sub}</small>}
+            </span>
+            <span className="history-result" data-kind={kind}>
+              {kind === "warn" && <TriangleAlert size={13} />}
+              {capturing ? (
+                <span className="history-live">Live</span>
+              ) : showCounts ? (
+                counts
+              ) : (
+                label
+              )}
+            </span>
+          </li>
+        );
+      })}
+      {idle.length > 0 && (
+        <li
+          className="history-idle"
+          style={{ "--count": idle.length } as CSSProperties}
+          title={names}
+          aria-label={idle.length + " Idle · " + names}
+        >
+          {idle.length} Idle
+        </li>
+      )}
+    </ul>
+  );
+}
