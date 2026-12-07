@@ -620,6 +620,16 @@ Legacy frozen selections use 30 days. Desktop **Settings → History** refreshes
 this status while open. The inspector shows the selected client's recorded
 progress, which can lag a newly saved range until the next discovery pass.
 The lookback control sets the overall depth independently of the window width.
+The same range applies to Antigravity CLI and App. Their consent IDs still
+isolate checkpoints. Koed rescans older capped inventories once, keeping the
+original scan date where recorded, completed selections and saved frontiers.
+
+While a new Desktop connection waits for the User to confirm the range, or
+with **New conversations only**, the Local AI Runtime starts live watchers
+without historical coordinators. New Claude Code and Pi journals start at
+activation so earlier transcript bytes stay out of the new journal. Existing
+journals keep their original boundaries. Widening the range later can only
+import history still available to the source adapter.
 See [configuration](configuration.md) for precedence and restart behaviour.
 
 `outcomes` counts fully processed, partially imported, and skipped

@@ -1562,7 +1562,7 @@ any required CPU core update. Setup runs in this order: admitted CPU runtime,
 pinned embedding model, optional CUDA installation and model-backed inference
 validation, services, AI-client integration discovery, and final verification.
 Desktop saves that verification result so the final onboarding check can confirm
-core setup after AI Client connection and Memory Model selection.
+core setup after AI Client connection, history confirmation and Memory Model selection.
 The extra acceleration step is included only after explicit opt-in. Validation
 checks offload and CPU/GPU vector agreement; device discovery alone cannot
 complete it. Automatic processing is saved only after successful installation.

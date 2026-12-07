@@ -57,7 +57,10 @@ succeeds. Missing capture consent or a confirmed Codex Capture Hook configuratio
 fault can be resolved with **Repair integration**, which asks for consent before
 making changes.
 
-During onboarding, you choose a Memory Model after connecting your AI Clients.
+During onboarding, you choose a Memory Model after you confirm the history range.
+If local services restart, Koed waits up to ten seconds for the Local AI Runtime
+to accept the model check. If the check fails, select **Try again** to refresh
+the list.
 This client, model, and reasoning level apply to Memory Answer synthesis, LCM
 summaries, captured-session titles, and Curated Memory reviews. To change your
 choice later, open **Settings → AI models**, choose the new model, and select
@@ -80,8 +83,27 @@ Select the progress ring in the sidebar, then **Show more** to open
 Client to see its current import window, outcomes, and reasons for skipped
 Conversations. When services are stopped, Koed shows saved progress.
 
-Use the slider or enter an exact number of days to change the lookback for
-automatic imports. Shortening the range keeps previously imported Conversations.
+During setup, select your AI Clients and choose **Connect**. Check the
+connection results, then choose **Continue** to set the history range.
+Koed can save new Conversations from newly connected clients right away.
+It waits for you to confirm the range before importing earlier Conversations,
+even if you close and reopen setup. Clients you already connected keep their
+existing permissions.
+
+If the environment sets the range, Koed shows it for confirmation. If an
+external runtime manages history, check its settings before you continue.
+
+- **All available history** imports eligible Conversations as far back as possible.
+- **Recent conversations** counts back from each client's first scan. A Conversation
+  with activity in that range can include older messages. Choose 7, 30, or 90
+  days, or enter an exact number.
+- **New conversations only** skips the history import and keeps live Capture on.
+
+The choice applies to all connected clients, including Antigravity CLI and App.
+It respects each client's permissions and your Capture Policy. When the range
+changes, Koed saves it and restarts local services before starting the import.
+You can change it later with the History slider or the day field. Select **New**
+to stop automatic imports. Shortening the range keeps earlier imports.
 See [configuration](configuration.md) for environment overrides and restart behavior.
 
 ## Services

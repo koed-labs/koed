@@ -2,4 +2,4 @@
 "@koed-labs/koed": minor
 ---
 
-Follow history imports from the sidebar and see which AI Clients Koed is capturing live. Select Show more to open Settings → History, review progress and skipped conversations, and choose how far back Koed imports history. Use the slider, enter an exact number of days, or select all history. Shortening the range keeps previously imported conversations.
+Connect your AI Clients during setup, then choose how much history to import. New clients wait for your choice even if you quit setup. Import all available history, set a number of days, or save new conversations only. Antigravity CLI and App use the same range and can import more than 50 conversations. Existing permissions still apply. Follow progress in the sidebar or change the range in Settings → History. Shortening it keeps earlier imports.
