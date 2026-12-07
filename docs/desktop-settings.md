@@ -77,11 +77,10 @@ execution timeout and retry limit when you save.
 
 ## Summaries
 
-Choose one refresh cadence for Project and Conversation summaries. Koed checks
-the open Project, recent expanded Conversation rows on that page, or the open
-Conversation for newer eligible evidence. The default for new preferences is
-15 minutes. Choose **Off** to use manual refresh only. A changed Memory Model
-also enables manual refresh.
+Project and Conversation summaries are generated on demand. Koed still checks
+visible cards for newer eligible evidence or a changed Memory Model. These
+checks do not run the Memory Model. Use **Generate** or **Refresh** on the card
+when new evidence or a changed Memory Model is available.
 
 Both summary types use the Memory Model shown under **Summary generation**.
 Expand **Ingredients** or **Prompt** for either type to see the evidence, task

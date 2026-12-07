@@ -501,7 +501,36 @@ export async function summarizeFloatingKin(
     );
     signal.throwIfAborted();
     if (!config) return { status: "client_unavailable" };
-    if (page && (await readOwner()) !== owner) return { status: "unavailable" };
+    // Check all proposed inputs, including uncited context, before disclosure
+    // to the AI Client and again before returning or saving the answer.
+    stage = "evidence";
+    const fingerprints = fingerprintFloatingKinEvidence(inputs.evidence);
+    const inputsStillEligible = async () => {
+      const [refreshed, refreshedProject] = await Promise.all([
+        fingerprints.size
+          ? readEvidence([...fingerprints.keys()])
+          : inputs.evidence,
+        "sessionId" in request
+          ? undefined
+          : readProjectSummaryContext(
+              client,
+              environment,
+              runtimeAuthorization,
+              request.projectId,
+              signal
+            )
+      ]);
+      signal.throwIfAborted();
+      return (
+        matchesFloatingKinEvidence(fingerprints, refreshed) &&
+        (!refreshedProject ||
+          projectSummaryContextFingerprint(refreshedProject) ===
+            projectContext?.fingerprint) &&
+        (!page || (await readOwner()) === owner)
+      );
+    };
+    if (!(await inputsStillEligible())) return { status: "unavailable" };
+    signal.throwIfAborted();
     stage = "summary";
     provider = config.provider;
     signal = AbortSignal.any([
@@ -515,31 +544,7 @@ export async function summarizeFloatingKin(
     const sameOwner = owner !== null && (await readOwner()) === owner;
     signal.throwIfAborted();
     if (page && !sameOwner) return { status: "unavailable" };
-    // Uncited evidence may also have influenced the answer.
-    const fingerprints = fingerprintFloatingKinEvidence(inputs.evidence);
-    const [refreshed, refreshedProject] = await Promise.all([
-      fingerprints.size
-        ? readEvidence([...fingerprints.keys()])
-        : inputs.evidence,
-      "sessionId" in request
-        ? undefined
-        : readProjectSummaryContext(
-            client,
-            environment,
-            runtimeAuthorization,
-            request.projectId,
-            signal
-          )
-    ]);
-    signal.throwIfAborted();
-    if (
-      !matchesFloatingKinEvidence(fingerprints, refreshed) ||
-      (refreshedProject &&
-        projectSummaryContextFingerprint(refreshedProject) !==
-          projectContext?.fingerprint) ||
-      (page && (await readOwner()) !== owner)
-    )
-      return { status: "unavailable" };
+    if (!(await inputsStillEligible())) return { status: "unavailable" };
     if (sameOwner)
       ticket.remember(
         owner,

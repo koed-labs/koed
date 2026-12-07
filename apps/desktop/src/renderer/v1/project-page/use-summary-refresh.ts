@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { summaryAutoRefreshEnabled } from "../summary-features.js";
 
 export const summaryRefreshIntervals = [0, 1, 5, 15, 30];
-export const defaultSummaryRefresh = { conversation: 15 };
+export const defaultSummaryRefresh = { conversation: 0 };
 
 function storedPreferences(key: string): Record<string, unknown> {
   try {
@@ -15,7 +16,8 @@ function storedPreferences(key: string): Record<string, unknown> {
 }
 
 export function useSummaryRefresh(scope: string | null) {
-  const key = scope ? `koed:summary-refresh:${scope}` : null;
+  const key =
+    summaryAutoRefreshEnabled && scope ? `koed:summary-refresh:${scope}` : null;
   const [record, setRecord] = useState<{
     key: string;
     value: { conversation: number };

@@ -292,8 +292,9 @@ Conversation rows share the sidebar Conversation actions. Each **Summary**
 heading is followed by Refresh and a status showing **Up to date** or the count
 of new eligible evidence items.
 Refresh becomes available when Koed finds new eligible evidence or the
-configured Memory Model has changed since the last summary. The cog opens
-**Settings → Summaries** for cadence, ingredients, prompt, and model details.
+configured Memory Model has changed since the last summary. Summary generation
+is manual. The cog opens **Settings → Summaries** for ingredients, prompt, and
+model details.
 The Kin popup shows the same saved Conversation summary alongside the last
 captured request and reply. The popup refreshes on demand and uses the same
 evidence and model checks. The settings cog opens **Settings → Summaries**.

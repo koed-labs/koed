@@ -22,6 +22,7 @@ import type { DesktopApi } from "../../../types.js";
 import { assignmentFrom } from "../../views/preferences/local-ai-client-settings-helpers.js";
 import { clients } from "../onboarding/model.js";
 import { Group, Row } from "../settings-controls.js";
+import { summaryAutoRefreshEnabled } from "../summary-features.js";
 import {
   defaultSummaryRefresh,
   summaryRefreshIntervals,
@@ -92,46 +93,48 @@ export function SummarySettings({
   return (
     <div ref={portal}>
       <Group title="Summary generation">
-        <Row
-          title="Auto-refresh"
-          description="Checks the open Conversation or Project and its recent expanded rows for newer evidence."
-        >
-          <Select
-            items={cadenceOptions}
-            value={String(
-              (refresh?.value ?? defaultSummaryRefresh).conversation
-            )}
-            disabled={!refresh?.update}
-            onValueChange={(next) => {
-              if (next === null) return;
-              try {
-                refresh?.update?.(Number(next));
-                setError(undefined);
-              } catch {
-                setError("Could not save the auto-refresh cadence.");
-              }
-            }}
+        {summaryAutoRefreshEnabled && (
+          <Row
+            title="Auto-refresh"
+            description="Checks the open Conversation or Project and its recent expanded rows for newer evidence."
           >
-            <SelectTrigger
-              size="sm"
-              className="v1-summary-cadence"
-              aria-label="Summaries auto-refresh"
+            <Select
+              items={cadenceOptions}
+              value={String(
+                (refresh?.value ?? defaultSummaryRefresh).conversation
+              )}
+              disabled={!refresh?.update}
+              onValueChange={(next) => {
+                if (next === null) return;
+                try {
+                  refresh?.update?.(Number(next));
+                  setError(undefined);
+                } catch {
+                  setError("Could not save the auto-refresh cadence.");
+                }
+              }}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup
-              portalContainer={portal}
-              align="end"
-              alignItemWithTrigger={false}
-            >
-              {cadenceOptions.map(({ value, label }) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </Row>
+              <SelectTrigger
+                size="sm"
+                className="v1-summary-cadence"
+                aria-label="Summaries auto-refresh"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup
+                portalContainer={portal}
+                align="end"
+                alignItemWithTrigger={false}
+              >
+                {cadenceOptions.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </Row>
+        )}
         <Row title="Memory Model" description={modelDetail}>
           <Button
             variant="ghost"

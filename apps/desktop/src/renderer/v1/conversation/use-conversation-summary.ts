@@ -8,6 +8,7 @@ import type {
   PageSummaryBridge,
   ReadPageSummaryBatch
 } from "../../../ipc/floating-kin-protocol.js";
+import { summaryAutoRefreshEnabled } from "../summary-features.js";
 import { createSummaryChecks } from "./summary-checks.js";
 
 type SummaryProblem = Exclude<FloatingKinSummary["status"], "answered">;
@@ -213,7 +214,7 @@ export function useConversationSummary(
         load: () => resource.load(id),
         read: (load) => resource.read(id, load),
         afterRead: () => {
-          if (!document.hidden && autoRefresh)
+          if (summaryAutoRefreshEnabled && !document.hidden && autoRefresh)
             void resource.refresh(id, cadence);
         }
       },

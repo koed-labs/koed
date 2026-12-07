@@ -282,7 +282,7 @@ describe("V1App launch integration", () => {
     const summaryId = uuid(80);
     const questionId = uuid(81);
     const cadenceKey = `koed:summary-refresh:${scopeKey}`;
-    localStorage.setItem(cadenceKey, JSON.stringify({ conversation: 0 }));
+    localStorage.setItem(cadenceKey, JSON.stringify({ conversation: 1 }));
     const generatedSummary = {
       status: "answered" as const,
       captured: "Keep both Anchor membership reasons.",
@@ -318,6 +318,7 @@ describe("V1App launch integration", () => {
       kind: "memory_event" as const,
       occurredAt: now
     };
+    const refreshProjectSummary = vi.fn();
     const readProjectSummary = vi.fn(async () => ({
       summary: {
         ...generatedSummary,
@@ -359,7 +360,10 @@ describe("V1App launch integration", () => {
       value: {
         kin: {
           conversationSummary: { read: readSummary, refresh: refreshSummary },
-          projectSummary: { read: readProjectSummary, refresh: vi.fn() },
+          projectSummary: {
+            read: readProjectSummary,
+            refresh: refreshProjectSummary
+          },
           onPresentation: () => () => undefined,
           onOpenAiModels: () => () => undefined,
           onOpenConversation: () => () => undefined,
@@ -493,6 +497,7 @@ describe("V1App launch integration", () => {
         )!
         .click()
     );
+    expect(refreshProjectSummary).not.toHaveBeenCalled();
     const projectSummary = container.querySelector<HTMLElement>(
       ".v1-conversation-summary.is-project"
     )!;

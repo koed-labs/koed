@@ -36,8 +36,7 @@ export const sections = {
   summaries: {
     label: "Summaries",
     icon: Layers3,
-    description:
-      "Choose an auto-refresh cadence and see how Koed summarizes Projects and Conversations."
+    description: "See how Koed summarizes Projects and Conversations."
   },
   services: {
     label: "Services",

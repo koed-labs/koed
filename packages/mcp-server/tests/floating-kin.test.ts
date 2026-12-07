@@ -715,7 +715,7 @@ it.each([
   ],
   [{ localChange: "legacy snapshot" }, "client_unavailable", 0],
   [{ empty: true }, "no_evidence", 0],
-  [{ revoke: true }, "unavailable", 1]
+  [{ revoke: true }, "unavailable", 0]
 ] as const)("fails closed for %j", async (options, status, attempts) => {
   const { request, run } = await fixture(options);
   expect(await (await request("summary", input)).json()).toEqual({ status });
@@ -831,7 +831,7 @@ it.each([
   "requires current eligibility for all saved Conversation evidence on %s",
   async (operation, expected) => {
     const uncited = { ...item, id: sessionId, text: "Other admitted context" };
-    const { request, setReopenedItems } = await fixture({
+    const { request, run, setReopenedItems } = await fixture({
       items: [item, uncited]
     });
     const saved = await request("summary/conversation/refresh", { sessionId });
@@ -846,6 +846,7 @@ it.each([
       sessionId
     });
     expect(await result.json()).toMatchObject(expected);
+    expect(run).toHaveBeenCalledTimes(1);
   }
 );
 
@@ -1449,6 +1450,23 @@ it("rejects a summary when uncited evidence changes before revalidation", async 
     revisedItems: [item, { ...uncited, text: "corrected" }]
   });
   expect(await (await request("summary", input)).json()).toEqual({
+    status: "unavailable"
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("withholds the answer if an uncited input changes during synthesis", async () => {
+  const uncited = { ...item, id: sessionId, text: "before correction" };
+  const { request, run, setReopenedItems } = await fixture({
+    items: [item, uncited]
+  });
+  run.mockImplementationOnce(async () => {
+    setReopenedItems([item, { ...uncited, text: "corrected" }]);
+    return { text: JSON.stringify(generated), model: "effective-model" };
+  });
+  expect(
+    await (await request("summary/conversation/refresh", { sessionId })).json()
+  ).toEqual({
     status: "unavailable"
   });
   expect(run).toHaveBeenCalledOnce();

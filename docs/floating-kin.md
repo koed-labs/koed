@@ -117,7 +117,12 @@ model, and reasoning effort when available.
    Approval Activity, hidden reasoning, and generic raw
    records are not passed to the synthesis AI Client. The API does not do LLM
    synthesis.
-4. The runtime passes the evidence as data to a short, separate synthesis task
+4. Before sending a prompt, the runtime rechecks every proposed evidence item
+   by exact ID and content, including items the answer might never cite. For
+   Project pages it also verifies the Project name and local Anchor context
+   again. If verification fails, the runtime withholds the prompt.
+
+   The runtime passes the evidence as data to a short, separate synthesis task
    using the explicit Memory Answer assignment. The selected AI Client can
    differ from the AI Client shown in the captured activity. Codex, Pi and
    Antigravity CLI can synthesize; there is no fallback. The assignment needs a current capability
@@ -151,7 +156,7 @@ model, and reasoning effort when available.
    The Local AI Runtime logs a reason code without logging the provider's raw
    output. Synthesis uses the assigned AI Client subscription and may incur usage.
 
-5. The runtime validates citations and rechecks every admitted evidence item by
+5. The runtime validates citations and again checks every admitted evidence item by
    ID, including uncited items. Newer capture does not displace items from this
    check. An item that seals during synthesis must still match its eligible
    sealed source; ambiguous lineage, changed content, or revoked access causes
@@ -178,10 +183,11 @@ batches, rechecking rows that return to view and backing off when throttled.
 Each batch shares the owner and Memory Model checks, not evidence validation.
 If an evidence read is throttled, verified siblings can still update. Desktop
 retry batches get smaller and omit unverified summaries.
-Automatic refresh requires newer evidence. If the Memory Model finds no
+Desktop only generates summaries on demand. If the Memory Model finds no
 supported overview or priorities for a named Project, Desktop remembers that
-successful result rather than retrying with the same evidence. A manual refresh can also apply a changed AI Client, model, or
-reasoning effort to the same evidence. Refresh uses the newest eligible
+successful result rather than retrying with the same evidence. A manual
+refresh can also apply a changed AI Client, model, or reasoning effort to the
+same evidence. Refresh uses the newest eligible
 evidence and a two-bullet task prompt. The runtime returns the current
 verified summary when both the evidence and model assignment are unchanged
 and admits only one refresh at a time per Conversation or Project.

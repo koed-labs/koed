@@ -109,7 +109,7 @@ describe("V1Settings", () => {
     expect(accountApi.getState).not.toHaveBeenCalled();
     expect(accountApi.onStateChanged).not.toHaveBeenCalled();
   });
-  it("shows the shared summary cadence and collapsed Project and Conversation details", async () => {
+  it("keeps summary generation manual and shows collapsed Project and Conversation details", async () => {
     const api = {
       ...memoryModelFixture(() => ["codex"]),
       set: vi.fn(),
@@ -124,22 +124,26 @@ describe("V1Settings", () => {
     function SettingsWithSummaryCadence() {
       const summaryRefresh = useSummaryRefresh(scope);
       return (
-        <V1Settings
-          initialTab="summaries"
-          statusStore={statusStore}
-          themeStore={themeStore}
-          onClose={() => {}}
-          summaryRefresh={summaryRefresh}
-          localAiClients={api}
-        />
+        <>
+          <output aria-label="Effective summary cadence">
+            {summaryRefresh.value.conversation}
+          </output>
+          <V1Settings
+            initialTab="summaries"
+            statusStore={statusStore}
+            themeStore={themeStore}
+            onClose={() => {}}
+            summaryRefresh={summaryRefresh}
+            localAiClients={api}
+          />
+        </>
       );
     }
     try {
       await render("summaries");
       expect(
         container.querySelector('[aria-label="Summaries auto-refresh"]')
-          ?.textContent
-      ).toContain("Every 15 minutes");
+      ).toBeNull();
 
       await act(async () => root.render(<SettingsWithSummaryCadence />));
       const panel = container.querySelector('[role="tabpanel"]')!;
@@ -177,26 +181,15 @@ describe("V1Settings", () => {
         `${model!.reasoning_effort} reasoning effort`
       );
 
-      const cadence = panel.querySelector<HTMLButtonElement>(
-        '[aria-label="Summaries auto-refresh"]'
-      )!;
-      expect(cadence.textContent).toContain("Every 5 minutes");
-      await act(async () =>
-        cadence.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "ArrowDown",
-            bubbles: true
-          })
-        )
-      );
-      const off = [
-        ...container.querySelectorAll<HTMLElement>('[role="option"]')
-      ].find((option) => option.textContent === "Off");
-      expect(off).toBeDefined();
-      await act(async () => off!.click());
-      expect(cadence.textContent).toContain("Off");
+      expect(
+        panel.querySelector('[aria-label="Summaries auto-refresh"]')
+      ).toBeNull();
+      expect(
+        container.querySelector('[aria-label="Effective summary cadence"]')
+          ?.textContent
+      ).toBe("0");
       expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({
-        conversation: 0,
+        conversation: 5,
         project: 60
       });
 
