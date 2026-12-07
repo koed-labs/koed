@@ -601,14 +601,19 @@ it("unrolls only the selected roll and previews a released Conversation in its e
   expect(rolls).toHaveLength(3);
   expect(map.querySelector('[aria-label="Reading a coin"]')).toBeNull();
   await act(async () => rolls[0]!.click());
+  const footer = map.querySelector(".v1-project-roll-preview")!;
+  expect(map.querySelector(".v1-project-inspector")).toBeNull();
+  expect(footer.querySelector("strong")?.textContent).toBe(
+    `${released.coins.length} Conversations`
+  );
+  expect(footer.textContent).toMatch(/Last active Oct.*Nov/);
   expect(
-    map.querySelector(".v1-project-card-description")?.textContent
-  ).toMatch(/^Last active Oct.*Nov/);
-  const unroll = map.querySelector<HTMLButtonElement>(
-    ".v1-project-inspector button"
-  )!;
+    footer.querySelector(".v1-project-roll-sprite")?.firstElementChild
+  ).toBeTruthy();
+  const unroll = footer.querySelector<HTMLButtonElement>("button")!;
   expect(unroll.textContent).toBe("Unroll coins");
   await act(async () => unroll.click());
+  expect(footer.isConnected).toBe(false);
   expect(rolls[0]!.isConnected).toBe(false);
   expect(rolls[1]!.isConnected).toBe(true);
   expect(rolls[2]!.isConnected).toBe(true);

@@ -124,6 +124,12 @@ const rollDate = new Intl.DateTimeFormat(undefined, {
 });
 const rollLabel = (roll: FloorRoll) =>
   roll.kind === "ingot" ? "Ingot" : "Roll";
+const rollLook = (roll: FloorRoll): CoinLook => ({
+  client: null,
+  turns: 0,
+  age: "aged",
+  count: roll.coins.length
+});
 const rollRegion = (roll: FloorRoll): FloorRegion =>
   roll.magnetId === null
     ? { kind: "kin" }
@@ -232,11 +238,18 @@ export function ProjectAnchorMap({
       layoutFloor(stage, width, {
         preview: previewId,
         labelWidth: (id) => {
-          const magnet = stage.clusters.find((c) => c.magnet.id === id)?.magnet;
+          const cluster = stage.clusters.find((c) => c.magnet.id === id);
+          const magnet = cluster?.magnet;
           // About the label's rendered width: its name in a monospace face
           // beside an icon, or its count line.
           return magnet
-            ? Math.min(260, Math.max(shortLabel(magnet).length * 7.3 + 42, 150))
+            ? Math.min(
+                260,
+                Math.max(
+                  shortLabel(magnet).length * 7.3 + 42,
+                  cluster?.rolls.length ? 215 : 150
+                )
+              )
             : 160;
         }
       }),
@@ -564,7 +577,7 @@ export function ProjectAnchorMap({
                 detail={
                   previewId === magnet.id
                     ? "Removal preview"
-                    : `${kindLabel(magnet)} · ${reach}${rolled ? `, ${rolled} rolled up` : ""}`
+                    : `${plural(reach, "Conversation")}${rolled ? ` · ${rolled} rolled up` : ""}`
                 }
                 selected={selectedMagnet?.id === magnet.id}
                 label={`${kindLabel(magnet)} ${magnet.label}, ${plural(reach, "Conversation")}`}
@@ -580,10 +593,7 @@ export function ProjectAnchorMap({
             const moved = rested.get(id);
             const title = `${rollLabel(roll)} of ${plural(roll.coins.length, "Conversation")}`;
             const look: CoinLook = {
-              client: null,
-              turns: 0,
-              age: "aged",
-              count: roll.coins.length,
+              ...rollLook(roll),
               ...(roll.magnetId !== null &&
                 roll.magnetId === previewId && {
                   membership: "outside" as const
@@ -680,9 +690,13 @@ export function ProjectAnchorMap({
           <ul className="v1-project-coin-preview">
             {renderConversationPreview(selectedRow)}
           </ul>
+        ) : selectedRoll ? (
+          <RollDetails
+            roll={selectedRoll}
+            onUnroll={() => unroll(selectedRoll)}
+          />
         ) : (
           (selectedCoin ||
-            selectedRoll ||
             selectedMagnet ||
             kinSelected ||
             !stage.clusters.length) && (
@@ -692,11 +706,6 @@ export function ProjectAnchorMap({
                   eyebrow="Conversation"
                   title={selectedCoin.title}
                   description="Conversation details unavailable"
-                />
-              ) : selectedRoll ? (
-                <RollDetails
-                  roll={selectedRoll}
-                  onUnroll={() => unroll(selectedRoll)}
                 />
               ) : selectedMagnet ? (
                 <AnchorDetails
@@ -981,16 +990,18 @@ function RollDetails({
     ? rollDate.formatRange(Math.min(...dates), Math.max(...dates))
     : null;
   return (
-    <PanelHead
-      eyebrow={rollLabel(roll)}
-      title={plural(roll.coins.length, "Conversation")}
-      description={range ? `Last active ${range}` : undefined}
-      aside={
-        <Button size="sm" onClick={onUnroll}>
-          Unroll coins
-        </Button>
-      }
-    />
+    <div className="v1-project-roll-preview">
+      <span className="v1-project-roll-sprite" aria-hidden="true">
+        <CoinFace look={rollLook(roll)} vectorSize={24} />
+      </span>
+      <div className="v1-project-roll-info">
+        <strong>{plural(roll.coins.length, "Conversation")}</strong>
+        {range && <span>Last active {range}</span>}
+      </div>
+      <Button size="sm" variant="outline" onClick={onUnroll}>
+        Unroll coins
+      </Button>
+    </div>
   );
 }
 
