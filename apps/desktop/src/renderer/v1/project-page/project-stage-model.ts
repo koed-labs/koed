@@ -40,7 +40,11 @@ export type StageCoin = {
 };
 
 /** Older coins packed together at the back of a large cluster. */
-export type CoinRoll = { kind: "roll" | "ingot"; coins: StageCoin[] };
+export type CoinRoll = {
+  id: string;
+  kind: "roll" | "ingot";
+  coins: StageCoin[];
+};
 
 export type StageCluster = {
   magnet: StageMagnet;
@@ -158,6 +162,16 @@ function stageConversations(project: DesktopProject): CapturedConversation[] {
   );
 }
 
+export function countDirectConversations(project: DesktopProject): number {
+  // Settings groups Conversations matched by an Anchor under that Anchor,
+  // even when the User also chose to keep them directly.
+  return stageConversations(project).filter(
+    ({ membershipReasons }) =>
+      membershipReasons?.length &&
+      membershipReasons.every((reason) => reason.kind === "session")
+  ).length;
+}
+
 /** Past the loose limit, the oldest coins pack into ingots, then rolls, so a
  * large cluster stays a small pile. The last roll may be short; a remainder
  * too small for a roll stays loose. */
@@ -175,11 +189,19 @@ export function compressCluster(coins: readonly StageCoin[]): {
   const rolls: CoinRoll[] = [];
   let at = 0;
   while (packed.length - at >= INGOT_SIZE) {
-    rolls.push({ kind: "ingot", coins: packed.slice(at, at + INGOT_SIZE) });
+    rolls.push({
+      id: packed[at]!.sessionId,
+      kind: "ingot",
+      coins: packed.slice(at, at + INGOT_SIZE)
+    });
     at += INGOT_SIZE;
   }
   while (at < packed.length) {
-    rolls.push({ kind: "roll", coins: packed.slice(at, at + ROLL_SIZE) });
+    rolls.push({
+      id: packed[at]!.sessionId,
+      kind: "roll",
+      coins: packed.slice(at, at + ROLL_SIZE)
+    });
     at += ROLL_SIZE;
   }
   return { coins: loose, rolls };
@@ -187,7 +209,8 @@ export function compressCluster(coins: readonly StageCoin[]): {
 
 export function buildProjectStage(
   project: DesktopProject,
-  now = new Date()
+  now = new Date(),
+  unrolled: ReadonlySet<string> = new Set()
 ): ProjectStage {
   const magnets = stageMagnets(project);
   const byId = new Map(magnets.map((m) => [m.id, m]));
@@ -231,9 +254,20 @@ export function buildProjectStage(
   }
   const clusters = magnets.map((magnet) => {
     const here = resting.get(magnet.id)!;
+    const { coins, rolls } = compressCluster(here);
+    // Group first so unrolling one batch does not repack the others.
+    const remaining = rolls.flatMap((roll) => {
+      const packed = roll.coins.filter((coin) => {
+        if (!unrolled.has(coin.sessionId)) return true;
+        coins.push(coin);
+        return false;
+      });
+      return packed.length ? [{ ...roll, coins: packed }] : [];
+    });
     return {
       magnet,
-      ...compressCluster(here),
+      coins,
+      rolls: remaining,
       reachedElsewhere: reached.get(magnet.id)! - here.length
     };
   });

@@ -257,7 +257,6 @@ function ConversationSurface(props: ModelProps) {
             data-has-rows={rows.length > 0 || undefined}
           >
             <h2 className="sr-only">Conversation timeline</h2>
-            <span className="v1-conversation-timeline-order">Newest first</span>
             <ConversationRecallStatus
               variant="timeline"
               recall={

@@ -298,9 +298,7 @@ describe("conversation inspector presentation", () => {
     expect(heading?.querySelector("h2.sr-only")?.textContent).toBe(
       "Conversation timeline"
     );
-    expect(
-      heading?.querySelector(".v1-conversation-timeline-order")?.textContent
-    ).toBe("Newest first");
+    expect(heading?.textContent).not.toContain("Newest first");
     expect(container.textContent).not.toContain("Memory Events");
     expect(container.textContent).not.toContain("LCM Summaries");
     expect(container.textContent).not.toContain("Evidence text");

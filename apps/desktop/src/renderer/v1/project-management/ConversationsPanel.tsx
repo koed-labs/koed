@@ -501,7 +501,7 @@ export function ConversationsPanel({
 }: {
   homeTour?: HomeSidebarTourState;
   draft: ProjectSettingsDraft;
-  anchorId?: string;
+  anchorId?: string | null;
   busy: boolean;
   query: string;
   onQuery: (query: string) => void;
@@ -519,9 +519,13 @@ export function ConversationsPanel({
   /** Stage adding or removing a Folder or Git Anchor rule. */
   onRule: (sourceId: string, selected: boolean) => void;
 }) {
-  const anchorGroup = anchorId
-    ? draft.sources.find(({ inclusionId }) => inclusionId === anchorId)?.id
-    : undefined;
+  // A direct membership has no Anchor ID. An omitted target leaves all groups closed.
+  const anchorGroup =
+    anchorId === null
+      ? "direct"
+      : anchorId
+        ? draft.sources.find(({ inclusionId }) => inclusionId === anchorId)?.id
+        : undefined;
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(
     () => new Set(anchorGroup ? [anchorGroup] : [])
   );

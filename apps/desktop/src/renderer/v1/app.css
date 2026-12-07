@@ -34,8 +34,9 @@ body {
 }
 .v1-detail-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: clamp(8px, 2cqi, 0.9rem);
+  min-block-size: 68px;
 }
 .v1-detail-title {
   flex: 1;
@@ -49,10 +50,18 @@ body {
   align-self: stretch;
   contain: size;
 }
-.v1-detail-header
-  > :is(.v1-project-actions-trigger, .v1-conversation-header-actions) {
-  margin-block-start: calc(var(--v1-detail-title-line) / 2);
-  translate: 0 -50%;
+.v1-detail-context {
+  margin-block-start: var(--v1-detail-gap);
+  border: 1px solid var(--v1-border);
+  border-radius: 0.875rem;
+  background: var(--v1-rail);
+}
+.v1-detail-context-row {
+  padding: 0.55rem 0.75rem;
+}
+.v1-detail-context .v1-pm-tags {
+  min-inline-size: 0;
+  margin-block-start: 0;
 }
 .v1-conversation-intro {
   flex: none;

@@ -94,7 +94,7 @@ export function ProjectSettingsDialog({
   inventoryPending?: boolean;
   projectId: string;
   page?: ProjectSettingsPage;
-  anchorId?: string;
+  anchorId?: string | null;
   opener?: HTMLElement | undefined;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };

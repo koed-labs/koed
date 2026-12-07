@@ -306,7 +306,8 @@ function ShellContent(
           route={props.route}
           onSelect={(route) => {
             setOpenMobile(false);
-            props.onSelect(route);
+            if (route.kind === "home") props.onHome();
+            else props.onSelect(route);
           }}
           searchRef={searchRef}
           loading={props.loading}

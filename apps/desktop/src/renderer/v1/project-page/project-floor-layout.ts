@@ -31,10 +31,10 @@ export type FloorCoin = {
   preview?: "snap" | "kin" | "leave";
 };
 export type FloorRoll = {
+  id: string;
   magnetId: string;
-  index: number;
   kind: "roll" | "ingot";
-  count: number;
+  coins: readonly StageCoin[];
   x: number;
   y: number;
 };
@@ -288,10 +288,10 @@ export function layoutFloor(
     const across = Math.max(1, Math.floor((area.rx * 0.75) / ROLL_STEP));
     cluster.rolls.forEach((roll, index) =>
       rolls.push({
+        id: `roll:${cluster.magnet.id}:${roll.id}`,
         magnetId: cluster.magnet.id,
-        index,
         kind: roll.kind,
-        count: roll.coins.length,
+        coins: roll.coins,
         x: Math.round(area.cx + area.rx * 0.12 + (index % across) * ROLL_STEP),
         y: Math.round(area.cy - area.ry * 0.5 + Math.floor(index / across) * 14)
       })

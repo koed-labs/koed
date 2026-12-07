@@ -673,12 +673,53 @@ describe("Project sidebar interactions", () => {
         .querySelectorAll(".v1-nav-conversation")
     ).toHaveLength(2);
 
-    await act(async () => heading("Projects").click());
+    await act(async () => button("Collapse Projects").click());
     expect(section("Projects")).toEqual([]);
     expect(section("Anchors")).toHaveLength(3);
     await act(async () => heading("Anchors").click());
     expect(section("Anchors")).toEqual([]);
     expect(button("Collapse all Projects")).toBeNull();
+  });
+
+  it("opens the Kin overview from Projects without toggling the list", async () => {
+    const named = {
+      ...projectWithConversations("named", "Koed", 1),
+      managed: true
+    };
+    await act(async () => root.render(<Harness data={[named]} />));
+    const route = () =>
+      JSON.parse(
+        container.querySelector('[data-testid="route"]')!.textContent!
+      );
+    const heading = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-projects-home"
+    )!;
+    expect(heading.textContent).toBe("Projects");
+    expect(heading.getAttribute("data-slot")).toBe("sidebar-menu-button");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(".v1-nav-project-link")!
+        .click()
+    );
+    expect(route().kind).toBe("project");
+    expect(heading.hasAttribute("aria-current")).toBe(false);
+    await act(async () => heading.click());
+    expect(route().kind).toBe("home");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    expect(button("Collapse Projects").getAttribute("aria-expanded")).toBe(
+      "true"
+    );
+    await act(async () => button("Go back").click());
+    await act(async () => button("Collapse Projects").click());
+    expect(route().kind).toBe("project");
+    expect(heading.hasAttribute("aria-current")).toBe(false);
+    await act(async () => heading.click());
+    expect(route().kind).toBe("home");
+    expect(heading.getAttribute("aria-current")).toBe("page");
+    expect(button("Expand Projects").getAttribute("aria-expanded")).toBe(
+      "false"
+    );
   });
 
   it("starts with Anchors collapsed and loads more Projects and Anchors as they scroll", async () => {

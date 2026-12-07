@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode
+} from "react";
 
 type Point = { x: number; y: number };
 type Flight = Point & { z: number; angle: number; mode: "held" | "flying" };
 export type CoinPose = { airborne: boolean; angle: number };
+export type CoinLaunch = { origin: Point; vx: number; vy: number; vz: number };
 
 /** How a thing moves when thrown, with the same gravity, bounce and floor
  * friction as Home's coins. A coin is light: it follows the hand, flies and
@@ -100,6 +108,7 @@ export function restingSpot(
  * own area, near where it was thrown.
  */
 export function ThrowableCoin({
+  id,
   spot,
   home,
   contains,
@@ -112,10 +121,12 @@ export function ThrowableCoin({
   dim,
   selected = false,
   preview,
+  launch,
   onSelect,
   onRest,
   onAway
 }: {
+  id?: string;
   /** Where it lies now. */
   spot: Point;
   /** Its own place in its area, the way back in if a throw goes wide. */
@@ -135,6 +146,7 @@ export function ThrowableCoin({
   dim: boolean;
   selected?: boolean;
   preview?: string | undefined;
+  launch?: CoinLaunch | undefined;
   onSelect?: () => void;
   /** Where it came to rest after a throw. */
   onRest: (x: number, y: number) => void;
@@ -186,14 +198,14 @@ export function ThrowableCoin({
       : { x: spot.x, y: spot.y };
   };
 
-  const rest = (x: number, y: number) => {
+  const rest = (x: number, y: number, remember = true) => {
     cancelAnimationFrame(frame.current);
     setFlight(null);
     latest.current.onAway(false);
-    latest.current.onRest(Math.round(x), Math.round(y));
+    if (remember) latest.current.onRest(Math.round(x), Math.round(y));
   };
 
-  const fly = () => {
+  const fly = (settleAtHome = false) => {
     const started = performance.now();
     let last = started;
     // Set while it hops back into its area from outside.
@@ -213,6 +225,10 @@ export function ThrowableCoin({
         c.x = Math.max(12, Math.min(size.width - 12, c.x));
         c.vx = -c.vx * WALL_BOUNCE;
       }
+      if (c.y < 16 || c.y > size.height - 12) {
+        c.y = Math.max(16, Math.min(size.height - 12, c.y));
+        c.vy = -c.vy * WALL_BOUNCE;
+      }
       const ceiling = c.y - 16;
       if (c.z > ceiling) {
         c.z = ceiling;
@@ -221,6 +237,7 @@ export function ThrowableCoin({
       if (c.z <= 0) {
         c.z = 0;
         if (hopping) {
+          if (settleAtHome) return rest(home.x, home.y, false);
           // Back in its area: it stops going sideways where it lands.
           hopping = false;
           c.vx = c.vy = 0;
@@ -229,6 +246,7 @@ export function ThrowableCoin({
           // Each bounce keeps less energy and slows the spin.
           c.vz = -c.vz * feel.bounce;
           c.vx *= 0.8;
+          c.vy *= 0.8;
           c.spin *= 0.6;
         } else {
           // Sliding: friction slows it and the spin dies away.
@@ -238,10 +256,12 @@ export function ThrowableCoin({
           c.vy *= keep;
           c.spin *= keep;
           if (Math.hypot(c.vx, c.vy) < STOP_SPEED) {
-            if (contains(c.x, c.y)) return rest(c.x, c.y);
+            if (!settleAtHome && contains(c.x, c.y)) return rest(c.x, c.y);
             // Stopped outside its area: it hops back in, landing just
             // inside the edge, under the same gravity.
-            const to = restingSpot({ x: c.x, y: c.y }, home, contains);
+            const to = settleAtHome
+              ? home
+              : restingSpot({ x: c.x, y: c.y }, home, contains);
             const distance = Math.hypot(to.x - c.x, to.y - c.y);
             const time = Math.min(0.7, 0.3 + distance / 1600);
             c.vx = (to.x - c.x) / time;
@@ -253,6 +273,7 @@ export function ThrowableCoin({
         }
       }
       if (now - started > MAX_FLIGHT_MS) {
+        if (settleAtHome) return rest(home.x, home.y, false);
         const to = restingSpot({ x: c.x, y: c.y }, home, contains);
         return rest(to.x, to.y);
       }
@@ -268,6 +289,25 @@ export function ThrowableCoin({
     };
     frame.current = requestAnimationFrame(step);
   };
+
+  const launchCoin = useEffectEvent(({ origin, vx, vy, vz }: CoinLaunch) => {
+    Object.assign(body.current, {
+      ...origin,
+      z: 0,
+      angle: 0,
+      vx,
+      vy,
+      vz,
+      spin: vx * feel.spin
+    });
+    setFlight({ ...origin, z: 0, angle: 0, mode: "flying" });
+    fly(true);
+  });
+  useLayoutEffect(() => {
+    if (!launch || reducedMotion()) return;
+    launchCoin(launch);
+    return () => cancelAnimationFrame(frame.current);
+  }, [launch]);
 
   // Anything that ends a drag (the button coming up anywhere, the browser
   // cancelling it, or the pointer capture being taken away by a re-render)
@@ -332,6 +372,7 @@ export function ThrowableCoin({
         />
       )}
       <Element
+        id={id}
         ref={ref as never}
         {...(onSelect
           ? { type: "button", "aria-label": label, "aria-pressed": selected }

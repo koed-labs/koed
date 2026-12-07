@@ -350,7 +350,7 @@ function settingsScreen(
   };
 }
 
-it("opens the exact Git or Folder Anchor in Project settings from its chip", async () => {
+it("opens the matching Git, Folder or direct group in Project settings from its chip", async () => {
   const f = createProjectManagementValidationApi();
   const projectId = validationId(2);
   const entry = f.projects.get(projectId)!;
@@ -370,6 +370,15 @@ it("opens the exact Git or Folder Anchor in Project settings from its chip", asy
     (candidate) => candidate.target.kind === "folder"
   )!;
   rule.folderContext = folder;
+  // This Conversation also matches the Git Anchor and stays in its group.
+  entry.direct.set(validationId(100), {
+    id: validationId(503),
+    revision: validationId(504)
+  });
+  entry.direct.set(validationId(108), {
+    id: validationId(501),
+    revision: validationId(502)
+  });
   const projects = mergeProjectSources(f.inventory(), []);
   const project = projects.find(({ id }) => id === projectId)!;
   const store = new PersonalMemoryStore(f.api);
@@ -422,6 +431,16 @@ it("opens the exact Git or Folder Anchor in Project settings from its chip", asy
     await act(async () => close()!.click());
     await act(async () => folderChip.click());
     expect(activeToggle()?.textContent).toContain("/code/koed-voice");
+    expect(document.activeElement).toBe(activeToggle());
+    expect(
+      document.querySelectorAll('.v1-pm-group-toggle[aria-expanded="true"]')
+    ).toHaveLength(1);
+    await act(async () => close()!.click());
+    const directChip = host.querySelector<HTMLButtonElement>(
+      'button[title="1 Conversation added directly"]'
+    )!;
+    await act(async () => directChip.click());
+    expect(activeToggle()?.textContent).toContain("Added directly");
     expect(document.activeElement).toBe(activeToggle());
     expect(
       document.querySelectorAll('.v1-pm-group-toggle[aria-expanded="true"]')

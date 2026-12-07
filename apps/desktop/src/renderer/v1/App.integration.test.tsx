@@ -333,6 +333,13 @@ describe("V1App launch integration", () => {
       threads: [
         {
           ...externalProject.threads[0]!,
+          membershipReasons: [
+            {
+              kind: "session" as const,
+              inclusionId: uuid(66),
+              revisionId: uuid(67)
+            }
+          ],
           latestAt: now,
           sourceAiClient: "pi" as const,
           eventCount: 150
@@ -443,7 +450,7 @@ describe("V1App launch integration", () => {
         (item) => item.textContent?.trim() === label
       );
     const conversationSettings = container.querySelector<HTMLButtonElement>(
-      '.v1-project-page-title button[aria-label="Project Conversation settings"]'
+      '.v1-project-anchors button[title="1 Conversation added directly"]'
     )!;
     await act(async () => conversationSettings.click());
     expect(document.querySelector(".v1-pm-page-heading h2")?.textContent).toBe(
@@ -538,8 +545,10 @@ describe("V1App launch integration", () => {
     expect(
       heading?.querySelector('[role="img"][aria-label="Pi"] svg')
     ).not.toBeNull();
+    const contextStrip = heading?.nextElementSibling;
+    expect(contextStrip?.classList.contains("v1-detail-context")).toBe(true);
     expect(
-      heading?.querySelector('h1 + [aria-label="Conversation tags"]')
+      contextStrip?.querySelector('[aria-label="Conversation tags"]')
         ?.textContent
     ).toContain(project.name);
     const conversationMenu =

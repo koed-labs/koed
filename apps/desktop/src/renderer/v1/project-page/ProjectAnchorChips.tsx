@@ -1,26 +1,32 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { Badge } from "@koed-labs/ui";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import { AnchorChip } from "../project-management/AnchorChip.js";
-import { stageMagnets } from "./project-stage-model.js";
+import {
+  countDirectConversations,
+  stageMagnets
+} from "./project-stage-model.js";
 
 export function ProjectAnchorChips({
   project,
   onOpen,
-  disclosure,
-  children
+  disclosure
 }: {
   project: DesktopProject;
-  onOpen?: (anchorId: string, opener: HTMLElement) => void;
+  onOpen?: (anchorId: string | null, opener: HTMLElement) => void;
   disclosure?: ReactNode;
-  children?: ReactNode;
 }) {
   const anchors = stageMagnets(project);
-  if (!anchors.length && !disclosure && !children) return null;
+  const directCount = useMemo(
+    () => countDirectConversations(project),
+    [project]
+  );
+  if (!anchors.length && !directCount && !disclosure) return null;
 
   return (
     <div
-      className="v1-project-anchor-controls"
-      aria-label="Project Anchors"
+      className="v1-detail-context-row v1-project-anchor-controls"
+      aria-label="Anchor controls"
       role="group"
     >
       {disclosure}
@@ -39,7 +45,17 @@ export function ProjectAnchorChips({
             onClick={(event) => onOpen?.(id, event.currentTarget)}
           />
         ))}
-        {children}
+        {directCount > 0 && (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            disabled={!onOpen}
+            onClick={(event) => onOpen?.(null, event.currentTarget)}
+            title={`${directCount} ${directCount === 1 ? "Conversation" : "Conversations"} added directly`}
+          >
+            <Badge variant="outline">+{directCount} direct</Badge>
+          </button>
+        )}
       </div>
     </div>
   );

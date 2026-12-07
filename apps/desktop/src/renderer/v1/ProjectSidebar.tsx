@@ -650,20 +650,30 @@ export function ProjectSidebar({
             open={projectsOpen || searching}
             onOpenChange={setProjectsOpen}
           >
-            <div className="v1-nav-heading v1-nav-section-heading v1-pm-project-heading">
+            <div className="v1-nav-section-heading v1-pm-project-heading">
               <Collapsible.Trigger
-                className="v1-nav-heading-toggle"
+                className="v1-nav-projects-disclosure"
+                aria-label={
+                  projectsOpen || searching
+                    ? "Collapse Projects"
+                    : "Expand Projects"
+                }
+              >
+                {projectsOpen || searching ? <ChevronDown /> : <ChevronRight />}
+              </Collapsible.Trigger>
+              <SidebarMenuButton
+                className="v1-nav-projects-home"
+                aria-current={route.kind === "home" ? "page" : undefined}
+                isActive={route.kind === "home"}
+                onClick={() => onSelect({ kind: "home" })}
                 ref={tourTarget === "projects" ? onTourAnchor : undefined}
                 data-home-tour-target="projects"
                 data-home-tour-highlight={
                   tourTarget === "projects" && tourStep !== 3 ? true : undefined
                 }
               >
-                <ChevronDown
-                  className={projectsOpen || searching ? "" : "closed"}
-                />
-                <span>Projects</span>
-              </Collapsible.Trigger>
+                Projects
+              </SidebarMenuButton>
               {management && (
                 <div>
                   <Button

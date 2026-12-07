@@ -60,7 +60,7 @@ type Modal =
       kind: "settings";
       projectId: string;
       page?: ProjectSettingsPage;
-      anchorId?: string;
+      anchorId?: string | null;
       opener?: HTMLElement | undefined;
     }
   | {
@@ -860,7 +860,11 @@ export function useProjectManagement({
       page?: ProjectSettingsPage,
       opener?: HTMLElement
     ) => open({ kind: "settings", projectId, opener, page }),
-    openAnchor: (projectId: string, anchorId: string, opener: HTMLElement) =>
+    openAnchor: (
+      projectId: string,
+      anchorId: string | null,
+      opener: HTMLElement
+    ) =>
       open({
         kind: "settings",
         projectId,

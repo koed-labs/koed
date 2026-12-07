@@ -56,8 +56,9 @@ Each Anchor expands to its Conversations like a Project. Outside search, only
 one Project or Anchor is open at a time. An open group shows five Conversations
 and a **Load More** button; the Projects and Anchors lists themselves load more
 groups as their end comes into view, including when the first page fits without
-scrolling. **Projects** and **Anchors** collapse from their headings;
-**Anchors** starts collapsed. Each scrolls on its own with its heading kept in
+scrolling. Select **Projects** to return to the Home view with the Project Kins.
+The chevron beside **Projects** expands or collapses the list. Select the
+**Anchors** heading to toggle its list, which starts collapsed. Each scrolls on its own with its heading kept in
 view. Opening a Conversation from another group keeps the same Conversation
 open. The clicked group sets the primary sidebar highlight, and other visible
 copies are marked more quietly. On macOS, the sidebar toggle sits beside the
@@ -270,18 +271,23 @@ recorded request. A Conversation with multiple recorded requests offers a
 newest-first chooser. A request appears on a row only when Koed has that
 Conversation's verified caller identity.
 
-Git Anchor and Folder chips sit below the Project title. The chevron before the
-chips opens the Anchor map above **Summary**. It starts collapsed. Select a coin
-or an Anchor on the map to inspect the Conversations associated with it.
-Select a chip to open Project settings focused on that Anchor. The **Settings** button beside the
-chips opens **Project settings → Conversations**. Under **Anchors**, choose
+The Anchors panel sits below the Project header and above **Summary**. Its top row
+shows Git Anchor and Folder chips and the count of Conversations added directly,
+when present. The chevron expands the map inside the panel. It starts collapsed. Select a coin
+to see its expanded Conversation row and select its title to open it. Select a
+roll to see when its Conversations were last active, then choose **Unroll coins**
+to scatter them into individually selectable coins. Select a released coin and
+choose **Roll up** to gather its original group. Click the floor to clear the
+selection. Selecting an Anchor on the map shows the Conversations it reaches.
+Select an Anchor chip to open its group in **Project settings → Conversations**.
+The **+1 direct** chip opens **Added directly**. Under **Anchors**, choose
 **Add Anchor** and select an available Git Anchor or Folder, then choose
 **Save changes**. **Add Anchor** appears when Koed has an eligible Anchor
 that is available to add to the Project.
 
-The Conversation page places the AI Client logo beside its title, with
-Project membership, Git Anchor, and Folder chips beneath the title when
-available. The Conversation header and Project
+The Conversation page places the AI Client logo beside its title. A strip below
+the header and above **Summary** shows Project membership, Git Anchor, and
+Folder chips when available. The Conversation header and Project
 Conversation rows share the sidebar Conversation actions. Each **Summary**
 heading is followed by Refresh and a status showing **Up to date** or the count
 of new eligible evidence items.
@@ -292,8 +298,8 @@ The Kin popup shows the same saved Conversation summary alongside the last
 captured request and reply. The popup refreshes on demand and uses the same
 evidence and model checks. The settings cog opens **Settings → Summaries**.
 
-The Conversation timeline describes which captured messages are available
-for Recall, with **Newest first** on the right. The info button appears when
+The Conversation timeline shows the newest messages first. The status on the
+right describes which captured messages are available for Recall. The info button appears when
 details are available. It opens immediately and shows counts of captured
 messages available for Recall, covered by LCM summaries, queued or processing,
 or with unknown processing status.

@@ -12,6 +12,7 @@ import type { ConversationSummaryCards } from "../conversation/use-conversation-
 import type { SidebarProject } from "../project-sidebar-model.js";
 import { SidebarPinsContext } from "../use-sidebar-pins.js";
 import { ProjectPage } from "./ProjectPage.js";
+import { buildProjectStage } from "./project-stage-model.js";
 
 vi.mock("../conversation/ConversationSummaryCard.js", () => ({
   ConversationSummaryCard: ({
@@ -476,7 +477,7 @@ it("scopes the Project summary and expandable Conversation summaries independent
   );
 });
 
-it("reveals the inline map and opens settings independently from the Project title", async () => {
+it("keeps the Anchor controls and expanded map together below the Project title", async () => {
   const onOpenAnchor = vi.fn();
   const onOpenConversationSettings = vi.fn();
   await act(async () =>
@@ -498,25 +499,29 @@ it("reveals the inline map and opens settings independently from the Project tit
       />
     )
   );
-  const subtitle = container.querySelector(
-    ".v1-project-page-title h1 + [role=group]"
-  )!;
-  const chip = subtitle.querySelector<HTMLButtonElement>(
+  const header = container.querySelector(".v1-project-page-hero")!;
+  const anchors = container.querySelector(".v1-project-anchors")!;
+  const controls = anchors.querySelector(".v1-project-anchor-controls")!;
+  const chip = controls.querySelector<HTMLButtonElement>(
     'button[title="github.com/org/koed"]'
   )!;
-  const settings = subtitle.querySelector<HTMLButtonElement>(
-    'button[aria-label="Project Conversation settings"]'
+  const direct = controls.querySelector<HTMLButtonElement>(
+    'button[title="1 Conversation added directly"]'
   )!;
-  const disclosure = subtitle.querySelector<HTMLButtonElement>(
+  const disclosure = controls.querySelector<HTMLButtonElement>(
     'button[aria-label="Show Anchor map"]'
   )!;
-  const panel = container.querySelector<HTMLElement>(".v1-project-anchor-map")!;
-  expect(subtitle.firstElementChild).toBe(disclosure);
+  const panel = anchors.querySelector<HTMLElement>(".v1-project-anchor-map")!;
+  expect(header.nextElementSibling).toBe(anchors);
+  expect(controls.firstElementChild).toBe(disclosure);
+  expect(controls.nextElementSibling).toBe(panel);
+  expect(direct.textContent).toBe("+1 direct");
+  expect(controls.textContent).not.toContain("Settings");
   expect(disclosure.getAttribute("aria-controls")).toBe(panel.id);
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   expect(panel.hidden).toBe(true);
   expect(panel.childElementCount).toBe(0);
-  expect(panel.nextElementSibling?.getAttribute("data-summary-variant")).toBe(
+  expect(anchors.nextElementSibling?.getAttribute("data-summary-variant")).toBe(
     "project"
   );
   await act(async () => chip.click());
@@ -539,8 +544,112 @@ it("reveals the inline map and opens settings independently from the Project tit
   expect(panel.hidden).toBe(false);
   expect(anchor.isConnected).toBe(true);
   expect(anchor.getAttribute("aria-pressed")).toBe("true");
-  await act(async () => settings.click());
-  expect(onOpenConversationSettings).toHaveBeenCalledWith(settings);
+  await act(async () => direct.click());
+  expect(onOpenAnchor).toHaveBeenCalledWith(null, direct);
+  expect(onOpenConversationSettings).not.toHaveBeenCalled();
+  expect(panel.hidden).toBe(false);
+});
+
+it("unrolls only the selected roll and previews a released Conversation in its expanded row", async () => {
+  const threads = Array.from({ length: 70 }, (_, index) => ({
+    ...project.threads[0]!,
+    id: `thread-${index}`,
+    sessionId: `session-${index}`,
+    name: `Conversation ${index}`,
+    latestAt: new Date(Date.UTC(2026, 10, 30 - index)).toISOString()
+  }));
+  const largerProject = { ...project, threads };
+  const conversations = threads.map((thread) => ({
+    ...group.conversations[0]!,
+    key: thread.id,
+    aliases: [thread.id],
+    title: thread.name,
+    sessionId: thread.sessionId,
+    latestAt: thread.latestAt
+  }));
+  const onOpenConversation = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProjectPage
+        project={largerProject}
+        group={{ ...group, conversations }}
+        api={null}
+        revision={1}
+        summaryCards={
+          {
+            resources: { conversation: {} }
+          } as unknown as ConversationSummaryCards
+        }
+        onOpenConversation={onOpenConversation}
+        onOpenQuestion={() => {}}
+      />
+    )
+  );
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Show Anchor map"]')!
+      .click()
+  );
+  const map = container.querySelector(".v1-project-anchor-map")!;
+  const rolls = map.querySelectorAll<HTMLButtonElement>(
+    "button.v1-project-roll"
+  );
+  const loose = map.querySelectorAll("button.v1-project-coin").length;
+  const released = buildProjectStage(largerProject, now).clusters.flatMap(
+    ({ rolls }) => rolls
+  )[0]!;
+  expect(rolls).toHaveLength(3);
+  expect(map.querySelector('[aria-label="Reading a coin"]')).toBeNull();
+  await act(async () => rolls[0]!.click());
+  expect(
+    map.querySelector(".v1-project-card-description")?.textContent
+  ).toMatch(/^Last active Oct.*Nov/);
+  const unroll = map.querySelector<HTMLButtonElement>(
+    ".v1-project-inspector button"
+  )!;
+  expect(unroll.textContent).toBe("Unroll coins");
+  await act(async () => unroll.click());
+  expect(rolls[0]!.isConnected).toBe(false);
+  expect(rolls[1]!.isConnected).toBe(true);
+  expect(rolls[2]!.isConnected).toBe(true);
+  expect(map.querySelectorAll("button.v1-project-coin")).toHaveLength(
+    loose + released.coins.length
+  );
+  const releasedRow = conversations.find(
+    (row) => row.sessionId === released.coins[0]!.sessionId
+  )!;
+  const coin = Array.from(
+    map.querySelectorAll<HTMLButtonElement>("button.v1-project-coin")
+  ).find((coin) =>
+    coin.getAttribute("aria-label")?.startsWith(`${releasedRow.title},`)
+  )!;
+  expect(document.activeElement).toBe(coin);
+  await act(async () => coin.click());
+  const preview = map.querySelector(".v1-project-conversation")!;
+  expect(preview.querySelector(".v1-project-row-disclosure")).toBeNull();
+  expect(
+    preview
+      .querySelector("[data-summary-variant=row]")
+      ?.getAttribute("data-session-id")
+  ).toBe(releasedRow.sessionId);
+  const title = preview.querySelector<HTMLButtonElement>("h3 button")!;
+  expect(title.textContent).toBe(releasedRow.title);
+  await act(async () => title.click());
+  expect(onOpenConversation).toHaveBeenCalledWith(releasedRow);
+  await act(async () =>
+    map.querySelector<HTMLElement>(".v1-project-floor")!.click()
+  );
+  expect(coin.getAttribute("aria-pressed")).toBe("false");
+  expect(preview.isConnected).toBe(false);
+  await act(async () => coin.click());
+  const rollUp = map.querySelector<HTMLButtonElement>(
+    ".v1-project-roll-up button"
+  )!;
+  expect(rollUp.textContent).toContain("Roll up");
+  await act(async () => rollUp.click());
+  expect(map.querySelectorAll("button.v1-project-coin")).toHaveLength(loose);
+  expect(map.querySelectorAll("button.v1-project-roll")).toHaveLength(3);
+  expect(map.querySelector(".v1-project-roll-up")).toBeNull();
 });
 
 it("appends Conversations at the scroll boundary and keeps per-batch Recall status", async () => {

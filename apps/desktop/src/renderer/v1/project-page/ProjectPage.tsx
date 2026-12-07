@@ -10,7 +10,6 @@ import {
   type ReactNode
 } from "react";
 import {
-  Badge,
   Button,
   Tooltip,
   TooltipPopup,
@@ -22,8 +21,7 @@ import {
   ChevronRight,
   Database,
   MessageCircle,
-  Pin,
-  Settings
+  Pin
 } from "lucide-react";
 import type {
   PersonalDesktopApi,
@@ -72,7 +70,7 @@ type ProjectPageProps = {
   active?: boolean;
   revision: number | string;
   summaryCards?: ConversationSummaryCards | null;
-  onOpenAnchor?: (anchorId: string, opener: HTMLElement) => void;
+  onOpenAnchor?: (anchorId: string | null, opener: HTMLElement) => void;
   onOpenConversationSettings?: (opener: HTMLElement) => void;
   renderConversationActions?: (row: SidebarConversation) => ReactNode;
   onOpenConversation: (row: SidebarConversation) => void;
@@ -253,6 +251,7 @@ function ProjectConversation({
   indexAvailable,
   pinned,
   defaultExpanded,
+  alwaysExpanded = false,
   active,
   summaryCards,
   now,
@@ -265,6 +264,7 @@ function ProjectConversation({
   indexAvailable?: boolean;
   pinned: boolean;
   defaultExpanded: boolean;
+  alwaysExpanded?: boolean;
   active: boolean;
   summaryCards: ProjectPageProps["summaryCards"];
   now: number;
@@ -273,7 +273,8 @@ function ProjectConversation({
   actions?: ReactNode;
 }) {
   const bodyId = useId();
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [open, setExpanded] = useState(defaultExpanded);
+  const expanded = alwaysExpanded || open;
   const clientLabel = CLIENTS.find(([client]) => client === row.client)?.[1];
   const summarySessionId = summaryCards?.resources.conversation
     ? row.sessionId
@@ -281,7 +282,7 @@ function ProjectConversation({
   return (
     <li className="v1-project-conversation">
       <div className="v1-project-conversation-head">
-        {summarySessionId && (
+        {summarySessionId && !alwaysExpanded && (
           <button
             type="button"
             className="v1-project-row-disclosure"
@@ -377,6 +378,8 @@ export function ProjectPage({
     "unopened" | "open" | "closed"
   >("unopened");
   const anchorMapOpen = anchorMapState === "open";
+  const [mapSessionId, setMapSessionId] = useState<string | null>(null);
+  const previewSessionId = anchorMapOpen ? mapSessionId : null;
   const anchorMapAction = anchorMapOpen ? "Hide Anchor map" : "Show Anchor map";
   const scroll = useRef<HTMLElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -416,8 +419,10 @@ export function ProjectPage({
       }
       if (sessionIds.length) batches.push(sessionIds.sort().join(","));
     }
+    if (previewSessionId && !seen.has(previewSessionId))
+      batches.unshift(previewSessionId);
     return batches;
-  }, [rows, loadedCount]);
+  }, [rows, loadedCount, previewSessionId]);
   const loadRecall = api?.loadConversationRecall;
   const projectId = project.namedProject?.projectId;
   const projectSessionIds = useMemo(
@@ -519,6 +524,38 @@ export function ProjectPage({
   const kin = projectKinLook(project.id, group.kin, group.kinItems);
   const kinSpin = useKinSpin();
 
+  const renderConversation = (
+    row: SidebarConversation,
+    alwaysExpanded = false
+  ) => {
+    const recall = row.sessionId
+      ? recallBySession.get(row.sessionId)
+      : undefined;
+    return (
+      <ProjectConversation
+        key={row.key}
+        row={row}
+        recall={recall?.entry}
+        indexAvailable={
+          row.sessionId && loadRecall ? recall?.indexAvailable : false
+        }
+        pinned={row.aliases.some((alias) => pins.includes(alias))}
+        active={active}
+        summaryCards={summaryCards}
+        alwaysExpanded={alwaysExpanded}
+        defaultExpanded={
+          Boolean(row.sessionId) &&
+          firstRows.includes(row) &&
+          Date.parse(row.latestAt) >= now - DAY_MS
+        }
+        now={now}
+        onOpen={onOpenConversation}
+        onOpenQuestion={onOpenQuestion}
+        actions={active && renderConversationActions?.(row)}
+      />
+    );
+  };
+
   return (
     <div className="v1-detail-page">
       <article
@@ -543,60 +580,6 @@ export function ProjectPage({
             </div>
             <div className="v1-detail-title v1-project-page-title">
               <h1>{project.name}</h1>
-              <ProjectAnchorChips
-                project={project}
-                onOpen={onOpenAnchor}
-                disclosure={
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            className="v1-project-anchor-map-toggle"
-                            aria-label={anchorMapAction}
-                            aria-expanded={anchorMapOpen}
-                            aria-controls={anchorMapId}
-                            onClick={() =>
-                              setAnchorMapState((previous) =>
-                                previous === "open" ? "closed" : "open"
-                              )
-                            }
-                          />
-                        }
-                      >
-                        {anchorMapOpen ? (
-                          <ChevronDown aria-hidden="true" />
-                        ) : (
-                          <ChevronRight aria-hidden="true" />
-                        )}
-                      </TooltipTrigger>
-                      <TooltipPopup role="tooltip">
-                        {anchorMapAction}
-                      </TooltipPopup>
-                    </Tooltip>
-                  </TooltipProvider>
-                }
-              >
-                {onOpenConversationSettings && (
-                  <button
-                    type="button"
-                    aria-haspopup="dialog"
-                    aria-label="Project Conversation settings"
-                    disabled={settingsBusy}
-                    onClick={(event) =>
-                      onOpenConversationSettings(event.currentTarget)
-                    }
-                  >
-                    <Badge variant="outline">
-                      <Settings aria-hidden="true" />
-                      Settings
-                    </Badge>
-                  </button>
-                )}
-              </ProjectAnchorChips>
             </div>
             {active && group.managed && (
               <ProjectActions
@@ -608,20 +591,67 @@ export function ProjectPage({
             )}
           </header>
           <section
-            id={anchorMapId}
-            className="v1-project-anchor-map"
-            aria-label="Anchor map"
-            hidden={!anchorMapOpen}
+            className="v1-detail-context v1-project-anchors"
+            aria-label="Project Anchors"
           >
-            {anchorMapState !== "unopened" && (
-              <ProjectAnchorMap
-                project={project}
-                rows={rows}
-                now={now}
-                onOpen={onOpenConversation}
-                onProjectSettings={onOpenConversationSettings}
-              />
-            )}
+            <ProjectAnchorChips
+              project={project}
+              onOpen={onOpenAnchor}
+              disclosure={
+                <TooltipProvider>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          className="v1-project-anchor-map-toggle"
+                          aria-label={anchorMapAction}
+                          aria-expanded={anchorMapOpen}
+                          aria-controls={anchorMapId}
+                          onClick={() =>
+                            setAnchorMapState((previous) =>
+                              previous === "open" ? "closed" : "open"
+                            )
+                          }
+                        />
+                      }
+                    >
+                      {anchorMapOpen ? (
+                        <ChevronDown aria-hidden="true" />
+                      ) : (
+                        <ChevronRight aria-hidden="true" />
+                      )}
+                    </TooltipTrigger>
+                    <TooltipPopup role="tooltip">
+                      {anchorMapAction}
+                    </TooltipPopup>
+                  </Tooltip>
+                </TooltipProvider>
+              }
+            />
+            <div
+              role="region"
+              id={anchorMapId}
+              className="v1-project-anchor-map"
+              aria-label="Anchor map"
+              hidden={!anchorMapOpen}
+            >
+              {anchorMapState !== "unopened" && (
+                <ProjectAnchorMap
+                  project={project}
+                  rows={rows}
+                  now={now}
+                  onOpen={onOpenConversation}
+                  renderConversationPreview={(row) =>
+                    renderConversation(row, true)
+                  }
+                  onPreviewSessionChange={setMapSessionId}
+                  onProjectSettings={onOpenConversationSettings}
+                />
+              )}
+            </div>
           </section>
           {summaryCards?.resources.project && (
             <ConversationSummaryCard
@@ -680,37 +710,7 @@ export function ProjectPage({
                 )}
                 {rows.length > 0 ? (
                   <ul className="v1-project-conversation-list" ref={list}>
-                    {visibleRows.map((row) => {
-                      const recall = row.sessionId
-                        ? recallBySession.get(row.sessionId)
-                        : undefined;
-                      return (
-                        <ProjectConversation
-                          key={row.key}
-                          row={row}
-                          recall={recall?.entry}
-                          indexAvailable={
-                            row.sessionId && loadRecall
-                              ? recall?.indexAvailable
-                              : false
-                          }
-                          pinned={row.aliases.some((alias) =>
-                            pins.includes(alias)
-                          )}
-                          active={active}
-                          summaryCards={summaryCards}
-                          defaultExpanded={
-                            Boolean(row.sessionId) &&
-                            firstRows.includes(row) &&
-                            Date.parse(row.latestAt) >= now - DAY_MS
-                          }
-                          now={now}
-                          onOpen={onOpenConversation}
-                          onOpenQuestion={onOpenQuestion}
-                          actions={active && renderConversationActions?.(row)}
-                        />
-                      );
-                    })}
+                    {visibleRows.map((row) => renderConversation(row))}
                   </ul>
                 ) : (
                   <p className="v1-project-page-muted">

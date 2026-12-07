@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,7 +17,7 @@ import {
   CardHeader,
   CardTitle
 } from "@koed-labs/ui";
-import { Folder, GitFork, Power } from "lucide-react";
+import { Folder, GitFork, Layers, Power } from "lucide-react";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import type { PixelkinCuriosity } from "../pixelkin/stage.js";
@@ -41,17 +42,46 @@ import {
   layoutFloor,
   regionKey,
   type FloorCoin,
-  type FloorRegion
+  type FloorRegion,
+  type FloorRoll
 } from "./project-floor-layout.js";
-import { ThrowableCoin } from "./ThrowableCoin.js";
+import { ThrowableCoin, type CoinLaunch } from "./ThrowableCoin.js";
 import type { SidebarConversation } from "../project-sidebar-model.js";
 import "./anchor-map.css";
 
 type Selection =
   | { kind: "anchor"; id: string }
   | { kind: "coin"; sessionId: string }
+  | { kind: "roll"; id: string }
   | { kind: "kin" }
   | null;
+
+type ReleasedCoin = CoinLaunch & { rollId: string };
+
+function gatherCoin(
+  button: HTMLElement,
+  target: { x: number; y: number },
+  index: number
+) {
+  const x = button.offsetLeft;
+  const y = button.offsetTop;
+  const lift = 20 + (index % 5) * 6;
+  const arc = Array.from({ length: 9 }, (_, step) => {
+    const t = step / 8;
+    const height = 4 * lift * t * (1 - t);
+    return {
+      left: `${x + (target.x - x) * t}px`,
+      top: `${y + (target.y - y) * t - height}px`,
+      zIndex: 1600
+    };
+  });
+  return button.animate(arc, {
+    duration: 420,
+    delay: (index % 6) * 24,
+    easing: "ease-in-out",
+    fill: "both"
+  });
+}
 
 /** Each Anchor's colour, by its position in the Project's rules: the app's
  * theme colours, so light and dark both stay legible. */
@@ -87,6 +117,13 @@ const agoText = (latestAt: string, now: number) => {
 };
 
 const MIN_STAGE_WIDTH = 640;
+const rollDate = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  year: "numeric"
+});
+const rollLabel = (roll: FloorRoll) =>
+  roll.kind === "ingot" ? "Ingot" : "Roll";
 
 /** The floor's width, measured before the first paint so coins start in
  * place. */
@@ -146,12 +183,16 @@ export function ProjectAnchorMap({
   rows,
   now,
   onOpen,
+  renderConversationPreview,
+  onPreviewSessionChange,
   onProjectSettings
 }: {
   project: DesktopProject;
   rows: readonly SidebarConversation[];
   now: number;
   onOpen: (row: SidebarConversation) => void;
+  renderConversationPreview: (row: SidebarConversation) => ReactNode;
+  onPreviewSessionChange: (sessionId: string | null) => void;
   onProjectSettings?: ((opener: HTMLElement) => void) | undefined;
 }) {
   const conversationsBySession = useMemo(() => {
@@ -166,10 +207,14 @@ export function ProjectAnchorMap({
     const row = conversationsBySession.get(sessionId);
     if (row) onOpen(row);
   };
+  const [launches, setLaunches] = useState<ReadonlyMap<string, ReleasedCoin>>(
+    () => new Map()
+  );
+  const [gathering, setGathering] = useState(false);
   const stage = useMemo(
-    () => buildProjectStage(project, new Date(now)),
+    () => buildProjectStage(project, new Date(now), new Set(launches.keys())),
     // The day boundary only matters across renders hours apart.
-    [project, Math.floor(now / 3_600_000)]
+    [project, Math.floor(now / 3_600_000), launches]
   );
   const [selection, setSelection] = useState<Selection>(null);
   const [preview, setPreview] = useState(false);
@@ -217,17 +262,145 @@ export function ProjectAnchorMap({
     selection?.kind === "coin"
       ? coins.find((c) => c.sessionId === selection.sessionId)
       : undefined;
+  const selectedRoll =
+    selection?.kind === "roll"
+      ? layout.rolls.find((roll) => roll.id === selection.id)
+      : undefined;
+  const selectedRow =
+    selectedCoin && conversationsBySession.get(selectedCoin.sessionId);
+  const originalRollId =
+    selectedCoin && launches.get(selectedCoin.sessionId)?.rollId;
+  const previewSessionId = selectedRow?.sessionId ?? null;
+  useEffect(() => {
+    onPreviewSessionChange(previewSessionId);
+  }, [onPreviewSessionChange, previewSessionId]);
+
+  const coinIdPrefix = useId();
+  const nextFocus = useRef<string>(null);
+  useLayoutEffect(() => {
+    const id = nextFocus.current;
+    if (!id) return;
+    nextFocus.current = null;
+    scrollRef.current?.ownerDocument
+      .getElementById(id)
+      ?.focus({ preventScroll: true });
+  }, [launches, scrollRef]);
+
+  const unroll = (roll: FloorRoll) => {
+    const moved = rested.get(roll.id);
+    const from =
+      moved?.key === `area:${roll.magnetId}|${floorKey}` ? moved : roll;
+    const origin = { x: from.x, y: from.y };
+    scrollRef.current
+      ?.querySelector(".v1-project-roll[data-selected]")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    nextFocus.current = `${coinIdPrefix}-${roll.coins[0]!.sessionId}`;
+    setLaunches((current) => {
+      const next = new Map(current);
+      roll.coins.forEach((coin, index) => {
+        // Spread around the roll at different speeds and heights.
+        const angle = index * Math.PI * (3 - Math.sqrt(5));
+        const speed = 360 + (index % 5) * 75;
+        next.set(coin.sessionId, {
+          rollId: roll.id,
+          origin,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed * 0.48,
+          vz: 420 + (index % 7) * 45
+        });
+      });
+      return next;
+    });
+    setSelection(null);
+  };
+
+  const rollUp = async (rollId: string, trigger: HTMLElement) => {
+    if (gathering) return;
+    const remaining = new Map(launches);
+    const members = new Set<string>();
+    for (const [sessionId, launch] of launches) {
+      if (launch.rollId !== rollId) continue;
+      members.add(sessionId);
+      remaining.delete(sessionId);
+    }
+    // The floor can shrink or rearrange as a roll replaces its loose coins.
+    const packed = buildProjectStage(
+      project,
+      new Date(now),
+      new Set(remaining.keys())
+    );
+    const destinations = layoutFloor(packed, width).rolls;
+    const animations: Animation[] = [];
+    const doc = trigger.ownerDocument;
+    const animate = !doc.defaultView?.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+    let focusId: string | undefined;
+    for (const roll of destinations) {
+      const moved = rested.get(roll.id);
+      const target =
+        moved?.key === `area:${roll.magnetId}|${floorKey}` ? moved : roll;
+      for (const coin of roll.coins) {
+        if (!members.has(coin.sessionId)) continue;
+        focusId ??= `${coinIdPrefix}-${roll.id}`;
+        const button = doc.getElementById(`${coinIdPrefix}-${coin.sessionId}`);
+        if (animate && button?.animate)
+          animations.push(gatherCoin(button, target, animations.length));
+      }
+    }
+    if (animations.length) {
+      setGathering(true);
+      scrollRef.current
+        ?.querySelector(".v1-project-coin[data-selected]")
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      await Promise.allSettled(
+        animations.map((animation) => animation.finished)
+      );
+      for (const animation of animations) animation.cancel();
+      setGathering(false);
+    }
+    if (doc.activeElement === trigger && focusId) nextFocus.current = focusId;
+    setSelection((current) =>
+      current?.kind === "coin" && members.has(current.sessionId)
+        ? null
+        : current
+    );
+    setRested((current) => {
+      const next = new Map(current);
+      for (const id of members) next.delete(id);
+      return next;
+    });
+    setLaunches(remaining);
+  };
+
+  useEffect(() => {
+    if (selection?.kind !== "coin" && selection?.kind !== "roll") return;
+    const dismiss = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (
+        target.closest(
+          ".v1-project-coin, .v1-project-roll, .v1-project-map button, .v1-project-map summary, [role=menu], [role=dialog]"
+        )
+      )
+        return;
+      setSelection(null);
+    };
+    document.addEventListener("click", dismiss, true);
+    return () => document.removeEventListener("click", dismiss, true);
+  }, [selection]);
 
   // A selection the inventory no longer has (removed, moved) is dropped.
   useEffect(() => {
     if (
       (selection?.kind === "anchor" && !selectedMagnet) ||
-      (selection?.kind === "coin" && !selectedCoin)
+      (selection?.kind === "coin" && !selectedCoin) ||
+      (selection?.kind === "roll" && !selectedRoll)
     ) {
       setSelection(null);
       setPreview(false);
     }
-  }, [selection, selectedMagnet, selectedCoin]);
+  }, [selection, selectedMagnet, selectedCoin, selectedRoll]);
 
   const select = (next: Selection) => {
     setPreview(false);
@@ -242,7 +415,7 @@ export function ProjectAnchorMap({
       else {
         event.currentTarget
           .querySelector<HTMLButtonElement>(
-            ".v1-project-area-label[aria-pressed=true], button.v1-project-coin[data-selected]"
+            ".v1-project-area-label[aria-pressed=true], button.v1-project-coin[data-selected], button.v1-project-roll[data-selected]"
           )
           ?.focus({ preventScroll: true });
         setSelection(null);
@@ -292,6 +465,8 @@ export function ProjectAnchorMap({
       >
         <section
           className="v1-project-floor"
+          inert={gathering}
+          data-gathering={gathering ? "" : undefined}
           style={{ width: layout.width, height: layout.height }}
           aria-label={`Anchors and Conversations in ${project.name}`}
           data-moving={moving ? "" : undefined}
@@ -383,14 +558,15 @@ export function ProjectAnchorMap({
           })}
 
           {layout.rolls.map((roll) => {
-            const id = `roll:${roll.magnetId}:${roll.index}`;
+            const { id } = roll;
             const key = `area:${roll.magnetId}|${floorKey}`;
             const moved = rested.get(id);
+            const title = `${rollLabel(roll)} of ${plural(roll.coins.length, "Conversation")}`;
             const look: CoinLook = {
               client: null,
               turns: 0,
               age: "aged",
-              count: roll.count,
+              count: roll.coins.length,
               ...(roll.magnetId === previewId && {
                 membership: "outside" as const
               })
@@ -398,6 +574,7 @@ export function ProjectAnchorMap({
             return (
               <ThrowableCoin
                 key={id}
+                id={`${coinIdPrefix}-${id}`}
                 heavy
                 className="v1-project-roll"
                 spot={moved?.key === key ? moved : roll}
@@ -406,19 +583,18 @@ export function ProjectAnchorMap({
                 contains={(x, y) => layout.inOwnArea(roll.magnetId, x, y)}
                 size={layout}
                 face={() => <CoinFace look={look} />}
-                tip={
-                  <CoinTip
-                    client={null}
-                    title={`${roll.count} older Conversations`}
-                  />
-                }
+                tip={<CoinTip client={null} title={title} />}
+                label={title}
+                selected={selectedRoll?.id === id}
                 dim={
                   !!selection &&
+                  selectedRoll?.id !== id &&
                   !(
                     selection.kind === "anchor" &&
                     selection.id === roll.magnetId
                   )
                 }
+                onSelect={() => select({ kind: "roll", id })}
                 onRest={(x, y) =>
                   setRested((current) =>
                     new Map(current).set(id, { x, y, key })
@@ -439,6 +615,8 @@ export function ProjectAnchorMap({
             return (
               <ThrowableCoin
                 key={p.coin.sessionId}
+                id={`${coinIdPrefix}-${p.coin.sessionId}`}
+                launch={launches.get(p.coin.sessionId)}
                 spot={spot}
                 home={p}
                 contains={(x, y) => layout.contains(p.region, x, y)}
@@ -482,43 +660,74 @@ export function ProjectAnchorMap({
         </section>
       </div>
 
-      <Card className="v1-project-inspector" aria-live="polite">
-        {selectedCoin ? (
-          <CoinDetails
-            coin={selectedCoin}
-            magnets={magnets}
-            now={now}
-            onOpen={() => onOpenConversation(selectedCoin.sessionId)}
-          />
-        ) : selectedMagnet ? (
-          <AnchorDetails
-            magnet={selectedMagnet}
-            colour={anchorColour(selectedMagnet)}
-            stage={stage}
-            magnets={magnets}
-            preview={preview}
-            now={now}
-            projectName={project.name}
-            onPreview={() => setPreview((value) => !value)}
-            onOpen={onOpenConversation}
-          />
-        ) : kinSelected ? (
-          <DirectDetails
-            projectName={project.name}
-            magnets={magnets}
-            direct={direct}
-            unplaced={stage.unsorted}
-            alsoAnchored={coins.filter((c) => c.kept && c.magnets.length > 0)}
-            now={now}
-            onOpen={onOpenConversation}
-          />
+      <div aria-live="polite">
+        {selectedRow ? (
+          <ul className="v1-project-coin-preview">
+            {renderConversationPreview(selectedRow)}
+          </ul>
         ) : (
-          <Overview
-            hasAnchors={stage.clusters.length > 0}
-            onProjectSettings={onProjectSettings}
-          />
+          (selectedCoin ||
+            selectedRoll ||
+            selectedMagnet ||
+            kinSelected ||
+            !stage.clusters.length) && (
+            <Card className="v1-project-inspector">
+              {selectedCoin ? (
+                <PanelHead
+                  eyebrow="Conversation"
+                  title={selectedCoin.title}
+                  description="Conversation details unavailable"
+                />
+              ) : selectedRoll ? (
+                <RollDetails
+                  roll={selectedRoll}
+                  onUnroll={() => unroll(selectedRoll)}
+                />
+              ) : selectedMagnet ? (
+                <AnchorDetails
+                  magnet={selectedMagnet}
+                  colour={anchorColour(selectedMagnet)}
+                  stage={stage}
+                  magnets={magnets}
+                  preview={preview}
+                  now={now}
+                  projectName={project.name}
+                  onPreview={() => setPreview((value) => !value)}
+                  onOpen={onOpenConversation}
+                />
+              ) : kinSelected ? (
+                <DirectDetails
+                  projectName={project.name}
+                  magnets={magnets}
+                  direct={direct}
+                  unplaced={stage.unsorted}
+                  alsoAnchored={coins.filter(
+                    (c) => c.kept && c.magnets.length > 0
+                  )}
+                  now={now}
+                  onOpen={onOpenConversation}
+                />
+              ) : (
+                <Overview onProjectSettings={onProjectSettings} />
+              )}
+            </Card>
+          )
         )}
-      </Card>
+        {originalRollId && (
+          <div className="v1-project-roll-up">
+            <Button
+              size="sm"
+              variant="outline"
+              aria-disabled={gathering}
+              onClick={(event) =>
+                void rollUp(originalRollId, event.currentTarget)
+              }
+            >
+              <Layers aria-hidden="true" /> Roll up
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -712,111 +921,54 @@ function ConversationList({
   );
 }
 
-/** How to read a coin: what its size and finish mean. */
-function CoinKey() {
-  const item = (look: CoinLook, text: string) => (
-    <li>
-      <span className="v1-project-key-coin">
-        <CoinFace look={look} />
-      </span>
-      {text}
-    </li>
-  );
-  return (
-    <ul className="v1-project-key" aria-label="Reading a coin">
-      {item({ client: "claude", turns: 120 }, "Bigger: a longer Conversation")}
-      {item(
-        { client: "codex", turns: 24, age: "fresh" },
-        "Bright: active today"
-      )}
-      {item(
-        { client: "pi", turns: 24, age: "aged" },
-        "Tarnished: untouched 30+ days"
-      )}
-      {item(
-        { client: null, turns: 0, age: "aged", count: 20 },
-        "Roll: older Conversations packed together"
-      )}
-    </ul>
-  );
-}
-
 function Overview({
-  hasAnchors,
   onProjectSettings
 }: {
-  hasAnchors: boolean;
   onProjectSettings?: ((opener: HTMLElement) => void) | undefined;
 }) {
   return (
     <CardContent className="v1-project-card-body">
-      {!hasAnchors && (
-        <p className="v1-project-note">
-          No Anchors yet. Add a Git Anchor or Folder to bring in its
-          Conversations automatically.{" "}
-          {onProjectSettings && (
-            <button
-              type="button"
-              className="v1-project-link"
-              onClick={(event) => onProjectSettings(event.currentTarget)}
-            >
-              Open Project settings
-            </button>
-          )}
-        </p>
-      )}
-      <CoinKey />
+      <p className="v1-project-note">
+        No Anchors yet. Add a Git Anchor or Folder to bring in its Conversations
+        automatically.{" "}
+        {onProjectSettings && (
+          <button
+            type="button"
+            className="v1-project-link"
+            onClick={(event) => onProjectSettings(event.currentTarget)}
+          >
+            Open Project settings
+          </button>
+        )}
+      </p>
     </CardContent>
   );
 }
 
-function CoinDetails({
-  coin,
-  magnets,
-  now,
-  onOpen
+function RollDetails({
+  roll,
+  onUnroll
 }: {
-  coin: StageCoin;
-  magnets: Map<string, StageMagnet>;
-  now: number;
-  onOpen: () => void;
+  roll: FloorRoll;
+  onUnroll: () => void;
 }) {
-  const via = coin.magnets
-    .map((id) => magnets.get(id))
-    .filter((m): m is StageMagnet => !!m);
-  const ago = agoText(coin.latestAt, now);
+  const dates = roll.coins
+    .map((coin) => Date.parse(coin.latestAt))
+    .filter(Number.isFinite);
+  const range = dates.length
+    ? rollDate.formatRange(Math.min(...dates), Math.max(...dates))
+    : null;
   return (
-    <>
-      <PanelHead
-        eyebrow="Conversation"
-        title={coin.title}
-        {...(ago && { description: `Active ${ago}` })}
-      />
-      <CardContent className="v1-project-card-body">
-        <ul className="v1-project-facts">
-          {via.map((m) => (
-            <li key={m.id}>
-              <i style={{ background: anchorColour(m) }} />
-              <span>
-                Through {kindLabel(m)} <code>{shortLabel(m)}</code>
-              </span>
-            </li>
-          ))}
-          {coin.kept && (
-            <li>
-              <i style={{ background: KIN_COLOUR }} />
-              Added directly: it stays whatever happens to its Anchors
-            </li>
-          )}
-          {!via.length && !coin.kept && <li>Membership details unavailable</li>}
-        </ul>
-        <div className="v1-project-actions">
-          <Button size="sm" onClick={onOpen}>
-            Open Conversation
-          </Button>
-        </div>
-      </CardContent>
-    </>
+    <PanelHead
+      eyebrow={rollLabel(roll)}
+      title={plural(roll.coins.length, "Conversation")}
+      description={range ? `Last active ${range}` : undefined}
+      aside={
+        <Button size="sm" onClick={onUnroll}>
+          Unroll coins
+        </Button>
+      }
+    />
   );
 }
 

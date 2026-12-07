@@ -109,68 +109,66 @@ export function ConversationTags({
         <ConversationClientMark client={client} labelled />
         <div className="v1-detail-title v1-conversation-title">
           <h1>{title}</h1>
-          {(memberships.length > 0 || source || error) && (
-            <div
-              className="v1-pm-tags"
-              aria-label="Conversation tags"
-              role="group"
-            >
-              {memberships.map((p) => (
-                <button
-                  type="button"
-                  key={p.id}
-                  onClick={() => onProject(p.id)}
-                  title={`Open ${p.name}`}
-                >
-                  <Badge variant="outline">
-                    <Pixelkin
-                      look={projectKinLook(
-                        p.id,
-                        p.namedProject?.kin,
-                        p.kinItems
-                      )}
-                      size={20}
-                      motion="still"
-                    />
-                    {p.name}
-                  </Badge>
-                </button>
-              ))}
-              {source && target && (
-                <>
-                  <AnchorChip
-                    kind="git"
-                    label={gitName ?? emptyLabel("git")}
-                    onClick={() => onContext(target, "git")}
-                    disabled={busy}
-                    title={gitName ?? "Assign Git Anchor"}
-                  />
-                  <AnchorChip
-                    kind="folder"
-                    label={folderName ?? emptyLabel("folder")}
-                    onClick={() => onContext(target, "folder")}
-                    disabled={busy}
-                    title={folderDescription ?? "Assign Folder"}
-                  />
-                </>
-              )}
-              {error && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  title={error}
-                  onClick={() => setRetry((v) => v + 1)}
-                >
-                  Retry source tags
-                </Button>
-              )}
-            </div>
-          )}
         </div>
         {actions && (
           <div className="v1-conversation-header-actions">{actions}</div>
         )}
       </div>
+      {(memberships.length > 0 || source || error) && (
+        <div className="v1-detail-context">
+          <div
+            className="v1-detail-context-row v1-pm-tags"
+            aria-label="Conversation tags"
+            role="group"
+          >
+            {memberships.map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                onClick={() => onProject(p.id)}
+                title={`Open ${p.name}`}
+              >
+                <Badge variant="outline">
+                  <Pixelkin
+                    look={projectKinLook(p.id, p.namedProject?.kin, p.kinItems)}
+                    size={20}
+                    motion="still"
+                  />
+                  {p.name}
+                </Badge>
+              </button>
+            ))}
+            {source && target && (
+              <>
+                <AnchorChip
+                  kind="git"
+                  label={gitName ?? emptyLabel("git")}
+                  onClick={() => onContext(target, "git")}
+                  disabled={busy}
+                  title={gitName ?? "Assign Git Anchor"}
+                />
+                <AnchorChip
+                  kind="folder"
+                  label={folderName ?? emptyLabel("folder")}
+                  onClick={() => onContext(target, "folder")}
+                  disabled={busy}
+                  title={folderDescription ?? "Assign Folder"}
+                />
+              </>
+            )}
+            {error && (
+              <Button
+                variant="ghost"
+                size="xs"
+                title={error}
+                onClick={() => setRetry((v) => v + 1)}
+              >
+                Retry source tags
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   );
 }

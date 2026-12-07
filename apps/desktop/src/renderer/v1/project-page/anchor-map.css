@@ -20,6 +20,9 @@
   --ring: var(--v1-accent);
   --v1-project-kin-glow: #93b84b;
   --v1-project-glow-core: rgb(255 255 255 / 0.1);
+}
+
+.v1-project-map :is(.v1-project-stage-scroll, .v1-project-inspector) {
   font-size: 13px;
 }
 
@@ -38,13 +41,11 @@
 .v1-project-stage-scroll {
   flex: none;
   overflow-x: auto;
-  border-radius: 28px;
 }
 .v1-project-floor {
   position: relative;
   /* Keep the coins' and labels' stacking inside the floor, under dialogs. */
   isolation: isolate;
-  border-radius: 28px;
   overflow: hidden;
   background: linear-gradient(
     var(--v1-rail),
@@ -203,6 +204,8 @@
   transition: opacity 200ms ease;
 }
 .v1-project-roll {
+  width: 32px;
+  height: 22px;
   cursor: grab;
   touch-action: none;
 }
@@ -248,9 +251,33 @@
   outline-offset: 3px;
   border-radius: 50%;
 }
-.v1-project-coin[data-dim],
-.v1-project-roll[data-dim] {
+.v1-project-roll:is(:focus-visible, [data-selected])::after {
+  content: "";
+  position: absolute;
+  inset: -2px -4px;
+  transform: rotate(-17deg);
+  border: 2px solid var(--v1-fg);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.v1-project-roll:focus-visible::after {
+  border-color: var(--v1-accent-text);
+}
+:is(.v1-project-coin, .v1-project-roll):is(:hover, :focus-visible) {
+  z-index: 1700 !important;
+  transition: none;
+}
+:is(.v1-project-coin, .v1-project-roll)[data-dim]:not(:hover, :focus-visible) {
   opacity: 0.35;
+}
+.v1-project-floor[data-gathering] .v1-project-coin {
+  opacity: 1;
+  outline: none;
+}
+.v1-project-roll-up {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 1rem 0.75rem;
 }
 /* Coins moving in a removal preview glide to their new place. */
 .v1-project-floor[data-moving] .v1-project-coin {
@@ -413,30 +440,6 @@
   height: 7px;
   border-radius: 50%;
 }
-/* How to read a coin, under the Conversation list. */
-.v1-project-map .v1-project-key {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  margin: 0;
-  padding: 12px 0 0;
-  list-style: none;
-  border-top: 1px solid var(--v1-hairline);
-  font-size: 12px;
-  color: var(--v1-muted);
-}
-.v1-project-key li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.v1-project-key-coin {
-  position: relative;
-  flex: none;
-  width: 28px;
-  height: 18px;
-}
-
 @container (max-width: 31rem) {
   .v1-project-list button {
     flex-wrap: wrap;

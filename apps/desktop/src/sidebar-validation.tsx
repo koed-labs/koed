@@ -245,9 +245,16 @@ function ValidationConversation({ id, title }: { id: string; title: string }) {
     () =>
       Array.from({ length: 80 }, (_, index) => {
         const content =
-          index % 2 === 0
-            ? `Message ${index + 1}: ${title}. Please check the next part of this conversation.`
-            : `Message ${index + 1}: ${title}.\n\nThis captured response is part of a long conversation used to verify scrolling. The viewer should keep its own scroll area inside the available pane, so earlier messages remain reachable after loading and resizing.\n\n${index % 5 === 0 ? "```text\n" + "long-output ".repeat(40) + "\n```" : "You can scroll upward to review earlier messages and downward to return to the latest response."}`;
+          index === 78
+            ? [
+                "Review this wide code block.",
+                "```text",
+                "long-output ".repeat(40),
+                "```"
+              ].join("\n")
+            : index % 2 === 0
+              ? `Message ${index + 1}: ${title}. Please check the next part of this conversation.`
+              : `Message ${index + 1}: ${title}.\n\nThis captured response is part of a long conversation used to verify scrolling. The viewer should keep its own scroll area inside the available pane, so earlier messages remain reachable after loading and resizing.\n\n${index % 5 === 0 ? "```text\n" + "long-output ".repeat(40) + "\n```" : "You can scroll upward to review earlier messages and downward to return to the latest response."}`;
         return {
           id: `${id}:${index}`,
           actor: index % 2 === 0 ? "user" : "assistant",
