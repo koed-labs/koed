@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import type { HomeSidebarTourStep } from "./home/HomeSidebarTour.js";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
@@ -53,6 +54,69 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("Sidebar history", () => {
+  it.each([false, true])(
+    "follows the history tour and dismisses it from either step (compact: %s)",
+    async (compact) => {
+      const dismissed = vi.fn();
+      function Harness() {
+        const [step, setStep] = useState<HomeSidebarTourStep | undefined>(9);
+        return (
+          <SidebarHistory
+            status={status()}
+            compact={compact}
+            onOpen={onOpen}
+            tour={
+              step === 9 || step === 10
+                ? {
+                    step,
+                    onStep: setStep,
+                    onDismiss: async () => {
+                      dismissed();
+                      setStep(undefined);
+                    }
+                  }
+                : undefined
+            }
+          />
+        );
+      }
+      const tip = () => document.querySelector<HTMLElement>("[data-home-tour]");
+      const actions = () => [...tip()!.querySelectorAll("button")];
+      const action = (label: string) =>
+        click(actions().find((b) => b.textContent === label)!);
+      await act(async () => root.render(<Harness />));
+      expect(button().hasAttribute("data-home-tour-highlight")).toBe(true);
+      expect(actions().map((b) => b.textContent)).toEqual([
+        "Skip tour",
+        "Back"
+      ]);
+      await click(button());
+      expect(tip()?.textContent).toContain("Step 10 of 13");
+      expect(actions().map((b) => b.textContent)).toEqual([
+        "Skip tour",
+        "Back",
+        "Next"
+      ]);
+      expect(popup()).not.toBeNull();
+      await action("Back");
+      expect(tip()?.textContent).toContain("Step 9 of 13");
+      expect(popup()).toBeNull();
+      await click(button());
+      await click(button());
+      expect(tip()?.textContent).toContain("Step 9 of 13");
+      if (compact) await click(button());
+      await action("Skip tour");
+      expect(dismissed).toHaveBeenCalledOnce();
+      expect(tip()).toBeNull();
+      expect(popup()).toBeNull();
+      expect(button().hasAttribute("data-home-tour-highlight")).toBe(false);
+      await click(button());
+      expect(popup()).not.toBeNull();
+      expect(tip()).toBeNull();
+      expect(onOpen).not.toHaveBeenCalled();
+    }
+  );
+
   it("shows cumulative progress and opens the active client through Show more", async () => {
     await render(status());
     expect(button().textContent).toContain("4 of 10");

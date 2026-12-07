@@ -17,9 +17,10 @@ import type {
   SidebarConversation,
   SidebarDrop
 } from "../project-sidebar-model.js";
-import type {
-  HomeSidebarTourProject,
-  HomeSidebarTourState
+import {
+  tourSteps,
+  type HomeSidebarTourProject,
+  type HomeSidebarTourState
 } from "../home/HomeSidebarTour.js";
 import {
   activeNamedProjects,
@@ -808,6 +809,9 @@ export function useProjectManagement({
       {current.notice && (
         <div
           className="v1-project-ui v1-pm-toast"
+          data-tour-at-bottom={
+            (homeTour && homeTour.step >= tourSteps.history) || undefined
+          }
           role={current.notice.error ? "alert" : "status"}
         >
           <Check />

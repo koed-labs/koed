@@ -18,6 +18,11 @@ import {
   type Client,
   type Runtime
 } from "./history-clients.js";
+import {
+  HomeSidebarTour,
+  tourSteps,
+  type HomeSidebarTourState
+} from "./home/HomeSidebarTour.js";
 import "./sidebar-history.css";
 
 export type SidebarHistoryProps = {
@@ -86,8 +91,16 @@ function useHistorySnapshot(status: KoedServerStatus | null) {
 export function SidebarHistory({
   status,
   onOpen,
-  compact
-}: { compact: boolean } & SidebarHistoryProps) {
+  compact,
+  tour,
+  sidebarWidth,
+  inlineTour
+}: SidebarHistoryProps & {
+  compact: boolean;
+  tour?: HomeSidebarTourState;
+  sidebarWidth?: number;
+  inlineTour?: boolean;
+}) {
   const snapshot = useHistorySnapshot(status);
   const stopped = status?.lifecycle?.state === "stopped";
   const starting = status?.lifecycle?.state === "starting";
@@ -130,19 +143,34 @@ export function SidebarHistory({
     starting,
     period
   );
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const openingSettings = useRef(false);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [trigger, setTrigger] = useState<HTMLElement | null>(null);
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  const restoreTriggerFocus = useRef(true);
+  const highlight = tour?.step === tourSteps.history;
+  const explaining = tour?.step === tourSteps.historyDetails;
+  // During the walkthrough, Back from Recall must reopen the same popup.
+  // Keep ordinary clicks independent so leaving the tour always closes it.
+  useEffect(() => {
+    if (highlight || explaining) setManualOpen(false);
+    if (explaining) restoreTriggerFocus.current = true;
+    if (highlight) trigger?.focus({ preventScroll: true });
+  }, [highlight, explaining, trigger]);
+  function changeOpen(next: boolean) {
+    if (next) restoreTriggerFocus.current = true;
+    if (tour) tour.onStep(next ? tourSteps.historyDetails : tourSteps.history);
+    else setManualOpen(next);
+  }
   function showMore() {
-    if (!trigger.current) return;
-    openingSettings.current = true;
-    setOpen(false);
+    if (!trigger) return;
+    restoreTriggerFocus.current = false;
+    changeOpen(false);
     const target =
       clients.find((client) => historyState(client, runtime)[0] === "warn") ??
       importingClients[0];
-    onOpen(target?.id, trigger.current);
+    onOpen(target?.id, trigger);
   }
-  return (
+  const panel = (
     <aside
       className="sidebar-history"
       data-compact={compact}
@@ -150,14 +178,13 @@ export function SidebarHistory({
       aria-label="Capture and history"
     >
       <Popover.Root
-        open={open}
-        onOpenChange={(next) => {
-          if (next) openingSettings.current = false;
-          setOpen(next);
-        }}
+        open={tour ? explaining : manualOpen}
+        onOpenChange={changeOpen}
       >
         <Popover.Trigger
-          ref={trigger}
+          ref={setTrigger}
+          data-home-tour-target="history"
+          data-home-tour-highlight={highlight || undefined}
           className="history-trigger"
           aria-label={title + " · " + summary + " · Show details"}
           title={compact ? title + " · " + summary : undefined}
@@ -198,9 +225,12 @@ export function SidebarHistory({
             collisionPadding={12}
           >
             <Popover.Popup
+              ref={setPopup}
               className="v1-app sidebar-history-popup"
+              data-home-tour-target="history-details"
+              initialFocus={explaining ? false : undefined}
               data-tone={tone}
-              finalFocus={() => !openingSettings.current}
+              finalFocus={() => restoreTriggerFocus.current}
             >
               <Popover.Title>
                 <Icon size={17} />
@@ -225,11 +255,38 @@ export function SidebarHistory({
                 Show more
                 <ArrowRight size={14} />
               </button>
+              {explaining && popup && (
+                <HomeSidebarTour
+                  tour={{
+                    ...tour,
+                    onStep: (step) => {
+                      // Next moves focus to Recall. Do not let the closing popup take it back.
+                      restoreTriggerFocus.current = step !== tourSteps.recall;
+                      tour.onStep(step);
+                    }
+                  }}
+                  anchor={popup}
+                  focusFallback={trigger}
+                />
+              )}
             </Popover.Popup>
           </Popover.Positioner>
         </Popover.Portal>
       </Popover.Root>
     </aside>
+  );
+  return (
+    <>
+      {panel}
+      {highlight && trigger && (
+        <HomeSidebarTour
+          tour={tour}
+          anchor={trigger}
+          sidebarWidth={sidebarWidth}
+          inline={inlineTour}
+        />
+      )}
+    </>
   );
 }
 

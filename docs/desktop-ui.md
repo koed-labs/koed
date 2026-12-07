@@ -60,7 +60,13 @@ create and customize a Project. Projects keep related Conversations together.
 An Anchor adds existing and future Conversations from a folder or Git
 repository. After choosing an Anchor, select **Save and continue** to save it
 and reach the drag step. The tour then shows how to drag a Conversation into
-a Project. Open **Recall activity** to review requests from
+a Project.
+
+Open the highlighted **Capture and history** panel in the sidebar to continue.
+It shows which AI Clients are active and which are idle. **Show more** opens
+History settings. Choose **Next** to close the panel and continue the tour.
+
+Open **Recall activity** to review requests from
 your connected AI Clients. By default, Koed searches the Projects that contain
 your current Conversation. You can ask it to search a specific Project or
 search across Projects. Try a question in a connected AI Client. Choose

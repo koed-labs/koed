@@ -629,6 +629,11 @@ label.v1-pm-choice-row:hover {
   color: var(--foreground);
   box-shadow: 0 6px 24px #0003;
 }
+/* Keep Undo available without covering the history and Recall tour controls. */
+.v1-pm-toast[data-tour-at-bottom] {
+  top: 64px;
+  bottom: auto;
+}
 .v1-pm-toast > svg {
   width: 14px;
   height: 14px;

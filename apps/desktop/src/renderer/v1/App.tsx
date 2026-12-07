@@ -32,10 +32,11 @@ import {
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home, HomeOnboarding } from "./home/Home.js";
-import type {
-  HomeSidebarTourProject,
-  HomeSidebarTourState,
-  HomeSidebarTourStep
+import {
+  tourSteps,
+  type HomeSidebarTourProject,
+  type HomeSidebarTourState,
+  type HomeSidebarTourStep
 } from "./home/HomeSidebarTour.js";
 import {
   useHomeOnboardingHandoff,
@@ -1131,12 +1132,12 @@ export function V1App({
     homeTourPending && onboardingFinished && !settingsOpen;
   const tourStep =
     route.kind === "home"
-      ? homeTourStep > 9
-        ? 9
+      ? homeTourStep > tourSteps.recall
+        ? tourSteps.recall
         : homeTourStep
-      : route.kind === "recall" && homeTourStep >= 9
-        ? homeTourStep === 9
-          ? 10
+      : route.kind === "recall" && homeTourStep >= tourSteps.recall
+        ? homeTourStep === tourSteps.recall
+          ? tourSteps.recallRequests
           : homeTourStep
         : undefined;
   const homeTour: HomeSidebarTourState | undefined =
@@ -1248,7 +1249,7 @@ export function V1App({
   const showHomeTour =
     homeTour &&
     (homeTour.step === 1 ||
-      homeTour.step >= 9 ||
+      homeTour.step >= tourSteps.history ||
       (homeReady && (homeTour.step <= 4 || homeTour.step === 8))) &&
     !projectManagement.dialogOpen;
   const ingestion = "ingestion" in homeView ? homeView.ingestion : undefined;
@@ -1378,7 +1379,7 @@ export function V1App({
                       }
                       projectManagement.openSettings(id, "conversations");
                     }
-                    if (step === 9 && route.kind === "recall")
+                    if (step === tourSteps.recall && route.kind === "recall")
                       setRoute({ kind: "home" });
                     setHomeTourStep(step);
                   }

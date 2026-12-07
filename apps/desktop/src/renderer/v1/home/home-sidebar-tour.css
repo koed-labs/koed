@@ -2,6 +2,11 @@
   z-index: 30;
 }
 
+/* The history tip sits beside a popup that already floats above the sidebar. */
+.v1-home-tour-positioner[data-history-details] {
+  z-index: 86;
+}
+
 .v1-home-tour,
 .v1-app.v1-home-tour {
   width: min(308px, calc(100vw - 24px));
