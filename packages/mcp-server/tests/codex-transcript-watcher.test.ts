@@ -23,6 +23,7 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createCodexHistoricalProviderAdapter,
   selectCodexConversationFamilies,
   type CodexHistoricalCandidate
 } from "../src/codex-historical-ingestion.js";
@@ -32,7 +33,7 @@ import {
   journalCodexHistoricalPrefix
 } from "../src/codex-transcript-journal.js";
 
-import { MemoryApiError } from "../src/index.js";
+import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import {
   completeTranscriptBoundary,
   discoverCodexTranscripts,
@@ -829,6 +830,69 @@ describe("Codex Transcript Watcher source journal", () => {
         sourceSessionId: "old-compressed",
         redactedSourceLabel: path.basename(compressed)
       })
+    );
+  });
+
+  it("rediscovers the original activity of a live-only Conversation after depth expansion", async () => {
+    const root = temporaryDirectory();
+    const file = transcriptPath(root);
+    const id = "expanded-depth";
+    const historicTime = "2025-01-01T00:00:00.000Z";
+    const history = line(sessionRecord(id, "/fixture/project", historicTime));
+    writeFileSync(file, history);
+    const client = Object.assign(new FakeWatcherClient(), {
+      effectiveCapturePolicy: async () => ({
+        policy: { captureState: "enabled", visibility: "personal" }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true })
+    });
+    const offered = new Map<string, CodexHistoricalCandidate>();
+    const observer: CodexHistoricalCandidateObserver = {
+      offerCandidates(candidates) {
+        for (const entry of candidates)
+          offered.set(entry.sourceSessionId, entry);
+      },
+      selectionFor: () => undefined
+    };
+    const config = watcherConfig(root);
+    const initial = trackedWatcher(client, config, observer);
+    await initial.scanNow();
+    await waitFor(() => offered.has(id));
+    appendFileSync(
+      file,
+      line({
+        ...userRecord("live update"),
+        timestamp: new Date().toISOString()
+      })
+    );
+    await initial.scanNow();
+    await waitFor(() => client.artifacts.has(id));
+    await initial.stop();
+    offered.clear();
+
+    const restarted = trackedWatcher(client, config, observer);
+    await restarted.scanNow();
+    await waitFor(() => offered.has(id));
+    const entry = offered.get(id)!;
+    expect(entry).toMatchObject({
+      latestActivityAt: historicTime,
+      frontierOffset: Buffer.byteLength(history)
+    });
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const [selection] = adapter.selectCandidates([entry], new Date());
+    expect(
+      await adapter.processNextBatch({
+        candidate: entry,
+        selection: selection!
+      })
+    ).toMatchObject({
+      state: "skipped",
+      diagnosticCode: "codex_historical_frontier_conflict"
+    });
+    expect(client.artifacts.get(id)?.journalStartOffset).toBe(
+      Buffer.byteLength(history)
     );
   });
 
@@ -2848,10 +2912,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       close: vi.fn().mockResolvedValue(undefined)
     };
     const client = new FakeWatcherClient();
+    const observer = {
+      offerCandidates: vi.fn(),
+      selectionFor: () => undefined
+    };
     const watcher = trackedWatcher(
       client,
       watcherConfig(root),
-      undefined,
+      observer,
       reader
     );
     await watcher.scanNow();
@@ -2873,6 +2941,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       "codex_history_metadata_unavailable"
     );
     expect(readThread).toHaveBeenCalledTimes(1);
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith([], false);
   });
 
   it.each([

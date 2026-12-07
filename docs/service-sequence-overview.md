@@ -928,9 +928,10 @@ health or another client's capture path.
    provider-specific source roots. Notifications only reduce latency: missed
    notifications still converge through rescans.
 2. The first successful bounded full discovery cycle establishes activation.
-   The supervised Local AI Runtime freezes at most the newest 50 Conversations
-   whose latest activity is within the inclusive previous 30 days, then works
-   their selected pre-frontier ranges chronologically. The watcher and
+   The Local AI Runtime anchors each connected client’s lookback at discovery,
+   freezes source frontiers and processes recent activity windows first. Each
+   page admits up to 50 Conversations. Raw catch-up advances to the next page
+   while earlier sources await downstream completion. The watcher and
    provider-neutral coordinator race safely through one artifact registration:
    journal start zero and one immutable complete-record live frontier. A file
    created after activation registers frontier zero and is live from its first

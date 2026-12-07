@@ -11,8 +11,13 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { listSubagents } from "@anthropic-ai/claude-agent-sdk";
-import { discoverClaudeHistoricalCandidates } from "../src/claude-historical-import.js";
+import {
+  createClaudeHistoricalProviderAdapter,
+  discoverClaudeHistoricalCandidates
+} from "../src/claude-historical-import.js";
 import { transcriptIndex } from "../src/claude-transcript-discovery.js";
+import { scheduleHistoricalPages } from "../src/historical-ingestion-windows.js";
+import type { MemoryApiClient } from "../src/index.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
@@ -134,15 +139,36 @@ it("selects automatic Claude history by the last complete timed record", async (
     };
 
     const candidates = await discoverClaudeHistoricalCandidates(env);
-    expect(candidates).toHaveLength(1);
-    expect(candidates[0]).toMatchObject({
+    expect(candidates).toHaveLength(2);
+    const candidate = candidates.find(
+      ({ sourceSessionId }) => sourceSessionId === eligible
+    );
+    expect(candidate).toMatchObject({
       sourceSessionId: eligible,
       latestActivityAt: recent.toISOString(),
       frontierLine: 4
     });
+    const adapter = createClaudeHistoricalProviderAdapter({
+      client: {} as MemoryApiClient,
+      env
+    });
+    const anchor = new Date();
+    const selected = adapter.selectCandidates(candidates, anchor);
+    expect(selected.map(({ candidateId }) => candidateId)).toEqual([
+      eligible,
+      expired
+    ]);
+    expect(
+      scheduleHistoricalPages(
+        selected,
+        anchor.toISOString(),
+        30,
+        7
+      ).selections.map(({ candidateId }) => candidateId)
+    ).toEqual([eligible]);
     const mainBytes = await readFile(path.join(project, `${eligible}.jsonl`));
-    expect(candidates[0]?.frontierOffset).toBe(mainBytes.lastIndexOf(0x0a) + 1);
-    expect(candidates[0]?.components).toContainEqual(
+    expect(candidate?.frontierOffset).toBe(mainBytes.lastIndexOf(0x0a) + 1);
+    expect(candidate?.components).toContainEqual(
       expect.objectContaining({
         componentId: "subagent.ab123",
         frontierOffset: Buffer.byteLength(auxiliary),

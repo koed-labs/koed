@@ -20,6 +20,7 @@ import {
   historicalObjectValue,
   resolveAutomaticHistoricalJournalBatchBytes,
   selectRecentHistoricalCandidates,
+  skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import type {
@@ -59,6 +60,10 @@ const historicalSource = z.object({
   id: z.uuid(),
   runId: z.uuid(),
   state: z.string(),
+  failureReason: z.string().nullish(),
+  rawIngestedRecordCount: position.optional(),
+  semanticReady: z.boolean().optional(),
+  lcmComplete: z.boolean().optional(),
   historicalCursorOffset: position,
   registrationFrontierOffset: position
 });
@@ -592,8 +597,9 @@ export const createAntigravityHistoricalProviderAdapter = ({
         return result("progress", progress);
       }
       runId = record.runId;
-      if (record.state === "completed" || record.state === "skipped")
-        return result(record.state, progress);
+      if (record.state === "skipped")
+        return skippedHistoricalSourceResult(record, progress);
+      if (record.state === "completed") return result("completed", progress);
       if (["discovered", "eligible", "queued"].includes(record.state)) {
         await transitionAutomaticHistoricalSource(client, record);
         return result("progress", progress);
@@ -624,13 +630,13 @@ export const createAntigravityHistoricalProviderAdapter = ({
       }
       const completion = await completeAutomaticHistoricalSource(
         client,
-        record.id
+        record
       );
-      return result(
-        completion.completed ? "completed" : "source_exhausted",
-        progress,
-        completion.completed ? undefined : completion.diagnosticCode
-      );
+      if (completion.completed) return result("completed", progress);
+      return {
+        ...result("source_exhausted", progress, completion.diagnosticCode),
+        ...(completion.waitReason ? { waitReason: completion.waitReason } : {})
+      };
     },
     completeRun: async (runId) => {
       requireConsent();

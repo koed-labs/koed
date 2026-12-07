@@ -1,3 +1,4 @@
+import { readHistoricalWindowConfig } from "./historical-ingestion-windows.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   discoverConnectedAntigravityInstallations,
@@ -35,6 +36,7 @@ import {
 } from "./codex-historical-ingestion.js";
 import {
   createHistoricalBatchScheduler,
+  historicalPassErrorCode,
   startHistoricalIngestionCoordinator,
   type HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
@@ -512,27 +514,37 @@ export const startDefaultLocalAiRuntimeServices = async (
     // so independently resumed AI Clients cannot produce historical batches
     // concurrently.
     const historicalBatchScheduler = createHistoricalBatchScheduler();
+    const historyConfig = historicalEnabled
+      ? readHistoricalWindowConfig(environment)
+      : undefined;
     const startHistory = <Candidate>(
       aiClient: AiClientConnectionId,
       adapter: HistoricalProviderAdapter<Candidate>,
-      options?: Pick<
-        Parameters<typeof startHistoricalIngestionCoordinator>[0],
-        "selectionScope" | "discoveryRetryMs"
-      >
-    ) =>
-      startHistoricalIngestionCoordinator({
-        adapter,
-        koedHome,
-        retryMs: 1_000,
-        batchScheduler: historicalBatchScheduler,
-        ...options,
-        onError: (code) =>
-          logger.warn(
-            { aiClient, code },
-            // A failed pass or a skipped Conversation.
-            "automatic historical ingestion reported a problem"
-          )
-      });
+      options?: { selectionScope: string; discoveryRetryMs: number }
+    ) => {
+      try {
+        return startHistoricalIngestionCoordinator({
+          adapter,
+          koedHome,
+          retryMs: 1_000,
+          config: options ? undefined : historyConfig,
+          ...options,
+          batchScheduler: historicalBatchScheduler,
+          onError: (code) =>
+            logger.warn(
+              { aiClient, code },
+              // A failed pass or a skipped Conversation.
+              "automatic historical ingestion reported a problem"
+            )
+        });
+      } catch (error) {
+        logger.warn(
+          { aiClient, code: historicalPassErrorCode(error) },
+          "historical ingestion could not resume"
+        );
+        return null;
+      }
+    };
     const watcherEnabled: Record<AiClientConnectionId, boolean> = {
       codex: codexWatcherEnabled,
       claude: claudeWatcherEnabled,
@@ -600,6 +612,10 @@ export const startDefaultLocalAiRuntimeServices = async (
               }),
               { selectionScope: consentId, discoveryRetryMs: 20_000 }
             );
+            if (!handle) {
+              controller.abort();
+              return;
+            }
             history = {
               consentId,
               stop: async () => {

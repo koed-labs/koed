@@ -21,8 +21,7 @@ import {
   type PiTranscriptWatcherSignal
 } from "./pi-transcript-watcher.js";
 import {
-  automaticHistoricalAdmission,
-  automaticHistoricalPolicyAdmits,
+  historicalBatchGate,
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
@@ -30,6 +29,7 @@ import {
   resolveAutomaticHistoricalJournalBatchBytes,
   selectRecentHistoricalCandidates,
   skipAutomaticHistoricalSource,
+  skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import { rawConversationTransportItems } from "./raw-conversation-items.js";
@@ -63,6 +63,9 @@ type HistoricalSource = {
   registrationFrontierOffset: number;
   state: string;
   failureReason?: string | null;
+  rawIngestedRecordCount?: number;
+  semanticReady?: boolean;
+  lcmComplete?: boolean;
 };
 
 export interface PiHistoricalCandidate {
@@ -705,17 +708,14 @@ export const createPiHistoricalProviderAdapter = (input: {
     selection: HistoricalCandidateSelection,
     fallbackDiagnostic?: string
   ): HistoricalProviderBatchResult | null => {
-    if (source?.state !== "completed" && source?.state !== "skipped")
-      return null;
-    const diagnosticCode = source.failureReason ?? fallbackDiagnostic;
-    return {
-      state: source.state,
-      selection,
-      runId: source.runId,
-      ...(source.state === "skipped" && diagnosticCode
-        ? { diagnosticCode }
-        : {})
-    };
+    if (source?.state === "skipped")
+      return skippedHistoricalSourceResult(
+        source,
+        selection,
+        source.failureReason ?? fallbackDiagnostic
+      );
+    if (source?.state !== "completed") return null;
+    return { state: "completed", selection, runId: source.runId };
   };
   const skipSourceForBoundary = async (
     source: HistoricalSource,
@@ -723,12 +723,7 @@ export const createPiHistoricalProviderAdapter = (input: {
     diagnosticCode: string
   ) => {
     await skipAutomaticHistoricalSource(input.client, source, diagnosticCode);
-    return {
-      state: "skipped" as const,
-      selection,
-      runId: source.runId,
-      diagnosticCode
-    };
+    return skippedHistoricalSourceResult(source, selection, diagnosticCode);
   };
   return {
     aiClient: "pi",
@@ -738,6 +733,7 @@ export const createPiHistoricalProviderAdapter = (input: {
     selectCandidates: (candidates, now) =>
       selectRecentHistoricalCandidates({
         aiClient: "pi",
+        allWindows: true,
         candidates,
         now,
         adapterState: (candidate) => ({ projectId: candidate.cwd })
@@ -767,19 +763,13 @@ export const createPiHistoricalProviderAdapter = (input: {
       // The shared scheduler keeps this decision and the resulting producer
       // work under one lease. Check before artifact registration as that step
       // can append raw transcript segments of its own.
-      if (
-        !(await automaticHistoricalPolicyAdmits(
-          input.client,
-          currentSelection
-        )) ||
-        !(await automaticHistoricalAdmission(input.client)).admitted
-      ) {
-        return {
-          state: "waiting",
-          selection: currentSelection,
-          ...(runId ? { runId } : {})
-        };
-      }
+      const gate = await historicalBatchGate(
+        input.client,
+        currentSelection,
+        runId,
+        source?.sessionId
+      );
+      if (gate) return gate;
       if (!source) {
         let artifact: Awaited<
           ReturnType<typeof registerPiHistoricalTranscriptSource>
@@ -926,7 +916,7 @@ export const createPiHistoricalProviderAdapter = (input: {
       }
       const completion = await completeAutomaticHistoricalSource(
         input.client,
-        source.id
+        source
       );
       return {
         state: completion.completed ? "completed" : "source_exhausted",
@@ -934,6 +924,9 @@ export const createPiHistoricalProviderAdapter = (input: {
         runId: activeRunId,
         ...(!completion.completed && completion.diagnosticCode
           ? { diagnosticCode: completion.diagnosticCode }
+          : {}),
+        ...(!completion.completed && completion.waitReason
+          ? { waitReason: completion.waitReason }
           : {})
       };
     },

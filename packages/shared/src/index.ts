@@ -179,10 +179,19 @@ export {
 export {
   AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS,
+  MAX_HISTORY_DAYS,
+  isHistoryLookback,
+  parseHistoryLookback,
+  inheritedHistoryLookback,
+  type HistoryLookback,
   HISTORICAL_INGESTION_STALE_MS,
+  HISTORICAL_INVENTORY_DISCOVERY,
   readHistoricalIngestionProgressRecord,
   summarizeHistoricalIngestionState,
+  historicalConversationFamilies,
   type HistoricalIngestionLifecycle,
+  type HistoricalIngestionPhase,
+  type HistoricalIngestionOutcomes,
   type HistoricalIngestionProgress,
   type HistoricalIngestionProgressRecord
 } from "./historical-ingestion-progress.js";

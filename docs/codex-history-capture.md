@@ -38,11 +38,10 @@ silently moving its cursor forward.
 
 ## Historical Selection
 
-On first activation, automatic historical import selects at most the newest 50
-Codex Conversations active in the inclusive previous 30 days and imports them
-newest-first. A subagent thread belongs to the Conversation at the root of its
+On first activation, automatic historical import selects eligible Codex Conversations
+within the configured lookback and imports them newest first in pages of 50. A subagent thread belongs to the Conversation at the root of its
 parent chain. It is imported right after that Conversation and does not take a
-place in the cap. A Conversation's activity is the latest activity of any of its
+place on the page. A Conversation's activity is the latest activity of any of its
 threads. A subagent whose parent thread is not a candidate counts as its own
 Conversation.
 
@@ -50,8 +49,7 @@ When Koed resumes a saved import, it keeps the saved set of Conversations and
 uses the recorded activity of their threads to set the order.
 
 The watcher finishes its first discovery sweep before freezing the selection.
-This lets Koed find parents and subagents whose transcripts are older than
-30 days but belong to a recently active Conversation. Live capture activates
+This lets Koed find parents and subagents whose transcripts predate the configured window but belong to a recently active Conversation. Live capture activates
 after the sweep.
 
 You can continue a Codex Conversation while Koed imports its history. If live
@@ -142,7 +140,10 @@ uses `MEMORY_CODEX_APP_SERVER_BINARY` or the Codex command name on `PATH`.
 
 An unavailable helper, wrong home/identity or missing current file leaves
 capture pending with a diagnostic. Metadata failures are bounded per Codex home
-per scan, so one unavailable home does not suppress capture from another.
+per scan, so one unavailable home does not suppress live capture from another.
+A home-level metadata failure leaves the historical inventory open. The watcher
+retries full discovery on a later poll before freezing or extending a window.
+Already selected sources can rehydrate from a partial scan.
 
 A metadata response line may be at most 1 MiB. Koed discards the rest of a
 larger line without buffering it, up to 64 MiB, and keeps the connection open

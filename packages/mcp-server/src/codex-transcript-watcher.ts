@@ -112,7 +112,10 @@ export interface CodexTranscriptWatcherHandle {
 }
 
 export interface CodexHistoricalCandidateObserver {
-  offerCandidates(candidates: readonly CodexHistoricalCandidate[]): void;
+  offerCandidates(
+    candidates: readonly CodexHistoricalCandidate[],
+    inventoryComplete?: boolean
+  ): void;
   selectionFor(
     sourceSessionId: string
   ): { frontierOffset: number; frontierLine: number } | undefined;
@@ -766,6 +769,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private knownSourcePollCursor = 0;
   private discoverySweepActive = false;
   private discoverySweepPending = false;
+  private historicalMetadataUnavailable = false;
   private debounceTimer?: NodeJS.Timeout;
   private periodicTimer?: NodeJS.Timeout;
   private turnBoundarySettleTimer?: NodeJS.Timeout;
@@ -925,6 +929,12 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     try {
       const periodicPoll = this.periodicPollRequested;
       this.periodicPollRequested = false;
+      if (
+        periodicPoll &&
+        !this.discoverySweepActive &&
+        this.historicalMetadataUnavailable
+      )
+        this.discoverySweepPending = true;
       await this.serviceFilesystemHints();
       await this.serviceKnownSources(
         periodicPoll ? this.config.maxFilesPerScan : undefined
@@ -932,6 +942,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (!this.discoverySweepActive && this.discoverySweepPending) {
         this.discoverySweepPending = false;
         this.discoverySweepActive = true;
+        this.historicalMetadataUnavailable = false;
         this.historicalCandidates.clear();
       }
       let discovery = { files: [] as string[], cycleComplete: true };
@@ -961,13 +972,16 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         }
       }
       if (this.discoverySweepActive) {
+        if (this.historicalObserver && this.historyMetadataFailures.size > 0)
+          this.historicalMetadataUnavailable = true;
         if (discovery.cycleComplete) {
           this.discoverySweepActive = false;
           // An older transcript can belong to a recent Conversation. Offer a
           // cohort only after discovery has had a chance to find those threads.
-          this.historicalObserver?.offerCandidates([
-            ...this.historicalCandidates.values()
-          ]);
+          this.historicalObserver?.offerCandidates(
+            [...this.historicalCandidates.values()],
+            !this.historicalMetadataUnavailable
+          );
           if (this.discoverySweepPending) this.scanRequested = true;
         } else {
           this.scanRequested = true;
@@ -1215,6 +1229,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           recordedRepository.key === currentProject?.repository?.key
             ? currentProject
             : null;
+        let registeredArtifact: ConversationSourceArtifact | null | undefined;
         if (observeHistorical) {
           const sourceStartedAt = identity.context.transcriptMetadata.timestamp;
           const sourceStartedBeforeActivation =
@@ -1222,14 +1237,29 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
             (typeof sourceStartedAt === "string" &&
               Number.isFinite(Date.parse(sourceStartedAt)) &&
               Date.parse(sourceStartedAt) <= this.activatedAt);
+          // Live registration removes the local baseline. Its durable frontier
+          // still dates the historical prefix if the Operator extends the depth.
+          if (
+            sourceStartedBeforeActivation &&
+            this.activatedAt !== null &&
+            baselineFrontier == null
+          ) {
+            registeredArtifact = await lookupArtifact(
+              this.client,
+              identity.sessionId
+            );
+          }
+          const frontierOffset = Math.min(
+            boundary,
+            baselineFrontier ?? registeredArtifact?.liveStartOffset ?? boundary
+          );
           const latestActivityAt = latestTranscriptActivity(
             readablePath,
-            boundary,
+            frontierOffset,
             Math.max(this.config.maxBytesPerBatch, 64 * 1024),
             identity.context
           );
           if (sourceStartedBeforeActivation && latestActivityAt) {
-            const frontierOffset = baselineFrontier ?? boundary;
             this.historicalCandidates.set(identity.sessionId, {
               sourceSessionId: identity.sessionId,
               transcriptPath,
@@ -1309,10 +1339,10 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         if (this.activatedAt === null) {
           return;
         }
-        const existingArtifact = await lookupArtifact(
-          this.client,
-          identity.sessionId
-        );
+        const existingArtifact =
+          registeredArtifact === undefined
+            ? await lookupArtifact(this.client, identity.sessionId)
+            : registeredArtifact;
         if (
           this.config.futureCaptureOnly &&
           existingArtifact &&

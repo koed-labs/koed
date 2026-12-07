@@ -1,3 +1,4 @@
+import { latestClaudeTranscriptActivity } from "./claude-transcript-discovery.js";
 import { HISTORICAL_IMPORT_BATCH_MAX_ITEMS } from "@koed-labs/shared";
 
 import {
@@ -5,10 +6,7 @@ import {
   discoverClaudeHistoricalTranscriptSignals,
   registerClaudeHistoricalTranscriptSources
 } from "./claude-transcript-watcher.js";
-import {
-  newlineTerminatedTranscriptBoundary,
-  countTranscriptLines
-} from "./codex-transcript-journal.js";
+import { countTranscriptLines } from "./codex-transcript-journal.js";
 import {
   CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
   CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
@@ -19,14 +17,12 @@ import {
   type ClaudeHistoricalComponentFrontier
 } from "./claude-transcript-source.js";
 import {
-  claudeTranscriptRecordTimestamp,
   parseClaudeHistoricalImportBytes,
   type ClaudeTranscriptParserState
 } from "./claude-transcript-parser.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
 import {
-  automaticHistoricalAdmission,
-  automaticHistoricalPolicyAdmits,
+  historicalBatchGate,
   completeAutomaticHistoricalRun,
   historicalCompletionOutcome,
   isHistoricalRunClosed,
@@ -38,7 +34,6 @@ import type {
   HistoricalCandidateSelection,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
-import { readLastTranscriptTimestamp } from "./transcript-activity.js";
 
 export interface ClaudeHistoricalCandidate {
   sourceSessionId: string;
@@ -64,6 +59,9 @@ type HistoricalSource = {
   registrationFrontierOffset: number;
   state: string;
   failureReason?: string | null;
+  rawIngestedRecordCount?: number;
+  semanticReady?: boolean;
+  lcmComplete?: boolean;
 };
 
 type SourceSegment = {
@@ -407,9 +405,12 @@ export const importSelectedClaudeHistory = async (input: {
   const diagnosticCodes: string[] = [];
   // Raw import finished but a source completion was rejected for now.
   let completionPending = false;
+  let summaryPending = false;
   // The main transcript could not be imported, so the Conversation is skipped
   // once its other components are done.
   let primarySkipped = false;
+  let skippedComponent = false;
+  let importedHistory = false;
   let remainingBatches = input.maxBatches ?? Number.POSITIVE_INFINITY;
   let completed = true;
   signalLoop: for (const [signalIndex, signal] of signals.entries()) {
@@ -450,6 +451,7 @@ export const importSelectedClaudeHistory = async (input: {
         registrationFailure === CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED;
       if (!source && invalidFrontier) {
         if (isPrimaryComponent(artifact)) primarySkipped = true;
+        skippedComponent = true;
         diagnosticCodes.push(registrationFailure);
         continue;
       }
@@ -482,7 +484,9 @@ export const importSelectedClaudeHistory = async (input: {
       if (!resumed || (registrationFailure && !invalidFrontier))
         source = await moveNewSourceToImporting(input.client, source);
       runIds.add(source.runId);
+      importedHistory ||= (source.rawIngestedRecordCount ?? 0) > 0;
       if (source.state === "completed") {
+        importedHistory = true;
         results.push({
           sourceComponentId: artifact.sourceComponentId,
           sourceId: source.id,
@@ -535,6 +539,7 @@ export const importSelectedClaudeHistory = async (input: {
         diagnosticCodes.push(skipCode);
       }
       if (source.state === "skipped" || skipCode) {
+        skippedComponent = true;
         if (!skipCode && isUnimportableRecordCode(source.failureReason)) {
           diagnosticCodes.push(source.failureReason);
         }
@@ -555,6 +560,7 @@ export const importSelectedClaudeHistory = async (input: {
         );
       }
       remainingBatches -= imported.batchCount;
+      importedHistory ||= imported.itemCount > 0 || imported.exhausted;
       results.push({
         sourceComponentId: artifact.sourceComponentId,
         resumed,
@@ -573,10 +579,11 @@ export const importSelectedClaudeHistory = async (input: {
           "completed"
         );
       } catch (error) {
-        const outcome = historicalCompletionOutcome(error);
+        const outcome = historicalCompletionOutcome(error, source);
         if (!outcome) throw error;
         if (!outcome.completed) {
           completionPending = true;
+          summaryPending ||= outcome.waitReason === "lcm_summary";
           if (outcome.diagnosticCode)
             diagnosticCodes.push(outcome.diagnosticCode);
         }
@@ -599,7 +606,11 @@ export const importSelectedClaudeHistory = async (input: {
     sources: results,
     completed: settled,
     completionPending: completed && completionPending,
+    ...(completed && summaryPending ? { waitReason: "lcm_summary" } : {}),
     primarySkipped: settled && primarySkipped,
+    ...(settled && skippedComponent && importedHistory
+      ? { partial: true }
+      : {}),
     diagnosticCodes
   };
 };
@@ -611,59 +622,40 @@ export const discoverClaudeHistoricalCandidates = async (
   const signals = candidateIds
     ? await discoverClaudeHistoricalTranscriptSignals(candidateIds, env)
     : await discoverAllClaudeHistoricalTranscriptSignals(env);
-  const preliminary: ClaudeHistoricalCandidate[] = [];
+  const candidates: ClaudeHistoricalCandidate[] = [];
+  // Stream one Conversation at a time. Large archives must not open every
+  // transcript and auxiliary component concurrently.
   for (const signal of signals) {
-    const frontierOffset = newlineTerminatedTranscriptBoundary(
-      signal.transcriptPath
+    const components = await discoverClaudeHistoricalComponentCandidates(
+      signal,
+      env
     );
-    // A frozen cohort uses its stored selection and only needs the source
-    // descriptors reconstructed by candidate ID.
-    const latestActivityAt = candidateIds
-      ? (signal.observedAt ?? new Date(0).toISOString())
-      : await readLastTranscriptTimestamp(
-          signal.transcriptPath,
-          frontierOffset,
-          claudeTranscriptRecordTimestamp
-        );
-    if (!latestActivityAt) continue;
-    preliminary.push({
+    const main = components.find(
+      (component) => component.componentId === "main"
+    );
+    if (!main) throw new Error("claude_source_main_component_missing");
+    let latestActivityAt: string | undefined;
+    for (const component of candidateIds ? [] : components) {
+      const activity = await latestClaudeTranscriptActivity(
+        component.transcriptPath,
+        component.frontierOffset
+      );
+      if (activity && (!latestActivityAt || activity > latestActivityAt))
+        latestActivityAt = activity;
+    }
+    // A frozen legacy selection may need its descriptor even without a time.
+    if (!latestActivityAt && !candidateIds) continue;
+    candidates.push({
       sourceSessionId: signal.sourceSessionId,
       transcriptPath: signal.transcriptPath,
       cwd: signal.cwd,
-      latestActivityAt,
-      frontierOffset
+      latestActivityAt: latestActivityAt ?? "",
+      frontierOffset: main.frontierOffset,
+      frontierLine: main.frontierLine,
+      components
     });
   }
-  const selectedIds = candidateIds
-    ? new Set(candidateIds)
-    : new Set(
-        selectRecentHistoricalCandidates({
-          aiClient: "claude",
-          candidates: preliminary,
-          now: new Date(),
-          adapterState: () => ({})
-        }).map((selection) => selection.candidateId)
-      );
-  return Promise.all(
-    preliminary
-      .filter((candidate) => selectedIds.has(candidate.sourceSessionId))
-      .map(async (candidate) => {
-        const components = await discoverClaudeHistoricalComponentCandidates(
-          candidate,
-          env
-        );
-        const main = components.find(
-          (component) => component.componentId === "main"
-        );
-        if (!main) throw new Error("claude_source_main_component_missing");
-        return {
-          ...candidate,
-          frontierOffset: main.frontierOffset,
-          frontierLine: main.frontierLine,
-          components
-        };
-      })
-  );
+  return candidates;
 };
 
 const componentFrontiersFromSelection = async (
@@ -814,6 +806,7 @@ export const createClaudeHistoricalProviderAdapter = (input: {
     selectCandidates: (candidates, now) =>
       selectRecentHistoricalCandidates({
         aiClient: "claude",
+        allWindows: true,
         candidates,
         now,
         adapterState: (candidate) => ({
@@ -842,12 +835,8 @@ export const createClaudeHistoricalProviderAdapter = (input: {
       if (!candidate) {
         return { state: "waiting", selection, ...(runId ? { runId } : {}) };
       }
-      if (
-        !(await automaticHistoricalPolicyAdmits(input.client, selection)) ||
-        !(await automaticHistoricalAdmission(input.client)).admitted
-      ) {
-        return { state: "waiting", selection, ...(runId ? { runId } : {}) };
-      }
+      const gate = await historicalBatchGate(input.client, selection, runId);
+      if (gate) return gate;
       const componentFrontiers = await componentFrontiersFromSelection(
         input.client,
         selection,
@@ -900,6 +889,10 @@ export const createClaudeHistoricalProviderAdapter = (input: {
                 : "progress",
         selection: currentSelection,
         ...(activeRunId ? { runId: activeRunId } : {}),
+        ...(result.partial === true ? { partial: true } : {}),
+        ...(result.waitReason === "lcm_summary"
+          ? { waitReason: result.waitReason }
+          : {}),
         ...(diagnosticCode ? { diagnosticCode } : {})
       };
     },

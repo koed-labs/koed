@@ -4,7 +4,10 @@ import {
   type HistoricalAdmissionDecision
 } from "@koed-labs/shared";
 
-import type { HistoricalCandidateSelection } from "./historical-ingestion-coordinator.js";
+import type {
+  HistoricalCandidateSelection,
+  HistoricalProviderBatchResult
+} from "./historical-ingestion-coordinator.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
 
 // Shared so Desktop can describe the same limits.
@@ -39,19 +42,19 @@ export const selectRecentHistoricalCandidates = <
 >(input: {
   aiClient: string;
   candidates: readonly Candidate[];
+  allWindows?: boolean;
   now: Date;
   adapterState(candidate: Candidate): Record<string, unknown>;
 }): HistoricalCandidateSelection[] => {
   const cutoff =
-    input.now.getTime() -
-    AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
+    input.now.getTime() - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 86_400_000;
   const byConversation = new Map<string, Candidate>();
   for (const candidate of input.candidates) {
     const activity = Date.parse(candidate.latestActivityAt);
     if (
       !Number.isFinite(activity) ||
-      activity < cutoff ||
-      activity > input.now.getTime()
+      activity > input.now.getTime() ||
+      (!input.allWindows && activity < cutoff)
     ) {
       continue;
     }
@@ -67,7 +70,10 @@ export const selectRecentHistoricalCandidates = <
         right.latestActivityAt.localeCompare(left.latestActivityAt) ||
         left.sourceSessionId.localeCompare(right.sourceSessionId)
     )
-    .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
+    .slice(
+      0,
+      input.allWindows ? undefined : AUTOMATIC_HISTORICAL_CONVERSATION_CAP
+    )
     .map((candidate) => ({
       aiClient: input.aiClient,
       candidateId: candidate.sourceSessionId,
@@ -119,6 +125,46 @@ export const automaticHistoricalPolicyAdmits = async (
     policy.captureState === "enabled" &&
     policy.paused !== true
   );
+};
+
+export const historicalBatchGate = async (
+  client: MemoryApiClient,
+  selection: HistoricalCandidateSelection,
+  runId?: string,
+  sessionId?: string
+): Promise<HistoricalProviderBatchResult | undefined> => {
+  const response = await client.effectiveCapturePolicy({
+    ...(sessionId
+      ? { sessionId }
+      : typeof selection.adapterState?.projectId === "string"
+        ? { projectId: selection.adapterState.projectId }
+        : {}),
+    threadId: selection.candidateId
+  });
+  const policy = objectValue<Record<string, unknown>>(
+    response,
+    "policy",
+    "historical_policy_response_missing"
+  );
+  if (policy.captureState === "disabled" || policy.captureState === "ask") {
+    return {
+      state: "skipped",
+      selection,
+      runId,
+      diagnosticCode: "historical_capture_policy_excluded"
+    };
+  }
+  if (
+    policy.visibility !== "personal" ||
+    policy.captureState !== "enabled" ||
+    policy.paused === true
+  ) {
+    return { state: "waiting", selection, runId, waitReason: "capture_policy" };
+  }
+  const admission = await automaticHistoricalAdmission(client);
+  if (!admission.admitted) {
+    return { state: "waiting", selection, runId, waitReason: admission.reason };
+  }
 };
 
 export const automaticHistoricalAdmission = async (
@@ -238,13 +284,19 @@ export const createHistoricalSourceInOpenRun = async (
 
 export type HistoricalCompletionResult =
   | { completed: true }
-  | { completed: false; diagnosticCode?: string };
+  | { completed: false; diagnosticCode?: string; waitReason?: "lcm_summary" };
+
+type HistoricalCompletionProgress = {
+  semanticReady?: boolean;
+  lcmComplete?: boolean;
+};
 
 // Classifies a rejected completion transition, or returns null for any other
 // error. A 409 without a code comes from an API that predates the codes and
 // keeps the earlier pending-completion behavior.
 export const historicalCompletionOutcome = (
-  error: unknown
+  error: unknown,
+  progress?: HistoricalCompletionProgress
 ): HistoricalCompletionResult | null => {
   if (!(error instanceof MemoryApiError) || error.status !== 409) return null;
   const payload = error.payload;
@@ -258,22 +310,27 @@ export const historicalCompletionOutcome = (
   if (code === "historical_import_transition_already_applied")
     return { completed: true };
   if (code === undefined || code === "historical_import_completion_pending")
-    return { completed: false };
+    return {
+      completed: false,
+      ...(progress?.semanticReady === true && progress.lcmComplete === false
+        ? { waitReason: "lcm_summary" }
+        : {})
+    };
   return { completed: false, diagnosticCode: code };
 };
 
 export const completeAutomaticHistoricalSource = async (
   client: MemoryApiClient,
-  sourceId: string
+  source: HistoricalCompletionProgress & { id: string }
 ): Promise<HistoricalCompletionResult> => {
   try {
-    await client.transitionHistoricalImportSource(sourceId, {
+    await client.transitionHistoricalImportSource(source.id, {
       expectedState: "importing",
       state: "completed"
     });
     return { completed: true };
   } catch (error) {
-    const outcome = historicalCompletionOutcome(error);
+    const outcome = historicalCompletionOutcome(error, source);
     if (!outcome) throw error;
     return outcome;
   }
@@ -300,6 +357,22 @@ export const skipAutomaticHistoricalSource = async (
     failureReason
   });
 };
+
+export const skippedHistoricalSourceResult = (
+  source: {
+    runId: string;
+    failureReason?: string | null;
+    rawIngestedRecordCount?: number;
+  },
+  selection: HistoricalCandidateSelection,
+  diagnosticCode = source.failureReason ?? undefined
+): HistoricalProviderBatchResult => ({
+  state: "skipped",
+  selection,
+  runId: source.runId,
+  ...(diagnosticCode ? { diagnosticCode } : {}),
+  ...((source.rawIngestedRecordCount ?? 0) > 0 ? { partial: true } : {})
+});
 
 export const completeAutomaticHistoricalRun = async (
   client: MemoryApiClient,

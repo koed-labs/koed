@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
 import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
   HISTORICAL_IMPORT_BATCH_MAX_ITEM_BYTES,
   HISTORICAL_IMPORT_BATCH_MAX_ITEMS,
   type HistoricalAdmissionDecision
@@ -13,9 +11,10 @@ import {
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
+  historicalBatchGate,
   isHistoricalSourceFrontierConflict,
   skipAutomaticHistoricalSource,
-  type HistoricalCompletionResult
+  skippedHistoricalSourceResult
 } from "./automatic-historical-provider.js";
 import {
   CODEX_HISTORICAL_FRONTIER_CONFLICT,
@@ -77,6 +76,9 @@ type HistoricalSource = {
   registrationFrontierOffset: number;
   state: string;
   failureReason?: string | null;
+  rawIngestedRecordCount?: number;
+  semanticReady?: boolean;
+  lcmComplete?: boolean;
 };
 
 type SourceSegment = {
@@ -796,12 +798,6 @@ const importNextBatch = async (input: {
   }
 };
 
-const tryComplete = (
-  client: MemoryApiClient,
-  source: HistoricalSource
-): Promise<HistoricalCompletionResult> =>
-  completeAutomaticHistoricalSource(client, source.id);
-
 const byNewestActivity = (
   left: { latestActivityAt: string; sourceSessionId: string },
   right: { latestActivityAt: string; sourceSessionId: string }
@@ -869,7 +865,7 @@ const restoreCodexFamilyPriority = (
 /**
  * Selects the newest Conversations, newest first. A subagent thread belongs to
  * the Conversation at the root of its parent chain: it is imported with that
- * Conversation, right after it, and does not take a place in the cap. A
+ * Conversation, right after it, and does not take a separate place in a page. A
  * subagent whose parent is not a candidate stands as its own Conversation.
  */
 export const selectCodexConversationFamilies = (
@@ -877,8 +873,6 @@ export const selectCodexConversationFamilies = (
   now: Date
 ): Array<CodexHistoricalCandidate & { conversationActivityAt: string }> => {
   const nowMs = now.getTime();
-  const cutoff =
-    nowMs - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
   const byThread = new Map<string, CodexHistoricalCandidate>();
   for (const candidate of candidates) {
     const activity = Date.parse(candidate.latestActivityAt);
@@ -920,9 +914,7 @@ export const selectCodexConversationFamilies = (
       );
       return { sourceSessionId: rootId, latestActivityAt, root, subagents };
     })
-    .filter((family) => Date.parse(family.latestActivityAt) >= cutoff)
     .sort(byNewestActivity)
-    .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
     .flatMap((family) =>
       [family.root, ...family.subagents].map((candidate) => ({
         ...candidate,
@@ -1015,6 +1007,10 @@ export const createCodexHistoricalProviderAdapter = (input: {
     }): Promise<HistoricalProviderBatchResult> {
       let currentSelection = selection;
       const savedArtifactId = selection.artifactId;
+      if (!savedArtifactId && candidate) {
+        const gate = await historicalBatchGate(input.client, selection, runId);
+        if (gate) return gate;
+      }
       let source = savedArtifactId
         ? await lookupSource(input.client, savedArtifactId)
         : null;
@@ -1075,6 +1071,19 @@ export const createCodexHistoricalProviderAdapter = (input: {
         }
         if (prefix) {
           const { artifact, providerOffsetBefore } = prefix;
+          if (
+            artifact.journalStartOffset > 0 &&
+            artifact.journalStartOffset === artifact.liveStartOffset &&
+            !artifact.priorGenerationClosure
+          ) {
+            // An existing live-only artifact has no signed historical range.
+            return {
+              state: "skipped",
+              selection: { ...currentSelection, artifactId: artifact.id },
+              ...(runId ? { runId } : {}),
+              diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
+            };
+          }
           currentSelection = {
             ...currentSelection,
             artifactId: artifact.id,
@@ -1152,7 +1161,9 @@ export const createCodexHistoricalProviderAdapter = (input: {
         };
       }
       const activeRunId = source.runId;
-      if (source.state === "completed" || source.state === "skipped") {
+      if (source.state === "skipped")
+        return skippedHistoricalSourceResult(source, currentSelection);
+      if (source.state === "completed") {
         return {
           state: source.state,
           selection: currentSelection,
@@ -1165,12 +1176,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
           source,
           CODEX_HISTORICAL_FRONTIER_CONFLICT
         );
-        return {
-          state: "skipped",
-          selection: currentSelection,
-          runId: activeRunId,
-          diagnosticCode: CODEX_HISTORICAL_FRONTIER_CONFLICT
-        };
+        return skippedHistoricalSourceResult(
+          source,
+          currentSelection,
+          CODEX_HISTORICAL_FRONTIER_CONFLICT
+        );
       }
       const { failureReason } = source;
       if (
@@ -1183,12 +1193,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
           source,
           failureReason
         );
-        return {
-          state: "skipped",
-          selection: currentSelection,
-          runId: activeRunId,
-          diagnosticCode: failureReason
-        };
+        return skippedHistoricalSourceResult(
+          source,
+          currentSelection,
+          failureReason
+        );
       }
       if (["paused", "failed"].includes(source.state)) {
         return {
@@ -1201,7 +1210,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
         return {
           state: "waiting",
           selection: currentSelection,
-          runId: activeRunId
+          runId: activeRunId,
+          waitReason: "capture_policy"
         };
       }
       const admission = await rawAdmission(input.client);
@@ -1209,7 +1219,8 @@ export const createCodexHistoricalProviderAdapter = (input: {
         return {
           state: "waiting",
           selection: currentSelection,
-          runId: activeRunId
+          runId: activeRunId,
+          waitReason: admission.reason
         };
       }
       if (["discovered", "eligible", "queued"].includes(source.state)) {
@@ -1292,12 +1303,11 @@ export const createCodexHistoricalProviderAdapter = (input: {
       }
       if (typeof progressed === "string") {
         await skipAutomaticHistoricalSource(input.client, source, progressed);
-        return {
-          state: "skipped",
-          selection: currentSelection,
-          runId: activeRunId,
-          diagnosticCode: progressed
-        };
+        return skippedHistoricalSourceResult(
+          source,
+          currentSelection,
+          progressed
+        );
       }
       if (progressed) {
         return {
@@ -1306,13 +1316,19 @@ export const createCodexHistoricalProviderAdapter = (input: {
           runId: activeRunId
         };
       }
-      const completion = await tryComplete(input.client, source);
+      const completion = await completeAutomaticHistoricalSource(
+        input.client,
+        source
+      );
       return {
         state: completion.completed ? "completed" : "source_exhausted",
         selection: currentSelection,
         runId: activeRunId,
         ...(!completion.completed && completion.diagnosticCode
           ? { diagnosticCode: completion.diagnosticCode }
+          : {}),
+        ...(!completion.completed && completion.waitReason
+          ? { waitReason: completion.waitReason }
           : {})
       };
     },

@@ -20,6 +20,7 @@ import {
 } from "../src/pi-historical-import.js";
 import { resolveCaptureFolderObservation } from "../src/capture-repository-context.js";
 import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
+import { scheduleHistoricalPages } from "../src/historical-ingestion-windows.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(() => {
@@ -68,7 +69,11 @@ describe("Pi historical transcript registration", () => {
       type: "message",
       timestamp: "2026-08-17T00:00:00Z"
     });
-    write("2026-06-01T00:00:00Z", "2026-08-17T00:00:00Z", trailing);
+    const earliest = write(
+      "2026-06-01T00:00:00Z",
+      "2026-08-17T00:00:00Z",
+      trailing
+    );
     fs.appendFileSync(path.join(sessions, `${older}.jsonl`), trailing);
     const adapter = createPiHistoricalProviderAdapter({
       client: {} as MemoryApiClient,
@@ -79,10 +84,17 @@ describe("Pi historical transcript registration", () => {
     expect(
       candidates.find((item) => item.sourceSessionId === older)?.frontierOffset
     ).toBe(fs.statSync(olderPath).size - Buffer.byteLength(trailing));
+    const anchor = "2026-08-17T12:00:00Z";
+    const selected = adapter.selectCandidates(candidates, new Date(anchor));
+    expect(selected.map((selection) => selection.candidateId)).toEqual([
+      newer,
+      older,
+      earliest
+    ]);
     expect(
-      adapter
-        .selectCandidates(candidates, new Date("2026-08-17T12:00:00Z"))
-        .map((selection) => selection.candidateId)
+      scheduleHistoricalPages(selected, anchor, 30, 7).selections.map(
+        (selection) => selection.candidateId
+      )
     ).toEqual([newer, older]);
   });
 

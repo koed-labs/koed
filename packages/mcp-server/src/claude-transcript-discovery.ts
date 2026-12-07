@@ -6,6 +6,7 @@ import readline from "node:readline";
 import { text } from "node:stream/consumers";
 
 import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.js";
+import { claudeTranscriptRecordTimestamp } from "./claude-transcript-parser.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 import type { ClaudeWatcherState } from "./claude-transcript-types.js";
 
@@ -146,6 +147,30 @@ export const transcriptIndex = async (
   };
 };
 
+/** Only complete source records can establish a Conversation's activity. */
+export const latestClaudeTranscriptActivity = async (
+  transcriptPath: string,
+  frontierOffset: number
+): Promise<string | undefined> => {
+  if (frontierOffset === 0) return undefined;
+  let latest: string | undefined;
+  for await (const bytes of readCompleteTranscriptRecords(
+    transcriptPath,
+    frontierOffset
+  )) {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      // The importer reports malformed records. They cannot date a Conversation.
+      continue;
+    }
+    const activity = claudeTranscriptRecordTimestamp(entry);
+    if (activity && (!latest || activity > latest)) latest = activity;
+  }
+  return latest;
+};
+
 export const claudeHome = (env: NodeJS.ProcessEnv): string =>
   path.resolve(env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"));
 
@@ -270,20 +295,18 @@ export const discoverClaudeHistoricalTranscriptSignals = async (
   }
   const projectsHome = claudeProjectsHome(env);
   const signals: ClaudeTranscriptWatcherSignal[] = [];
-  const projects = (await readdir(projectsHome, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-    .slice(0, 1_000);
+  const projects = (
+    await readdir(projectsHome, { withFileTypes: true })
+  ).filter((entry) => entry.isDirectory() && !entry.isSymbolicLink());
   for (const project of projects) {
     const projectPath = path.join(projectsHome, project.name);
-    const files = (await readdir(projectPath, { withFileTypes: true }))
-      .filter(
-        (entry) =>
-          entry.isFile() &&
-          !entry.isSymbolicLink() &&
-          entry.name.endsWith(".jsonl") &&
-          requested.has(path.basename(entry.name, ".jsonl"))
-      )
-      .slice(0, 10_000);
+    const files = (await readdir(projectPath, { withFileTypes: true })).filter(
+      (entry) =>
+        entry.isFile() &&
+        !entry.isSymbolicLink() &&
+        entry.name.endsWith(".jsonl") &&
+        requested.has(path.basename(entry.name, ".jsonl"))
+    );
     for (const file of files) {
       const transcriptPath = path.join(projectPath, file.name);
       const identity = await readClaudeTranscriptIdentity(transcriptPath);
@@ -314,19 +337,17 @@ export const discoverAllClaudeHistoricalTranscriptSignals = async (
   const projectsHome = claudeProjectsHome(env);
   mkdirSync(projectsHome, { recursive: true, mode: 0o700 });
   const signals: ClaudeTranscriptWatcherSignal[] = [];
-  const projects = (await readdir(projectsHome, { withFileTypes: true }))
-    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
-    .slice(0, 1_000);
+  const projects = (
+    await readdir(projectsHome, { withFileTypes: true })
+  ).filter((entry) => entry.isDirectory() && !entry.isSymbolicLink());
   for (const project of projects) {
     const projectPath = path.join(projectsHome, project.name);
-    const files = (await readdir(projectPath, { withFileTypes: true }))
-      .filter(
-        (entry) =>
-          entry.isFile() &&
-          !entry.isSymbolicLink() &&
-          entry.name.endsWith(".jsonl")
-      )
-      .slice(0, 10_000);
+    const files = (await readdir(projectPath, { withFileTypes: true })).filter(
+      (entry) =>
+        entry.isFile() &&
+        !entry.isSymbolicLink() &&
+        entry.name.endsWith(".jsonl")
+    );
     for (const file of files) {
       const transcriptPath = path.join(projectPath, file.name);
       const identity = await readClaudeTranscriptIdentity(transcriptPath);

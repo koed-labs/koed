@@ -1,10 +1,11 @@
-// Automatic historical ingestion processes selected recent history only.
+// Original automatic cohort limits, used when upgrading an existing profile.
 export const AUTOMATIC_HISTORICAL_WINDOW_DAYS = 30;
 export const AUTOMATIC_HISTORICAL_CONVERSATION_CAP = 50;
 
 // After this long without a coordinator write, an unfinished run is reported
 // as idle rather than running: the process may have stopped.
 export const HISTORICAL_INGESTION_STALE_MS = 15 * 60 * 1_000;
+export const HISTORICAL_INVENTORY_DISCOVERY = "inventory_discovery";
 
 /**
  * Written by the coordinator next to its selections. It records what happened,
@@ -12,6 +13,7 @@ export const HISTORICAL_INGESTION_STALE_MS = 15 * 60 * 1_000;
  */
 export interface HistoricalIngestionProgressRecord {
   updatedAt: string;
+  waitReason?: string;
   lastBatchState?:
     | "progress"
     | "source_exhausted"
@@ -36,8 +38,62 @@ export type HistoricalIngestionLifecycle =
   | "failed"
   | "cancelled";
 
+export type HistoricalIngestionPhase =
+  | "discovering"
+  | "reading"
+  | "processing"
+  | "finished";
+
+export interface HistoricalIngestionOutcomes {
+  fullyProcessed: number;
+  partiallyImported: number;
+  skipped: number;
+  /** A Conversation can contribute once to each applicable reason. */
+  skipReasons: Record<string, number>;
+}
+
+export type HistoryLookback = number | "all";
+export const MAX_HISTORY_DAYS = Math.floor(
+  Number.MAX_SAFE_INTEGER / 86_400_000
+);
+export function isHistoryLookback(value: unknown): value is HistoryLookback {
+  return (
+    value === "all" ||
+    (typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= MAX_HISTORY_DAYS)
+  );
+}
+export function parseHistoryLookback(
+  raw: string | undefined
+): HistoryLookback | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  if (value === "all") return value;
+  const days = Number(value);
+  if (!/^\d+$/.test(value) || !isHistoryLookback(days))
+    throw new Error(
+      "MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS must be all or a positive whole number of days"
+    );
+  return days;
+}
+// Frozen cohorts from before windowed imports used a fixed 30-day range.
+export function inheritedHistoryLookback(
+  recorded: unknown,
+  frozen: boolean
+): HistoryLookback {
+  return isHistoryLookback(recorded)
+    ? recorded
+    : frozen
+      ? AUTOMATIC_HISTORICAL_WINDOW_DAYS
+      : "all";
+}
 export interface HistoricalIngestionProgress {
+  /** Range recorded by this import, before any pending configuration change. */
+  lookbackDays?: HistoryLookback;
   lifecycle: HistoricalIngestionLifecycle;
+  phase?: HistoricalIngestionPhase;
   /** Selected Conversations; null until the selection is known. */
   selected: number | null;
   /** Conversations whose processing reached the completed outcome. */
@@ -46,8 +102,11 @@ export interface HistoricalIngestionProgress {
   activity?: { recordsRead: number; embedded: number; eligible: number };
   /** Conversations explicitly skipped; reported apart from completions. */
   skipped: number;
+  outcomes?: HistoricalIngestionOutcomes;
   updatedAt: string | null;
   lastProgressAt?: string | null;
+  window?: { from: string; through: string; page: number; pages: number };
+  waitReason?: string;
   lastErrorCode: string | null;
   /** Set while failing: when the current run of failures began. */
   failingSince: string | null;
@@ -80,6 +139,7 @@ export const readHistoricalIngestionProgressRecord = (
   return {
     updatedAt: value.updatedAt as string,
     ...text("lastBatchState"),
+    ...text("waitReason"),
     ...text("lastProgressAt"),
     ...text("lastErrorCode"),
     ...text("lastErrorAt"),
@@ -88,41 +148,113 @@ export const readHistoricalIngestionProgressRecord = (
   } as HistoricalIngestionProgressRecord;
 };
 
-const parentThreadId = (selection: Record<string, unknown>): unknown =>
-  record(selection.adapterState)
-    ? selection.adapterState.parentThreadId
-    : undefined;
+type FamilyMember = { candidateId?: unknown; adapterState?: unknown };
 
-/**
- * Groups selections into Conversations. A selected subagent thread belongs to
- * the Conversation at the root of its selected parent chain, so it does not
- * count as a Conversation of its own. Each group starts with its root.
- */
-const selectedConversations = (
-  selections: Record<string, unknown>[]
-): Record<string, unknown>[][] => {
-  const byId = new Map<unknown, Record<string, unknown>>(
+/** Groups a root and its subagents in source order. */
+export function historicalConversationFamilies<T extends FamilyMember>(
+  selections: T[]
+): T[][] {
+  const byId = new Map(
     selections.map((selection) => [selection.candidateId, selection])
   );
-  const rootOf = (selection: Record<string, unknown>) => {
-    const visited = new Set<unknown>([selection.candidateId]);
+  const roots = new Map<T, T>();
+  const families = new Map<T, T[]>();
+  for (const selection of selections) {
     let current = selection;
-    for (;;) {
-      const parent = byId.get(parentThreadId(current));
-      if (!parent || visited.has(parent.candidateId)) return current;
-      visited.add(parent.candidateId);
+    const visited = new Set<T>();
+    while (!roots.has(current) && !visited.has(current)) {
+      visited.add(current);
+      const parent = record(current.adapterState)
+        ? byId.get(current.adapterState.parentThreadId)
+        : undefined;
+      if (!parent) break;
       current = parent;
     }
-  };
-  const groups = new Map<unknown, Record<string, unknown>[]>();
-  for (const selection of selections) {
-    const root = rootOf(selection);
-    const group = groups.get(root.candidateId) ?? [root];
-    if (selection !== root) group.push(selection);
-    groups.set(root.candidateId, group);
+    const root = roots.get(current) ?? current;
+    for (const member of visited) roots.set(member, root);
+    const members = families.get(root) ?? [root];
+    if (selection !== root) members.push(selection);
+    families.set(root, members);
   }
-  return [...groups.values()];
-};
+  return [...families.values()];
+}
+
+function historicalOutcomes(
+  conversations: Record<string, unknown>[][]
+): HistoricalIngestionOutcomes {
+  const skipReasons = new Map<string, number>();
+  let fullyProcessed = 0;
+  let partiallyImported = 0;
+  let skipped = 0;
+  for (const members of conversations) {
+    if (!members.every((member) => member.terminalState)) continue;
+    const reasons = new Set<string>();
+    let imported = false;
+    for (const member of members) {
+      imported ||=
+        member.terminalState === "completed" || member.terminalPartial === true;
+      if (member.terminalState !== "skipped" && member.terminalPartial !== true)
+        continue;
+      const reason = member.terminalReason;
+      reasons.add(
+        typeof reason === "string" && /^[a-z0-9_.:-]{1,128}$/.test(reason)
+          ? reason
+          : "unknown"
+      );
+    }
+    if (!reasons.size) fullyProcessed++;
+    else if (imported) partiallyImported++;
+    else skipped++;
+    for (const reason of reasons)
+      skipReasons.set(reason, (skipReasons.get(reason) ?? 0) + 1);
+  }
+  return {
+    fullyProcessed,
+    partiallyImported,
+    skipped,
+    skipReasons: Object.fromEntries(skipReasons)
+  };
+}
+
+function activeWindow(history: Record<string, unknown> | null) {
+  const pages: unknown[] = Array.isArray(history?.pages) ? history.pages : [];
+  const index = Number(history?.pageIndex);
+  const page = pages[index];
+  if (
+    !record(page) ||
+    typeof page.from !== "string" ||
+    typeof page.through !== "string"
+  )
+    return undefined;
+  const { from, through } = page;
+  const sameWindow = (candidate: unknown) =>
+    record(candidate) &&
+    candidate.from === from &&
+    candidate.through === through;
+  let first = index;
+  let last = index;
+  while (first > 0 && sameWindow(pages[first - 1])) first--;
+  while (last + 1 < pages.length && sameWindow(pages[last + 1])) last++;
+  return { from, through, page: index - first + 1, pages: last - first + 1 };
+}
+
+function historicalPhase(
+  discovering: boolean,
+  runCompleted: boolean,
+  rawFinished: boolean,
+  selections: Record<string, unknown>[]
+): HistoricalIngestionPhase {
+  if (discovering) return "discovering";
+  if (runCompleted || selections.length === 0) return "finished";
+  if (
+    rawFinished ||
+    selections.every(
+      (selection) => selection.rawExhausted === true || selection.terminalState
+    )
+  )
+    return "processing";
+  return "reading";
+}
 
 /** Summarises one AI Client's coordinator state file for presentation. */
 export function summarizeHistoricalIngestionState(
@@ -131,13 +263,18 @@ export function summarizeHistoricalIngestionState(
 ): HistoricalIngestionProgress {
   if (
     !record(value) ||
-    value.version !== 1 ||
-    value.selectionFrozen !== true ||
+    (value.version !== 1 && value.version !== 2) ||
+    typeof value.selectionFrozen !== "boolean" ||
     !Array.isArray(value.selections)
   )
     return unknownProgress;
-  const selections = value.selections.filter(record);
-  const conversations = selectedConversations(selections);
+  const progress = readHistoricalIngestionProgressRecord(value.progress);
+  const discovering = progress?.waitReason === HISTORICAL_INVENTORY_DISCOVERY;
+  if (!value.selectionFrozen && !discovering) return unknownProgress;
+  const selections = value.selectionFrozen
+    ? value.selections.filter(record)
+    : [];
+  const conversations = historicalConversationFamilies(selections);
   const completed = conversations.filter(
     (members) =>
       members[0]!.terminalState === "completed" &&
@@ -146,18 +283,43 @@ export function summarizeHistoricalIngestionState(
   const skipped = conversations.filter(
     (members) => members[0]!.terminalState === "skipped"
   ).length;
-  const progress = readHistoricalIngestionProgressRecord(value.progress);
+  const history = record(value.history) ? value.history : null;
+  const phase = historicalPhase(
+    discovering,
+    value.runCompleted === true,
+    history?.rawFinished === true,
+    selections
+  );
+  const window = phase === "reading" ? activeWindow(history) : undefined;
+  const waitReason =
+    ((progress?.lastBatchState === "waiting" ||
+      (phase === "processing" &&
+        progress?.lastBatchState === "source_exhausted")) &&
+      progress?.waitReason) ||
+    (phase === "processing" &&
+    selections.some((selection) => !selection.terminalState)
+      ? "downstream_completion"
+      : undefined);
   const base = {
-    selected: conversations.length,
+    lookbackDays: inheritedHistoryLookback(
+      history?.lookbackDays,
+      value.selectionFrozen
+    ),
+    phase,
+    ...(window ? { window } : {}),
+    ...(phase !== "finished" && waitReason ? { waitReason } : {}),
+    selected: value.selectionFrozen ? conversations.length : null,
     completed,
     skipped,
+    ...(value.selectionFrozen
+      ? { outcomes: historicalOutcomes(conversations) }
+      : {}),
     updatedAt: progress?.updatedAt ?? null,
     lastProgressAt: progress?.lastProgressAt ?? null,
     lastErrorCode: progress?.lastErrorCode ?? null,
     failingSince: null
   };
-  if (value.runCompleted === true || selections.length === 0)
-    return { ...base, lifecycle: "completed" };
+  if (phase === "finished") return { ...base, lifecycle: "completed" };
   // State written before progress records existed cannot say what is running.
   if (!progress) return { ...base, lifecycle: "unknown" };
   const updatedAt = timestamp(progress.updatedAt)!;
@@ -176,7 +338,10 @@ export function summarizeHistoricalIngestionState(
       lifecycle: "failed",
       failingSince: progress.failingSince ?? progress.lastErrorAt ?? null
     };
-  if (progress.lastBatchState === "waiting")
+  if (
+    progress.lastBatchState === "waiting" ||
+    (phase === "processing" && waitReason)
+  )
     return { ...base, lifecycle: "waiting" };
   return { ...base, lifecycle: "running" };
 }
