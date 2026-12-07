@@ -57,6 +57,7 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   run,
   verify,
   historicalImport,
+  deferHistory,
   antigravityUnified
 }: {
   client: AiClientConnectionId;
@@ -64,6 +65,7 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   run: () => Promise<R>;
   verify: (koedHome: string) => Promise<boolean>;
   historicalImport?: true;
+  deferHistory?: boolean;
   antigravityUnified?: true;
 }): Promise<R> => {
   const name = clientNames[client];
@@ -89,6 +91,7 @@ export const connectAiClientAfterSetup = async <R extends OperationResult>({
   let granted = false;
   try {
     granted = grantAiClientConnection(koedHome, client, revision, undefined, {
+      deferHistory,
       historicalImport:
         historicalImport ?? (antigravityUnified ? "default" : undefined),
       antigravityUnified

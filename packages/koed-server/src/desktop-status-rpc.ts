@@ -46,11 +46,13 @@ export const createDesktopStatusRpcHandler = (options: {
   // Setup and repair connect the AI Client only once verified for this
   // KOED_HOME; status checks never connect one.
   const connect = <R extends { ok: boolean; koedHome: string }>(
+    deferHistory: boolean,
     client: AiClientConnectionId,
     run: () => Promise<R>
   ) =>
     connectAiClientAfterSetup({
       client,
+      deferHistory,
       antigravityUnified: client === "antigravity" ? true : undefined,
       koedHome: resolveKoedServerPaths(options.environment).koedHome,
       run,
@@ -92,31 +94,34 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
-    "setup-codex": () => connect("codex", () => setupCodex(setupOptions)),
-    "repair-codex": () =>
-      connect("codex", () => repairCodexIntegration(setupOptions)),
-    "setup-claude": () =>
-      connect("claude", () =>
+    "setup-codex": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "codex", () => setupCodex(setupOptions)),
+    "repair-codex": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "codex", () =>
+        repairCodexIntegration(setupOptions)
+      ),
+    "setup-claude": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "claude", () =>
         setupClaude(options.environment, undefined, dependencies)
       ),
-    "repair-claude": () =>
-      connect("claude", () =>
+    "repair-claude": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "claude", () =>
         setupClaude(options.environment, undefined, dependencies)
       ),
-    "setup-pi": () =>
-      connect("pi", () =>
+    "setup-pi": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "pi", () =>
         setupPi(options.environment, undefined, dependencies)
       ),
-    "repair-pi": () =>
-      connect("pi", () =>
+    "repair-pi": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "pi", () =>
         setupPi(options.environment, undefined, dependencies)
       ),
-    "setup-antigravity": () =>
-      connect("antigravity", () =>
+    "setup-antigravity": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "antigravity", () =>
         setupAntigravityProduct(options.environment, options.capability)
       ),
-    "repair-antigravity": () =>
-      connect("antigravity", () =>
+    "repair-antigravity": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "antigravity", () =>
         setupAntigravityProduct(options.environment, options.capability)
       ),
     "enable-antigravity-history": () =>
@@ -140,7 +145,12 @@ export const createDesktopStatusRpcHandler = (options: {
       typeof item.action !== "string" ||
       !Object.hasOwn(actions, item.action) ||
       typeof item.startup !== "boolean" ||
-      Object.keys(item).length !== 5
+      (item.deferHistory !== undefined &&
+        (item.deferHistory !== true ||
+          !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
+            item.action
+          ))) ||
+      Object.keys(item).length !== (item.deferHistory === true ? 6 : 5)
     )
       return false;
     const response = {
@@ -149,7 +159,10 @@ export const createDesktopStatusRpcHandler = (options: {
       requestId: item.requestId,
       action: item.action
     };
-    void actions[item.action as keyof typeof actions](item.startup).then(
+    void actions[item.action as keyof typeof actions](
+      item.startup,
+      item.deferHistory === true
+    ).then(
       (result) => options.send({ ...response, result }),
       (error: unknown) =>
         options.send({

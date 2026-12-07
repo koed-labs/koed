@@ -80,6 +80,7 @@ import {
 import {
   AI_CLIENT_CONNECTION_IDS,
   isAiClientConnected,
+  connectionForAiClient,
   readAiClientConnections,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
@@ -473,7 +474,10 @@ export const startDefaultLocalAiRuntimeServices = async (
     stop(): Promise<void>;
     refreshHistory?(): Promise<void>;
   };
-  const captures = new Map<AiClientConnectionId, CaptureHandle>();
+  const captures = new Map<
+    AiClientConnectionId,
+    CaptureHandle & { historyPending: boolean }
+  >();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
@@ -565,8 +569,14 @@ export const startDefaultLocalAiRuntimeServices = async (
         Boolean(dependencies.startAntigravityTranscriptWatcher)
     };
     const startCapture = async (
-      aiClient: AiClientConnectionId
+      aiClient: AiClientConnectionId,
+      historyPending: boolean
     ): Promise<CaptureHandle | null> => {
+      const importHistory = historicalEnabled && !historyPending;
+      // While waiting, use the live-only journal boundary for Claude and Pi.
+      const liveEnvironment = historyPending
+        ? { ...environment, MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "none" }
+        : environment;
       if (aiClient === "antigravity" || aiClient === "antigravity-app") {
         const surface = aiClient === "antigravity-app" ? "app" : "cli";
         let history:
@@ -590,7 +600,7 @@ export const startDefaultLocalAiRuntimeServices = async (
             surface
           );
           if (!registration) return null;
-          const createAdapter = historicalEnabled
+          const createAdapter = importHistory
             ? dependencies.createAntigravityHistoricalProviderAdapter
             : undefined;
           const refreshHistory = async () => {
@@ -658,7 +668,7 @@ export const startDefaultLocalAiRuntimeServices = async (
         }
       }
       if (aiClient === "codex") {
-        const history = historicalEnabled
+        const history = importHistory
           ? startHistory(
               "codex",
               createCodexHistoricalProviderAdapter({
@@ -693,7 +703,7 @@ export const startDefaultLocalAiRuntimeServices = async (
           ? dependencies.createClaudeHistoricalProviderAdapter
           : dependencies.createPiHistoricalProviderAdapter;
       const history =
-        historicalEnabled && createAdapter
+        importHistory && createAdapter
           ? startHistory(
               aiClient,
               createAdapter({ client: backgroundClient, env: environment })
@@ -704,11 +714,11 @@ export const startDefaultLocalAiRuntimeServices = async (
           aiClient === "claude"
             ? dependencies.startClaudeTranscriptWatcher(
                 backgroundClient,
-                environment
+                liveEnvironment
               )
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
-                environment
+                liveEnvironment
               );
         return {
           stop: async () => {
@@ -777,11 +787,22 @@ export const startDefaultLocalAiRuntimeServices = async (
         const wanted =
           watcherEnabled[aiClient] &&
           isAiClientConnected(connections, aiClient);
-        const running = captures.get(aiClient);
+        // With a live-only range, confirmation changes no watcher behaviour.
+        const historyPending =
+          !newConversationsOnly(environment) &&
+          connectionForAiClient(connections, aiClient)?.historyPending === true;
+        let running = captures.get(aiClient);
+        // A confirmation can leave the range unchanged and the runtime running.
+        // Reattach only the affected watchers with their history coordinators.
+        if (wanted && running && running.historyPending !== historyPending) {
+          await running.stop();
+          captures.delete(aiClient);
+          running = undefined;
+        }
         if (wanted && !running) {
-          const capture = await startCapture(aiClient);
+          const capture = await startCapture(aiClient, historyPending);
           if (capture) {
-            captures.set(aiClient, capture);
+            captures.set(aiClient, { ...capture, historyPending });
             logger.info({ aiClient }, "AI Client capture started");
           }
         } else if (!wanted && running) {
