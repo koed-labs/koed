@@ -262,7 +262,8 @@ export const pageSummaryBatchResultSchema = z.discriminatedUnion("status", [
     status: z.literal("ready"),
     states: z
       .array(conversationSummaryStateSchema.nullable())
-      .max(pageSummaryBatchLimit)
+      .max(pageSummaryBatchLimit),
+    retryAfterMs: z.number().int().min(1).max(120_000).optional()
   }),
   z.strictObject({
     status: z.literal("busy"),

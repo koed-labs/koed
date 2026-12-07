@@ -23,6 +23,7 @@ export function createSummaryChecks(batch?: ReadPageSummaryBatch) {
   let queued = false;
   let running = false;
   let nextBatch = 0;
+  let batchLimit = pageSummaryBatchLimit;
 
   const cancelTimer = () => window.clearTimeout(timer);
   const wake = () => {
@@ -45,19 +46,33 @@ export function createSummaryChecks(batch?: ReadPageSummaryBatch) {
     const due = [...entries.values()]
       .filter((entry) => entry.due <= now)
       .sort((a, b) => a.due - b.due)
-      .slice(0, batch ? pageSummaryBatchLimit : undefined);
+      .slice(0, batch ? batchLimit : undefined);
     if (!due.length) return wake();
     const checks = due.flatMap((entry) => [...entry.checks].slice(0, 1));
     for (const entry of due) entry.due = now + checkInterval;
     running = true;
-    let retry = false;
+    let retries: Entry[] = [];
     const result =
       batch &&
       Promise.resolve().then(async () => {
         const response = await batch(checks.map((check) => check.target));
-        if (response.status === "busy") {
-          nextBatch = Math.max(nextBatch, Date.now() + response.retryAfterMs);
-          retry = true;
+        if (
+          response.status === "busy" ||
+          (response.status === "ready" && response.retryAfterMs)
+        ) {
+          nextBatch = Math.max(
+            nextBatch,
+            Date.now() + (response.retryAfterMs ?? 60_000)
+          );
+          retries =
+            response.status === "busy"
+              ? due
+              : due.filter((_, index) => !response.states[index]);
+          if (retries.length)
+            batchLimit = Math.min(
+              batchLimit,
+              Math.max(1, Math.floor(checks.length / 2))
+            );
         }
         return response.status === "ready" &&
           response.states.length === checks.length
@@ -67,7 +82,7 @@ export function createSummaryChecks(batch?: ReadPageSummaryBatch) {
     if (batch) nextBatch = now + batchSpacing;
     try {
       await Promise.all(
-        checks.map((check, index) =>
+        checks.map(async (check, index) =>
           check.read(
             result ? async () => (await result)[index] ?? null : check.load
           )
@@ -81,7 +96,7 @@ export function createSummaryChecks(batch?: ReadPageSummaryBatch) {
     } catch {
       // Individual reads report unavailable; the scheduler remains live.
     } finally {
-      if (retry) for (const entry of due) entry.due = Date.now();
+      for (const entry of retries) entry.due = Date.now();
       running = false;
       wake();
     }

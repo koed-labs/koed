@@ -609,6 +609,9 @@ export async function readPageSummary(
 const isThrottled = (error: unknown): error is MemoryApiError =>
   error instanceof MemoryApiError && error.status === 429;
 
+const throttleDelay = (error: MemoryApiError) =>
+  Math.max(1_000, Math.min(120_000, error.retryAfterMs ?? 60_000));
+
 export async function readPageSummaries(
   client: MemoryApiClient,
   environment: NodeJS.ProcessEnv,
@@ -623,12 +626,17 @@ export async function readPageSummaries(
   try {
     const owner = await readOwner();
     if (!owner) return { status: "unavailable" };
+    let retryAfterMs = 0;
+    const noteThrottle = (error: unknown) => {
+      if (isThrottled(error))
+        retryAfterMs = Math.max(retryAfterMs, throttleDelay(error));
+    };
     let model: Promise<string | null> | undefined;
     const readModel = () =>
       (model ??= configuredMemoryModelIdentity(() =>
         client.listLocalMemoryAgentSettings(signal)
       ).catch((error: unknown) => {
-        if (isThrottled(error)) throw error;
+        noteThrottle(error);
         return null;
       }));
     const states = await Promise.all(
@@ -661,23 +669,17 @@ export async function readPageSummaries(
             hasModelChanged: current !== null && current !== assignmentIdentity
           };
         } catch (error) {
-          if (isThrottled(error)) throw error;
+          noteThrottle(error);
           return null;
         }
       })
     );
     if ((await readOwner()) !== owner) return { status: "unavailable" };
     signal.throwIfAborted();
-    return { status: "ready", states };
+    return { status: "ready", states, ...(retryAfterMs && { retryAfterMs }) };
   } catch (error) {
     return isThrottled(error)
-      ? {
-          status: "busy",
-          retryAfterMs: Math.max(
-            1_000,
-            Math.min(120_000, error.retryAfterMs ?? 60_000)
-          )
-        }
+      ? { status: "busy", retryAfterMs: throttleDelay(error) }
       : { status: "unavailable" };
   }
 }

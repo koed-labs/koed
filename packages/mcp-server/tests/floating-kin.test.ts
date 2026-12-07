@@ -254,6 +254,7 @@ async function fixture({
     reply: null
   };
   let evidenceForbidden = false;
+  let projectEvidenceThrottled = false;
   const upstream = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url, options) => {
@@ -351,6 +352,11 @@ async function fixture({
         );
         if (body.action === "project" && !body.sessionId) {
           expect(body.projectId).toBe(namedProjectId);
+          if (projectEvidenceThrottled)
+            return Response.json(
+              {},
+              { status: 429, headers: { "retry-after": "30" } }
+            );
           if (owner !== "owner" || evidenceForbidden)
             return Response.json({}, { status: 403 });
           const projectEvidence = body.evidenceIds
@@ -456,6 +462,9 @@ async function fixture({
     },
     setLatestItems: (next: typeof items) => {
       latestItems = next;
+    },
+    throttleProjectEvidence: () => {
+      projectEvidenceThrottled = true;
     },
     setProjectEvidence: (next: typeof projectItems) => {
       projectItems = next;
@@ -998,6 +1007,25 @@ it("shares owner and model reads across a batch without sharing evidence", async
   ).toHaveLength(4);
 });
 
+it("keeps verified batch siblings when Project evidence is throttled", async () => {
+  const { request, throttleProjectEvidence } = await fixture();
+  expect(
+    await (await request("summary/conversation/refresh", { sessionId })).json()
+  ).toMatchObject({ status: "answered" });
+  throttleProjectEvidence();
+  const response = await request("summary/read-batch", {
+    targets: [
+      { action: "project", projectId: namedProjectId },
+      { action: "conversation", sessionId }
+    ]
+  });
+  expect(await response.json()).toMatchObject({
+    status: "ready",
+    retryAfterMs: 30_000,
+    states: [null, { summary: { status: "answered" } }]
+  });
+});
+
 it("requires runtime authorization and rejects free text on page summary endpoints", async () => {
   const { request, upstream } = await fixture();
   for (const [route, input] of [
@@ -1027,9 +1055,9 @@ it.each([false, true])(
     const saved = readFileSync(metadata, "utf8");
     const before = statSync(metadata);
     const project = { projectId: namedProjectId };
-    const read = async () =>
+    const read = async (): Promise<unknown> =>
       (await request("summary/project/read", project)).json();
-    const refresh = async () =>
+    const refresh = async (): Promise<unknown> =>
       (await request("summary/project/refresh", project)).json();
     run.mockResolvedValue({
       text: JSON.stringify({
@@ -1170,9 +1198,9 @@ it("caches a successful empty Project outcome and refreshes when evidence change
     model: "effective-model"
   };
   run.mockResolvedValue(emptyResult);
-  const refresh = async () =>
+  const refresh = async (): Promise<unknown> =>
     (await request("summary/project/refresh", project)).json();
-  const read = async () =>
+  const read = async (): Promise<unknown> =>
     (await request("summary/project/read", project)).json();
   const cached = await refresh();
   expect(cached).toMatchObject({ status: "answered", empty: true });

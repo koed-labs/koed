@@ -216,7 +216,11 @@ it("batches eleven visible cards with auto-generation off, backs off, and checks
     )!;
     await act(async () => generate.click());
     expect(container.textContent).toContain("The Memory Model is busy");
-    batch.mockResolvedValueOnce({ status: "busy", retryAfterMs: 45_000 });
+    batch.mockResolvedValueOnce({
+      status: "ready",
+      retryAfterMs: 45_000,
+      states: [null, ...Array.from({ length: 9 }, () => empty)]
+    });
     await act(async () => {
       rowIntersections[10]?.(false);
     });
@@ -230,7 +234,18 @@ it("batches eleven visible cards with auto-generation off, backs off, and checks
     });
     await act(async () => vi.advanceTimersByTimeAsync(15_001));
     expect(batch).toHaveBeenCalledTimes(3);
-    expect(batch.mock.calls[2]?.[0]).toHaveLength(11);
+    expect(batch.mock.calls[2]?.[0]).toHaveLength(5);
+    expect(batch.mock.calls[2]?.[0]?.[0]).toEqual({
+      action: "conversation",
+      sessionId: ids[0]
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(6_000));
+    expect(
+      batch.mock.calls.slice(2).flatMap(([targets]) => targets)
+    ).toContainEqual({
+      action: "conversation",
+      sessionId: ids[10]
+    });
     expect(container.textContent).not.toContain("The Memory Model is busy");
   } finally {
     await act(async () => root.unmount());

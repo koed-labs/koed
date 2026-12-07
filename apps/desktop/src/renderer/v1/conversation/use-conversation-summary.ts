@@ -29,6 +29,7 @@ function createSummaries(
   const reads = new Map<string, Promise<void>>();
   const lastAttempts = new Map<string, number>();
   let refreshing: string | null = null;
+  let discardRefresh = false;
 
   const get = (id: string) => views.get(id) ?? initial;
   const set = (id: string, next: SummaryView) => {
@@ -86,11 +87,13 @@ function createSummaries(
     )
       return;
     refreshing = id;
+    discardRefresh = false;
     gate.pending = true;
     lastAttempts.set(id, Date.now());
     set(id, { data: view.data, pending: true });
     try {
       const result = await bridge.refresh(id);
+      if (discardRefresh) return;
       if (result.status === "answered") {
         set(id, {
           data: {
@@ -113,7 +116,7 @@ function createSummaries(
         fail(id, result.status);
       }
     } catch {
-      fail(id, "unavailable");
+      if (!discardRefresh) fail(id, "unavailable");
     } finally {
       refreshing = null;
       gate.pending = false;
@@ -127,7 +130,8 @@ function createSummaries(
     refresh,
     deactivate(id: string) {
       reads.delete(id);
-      if (refreshing !== id) set(id, initial);
+      if (refreshing === id) discardRefresh = true;
+      set(id, initial);
     },
     subscribe(id: string, notify: () => void) {
       const subscribers = listeners.get(id) ?? new Set();

@@ -187,6 +187,7 @@ const desktopWindowRetention = createDesktopWindowRetention<BrowserWindow>(
 );
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
+let cancelHiddenDesktopKin = () => {};
 let quitting = false;
 let desktopMenuBar: DesktopMenuBar | null = null;
 let disposeDesktopUpdateIpc: (() => void) | null = null;
@@ -420,6 +421,11 @@ const createWindow = async () => {
     )
   );
   mainWindow = window;
+  const cancelHiddenPageSummaries = () => {
+    if (window === mainWindow) cancelHiddenDesktopKin();
+  };
+  window.on("hide", cancelHiddenPageSummaries);
+  window.on("minimize", cancelHiddenPageSummaries);
   window.webContents.on("did-navigate", () => {
     if (window === mainWindow) clearKinRenderer();
   });
@@ -668,6 +674,7 @@ const configureFloatingKin = (
     resize: overlay.setSize,
     drag: overlay.drag
   });
+  cancelHiddenDesktopKin = () => cancel("desktop");
   // Drop rendered evidence when the runtime or User changes.
   const invalidate = () => {
     cancel("all");
