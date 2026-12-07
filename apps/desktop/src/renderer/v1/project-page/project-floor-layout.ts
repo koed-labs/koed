@@ -52,9 +52,8 @@ export type FloorLayout = {
   rolls: FloorRoll[];
   /** Whether a point lies where coins of `region` may rest. */
   contains: (region: FloorRegion, x: number, y: number) => boolean;
-  /** Whether a point lies in an Anchor's own area, clear of any overlap
-   * with another: where its rolls may rest. */
-  inOwnArea: (magnetId: string, x: number, y: number) => boolean;
+  /** Whether a roll may rest in its Anchor area or in the Kin roll strip. */
+  containsRoll: (magnetId: string | null, x: number, y: number) => boolean;
 };
 
 export const KIN_SIZE = 104;
@@ -448,7 +447,16 @@ export function layoutFloor(
     coins,
     rolls,
     contains: (region, x, y) => accepts(region)(x, y),
-    inOwnArea: (id, x, y) => {
+    containsRoll: (id, x, y) => {
+      if (id === null) {
+        const start = kinLabel.y + LABEL_ROOM;
+        return (
+          x >= SIDE &&
+          x <= width - SIDE &&
+          y >= start - ROLL_STEP / 2 &&
+          y < start + (kinRollRows - 0.5) * ROLL_STEP
+        );
+      }
       const area = areas.get(id);
       return (
         !!area &&

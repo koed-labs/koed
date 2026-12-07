@@ -134,7 +134,9 @@ describe("the Project floor", () => {
       expect(roll.x).toBeGreaterThan(0);
       expect(roll.x).toBeLessThan(900);
       expect(roll.y).toBeLessThan(packed.height);
+      expect(packed.containsRoll(null, roll.x, roll.y)).toBe(true);
     }
+    expect(packed.containsRoll(null, packed.kin.x, packed.kin.y)).toBe(false);
     const oldestRoll = packed.rolls.at(-1)!;
     const expandedIds = new Set(oldestRoll.coins.map((coin) => coin.sessionId));
     const expanded = layoutFloor(

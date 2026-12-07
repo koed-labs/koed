@@ -244,7 +244,14 @@ export function ProjectAnchorMap({
   );
   const moving = useMoving(previewId);
   // Where thrown coins came to rest, for this layout of the floor only.
-  const floorKey = `${width}|${previewId ?? ""}`;
+  const floorKey = JSON.stringify([
+    width,
+    previewId,
+    layout.height,
+    layout.kinArea,
+    [...layout.areas.values()],
+    layout.rolls.filter((roll) => roll.magnetId === null).at(-1)?.y
+  ]);
   const [rested, setRested] = useState(
     () => new Map<string, { x: number; y: number; key: string }>()
   );
@@ -590,11 +597,7 @@ export function ProjectAnchorMap({
                 className="v1-project-roll"
                 spot={moved?.key === key ? moved : roll}
                 home={roll}
-                contains={(x, y) =>
-                  roll.magnetId === null
-                    ? layout.contains(region, x, y)
-                    : layout.inOwnArea(roll.magnetId, x, y)
-                }
+                contains={(x, y) => layout.containsRoll(roll.magnetId, x, y)}
                 size={layout}
                 face={() => <CoinFace look={look} />}
                 tip={<CoinTip client={null} title={title} />}
