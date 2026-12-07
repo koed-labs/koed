@@ -16,6 +16,30 @@ rerunning the final local verification refreshes that record.
 
 The sidebar shows the current User's Project inventory, including Conversations
 captured from supported AI Clients, including previously managed Conversations.
+The bottom of the sidebar shows history import progress on Home, in Conversations,
+and in Recall activity. Select the progress ring to see a read-only summary.
+The **Idle** row groups finished and idle AI Clients. Imports with gaps or
+errors remain visible individually. Select **Show more** to open
+**Settings → History** for per-client details. When the sidebar is closed,
+the same progress control appears above Recall activity in the navigation rail.
+
+The ring counts finished Conversations, including skipped ones, out of those
+found so far. The total can grow as Koed finds older history. In **Settings → History**,
+hover over the information icon beside **Import status** or focus it with the
+keyboard to see how Koed counts conversations. The date in the sidebar shows
+the current import window when active clients share one.
+
+During **Capturing live**, a green **Live** label identifies each AI Client
+with new Conversations waiting for Projection. While a named client is live,
+the panel groups other importing clients under **Idle**. This only changes
+the display. Warnings remain visible. Koed
+keeps the live indicator briefly between batches and restores the import rows
+when history resumes. Older servers can report live priority without naming a
+client. The rows move without animation when reduced motion is enabled.
+
+Stopping local services
+leaves saved progress available for inspection.
+
 The sidebar provides search, expandable Projects, and navigation history. On
 narrow windows, it opens as a drawer. While services or inventory are loading,
 the sidebar shows that state rather than an empty Conversation list.
@@ -214,14 +238,13 @@ appear above Home.
   a detected client that is not connected. A detected client's keycap offers
   Connect (`setup_<client>`) and one needing attention offers Repair
   (`repair_<client>`), each after the same consent step and wording as
-  Settings; while history is being read the action moves under the progress
-  pill. Keycaps offer no actions while Attention is shown, since Koed must be
+  Settings. Keycaps offer no actions while Attention is shown, since Koed must be
   running again first.
 
 - While connected AI Clients read recent Conversations, Home keeps the spinner
   until a Project appears. Progress shows finished and skipped Conversations.
   If work stalls, Home shows a warning and a "Run diagnostics" button.
-  Once a Project appears, Home shows Projects and keeps the progress below them.
+  Once a Project appears, Home shows Projects and progress remains in the sidebar.
   If processing ends without a Project, Home shows the quiet stage.
 - **Coins**: while history is processed, a rise in a client's finished
   Conversations, records read or items indexed drops golden pixel coins from

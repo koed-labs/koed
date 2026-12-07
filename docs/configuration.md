@@ -1132,6 +1132,9 @@ policy, or full URLs containing customer content.
   block another. Candidate discovery retries transient failures before freezing
   a cohort. Raw production is nevertheless serialized by one shared runtime
   lease so separate providers cannot pass advisory admission concurrently.
+- `MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS` accepts `all` or a positive whole number of days before the client's original activation. A non-empty value takes precedence over Desktop and makes the control read-only. With no environment override, Koed uses `historicalImportLookbackDays` in `$KOED_HOME/config/server.json` when set. With neither setting, fresh imports use all available history and existing imports keep their recorded depth, including the original 30-day range.
+- In **Settings → History**, use the slider or enter an exact day count for Codex, Claude Code and Pi. If their inherited ranges differ, the field shows **Varies** until you choose a shared range. **Apply and restart** stops running local services, saves the preference, then restarts them. When services are stopped, **Save** leaves them stopped. A shorter range keeps previously imported Conversations. Antigravity retains its separate consent and range.
+- `MEMORY_HISTORICAL_IMPORT_WINDOW_DAYS` sets the width of each window in whole days, default 7. Each window can span several pages of 50 Conversations. Empty weeks advance immediately. Restart the Local AI Runtime to apply a change. Completed sources keep their outcomes and ongoing sources keep their registered frontiers.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS`: maximum canonical raw items in
   one Local AI Runtime historical upload. Default `100`; valid range `1`–`500`.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES`: maximum serialized canonical
@@ -1420,8 +1423,8 @@ priority; KOE-355 owns that scheduler work.
 
 A provider-neutral Local AI Runtime coordinator reuses the Transcript Watcher's
 bounded discovery and current Project metadata. It selects by latest activity
-inside the fixed 30-day window, caps the cohort at 50, processes selected
-sources chronologically, and registers each with immutable fingerprint,
+within the configured lookback, pages through windows newest first,
+processes the records within each selected source in order, and registers each with immutable fingerprint,
 source-session identity, complete-record frontier offset, and bounded prefix sentinel hash.
 Pre-frontier rows receive the historical class. Post-frontier rows, including
 downtime catch-up, receive the live class. A source created after registration

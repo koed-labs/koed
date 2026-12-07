@@ -509,34 +509,41 @@ progress. A headless remote runtime never connects a client when it starts;
 its descriptor alone does not restart capture after a removal. Stopping keeps the coordinator's
 state, so a client that is connected again resumes its frozen cohort.
 
-On first activation, Koed selects up to 50 Conversations for each connected AI
-Client. The selection covers Conversations active in the previous 30 days. It
-includes Conversations active exactly 30 days earlier. For Claude Code and Pi,
-Koed reads the main transcript from the end to find the last complete record
-with a valid timestamp. A record must end with a newline to count toward
-activity or enter the saved import range. Koed skips Claude Code
-`api-request-blob` records when it looks for that timestamp.
+For Codex, Claude Code, and Pi, the first successful full discovery establishes
+a fixed window anchor per connected AI Client. Fresh profiles for these clients
+select all available eligible history by default. Each seven-day window can
+fill several pages of 50 Conversations. Latest source
+activity places a Conversation in a window. A shared boundary timestamp belongs
+to the newer window, and the oldest finite cutoff is inclusive. Codex subagents
+travel with their root Conversation. The coordinator skips empty windows and
+checkpoints the active page and per-source frontiers before processing.
 
-Koed retries temporary discovery failures before it saves the selection for
-each AI Client. On restart, Koed keeps the same Conversation IDs and import
-limits. On shutdown, Koed waits for the active import pass to finish. It
-discards any discovery results that arrive after shutdown starts. Each AI
-Client keeps its import progress under `KOED_HOME`.
+At startup, the first ready AI Client gives the others up to one second to
+finish discovery. This also applies when a saved import needs to find its
+transcripts again. At each batch boundary, Koed picks the most recent ready
+Conversation across clients. Codex subagents use their root Conversation's
+activity time. Projection uses a Conversation's first import time for its
+priority across batches and orders turns by timestamp, with recorded sequence
+breaking ties.
 
-At startup, when one AI Client is ready to import, Koed gives the others up to
-one second to finish discovery. This includes saved imports that need to find
-their transcripts after a restart. After each batch, Koed picks the most recent
-Conversation that is ready across all AI Clients. Codex subagents use their
-parent Conversation's activity time for this order. An AI Client that needs to
-retry leaves the other clients free to import.
-
-Koed appends up to one page of records to the Conversation Source Journal
-before it picks the next batch. A single record can exceed the page size up to
-the limit for one source record. For pending historical work, Projection
-uses the first import time for each Conversation. That time still sets the
-order after Projection processes the first page. Within a Conversation,
-Projection orders turns by timestamp. When turns share a timestamp,
-Projection uses their recorded sequence.
+Restart rehydrates the selected source descriptors. A configured depth or width
+change rebuilds the schedule at its original anchor and preserves completed outcomes
+and previously selected frontiers. When upgrading a legacy cohort, finish its
+saved selections first, then recover omitted Conversations from the original
+30 days. The retained watcher activation supplies the legacy anchor. If it is
+unavailable, the legacy selection remains authoritative. A later explicit depth
+increase extends a profile with a known anchor. On shutdown,
+the coordinator waits for an active ingestion pass but not outstanding
+discovery; late discovery results and errors are ignored and no retry is
+scheduled. If a live watcher registered the artifact before automatic discovery, its earlier
+immutable activation frontier narrows the frozen selection and remains
+authoritative. Provider-local
+cursor state and run completion are isolated under `KOED_HOME`, so one
+unavailable AI Client does not block another. Raw producer operations share one
+runtime lease across providers even though their discovery and durable retry
+state remain independent. Each lease may append only one configured complete
+Conversation Source Journal page before yielding; a single complete source
+record may exceed the target page size up to the source-record ceiling. The lease and byte limits apply to each batch across all windows.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a
@@ -559,6 +566,12 @@ before it moves to the next source. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex
+watcher uses a registered artifact's live cutoff to date its original history
+when the Operator extends the lookback. A source that registered for live
+capture outside the original lookback may have no journal bytes before that
+cutoff. The coordinator records `codex_historical_frontier_conflict` for that
+source and continues the page. Its live records keep their original identity.
+The Codex
 watcher also keeps each deferred frontier per Conversation, so growth still
 registers from that frontier after Codex replaces a plain transcript with its
 compressed sibling or the reverse. It adopts the frontier only when a bounded
@@ -576,6 +589,10 @@ If the final record ends mid-write or lacks a newline, the watcher keeps any
 turn or session end signal until that record is complete.
 When capture starts within a transcript, Koed counts every byte in each line
 ending so that the boundary falls between records.
+The coordinator advances after all raw ranges in a page have been read or skipped.
+It revisits exhausted sources for downstream completion without holding the next
+page behind an outstanding LCM Summary. Terminal completion still requires
+Projection, embedding and LCM completion.
 
 The automatic historical coordinator for each AI Client keeps its selection in
 `KOED_HOME/state/<client>-historical-ingestion.json`, with a `progress` record
@@ -592,11 +609,35 @@ itself cannot be persisted, the coordinator reports
 selection save rolls back the cohort and candidate map for fresh discovery.
 After run completion succeeds, a failed completion-state save is retried without
 repeating completion within that process; this pending state is not durable
-across restart. Koed status summarises that file without starting or changing
-ingestion: Conversations count as finished only at a completed or skipped
-outcome, skipped is reported separately, and an unfinished run with no write
-for 15 minutes is reported as idle, never as resumed. Desktop Home uses this
-summary for its ingestion screen and raises a warning once a run has failed
+across restart. `koed status --json` reports `historicalIngestion` per AI Client
+without starting or changing ingestion. The phase is `discovering` while Koed
+plans the selection, `reading` while it reads selected sources, `processing`
+while it settles the run after raw reading, and `finished` once it records
+every outcome and closes the run. `window` is present during windowed reading.
+Its one-based `page` and `pages` are relative to that date range.
+When the coordinator has recorded a range, `lookbackDays` reports that range.
+Legacy frozen selections use 30 days. Desktop **Settings → History** refreshes
+this status while open. The inspector shows the selected client's recorded
+progress, which can lag a newly saved range until the next discovery pass.
+The lookback control sets the overall depth independently of the window width.
+See [configuration](configuration.md) for precedence and restart behaviour.
+
+`outcomes` counts fully processed, partially imported, and skipped
+Conversations. A partially imported Conversation has retained history or a
+completed component and at least one skipped range or component. `skipReasons`
+counts each affected Conversation once per reason and uses `unknown` for
+checkpoints that did not record a reason. The original `completed` and `skipped`
+counts remain available. When available, `activity` reports records read and
+completed embeddings out of eligible events for the selected history. This
+measures progress toward semantic Recall while LCM summaries can still be
+pending. Koed omits activity when it cannot obtain complete counts.
+
+The lifecycle and wait reason describe the latest operational state. Koed can
+report `lcm_summary` when the latest source is ready for semantic Recall and
+still needs LCM work. During downstream processing, a current capability snapshot
+that confirms the assigned summary AI Client is signed out changes that reason
+to `lcm_summary_sign_in_required`. An unfinished run with no write for 15
+minutes is reported as idle. Desktop Home raises a warning once a run has failed
 without progress for 10 minutes.
 
 The coordinator adds a source to its import run only when it reaches that
@@ -846,7 +887,11 @@ same signals as content-free Diagnostic Status. It returns Embedding Service
 health, pending embedding counts and estimated tokens, the 15-minute
 throughput, the calibrated capacity, a drain estimate, embedding queue counts,
 the live and historical Projection backlog, and the current historical
-admission decision. Live rows waiting for an open agent turn are reported as
+admission decision. The decision and `projection.liveClients` use the same
+backlog sample. This list contains the known AI Client IDs with runnable
+live rows. It excludes historical rows, parked rows and unknown source kinds.
+It identifies the source of queued work and cannot tell whether a User is
+currently typing. Live rows waiting for an open agent turn are reported as
 `waitingForAgentTurnRows`. The counts are deployment-wide, so the route
 returns 403 when the deployment has more than one User. `activity` is
 `unknown` when backlog telemetry is missing and no queue shows work.
@@ -895,7 +940,9 @@ reuse the triggering class across queue retries and process restarts. Normal
 LCM compaction retains its fresh-event tail until leaf thresholds are reached.
 After a historical source reaches its immutable registration frontier and all
 raw, Projection, and embedding work is complete, Worker submits one
-source-scoped deterministic finalization job. It flushes only residual,
+source-scoped deterministic finalization job. Committing a historical event's
+embedding wakes the Worker to check that source even after the final upload.
+The job flushes only residual,
 same-class events for that source session, including spans below normal tail or
 leaf thresholds; live-tail behavior remains unchanged.
 

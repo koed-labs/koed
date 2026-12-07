@@ -1,6 +1,6 @@
 # Desktop settings
 
-Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
+Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, History, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
 
 ## General
 
@@ -72,6 +72,17 @@ warning. A confirmed missing local registration for the saved default AI Client
 also offers **Repair integration** without changing the **Connected** badge.
 Koed does not switch models automatically. Each task keeps its own
 execution timeout and retry limit when you save.
+
+## History
+
+Select the progress ring in the sidebar, then **Show more** to open
+**History**. Select an AI
+Client to see its current import window, outcomes, and reasons for skipped
+Conversations. When services are stopped, Koed shows saved progress.
+
+Use the slider or enter an exact number of days to change the lookback for
+automatic imports. Shortening the range keeps previously imported Conversations.
+See [configuration](configuration.md) for environment overrides and restart behavior.
 
 ## Services
 
