@@ -33,8 +33,7 @@ import {
 } from "./git-project-probe.js";
 import {
   readCurrentSelectedRemoteUrls,
-  resolveRepositoryIdentity,
-  resolveRepositoryRemote
+  resolveRepositoryIdentity
 } from "./repository-identity.js";
 import { lookupAcceptedProjectSelection } from "./project-associated-selection.js";
 import { withProjectMetadataLock } from "./project-metadata-lock.js";
@@ -206,6 +205,16 @@ export async function readCurrentProjectCheckoutIdentity(
   );
   if (!checkout) return null;
   const { deviceSaltId: deviceSalt } = snapshot;
+  const localSelection = checkout.selectedRemote;
+  const associatedSelection =
+    checkout.associationLookupRequired && localSelection === undefined
+      ? await lookupAcceptedProjectSelection(
+          paths,
+          { originatingDeviceId: deviceSalt, checkoutId: checkout.id },
+          { environment, signal }
+        )
+      : undefined;
+  signal.throwIfAborted();
   const observation = await probeCurrentCheckout({
     cwd: root,
     profile: paths.projectMetadataPath,
@@ -217,16 +226,6 @@ export async function readCurrentProjectCheckoutIdentity(
     (await gitDirectoryMarker(observation.gitDir)) !== checkout.marker
   )
     return null;
-  signal.throwIfAborted();
-  const localSelection = checkout.selectedRemote;
-  const associatedSelection =
-    checkout.associationLookupRequired && localSelection === undefined
-      ? await lookupAcceptedProjectSelection(
-          paths,
-          { originatingDeviceId: deviceSalt, checkoutId: checkout.id },
-          { environment, signal }
-        )
-      : undefined;
   const selection = { observation, localSelection, associatedSelection };
   const selectedRemoteUrls = await readCurrentSelectedRemoteUrls(
     selection,
@@ -236,6 +235,18 @@ export async function readCurrentProjectCheckoutIdentity(
     ? await gitDirectoryMarker(observation.commonDir)
     : null;
   signal.throwIfAborted();
+  const latest = readProjectCheckoutSnapshot(paths);
+  const current = latest?.checkouts.find(
+    (entry) => entry.id === checkout.id && entry.root === root
+  );
+  if (
+    latest?.deviceSaltId !== deviceSalt ||
+    !current ||
+    current.marker !== checkout.marker ||
+    current.selectedRemote !== localSelection ||
+    current.associationLookupRequired !== checkout.associationLookupRequired
+  )
+    return null;
   return resolveRepositoryIdentity({
     ...selection,
     cwd: root,
