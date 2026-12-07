@@ -1,6 +1,8 @@
 import { deduplicatePersonalInventoryConversations } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import { coinAge, type CoinAge } from "../coin/coin-age.js";
+import type { CoinClient } from "../coin/CoinArtwork.js";
+import { conversationClient } from "../conversation/presentation.js";
 
 /**
  * The Project page stage: each Anchor is a magnet, each Conversation a coin.
@@ -25,7 +27,7 @@ export type StageCoin = {
   sessionId: string;
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: CoinClient;
   /** 0 for a quick exchange up to 1 for a long session. */
   weight: number;
   /** Recorded turns, which kin-engine sizes the coin by. */
@@ -70,13 +72,6 @@ export const LOOSE_COIN_LIMIT = 24;
 export const MIN_ROLL_SIZE = 5;
 export const ROLL_SIZE = 20;
 export const INGOT_SIZE = 100;
-
-const CLIENTS: Record<string, StageCoin["client"]> = {
-  codex: "codex",
-  "codex-cli": "codex",
-  "claude-code": "claude",
-  pi: "pi"
-};
 
 /** Log scale, so a 255-event session is a full doubloon and 3 events a dime. */
 export const coinWeight = (eventCount: number) =>
@@ -254,9 +249,7 @@ export function buildProjectStage(
       sessionId: thread.sessionId,
       title: thread.name || "Conversation",
       latestAt: thread.latestAt,
-      client: thread.sourceAiClient
-        ? (CLIENTS[thread.sourceAiClient] ?? null)
-        : null,
+      client: conversationClient(thread.sourceAiClient).id,
       weight: coinWeight(thread.eventCount),
       turns: Math.max(0, thread.eventCount ?? 0),
       age: coinAge(thread.latestAt, now),

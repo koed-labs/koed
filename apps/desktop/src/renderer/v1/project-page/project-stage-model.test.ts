@@ -47,6 +47,17 @@ describe("Project stage", () => {
     expect(ids(reachedBy(stage, "git"))).toEqual(["a", "b"].sort());
   });
 
+  it.each(["antigravity-cli", "antigravity-app"] as const)(
+    "brands %s coins as Antigravity",
+    (sourceAiClient) => {
+      const stage = buildProjectStage(
+        stageProject([stageThread("a", [git], { sourceAiClient })]),
+        now
+      );
+      expect(cluster(stage, "git").coins[0]?.client).toBe("antigravity");
+    }
+  );
+
   it("prefers the deeper Folder, then the earlier rule", () => {
     const project = stageProject(
       [stageThread("a", [local, { kind: "folder", inclusionId: "deep" }])],
