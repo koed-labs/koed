@@ -57,7 +57,7 @@ unchanged; release credentials activate the built-in flow.
 ## Publication gates and failures
 
 The job cold-builds and validates the native runtime, packages production assets,
-and verifies both the output app and the app mounted from the DMG:
+and verifies the output app, the app mounted from the DMG, and the app extracted from the update ZIP:
 
 - strict deep code-signature integrity and expected bundle/renderer version;
 - Developer ID Application authority and exact expected team;
@@ -95,3 +95,23 @@ it. Record the release version, asset, macOS version, and result:
 
 Internal unsigned builds have a separate trust model; see
 [Desktop internal artifacts](desktop-internal-artifacts.md).
+
+## In-app update acceptance
+
+Use a separate Apple silicon Mac or macOS VM and a test account. Do not use a production Koed home.
+Use two Developer ID builds from the same signing team. The older build must contain the updater.
+Before shipping the first build with this feature, rehearse against an existing newer public release using a lower-version signed test build.
+Use the normal release source and Gatekeeper settings. Do not bypass package verification.
+
+1. Install the older build in Applications.
+2. Sign in with the test account and create a Conversation in Personal Memory.
+3. Record the app version, the account, the Conversation, and a setting.
+4. Download the newer release from the left rail.
+5. Quit normally without choosing restart. Open Koed and make sure that the old version still runs.
+6. Download the update again. When it is ready, choose Restart to update.
+7. Make sure that Koed reopens without a browser, disk image, or manual quit.
+8. Make sure that About shows the target version and that the account, Conversation, and setting remain available.
+9. On a fresh copy of the test installation, repeat with an active CLI-managed home.
+10. Make sure that Koed defers installation without stopping that home. Stop it through its own CLI and retry.
+
+Record the versions, macOS version, signing team, Local Memory and login results before release approval.

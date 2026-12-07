@@ -999,7 +999,7 @@ jobs:
           APP: ${{ steps.desktop.outputs.app }}
           VERSION: ${{ needs.release.outputs.version }}
           TEAM: ${{ vars.DESKTOP_MACOS_APPLE_TEAM_ID }}
-        run: node apps/desktop/scripts/verify-macos-package.mjs --app "${APP}" --dmg "apps/desktop/release/Koed-${VERSION}-arm64.dmg" --expected-version "${VERSION}" --expected-team-id "${TEAM}"
+        run: node apps/desktop/scripts/verify-macos-package.mjs --app "${APP}" --dmg "apps/desktop/release/Koed-${VERSION}-arm64.dmg" --zip "apps/desktop/release/Koed-${VERSION}-arm64.zip" --expected-version "${VERSION}" --expected-team-id "${TEAM}"
 
       - name: Verify effective packaged Desktop manifest catalog
         run: node apps/desktop/scripts/verify-packaged-component-catalog.mjs "${{ steps.desktop.outputs.app }}" "${KOED_COMPONENT_MANIFEST_CATALOG}" "${{ needs.release.outputs.version }}"

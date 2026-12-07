@@ -16,6 +16,7 @@ import {
 import { V1App } from "./renderer/v1/App.js";
 import { Home } from "./renderer/v1/home/Home.js";
 import { NavigationShell } from "./renderer/v1/NavigationShell.js";
+import { useDesktopUpdate } from "./renderer/update/use-desktop-update.js";
 import { V1Onboarding } from "./renderer/v1/onboarding.js";
 import { installOnboardingValidation } from "./onboarding-validation.js";
 import { DesktopStatusStore } from "./renderer/services/desktop-commands.js";
@@ -60,6 +61,7 @@ function FullAppValidation() {
   );
 }
 function Validation() {
+  const update = useDesktopUpdate(window.koedDesktop?.updates);
   const [selection, setSelection] = useState<V1ModelSelection>({
     providerId: "codex",
     modelId: "model-example",
@@ -108,6 +110,7 @@ function Validation() {
     );
   return (
     <NavigationShell
+      update={update}
       projects={[]}
       route={{ kind: "home" }}
       scopeKey="v1-presentation-validation"

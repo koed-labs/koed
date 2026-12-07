@@ -4,6 +4,7 @@ export const verifyDisabledDesktopUpdateNotice = async (getState) => {
     !state ||
     state.status !== "disabled" ||
     state.release !== null ||
+    state.transfer !== undefined ||
     typeof state.installedVersion !== "string"
   ) {
     throw new Error(

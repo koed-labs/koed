@@ -7,6 +7,12 @@ import {
 import { modelProgressReader, type ModelProgress } from "./model-progress.js";
 import { createAccelerationController } from "./acceleration-controller.js";
 import { createOperationReceipt } from "./operation-receipt.js";
+import {
+  requireExclusiveMacExecutable,
+  requireReleasedRuntime,
+  stopOwnedSupervisorForUpdate,
+  UpdatePreparationError
+} from "./update-preparation.js";
 import { selectDesktopRuntimeProvider } from "./runtime-provider.js";
 import { desktopTeamCollaborationValue } from "../ipc/desktop-feature-flags.js";
 import {
@@ -317,6 +323,8 @@ export interface KoedServerManagerOptions {
     operation: string;
   }) => Promise<boolean>;
   observeLifecycle?: () => RuntimeLifecycleObservation;
+  /** Main-process only. Defaults to inspecting the macOS executable vnode. */
+  verifyExclusiveUpdateExecutable?: () => Promise<void>;
   onPersonalMemoryStartupReady?: () => void;
 }
 
@@ -342,6 +350,9 @@ export interface KoedServerManager {
   stop: () => Promise<unknown>;
   /** Desktop quit: stops only what this Desktop started; adopted instances keep running. */
   shutdown: () => Promise<unknown>;
+  prepareForUpdate: () => Promise<void>;
+  verifyUpdatePreparation: () => Promise<void>;
+  releaseUpdatePreparation: () => void;
   lifecycle: LifecycleObserver;
   privacyInstall: PrivacyInstallBridge;
 }
@@ -1591,9 +1602,14 @@ export const createKoedServerManager = ({
   managedConversationDraftStore,
   confirmSourceControlMutation,
   observeLifecycle,
+  verifyExclusiveUpdateExecutable = requireExclusiveMacExecutable,
   onPersonalMemoryStartupReady
 }: KoedServerManagerOptions): KoedServerManager => {
   const lifecyclePaths = resolveKoedServerPaths(environment);
+  let updateFence: "open" | "preparing" | "prepared" = "open";
+  const assertNotUpdating = () => {
+    if (updateFence !== "open") throw new UpdatePreparationError("installing");
+  };
   const cachedPid = cachedProcessIdentity({
     resolve: resolveProcessIdentity,
     isAlive: (pid) => {
@@ -1763,6 +1779,7 @@ export const createKoedServerManager = ({
     onProgress?: (value: ModelProgress) => void
   ) =>
     new Promise<unknown>((resolvePromise) => {
+      assertNotUpdating();
       if (!existsSync(cliPath)) {
         resolvePromise(missingCliPayload());
         return;
@@ -1822,6 +1839,7 @@ export const createKoedServerManager = ({
     createCollaborationLocalTransport({
       openExternal,
       spawnBroker: (sessionToken) => {
+        assertNotUpdating();
         const invocation = createCliInvocation([
           "desktop",
           "collaboration-broker"
@@ -2391,12 +2409,14 @@ export const createKoedServerManager = ({
       fetch?: typeof globalThis.fetch;
     } = {}
   ) => {
+    assertNotUpdating();
     const defaults =
       options.environment && options.desktopAuthorization === undefined
         ? null
         : await personalSyncEnvironment(options.environment);
     const commandEnvironment =
       options.environment ?? defaults?.environment ?? environment;
+    assertNotUpdating();
     return await runPersonalSyncCommand(
       args,
       resolveKoedServerPaths(commandEnvironment),
@@ -2495,6 +2515,7 @@ export const createKoedServerManager = ({
 
   const ensurePersonalDevicePairingServer =
     async (): Promise<PersonalDevicePairingServer> => {
+      assertNotUpdating();
       if (personalDevicePairingServer) {
         return personalDevicePairingServer;
       }
@@ -5290,6 +5311,7 @@ export const createKoedServerManager = ({
       | AntigravityPreferenceAction,
     startup = false
   ): Promise<unknown> => {
+    assertNotUpdating();
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
       return Promise.reject(
         new Error("Private Desktop supervisor is unavailable.")
@@ -5319,9 +5341,12 @@ export const createKoedServerManager = ({
     );
   // Temporary authority startup and runtime start share the generation lock.
   let lifecycleOperationQueue = Promise.resolve();
+  let pendingLifecycleOperations = 0;
   const withLifecycleOperation = async <T>(
     operation: () => Promise<T>
   ): Promise<T> => {
+    assertNotUpdating();
+    pendingLifecycleOperations++;
     const previous = lifecycleOperationQueue;
     let release!: () => void;
     lifecycleOperationQueue = new Promise<void>((resolve) => {
@@ -5331,6 +5356,7 @@ export const createKoedServerManager = ({
     try {
       return await operation();
     } finally {
+      pendingLifecycleOperations--;
       release();
     }
   };
@@ -5401,6 +5427,7 @@ export const createKoedServerManager = ({
       | "privacy-management"
       | "acceleration-management" = "privacy-management"
   ) => {
+    assertNotUpdating();
     if (!createSupervisorInvocation || !packagedResourcesPath)
       throw new Error(
         "Trusted Desktop supervisor is unavailable for asset management."
@@ -5440,6 +5467,7 @@ export const createKoedServerManager = ({
     args: Record<string, unknown> = {},
     onProgress?: (value: Record<string, unknown>) => void
   ): Promise<T> => {
+    assertNotUpdating();
     if (desktopSupervisorProcess && desktopSupervisorNonce)
       return requestSupervisor<T>(
         { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
@@ -5561,6 +5589,7 @@ export const createKoedServerManager = ({
     generation: number,
     explicitStopAtStart: number
   ) => {
+    assertNotUpdating();
     if (createSupervisorInvocation && !desktopSupervisorProcess) {
       let live: Awaited<ReturnType<typeof inspectLiveInstance>>;
       try {
@@ -6240,11 +6269,21 @@ export const createKoedServerManager = ({
     return result;
   };
 
-  const stop = () => stopRuntime(true);
+  let pendingStops = 0;
+  const stop = async () => {
+    assertNotUpdating();
+    pendingStops++;
+    try {
+      return await stopRuntime(true);
+    } finally {
+      pendingStops--;
+    }
+  };
 
   // Packaged Desktop only owns the supervisor it spawned. An instance it
   // adopted (for example one started by the installed CLI) outlives Desktop.
   const shutdown = async () => {
+    assertNotUpdating();
     stopGeneration += 1;
     explicitStopGeneration += 1;
     lifecycle.stop();
@@ -6389,6 +6428,7 @@ export const createKoedServerManager = ({
   let nativeMutationActive = false;
   let setupPreparing = false;
   const beginNativeMutation = () => {
+    assertNotUpdating();
     if (
       nativeMutationActive ||
       setupPreparing ||
@@ -6428,6 +6468,7 @@ export const createKoedServerManager = ({
     observe: () => observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
     explicitStopGeneration: () => explicitStopGeneration,
     assertAvailable: (origin) => {
+      assertNotUpdating();
       if (
         performance.isRunning() ||
         nativeMutationActive ||
@@ -6508,6 +6549,7 @@ export const createKoedServerManager = ({
     observe: () => observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
     explicitStopGeneration: () => explicitStopGeneration,
     assertAvailable: () => {
+      assertNotUpdating();
       if (
         acceleration.isRunning() ||
         nativeMutationActive ||
@@ -6895,6 +6937,93 @@ export const createKoedServerManager = ({
       }
     });
 
+  let managedRequests = 0;
+  const withManagedRequest = async <T>(run: () => Promise<T>) => {
+    assertNotUpdating();
+    managedRequests++;
+    try {
+      return await run();
+    } finally {
+      managedRequests--;
+    }
+  };
+  const observeForUpdate = () =>
+    observeLifecycle?.() ?? observeRuntimeLifecycle(lifecyclePaths);
+  const verifyStoppedForUpdate = async () => {
+    await verifyExclusiveUpdateExecutable();
+    if (observeForUpdate().state !== "stopped")
+      throw new UpdatePreparationError("unknown");
+    requireReleasedRuntime(lifecyclePaths);
+  };
+  const prepareForUpdate = async () => {
+    assertNotUpdating();
+    if (
+      platform !== "darwin" ||
+      !createSupervisorInvocation ||
+      !packagedResourcesPath
+    )
+      throw new UpdatePreparationError("unknown");
+    if (
+      pendingLifecycleOperations ||
+      pendingStops ||
+      nativeMutationActive ||
+      setupPreparing ||
+      setupWorkflow.isRunning() ||
+      acceleration.isRunning() ||
+      performance.isRunning() ||
+      stoppedPrivacyOperation ||
+      queuedPrivacyInstalls.size ||
+      personalDevicePairingServerStart ||
+      automaticPairingEnrollments.size ||
+      managedRequests ||
+      managedTerminalConnections.size
+    )
+      throw new UpdatePreparationError("busy");
+    updateFence = "preparing";
+    try {
+      const before = observeForUpdate();
+      const child = desktopSupervisorProcess;
+      if (before.state === "unavailable")
+        throw new UpdatePreparationError("unknown");
+      if (!child && before.state !== "stopped")
+        throw new UpdatePreparationError("external");
+      if (child) {
+        if (
+          before.state !== "running" ||
+          before.pid !== child.pid ||
+          !desktopSupervisorNonce
+        )
+          throw new UpdatePreparationError("busy");
+        const live = await inspectManagedLifecycle({
+          child,
+          nonce: desktopSupervisorNonce
+        });
+        if (
+          live.state !== "running" ||
+          !live.owned ||
+          live.pid !== child.pid ||
+          live.epoch !== before.epoch
+        )
+          throw new UpdatePreparationError("unknown");
+      } else requireReleasedRuntime(lifecyclePaths);
+
+      stopGeneration++;
+      explicitStopGeneration++;
+      await closeDesktopServices();
+      accelerationSession?.child.kill("SIGTERM");
+      accelerationSession = null;
+      // Do not call stopRuntime: its fallback CLI can stop an adopted instance.
+      if (child) await stopOwnedSupervisorForUpdate(child);
+      await verifyStoppedForUpdate();
+      updateFence = "prepared";
+    } catch (error) {
+      updateFence = "open";
+      throw error instanceof UpdatePreparationError
+        ? error
+        : new UpdatePreparationError("unknown");
+    }
+  };
+
   return {
     personalMemory,
     localAiClients,
@@ -6904,7 +7033,8 @@ export const createKoedServerManager = ({
       get: hardwareAccelerationState,
       set: setHardwareAcceleration
     },
-    managedConversation,
+    managedConversation: (request) =>
+      withManagedRequest(() => managedConversation(request)),
     v1StateIdentity: async () => {
       let origin = "";
       const identity = await authenticatedPersonalMemoryRequest(
@@ -6923,12 +7053,30 @@ export const createKoedServerManager = ({
       }
       return { apiOrigin: origin, ownerUserId: user.id };
     },
-    managedProject,
+    managedProject: (request, context) =>
+      withManagedRequest(() => managedProject(request, context)),
     discoverProject: (cwd) =>
       runJson(["project", "discover", "--cwd", cwd], 30_000),
     subscribePersonalMemory,
     resume,
     shutdown,
+    prepareForUpdate,
+    verifyUpdatePreparation: async () => {
+      if (updateFence !== "prepared")
+        throw new UpdatePreparationError("unknown");
+      try {
+        await verifyStoppedForUpdate();
+        if (updateFence !== "prepared")
+          throw new UpdatePreparationError("unknown");
+      } catch (error) {
+        throw error instanceof UpdatePreparationError
+          ? error
+          : new UpdatePreparationError("unknown");
+      }
+    },
+    releaseUpdatePreparation: () => {
+      if (updateFence === "prepared") updateFence = "open";
+    },
     lifecycle,
     privacyInstall,
     handlers: {
@@ -7299,6 +7447,7 @@ export const createKoedServerManager = ({
       },
       upstream_connect: (args) => connectTeamBackend(args),
       collaboration: async (args, context) => {
+        assertNotUpdating();
         const command = collaborationRendererCommandSchema.parse(args);
         if (!context) {
           throw new Error("Collaboration IPC context is required.");
@@ -7377,6 +7526,7 @@ export const createKoedServerManager = ({
       },
       setup_inspect: () => setupWorkflow.inspect(),
       setup_run: async (args, context) => {
+        assertNotUpdating();
         if (
           acceleration.isRunning() ||
           performance.isRunning() ||

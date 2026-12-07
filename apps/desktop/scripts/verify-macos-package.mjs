@@ -56,12 +56,40 @@ function verifyApp(appPath, expectedVersion, expectedTeamId, run) {
 export function verifyMacosPackage({
   appPath,
   dmgPath,
+  zipPath,
   expectedVersion,
   expectedTeamId,
   runCommand = spawnSync
 }) {
   const run = commandRunner(runCommand);
   verifyApp(resolve(appPath), expectedVersion, expectedTeamId, run);
+  if (zipPath) {
+    // Check the bytes that the in-app updater will actually receive.
+    const extracted = mkdtempSync(join(tmpdir(), "koed-release-zip-"));
+    try {
+      run("/usr/bin/ditto", ["-x", "-k", resolve(zipPath), extracted]);
+      const bundles = readdirSync(extracted, { withFileTypes: true }).filter(
+        (entry) => entry.name.endsWith(".app")
+      );
+      if (
+        bundles.length !== 1 ||
+        !bundles[0].isDirectory() ||
+        bundles[0].name !== "Koed.app"
+      )
+        throw new Error("Expected one Koed.app in the update ZIP.");
+      const bundle = join(extracted, "Koed.app");
+      const id = run("/usr/libexec/PlistBuddy", [
+        "-c",
+        "Print :CFBundleIdentifier",
+        join(bundle, "Contents/Info.plist")
+      ]).trim();
+      if (id !== "ai.koed.desktop")
+        throw new Error("Unexpected bundle identifier in the update ZIP.");
+      verifyApp(bundle, expectedVersion, expectedTeamId, run);
+    } finally {
+      rmSync(extracted, { recursive: true, force: true });
+    }
+  }
   if (!dmgPath) return;
   const mountPath = mkdtempSync(join(tmpdir(), "koed-desktop-dmg-"));
   let mounted = false;
@@ -95,7 +123,7 @@ function main() {
   const appPath = valueFor("--app");
   if (!appPath || args.includes("--help") || args.includes("-h")) {
     console.error(
-      "Usage: verify-macos-package.mjs --app <path-to-app> [--dmg <path-to-dmg>] [--expected-version <version>] [--expected-team-id <id>]"
+      "Usage: verify-macos-package.mjs --app <path-to-app> [--dmg <path-to-dmg>] [--zip <path-to-zip>] [--expected-version <version>] [--expected-team-id <id>]"
     );
     process.exitCode = appPath ? 0 : 2;
     return;
@@ -103,6 +131,7 @@ function main() {
   verifyMacosPackage({
     appPath,
     dmgPath: valueFor("--dmg"),
+    zipPath: valueFor("--zip"),
     expectedVersion:
       valueFor("--expected-version") ??
       JSON.parse(
