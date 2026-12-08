@@ -1313,7 +1313,18 @@ export const parseTranscriptJournalBytes = (input: {
     throw new Error("codex_transcript_invalid_ordinal_checkpoint");
   const header = parsedRecords.find(
     (raw) =>
-      isRecord(raw) && raw.type === "session_meta" && isRecord(raw.payload)
+      isRecord(raw) &&
+      raw.type === "session_meta" &&
+      isRecord(raw.payload) &&
+      // A parent header copied into an inherited prefix describes the parent's
+      // physical rollout, even if it is the first header in this page.
+      !(
+        historyMode === "paginated" &&
+        subagentHistoryStartOrdinal !== undefined &&
+        typeof raw.ordinal === "number" &&
+        raw.ordinal < subagentHistoryStartOrdinal &&
+        (transcriptRecordPosition(raw) ?? 0) > 0
+      )
   );
   const metadata =
     isRecord(header) && isRecord(header.payload)
