@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
   lstatSync,
@@ -173,6 +174,156 @@ test("signing uses only trusted fixed entitlements and rejects unvalidated bundl
     ),
     /identity/i
   );
+});
+
+const agentPlistPath =
+  "Contents/Library/LaunchAgents/ai.koed.desktop.background-agent.plist";
+// Thin Mach-O bundle headers with a single LC_UUID load command.
+const thinBridge = (cpuType) =>
+  Buffer.from(
+    `cffaedfe${cpuType}0000000008000000010000001800000000000000000000001b00000018000000${"00".repeat(16)}`,
+    "hex"
+  );
+const arm64Bridge = thinBridge("0c000001");
+const intelBridge = thinBridge("07000001");
+const agentBridge = {
+  name: "Koed.app/Contents/Resources/koed-runtime/control/koed_background_xpc.node",
+  data: arm64Bridge
+};
+
+const universalBridge = (slice, offset = 128) => {
+  const header = Buffer.from(
+    "cafebabe0000000201000007000000030000004000000038000000020100000c00000000000000800000003800000002",
+    "hex"
+  );
+  header.writeUInt32BE(offset, 36);
+  const file = Buffer.alloc(128 + slice.length);
+  header.copy(file);
+  intelBridge.copy(file, 64);
+  slice.copy(file, 128);
+  return file;
+};
+
+const universal64Bridge = (offset) => {
+  const header = Buffer.from(
+    "cafebabf000000010100000c00000000000000000000004000000000000000380000000200000000",
+    "hex"
+  );
+  header.writeBigUInt64BE(offset, 16);
+  const file = Buffer.alloc(64 + arm64Bridge.length);
+  header.copy(file);
+  arm64Bridge.copy(file, 64);
+  return file;
+};
+
+for (const [label, data, accepted] of [
+  ["plain text", "native bridge fixture", false],
+  ["thin Intel", intelBridge, false],
+  ["truncated arm64", arm64Bridge.subarray(0, 32), false],
+  ["universal with arm64", universalBridge(arm64Bridge), true],
+  [
+    "universal with an invalid arm64 offset",
+    universalBridge(arm64Bridge, 400),
+    false
+  ],
+  [
+    "universal with Intel mislabeled arm64",
+    universalBridge(intelBridge),
+    false
+  ],
+  ["universal 64-bit table with arm64", universal64Bridge(64n), true],
+  [
+    "universal 64-bit table with a huge offset",
+    universal64Bridge(1n << 63n),
+    false
+  ]
+]) {
+  test(`candidate inspection ${accepted ? "accepts" : "rejects"} ${label} bridge`, async (t) => {
+    const { archive, options } = fixture(t, [
+      ...bundleEntries(),
+      { ...agentBridge, data }
+    ]);
+    const extracted = await validateCandidateArchive(archive, options);
+    const inspect = () =>
+      validateCandidateBundle(extracted, {
+        expectedVersion: "1.0.0",
+        backgroundAgent: true
+      });
+    if (accepted) assert.doesNotThrow(inspect);
+    else assert.throws(inspect, /arm64 Mach-O/);
+  });
+}
+
+test("only opted-in candidates receive the trusted LaunchAgent before signing", async (t) => {
+  for (const backgroundAgent of [false, true]) {
+    const { archive, options } = fixture(t, [...bundleEntries(), agentBridge]);
+    const extracted = await validateCandidateArchive(archive, options);
+    const bundle = validateCandidateBundle(extracted, {
+      expectedVersion: "1.0.0",
+      backgroundAgent
+    });
+    const path = join(bundle.appPath, agentPlistPath);
+    assert.throws(() => lstatSync(path), { code: "ENOENT" });
+    await signCandidateBundle(
+      bundle,
+      { identity: "A".repeat(40), keychain: "/tmp/trusted.keychain" },
+      {
+        sign: async () => {
+          if (!backgroundAgent)
+            return assert.throws(() => lstatSync(path), { code: "ENOENT" });
+          assert.deepEqual(plist.parse(readFileSync(path, "utf8")), {
+            Label: "ai.koed.desktop.background-agent",
+            BundleProgram: "Contents/MacOS/Koed",
+            ProgramArguments: [
+              "Contents/MacOS/Koed",
+              "--koed-background-agent"
+            ],
+            MachServices: { "ai.koed.desktop.background-agent": true },
+            RunAtLoad: true,
+            KeepAlive: true,
+            ProcessType: "Interactive"
+          });
+        }
+      }
+    );
+  }
+});
+
+test("opt-in fails at inspection without a packaged native Background Agent bridge", async (t) => {
+  const { archive, options } = fixture(t, bundleEntries());
+  const extracted = await validateCandidateArchive(archive, options);
+  assert.throws(
+    () =>
+      validateCandidateBundle(extracted, {
+        expectedVersion: "1.0.0",
+        backgroundAgent: true
+      }),
+    /Background Agent bridge/
+  );
+});
+
+test("rejects candidate-supplied LaunchAgents and a redirected Library before signing", async (t) => {
+  for (const entry of [
+    { name: `Koed.app/${agentPlistPath}`, data: "candidate plist" },
+    { name: "Koed.app/Contents/Library", data: "Resources", mode: 0o120777 }
+  ]) {
+    const { archive, options } = fixture(t, [
+      ...bundleEntries(),
+      agentBridge,
+      entry
+    ]);
+    const extracted = await validateCandidateArchive(archive, options);
+    for (const backgroundAgent of [false, true]) {
+      assert.throws(
+        () =>
+          validateCandidateBundle(extracted, {
+            expectedVersion: "1.0.0",
+            backgroundAgent
+          }),
+        /LaunchAgents|Library/
+      );
+    }
+  }
 });
 
 test("refuses to sign if validated bytes change before signing", async (t) => {

@@ -273,11 +273,13 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
     (component) => component?.details?.captureConnected === true
   );
   const needsRepair =
-    captureAuthorized &&
-    (!connected ||
-      available.some(
-        (component) => component?.detected && !component.configured
-      ));
+    available.some(
+      (component) =>
+        component?.detected &&
+        !component.configured &&
+        (captureAuthorized || component.state === "needs_attention")
+    ) ||
+    (captureAuthorized && !connected);
   return {
     ...inspected,
     detected,

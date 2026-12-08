@@ -19,6 +19,7 @@ import { X } from "lucide-react";
 import "./project-management.css";
 
 export function ProjectChoice({
+  leading,
   label,
   value,
   options,
@@ -27,6 +28,7 @@ export function ProjectChoice({
   portalContainer,
   disabled
 }: {
+  leading?: ReactNode;
   label: string;
   value: string | null;
   placeholder?: string;
@@ -63,6 +65,7 @@ export function ProjectChoice({
       disabled={disabled}
     >
       <SelectTrigger aria-label={label}>
+        {leading}
         {withKins ? (
           <SelectValue placeholder={placeholder}>
             {(current: string | null) => {

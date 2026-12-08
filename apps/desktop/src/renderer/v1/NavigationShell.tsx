@@ -145,7 +145,10 @@ function ShellContent(
     target?.focus({ preventScroll: true });
   }, []);
   const routeKey = JSON.stringify(props.route);
+  const previousRouteKey = useRef(routeKey);
   useEffect(() => {
+    if (previousRouteKey.current === routeKey) return;
+    previousRouteKey.current = routeKey;
     setOpenMobile(false);
     mainRef.current?.focus({ preventScroll: true });
   }, [routeKey, setOpenMobile]);

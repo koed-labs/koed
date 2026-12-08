@@ -26,7 +26,11 @@ export {
   type RemoteBackendRuntimeClientOptions,
   type RemoteMemoryApiClient
 } from "./remote-backend-runtime-client.js";
-export { memoryAnswerInputSchema } from "./memory-tool-schemas.js";
+export {
+  isNonRepositorySelection,
+  memoryAnswerInputSchema,
+  parsePinnedMemoryAnswerInput
+} from "./memory-tool-schemas.js";
 export {
   discoverRemoteTeamWorkspaces,
   remoteTeamBackendId

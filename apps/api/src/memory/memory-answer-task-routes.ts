@@ -5,7 +5,10 @@ import {
   personalSelectionFromTaskRequest,
   type MemoryAnswerTaskExecutionAuthority
 } from "@koed-labs/shared";
-import { memoryAnswerInputSchema } from "@koed-labs/mcp-server/runtime-contracts";
+import {
+  isNonRepositorySelection,
+  parsePinnedMemoryAnswerInput
+} from "@koed-labs/mcp-server/runtime-contracts";
 import { finalMemoryQuestionSchema } from "./questions-schemas.js";
 import {
   issueMemoryAnswerAuthorizationBoundary,
@@ -26,26 +29,16 @@ const parseTaskInput = (request: Record<string, unknown>) => {
     ...request,
     input: request.input
   });
-  if (
-    selection?.version !== 1 ||
-    !["projects", "project", "folder"].includes(selection.target.kind)
-  ) {
-    return memoryAnswerInputSchema.parse(request.input);
+  if (isNonRepositorySelection(selection)) {
+    // The accepted Personal grouping, not a Git checkout, supplies the scope.
+    const input = request.input as Record<string, unknown>;
+    if (input.repository_context != null || input.team_workspace_id != null) {
+      throw personalSelectionCompatibilityError(
+        "Personal Project and Folder tasks cannot have a repository or Team Workspace context"
+      );
+    }
   }
-  // The accepted Personal grouping, not a Git checkout, supplies the scope.
-  const input = request.input as Record<string, unknown>;
-  if (input.repository_context != null || input.team_workspace_id != null) {
-    throw personalSelectionCompatibilityError(
-      "Personal Project and Folder tasks cannot have a repository or Team Workspace context"
-    );
-  }
-  return {
-    ...memoryAnswerInputSchema.parse({
-      ...input,
-      repository_context: undefined
-    }),
-    repository_context: null
-  };
+  return parsePinnedMemoryAnswerInput(request.input, selection);
 };
 
 export const registerMemoryAnswerTaskRoutes = (

@@ -4,16 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { Storage } from "happy-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NavigationShell } from "./NavigationShell.js";
+import type { NavigationRoute } from "./project-sidebar-model.js";
 
 let container: HTMLDivElement;
 let root: Root;
 
-function renderShell() {
+function renderShell(route: NavigationRoute = { kind: "home" }) {
   return act(async () => {
     root.render(
       <NavigationShell
         projects={[]}
-        route={{ kind: "home" }}
+        route={route}
         scopeKey="owner"
         onSelect={() => {}}
         onHome={() => {}}
@@ -80,6 +81,15 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("focuses the main pane after navigation without taking focus on launch", async () => {
+  await renderShell();
+  const main = container.querySelector("main")!;
+  expect(document.activeElement?.tagName).toBe("BODY");
+
+  await renderShell({ kind: "recall" });
+  expect(document.activeElement).toBe(main);
 });
 
 describe("Projects and Anchors sidebar resizing", () => {
