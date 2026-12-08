@@ -31,10 +31,12 @@ the native User Message establishes it. Historical import stores the same fields
 and the last record ordinal with its own cursor, so a batch that starts after
 the session header resumes in the same mode. A cursor written before these
 fields were stored has no mode, and the rest of that source is imported as a
-legacy history. Inherited rows below that boundary remain raw
-evidence and do not become new child-thread Memory. Unknown completed-item
-types and invalid required identities block canonical processing rather than
-silently moving its cursor forward.
+legacy history. Inherited rows below that boundary remain raw evidence. A
+copied parent header in those rows describes the parent's physical rollout.
+When a page resumes at that header, Koed keeps the child transcript's parser
+state and continues from the saved cursor. Unknown completed-item types and
+invalid required identities block canonical processing rather than silently
+moving its cursor forward.
 
 ## Historical Selection
 

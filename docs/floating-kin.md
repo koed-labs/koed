@@ -2,7 +2,8 @@
 
 The Chief of Staff Kin shows recent captured Personal Conversations. Capture
 can lag or miss activity, and imported history does not count as recent
-activity.
+activity. Subagent Captured Sessions are excluded from the recent Conversation
+chips, matching the Project sidebar's top-level Conversation list.
 
 Each chip and tracked sidebar row shows a pulsing green dot while its
 Conversation's turn looks underway, in place of the capture age. For Pi, only
