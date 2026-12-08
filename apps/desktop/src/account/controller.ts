@@ -33,6 +33,21 @@ const messages: Record<AccountMessageCode, string> = {
     "Review your current email preference and the notice before trying again."
 };
 
+function isTerminalSessionError(error: unknown) {
+  return (
+    error instanceof Error &&
+    ["TokenValidationError", "InvalidGrantError"].includes(error.name)
+  );
+}
+
+function hasConfirmedEmailUpdates(state: AccountState) {
+  const preference =
+    state.details?.status === "ready"
+      ? state.details.value.emailUpdates
+      : undefined;
+  return preference?.subscribed && preference.email === state.profile?.email;
+}
+
 export function createAccountController(input: {
   config: AccountConfig | null;
   runtime: () => AccountRuntime;
@@ -78,6 +93,15 @@ export function createAccountController(input: {
       next.profile?.id !== state.profile?.id
     ) {
       delete next.details;
+    }
+    // A focus-triggered refresh can clear ordinary messages before the User
+    // returns from the browser. Keep the signup notice until the choice is known.
+    if (
+      next.status !== "signed_in" ||
+      next.profile?.id !== state.profile?.id ||
+      hasConfirmedEmailUpdates(next)
+    ) {
+      delete next.signupEmailUpdatesNotice;
     }
     state = accountStateSchema.parse(next);
     for (const listener of listeners) listener(state);
@@ -128,11 +152,7 @@ export function createAccountController(input: {
       }
       if (current()) publish({ details: { status: "ready", value } });
     } catch {
-      if (current())
-        publish({
-          details: { status: "unavailable" },
-          ...(optIn && { messageCode: "email_updates_unconfirmed" as const })
-        });
+      if (current()) publish({ details: { status: "unavailable" } });
     }
   };
   const serial = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -142,9 +162,7 @@ export function createAccountController(input: {
   };
   const fail = (error: unknown, version: number) => {
     if (version !== generation) return state;
-    const terminal =
-      error instanceof Error &&
-      ["TokenValidationError", "InvalidGrantError"].includes(error.name);
+    const terminal = isTerminalSessionError(error);
     if (terminal) {
       try {
         runtime?.clear();
@@ -336,7 +354,11 @@ export function createAccountController(input: {
         return state;
       const current = () =>
         epoch === profileEpoch && isCurrentProfile(snapshot.userId, version);
-      publish({ busy: true, messageCode: null });
+      publish({
+        busy: true,
+        messageCode: null,
+        signupEmailUpdatesNotice: undefined
+      });
       await serial(async () => {
         try {
           if (!current()) return;
@@ -372,8 +394,10 @@ export function createAccountController(input: {
               details: { status: "ready", value },
               messageCode: emailUpdates ? null : "email_updates_conflict"
             });
-        } catch {
-          if (current())
+        } catch (error) {
+          if (isTerminalSessionError(error)) {
+            fail(error, version);
+          } else if (current())
             publish({
               busy: false,
               details: { status: "unavailable" },
@@ -491,18 +515,30 @@ export function createAccountController(input: {
           const createdAt = profile.joinedAt
             ? Date.parse(profile.joinedAt)
             : NaN;
+          const optIn =
+            signup &&
+            createdAt >= signup.startedAt &&
+            createdAt <= Date.now() &&
+            proofs.length === 1 &&
+            /^[a-f0-9]{64}$/.test(proofs[0]!)
+              ? { attempt: signup, proof: proofs[0]!, email: profile.email }
+              : undefined;
           await refreshDetails(
             profile.id,
             validated.session.accessToken,
             version,
-            signup &&
-              createdAt >= signup.startedAt &&
-              createdAt <= Date.now() &&
-              proofs.length === 1 &&
-              /^[a-f0-9]{64}$/.test(proofs[0]!)
-              ? { attempt: signup, proof: proofs[0]!, email: profile.email }
-              : undefined
+            optIn
           );
+          if (
+            optIn &&
+            isCurrentProfile(profile.id, version) &&
+            !hasConfirmedEmailUpdates(state)
+          ) {
+            publish({
+              signupEmailUpdatesNotice:
+                "We couldn’t confirm your request for email updates. Open Settings → Account, review the current notice and confirm your choice."
+            });
+          }
         } catch (error) {
           fail(error, version);
         }

@@ -202,6 +202,7 @@ export const accountStateSchema = z
     stale: z.boolean(),
     busy: z.boolean(),
     message: z.string().max(300).nullable(),
+    signupEmailUpdatesNotice: z.string().max(300).optional(),
     messageCode: accountMessageCodeSchema.nullable().optional(),
     revision: z.number().int().nonnegative()
   })

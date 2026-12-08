@@ -8,6 +8,7 @@ import {
 import { X } from "lucide-react";
 import type { AccountDesktopApi } from "@koed-labs/shared/account";
 import { AccountBadgeAvatar, AccountPanel } from "./account-panel.js";
+import { DesktopNotification } from "./DesktopNotification.js";
 import { useAccountState } from "./use-account-state.js";
 
 export function AccountMenu({
@@ -32,6 +33,13 @@ export function AccountMenu({
   }
   return (
     <SidebarMenuItem>
+      {state.signupEmailUpdatesNotice && (
+        <SignupNotice
+          key={profile?.id}
+          message={state.signupEmailUpdatesNotice}
+          menuOpen={open}
+        />
+      )}
       <Popover.Root
         open={open}
         onOpenChange={(next) => {
@@ -92,5 +100,22 @@ export function AccountMenu({
         </Popover.Portal>
       </Popover.Root>
     </SidebarMenuItem>
+  );
+}
+
+function SignupNotice({
+  message,
+  menuOpen
+}: {
+  message: string;
+  menuOpen: boolean;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  if (menuOpen || dismissed) return null;
+  return (
+    <DesktopNotification
+      notice={{ message: "You’re signed in.", error: message }}
+      onDismiss={() => setDismissed(true)}
+    />
   );
 }

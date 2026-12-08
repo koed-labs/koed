@@ -62,10 +62,7 @@ export function AccountPanel({
       if (!feedback || next.busy) return;
       const sameProfile =
         next.status === "signed_in" && next.profile?.id === state.profile?.id;
-      const expired =
-        next.status === "reauthentication_required" &&
-        next.messageCode === "session_expired";
-      if (!sameProfile && !expired) return;
+      if (!sameProfile) return;
       if (
         next.stale ||
         next.message ||
@@ -333,6 +330,11 @@ export function AccountPanel({
   return (
     <>
       {content}
+      {state.signupEmailUpdatesNotice && (
+        <p className="v1-account-note" role="status">
+          {state.signupEmailUpdatesNotice}
+        </p>
+      )}
       {currentNotification?.notice && (
         <DesktopNotification
           notice={currentNotification.notice}

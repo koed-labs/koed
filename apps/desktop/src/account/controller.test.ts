@@ -102,65 +102,88 @@ async function signedInWithEmailPreference() {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe("optional account lifecycle", () => {
+  async function completeSignup(scenario: string) {
+    const { controller, runtime, credentials, fetch } = fixture({
+      ...config,
+      profileApiOrigin: "https://account.example.test"
+    });
+    const startedAt = Date.now() - 2000;
+    const nonce = "synthetic-attempt";
+    const pref = { ...details.emailUpdates };
+    const proof = createHash("sha256")
+      .update(JSON.stringify([nonce, pref.noticeVersion, pref.noticeText]))
+      .digest("hex");
+    if (scenario === "stale notice") pref.noticeText += " Revised.";
+    if (scenario === "prior preference") pref.revision = 2;
+    if (scenario === "already subscribed") {
+      pref.revision = 1;
+      pref.subscribed = true;
+    }
+    if (scenario === "other email") pref.email = "changed@example.test";
+    vi.mocked(runtime.callback).mockImplementation(async () => {
+      vi.mocked(runtime.hasPending).mockResolvedValue(false);
+      return {
+        ...credentials,
+        signup: scenario === "sign-in" ? undefined : { nonce, startedAt }
+      };
+    });
+    vi.mocked(runtime.profile).mockReturnValue({
+      ...profile,
+      joinedAt: new Date(
+        startedAt + (scenario === "existing" ? -1000 : 1000)
+      ).toISOString()
+    });
+    fetch.mockResolvedValueOnce(
+      scenario === "profile failure"
+        ? new Response(null, { status: 503 })
+        : Response.json({ ...details, emailUpdates: pref })
+    );
+    fetch.mockResolvedValueOnce(
+      scenario === "api failure"
+        ? new Response(null, { status: 503 })
+        : Response.json({ ...pref, revision: 1, subscribed: true })
+    );
+    await controller.command({
+      operation: "signIn",
+      screen: scenario === "sign-in" ? "sign-in" : "sign-up"
+    });
+    const callback = new URL(config.callbackUri + "?code=code&state=sealed");
+    if (scenario !== "skipped")
+      callback.searchParams.set("signup_opt_in", proof);
+    if (scenario === "duplicate")
+      callback.searchParams.append("signup_opt_in", proof);
+    await controller.callback(callback.href);
+    await controller.callback(callback.href);
+    expect(JSON.stringify(vi.mocked(runtime.save).mock.calls)).not.toContain(
+      nonce
+    );
+    return { controller, fetch, pref };
+  }
+
   it.each([
-    "checked",
-    "skipped",
-    "sign-in",
-    "existing",
-    "stale notice",
-    "prior preference",
-    "other email",
-    "duplicate",
-    "api failure"
-  ])(
+    ["checked", false],
+    ["skipped", false],
+    ["sign-in", false],
+    ["existing", false],
+    ["stale notice", true],
+    ["prior preference", true],
+    ["already subscribed", false],
+    ["other email", true],
+    ["duplicate", false],
+    ["profile failure", true],
+    ["api failure", true]
+  ] as const)(
     "handles browser signup consent for %s without blocking sign-in",
-    async (scenario) => {
-      const { controller, runtime, credentials, fetch } = fixture({
-        ...config,
-        profileApiOrigin: "https://account.example.test"
-      });
-      const startedAt = Date.now() - 2000;
-      const nonce = "synthetic-attempt";
-      const pref = { ...details.emailUpdates };
-      const proof = createHash("sha256")
-        .update(JSON.stringify([nonce, pref.noticeVersion, pref.noticeText]))
-        .digest("hex");
-      if (scenario === "stale notice") pref.noticeText += " Revised.";
-      if (scenario === "prior preference") pref.revision = 2;
-      if (scenario === "other email") pref.email = "changed@example.test";
-      vi.mocked(runtime.callback).mockImplementation(async () => {
-        vi.mocked(runtime.hasPending).mockResolvedValue(false);
-        return {
-          ...credentials,
-          signup: scenario === "sign-in" ? undefined : { nonce, startedAt }
-        };
-      });
-      vi.mocked(runtime.profile).mockReturnValue({
-        ...profile,
-        joinedAt: new Date(
-          startedAt + (scenario === "existing" ? -1000 : 1000)
-        ).toISOString()
-      });
-      fetch.mockResolvedValueOnce(
-        Response.json({ ...details, emailUpdates: pref })
-      );
-      fetch.mockResolvedValueOnce(
-        scenario === "api failure"
-          ? new Response(null, { status: 503 })
-          : Response.json({ ...pref, revision: 1, subscribed: true })
-      );
-      await controller.command({
-        operation: "signIn",
-        screen: scenario === "sign-in" ? "sign-in" : "sign-up"
-      });
-      const callback = new URL(config.callbackUri + "?code=code&state=sealed");
-      if (scenario !== "skipped")
-        callback.searchParams.set("signup_opt_in", proof);
-      if (scenario === "duplicate")
-        callback.searchParams.append("signup_opt_in", proof);
-      await controller.callback(callback.href);
-      await controller.callback(callback.href);
+    async (scenario, needsReview) => {
+      const { controller, pref } = await completeSignup(scenario);
       expect(controller.current().status).toBe("signed_in");
+      if (needsReview) {
+        expect(controller.current().signupEmailUpdatesNotice).toContain(
+          "Settings → Account"
+        );
+      } else {
+        expect(controller.current().signupEmailUpdatesNotice).toBeUndefined();
+      }
       const writes = vi
         .mocked(globalThis.fetch)
         .mock.calls.filter(([, init]) => init?.method === "PUT");
@@ -180,11 +203,34 @@ describe("optional account lifecycle", () => {
             : { status: "unavailable" }
         );
       } else expect(writes).toHaveLength(0);
-      expect(JSON.stringify(vi.mocked(runtime.save).mock.calls)).not.toContain(
-        nonce
-      );
     }
   );
+
+  it("keeps the revised notice available for review and clears signup feedback on sign-out", async () => {
+    const { controller, pref } = await completeSignup("stale notice");
+    expect(controller.current().details).toMatchObject({
+      status: "ready",
+      value: { emailUpdates: pref }
+    });
+    const signedOut = await controller.command({ operation: "signOut" });
+    expect(signedOut.signupEmailUpdatesNotice).toBeUndefined();
+  });
+
+  it("keeps signup feedback across a focus refresh until the API confirms the subscription", async () => {
+    const { controller, fetch, pref } = await completeSignup("api failure");
+    fetch.mockResolvedValueOnce(Response.json(details));
+    const refreshed = await controller.command({ operation: "refreshProfile" });
+    expect(refreshed.signupEmailUpdatesNotice).toContain("Settings → Account");
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...details,
+        emailUpdates: { ...pref, revision: 1, subscribed: true }
+      })
+    );
+    const confirmed = await controller.command({ operation: "refreshProfile" });
+    expect(confirmed.signupEmailUpdatesNotice).toBeUndefined();
+  });
+
   it("does not initialize provider or networking when unconfigured", async () => {
     const runtime = vi.fn();
     const controller = createAccountController({ config: null, runtime });
@@ -341,6 +387,77 @@ describe("optional account lifecycle", () => {
         body: JSON.stringify({ subscribed: false, expectedRevision: 1 })
       })
     );
+  });
+
+  it.each(["TokenValidationError", "InvalidGrantError"])(
+    "requires sign-in without sending a preference PUT on %s",
+    async (name) => {
+      const { controller, runtime, fetch } =
+        await signedInWithEmailPreference();
+      vi.mocked(runtime.clear).mockClear();
+      vi.mocked(runtime.validate).mockRejectedValueOnce(
+        Object.assign(new Error("revoked"), { name })
+      );
+      const next = await controller.command({
+        operation: "setEmailUpdates",
+        subscribed: true,
+        stateRevision: controller.current().revision
+      });
+      expect(next).toMatchObject({
+        status: "reauthentication_required",
+        profile: null,
+        busy: false,
+        stale: false,
+        messageCode: "session_expired"
+      });
+      expect(next.details).toBeUndefined();
+      expect(runtime.clear).toHaveBeenCalledOnce();
+      expect(await runtime.read()).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps the session when a preference PUT has an unknown outcome", async () => {
+    const { controller, runtime, fetch } = await signedInWithEmailPreference();
+    fetch.mockRejectedValueOnce(new TypeError("connection lost"));
+    const next = await controller.command({
+      operation: "setEmailUpdates",
+      subscribed: true,
+      stateRevision: controller.current().revision
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      expect.any(URL),
+      expect.objectContaining({ method: "PUT" })
+    );
+    expect(next).toMatchObject({
+      status: "signed_in",
+      messageCode: "email_updates_unconfirmed",
+      details: { status: "unavailable" }
+    });
+    expect(await runtime.read()).not.toBeNull();
+  });
+
+  it("ignores a late revocation after signing out during validation", async () => {
+    const { controller, runtime, fetch } = await signedInWithEmailPreference();
+    let rejectValidation!: (error: Error) => void;
+    vi.mocked(runtime.validate).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectValidation = reject;
+        })
+    );
+    const save = controller.command({
+      operation: "setEmailUpdates",
+      subscribed: true,
+      stateRevision: controller.current().revision
+    });
+    await vi.waitFor(() => expect(runtime.validate).toHaveBeenCalledOnce());
+    const signedOut = await controller.command({ operation: "signOut" });
+    rejectValidation(
+      Object.assign(new Error("revoked"), { name: "InvalidGrantError" })
+    );
+    expect(await save).toEqual(signedOut);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("keeps consent unconfirmed when the renewed session cannot be saved", async () => {

@@ -10,6 +10,8 @@ During sign-in, its menu shows browser instructions and a Cancel sign-in action.
 
 Choose **Create account** to start registration. With the HTTPS forwarder and account service configured, the browser shows an optional email updates checkbox before returning to Desktop. It starts unchecked. Select **Open Koed** to continue with either choice. A checked box applies to the newly created, verified account. Returning Users can change their preference in **Settings → Account**.
 
+If the notice changes during signup, Desktop skips the opt-in. If Desktop cannot confirm your choice, you stay signed in and see a message directing you to **Settings → Account**. Refresh your profile if needed, review the current notice and select **Email updates** if you still want to subscribe.
+
 If the email notice changes while Account Settings is open, opting in reloads the current wording. Review it and select the checkbox again to opt in. You can turn email updates off even if the wording has changed.
 
 Local Personal Memory remains available without sign-in and while offline.
@@ -145,10 +147,12 @@ The optional account API provides email preferences and Kin unlocks. In a
 source build, set `DESKTOP_ACCOUNT_PROFILE_API_ORIGIN` to the account API
 origin. A loopback HTTP origin can serve local fixtures. For a packaged
 build, supply an HTTPS origin as `KOED_ACCOUNT_PROFILE_API_ORIGIN` at build
-time. Desktop keeps its existing sign-in mode. Electron main sends the
+time. For official Linux and signed macOS releases, set the public GitHub
+repository variable `DESKTOP_ACCOUNT_PROFILE_API_ORIGIN` to that HTTPS
+origin. Both release jobs pass it to the packager. Desktop keeps its existing sign-in mode. Electron main sends the
 WorkOS access token and returns the profile to Desktop.
 Open **Settings → Account**, or choose **Expand** in the sidebar account menu. The profile card shows the signed-in User, Free tier, and the WorkOS account creation date when available. Use the **Email updates** checkbox to read the notice and change consent for the displayed address. Desktop shows
-the saved preference and a notification after the API confirms it. Desktop renews an expired session before saving the preference when your sign-in is still valid. If Desktop cannot confirm the change, the notification prompts you to refresh your profile. Open **Project settings → Kin → Accessories**
+the saved preference and a notification after the API confirms it. Desktop renews an expired session before saving the preference when your sign-in is still valid. If WorkOS rejects the session, Desktop asks you to sign in again before sending the change. If Desktop cannot confirm a submitted change, the notification prompts you to refresh your profile. Open **Project settings → Kin → Accessories**
 to see and equip the items available to that account. If the API is unavailable, retry
 with **Refresh profile** on the Account page. Desktop shows a notification when the refresh succeeds or fails. Free items stay available and saved Kins retain their
 appearance.

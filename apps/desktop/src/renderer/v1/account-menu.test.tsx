@@ -31,6 +31,17 @@ const signedIn: AccountState = {
     profilePictureUrl: "https://images.workoscdn.com/alex.png"
   }
 };
+const details = {
+  userId: signedIn.profile!.id,
+  emailUpdates: {
+    email: "updates@example.test",
+    subscribed: false,
+    revision: 0,
+    noticeVersion: "fixture-v1",
+    noticeText: "Send me synthetic product updates."
+  },
+  kin: { unlockMask: "0x1", catalogVersion: "1.1.0" }
+};
 function fixture(initial = signedOut) {
   let state = initial;
   const listeners = new Set<(next: AccountState) => void>();
@@ -95,18 +106,67 @@ const item = (label: string) =>
   ].find((element) => element.textContent?.trim() === label)!;
 
 describe("rail account menu", () => {
+  it("shows signup feedback from the browser callback even with the menu closed", async () => {
+    const { api, publish } = fixture();
+    await render(api);
+    const message =
+      "Review the email notice in Settings → Account and confirm your choice.";
+    await act(async () =>
+      publish({
+        ...signedIn,
+        signupEmailUpdatesNotice: message
+      })
+    );
+    const alert = document.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(message);
+    await act(async () =>
+      alert!
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Dismiss notification"]'
+        )!
+        .click()
+    );
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await open();
+    expect(document.querySelector(".v1-account-note")?.textContent).toBe(
+      message
+    );
+    await act(async () => item("Expand").click());
+    expect(document.querySelector(".v1-account-note")?.textContent).toBe(
+      message
+    );
+    await act(async () => publish({ signupEmailUpdatesNotice: undefined }));
+    expect(document.body.textContent).not.toContain(message);
+  });
+
+  it("prompts for sign-in instead of reporting an uncertain save after revocation", async () => {
+    const { api, publish } = fixture({
+      ...signedIn,
+      details: { status: "ready", value: details }
+    });
+    vi.mocked(api.setEmailUpdates).mockImplementationOnce(async () =>
+      publish({
+        status: "reauthentication_required",
+        profile: null,
+        details: undefined,
+        messageCode: "session_expired",
+        message: "Sign in again to refresh your account."
+      })
+    );
+    await render(api);
+    await open();
+    await act(async () => item("Expand").click());
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role="checkbox"]')!.click()
+    );
+    expect(item("Sign in again")).toBeDefined();
+    expect(document.body.textContent).not.toContain(
+      "Email preference could not be confirmed."
+    );
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
   it("shows one Desktop notification for each confirmed email preference change", async () => {
-    const details = {
-      userId: signedIn.profile!.id,
-      emailUpdates: {
-        email: "updates@example.test",
-        subscribed: false,
-        revision: 0,
-        noticeVersion: "fixture-v1",
-        noticeText: "Send me synthetic product updates."
-      },
-      kin: { unlockMask: "0x1", catalogVersion: "1.1.0" }
-    };
     const { api, publish } = fixture({
       ...signedIn,
       details: { status: "ready", value: details }

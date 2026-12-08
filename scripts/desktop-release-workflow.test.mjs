@@ -38,6 +38,21 @@ test("both Desktop release jobs generate public production config before packagi
       job.env.KOED_ACCOUNT_FORWARDER_URL,
       "${{ vars.DESKTOP_ACCOUNT_FORWARDER_URL }}"
     );
+    const origin = "https://account.example.test";
+    const inputs = new Map([
+      ["${{ vars.DESKTOP_ACCOUNT_ENABLED || 'false' }}", "true"],
+      ["${{ vars.DESKTOP_ACCOUNT_CLIENT_ID }}", "client_releasefixture"],
+      ["${{ vars.DESKTOP_ACCOUNT_LOGIN_MODE }}", "direct"],
+      ["${{ vars.DESKTOP_ACCOUNT_PROFILE_API_ORIGIN }}", origin]
+    ]);
+    const environment = Object.fromEntries(
+      Object.entries(job.env).map(([key, value]) => [
+        key,
+        inputs.get(value) ?? value
+      ])
+    );
+    const config = desktopAccountBuildConfig({ environment, release: true });
+    assert.equal(config.profileApiOrigin, origin, name);
     const prepare = job.steps.findIndex(
       (s) => s.name === "Prepare Desktop account configuration"
     );
