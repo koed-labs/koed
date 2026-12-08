@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import {
   copyFileSync,
   mkdirSync,
@@ -35,7 +36,13 @@ function fixture(
       mkdirSync(control, { recursive: true });
       writeFileSync(
         join(control, "koed_background_xpc.node"),
-        "bridge fixture"
+        agentCopy === "wrong-architecture"
+          ? "not a Mach-O bundle"
+          : Buffer.from(
+              "cffaedfe0c0000010000000008000000010000001800000000000000000000001b00000018000000" +
+                "00".repeat(16),
+              "hex"
+            )
       );
       const plist = join(
         launchAgents,
@@ -43,7 +50,7 @@ function fixture(
       );
       if (agentCopy === "extra")
         writeFileSync(join(launchAgents, "other.plist"), "extra plist");
-      if (agentCopy === "trusted" || agentCopy === "extra")
+      if (agentCopy !== "altered")
         copyFileSync(
           new URL("./candidate-background-agent.plist", import.meta.url),
           plist
@@ -135,6 +142,17 @@ for (const copies of [
     );
   });
 }
+
+test("candidate verification rejects a DMG with a non-arm64 bridge", (t) => {
+  const { options } = fixture(t, undefined, undefined, [
+    "trusted",
+    "wrong-architecture"
+  ]);
+  assert.throws(
+    () => verifyMacosPackage({ ...options, candidateBackgroundAgent: true }),
+    /arm64 Mach-O/
+  );
+});
 
 test("candidate verification rejects unexpected LaunchAgents when opted out", (t) => {
   const { options } = fixture(t, undefined, undefined, [null, "trusted"]);
