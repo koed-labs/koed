@@ -807,6 +807,41 @@ export const upsertEncryptedFieldPayloadWithClient = async (
   return mapEncryptedFieldRow(result.rows[0]!);
 };
 
+export const decryptAuthorizedEncryptedFieldPayload = async (
+  pool: pg.Pool | pg.PoolClient,
+  provider: EnvelopeEncryptionProvider | undefined,
+  input: {
+    ownerUserId: string | null;
+    sourceTable: string;
+    sourceId: string;
+    sourceColumn: string;
+  }
+): Promise<unknown | null> => {
+  if (!provider || !input.ownerUserId) {
+    return null;
+  }
+  const encrypted = await pool.query<EncryptedFieldRow>(
+    `${selectEncryptedFieldSql}
+      where owner_user_id = $1
+        and source_table = $2
+        and source_id = $3
+        and source_column = $4
+        and invalidated_at is null
+      limit 1
+    `,
+    [input.ownerUserId, input.sourceTable, input.sourceId, input.sourceColumn]
+  );
+  const row = encrypted.rows[0];
+  if (!row) {
+    return null;
+  }
+  const plaintext = await decryptEnvelopeToUtf8(
+    provider,
+    mapEncryptedFieldRow(row).envelope
+  );
+  return parsePlaintext(plaintext, row.plaintext_content_type);
+};
+
 export const decryptAuthorizedEncryptedFieldPayloadWithClient = async (
   client: pg.Pool | pg.PoolClient,
   actor: ActorContext,

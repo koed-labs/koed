@@ -1,8 +1,14 @@
 /** Browser-only validation entry; never imported by the packaged application. */
 import { useMemo, useState } from "react";
 import { NavigationShell } from "./renderer/v1/NavigationShell.js";
+import { useDesktopKin } from "./renderer/floating-kin/DesktopKin.js";
+import type { DesktopKinBridge } from "./ipc/floating-kin-protocol.js";
 import type { AccountDesktopApi } from "@koed-labs/shared/account";
-import { buildProjectSidebar } from "./renderer/v1/project-sidebar-model.js";
+import {
+  buildProjectSidebar,
+  matchesSidebarConversation,
+  sidebarGroups
+} from "./renderer/v1/project-sidebar-model.js";
 import { useNavigationHistory } from "./renderer/v1/use-navigation-history.js";
 import { V1ConversationSurface } from "./renderer/v1/runtime.js";
 import type { DesktopConversationEvent } from "./desktop-conversation.js";
@@ -26,6 +32,53 @@ const thread = (
   invalidatedCount: 0,
   sample: ""
 });
+// `?kin=1` docks a tracked Conversation under the Kin so Electron checks can
+// click its sidebar marker and panel. Summaries never resolve; the count of
+// requests shows whether a click reached the Summarize button.
+declare global {
+  interface Window {
+    __kinSummaryRequests?: number;
+  }
+}
+const kinEnabled = new URLSearchParams(location.search).has("kin");
+const kinBridge: DesktopKinBridge = {
+  onPresentation: (listener) => {
+    listener({ placement: "sidebar", revision: 0 });
+    return () => {};
+  },
+  setShellVisible: () => {},
+  onOpenAiModels: () => () => {},
+  onOpenConversation: () => () => {},
+  confirmPresentation: () => {},
+  activity: async () => ({
+    state: "running",
+    overflowCount: 0,
+    conversations: [
+      {
+        sessionId: "bundle",
+        client: "codex",
+        projectId: "koed",
+        lastActivityAt: new Date(Date.now() - 5 * 60_000).toISOString()
+      }
+    ]
+  }),
+  preview: async () => ({
+    title: "And this bundling would be considered safe",
+    projectName: "koed",
+    request: {
+      text: "Is the bundled runtime safe to ship?",
+      occurredAt: new Date().toISOString()
+    },
+    reply: null
+  }),
+  summarize: () => {
+    window.__kinSummaryRequests = (window.__kinSummaryRequests ?? 0) + 1;
+    return new Promise(() => {});
+  },
+  latest: async () => ({ action: null }),
+  reopen: async () => null,
+  cancel: async () => {}
+};
 const fixtures = [
   {
     id: "koed",
@@ -82,14 +135,20 @@ export function SidebarValidation({
   const [light, setLight] = useState(false);
   const [notice, setNotice] = useState("");
   const navigation = useNavigationHistory(scope);
+  const kin = useDesktopKin(kinEnabled ? kinBridge : undefined, scope, true);
   const groups = buildProjectSidebar(source, [], new Map());
-  const current = groups
-    .flatMap((p) => p.conversations)
-    .find(
-      (row) =>
-        navigation.route.kind === "conversation" &&
-        navigation.route.threadId === row.route.threadId
-    );
+  const route = navigation.route;
+  const origin =
+    route.kind === "conversation"
+      ? sidebarGroups(groups).find((group) => group.id === route.originGroupId)
+      : undefined;
+  const current =
+    route.kind === "conversation"
+      ? (
+          origin?.conversations ??
+          groups.flatMap((group) => group.conversations)
+        ).find((row) => matchesSidebarConversation(route, row))
+      : undefined;
   return (
     <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
       <header
@@ -152,8 +211,6 @@ export function SidebarValidation({
         projects={groups}
         route={navigation.route}
         scopeKey={scope}
-        title={current?.title}
-        projectName={current?.projectName}
         onSelect={navigation.navigate}
         onHome={() => navigation.navigate({ kind: "home" })}
         onSettings={() =>
@@ -164,6 +221,10 @@ export function SidebarValidation({
         canGoBack={navigation.canGoBack}
         canGoForward={navigation.canGoForward}
         onRetry={() => {}}
+        kinAvatar={kin.avatar}
+        kinChips={kin.chips}
+        kinLive={kin.live}
+        kinPanel={kin.panel}
       >
         {current ? (
           <ValidationConversation
@@ -184,9 +245,16 @@ function ValidationConversation({ id, title }: { id: string; title: string }) {
     () =>
       Array.from({ length: 80 }, (_, index) => {
         const content =
-          index % 2 === 0
-            ? `Message ${index + 1}: ${title}. Please check the next part of this conversation.`
-            : `Message ${index + 1}: ${title}.\n\nThis captured response is part of a long conversation used to verify scrolling. The viewer should keep its own scroll area inside the available pane, so earlier messages remain reachable after loading and resizing.\n\n${index % 5 === 0 ? "```text\n" + "long-output ".repeat(40) + "\n```" : "You can scroll upward to review earlier messages and downward to return to the latest response."}`;
+          index === 78
+            ? [
+                "Review this wide code block.",
+                "```text",
+                "long-output ".repeat(40),
+                "```"
+              ].join("\n")
+            : index % 2 === 0
+              ? `Message ${index + 1}: ${title}. Please check the next part of this conversation.`
+              : `Message ${index + 1}: ${title}.\n\nThis captured response is part of a long conversation used to verify scrolling. The viewer should keep its own scroll area inside the available pane, so earlier messages remain reachable after loading and resizing.\n\n${index % 5 === 0 ? "```text\n" + "long-output ".repeat(40) + "\n```" : "You can scroll upward to review earlier messages and downward to return to the latest response."}`;
         return {
           id: `${id}:${index}`,
           actor: index % 2 === 0 ? "user" : "assistant",

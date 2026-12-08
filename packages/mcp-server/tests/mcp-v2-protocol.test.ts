@@ -944,37 +944,40 @@ describe("Koed MCP 2026-07-28 protocol", () => {
     expect(result.structuredContent).toBeUndefined();
   });
 
-  it("preserves overlapping same-folder native Conversations per invocation", async () => {
-    const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
-    const { client } = await connect({ callTool });
-    await Promise.all(
-      ["first", "second"].map((conversation_id) =>
-        client.callTool({
-          name: "memory_answer",
-          arguments: {
-            query: conversation_id,
-            conversation_cwd: "/shared/folder",
-            conversation_id,
-            conversation_source: "claude-code"
+  it.each(["claude-code", "antigravity-cli", "antigravity-app"] as const)(
+    "preserves overlapping same-folder %s native Conversations per invocation",
+    async (sourceRuntime) => {
+      const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
+      const { client } = await connect({ callTool });
+      await Promise.all(
+        ["first", "second"].map((conversation_id) =>
+          client.callTool({
+            name: "memory_answer",
+            arguments: {
+              query: conversation_id,
+              conversation_cwd: "/shared/folder",
+              conversation_id,
+              conversation_source: sourceRuntime
+            }
+          })
+        )
+      );
+      expect(callTool).toHaveBeenCalledTimes(2);
+      for (const [, input, caller] of vi.mocked(
+        callTool as LocalAiRuntimeClient["callTool"]
+      ).mock.calls) {
+        expect(caller).toMatchObject({
+          cwd: "/shared/folder",
+          conversation: {
+            externalSessionId: input.query,
+            sourceRuntime
           }
-        })
-      )
-    );
-    expect(callTool).toHaveBeenCalledTimes(2);
-    for (const [, input, caller] of vi.mocked(
-      callTool as LocalAiRuntimeClient["callTool"]
-    ).mock.calls) {
-      expect(caller).toMatchObject({
-        cwd: "/shared/folder",
-        conversation: {
-          externalSessionId: input.query,
-          sourceRuntime: "claude-code"
-        }
-      });
-      expect(input).not.toHaveProperty("conversation_id");
-      expect(input).not.toHaveProperty("conversation_source");
+        });
+        expect(input).not.toHaveProperty("conversation_id");
+        expect(input).not.toHaveProperty("conversation_source");
+      }
     }
-  });
+  );
 
   it("rejects a native binding that conflicts with trusted caller context", async () => {
     const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));

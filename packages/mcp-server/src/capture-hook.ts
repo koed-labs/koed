@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
+import { requestKoedLocalWork } from "@koed-labs/shared";
 import {
   observeCaptureFolder,
   pinSourceFolderObservation,
+  readAntigravityCaptureRegistration,
   resolveKoedServerPaths
 } from "@koed-labs/server";
+import { recordAntigravityCapture } from "./antigravity-capture-signals.js";
+import { antigravityRecallHookOutput } from "./antigravity-recall-hook.js";
 import { isConversationDirectory } from "./conversation-directory.js";
 import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
 
@@ -69,6 +74,20 @@ const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
   } catch {
     return {};
   }
+};
+
+const readAntigravityHookPayload = async (): Promise<unknown> => {
+  const limit = 1024 * 1024;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.from(chunk as Uint8Array);
+    size += bytes.length;
+    if (size <= limit) chunks.push(bytes);
+  }
+  return size <= limit
+    ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    : undefined;
 };
 
 /** Native hooks supply the Conversation identity before each recall call. */
@@ -150,6 +169,14 @@ export const signalCaptureHook = (
   });
 };
 
+/** Copied Claude Code history cannot distinguish a fork from a resume. */
+const captureHookStartsConversation = (
+  metadata: CaptureHookMetadata
+): boolean =>
+  metadata.hookEventName === "SessionStart" &&
+  (metadata.sessionStartSource === "startup" ||
+    metadata.sessionStartSource === "clear");
+
 export const recordCaptureHookFolder = async (
   environment: NodeJS.ProcessEnv,
   metadata: CaptureHookMetadata,
@@ -165,9 +192,7 @@ export const recordCaptureHookFolder = async (
     const observation = metadata.cwd
       ? await observeCaptureFolder(paths, metadata.cwd, environment)
       : undefined;
-    const newConversation =
-      metadata.hookEventName === "SessionStart" &&
-      metadata.sessionStartSource === "startup";
+    const newConversation = captureHookStartsConversation(metadata);
     const repository =
       newConversation && metadata.cwd
         ? await resolveCaptureRepositoryIdentity({
@@ -186,8 +211,79 @@ export const recordCaptureHookFolder = async (
 };
 
 const main = async (): Promise<void> => {
-  const metadata = await readRoutingMetadata();
   const args = process.argv.slice(2);
+  const antigravitySurface = args.includes("--source=antigravity-app")
+    ? "app"
+    : args.includes("--source=antigravity")
+      ? "cli"
+      : undefined;
+  if (antigravitySurface) {
+    const environment = captureHookEnvironment(process.env, args);
+    const { koedHome } = resolveKoedServerPaths(environment);
+    const consent = readAntigravityLiveCaptureConsent(
+      koedHome,
+      antigravitySurface === "app" ? "antigravity-app" : "antigravity"
+    );
+    if (args.includes("--antigravity-recall")) {
+      let output: Record<string, unknown> = { decision: "allow" };
+      try {
+        const registration = readAntigravityCaptureRegistration(
+          koedHome,
+          antigravitySurface
+        );
+        const payload = await readAntigravityHookPayload();
+        output = antigravityRecallHookOutput(
+          payload,
+          registration?.home,
+          antigravitySurface
+        );
+        if (registration && consent && output.overwrite)
+          await recordAntigravityCapture(
+            koedHome,
+            registration.home,
+            consent.revision,
+            payload,
+            antigravitySurface
+          );
+      } catch {
+        // Leave malformed input to the native permission flow.
+      }
+      process.stdout.write(JSON.stringify(output) + "\n");
+      return;
+    }
+    let observed = false;
+    try {
+      if (!consent) process.stdin.resume();
+      else {
+        const payload = await readAntigravityHookPayload();
+        const registration = readAntigravityCaptureRegistration(
+          koedHome,
+          antigravitySurface
+        );
+        if (registration && payload !== undefined)
+          observed = await recordAntigravityCapture(
+            koedHome,
+            registration.home,
+            consent.revision,
+            payload,
+            antigravitySurface,
+            environment
+          );
+      }
+    } catch {
+      // Capture must not interfere with Antigravity or log its hook content.
+    }
+    if (consent && (observed || antigravitySurface === "cli"))
+      await requestKoedLocalWork(
+        koedHome,
+        antigravitySurface === "app"
+          ? "antigravity-app-transcript"
+          : "antigravity-transcript"
+      ).catch(() => undefined);
+    process.stdout.write("{}\n");
+    return;
+  }
+  const metadata = await readRoutingMetadata();
   if (metadata.hookEventName === "PreToolUse") {
     const toolFlag = args.indexOf("--memory-tool");
     const sourceFlag = args.indexOf("--source");

@@ -30,9 +30,14 @@ import {
 import {
   loadPersonalInventory,
   loadNamedPersonalInventory,
+  loadNamedPersonalProjectCatalog,
   personalProjectsData
 } from "./personal-inventory.js";
-import { createProjectCommands } from "./project-commands.js";
+import { v1OwnerScope } from "../v1-state.js";
+import {
+  createProjectCommands,
+  type ProjectCommandsDeps
+} from "./project-commands.js";
 import { projectSelectionLookupResponseSchema } from "@koed-labs/shared/project-selection";
 import { createPrivacyInstallBridge } from "./privacy-install.js";
 import {
@@ -114,8 +119,11 @@ import {
   type PersonalDesktopRequest,
   type PersonalDesktopResult
 } from "@koed-labs/shared";
+import { personalDesktopConversationRecallDataSchema } from "@koed-labs/shared/personal-desktop";
 import {
   discoverProjectMetadata,
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction,
   listProjectMetadata,
   loadRepoEnv,
   resolveKoedHome,
@@ -401,6 +409,7 @@ const diagnosticStatus = ({
   return {
     ok: false,
     state,
+    diagnostic: true,
     error: message,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
@@ -671,6 +680,7 @@ const diagnosticStartupStatus = (message: string): KoedServerStartupStatus => {
   return {
     ok: false,
     state: "needs_attention",
+    diagnostic: true,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
     runtimeMode: "developer",
@@ -3042,12 +3052,51 @@ export const createKoedServerManager = ({
     });
   };
 
+  const personalIdentityPath = "/v1/managed-conversations/access";
+  const fetchPersonalMemoryWithToken = (
+    apiToken: string,
+    url: URL,
+    init: RequestInit,
+    maxBytes: number
+  ) =>
+    fetchBoundedJsonObject(
+      personalMemoryFetch,
+      url,
+      {
+        ...init,
+        redirect: "error",
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${apiToken}`,
+          ...init.headers
+        }
+      },
+      { timeoutMs: 30_000, maxBytes }
+    );
+
+  const requirePersonalScope = (
+    expected: string,
+    origin: string,
+    owner: unknown
+  ) => {
+    if (
+      typeof owner !== "string" ||
+      !owner ||
+      owner.length > 512 ||
+      v1OwnerScope(origin, owner) !== expected
+    )
+      throw new PersonalMemoryBoundaryError("conflict", false);
+  };
+
   const authenticatedPersonalMemoryRequest = async (
     request: (access: { apiOrigin: string; apiToken: string }) => {
       url: URL;
       init: RequestInit;
     },
-    maximumResponseBytes: number
+    maximumResponseBytes: number,
+    expectedScopeKey?: string,
+    requireResponseOwner = false,
+    retry = true
   ): Promise<Record<string, unknown>> => {
     const perform = async (options?: {
       refreshOrigin?: boolean;
@@ -3056,22 +3105,39 @@ export const createKoedServerManager = ({
       const access = await personalMemoryAccess(options);
       const exactRequest = request(access);
       try {
-        return await fetchBoundedJsonObject(
-          personalMemoryFetch,
+        if (expectedScopeKey) {
+          // Verify the same origin and token used for this attempt, including retries.
+          const identity = await fetchPersonalMemoryWithToken(
+            access.apiToken,
+            new URL(personalIdentityPath, access.apiOrigin),
+            { method: "GET" },
+            64 * 1_024
+          );
+          if (!identity.response.ok) return identity;
+          requirePersonalScope(
+            expectedScopeKey,
+            access.apiOrigin,
+            objectValue(identity.payload.user)?.id
+          );
+        }
+        const remote = await fetchPersonalMemoryWithToken(
+          access.apiToken,
           exactRequest.url,
-          {
-            ...exactRequest.init,
-            redirect: "error",
-            headers: {
-              accept: "application/json",
-              authorization: `Bearer ${access.apiToken}`,
-              ...exactRequest.init.headers
-            }
-          },
-          { timeoutMs: 30_000, maxBytes: maximumResponseBytes }
+          exactRequest.init,
+          maximumResponseBytes
         );
-      } catch {
-        if (!options?.refreshOrigin) {
+        // Evidence carries an owner; source-context responses do not. Writes only
+        // use the preflight, so an ownerless receipt cannot fail after commit.
+        if (expectedScopeKey && requireResponseOwner && remote.response.ok)
+          requirePersonalScope(
+            expectedScopeKey,
+            access.apiOrigin,
+            remote.payload.ownerUserId
+          );
+        return remote;
+      } catch (cause) {
+        if (cause instanceof PersonalMemoryBoundaryError) throw cause;
+        if (retry && !options?.refreshOrigin) {
           return perform({ ...options, refreshOrigin: true });
         }
         throw new PersonalMemoryBoundaryError("request_failed", true);
@@ -3082,8 +3148,10 @@ export const createKoedServerManager = ({
     let response = remote.response;
     if (response.status === 401) {
       retainedPersonalApiToken = null;
-      remote = await perform({ refreshOrigin: true, refreshToken: true });
-      response = remote.response;
+      if (retry) {
+        remote = await perform({ refreshOrigin: true, refreshToken: true });
+        response = remote.response;
+      }
     }
     if (!response.ok) {
       const status = response.status;
@@ -3113,11 +3181,16 @@ export const createKoedServerManager = ({
 
   const repositoryReviewJson = (
     path: string,
-    init: RequestInit = { method: "GET" }
+    init: RequestInit = { method: "GET" },
+    expectedScopeKey?: string,
+    options?: { retry?: boolean }
   ) =>
     authenticatedPersonalMemoryRequest(
       ({ apiOrigin }) => ({ url: new URL(path, apiOrigin), init }),
-      2 * 1024 * 1024
+      2 * 1024 * 1024,
+      expectedScopeKey,
+      path === "/v1/personal/sessions/folder-hint-evidence",
+      options?.retry
     );
   const projectSelectionRequest = async (
     path: string,
@@ -3147,7 +3220,7 @@ export const createKoedServerManager = ({
       );
     return payload;
   };
-  const projectCommands = createProjectCommands({
+  const projectCommandDeps: ProjectCommandsDeps = {
     paths: resolveKoedServerPaths(environment),
     personalRequest: repositoryReviewJson,
     governanceRequest: projectSelectionRequest,
@@ -3161,7 +3234,8 @@ export const createKoedServerManager = ({
     listProjects: () => listPersonalProjects(),
     localProjects: () => localProjectMetadataData(environment).projects,
     requireAccess: () => personalMemoryAccess()
-  });
+  };
+  const projectCommands = createProjectCommands(projectCommandDeps);
 
   const requestPersonalInventory = (path: string) =>
     authenticatedPersonalMemoryRequest(
@@ -4989,6 +5063,18 @@ export const createKoedServerManager = ({
         return projectCommands.manageMembershipSync(request.input);
       case "personal.sources.manage":
         return projectCommands.manageSourceContext(request.input);
+      case "personal.folders.hints":
+      case "personal.folders.hints.confirm": {
+        const { expectedScopeKey, ...input } = request.input;
+        const scopedCommands = createProjectCommands({
+          ...projectCommandDeps,
+          personalRequest: (path, init, scopeKey) =>
+            repositoryReviewJson(path, init, expectedScopeKey ?? scopeKey)
+        });
+        return request.operation === "personal.folders.hints"
+          ? scopedCommands.folderHints(input)
+          : scopedCommands.confirmFolderHint(input);
+      }
       case "personal.projects.manage":
         return projectCommands.manage(request.input);
       case "personal.projects.create":
@@ -5039,11 +5125,27 @@ export const createKoedServerManager = ({
       case "personal.notes.update":
         return updatePersonalNote(request.input);
       case "personal.projects.named.list":
-        return listNamedPersonalProjects();
+        return request.input.catalogOnly
+          ? loadNamedPersonalProjectCatalog(requestPersonalInventory)
+          : listNamedPersonalProjects();
       case "personal.projects.list":
         return listPersonalProjects();
       case "personal.conversations.recent.list":
         return listRecentPersonalConversations(request.input);
+      case "personal.conversations.recall":
+        return authenticatedPersonalMemoryRequest(
+          ({ apiOrigin }) => ({
+            url: new URL("/v1/personal/conversations/recall", apiOrigin),
+            init: {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(request.input)
+            }
+          }),
+          8 * 1_024 * 1_024
+        ).then((payload) =>
+          personalDesktopConversationRecallDataSchema.parse(payload)
+        );
       case "personal.projects.metadata.list":
         return localProjectMetadataData(environment);
       case "personal.events.load_page":
@@ -5182,7 +5284,10 @@ export const createKoedServerManager = ({
       | "setup-claude"
       | "repair-claude"
       | "setup-pi"
-      | "repair-pi",
+      | "repair-pi"
+      | "setup-antigravity"
+      | "repair-antigravity"
+      | AntigravityPreferenceAction,
     startup = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
@@ -6471,23 +6576,12 @@ export const createKoedServerManager = ({
     return hardwareAccelerationState();
   };
 
-  const runMutatingAiClient = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["setup" | "repair" | "remove", "codex" | "claude" | "pi"]
-  ) => {
-    let result: unknown;
-    if (createSupervisorInvocation && args[0] !== "remove") {
-      const action = `${args[0]}-${args[1]}` as
-        | "setup-codex"
-        | "repair-codex"
-        | "setup-claude"
-        | "repair-claude"
-        | "setup-pi"
-        | "repair-pi";
-      if (desktopSupervisorNonce)
-        result = await requestDesktopStatusRpc(action);
-      else
-        result = await withLifecycleOperation(async () => {
+  const runPrivateAiClientAction = (
+    action: Parameters<typeof requestDesktopStatusRpc>[0]
+  ): Promise<unknown> =>
+    desktopSupervisorNonce
+      ? requestDesktopStatusRpc(action)
+      : withLifecycleOperation(async () => {
           if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
           const session = await openStoppedManagementSession();
           try {
@@ -6502,6 +6596,51 @@ export const createKoedServerManager = ({
             session.child.kill("SIGTERM");
           }
         });
+
+  const runAntigravityPreference = async (
+    action: AntigravityPreferenceAction
+  ) => {
+    const result = createSupervisorInvocation
+      ? await runPrivateAiClientAction(action)
+      : changeAntigravityPreference(
+          resolveKoedHome(environment),
+          action,
+          environment
+        );
+    if (!resultOk(result))
+      throw new Error(
+        resultMessage(result, "The Antigravity setting could not be updated.")
+      );
+    pendingStatus = null;
+    if (action.endsWith("memory-profile"))
+      await refreshLocalAiRuntime({
+        fetch: personalMemoryFetch,
+        koedHome: resolveKoedHome(environment),
+        driverId: "antigravity"
+      }).catch(() => undefined);
+    pendingStatus = null;
+    return result;
+  };
+
+  const runMutatingAiClient = async (
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: [
+      "setup" | "repair" | "remove",
+      "codex" | "claude" | "pi" | "antigravity"
+    ]
+  ) => {
+    let result: unknown;
+    if (createSupervisorInvocation && args[0] !== "remove") {
+      const action = `${args[0]}-${args[1]}` as
+        | "setup-codex"
+        | "repair-codex"
+        | "setup-claude"
+        | "repair-claude"
+        | "setup-pi"
+        | "repair-pi"
+        | "setup-antigravity"
+        | "repair-antigravity";
+      result = await runPrivateAiClientAction(action);
     } else result = await runJson(args, 120_000);
     if (!resultOk(result)) {
       throw new Error(
@@ -6509,7 +6648,7 @@ export const createKoedServerManager = ({
       );
     }
     pendingStatus = null;
-    if (args[0] === "remove") return result;
+    if (args[0] === "remove" && args[1] !== "antigravity") return result;
     try {
       const capabilityRefresh = await refreshLocalAiRuntime({
         fetch: personalMemoryFetch,
@@ -6533,8 +6672,8 @@ export const createKoedServerManager = ({
   };
 
   const runAiClientCheck = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["check", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: ["check", "codex" | "claude" | "pi" | "antigravity"]
   ) => {
     const refreshStartedAt = new Date().toISOString();
     let capabilitiesRefreshed = false;
@@ -6560,7 +6699,7 @@ export const createKoedServerManager = ({
       refreshError =
         "Koed could not confirm that AI Client capability discovery completed. Try again shortly.";
     }
-    if (refreshError) {
+    if (refreshError && args[1] !== "antigravity") {
       return {
         ok: false,
         client: args[1],
@@ -6767,21 +6906,22 @@ export const createKoedServerManager = ({
     },
     managedConversation,
     v1StateIdentity: async () => {
-      const [access, identity] = await Promise.all([
-        personalMemoryAccess(),
-        authenticatedPersonalMemoryRequest(
-          ({ apiOrigin }) => ({
-            url: new URL("/v1/managed-conversations/access", apiOrigin),
+      let origin = "";
+      const identity = await authenticatedPersonalMemoryRequest(
+        ({ apiOrigin }) => {
+          origin = apiOrigin;
+          return {
+            url: new URL(personalIdentityPath, apiOrigin),
             init: { method: "GET" }
-          }),
-          64 * 1_024
-        )
-      ]);
+          };
+        },
+        64 * 1_024
+      );
       const user = objectValue(identity.user);
       if (typeof user?.id !== "string" || !user.id) {
         throw new PersonalMemoryBoundaryError("invalid_response", false);
       }
-      return { apiOrigin: access.apiOrigin, ownerUserId: user.id };
+      return { apiOrigin: origin, ownerUserId: user.id };
     },
     managedProject,
     discoverProject: (cwd) =>
@@ -6885,6 +7025,22 @@ export const createKoedServerManager = ({
       check_pi: () => runAiClientCheck("Pi", ["check", "pi"]),
       repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
+      setup_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["setup", "antigravity"]),
+      check_antigravity: () =>
+        runAiClientCheck("Antigravity", ["check", "antigravity"]),
+      repair_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["repair", "antigravity"]),
+      remove_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["remove", "antigravity"]),
+      enable_antigravity_history: () =>
+        runAntigravityPreference("enable-antigravity-history"),
+      disable_antigravity_history: () =>
+        runAntigravityPreference("disable-antigravity-history"),
+      enable_antigravity_memory_profile: () =>
+        runAntigravityPreference("enable-antigravity-memory-profile"),
+      disable_antigravity_memory_profile: () =>
+        runAntigravityPreference("disable-antigravity-memory-profile"),
       setup_claude: () =>
         runMutatingAiClient("Claude Code", ["setup", "claude"]),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),

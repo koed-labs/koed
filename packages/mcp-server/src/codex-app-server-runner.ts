@@ -269,8 +269,8 @@ export class CodexAppServerResponseError extends Error {
   }
 }
 
-// The response exceeded the stdout line capacity and was discarded unread; the
-// connection itself remains usable.
+// The complete response line exceeded the stdout capacity and was discarded
+// unread. The connection remains usable.
 export class CodexAppServerOversizedResponseError extends Error {
   constructor(message: string) {
     super(message);
@@ -588,8 +588,7 @@ export class CodexAppServerClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly childClosed: Promise<void>;
   private stdoutBuffer = Buffer.alloc(0);
-  // Bytes dropped so far from an oversized response line awaiting its newline.
-  private discardedLineBytes: number | null = null;
+  private discardedResponse: { id: number; bytes: number } | null = null;
   private readonly stderrChunks: string[] = [];
   private readonly rawEvents: CodexAppServerRawEvent[] = [];
   private readonly rawEventByteLengths: number[] = [];
@@ -1192,12 +1191,15 @@ export class CodexAppServerClient {
     const payload = JSON.stringify({ id, method, params });
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
+        const error = new Error(
+          `Codex app-server ${method} request timed out after ${timeoutMs}ms`
+        );
+        if (this.discardedResponse?.id === id) {
+          this.failTerminal(error);
+          return;
+        }
         if (this.pending.delete(id)) {
-          reject(
-            new Error(
-              `Codex app-server ${method} request timed out after ${timeoutMs}ms`
-            )
-          );
+          reject(error);
         }
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout, method, params });
@@ -1267,21 +1269,20 @@ export class CodexAppServerClient {
       return;
     }
     let input: Buffer;
-    if (this.discardedLineBytes !== null) {
+    if (this.discardedResponse) {
       const newline = chunk.indexOf(0x0a);
-      this.discardedLineBytes += newline === -1 ? chunk.length : newline;
-      if (this.discardedLineBytes > this.maxDiscardedLineBytes) {
-        this.failTerminal(
-          new CodexAppServerCapacityError(
-            `Codex app-server discarded stdout line byte capacity exceeded (${this.maxDiscardedLineBytes} bytes)`
-          )
-        );
+      if (
+        !this.discardOversizedResponseBytes(
+          this.discardedResponse,
+          newline === -1 ? chunk.length : newline,
+          newline !== -1
+        )
+      ) {
         return;
       }
       if (newline === -1) {
         return;
       }
-      this.discardedLineBytes = null;
       input = chunk.subarray(newline + 1);
     } else {
       input =
@@ -1296,7 +1297,12 @@ export class CodexAppServerClient {
         break;
       }
       if (newline - start > this.maxLineBytes) {
-        if (!this.rejectOversizedResponse(input.subarray(start, newline))) {
+        if (
+          !this.startDiscardingOversizedResponse(
+            input.subarray(start, newline),
+            true
+          )
+        ) {
           return;
         }
         start = newline + 1;
@@ -1311,19 +1317,19 @@ export class CodexAppServerClient {
     }
     const remainder = input.subarray(start);
     if (remainder.length > this.maxLineBytes) {
-      if (!this.rejectOversizedResponse(remainder)) {
-        return;
-      }
       this.stdoutBuffer = Buffer.alloc(0);
-      this.discardedLineBytes = remainder.length;
+      this.startDiscardingOversizedResponse(remainder, false);
       return;
     }
     this.stdoutBuffer = Buffer.from(remainder);
   }
 
-  // Rejects the pending request that owns an oversized response line, so the
-  // caller can discard the line. Returns false after failing the client.
-  private rejectOversizedResponse(line: Buffer): boolean {
+  // Find the owning request before discarding bytes. A request stays pending
+  // until the line ends so an interrupted response cannot look successful.
+  private startDiscardingOversizedResponse(
+    line: Buffer,
+    complete: boolean
+  ): boolean {
     const match =
       this.oversizedResponsePolicy === "reject_request"
         ? responseLinePrefix.exec(
@@ -1331,8 +1337,7 @@ export class CodexAppServerClient {
           )
         : null;
     const id = match ? Number(match[1]) : undefined;
-    const pending = id === undefined ? undefined : this.pending.get(id);
-    if (id === undefined || !pending) {
+    if (id === undefined || !this.pending.has(id)) {
       this.failTerminal(
         new CodexAppServerCapacityError(
           `Codex app-server stdout line byte capacity exceeded (${this.maxLineBytes} bytes)`
@@ -1340,7 +1345,33 @@ export class CodexAppServerClient {
       );
       return false;
     }
-    this.pending.delete(id);
+    return this.discardOversizedResponseBytes(
+      { id, bytes: 0 },
+      line.length,
+      complete
+    );
+  }
+
+  private discardOversizedResponseBytes(
+    response: { id: number; bytes: number },
+    length: number,
+    complete: boolean
+  ): boolean {
+    response.bytes += length;
+    if (response.bytes > this.maxDiscardedLineBytes) {
+      this.failTerminal(
+        new CodexAppServerCapacityError(
+          `Codex app-server discarded stdout line byte capacity exceeded (${this.maxDiscardedLineBytes} bytes)`
+        )
+      );
+      return false;
+    }
+    this.discardedResponse = complete ? null : response;
+    if (!complete) return true;
+
+    const pending = this.pending.get(response.id);
+    if (!pending) return true;
+    this.pending.delete(response.id);
     clearTimeout(pending.timeout);
     pending.reject(
       new CodexAppServerOversizedResponseError(
@@ -1351,7 +1382,14 @@ export class CodexAppServerClient {
   }
 
   private handleStdoutEnd(): void {
-    this.discardedLineBytes = null;
+    if (this.discardedResponse) {
+      this.failTerminal(
+        new Error(
+          "Codex app-server ended stdout before completing an oversized response"
+        )
+      );
+      return;
+    }
     if (this.terminalError || this.stdoutBuffer.length === 0) {
       this.stdoutBuffer = Buffer.alloc(0);
       return;
@@ -1782,6 +1820,7 @@ export class CodexAppServerClient {
     this.rawEventHandlerError = error;
     this.closed = true;
     this.stdoutBuffer = Buffer.alloc(0);
+    this.discardedResponse = null;
     this.failAll(error);
     if (this.child.exitCode === null && this.child.signalCode === null) {
       this.child.kill("SIGTERM");

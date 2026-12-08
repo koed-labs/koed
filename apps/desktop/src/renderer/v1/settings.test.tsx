@@ -3,6 +3,11 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desktopFeatureFlagsFromEnvironment } from "../../ipc/desktop-feature-flags.js";
+import { defaultPresentationPreferences } from "../../ipc/presentation-preferences-protocol.js";
+import {
+  currentKinResolution,
+  setKinResolution
+} from "../state/kin-resolution.js";
 import type {
   DesktopStatusStore,
   StatusSnapshot
@@ -10,6 +15,13 @@ import type {
 import type { ThemeStore, ThemeSnapshot } from "../state/theme.js";
 import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import { V1Settings } from "./settings.js";
+import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
+import {
+  conversationSummaryIngredients,
+  conversationSummaryPrompt,
+  projectSummaryIngredients,
+  projectSummaryPrompt
+} from "@koed-labs/shared/floating-kin";
 import type {
   AccountDesktopApi,
   AccountState
@@ -56,9 +68,10 @@ describe("V1Settings", () => {
     vi.useRealTimers();
     mount.remove();
     delete window.koedDesktop;
+    setKinResolution("max");
   });
   const render = async (
-    initialTab: "general" | "agent" | "ai" | "services" = "general",
+    initialTab: ComponentProps<typeof V1Settings>["initialTab"] = "general",
     overrides: Partial<ComponentProps<typeof V1Settings>> = {}
   ) => {
     await act(async () =>
@@ -96,6 +109,107 @@ describe("V1Settings", () => {
     expect(accountApi.getState).not.toHaveBeenCalled();
     expect(accountApi.onStateChanged).not.toHaveBeenCalled();
   });
+  it("keeps summary generation manual and shows collapsed Project and Conversation details", async () => {
+    const api = {
+      ...memoryModelFixture(() => ["codex"]),
+      set: vi.fn(),
+      reset: vi.fn()
+    };
+    const scope = "settings-summary-test";
+    const storageKey = `koed:summary-refresh:${scope}`;
+    localStorage.setItem(
+      storageKey,
+      JSON.stringify({ conversation: 5, project: 60 })
+    );
+    function SettingsWithSummaryCadence() {
+      const summaryRefresh = useSummaryRefresh(scope);
+      return (
+        <>
+          <output aria-label="Effective summary cadence">
+            {summaryRefresh.value.conversation}
+          </output>
+          <V1Settings
+            initialTab="summaries"
+            statusStore={statusStore}
+            themeStore={themeStore}
+            onClose={() => {}}
+            summaryRefresh={summaryRefresh}
+            localAiClients={api}
+          />
+        </>
+      );
+    }
+    try {
+      await render("summaries");
+      expect(
+        container.querySelector('[aria-label="Summaries auto-refresh"]')
+      ).toBeNull();
+
+      await act(async () => root.render(<SettingsWithSummaryCadence />));
+      const panel = container.querySelector('[role="tabpanel"]')!;
+      const groups = [...panel.querySelectorAll(".group-block")];
+      for (const [title, expectedIngredients, expectedPrompt] of [
+        [
+          "Conversation summaries",
+          conversationSummaryIngredients,
+          conversationSummaryPrompt
+        ],
+        ["Project summaries", projectSummaryIngredients, projectSummaryPrompt]
+      ] as const) {
+        const group = groups.find(
+          (node) => node.querySelector("h3")?.textContent === title
+        );
+        expect(group).toBeDefined();
+        const [ingredients, prompt] =
+          group!.querySelectorAll<HTMLDetailsElement>(".v1-summary-disclosure");
+        expect(ingredients?.firstElementChild?.textContent).toBe("Ingredients");
+        expect(prompt?.firstElementChild?.textContent).toBe("Prompt");
+        expect(ingredients?.open).toBe(false);
+        expect(prompt?.open).toBe(false);
+        expect(prompt?.textContent).toContain(expectedPrompt);
+        expect(
+          Array.from(ingredients!.querySelectorAll("li")).map(
+            (item) => item.textContent
+          )
+        ).toEqual(expectedIngredients);
+      }
+      const model = (await api.list()).readModel.defaults.mcp_memory_answer
+        .assignment;
+      expect(model).not.toBeNull();
+      expect(panel.textContent).toContain(model!.model);
+      expect(panel.textContent).toContain(
+        `${model!.reasoning_effort} reasoning effort`
+      );
+
+      expect(
+        panel.querySelector('[aria-label="Summaries auto-refresh"]')
+      ).toBeNull();
+      expect(
+        container.querySelector('[aria-label="Effective summary cadence"]')
+          ?.textContent
+      ).toBe("0");
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({
+        conversation: 5,
+        project: 60
+      });
+
+      await act(async () =>
+        panel
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Open Memory Model settings"]'
+          )!
+          .click()
+      );
+      expect(
+        container
+          .querySelector("#v1-settings-tab-ai")
+          ?.getAttribute("aria-selected")
+      ).toBe("true");
+      expect(document.activeElement?.id).toBe("v1-memory-model");
+    } finally {
+      localStorage.removeItem(storageKey);
+    }
+  });
   it("writes theme through the existing ThemeStore", async () => {
     await render();
     await act(async () =>
@@ -108,7 +222,7 @@ describe("V1Settings", () => {
     expect(themeStore.set).toHaveBeenCalledWith("light");
   });
 
-  it("uses presentation preferences for window graphics and menu bar", async () => {
+  it("opens Graphics from General and saves independent window preferences", async () => {
     const launch = {
       get: vi.fn(async () => ({
         enabled: false,
@@ -121,11 +235,11 @@ describe("V1Settings", () => {
         supported: true
       }))
     };
-    let preferences = { graphicsAcceleration: true, showMenuBar: false };
+    let preferences = { ...defaultPresentationPreferences, showMenuBar: false };
     const presentation = {
       get: vi.fn(async () => preferences),
-      set: vi.fn(async (value: typeof preferences) => {
-        preferences = value;
+      set: vi.fn(async (value: Partial<typeof preferences>) => {
+        preferences = { ...preferences, ...value };
         return preferences;
       })
     };
@@ -138,11 +252,7 @@ describe("V1Settings", () => {
     const deviceSection = [...container.querySelectorAll("section")].find(
       (section) => section.querySelector("h3")?.textContent === "On this device"
     )!;
-    for (const label of [
-      "Open Koed at login",
-      "Graphics acceleration",
-      "Show Koed in the menu bar"
-    ]) {
+    for (const label of ["Open Koed at login", "Show Koed in the menu bar"]) {
       const controls = container.querySelectorAll(
         `[role="switch"][aria-label="${label}"]`
       );
@@ -159,24 +269,16 @@ describe("V1Settings", () => {
     const login = container.querySelector(
       '[role="switch"][aria-label="Open Koed at login"]'
     ) as HTMLButtonElement;
-    const gpu = container.querySelector(
-      '[role="switch"][aria-label="Graphics acceleration"]'
-    ) as HTMLButtonElement;
+    const gpuSelector = '[role="switch"][aria-label="Graphics acceleration"]';
+    expect(container.querySelector(gpuSelector)).toBeNull();
     const menu = container.querySelector(
       '[role="switch"][aria-label="Show Koed in the menu bar"]'
     ) as HTMLButtonElement;
-    expect(gpu.getAttribute("aria-checked")).toBe("true");
     expect(menu.getAttribute("aria-checked")).toBe("false");
     await act(async () => login.click());
     expect(launch.set).toHaveBeenCalledWith(true);
-    await act(async () => gpu.click());
-    expect(presentation.set).toHaveBeenCalledWith({
-      graphicsAcceleration: false,
-      showMenuBar: false
-    });
     await act(async () => menu.click());
     expect(presentation.set).toHaveBeenCalledWith({
-      graphicsAcceleration: false,
       showMenuBar: true
     });
     await act(async () =>
@@ -185,6 +287,47 @@ describe("V1Settings", () => {
         .click()
     );
     expect(restart).toHaveBeenCalledOnce();
+    const graphics = deviceSection.querySelector<HTMLButtonElement>(
+      '[data-settings-page="graphics"]'
+    )!;
+    expect(graphics.querySelector(".link-icon")).toBeNull();
+    await act(async () => graphics.click());
+    expect(container.querySelector(".page-heading h2")?.textContent).toBe(
+      "Graphics"
+    );
+    expect(
+      container.querySelector('[aria-label="Back to General"]')
+    ).toBeTruthy();
+    const slider = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Kin resolution"]'
+    )!;
+    expect(slider.value).toBe("2");
+    await act(async () =>
+      slider.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowLeft",
+          bubbles: true
+        })
+      )
+    );
+    expect(presentation.set).toHaveBeenLastCalledWith({
+      kinResolution: "balanced"
+    });
+    expect(slider.value).toBe("1");
+    expect(currentKinResolution()).toBe("balanced");
+    const gpu = container.querySelector<HTMLButtonElement>(gpuSelector)!;
+    expect(gpu.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain(
+      "Takes effect after restarting Koed."
+    );
+    await act(async () => gpu.click());
+    expect(presentation.set).toHaveBeenLastCalledWith({
+      graphicsAcceleration: false
+    });
+    expect(preferences).toMatchObject({
+      showMenuBar: true,
+      kinResolution: "balanced"
+    });
   });
   it.each([
     ["MacIntel", true],
@@ -195,12 +338,16 @@ describe("V1Settings", () => {
       const platformGetter = vi
         .spyOn(navigator, "platform", "get")
         .mockReturnValue(platform);
-      const defaults = { graphicsAcceleration: true, showMenuBar: false };
+      const defaults = {
+        ...defaultPresentationPreferences,
+        showMenuBar: false
+      };
       const presentation = {
         get: vi.fn(async () => defaults),
-        set: vi.fn(
-          async (value: typeof defaults & { floatingKin?: boolean }) => value
-        )
+        set: vi.fn(async (value: Partial<typeof defaults>) => ({
+          ...defaults,
+          ...value
+        }))
       };
       try {
         await render("general", { presentationPreferences: presentation });
@@ -211,16 +358,19 @@ describe("V1Settings", () => {
           expect(toggle).toBeNull();
           return;
         }
+        expect(
+          container
+            .querySelector('[data-settings-page="graphics"]')
+            ?.previousElementSibling?.contains(toggle)
+        ).toBe(true);
         expect(toggle?.getAttribute("aria-checked")).toBe("false");
         await act(async () => toggle?.click());
         expect(presentation.set).toHaveBeenCalledWith({
-          ...defaults,
           floatingKin: true
         });
         expect(toggle?.getAttribute("aria-checked")).toBe("true");
         await act(async () => toggle?.click());
         expect(presentation.set).toHaveBeenLastCalledWith({
-          ...defaults,
           floatingKin: false
         });
       } finally {
@@ -229,17 +379,17 @@ describe("V1Settings", () => {
     }
   );
 
-  it("keeps the displayed window preference when saving fails", async () => {
+  it("restores the saved graphics preferences when a write fails", async () => {
     const presentation = {
-      get: vi.fn(async () => ({
-        graphicsAcceleration: true,
-        showMenuBar: true
-      })),
+      get: vi.fn(async () => defaultPresentationPreferences),
       set: vi.fn(async () => {
         throw new Error("unavailable");
       })
     };
-    await render("general", { presentationPreferences: presentation });
+    await render("general", {
+      initialPage: "graphics",
+      presentationPreferences: presentation
+    });
     const gpu = container.querySelector(
       '[role="switch"][aria-label="Graphics acceleration"]'
     ) as HTMLButtonElement;
@@ -248,6 +398,67 @@ describe("V1Settings", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       "could not be changed"
     );
+    const slider = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Kin resolution"]'
+    )!;
+    await act(async () =>
+      slider.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowLeft",
+          bubbles: true
+        })
+      )
+    );
+    expect(presentation.set).toHaveBeenLastCalledWith({
+      kinResolution: "balanced"
+    });
+    expect(slider.value).toBe("2");
+    expect(currentKinResolution()).toBe("max");
+  });
+
+  it("keeps the latest Kin selection while an earlier save is pending", async () => {
+    let preferences = { ...defaultPresentationPreferences };
+    let completeFirst!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      completeFirst = resolve;
+    });
+    const save = (patch: Partial<typeof preferences>) => {
+      preferences = { ...preferences, ...patch };
+      return preferences;
+    };
+    const presentation = {
+      get: vi.fn(async () => preferences),
+      set: vi
+        .fn(async (patch: Partial<typeof preferences>) => save(patch))
+        .mockImplementationOnce(async (patch) => {
+          await firstWrite;
+          return save(patch);
+        })
+    };
+    await render("general", {
+      initialPage: "graphics",
+      presentationPreferences: presentation
+    });
+    const slider = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Kin resolution"]'
+    )!;
+    const press = (key: string) =>
+      act(async () => {
+        slider.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true })
+        );
+      });
+    await press("ArrowLeft");
+    expect(slider.value).toBe("1");
+    await press("ArrowRight");
+    expect(slider.value).toBe("2");
+    expect(presentation.set).toHaveBeenCalledExactlyOnceWith({
+      kinResolution: "balanced"
+    });
+    await act(async () => completeFirst());
+    expect(presentation.set).toHaveBeenLastCalledWith({ kinResolution: "max" });
+    expect(slider.value).toBe("2");
+    expect(currentKinResolution()).toBe("max");
   });
   it("shows a single memory model for synthesis-capable clients and hides Conversation defaults", async () => {
     const assignment = {
@@ -365,6 +576,641 @@ describe("V1Settings", () => {
       "Memory Model saved for all four tasks."
     );
   });
+  it("keeps signed-out Claude connected without offering Repair for sign-in", async () => {
+    const writeText = vi.fn(async () => undefined);
+    window.koedDesktop = {
+      clipboard: { writeText }
+    } as unknown as typeof window.koedDesktop;
+    snapshot = {
+      ...snapshot,
+      status: {
+        claudeCode: {
+          configured: true,
+          state: "needs_attention",
+          details: { captureConfigured: true, mcpConfigured: true }
+        },
+        aiClients: {
+          claude: {
+            installed: { state: "healthy" },
+            authentication: "unauthenticated",
+            capabilities: []
+          }
+        }
+      } as never
+    };
+    run.mockResolvedValue({ ok: false });
+    await render("ai");
+    const row = container.querySelector('.client-row[data-client="claude"]')!;
+    expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
+      "Connected"
+    );
+    expect(row.textContent).toContain(
+      "Recall through Claude Code is unavailable"
+    );
+    expect(row.textContent).toContain("MCP installed");
+    expect(row.textContent).toContain(
+      "Claude Desktop sign-in doesn’t sign in the CLI"
+    );
+    const click = async (label: string) =>
+      act(async () => {
+        [...row.querySelectorAll("button")]
+          .find(
+            (button) =>
+              button.textContent === label ||
+              button.getAttribute("aria-label") === label
+          )!
+          .click();
+      });
+    await click("Copy command");
+    expect(writeText).toHaveBeenCalledWith("claude auth login");
+    await click("Check again");
+    expect(run).toHaveBeenCalledWith("check_claude");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await click("Claude Code actions");
+    expect(container.textContent).not.toContain("Repair integration");
+  });
+
+  const clickButton = async (label: string) => {
+    await act(async () => {
+      const button = [
+        ...container.querySelectorAll<HTMLButtonElement>("button")
+      ].find(
+        (item) =>
+          item.textContent === label ||
+          item.getAttribute("aria-label") === label
+      );
+      expect(button).toBeDefined();
+      button!.click();
+    });
+  };
+
+  const confirmRepair = async (id: string, label: string) => {
+    const item = [
+      ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ].find((entry) => entry.textContent === "Repair integration");
+    expect(item).toBeDefined();
+    await act(async () => item!.click());
+    expect(
+      container.querySelector('.v1-settings-confirm[role="dialog"]')
+        ?.textContent
+    ).toContain(`Repair ${label}?`);
+    expect(run).not.toHaveBeenCalled();
+    await clickButton("Repair");
+    expect(run).toHaveBeenCalledWith(`repair_${id}`, {
+      operatorConsented: true
+    });
+  };
+
+  it.each([
+    [
+      "antigravity",
+      "Antigravity",
+      false,
+      "Allow import",
+      "Allow import",
+      "enable_antigravity_history"
+    ],
+    [
+      "antigravity",
+      "Antigravity",
+      true,
+      "Stop import",
+      "Withdraw access",
+      "disable_antigravity_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity",
+      false,
+      "Allow import",
+      "Allow import",
+      "enable_antigravity_history"
+    ],
+    [
+      "antigravityApp",
+      "Antigravity",
+      true,
+      "Stop import",
+      "Withdraw access",
+      "disable_antigravity_history"
+    ]
+  ])(
+    "changes %s History only after confirmation (%s, previously authorized=%s)",
+    async (key, clientLabel, authorized, label, confirm, command) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [String(key)]: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: { captureConnected: true, historyAuthorized: authorized }
+          }
+        } as never
+      };
+      await render("ai");
+      const choose = async () => {
+        await clickButton(`${clientLabel} actions`);
+        await act(async () =>
+          [...container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+            .find((item) => item.textContent === label)!
+            .click()
+        );
+      };
+      await choose();
+      await clickButton("Cancel");
+      expect(run).not.toHaveBeenCalled();
+      await choose();
+      expect(run).not.toHaveBeenCalled();
+      await clickButton(confirm);
+      expect(run).toHaveBeenCalledExactlyOnceWith(command, {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it.each(["antigravity", "antigravityApp"])(
+    "keeps Disconnect and Repair available when the %s hook breaks",
+    async (key) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [key]: {
+            configured: false,
+            detected: true,
+            state: "not_configured",
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              version: "1.5.24"
+            }
+          }
+        } as never
+      };
+      await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"]')?.textContent
+      ).toContain("1.5.24");
+      await clickButton("Antigravity actions");
+      const items = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(items.map((item) => item.textContent)).toEqual(
+        expect.arrayContaining([
+          "Repair integration",
+          "Stop import",
+          "Disconnect"
+        ])
+      );
+      await act(async () =>
+        items.find((item) => item.textContent === "Disconnect")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Disconnect");
+      expect(run).toHaveBeenCalledExactlyOnceWith("remove_antigravity", {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it.each([true, false])(
+    "places the Antigravity action beside the badge and only shows model advice when connected (%s)",
+    async (connected) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: connected,
+            detected: true,
+            state: connected ? "healthy" : "not_configured",
+            details: { captureConnected: connected }
+          }
+        } as never
+      };
+      const fixture = memoryModelFixture(
+        () => ["antigravity"],
+        () => true
+      );
+      const { readModel } = await fixture.list();
+      readModel.instances[0]!.enabled = connected;
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          list: async () => ({ operation: "list", readModel }),
+          refresh: async () => ({ operation: "refresh", readModel }),
+          set: vi.fn(),
+          reset: vi.fn()
+        }
+      });
+      const row = container.querySelector('[data-client="antigravity"]')!;
+      expect(row.querySelector(".client-actions button")?.textContent).toBe(
+        connected ? "Check again" : "Connect"
+      );
+      expect(!!row.querySelector(".client-model-note")).toBe(connected);
+      expect(row.textContent).not.toContain("Antigravity is disabled");
+      if (connected) {
+        await clickButton("Check again");
+        expect(run).toHaveBeenCalledWith("check_antigravity");
+      }
+    }
+  );
+
+  it.each([undefined, "selected"])(
+    "provides an Antigravity sign-in command from the action menu (private profile=%s)",
+    async (privateMemoryProfile) => {
+      const writeText = vi.fn(async () => {});
+      window.koedDesktop = {
+        invoke: vi.fn(),
+        clipboard: { writeText }
+      } as never;
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: {
+              captureConnected: true,
+              historyAuthorized: true,
+              privateMemoryProfile
+            }
+          },
+          aiClients: {
+            antigravity: { installed: { state: "healthy" }, version: "1.5.23" }
+          }
+        } as never
+      };
+      run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
+      await render("ai");
+      expect(
+        container.querySelector('[data-client="antigravity"] .row-copy small')
+          ?.textContent
+      ).toBe("Capture ready · MCP installed · 1.5.23");
+      await clickButton("Antigravity actions");
+      const menuItems = [
+        ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
+      ];
+      expect(
+        menuItems.some((item) => item.textContent === "Deselect profile")
+      ).toBe(!!privateMemoryProfile);
+      await act(async () =>
+        menuItems.find((item) => item.textContent === "Sign in")!.click()
+      );
+      expect(run).not.toHaveBeenCalled();
+      await clickButton("Set up private profile");
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "enable_antigravity_memory_profile",
+        { operatorConsented: true }
+      );
+      await clickButton("Copy sign-in command");
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+      await clickButton("Cancel");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+    }
+  );
+
+  it.each([
+    ["claude", "claudeCode", "Claude Code", "consent"],
+    ["pi", "pi", "Pi", "consent"],
+    ["codex", "codex", "Codex", "hook"],
+    ["codex", "codex", "Codex", "unknown"],
+    ["codex", "codex", "Codex", "signed out"]
+  ] as const)(
+    "distinguishes %s capture state %s (%s, %s)",
+    async (id, key, label, fault) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          [key]: {
+            configured: true,
+            state: "healthy",
+            details: {
+              captureConfigured: true,
+              mcpConfigured: true,
+              packageRegistered: true,
+              captureConnected: fault !== "consent",
+              authenticated: false
+            }
+          },
+          captureHook:
+            fault === "hook"
+              ? {
+                  state: "needs_attention",
+                  message: "Hook ownership invalid",
+                  details: { missingEvents: [] }
+                }
+              : fault === "unknown"
+                ? {
+                    state: "needs_attention",
+                    details: { kind: "inspection_error" }
+                  }
+                : { state: "healthy" },
+          aiClients: {
+            [id]: {
+              installed: { state: "healthy" },
+              capabilities: [
+                {
+                  id: "automatic_capture",
+                  support: "supported",
+                  readiness: "ready",
+                  diagnostics: []
+                }
+              ]
+            }
+          }
+        } as never
+      };
+      await render("ai");
+      const repairable = fault === "consent" || fault === "hook";
+      const row = container.querySelector(`[data-client="${id}"]`)!;
+      expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
+        repairable ? "Needs attention" : "Connected"
+      );
+      expect(row.textContent?.includes("Capture ready")).toBe(
+        fault === "signed out"
+      );
+      await clickButton(`${label} actions`);
+      if (repairable) await confirmRepair(id, label);
+      else expect(container.textContent).not.toContain("Repair integration");
+    }
+  );
+
+  it.each([true, undefined, false])(
+    "shows Check failure and rereads unless discovery failed (%s)",
+    async (refreshed) => {
+      snapshot = {
+        ...snapshot,
+        status: {
+          claudeCode: {
+            configured: true,
+            state: "healthy",
+            details: { authenticated: false }
+          }
+        } as never
+      };
+      const fixture = memoryModelFixture(() => ["claude"]);
+      const list = vi.fn(fixture.list);
+      run.mockResolvedValueOnce({
+        ok: false,
+        message: "Required AI Client capabilities are not ready: mcp_recall.",
+        ...(refreshed === undefined ? {} : { capabilityRefresh: { refreshed } })
+      });
+      await render("ai", {
+        localAiClients: { ...fixture, list, set: vi.fn(), reset: vi.fn() }
+      });
+      const reads = list.mock.calls.length;
+      await clickButton("Check again");
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "mcp_recall"
+      );
+      expect(list).toHaveBeenCalledTimes(reads + (refreshed === false ? 0 : 1));
+      await clickButton("Check again");
+      expect(container.textContent).not.toContain("mcp_recall");
+    }
+  );
+
+  it.each([
+    [
+      "missing default",
+      "claude.default",
+      "claude",
+      "local_registration_missing",
+      true,
+      true
+    ],
+    [
+      "missing Pi default with catalog pending",
+      "pi.default",
+      "pi",
+      "local_registration_missing",
+      true,
+      true
+    ],
+    [
+      "missing custom",
+      "claude.custom",
+      "claude",
+      "local_registration_missing",
+      true,
+      false
+    ],
+    [
+      "disabled",
+      "claude.default",
+      "claude",
+      "local_registration_disabled",
+      true,
+      false
+    ],
+    [
+      "unreadable",
+      "claude.default",
+      "claude",
+      "local_registry_unreadable",
+      true,
+      false
+    ],
+    [
+      "conflicting",
+      "claude.default",
+      "claude",
+      "local_registration_conflict",
+      true,
+      false
+    ],
+    [
+      "legacy ambiguous",
+      "claude.default",
+      "claude",
+      "instance_not_registered",
+      true,
+      false
+    ],
+    [
+      "different instance",
+      "claude.other",
+      "claude",
+      "local_registration_missing",
+      false,
+      false
+    ],
+    [
+      "different provider",
+      "claude.default",
+      "codex",
+      "local_registration_missing",
+      false,
+      false
+    ]
+  ] as const)(
+    "handles a fresh saved model with %s registration",
+    async (scenario, instanceId, driverId, code, warning, repair) => {
+      const provider = driverId === "pi" ? "pi" : "claude";
+      const label = provider === "pi" ? "Pi" : "Claude Code";
+      const savedId =
+        scenario === "missing custom" ? "claude.custom" : `${provider}.default`;
+      const profile = {
+        configured: true,
+        ...(provider === "pi"
+          ? { state: "starting", details: { packageRegistered: true } }
+          : { state: "healthy" })
+      };
+      const instance = {
+        driverId,
+        instanceId,
+        installed: { state: "healthy" },
+        profile,
+        authentication: "authenticated",
+        snapshotState: "current",
+        capabilities: [
+          {
+            id: "local_synthesis",
+            diagnostics: [
+              { code, severity: "warning", message: "Local registration issue" }
+            ]
+          }
+        ]
+      };
+      snapshot = {
+        ...snapshot,
+        status: {
+          [provider === "pi" ? "pi" : "claudeCode"]: profile,
+          aiClients: {
+            [provider]:
+              scenario === "missing default"
+                ? { ...instance, instanceId: "claude.other" }
+                : instance
+          },
+          ...(scenario === "missing default"
+            ? { aiClientInstances: { [instanceId]: instance } }
+            : {})
+        } as never
+      };
+      const fixture = memoryModelFixture(() => [provider]);
+      const { readModel } = await fixture.list();
+      readModel.instances[0]!.instanceId = savedId;
+      readModel.capabilitySnapshots[0]!.instanceId = savedId;
+      readModel.settings = [
+        {
+          flowKey: "mcp_memory_answer",
+          provider,
+          aiClientInstanceId: savedId,
+          model: readModel.capabilitySnapshots[0]!.models[0]!.id,
+          reasoningEffort: "medium",
+          timeoutMs: 120000,
+          maxAttempts: 2,
+          createdAt: "",
+          updatedAt: ""
+        }
+      ];
+      await render("ai", {
+        localAiClients: {
+          ...fixture,
+          list: async () => ({ operation: "list", readModel }),
+          refresh: async () => ({ operation: "refresh", readModel }),
+          set: vi.fn(),
+          reset: vi.fn()
+        }
+      });
+      const row = container.querySelector(`[data-client="${provider}"]`)!;
+      expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
+        "Connected"
+      );
+      expect(!!row.querySelector(".client-model-note")).toBe(warning);
+      expect(
+        !!container.querySelector('[aria-label="Memory Model"] [role="alert"]')
+      ).toBe(warning);
+      await clickButton(`${label} actions`);
+      if (repair) await confirmRepair(provider, label);
+      else expect(container.textContent).not.toContain("Repair integration");
+    }
+  );
+
+  it("shows a fault for partial Claude integration even if not fully configured", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        claudeCode: {
+          configured: false,
+          detected: true,
+          state: "not_configured",
+          message:
+            "Claude Code's Koed MCP or Capture Hook configuration is incomplete.",
+          details: { captureConfigured: false, mcpConfigured: true }
+        }
+      } as never
+    };
+    await render("ai");
+    const row = container.querySelector('.client-row[data-client="claude"]')!;
+    expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
+      "Needs attention"
+    );
+    expect(row.textContent).toContain("configuration is incomplete");
+  });
+
+  it.each(["missing model", "stale", "not ready", "partial catalog"])(
+    "retains a saved model (%s)",
+    async (state) => {
+      const fixture = memoryModelFixture(() => ["codex", "claude"]);
+      const initial = (await fixture.list()).readModel;
+      const readModel = {
+        ...initial,
+        settings: [
+          {
+            flowKey: "mcp_memory_answer" as const,
+            provider: "claude" as const,
+            aiClientInstanceId: "claude.default",
+            model: state === "not ready" ? "haiku" : "retired-model",
+            reasoningEffort: "medium",
+            timeoutMs: 120000,
+            maxAttempts: 2,
+            createdAt: "",
+            updatedAt: ""
+          }
+        ],
+        capabilitySnapshots: initial.capabilitySnapshots.map((capability) => ({
+          ...capability,
+          stale: state === "stale",
+          ...(state === "partial catalog" ? { modelCatalogPartial: true } : {}),
+          ...(state === "not ready" &&
+          capability.instanceId === "claude.default"
+            ? {
+                localSynthesis: {
+                  support: "supported" as const,
+                  readiness: "not_ready" as const
+                }
+              }
+            : {})
+        }))
+      };
+      const api = {
+        ...fixture,
+        set: vi.fn(),
+        reset: vi.fn(),
+        list: vi.fn(async () => ({ operation: "list" as const, readModel })),
+        refresh: vi.fn(async () => ({
+          operation: "refresh" as const,
+          readModel
+        })),
+        setMemoryModel: vi.fn(fixture.setMemoryModel)
+      };
+      await render("ai", { localAiClients: api });
+      const model = container.querySelector('[aria-label="Memory Model"]')!;
+      const savedModel = readModel.settings[0]!.model;
+      expect(model.textContent).toContain(
+        `Saved: Claude Code · ${savedModel} · medium`
+      );
+      if (state === "stale" || state === "partial catalog")
+        expect(model.querySelector('[role="alert"]')).toBeNull();
+      else
+        expect(model.querySelector('[role="alert"]')?.textContent).toContain(
+          savedModel
+        );
+      expect(api.setMemoryModel).not.toHaveBeenCalled();
+    }
+  );
+
   it("opens General for an old Your agent navigation entry", async () => {
     await render("agent");
     const selected = container.querySelector(
@@ -578,7 +1424,10 @@ describe("V1Settings", () => {
       if (teamCollaborationEnabled !== undefined) {
         window.koedDesktop = {
           invoke: vi.fn(),
-          featureFlags: { teamCollaborationEnabled }
+          featureFlags: {
+            teamCollaborationEnabled,
+            personalDeviceSyncEnabled: false
+          }
         };
       }
       await render("general", { initialPage: "privacy" });

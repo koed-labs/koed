@@ -25,8 +25,7 @@ export const teamConversationSourceStreamQuerySchema = z
   })
   .strict();
 
-export const teamConversationSourceForkSnapshotBodySchema = z
-  .object({
-    expectedSourceGenerationId: z.uuid()
-  })
-  .strict();
+export const teamConversationSourceForkSnapshotBodySchema = z.union([
+  z.strictObject({ expectedSanitizedArtifactId: z.uuid() }),
+  z.strictObject({ expectedSourceGenerationId: z.uuid() })
+]);

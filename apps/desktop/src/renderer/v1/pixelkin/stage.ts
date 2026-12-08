@@ -1,5 +1,6 @@
 import {
   CrowdGLRenderer,
+  ItemRegistry,
   PixelkinPersonalities,
   kinMember,
   kinRestFrame,
@@ -7,24 +8,51 @@ import {
   setKinPose,
   type Kin,
   type KinMember
-} from "./vendor/index.js";
+} from "@koed-labs/kin-engine";
 import { KIN_SPIN_FRONT, type KinSpin } from "../onboarding/kin-spin.js";
 import { kinStageSize, kinStageSurface } from "./presentation.js";
+import type { KinResolution } from "../../../ipc/presentation-preferences-protocol.js";
+import {
+  currentKinResolution,
+  subscribeKinResolution
+} from "../../state/kin-resolution.js";
 
 // Every Pixelkin shares one WebGL2 renderer: the renderer draws each Kin in
 // turn and the result is copied into that Kin's own 2D canvas. One context per
 // avatar would exhaust Chromium's WebGL context limit on busy screens.
 type Personality = InstanceType<typeof PixelkinPersonalities.Controller>;
+type ScreenPoint = { x: number; y: number };
+
+/** What else a Kin finds worth looking at besides the pointer, asked of the
+ * screen it stands on. `kin` is the Kin's canvas. */
+export type PixelkinCuriosity = {
+  /** Something moving it can't help watching (a thrown coin), or null. */
+  lure: (kin: HTMLCanvasElement) => ScreenPoint | null;
+  /** Things it glances at now and then, before looking back. */
+  interests: (kin: HTMLCanvasElement) => readonly ScreenPoint[];
+};
+
 export type PixelkinActor = {
   canvas: HTMLCanvasElement;
   size: number;
   presentation: "avatar" | "stage";
+  resolution?: KinResolution;
   visible: boolean;
   animateUnfocused?: boolean;
   still?: boolean;
   gradientTop?: string;
   hopAt: number | null;
   gaze: [number, number];
+  // A screen-chosen gaze direction that overrides following the pointer.
+  fixedGaze?: [number, number] | null;
+  // Lets the Kin watch a lure and glance away from the pointer now and then.
+  curiosity?: PixelkinCuriosity | null;
+  // What it is glancing at instead of the pointer, each until its stage-clock
+  // time; the next glance comes at `next`.
+  glance?: { stops: { at: ScreenPoint; until: number }[]; next: number };
+  // Draws the Kin smaller than its canvas (1 = the usual tight framing), so
+  // turned arms stay inside.
+  fit?: number;
   kin: Kin;
   member: KinMember;
   rest: ReturnType<typeof kinRestFrame>;
@@ -44,8 +72,20 @@ const HOP = 1.1;
 const MAX_PIXELS = 96;
 // The lab's idle-motion strength.
 const IDLE = 0.75;
+// A curious Kin glances away every GLANCE_EVERY seconds or so, plus up to
+// GLANCE_JITTER more, for GLANCE_FOR seconds plus up to GLANCE_LINGER more.
+// It looks at up to GLANCE_STOPS things in that time, each after the first
+// one of the GLANCE_NEAR nearest, so its eyes drift rather than dart.
+const GLANCE_EVERY = 8;
+const GLANCE_JITTER = 12;
+const GLANCE_FOR = 1.5;
+const GLANCE_LINGER = 1.5;
+const GLANCE_STOPS = 3;
+const GLANCE_NEAR = 3;
 const actors = new Set<PixelkinActor>();
+const items = new ItemRegistry();
 let renderer: CrowdGLRenderer | null | undefined;
+let readyFrame: Promise<void> | undefined;
 let frame = 0;
 let previous = 0;
 let lastPaint = 0;
@@ -53,19 +93,21 @@ let clock = 0;
 let pointer: { x: number; y: number } | null = null;
 let observer: IntersectionObserver | null = null;
 let reducedMotion: MediaQueryList | null = null;
+let unsubscribeResolution: (() => void) | undefined;
 
 function engine(): CrowdGLRenderer | null {
   if (renderer !== undefined) return renderer;
   renderer = null;
   if (typeof WebGL2RenderingContext === "undefined") return null;
   try {
-    const created = new CrowdGLRenderer();
+    const created = new CrowdGLRenderer(items);
     if (!created.available) return null;
     created.canvas.addEventListener("webglcontextlost", () => {
       // Recreate on the next frame; actors keep their last painted image.
       if (renderer === created) renderer = undefined;
     });
     renderer = created;
+    readyFrame = created.ready;
   } catch {
     renderer = null;
   }
@@ -73,6 +115,10 @@ function engine(): CrowdGLRenderer | null {
 }
 
 export const pixelkinEngineAvailable = () => engine() !== null;
+
+/** The renderer every Pixelkin shares, for other art drawn with the Kin's
+ * look (Conversation coins). Null without WebGL2. */
+export const sharedKinRenderer = engine;
 
 const reduced = () => reducedMotion?.matches ?? false;
 
@@ -101,8 +147,23 @@ export function createPixelkinActor(
 export function setPixelkinKin(actor: PixelkinActor, kin: Kin) {
   actor.kin = kin;
   // A random phase keeps several Kin on one screen from blinking in unison.
-  actor.member = kinMember(kin, { seed: kin.seed, phase: Math.random() * 3.6 });
-  actor.rest = kinRestFrame(kin);
+  const member = kinMember(kin, { seed: kin.seed, phase: Math.random() * 3.6 });
+  actor.member = member;
+  actor.rest = kinRestFrame(kin, { items });
+  const equipped = member.items ?? [];
+  const pending = equipped.filter((id) => items.needsBundledMesh(id));
+  if (pending.length) {
+    // Keep drawing the body while meshes load. The shared canvas is reused
+    // immediately for the next Kin, so each draw needs its meshes up front.
+    member.items = equipped.filter((id) => !items.needsBundledMesh(id));
+    void Promise.allSettled(pending.map((id) => items.loadBundled(id))).then(
+      () => {
+        if (actor.member !== member) return;
+        member.items = equipped.filter((id) => !items.needsBundledMesh(id));
+        wakePixelkins();
+      }
+    );
+  }
   actor.personality ??= new PixelkinPersonalities.Controller();
   actor.personality.select(kin.face.personality);
   actor.expression = actor.personality.update(0) ?? "neutral";
@@ -116,11 +177,74 @@ export function setPixelkinExpression(
   wakePixelkins();
 }
 
+/** Where a Kin looks: a curious Kin watches its lure, or something it is
+ * glancing at for a moment, before the pointer. */
+export function pixelkinLookTarget(
+  actor: PixelkinActor,
+  now: number,
+  from: ScreenPoint | null,
+  random: () => number = Math.random
+): ScreenPoint | null {
+  const curiosity = actor.curiosity;
+  if (!curiosity) return from;
+  const lure = curiosity.lure(actor.canvas);
+  if (lure) return lure;
+  // Kin start out of step, so they don't all look away at once.
+  const glance = (actor.glance ??= {
+    stops: [],
+    next: now + random() * (GLANCE_EVERY + GLANCE_JITTER)
+  });
+  while (glance.stops.length && now >= glance.stops[0]!.until)
+    glance.stops.shift();
+  if (!glance.stops.length && now >= glance.next) {
+    const duration = GLANCE_FOR + random() * GLANCE_LINGER;
+    glance.stops = glancePath(curiosity.interests(actor.canvas), random).map(
+      (at, index, path) => ({
+        at,
+        until: now + (duration * (index + 1)) / path.length
+      })
+    );
+    glance.next = now + duration + GLANCE_EVERY + random() * GLANCE_JITTER;
+  }
+  if (glance.stops.length) return glance.stops[0]!.at;
+  return from;
+}
+
+/** Two or three things to look at in turn: one at random, then each time
+ * one of the few nearest to the last. */
+function glancePath(
+  interests: readonly ScreenPoint[],
+  random: () => number
+): ScreenPoint[] {
+  if (!interests.length) return [];
+  const left = [...interests];
+  const pick = (index: number) => left.splice(index, 1)[0]!;
+  const path = [pick(Math.floor(random() * left.length))];
+  const stops = Math.min(
+    2 + Math.floor(random() * (GLANCE_STOPS - 1)),
+    interests.length
+  );
+  while (path.length < stops) {
+    const last = path.at(-1)!;
+    const near = left
+      .map((point, index) => ({
+        index,
+        distance: Math.hypot(point.x - last.x, point.y - last.y)
+      }))
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, GLANCE_NEAR);
+    path.push(pick(near[Math.floor(random() * near.length)]!.index));
+  }
+  return path;
+}
+
 function aim(actor: PixelkinActor): [number, number] {
-  if (!pointer || reduced()) return [0, 0];
+  if (reduced()) return [0, 0];
+  const target = pixelkinLookTarget(actor, clock, pointer);
+  if (!target) return [0, 0];
   const rect = actor.canvas.getBoundingClientRect();
-  const dx = pointer.x - (rect.left + rect.width / 2),
-    dy = pointer.y - (rect.top + rect.height / 2);
+  const dx = target.x - (rect.left + rect.width / 2),
+    dy = target.y - (rect.top + rect.height / 2);
   const distance = Math.hypot(dx, dy);
   if (distance < rect.width * 0.35) return [0, 0];
   // Screen Y grows downward; the renderer’s gaze and pitch use upward Y.
@@ -151,14 +275,15 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
   if (hop >= 1) actor.hopAt = null;
   const air = hop < 0 || hop >= 1 ? 0 : hop;
   const jump = 4 * air * (1 - air);
-  const [gx, gy] = canMove ? aim(actor) : actor.gaze;
+  const [gx, gy] = actor.fixedGaze ?? (canMove ? aim(actor) : actor.gaze);
   actor.gaze[0] += (gx - actor.gaze[0]) * 0.25;
   actor.gaze[1] += (gy - actor.gaze[1]) * 0.25;
   const [lookX, lookY] = actor.gaze;
   // Breathing, sway and turn towards the pointer follow the lab's solo motion.
   const phase = t * 2.05 + actor.member.phase;
   const breathing = motion ? Math.sin(phase) * 0.025 * IDLE : 0;
-  const scale = actor.rest.visualScale;
+  const fit = actor.fit ?? 1;
+  const scale = actor.rest.visualScale * fit;
   actor.member.gradientComplement = actor.gradientTop;
   setKinPose(actor.member, {
     expression:
@@ -176,8 +301,9 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
   const device = Math.round(actor.size * ratio);
   const zoom = Math.ceil(device / MAX_PIXELS);
   const stage = actor.presentation === "stage";
+  const resolution = actor.resolution ?? currentKinResolution();
   const pixels = stage
-    ? kinStageSize(actor.size, actor.size).width
+    ? kinStageSize(actor.size, actor.size, resolution).width
     : Math.max(16, Math.round(device / zoom));
   const scene = kinScene({
     width: pixels,
@@ -188,7 +314,7 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
         member: actor.member,
         x: 0,
         y:
-          actor.rest.bodyY +
+          actor.rest.bodyY * fit +
           ((motion ? Math.sin(phase) * 0.026 * IDLE : 0) + jump * 0.22) * scale,
         z: 0,
         yaw:
@@ -211,12 +337,19 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
     ]
   });
   if (stage) {
+    actor.canvas.dataset.kinResolution = resolution;
     Object.assign(scene, kinStageSurface(-1.25), {
       paletteMode: undefined,
       outlineViewport: { width: actor.size, height: actor.size }
     });
   }
   gl.render(scene);
+  // Mask artwork can complete after the first draw, including on still Kin.
+  const ready = gl.ready;
+  if (ready !== readyFrame) {
+    readyFrame = ready;
+    void ready.then(wakePixelkins, () => {});
+  }
   // Stage Kin retain every rendered pixel; small avatars use integer zoom.
   const size = stage ? pixels : pixels * zoom;
   if (actor.canvas.width !== size) {
@@ -293,6 +426,7 @@ const onWindowBlur = () => {
 };
 
 function start() {
+  unsubscribeResolution = subscribeKinResolution(wakePixelkins);
   reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   reducedMotion?.addEventListener("change", wakePixelkins);
   observer =
@@ -312,6 +446,8 @@ function start() {
 }
 
 function stop() {
+  unsubscribeResolution?.();
+  unsubscribeResolution = undefined;
   cancelAnimationFrame(frame);
   frame = 0;
   previous = 0;

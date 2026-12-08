@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   personalDesktopProjectsDataSchema,
   deduplicatePersonalInventoryConversations,
+  personalNamedProjectSchema,
   personalSourceInventoryCursorSchema
 } from "@koed-labs/shared";
 import { PersonalMemoryBoundaryError } from "./personal-memory-boundary.js";
@@ -65,6 +66,7 @@ export const personalProjectsData = (
             ? { repositoryAssignment: thread.repositoryAssignment }
             : {}),
           presentation: thread.presentation,
+          historicalEvidenceRevision: thread.historicalEvidenceRevision,
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,
@@ -194,6 +196,23 @@ export const loadNamedPersonalInventory = async (
     false,
     deviceNames
   );
+
+export const loadNamedPersonalProjectCatalog = async (
+  request: (path: string) => Promise<Record<string, unknown>>
+) => {
+  const payload = await request("/v1/personal/projects");
+  const projects = z.array(personalNamedProjectSchema).parse(payload.projects);
+  return personalDesktopProjectsDataSchema.parse({
+    projects: projects.map((project) => ({
+      id: project.projectId,
+      name: project.name,
+      namedProject: project,
+      path: null,
+      eventCount: 0,
+      threads: []
+    }))
+  });
+};
 
 export const loadPersonalInventory = async (
   request: (path: string) => Promise<Record<string, unknown>>,

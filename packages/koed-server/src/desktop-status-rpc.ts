@@ -5,6 +5,11 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { setupAntigravityProduct } from "./antigravity-integration.js";
+import {
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction
+} from "./antigravity-preferences.js";
 import { persistDoctorVerification } from "./cli-service-output.js";
 import {
   resolveDesktopRuntimeOwner,
@@ -30,6 +35,14 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const antigravityPreference = (action: AntigravityPreferenceAction) =>
+    Promise.resolve().then(() =>
+      changeAntigravityPreference(
+        resolveKoedServerPaths(options.environment).koedHome,
+        action,
+        options.environment
+      )
+    );
   // Setup and repair connect the AI Client only once verified for this
   // KOED_HOME; status checks never connect one.
   const connect = <R extends { ok: boolean; koedHome: string }>(
@@ -38,6 +51,7 @@ export const createDesktopStatusRpcHandler = (options: {
   ) =>
     connectAiClientAfterSetup({
       client,
+      antigravityUnified: client === "antigravity" ? true : undefined,
       koedHome: resolveKoedServerPaths(options.environment).koedHome,
       run,
       verify: (koedHome) =>
@@ -94,7 +108,25 @@ export const createDesktopStatusRpcHandler = (options: {
         setupPi(options.environment, undefined, dependencies)
       ),
     "repair-pi": () =>
-      connect("pi", () => setupPi(options.environment, undefined, dependencies))
+      connect("pi", () =>
+        setupPi(options.environment, undefined, dependencies)
+      ),
+    "setup-antigravity": () =>
+      connect("antigravity", () =>
+        setupAntigravityProduct(options.environment, options.capability)
+      ),
+    "repair-antigravity": () =>
+      connect("antigravity", () =>
+        setupAntigravityProduct(options.environment, options.capability)
+      ),
+    "enable-antigravity-history": () =>
+      antigravityPreference("enable-antigravity-history"),
+    "disable-antigravity-history": () =>
+      antigravityPreference("disable-antigravity-history"),
+    "enable-antigravity-memory-profile": () =>
+      antigravityPreference("enable-antigravity-memory-profile"),
+    "disable-antigravity-memory-profile": () =>
+      antigravityPreference("disable-antigravity-memory-profile")
   };
   return (message) => {
     if (!message || typeof message !== "object" || Array.isArray(message))

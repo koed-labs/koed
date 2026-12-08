@@ -190,10 +190,18 @@ helper-visible representation; it does not discount bytes that are still sent
 to the AI Client. Provider-reported usage remains separate from this local
 tokenizer-based budget.
 
-An explicit expansion prioritizes its requested sources over earlier working-set
-evidence. Earlier evidence already shown to the helper remains available for
-final reference selection through its stable execution-local identity. Changing
-working-set priority does not automatically select new evidence for the answer,
+For a follow-up search, Koed considers the new results in retrieval order
+before filling remaining space with earlier evidence. The same order applies
+when Koed trims the tool response to fit the cumulative prompt budget. Each
+event context window must fit as a whole. When two windows share an event,
+Koed replaces the earlier window only if the new window fits. Otherwise,
+the earlier window can still use the remaining space. Koed counts only the
+sources it sends in the new response as delivered by that request.
+
+An explicit expansion also prioritizes its requested sources. Earlier evidence
+already shown to the helper remains available for final reference selection
+through its stable execution-local identity. Changing the priority does
+not automatically select new evidence for the answer,
 discard a selected parent summary or treat a parent and its children as
 independent corroboration.
 
@@ -213,6 +221,12 @@ Every request still expands through the normal repository authorization path;
 an unavailable selector fails closed rather than falling back to all sources.
 Team selectors refer only to the returned shared representation, not Personal
 source identifiers.
+
+In the initial prompt, Koed shows one example per omission reason for sources
+that have no node to expand. It uses the same format when a search response
+would exceed the remaining prompt budget. Sources with expansion targets
+keep their navigation entries, subject to the existing 50-entry display limit.
+The helper still receives the total omission count and a truncation flag.
 
 Complete sources and raw event-context windows are never shortened to make them
 fit. Initial admission may omit oversized evidence while allowing the helper to

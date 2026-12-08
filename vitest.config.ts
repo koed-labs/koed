@@ -51,6 +51,10 @@ export default defineConfig({
         replacement: `${root}packages/shared/src/resource-profiles.ts`
       },
       {
+        find: "@koed-labs/shared/env-file",
+        replacement: `${root}packages/shared/src/env-file.ts`
+      },
+      {
         find: "@koed-labs/shared/private-network",
         replacement: `${root}packages/shared/src/private-network.ts`
       },
@@ -77,6 +81,14 @@ export default defineConfig({
       {
         find: "@koed-labs/mcp-server/claude-transcript-parser",
         replacement: `${root}packages/mcp-server/src/claude-transcript-parser.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/pi-session-parser",
+        replacement: `${root}packages/mcp-server/src/pi-session-parser.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/antigravity-transcript-adapter",
+        replacement: `${root}packages/mcp-server/src/antigravity-transcript-adapter.ts`
       },
       {
         find: "@koed-labs/mcp-server/managed-conversation-command-types",

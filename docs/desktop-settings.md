@@ -1,15 +1,26 @@
 # Desktop settings
 
-Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
+Open Settings with the gear button at the bottom of the Desktop sidebar. Choose
+General, AI models, Summaries, Services, or About in the Settings sidebar.
+In a narrow window, these sections appear across the top.
 
 ## General
 
 General lists Appearance, On this device, and Optional tools, in that order.
 Appearance selects System, Light, or Dark. Device preferences include opening
-Koed at login, menu-bar visibility, and graphics acceleration when supported.
+Koed at login, menu-bar visibility, and a nested Graphics page.
 Run setup again remains available when the installation supports it.
-On macOS, **Chief of Staff** is off by default. Turn it on to show Floating Kin
-and see [recent captured activity](floating-kin.md) without opening the main window.
+On macOS, the **Chief of Staff** switch controls whether the Kin can float
+outside the Koed window. It is off by default. The Kin and its
+[recent captured activity](floating-kin.md) are still available in Koed when
+floating is off.
+
+Open **Graphics** to choose **Classic**, **Balanced**, or **Max** Kin resolution.
+The preview updates as you move the slider. Desktop saves your choice when you
+release the slider or select a stop with the keyboard. Classic and Balanced cap
+large Kin renders at 96 and 160 pixels respectively. Max keeps the current
+display-scaled detail. Small avatars already render at lower resolutions.
+Changes to **Graphics acceleration** take effect after restarting Koed.
 
 Optional tools always includes Command line. Privacy Filter appears when Desktop
 starts with `KOED_TEAM_COLLABORATION_ENABLED=true`. Select a card to open its
@@ -38,6 +49,16 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
+Select an AI Client square on Home to open **Settings → AI models** with
+that client’s row focused. A row shows **Connected** when its Capture and MCP
+setup is intact. Memory Model limitations are noted separately. For example,
+Claude Code can have MCP installed while Recall through its CLI is unavailable
+until you sign in. Copy `claude auth login`, run it in your terminal, then
+select **Check again**. Check shows readiness failures even if model discovery
+succeeds. Missing capture consent or a confirmed Codex Capture Hook configuration
+fault can be resolved with **Repair integration**, which asks for consent before
+making changes.
+
 During onboarding, you choose a Memory Model after connecting your AI Clients.
 This client, model, and reasoning level apply to Memory Answer synthesis, LCM
 summaries, captured-session titles, and Curated Memory reviews. To change your
@@ -46,8 +67,26 @@ choice later, open **Settings → AI models**, choose the new model, and select
 capability and a reported model and reasoning level.
 
 When earlier assignments differ, Settings asks you to choose a shared model.
-Opening Settings preserves the existing assignments. Each task keeps its own
+Opening Settings preserves the existing assignments, even when a saved choice
+can no longer run. A confirmed failure is shown in the Memory Model section
+and on the matching Home square; unconfirmed availability does not trigger a
+warning. A confirmed missing local registration for the saved default AI Client
+also offers **Repair integration** without changing the **Connected** badge.
+Koed does not switch models automatically. Each task keeps its own
 execution timeout and retry limit when you save.
+
+## Summaries
+
+Project and Conversation summaries are generated on demand. Koed still checks
+visible cards for newer eligible evidence or a changed Memory Model. These
+checks do not run the Memory Model. Use **Generate** or **Refresh** on the card
+when new evidence or a changed Memory Model is available.
+
+Both summary types use the Memory Model shown under **Summary generation**.
+Expand **Ingredients** or **Prompt** for either type to see the evidence, task
+prompt, and synthesis instructions. Both start collapsed. The cog beside
+**Memory Model** opens the shared setting in **AI models**. The cog on a
+summary card opens **Summaries** directly.
 
 ## Services
 
@@ -118,8 +157,8 @@ completion notice or default footer message.
 Choose CPU or the available GPU option and select **Apply**. GPU processing saves
 the shared automatic preference, allowing visible CPU fallback. Changes retain
 the embedding model and stored vectors and do not start reindexing. Switching
-to CPU retains optional CUDA assets for reuse. The General graphics acceleration
-setting is separate and controls Desktop rendering.
+to CPU retains optional CUDA assets for reuse. **General → Graphics** controls
+Desktop rendering.
 
 On a supported Linux NVIDIA device without the add-on, select **GPU · CUDA**
 to review download and free-disk requirements from the release catalog and

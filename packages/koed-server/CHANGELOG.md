@@ -1,5 +1,31 @@
 # @koed/koed-server
 
+## 1.6.0
+
+## 1.5.1
+
+## 1.5.0
+
+### Patch Changes
+
+- 8911c9c: Give npm up to 20 minutes to make a newly published release candidate visible before timing out, without relaxing release approval or integrity checks.
+
+## 1.4.0
+
+## 1.3.0
+
+### Minor Changes
+
+- ae704ab: Suggest a Folder or Project for Conversations with no Folder, and record a Git Anchor automatically when the evidence proves it. Project settings › Conversations now groups Conversations by Folder and Git Anchor rule, with Added directly last and suggestions grouped by the rule they would join; nothing changes until you save. Project memberships and Move Conversation use the same rows, and sidebar Project rows show their Kin and a settings menu instead of counts.
+
+### Patch Changes
+
+- 736ce74: Use the environment file selected by `KOED_ENV_PATH` for the API, Worker, and
+  Embedding Service, and read it with the same rules as Koed Server. Keep values
+  already set in the process environment. `koed start --daemon` and
+  `koed restart` now resolve a relative path from the directory where you run
+  them.
+
 ## 1.2.0
 
 ### Minor Changes

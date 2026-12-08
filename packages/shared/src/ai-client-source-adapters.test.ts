@@ -8,7 +8,7 @@ import {
 } from "./ai-client-source-adapters.js";
 
 describe("AI-client source adapter registry", () => {
-  it("contains supported Codex, Claude Code, and Pi tuples", () => {
+  it("contains supported Codex, Claude Code, Pi, and Antigravity tuples", () => {
     expect(aiClientSourceAdapterRegistry).toEqual([
       {
         sourceKind: "codex",
@@ -51,6 +51,20 @@ describe("AI-client source adapter registry", () => {
         artifactFormat: "pi_session_jsonl",
         artifactFormatVersion: 1,
         sourceAdapterVersion: "pi-session-v1"
+      },
+      {
+        sourceKind: "antigravity",
+        sourceRuntime: "antigravity-cli",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 1,
+        sourceAdapterVersion: "antigravity-cli-transcript-v1"
+      },
+      {
+        sourceKind: "antigravity-app",
+        sourceRuntime: "antigravity-app",
+        artifactFormat: "antigravity_app_transcript_jsonl",
+        artifactFormatVersion: 1,
+        sourceAdapterVersion: "antigravity-app-transcript-v1"
       }
     ]);
     expect(Object.isFrozen(aiClientSourceAdapterRegistry)).toBe(true);
@@ -59,7 +73,7 @@ describe("AI-client source adapter registry", () => {
     ).toBe(true);
   });
 
-  it("limits Team source sanitization to the implemented Codex format", () => {
+  it("matches only implemented Team source sanitization format and version pairs", () => {
     expect(
       isPrivacyMaterializationSourceAdapter({
         sourceKind: "codex",
@@ -79,6 +93,34 @@ describe("AI-client source adapter registry", () => {
         sourceKind: "pi",
         artifactFormat: "pi_session_jsonl",
         artifactFormatVersion: 1
+      })
+    ).toBe(false);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 1
+      })
+    ).toBe(true);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity-app",
+        artifactFormat: "antigravity_app_transcript_jsonl",
+        artifactFormatVersion: 1
+      })
+    ).toBe(true);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity-app",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 1
+      })
+    ).toBe(false);
+    expect(
+      isPrivacyMaterializationSourceAdapter({
+        sourceKind: "antigravity",
+        artifactFormat: "antigravity_cli_transcript_jsonl",
+        artifactFormatVersion: 2
       })
     ).toBe(false);
   });

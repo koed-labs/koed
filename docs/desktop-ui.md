@@ -15,11 +15,61 @@ For an installation affected by an older failed Codex verification record,
 rerunning the final local verification refreshes that record.
 
 The sidebar shows the current User's Project inventory, including Conversations
-captured from supported AI Clients, including previously managed Conversations. Search, pinned
-Conversations, expandable Projects, and navigation history share the same
-Conversation pane. On narrow windows, the sidebar opens as a drawer. While
-services or inventory are loading, the sidebar shows that state rather than an
-empty Conversation list.
+captured from supported AI Clients, including previously managed Conversations.
+The sidebar provides search, expandable Projects, and navigation history. On
+narrow windows, it opens as a drawer. While services or inventory are loading,
+the sidebar shows that state rather than an empty Conversation list.
+**Projects** lists named Projects. Below it, **Anchors** lists every Git Anchor
+and Folder with captured Conversations, including Conversations a named Project
+also includes. **No anchor** lists Conversations that have no Git Anchor or
+Folder, whether or not they belong to a named Project. Both headings stay
+visible when their lists are empty.
+
+On first start, the Chief of Staff Kin appears while Koed looks for past
+Conversations and makes them searchable. Click the Kin to make it hop.
+Drag it sideways to spin it. When Home is ready, choose **Start tour**.
+To go straight to Home, choose **skip tour**. History import can continue
+during the tour. The first step explains how Koed makes Conversations
+searchable. If Projects and Anchors are still loading, you can read the first
+step while you wait. The tour shows where to find Conversations and how to
+create and customize a Project. Projects keep related Conversations together.
+An Anchor adds existing and future Conversations from a folder or Git
+repository. After choosing an Anchor, select **Save and continue** to save it
+and reach the drag step. The tour then shows how to drag a Conversation into
+a Project. Open **Recall activity** to review requests from
+your connected AI Clients. By default, Koed searches the Projects that contain
+your current Conversation. You can ask it to search a specific Project or
+search across Projects. Try a question in a connected AI Client. Choose
+**Finish** to return to Home, or **Skip tour** when it appears. To see the tour again,
+choose **Run setup again** in **Settings → General**. Finish setup to go
+straight to the **Start tour** prompt.
+
+In a wide window, drag the right edge of the sidebar to give titles more room.
+You can also focus the divider and use the left and right arrow keys. Koed
+remembers the width when you reopen the sidebar or restart Desktop.
+To add a Conversation to a named Project, drag it from **Anchors** onto the
+Project. Its icon and title follow the pointer, and the destination Project
+highlights. After the drop, the Project expands and shows the Conversation.
+You can still find the Conversation under its original Anchor.
+
+Each Anchor expands to its Conversations like a Project. Outside search, only
+one Project or Anchor is open at a time. An open group shows five Conversations
+and a **Load More** button; the Projects and Anchors lists themselves load more
+groups as their end comes into view, including when the first page fits without
+scrolling. Select **Projects** to return to the Home view with the Project Kins.
+The chevron beside **Projects** expands or collapses the list. Select the
+**Anchors** heading to toggle its list, which starts collapsed. Each scrolls on its own with its heading kept in
+view. Opening a Conversation from another group keeps the same Conversation
+open. The clicked group sets the primary sidebar highlight, and other visible
+copies are marked more quietly. On macOS, the sidebar toggle sits beside the
+native window controls. The back and forward buttons align with the right
+edge of the open sidebar.
+
+Pinning a Conversation puts it first within its Projects and Anchors. Pinning
+a named Project keeps it at the top of **Projects**. From a named
+Project's ellipsis menu, choose **Pin Project** or **Unpin Project**; **Project
+settings** is in the same menu. Pins are saved locally for the current account
+and backend. They do not sync or change Project membership or access.
 
 Navigation, Settings, and setup use the positive mark in light mode and the
 negative mark in dark mode. The app and Dock use the color mark on an inset
@@ -35,16 +85,28 @@ organization remain available. Legacy managed execution APIs and background
 workers are not retired by this UI change; descriptions of those workflows below
 are historical, not V1 Desktop capabilities.
 
-In **Project settings → Kin**, choose a body shape, colour, and personality. The
-Kin appears under a spotlight beside the controls. Home labels it with the Project name. Each Project starts with a
-look generated from its ID. Saving a Kin updates Home and syncs the choice to
-paired Personal devices.
+In **Project settings → Kin**, use **Appearance** to choose a body shape, colour,
+and personality. Use **Accessories** to browse and equip items that require no
+server unlock. The preview updates as you equip an item. Items that occupy the
+same slot replace one another. Remove an item from the **Equipped** list.
+Each Project starts with a look generated from its ID. Saving updates the Kin on
+Home. The body shape, colour, and personality sync to compatible paired Personal
+devices. Accessories stay on this Koed installation.
 
-Project settings also manages names, source rules, Conversation membership, and
-Personal Device sync. Sync review remains available when Conversation membership
+Project settings also manages names, Anchors, Conversation membership, and
+Personal Device sync. The **Sync** page appears only when
+`KOED_PERSONAL_DEVICE_SYNC_ENABLED` is `true`; Personal Device Sync is off by
+default. Sync review remains available when Conversation membership
 cannot be loaded. Settings blocks edits until a complete membership review loads.
+**Save changes** keeps Project Settings open on the current tab and reloads the
+saved Project so you can continue editing.
 Dragging a Conversation to a Project moves its membership
 from the source Project to the destination; other named memberships remain.
+Before a move between Projects, Desktop checks the current Project catalog
+and the Conversation's memberships. After Koed confirms a drop, the sidebar
+can show the Conversation in its destination while the inventory reloads.
+If you open Project Settings during that refresh, it waits for the updated
+inventory before showing the Conversation list.
 Folder and Git Anchor references stay intact unless the User explicitly removes
 them in the move dialog or corrects them through source context settings. The
 Conversation header shows Project, Git, and Folder tags; Folder tags use the
@@ -60,10 +122,10 @@ Conversations keep their execution owner, while a new Conversation can choose
 a configured client. Managed execution, approvals, streaming, and draft recovery
 use the existing controller with the new presentation.
 
-Window graphics acceleration is a local Electron preference applied on the next
-app launch. It never changes embedding or privacy inference acceleration. The
-menu-bar preference changes only the tray visibility; existing service lifecycle
-and native menu commands are retained.
+Window graphics acceleration in **General → Graphics** is a local Electron
+preference applied on the next app launch. It never changes embedding or privacy
+inference acceleration. The menu-bar preference changes only the tray visibility;
+existing service lifecycle and native menu commands are retained.
 
 AI settings retain the existing single default AI Client, model, and reasoning
 level for new Conversations. Available models and reasoning levels come from
@@ -107,15 +169,14 @@ appear above Home.
   its status message as manual guidance.
 - **Quiet stage** shows when Projects have loaded and none exist. It offers to
   connect up to two detected AI Clients, the same step their keycaps offer.
-- **Projects** shows a Kin for each named Project with a Conversation to open, up to seven
+- **Projects** shows a Kin for each named Project with a Conversation, up to seven
   on the stage with the most recent in the spotlight; the caption says how many
   more are in the sidebar, which is the full list. The stage is laid out in
   design units and scaled to fit the window, so Kin grow and shrink with it
   while their labels keep a fixed size; the spotlight follows the lead Kin, and
-  the back row stays out of its beam and shows names only. There is no Project
-  page, so a Kin opens its Project's most recent conversation and the sidebar
-  expands that Project to show it highlighted, scrolling to it when the sidebar
-  is showing; a hidden sidebar stays hidden. Dragging a Kin sideways spins it,
+  the back row stays out of its beam and shows names only. Clicking a Kin opens
+  its Project page, as does the Project's name in the sidebar. The sidebar's
+  disclosure expands the Project to show its Conversations. Dragging a Kin sideways spins it,
   as with the onboarding Kin, and it springs back to face front; a drag does
   not open anything.
   Counts are the stored captured events of the conversations the sidebar lists
@@ -124,8 +185,7 @@ appear above Home.
   Home (the sidebar still lists it). Conversations in no Project lie on the
   stage floor as golden coins, newest first and at most 16, in the gaps
   between the front Kin; hovering or focusing one shows its title with its AI
-  Client's logo, and clicking opens it and expands "No project" in the
-  sidebar. A coin can be picked up and thrown: it flies with the flick's speed,
+  Client's logo, and clicking opens it. A coin can be picked up and thrown: it flies with the flick's speed,
   tumbling, bounces off the floor with less height each time and off the
   stage's sides and top, slides to a stop and rests flat where it lands until
   Home is reloaded. With reduced motion a dropped coin lands at once. A held coin
@@ -147,6 +207,7 @@ appear above Home.
   the window is focused and the pointer is over the stage; the sidebar order
   is independent. Reduced motion keeps re-ranking without movement or tile
   drops.
+
 - **AI Client keycaps** list clients that are detected or configured. Their
   health comes from the same reading as Settings: the client's integration
   check (`status.codex`, `status.claudeCode`, `status.pi`) and its
@@ -171,11 +232,94 @@ appear above Home.
   drops at most three coins, the first reading drops none, and reduced motion
   drops none.
 
+To replay the sidebar tour from a source checkout, quit Desktop and launch it
+with `KOED_DESKTOP_TOUR=1 pnpm desktop:start`. Choose **Start tour** once Home
+is ready. Skipping or finishing the preview preserves the saved tour state.
+Reload the window to replay it.
+
 Run `pnpm --filter @koed-labs/desktop test:browser:v1` for the isolated Electron
 presentation and onboarding checks. The validation entry also provides sidebar
 and Project management fixtures using the current production components. These
 fixtures do not configure local AI Clients or certify a live model response or
 performance measurement.
+
+### Project and Conversation pages
+
+The Project page opens with its live Kin, name, and the same three-dot actions
+menu as the sidebar Project row. Use it to open Project settings or pin and
+unpin the Project. The Kin reacts to pointer movement and spins when dragged,
+as on Home. The **Summary** uses Project-wide evidence to describe the Project
+and show recent priorities. One newest-first list shows the Project's
+Conversations and loads older rows as you scroll. Pinned Conversations sit at
+the top in the same order as in the sidebar.
+Up to three recent rows open by default, and any captured Conversation can be
+expanded while its activity loads. Expanded rows show the corresponding
+Conversation summary, aligned with its title. The disclosure sits on the left,
+and the row actions sit beside the title. Last-active dates and Recall markers
+sit on the right. Each marker shows whether
+Recall covers all, some, or none of its captured messages. Row status loads as
+rows are added to the list. The Project's overall Recall status sits opposite
+the **Conversations** title and connects to the row markers on the same rail.
+An outlined marker identifies a row whose coverage
+has yet to be checked or could not be checked. While the first check runs,
+the heading says **Checking Recall…**. Hover, focus, or click the info button
+to see counts of fully and partly available Conversations, any without Recall
+coverage, and any with messages queued or processing.
+
+A **Memory Question** link opens the existing Recall activity detail for the
+recorded request. A Conversation with multiple recorded requests offers a
+newest-first chooser. A request appears on a row only when Koed has that
+Conversation's verified caller identity.
+
+The Anchors panel sits below the Project header and above **Summary**. Its top row
+shows Git Anchor and Folder chips and the count of Conversations added directly,
+when present. The chevron expands the map inside the panel. It starts collapsed. Select a coin
+to see its expanded Conversation row and select its title to open it. Select a
+roll to see when its Conversations were last active, then choose **Unroll coins**
+to scatter them into individually selectable coins. Select a released coin and
+choose **Roll up** to gather its original group. Click the floor to clear the
+selection. Selecting an Anchor on the map shows the Conversations it reaches.
+Select an Anchor chip to open its group in **Project settings → Conversations**.
+The **+1 direct** chip opens **Added directly**. Under **Anchors**, choose
+**Add Anchor** and select an available Git Anchor or Folder, then choose
+**Save changes**. **Add Anchor** appears when Koed has an eligible Anchor
+that is available to add to the Project.
+
+The Conversation page places the AI Client logo beside its title. A strip below
+the header and above **Summary** shows Project membership, Git Anchor, and
+Folder chips when available. The Conversation header and Project
+Conversation rows share the sidebar Conversation actions. Each **Summary**
+heading is followed by Refresh and a status showing **Up to date** or the count
+of new eligible evidence items.
+Refresh becomes available when Koed finds new eligible evidence or the
+configured Memory Model has changed since the last summary. Summary generation
+is manual. The cog opens **Settings → Summaries** for ingredients, prompt, and
+model details.
+The Kin popup shows the same saved Conversation summary alongside the last
+captured request and reply. The popup refreshes on demand and uses the same
+evidence and model checks. The settings cog opens **Settings → Summaries**.
+
+The Conversation timeline shows the newest messages first. The status on the
+right describes which captured messages are available for Recall. The info button appears when
+details are available. It opens immediately and shows counts of captured
+messages available for Recall, covered by LCM summaries, queued or processing,
+or with unknown processing status. Pending work includes both Projection
+and standard embedding jobs for eligible Memory Events and is counted once
+per captured message. Recall checks transcript approval activity only for
+requested, authorized Conversations. It still checks the exact sources of
+eligible Memory Events and LCM Summaries, including linked approval activity
+in another Conversation.
+When all pending messages are newer or earlier than the available messages,
+the status says so. The 60px column on the left shows the time on each row,
+with the date above the first timestamp of each day. As you scroll, the
+current timestamp stays at the top left until the next entry pushes it out.
+The overall Recall marker shares the vertical rail on the right with the
+message markers.
+Green marks messages with verified searchable evidence in
+Personal Memory, and grey marks captured messages with no verified search
+coverage. Tool groups and messages whose coverage is unknown show a timestamp
+and a neutral rail. Scroll to load earlier messages and their coverage. Open an
+item's Source details to inspect its recorded content and metadata.
 
 ## Full desktop capabilities (baseline reference)
 
@@ -199,22 +343,31 @@ For service and authorization details, see
 [Team Collaboration Architecture](team-collaboration.md). For runtime setup and
 operation, see [Running Koed](running-koed.md).
 
-Koed Desktop provides a menu-bar indicator on macOS and a system-tray indicator
-on Linux and Windows for its managed local services. Activating the Koed mark
-opens or focuses the Desktop window. The indicator's context menu shows the
-current running-service count and lists only services that are starting,
-stopped, unconfigured, unavailable, or need attention. Healthy services are
-omitted. It also provides explicit refresh, open, and quit actions. When Koed
-was stopped from outside Desktop (for example `koed stop`), the indicator and
-the Desktop health affordance show **Koed is stopped** with a **Start Koed**
-action instead of stale healthy status or a list of service faults. Closing the
-Desktop window leaves Koed running; select **Quit Koed** from the indicator menu
-to terminate an instance Desktop started. Quitting Desktop leaves a running
-instance that Desktop adopted (for example one started by the installed CLI)
-running. Setup and AI-client integration diagnostics remain in the full
-Desktop status surface. On Linux, the exact activation gesture and indicator
-location depend on the desktop environment and its StatusNotifierItem or legacy
-tray support.
+On macOS, the Koed icon appears in the menu bar. On Linux and Windows, it
+appears in the system tray. The system tray holds icons for running apps. On
+Linux, the desktop environment controls where the icon appears and how you
+open its menu. It needs support for StatusNotifierItem or a legacy system tray.
+
+Select the Koed icon to open the Desktop window or bring it to the front. If
+the icon is available, close the window to hide it. Desktop keeps your view
+in memory while the window is hidden. Select the icon again to see the same
+Projects and Conversations. Desktop loads updates in the background.
+If the window has crashed or stopped responding, Desktop opens a new window
+when you select the icon or the macOS Dock item.
+A Conversation or AI Models request from Floating Kin stays pending while
+Desktop replaces a window that stopped responding.
+
+The icon menu shows how many local Koed services are running. It lists services
+that are starting or stopped. It also lists services that need configuration,
+are unavailable, or need attention. Use the menu to refresh the status, open
+Desktop, or quit Koed. If you stop Koed outside Desktop, for example with
+`koed stop`, the menu and the Desktop status view show `Koed is stopped`.
+Select `Start Koed` to start the services again.
+
+Select `Quit Koed` from the icon menu to quit Desktop. Desktop also stops local
+services that it started. If Desktop connects to an instance that the installed
+`koed` command started, that instance keeps running after Desktop quits. Open
+the Desktop status view for details about setup and AI Client connections.
 
 General settings includes **Launch Koed at startup** in packaged builds. It is
 off by default and uses the operating system's login registration rather than

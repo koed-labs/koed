@@ -1,4 +1,5 @@
 import { registerPersonalSelectionConsumerRoutes } from "./personal-selection-consumer-routes.js";
+import { registerPersonalConversationRecallRoutes } from "./personal-conversation-recall-routes.js";
 import { registerPersonalSourceContextRoutes } from "./personal-source-context-routes.js";
 import { registerPersonalFolderRoutes } from "./personal-folder-routes.js";
 import { registerPersonalSourceInventoryRoutes } from "./personal-source-inventory-routes.js";
@@ -77,6 +78,7 @@ export const registerGraphRoutes = (
   registerPersonalFolderRoutes(app, context);
   registerPersonalSourceInventoryRoutes(app, context);
   registerPersonalSourceContextRoutes(app, context);
+  registerPersonalConversationRecallRoutes(app, context);
   const {
     requireRepository,
     config,

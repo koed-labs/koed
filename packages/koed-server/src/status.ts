@@ -7,11 +7,18 @@ import {
   type SpawnSyncReturns
 } from "node:child_process";
 import {
+  AI_CLIENT_CONNECTION_IDS,
+  connectionForAiClient,
   readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
   revokeAiClientConnection,
   type AiClientConnectionId,
   type AiClientConnectionsRecord
 } from "@koed-labs/shared/ai-client-connections";
+import {
+  inspectAntigravityIntegration,
+  readAntigravityMemoryProfileHome
+} from "./antigravity-integration.js";
 import { resolveKoedServerConfig } from "./config.js";
 import { resolveActiveIntegrationApiToken } from "./credentials.js";
 import { loadRepoEnv, resolveApiUrl } from "./env-file.js";
@@ -70,7 +77,8 @@ import {
   type EmbeddingStateSnapshot,
   type LocalAiClientDefault,
   type LocalAiClientFlowKey,
-  type LocalAiClientRuntimeAssignment
+  type LocalAiClientRuntimeAssignment,
+  type SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
 import type {
   KoedServerComponentState,
@@ -154,7 +162,9 @@ const defaultDependencies = (): Required<KoedServerStatusDependencies> => ({
 const captureConnectionNames: Record<AiClientConnectionId, string> = {
   codex: "Codex",
   claude: "Claude Code",
-  pi: "Pi"
+  pi: "Pi",
+  antigravity: "Antigravity",
+  "antigravity-app": "Antigravity"
 };
 
 // A configured integration is not consent: Koed reads the client's
@@ -167,10 +177,17 @@ const captureConnectionStatus = <
   component: Component,
   connections: AiClientConnectionsRecord | null
 ): Component => {
-  const captureConnected = connections?.clients[id]?.connected === true;
+  const connection = connectionForAiClient(connections, id);
+  const captureConnected = connection?.connected === true;
   const details = {
     ...((component.details as Record<string, unknown> | undefined) ?? {}),
-    captureConnected
+    captureConnected,
+    ...(id === "antigravity" || id === "antigravity-app"
+      ? {
+          historyAuthorized:
+            captureConnected && Boolean(connection?.historicalImport)
+        }
+      : {})
   };
   if (captureConnected || component.configured !== true)
     return { ...component, details };
@@ -1758,14 +1775,14 @@ const readinessForState = (
 type CapabilitySnapshotReadModel = {
   instances: Array<{
     instanceId: string;
-    driverId: "codex" | "claude" | "pi";
+    driverId: SupportedMemoryModelDriverId;
     displayName: string;
     configIdentityHash?: string | null;
     enabled?: boolean;
   }>;
   settings?: Array<{
     flowKey: LocalAiClientFlowKey;
-    provider: "codex" | "claude" | "pi";
+    provider: SupportedMemoryModelDriverId;
     aiClientInstanceId: string;
     model: string;
     reasoningEffort: string;
@@ -1853,7 +1870,7 @@ const descriptorFor = (
 
 const snapshotFor = (
   readModel: CapabilitySnapshotReadModel | null,
-  driverId: "codex" | "claude" | "pi",
+  driverId: KoedAiClientReadiness["driverId"],
   now: string,
   preferredInstanceId?: string
 ): SelectedCapabilitySnapshot | null => {
@@ -1988,7 +2005,28 @@ const localSynthesisReadiness = (
   return current;
 };
 
-const historicalIngestionClients = ["codex", "claude", "pi"] as const;
+const historicalIngestionClients = [
+  "codex",
+  "claude",
+  "pi",
+  "antigravity",
+  "antigravity-app"
+] as const;
+
+const matchesAntigravityHistoryGrant = (
+  koedHome: string,
+  client: "antigravity" | "antigravity-app",
+  state: unknown
+) => {
+  const grant = readAntigravityHistoricalImportConsent(koedHome, client);
+  return Boolean(
+    grant &&
+    state &&
+    typeof state === "object" &&
+    "selectionScope" in state &&
+    state.selectionScope === grant.id
+  );
+};
 
 // Reads the coordinator's own state files; never starts or changes ingestion.
 export const inspectHistoricalIngestion = (
@@ -2000,7 +2038,7 @@ export const inspectHistoricalIngestion = (
 ): KoedServerStatus["historicalIngestion"] => {
   const now = deps.now().getTime();
   return Object.fromEntries(
-    historicalIngestionClients.map((client) => {
+    historicalIngestionClients.flatMap((client) => {
       const file = resolve(
         paths.koedHome,
         "state",
@@ -2013,7 +2051,12 @@ export const inspectHistoricalIngestion = (
       } catch {
         value = undefined;
       }
-      return [client, summarizeHistoricalIngestionState(value, now)];
+      if (
+        (client === "antigravity" || client === "antigravity-app") &&
+        !matchesAntigravityHistoryGrant(paths.koedHome, client, value)
+      )
+        return [];
+      return [[client, summarizeHistoricalIngestionState(value, now)]];
     })
   ) as KoedServerStatus["historicalIngestion"];
 };
@@ -2064,6 +2107,11 @@ async function lookupHistoricalActivity(
             )
           )
         ) as { selectionFrozen?: unknown; selections?: unknown };
+        if (
+          (client === "antigravity" || client === "antigravity-app") &&
+          !matchesAntigravityHistoryGrant(input.koedHome, client, state)
+        )
+          continue;
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
@@ -2146,10 +2194,49 @@ async function lookupHistoricalActivity(
   }
 }
 
+const automaticCaptureReadiness = (
+  name: string,
+  profile: KoedServerComponentStatus,
+  profileConfigured: boolean,
+  watcher: KoedServerComponentStatus,
+  hook?: KoedServerComponentStatus
+): AiClientCapabilityDescriptor => {
+  const descriptor = (
+    readiness: "ready" | "not_ready" | "unauthenticated" | "unknown",
+    message: string
+  ) =>
+    capabilityDescriptor("automatic_capture", "supported", readiness, message);
+  if (profileConfigured && profile.details?.captureConnected === false)
+    return descriptor(
+      "not_ready",
+      `${name} is set up, but Koed is not reading its conversations until you connect it.`
+    );
+  if (profileConfigured && hook && hook.state !== "healthy") {
+    const confirmed =
+      hook.state === "needs_attention" &&
+      Array.isArray(hook.details?.missingEvents);
+    return descriptor(
+      confirmed ? "not_ready" : "unknown",
+      hook.message ?? "Supported Capture Hook status could not be verified."
+    );
+  }
+  if (profileConfigured || profile.details?.captureConfigured === true)
+    return descriptor(
+      readinessForState(watcher.state),
+      watcher.message ?? "Automatic capture profile check completed."
+    );
+  return descriptor(
+    readinessForState(profile.state) === "unknown" ? "unknown" : "not_ready",
+    profile.message ?? "Automatic capture profile is not configured."
+  );
+};
+
 export const inspectAiClientReadiness = (input: {
   codex: KoedServerStatus["codex"];
   claudeCode: KoedServerStatus["claudeCode"];
   pi: KoedServerStatus["pi"];
+  antigravity?: KoedServerStatus["antigravity"];
+  captureHook?: KoedServerComponentStatus;
   codexTranscriptWatcher: KoedServerComponentStatus;
   claudeTranscriptWatcher: KoedServerComponentStatus;
   piTranscriptWatcher?: KoedServerComponentStatus;
@@ -2185,7 +2272,17 @@ export const inspectAiClientReadiness = (input: {
       displayName: "Pi",
       profile: input.pi,
       capture: input.piTranscriptWatcher ?? input.pi
-    }
+    },
+    ...(input.antigravity
+      ? [
+          {
+            driverId: "antigravity" as const,
+            displayName: "Antigravity",
+            profile: input.antigravity,
+            capture: input.antigravity
+          }
+        ]
+      : [])
   ];
   return Object.fromEntries(
     clients.map(({ driverId, displayName, profile, capture }) => {
@@ -2208,13 +2305,6 @@ export const inspectAiClientReadiness = (input: {
             : details.authenticationState === "unknown"
               ? "unknown"
               : (snapshot?.authenticationState ?? "unknown");
-      const captureProfileConfigured =
-        profileConfigured || details.captureConfigured === true;
-      const captureFallback = captureProfileConfigured
-        ? readinessForState(capture.state)
-        : profileReady === "unknown"
-          ? "unknown"
-          : "not_ready";
       const mcpFallback =
         profileAuthentication === "unauthenticated"
           ? "unauthenticated"
@@ -2245,11 +2335,12 @@ export const inspectAiClientReadiness = (input: {
               ]
             }
           : descriptor;
-      const captureDescriptor = capabilityDescriptor(
-        "automatic_capture",
-        "supported",
-        captureFallback,
-        capture.message ?? "Automatic capture profile check completed."
+      const captureDescriptor = automaticCaptureReadiness(
+        displayName,
+        profile,
+        profileConfigured,
+        capture,
+        driverId === "codex" ? input.captureHook : undefined
       );
       const discoveredMcpDescriptor =
         descriptorFor(snapshot, "mcp_recall") ??
@@ -2260,68 +2351,52 @@ export const inspectAiClientReadiness = (input: {
           input.mcpServer.message ?? "MCP Recall profile check completed."
         );
       const mcpDescriptor =
-        profileAuthentication === "unauthenticated"
-          ? {
-              ...discoveredMcpDescriptor,
-              readiness: "unauthenticated" as const
-            }
-          : profileAuthentication === "unknown"
+        driverId === "antigravity" &&
+        details.privateMemoryProfile === "selected"
+          ? capabilityDescriptor(
+              "mcp_recall",
+              "supported",
+              profileConfigured && input.mcpServer.state === "healthy"
+                ? "unknown"
+                : "not_ready",
+              "The private Memory Model profile does not verify sign-in for the ordinary Antigravity profile."
+            )
+          : profileAuthentication === "unauthenticated"
             ? {
                 ...discoveredMcpDescriptor,
-                readiness: "unknown" as const,
-                diagnostics: [
-                  ...discoveredMcpDescriptor.diagnostics,
-                  {
-                    code: "authentication_state_unknown",
-                    message: `${displayName} authentication is unknown; MCP Recall cannot be admitted.`,
-                    severity: "warning" as const
-                  }
-                ]
+                readiness: "unauthenticated" as const
               }
-            : overlayUnknownProfileReadiness(
-                discoveredMcpDescriptor,
-                mcpFallback
-              );
+            : profileAuthentication === "unknown"
+              ? {
+                  ...discoveredMcpDescriptor,
+                  readiness: "unknown" as const,
+                  diagnostics: [
+                    ...discoveredMcpDescriptor.diagnostics,
+                    {
+                      code: "authentication_state_unknown",
+                      message: `${displayName} authentication is unknown; MCP Recall cannot be admitted.`,
+                      severity: "warning" as const
+                    }
+                  ]
+                }
+              : overlayUnknownProfileReadiness(
+                  discoveredMcpDescriptor,
+                  mcpFallback
+                );
       const synthesisDescriptor = localSynthesisReadiness(
         snapshot,
         descriptorFor(snapshot, "local_synthesis"),
         profileAuthentication
       );
-      if (
-        profileConfigured &&
-        (input.localAiClientInstances || input.capabilityReadModel) &&
-        !(
-          input.localAiClientInstances ?? input.capabilityReadModel!.instances
-        ).some(
-          (instance) =>
-            instance.driverId === driverId &&
-            instance.instanceId ===
-              (snapshot?.instanceId ??
-                input.instanceId ??
-                `${driverId}.default`) &&
-            instance.enabled !== false
-        )
-      ) {
-        synthesisDescriptor.readiness = "not_ready";
-        synthesisDescriptor.diagnostics = [
-          ...synthesisDescriptor.diagnostics,
-          {
-            code: "instance_not_registered",
-            message: `${displayName} must be registered with Koed. Repair the integration to enable capability discovery.`,
-            severity: "warning"
-          }
-        ];
-      }
-      if (profileConfigured && input.localAiClientRegistryError) {
-        synthesisDescriptor.readiness = "not_ready";
-        synthesisDescriptor.diagnostics = [
-          ...synthesisDescriptor.diagnostics,
-          {
-            code: "local_registry_unreadable",
-            message: input.localAiClientRegistryError,
-            severity: "warning"
-          }
-        ];
+      const instanceId =
+        snapshot?.instanceId ?? input.instanceId ?? `${driverId}.default`;
+      // The verified Antigravity integration itself is its local registration.
+      if (profileConfigured && driverId !== "antigravity") {
+        applyLocalRegistrationReadiness(
+          synthesisDescriptor,
+          { driverId, instanceId, displayName },
+          input
+        );
       }
       const managedCapabilityIds = [
         "managed_conversation_start",
@@ -2336,11 +2411,11 @@ export const inspectAiClientReadiness = (input: {
       ] as const;
       const managedDescriptors = managedCapabilityIds.map((id) => {
         const descriptor =
-          driverId === "pi"
+          driverId === "pi" || driverId === "antigravity"
             ? unknownCapabilityDescriptor(
                 id,
                 "unsupported",
-                "Pi does not support Managed Conversation."
+                `${displayName} does not support Managed Conversation.`
               )
             : (descriptorFor(snapshot, id) ??
               unknownCapabilityDescriptor(
@@ -2350,6 +2425,7 @@ export const inspectAiClientReadiness = (input: {
               ));
         return staleDescriptor(
           driverId !== "pi" &&
+            driverId !== "antigravity" &&
             profileAuthentication !== "authenticated" &&
             snapshot?.stale !== true
             ? { ...descriptor, readiness: profileAuthentication }
@@ -2363,9 +2439,16 @@ export const inspectAiClientReadiness = (input: {
         synthesisDescriptor,
         ...managedDescriptors
       ];
+      const profileVersion =
+        typeof details.version === "string" ? details.version : null;
+      // Antigravity probes the installed CLI during this status request.
+      // A saved capability snapshot can predate a downgrade or removal.
       const version =
-        snapshot?.clientVersion ??
-        (typeof details.version === "string" ? details.version : null);
+        driverId === "antigravity" &&
+        instanceId === "antigravity.default" &&
+        "version" in details
+          ? profileVersion
+          : (snapshot?.clientVersion ?? profileVersion);
       const authenticated = profileAuthentication;
       const installed =
         version || ("detected" in profile && profile.detected === true)
@@ -2382,7 +2465,7 @@ export const inspectAiClientReadiness = (input: {
         driverId,
         {
           driverId,
-          instanceId: snapshot?.instanceId ?? `${driverId}.default`,
+          instanceId,
           displayName: snapshot
             ? (input.capabilityReadModel?.instances.find(
                 (instance) => instance.instanceId === snapshot.instanceId
@@ -2406,6 +2489,63 @@ export const inspectAiClientReadiness = (input: {
     })
   );
 };
+
+function applyLocalRegistrationReadiness(
+  descriptor: AiClientCapabilityDescriptor,
+  target: Pick<
+    KoedAiClientReadiness,
+    "driverId" | "instanceId" | "displayName"
+  >,
+  input: Parameters<typeof inspectAiClientReadiness>[0]
+): void {
+  const { driverId, instanceId, displayName } = target;
+  const {
+    localAiClientInstances,
+    capabilityReadModel,
+    localAiClientRegistryError
+  } = input;
+  const instances = localAiClientInstances ?? capabilityReadModel?.instances;
+  const registration = instances?.find(
+    (instance) => instance.instanceId === instanceId
+  );
+  const diagnostic = localAiClientRegistryError
+    ? { code: "local_registry_unreadable", message: localAiClientRegistryError }
+    : registration && registration.driverId !== driverId
+      ? {
+          code: "local_registration_conflict",
+          message: `${displayName}’s saved instance ID is registered to another AI Client.`
+        }
+      : registration?.enabled === false
+        ? {
+            code: "local_registration_disabled",
+            message: `${displayName} is disabled in the AI Client registry.`
+          }
+        : instances && !registration
+          ? {
+              code: localAiClientInstances
+                ? "local_registration_missing"
+                : "instance_not_registered",
+              message: `${displayName} is not registered with Koed.`
+            }
+          : null;
+  if (!diagnostic) return;
+  descriptor.readiness = "not_ready";
+  descriptor.diagnostics = [
+    ...descriptor.diagnostics,
+    { ...diagnostic, severity: "warning" },
+    // Older onboarding selectors use this signal to invoke default Repair.
+    ...(diagnostic.code === "local_registration_missing" &&
+    instanceId === `${driverId}.default`
+      ? [
+          {
+            ...diagnostic,
+            code: "instance_not_registered",
+            severity: "warning" as const
+          }
+        ]
+      : [])
+  ];
+}
 
 /**
  * Build readiness keyed by persisted instance id. `inspectAiClientReadiness`
@@ -2635,6 +2775,7 @@ export const evaluateAiClientReadiness = (
   ] as const;
   const missing = required.filter(
     (id) =>
+      !(readiness?.driverId === "antigravity" && id === "local_synthesis") &&
       !readiness?.capabilities.some(
         (capability) =>
           capability.id === id &&
@@ -3171,6 +3312,79 @@ export const collectKoedServerStatus = async (
       }),
     { state: "needs_attention", configured: false, detected: false }
   );
+  const antigravity = await inspectSafely<
+    NonNullable<KoedServerStatus["antigravity"]>
+  >(
+    "Antigravity",
+    () => {
+      const { result, detected, version, registered } =
+        inspectAntigravityIntegration(
+          paths.koedHome,
+          "cli",
+          runtimeEnvironment
+        );
+      let privateMemoryProfile: "selected" | "not_selected" | "invalid";
+      try {
+        privateMemoryProfile = readAntigravityMemoryProfileHome(paths.koedHome)
+          ? "selected"
+          : "not_selected";
+      } catch {
+        privateMemoryProfile = "invalid";
+      }
+      return {
+        state: result?.ok
+          ? ("healthy" as const)
+          : detected && registered
+            ? ("needs_attention" as const)
+            : ("not_configured" as const),
+        configured: result?.ok === true,
+        detected,
+        message: result?.ok
+          ? "Antigravity is configured."
+          : result
+            ? result.error
+            : "The Antigravity terminal executable was not found.",
+        action: detected
+          ? undefined
+          : "Install Antigravity, then refresh status.",
+        details: { version, privateMemoryProfile }
+      };
+    },
+    {
+      state: "needs_attention",
+      configured: false,
+      message: "Antigravity could not be inspected."
+    }
+  );
+  const antigravityApp = await inspectSafely<
+    NonNullable<KoedServerStatus["antigravityApp"]>
+  >(
+    "Antigravity",
+    () => {
+      const { result, detected, version, registered } =
+        inspectAntigravityIntegration(
+          paths.koedHome,
+          "app",
+          runtimeEnvironment
+        );
+      return {
+        state: result?.ok
+          ? "healthy"
+          : detected && registered
+            ? "needs_attention"
+            : "not_configured",
+        configured: result?.ok === true,
+        detected,
+        message: result?.ok
+          ? "Antigravity is configured."
+          : result
+            ? result.error
+            : "Antigravity was not found.",
+        details: { version }
+      };
+    },
+    { state: "needs_attention", configured: false, detected: false }
+  );
   // Status never connects an AI Client. When it positively sees that a
   // connected client's integration is gone or now serves another KOED_HOME,
   // it disconnects the client; an inspection that could not tell changes
@@ -3192,8 +3406,19 @@ export const collectKoedServerStatus = async (
       ? undefined
       : inspected.configured === true;
   };
-  const inspectedClients = { codex, claude: claudeCode, pi };
-  for (const id of Object.keys(inspectedClients) as AiClientConnectionId[]) {
+  const inspectedClients = {
+    codex,
+    claude: claudeCode,
+    pi,
+    antigravity,
+    "antigravity-app": antigravityApp
+  };
+  for (const id of AI_CLIENT_CONNECTION_IDS) {
+    if (
+      (id === "antigravity" || id === "antigravity-app") &&
+      connectionsBefore?.clients.antigravity?.antigravityUnified
+    )
+      continue;
     const before = connectionsBefore?.clients[id];
     if (
       before?.connected === true &&
@@ -3219,6 +3444,11 @@ export const collectKoedServerStatus = async (
   const codexStatus = withCaptureConnection("codex", codex);
   const claudeCodeStatus = withCaptureConnection("claude", claudeCode);
   const piStatus = withCaptureConnection("pi", pi);
+  const antigravityStatus = withCaptureConnection("antigravity", antigravity);
+  const antigravityAppStatus = withCaptureConnection(
+    "antigravity-app",
+    antigravityApp
+  );
   const captureHook = await inspectSafely(
     "Supported Capture Hook",
     () => inspectCaptureHook(runtimeEnvironment, paths, deps),
@@ -3404,6 +3634,8 @@ export const collectKoedServerStatus = async (
     codex: codexStatus,
     claudeCode: claudeCodeStatus,
     pi: piStatus,
+    antigravity: antigravityStatus,
+    captureHook,
     codexTranscriptWatcher,
     claudeTranscriptWatcher,
     piTranscriptWatcher,
@@ -3441,8 +3673,8 @@ export const collectKoedServerStatus = async (
       : null;
   if (activity)
     for (const client of historicalIngestionClients) {
-      if (activity[client])
-        historicalIngestion[client].activity = activity[client];
+      const progress = historicalIngestion[client];
+      if (progress && activity[client]) progress.activity = activity[client];
     }
   const statusWithoutState = {
     ok: false,
@@ -3467,6 +3699,8 @@ export const collectKoedServerStatus = async (
     codex: codexStatus,
     claudeCode: claudeCodeStatus,
     pi: piStatus,
+    antigravity: antigravityStatus,
+    antigravityApp: antigravityAppStatus,
     aiClients,
     aiClientInstances,
     aiClientFlowReadiness,
@@ -3491,6 +3725,13 @@ export const collectKoedServerDoctor = async (
   dependencies: KoedServerStatusDependencies = {}
 ): Promise<KoedServerDoctorResult> => {
   const status = await collectKoedServerStatus(environment, dependencies);
+  const antigravity =
+    [status.antigravity, status.antigravityApp].find(
+      (surface) => surface?.configured
+    ) ??
+    (status.antigravityApp?.detected
+      ? status.antigravityApp
+      : status.antigravity);
   const checks: KoedServerDoctorCheck[] = [
     ["api", "API", status.api],
     ["database", "Database", status.database],
@@ -3524,6 +3765,9 @@ export const collectKoedServerDoctor = async (
         ]
       : []),
     ["pi", "Pi configuration", status.pi],
+    ...(antigravity
+      ? [["antigravity", "Antigravity configuration", antigravity] as const]
+      : []),
     ["lcmSummaryService", "LCM Summary Service", status.lcmSummaryService],
     ...localAiClientFlowKeys.map(
       (flowKey) =>

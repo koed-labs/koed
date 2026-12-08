@@ -33,6 +33,11 @@ export const sections = {
     icon: Cpu,
     description: "Connect your AI Clients and choose a Memory Model."
   },
+  summaries: {
+    label: "Summaries",
+    icon: Layers3,
+    description: "See how Koed summarizes Projects and Conversations."
+  },
   services: {
     label: "Services",
     icon: Activity,
@@ -46,6 +51,12 @@ export const sections = {
 };
 export type Section = keyof typeof sections;
 export const details = {
+  graphics: {
+    label: "Graphics",
+    icon: null,
+    parent: "general",
+    description: "Adjust Kin detail and graphics acceleration."
+  },
   privacy: {
     label: "Privacy Filter",
     icon: ShieldCheck,
@@ -102,14 +113,14 @@ export function Row({
   children
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <div className="setting-row">
       <div className="row-copy">
         <strong>{title}</strong>
-        {description && <p>{description}</p>}
+        {typeof description === "string" ? <p>{description}</p> : description}
       </div>
       {children}
     </div>
@@ -128,13 +139,15 @@ export function PageLink({
   return (
     <Button
       variant="ghost"
-      className="page-link"
+      className={Icon ? "page-link" : "page-link page-link-plain"}
       data-settings-page={page}
       onClick={() => onOpen(page)}
     >
-      <span className="link-icon">
-        <Icon />
-      </span>
+      {Icon && (
+        <span className="link-icon">
+          <Icon />
+        </span>
+      )}
       <span className="row-copy">
         <strong>{label}</strong>
         <small>{note ?? description}</small>

@@ -76,6 +76,12 @@ export interface AiClientPermissionContract {
 }
 
 export const supportedAiClientDriverIds = ["codex", "claude", "pi"] as const;
+export const supportedMemoryModelDriverIds = [
+  ...supportedAiClientDriverIds,
+  "antigravity"
+] as const;
+export type SupportedMemoryModelDriverId =
+  (typeof supportedMemoryModelDriverIds)[number];
 export const aiClientDriverIdMaxLength = 96;
 export const aiClientInstanceIdMaxLength = 128;
 export const aiClientDiagnosticCodeMaxLength = 160;
@@ -188,6 +194,11 @@ export const isSupportedAiClientDriverId = (
 ): value is SupportedAiClientDriverId =>
   supportedAiClientDriverIds.some((candidate) => candidate === value);
 
+export const isSupportedMemoryModelDriverId = (
+  value: string
+): value is SupportedMemoryModelDriverId =>
+  supportedMemoryModelDriverIds.some((candidate) => candidate === value);
+
 export const defaultAiClientInstanceId = (
   driverId: SupportedAiClientDriverId
 ): AiClientInstanceId => `${driverId}.default`;
@@ -230,11 +241,18 @@ export interface AiClientModelCapability {
 }
 
 const aiClientDiagnosticMessages: Record<string, string> = {
+  antigravity_private_profile_required:
+    "Set up a private Antigravity Memory Model profile first.",
+  antigravity_private_profile_sign_in_required:
+    "Sign in to the private Antigravity Memory Model profile.",
+  antigravity_profile_customized:
+    "Antigravity synthesis requires a clean signed-in CLI profile.",
   discovery_failed: "AI Client discovery failed.",
   profile_check: "AI Client profile check completed.",
   capability_snapshot_stale: "Capability snapshot is stale.",
   capability_snapshot_unknown: "Capability snapshot is unavailable.",
   model_unavailable: "Configured model is unavailable.",
+  model_discovery_partial: "AI Client model discovery was incomplete.",
   profile_readiness_overlay: "Current AI Client profile readiness was used.",
   codex_version_unavailable: "Codex version could not be determined."
 };

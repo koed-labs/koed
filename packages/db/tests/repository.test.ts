@@ -5,8 +5,10 @@ import {
   createDecipheriv,
   generateKeyPairSync,
   randomBytes,
-  randomUUID
+  randomUUID,
+  sign
 } from "node:crypto";
+import { once } from "node:events";
 import {
   afterAll,
   afterEach,
@@ -30,6 +32,7 @@ import {
   createCapturedSessionRepository,
   createDbPool,
   createMemorySourceRepository,
+  createPrivacyClassificationRepository,
   createPersonalDeviceSyncRepository,
   createSharedMemoryRepository,
   runDbMigrations,
@@ -37,13 +40,27 @@ import {
   ConversationPresentationVersionConflictError,
   SyncStateConflictError,
   type ConversationItemInput,
+  type ConversationSourceArtifactRecord,
   type MemorySourceRepository
 } from "../src/index.js";
 import { lcmSummaryEmbeddingText } from "../src/repository.js";
+import { privacySourceFrontierHash } from "../src/privacy-classification-repository.js";
+import { createSavepointPool } from "../src/savepoint-pool.js";
+import { createTeamConversationSourceRepository } from "../src/team-conversation-source-repository.js";
 import {
+  allPrivacyLabelsPolicy,
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
+  antigravitySanitizedTeamSourceFormat,
+  antigravitySourceIdentity,
+  calculateConversationSourceReplicationContentDigest,
+  signStoredConversationSourceClosure,
+  calculateConversationSourceReplicationManifestDigest,
   CAPTURED_SESSION_SYNC_FORMAT,
   CAPTURED_SESSION_SYNC_FORMAT_VERSION,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+  conversationSourceRewriteGenerationId,
   canonicalizePdsJson,
   createPdsArtifactRecord,
   createLocalTestKeyEnvelopeEncryptionProvider,
@@ -51,6 +68,9 @@ import {
   crossIdentitySyncDigest,
   crossIdentitySyncPackageRequestHash,
   decryptEnvelopeToUtf8,
+  generateConversationSourceReplicationOriginKeyPair,
+  PINNED_PRIVACY_CLASSIFIER_GENERATION,
+  PINNED_PRIVACY_CLASSIFIER_HASH,
   pdsArtifactCompatibilityHash,
   pdsPortableEmbeddingSourceHash,
   pdsPortableEmbeddingVectorHash,
@@ -62,8 +82,10 @@ import {
   rawConversationTransportChunkGroupId,
   repositoryScopeId,
   resolveSupportedEmbeddingModelConfig,
+  signConversationSourceReplicationManifest,
   type CapturedSessionSyncPackageV2,
   type CapturedSessionSyncUploadPackageManifest,
+  type ConversationSourcePriorGenerationClosure,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider,
   type ManagedKmsKeyring,
@@ -13234,6 +13256,552 @@ describeDb("memory repository visibility", () => {
     });
   });
 
+  it.each([
+    { adapter: antigravityAppSourceAdapter, mode: "snapshot" },
+    { adapter: antigravityAppSourceAdapter, mode: "continuous" },
+    { adapter: antigravityCliSourceAdapter, mode: "continuous" }
+  ] as const)(
+    "prepares an active $adapter.sourceKind source only in an authorized $mode grant transaction",
+    async ({ adapter, mode }) => {
+      const owner = await repo.createUser({
+        email: `antigravity-share-owner-${randomUUID()}@example.com`
+      });
+      const member = await repo.createUser({
+        email: `antigravity-share-member-${randomUUID()}@example.com`
+      });
+      const actor = { userId: owner.id };
+      const team = await repo.createTeam(actor, { name: "Source Team" });
+      await inviteExistingTeamMember({
+        actorUserId: owner.id,
+        teamId: team.id,
+        user: member
+      });
+      const workspace = await repo.createTeamWorkspace(actor, {
+        teamId: team.id,
+        name: "Source Workspace"
+      });
+      await repo.setTeamWorkspaceAccess(actor, {
+        teamWorkspaceId: workspace!.id,
+        userId: member.id,
+        access: "read",
+        expectedVersion: null
+      });
+      const cwd = "/workspace";
+      const externalSessionId = randomUUID();
+      const sourceFingerprint = createHash("sha256")
+        .update(antigravitySourceIdentity(adapter, externalSessionId, cwd))
+        .digest("hex");
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: adapter.sourceRuntime,
+        sourceKind: adapter.sourceKind,
+        sourceAdapterVersion: adapter.sourceAdapterVersion,
+        sourceFingerprint,
+        projectId: cwd,
+        cwd,
+        captureMethod: "api"
+      });
+      const share = await insertValidSharedMemoryGrant({
+        ownerUserId: owner.id,
+        sessionId: session.id,
+        teamId: team.id,
+        teamWorkspaceId: workspace!.id
+      });
+      const keys = generateConversationSourceReplicationOriginKeyPair();
+      const historicalOffset = 24;
+      const historicalLine = 1;
+      const artifactInput = {
+        ...adapter,
+        sessionId: session.id,
+        logicalSourceId: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        replicaRole: "origin_local" as const,
+        externalSessionId,
+        sourceFingerprint,
+        antigravityCaptureScope: { cwd },
+        artifactFormatVersion: 1,
+        journalStartOffset: historicalOffset,
+        journalStartLine: historicalLine,
+        liveStartOffset: historicalOffset,
+        liveStartLine: historicalLine,
+        currentSourceLength: historicalOffset,
+        sourceCreatedAt: new Date().toISOString(),
+        storageProvider: "test",
+        storagePrefix: `team-source-${externalSessionId}`,
+        originDeploymentId: randomUUID(),
+        originDeviceId: randomUUID(),
+        originKeyId: keys.originKeyId,
+        originPublicKey: keys.publicKeyBase64url,
+        redactedSourceLabel: "native.jsonl"
+      };
+      const artifact = await repo.ensureConversationSourceArtifact(
+        actor,
+        artifactInput
+      );
+      const privateHistory = await repo.ensureConversationSourceArtifact(
+        actor,
+        {
+          ...artifactInput,
+          sourceComponentId: "history",
+          sourceComponentRole: "auxiliary",
+          parentSourceComponentId: "main",
+          journalStartOffset: 0,
+          journalStartLine: 0,
+          storagePrefix: `${artifact.storagePrefix}-private`
+        }
+      );
+      const bytes = Buffer.from('{"line":1}\n{"line":2}\n');
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const append = async (
+        source: ConversationSourceArtifactRecord,
+        signingKeys: typeof keys,
+        completed: boolean,
+        previousContentDigest: string | null = null
+      ) => {
+        const offset = source.providerCursorOffset;
+        const line = source.providerCursorLine;
+        const endOffset = offset + bytes.length;
+        const endLine = line + 2;
+        const segmentIndex = source.currentJournalSequence + 1;
+        const signed = signConversationSourceReplicationManifest(
+          {
+            protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+            sourceComponentSchemaVersion: 1,
+            sourceComponentId: source.sourceComponentId,
+            sourceComponentRole: source.sourceComponentRole,
+            parentSourceComponentId: source.parentSourceComponentId,
+            contentFraming: source.contentFraming,
+            logicalSourceId: source.logicalSourceId,
+            sourceGenerationId: source.sourceGenerationId,
+            originKeyId: source.originKeyId,
+            segmentIndex,
+            startByteCursor: offset,
+            endByteCursor: endOffset,
+            startItemCursor: line,
+            endItemCursor: endLine,
+            previousContentDigest,
+            plaintextDigest: digest,
+            sourceFormat: source.artifactFormat,
+            adapterVersion: source.sourceAdapterVersion,
+            sourceCreatedAt: source.sourceCreatedAt,
+            priorGenerationClosure:
+              source.priorGenerationClosure as ConversationSourcePriorGenerationClosure | null,
+            ...(completed
+              ? {
+                  antigravityCompletedTurn: {
+                    startOffset: offset,
+                    endOffset,
+                    digest
+                  }
+                }
+              : {})
+          },
+          signingKeys.privateKey
+        );
+        return repo.appendConversationSourceSegment(actor, {
+          artifactId: source.id,
+          expectedProviderOffset: offset,
+          expectedProviderLine: line,
+          sourceEndOffset: endOffset,
+          sourceEndLine: endLine,
+          plaintextDigest: digest,
+          plaintextSize: bytes.length,
+          storedSize: bytes.length,
+          storageKey: `${source.storagePrefix}/${segmentIndex}`,
+          storageProvider: "test",
+          currentSourceLength: endOffset,
+          signedManifest: signed.manifest as unknown as Record<string, unknown>,
+          originSignature: signed.signature,
+          manifestDigest: calculateConversationSourceReplicationManifestDigest(
+            signed.manifest
+          ),
+          previousContentDigest,
+          contentDigest:
+            calculateConversationSourceReplicationContentDigest(signed)
+        });
+      };
+      const appended = await append(artifact, keys, true);
+      const signAntigravityClosure = vi.fn(() => ({
+        publicKey: keys.publicKeyBase64url,
+        sign: (payload: Buffer) =>
+          sign(null, payload, keys.privateKey).toString("base64url")
+      }));
+      const request = {
+        shareGrantId: share.id,
+        teamId: team.id,
+        mutationId: randomUUID(),
+        expectedVersion: 0,
+        mode,
+        creatorAuthority: "repository_test",
+        signAntigravityClosure
+      };
+      const expectActive = () =>
+        expect(
+          repo.getConversationSourceArtifact(actor, artifact.id)
+        ).resolves.toMatchObject({ lifecycle: "active", closureHash: null });
+
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, request)
+      ).rejects.toThrow();
+      expect(signAntigravityClosure).not.toHaveBeenCalled();
+      await expectActive();
+
+      await repo.advanceConversationSourceConsumerCursor(actor, {
+        artifactId: artifact.id,
+        consumerKind: "canonical_live",
+        expectedSourceOffset: historicalOffset,
+        sourceOffset: appended.segment.sourceEndOffset,
+        sourceLine: appended.segment.sourceEndLine,
+        segmentIndex: appended.segment.segmentIndex,
+        lastVerifiedDigest: digest
+      });
+      await expect(
+        repo.putTeamConversationSourceGrant({ userId: member.id }, request)
+      ).rejects.toThrow("not authorized");
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, {
+          ...request,
+          expectedVersion: 9
+        })
+      ).rejects.toThrow("version conflict");
+      expect(signAntigravityClosure).not.toHaveBeenCalled();
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, {
+          ...request,
+          signAntigravityClosure: () => ({
+            publicKey:
+              generateConversationSourceReplicationOriginKeyPair()
+                .publicKeyBase64url,
+            sign: () => {
+              throw new Error("Unrelated key must not sign");
+            }
+          })
+        })
+      ).rejects.toThrow();
+      await expectActive();
+
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        const transactional = createTeamConversationSourceRepository(
+          createSavepointPool(client, "source_correction_fixture")
+        );
+        await expect(
+          transactional.putTeamConversationSourceGrant(actor, request)
+        ).resolves.toMatchObject({ artifactId: artifact.id, mode });
+      } finally {
+        await client.query("rollback");
+        client.release();
+      }
+      await expectActive();
+      await expect(
+        repo.getTeamConversationSourceAccess(
+          { userId: member.id },
+          { shareGrantId: share.id }
+        )
+      ).resolves.toBeNull();
+
+      const grant = await repo.putTeamConversationSourceGrant(actor, request);
+      expect(grant).toMatchObject({
+        artifactId: artifact.id,
+        mode,
+        version: 1
+      });
+      await expect(
+        repo.getConversationSourceArtifact(actor, artifact.id)
+      ).resolves.toMatchObject({
+        lifecycle: "finalized",
+        closureManifest: {
+          endByteCursor: appended.segment.sourceEndOffset,
+          endItemCursor: appended.segment.sourceEndLine
+        },
+        sourceSetFinalizedAt: null
+      });
+      await expect(
+        repo.getTeamConversationSourceAccess(
+          { userId: member.id },
+          { shareGrantId: share.id }
+        )
+      ).resolves.toMatchObject({
+        artifact: { id: artifact.id },
+        components: [{ id: artifact.id }]
+      });
+      await expect(
+        repo.getConversationSourceArtifact(actor, privateHistory.id)
+      ).resolves.toMatchObject({ lifecycle: "active" });
+      await expect(
+        repo.getConversationSourceArtifact({ userId: member.id }, artifact.id)
+      ).resolves.toBeNull();
+      await expect(
+        repo.putTeamConversationSourceGrant(actor, request)
+      ).resolves.toMatchObject({ id: grant.id, version: 1 });
+      expect(signAntigravityClosure).toHaveBeenCalledTimes(2);
+
+      const parent = (await repo.getConversationSourceArtifact(
+        actor,
+        artifact.id
+      ))!;
+      const nextKeys = generateConversationSourceReplicationOriginKeyPair();
+      const kind =
+        adapter === antigravityAppSourceAdapter
+          ? "antigravity_app_capture_resume"
+          : "antigravity_capture_resume";
+      const prefixDigest = createHash("sha256")
+        .update(
+          JSON.stringify([
+            kind,
+            parent.providerCursorOffset,
+            parent.providerCursorLine
+          ])
+        )
+        .digest("hex");
+      const { artifact: child } =
+        await repo.createConversationSourceSuccessorGeneration(actor, {
+          parentArtifactId: parent.id,
+          expectedParentClosureHash: parent.closureHash!,
+          sourceGenerationId: conversationSourceRewriteGenerationId(
+            parent.sourceGenerationId,
+            prefixDigest
+          ),
+          originDeploymentId: parent.originDeploymentId,
+          originDeviceId: parent.originDeviceId,
+          originKeyId: nextKeys.originKeyId,
+          originPublicKey: nextKeys.publicKeyBase64url,
+          sourceCreatedAt: new Date().toISOString(),
+          storageProvider: "test",
+          storagePrefix: `team-source-next-${externalSessionId}`,
+          sourceRewrite: {
+            kind,
+            prefixDigest,
+            journalStartOffset: parent.providerCursorOffset,
+            journalStartLine: parent.providerCursorLine,
+            liveStartOffset: parent.providerCursorOffset,
+            liveStartLine: parent.providerCursorLine,
+            currentSourceLength: parent.providerCursorOffset + bytes.length
+          }
+        });
+      const privacy = createPrivacyClassificationRepository(pool, {
+        fingerprintKey: randomBytes(32)
+      });
+      const target = async () =>
+        (await privacy.listSourceMaterializationTargets({ limit: 100 })).find(
+          (item) => item.shareGrantId === share.id
+        )!;
+      const completed = await append(child, nextKeys, true);
+      const consume = (
+        part: typeof completed,
+        consumerKind: "canonical_live" | "remote_processing" = "canonical_live"
+      ) =>
+        repo.advanceConversationSourceConsumerCursor(actor, {
+          artifactId: part.artifact.id,
+          consumerKind,
+          expectedSourceOffset: part.segment.sourceStartOffset,
+          sourceOffset: part.segment.sourceEndOffset,
+          sourceLine: part.segment.sourceEndLine,
+          segmentIndex: part.segment.segmentIndex,
+          lastVerifiedDigest: part.segment.plaintextDigest
+        });
+      const memberActor = { userId: member.id };
+      const publicationAccess = {
+        shareGrantId: share.id,
+        sourceArtifactId: child.id
+      };
+      await consume(completed, "remote_processing");
+      expect(await target()).toMatchObject({ sourceArtifactId: parent.id });
+      await expect(
+        repo.getTeamConversationSourceAccess(memberActor, publicationAccess)
+      ).resolves.toBeNull();
+
+      if (mode === "continuous") {
+        const listener = await pool.connect();
+        try {
+          await listener.query("listen koed_conversation_source_replication");
+          const [[notification]] = await Promise.all([
+            once(listener, "notification", {
+              signal: AbortSignal.timeout(3000)
+            }) as Promise<[pg.Notification]>,
+            consume(completed)
+          ]);
+          expect(notification).toMatchObject({
+            channel: "koed_conversation_source_replication",
+            payload: '{"reason":"materialize"}'
+          });
+        } finally {
+          await listener.query("unlisten koed_conversation_source_replication");
+          listener.release();
+        }
+      } else {
+        await consume(completed);
+      }
+      if (mode === "snapshot") {
+        expect(await target()).toMatchObject({ sourceArtifactId: parent.id });
+        await expect(
+          repo.getTeamConversationSourceAccess(memberActor, publicationAccess)
+        ).resolves.toBeNull();
+        return;
+      }
+      const first = await target();
+      expect(first).toMatchObject({
+        sourceArtifactId: child.id,
+        sourceSegmentCount: 1,
+        sourceFrontierCursor: completed.segment.sourceEndOffset,
+        needsCompletedTurnProof: true,
+        sourceClosureHash: null
+      });
+      await expect(
+        repo.getTeamConversationSourceAccess(memberActor, publicationAccess)
+      ).resolves.toMatchObject({
+        artifact: { id: child.id, lifecycle: "active" }
+      });
+      await expect(
+        repo.getTeamConversationSourceSegment(memberActor, {
+          shareGrantId: share.id,
+          segmentId: completed.segment.id
+        })
+      ).resolves.toBeNull();
+
+      const tail = await append(
+        completed.artifact,
+        nextKeys,
+        false,
+        completed.segment.contentDigest
+      );
+      await consume(tail);
+      expect(await target()).toEqual(first);
+
+      const deployment = await pool.query<{ id: string }>(
+        `insert into deployment_identities(protocol_deployment_id,locality,profile,display_name)
+          values ($1,'local','developer','Fixture privacy runtime') returning id`,
+        [randomUUID()]
+      );
+      const deploymentIdentityId = deployment.rows[0]!.id;
+      const generation = await privacy.registerClassifierGeneration({
+        ...PINNED_PRIVACY_CLASSIFIER_GENERATION,
+        classifierHash: PINNED_PRIVACY_CLASSIFIER_HASH
+      });
+      await privacy.activateClassifierGeneration(generation.id);
+      await privacy.createContentPolicyVersion({
+        scope: "deployment",
+        subject: { deploymentIdentityId },
+        labels: allPrivacyLabelsPolicy(),
+        expectedPreviousVersion: 0
+      });
+      const policy = await privacy.resolveEffectiveContentPolicy({
+        deploymentIdentityId,
+        sourceOwnerUserId: owner.id,
+        teamId: team.id,
+        teamWorkspaceId: workspace!.id
+      });
+      const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+        randomBytes(32).toString("base64")
+      );
+      const binding = await privacy.getOrCreateStructuralClassificationBinding({
+        actor,
+        provider,
+        classifierHash: PINNED_PRIVACY_CLASSIFIER_HASH
+      });
+      const publish = async (frontier: typeof first, text: string) =>
+        privacy.storeSanitizedSourceArtifact({
+          actor,
+          provider,
+          shareGrantId: share.id,
+          sourceArtifactId: frontier.sourceArtifactId,
+          teamId: team.id,
+          teamWorkspaceId: workspace!.id,
+          classifierHash: PINNED_PRIVACY_CLASSIFIER_HASH,
+          effectivePolicyHash: policy.effectivePolicyHash,
+          sourceFrontierHash: privacySourceFrontierHash(frontier),
+          sourceFrontierCursor: frontier.sourceFrontierCursor,
+          sourceSegmentCount: frontier.sourceSegmentCount,
+          format: antigravitySanitizedTeamSourceFormat,
+          formatVersion: 1,
+          metadata: {},
+          chunks: [
+            {
+              classificationResultId: binding.id,
+              sourceStartByte: child.journalStartOffset,
+              sourceEndByte: frontier.sourceFrontierCursor,
+              text
+            }
+          ]
+        });
+      const ready = await publish(first, "first sanitized prefix");
+      const memberRead = { actor: memberActor, shareGrantId: share.id };
+      const latestReady = () =>
+        privacy.readLatestSanitizedSourceManifestByGrant(memberRead);
+      expect(await latestReady()).toMatchObject({ record: { id: ready.id } });
+
+      const next = await append(
+        tail.artifact,
+        nextKeys,
+        true,
+        tail.segment.contentDigest
+      );
+      await consume(next);
+      const advanced = await target();
+      expect(advanced).toMatchObject({
+        sourceArtifactId: child.id,
+        sourceSegmentCount: 3,
+        sourceFrontierCursor: next.segment.sourceEndOffset,
+        needsCompletedTurnProof: true
+      });
+      expect(await latestReady()).toMatchObject({ record: { id: ready.id } });
+      await expect(publish(first, "stale work")).rejects.toThrow("frontier");
+      const replacement = await publish(advanced, "next sanitized prefix");
+      expect(await latestReady()).toMatchObject({
+        record: { id: replacement.id }
+      });
+      await expect(
+        privacy.readLatestSanitizedSourceArtifactByGrant({
+          ...memberRead,
+          provider
+        })
+      ).resolves.toMatchObject({ chunks: [{ text: "next sanitized prefix" }] });
+
+      const unfinished = await append(
+        next.artifact,
+        nextKeys,
+        false,
+        next.segment.contentDigest
+      );
+      await consume(unfinished);
+      await repo.finalizeConversationSourceArtifact(actor, {
+        artifactId: child.id,
+        signedClosure: signStoredConversationSourceClosure({
+          source: unfinished.artifact,
+          contentDigests: [completed, tail, next, unfinished].map(
+            ({ segment }) => segment.contentDigest
+          ),
+          closedAt: new Date().toISOString(),
+          sign: (payload) =>
+            sign(null, payload, nextKeys.privateKey).toString("base64url")
+        })
+      });
+      expect(await target()).toEqual(advanced);
+      await expect(latestReady()).resolves.toMatchObject({
+        record: { id: replacement.id }
+      });
+      await expect(
+        repo.getTeamConversationSourceSegment(memberActor, {
+          shareGrantId: share.id,
+          segmentId: unfinished.segment.id
+        })
+      ).resolves.toBeNull();
+
+      await repo.revokeTeamConversationSourceGrant(actor, {
+        shareGrantId: share.id,
+        teamId: team.id,
+        mutationId: randomUUID(),
+        expectedVersion: grant.version,
+        reasonCode: "fixture_revoke"
+      });
+      await expect(latestReady()).resolves.toBeNull();
+      await expect(publish(advanced, "late work after revoke")).rejects.toThrow(
+        "authorized"
+      );
+    }
+  );
+
   it("authorizes Team Conversation source access and follows continuous source generations", async () => {
     const owner = await repo.createUser({
       email: `source-share-owner-${randomUUID()}@example.com`,
@@ -13625,6 +14193,22 @@ describeDb("memory repository visibility", () => {
       new Date("2026-08-10T00:01:00.000Z"),
       true
     );
+    const earlierPublication = {
+      shareGrantId: shareGrant.id,
+      sourceArtifactId: first.artifactId
+    };
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: member.id },
+        earlierPublication
+      )
+    ).resolves.toMatchObject({ artifact: { id: first.artifactId } });
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: outsider.id },
+        earlierPublication
+      )
+    ).resolves.toBeNull();
     await expect(
       repo.getTeamConversationSourceAccess(
         { userId: member.id },
@@ -13694,6 +14278,12 @@ describeDb("memory repository visibility", () => {
       maximumSegmentIndex: 0,
       version: 2
     });
+    await expect(
+      repo.getTeamConversationSourceAccess(
+        { userId: member.id },
+        earlierPublication
+      )
+    ).resolves.toBeNull();
     await createArtifact(new Date("2026-08-10T00:02:00.000Z"));
     await expect(
       repo.getTeamConversationSourceAccess(
@@ -19311,6 +19901,82 @@ describeDb("memory repository visibility", () => {
       nodeSessions.rows.every((row) => Number(row.session_count) === 1)
     ).toBe(true);
     expect(new Set(nodeSessions.rows.map((row) => row.sessions)).size).toBe(2);
+  });
+
+  it("orders rollup children by source time when one compaction creates them", async () => {
+    const alice = await repo.createUser({
+      email: `alice-rollup-order-${randomUUID()}@example.com`
+    });
+    const engine = createMemoryEngine(repo);
+    const workspaceId = randomUUID();
+    const session = await repo.createCapturedSession(
+      { userId: alice.id },
+      {
+        projectId: workspaceId,
+        externalSessionId: `rollup-order-${randomUUID()}`,
+        idempotencyKey: `rollup-order-${randomUUID()}`
+      }
+    );
+    for (let index = 1; index <= 20; index += 1) {
+      await captureUserEvent(engine, alice.id, {
+        projectId: workspaceId,
+        sessionId: session.id,
+        content: `Rollup order source ${index}`
+      });
+    }
+
+    const fanout = process.env.MEMORY_LCM_DEPTH1_FANOUT;
+    process.env.MEMORY_LCM_DEPTH1_FANOUT = "4";
+    let compacted: Awaited<ReturnType<typeof repo.createLcmNodes>>;
+    try {
+      compacted = await repo.createLcmNodes(
+        { userId: alice.id },
+        { visibility: "personal", sessionId: session.id }
+      );
+    } finally {
+      process.env.MEMORY_LCM_DEPTH1_FANOUT = fanout;
+    }
+
+    // All four leaves share created_at, so only source time orders them.
+    expect(compacted.leafNodeIds).toHaveLength(4);
+    expect(compacted.rollupNodeId).not.toBeNull();
+    const createdAt = await pool.query<{ count: string }>(
+      `select count(distinct created_at)::text as count
+       from memory_nodes where id = any($1::uuid[])`,
+      [compacted.leafNodeIds]
+    );
+    expect(createdAt.rows[0]?.count).toBe("1");
+    const children = await pool.query<{
+      child_memory_node_id: string;
+      first_content: string;
+    }>(
+      `
+        select
+          mnc.child_memory_node_id,
+          (
+            select me.payload ->> 'content'
+            from memory_node_sources mns
+            join memory_events me on me.id = mns.memory_event_id
+            where mns.memory_node_id = mnc.child_memory_node_id
+            order by mns.source_order asc
+            limit 1
+          ) as first_content
+        from memory_node_children mnc
+        where mnc.parent_memory_node_id = $1
+        order by mnc.child_order asc
+      `,
+      [compacted.rollupNodeId]
+    );
+
+    expect(children.rows.map((row) => row.first_content)).toEqual([
+      "Rollup order source 1",
+      "Rollup order source 6",
+      "Rollup order source 11",
+      "Rollup order source 16"
+    ]);
+    expect(children.rows.map((row) => row.child_memory_node_id)).toEqual(
+      compacted.leafNodeIds
+    );
   });
 
   it("ignores only explicit includeInLcm false metadata during LCM compaction", async () => {
@@ -27165,6 +27831,53 @@ describeDb("memory repository visibility", () => {
     ).resolves.toMatchObject({ rows: [{ count: 1 }] });
   });
 
+  it("retains a durable capture boundary after an unobserved expiry or deletion", async () => {
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `capture-boundary-${randomUUID()}@example.com`
+        })
+      ).id
+    };
+    const projectId = `folder-${randomUUID()}`;
+    const request = { projectId, includeCaptureBoundary: true };
+    const pauseUntil = new Date(Date.now() + 60_000).toISOString();
+    const paused = await repo.upsertCapturePolicy(actor, {
+      targetType: "project",
+      projectId,
+      captureState: "enabled",
+      pauseUntil
+    });
+    expect(await repo.getEffectiveCapturePolicy(actor, request)).toMatchObject({
+      paused: true
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.parse(pauseUntil) + 1000);
+      expect(
+        await repo.getEffectiveCapturePolicy(actor, request)
+      ).toMatchObject({ paused: false, captureNotBefore: pauseUntil });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await repo.deleteCapturePolicy(actor, paused.id)).toBe(true);
+    const effective = await repo.getEffectiveCapturePolicy(actor, request);
+    expect(effective).toMatchObject({
+      captureState: "enabled",
+      paused: false,
+      policy: null
+    });
+    expect(Date.parse(effective.captureNotBefore ?? "")).toBeGreaterThanOrEqual(
+      Date.parse(paused.updatedAt)
+    );
+    expect(
+      await repo.getEffectiveCapturePolicy(actor, {
+        projectId: `${projectId}-other`,
+        includeCaptureBoundary: true
+      })
+    ).toMatchObject({ captureNotBefore: null });
+  });
+
   it("resolves capture policy precedence, pause inheritance, and deletion", async () => {
     const alice = await repo.createUser({
       email: `alice-capture-policy-${randomUUID()}@example.com`
@@ -29437,7 +30150,8 @@ describeDb("memory repository visibility", () => {
 
   it("seals incomplete agent bundles during stale catch-up", async () => {
     const previousStaleMs = process.env.MEMORY_AGENT_TURN_STALE_MS;
-    process.env.MEMORY_AGENT_TURN_STALE_MS = "1";
+    const staleWindowMs = 24 * 60 * 60_000;
+    process.env.MEMORY_AGENT_TURN_STALE_MS = String(staleWindowMs);
     try {
       const alice = await repo.createUser({
         email: `alice-projection-stale-agent-${randomUUID()}@example.com`
@@ -29507,6 +30221,16 @@ describeDb("memory repository visibility", () => {
         }
       );
 
+      const waiting = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { limit: 10 }
+      );
+      expect(waiting.rawItemsWaitingForAgentSeal).toBe(2);
+      expect(waiting.nextAgentSealAtMs).toBe(
+        Date.parse(staleEventTime) + staleWindowMs
+      );
+
+      process.env.MEMORY_AGENT_TURN_STALE_MS = "1";
       const projection = await repo.projectPendingConversationItems(
         { userId: alice.id },
         { limit: 10 }
@@ -30379,6 +31103,82 @@ describeDb("memory repository visibility", () => {
     );
   });
 
+  it.each([false, true])(
+    "projects admitted historical Conversations in import order and their turns in source order (tied timestamps: %s)",
+    async (tiedTimestamps) => {
+      const user = await repo.createUser({
+        email: `history-order-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (
+        name: string,
+        pages: readonly [day: number, importObservedAt: string][]
+      ) => {
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId: `history-order-${randomUUID()}`,
+          sourceRuntime: "codex"
+        });
+        const rows = await repo.createConversationItems(actor, {
+          items: pages.map(([day, importObservedAt]) => {
+            const text = `${name} day ${day}`;
+            return {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              externalTurnId: `turn-${day}`,
+              sourceRecordType: "app_server_notification",
+              sourceEventType: "item/completed",
+              eventTime: `2026-08-${tiedTimestamps ? 21 : day}T00:00:00.000Z`,
+              importObservedAt,
+              rawJson: {
+                method: "item/completed",
+                params: { item: { type: "userMessage", text } }
+              },
+              rawText: text,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: "user_message" }
+            };
+          })
+        });
+        return rows.map((row) => row.id);
+      };
+      const recent = await add("recent", [
+        [22, "2026-08-25T01:02:00.000Z"],
+        [21, "2026-08-25T01:00:00.000Z"]
+      ]);
+      const older = await add("older", [[10, "2026-08-25T01:01:00.000Z"]]);
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill' where owner_user_id = $1",
+        [actor.userId]
+      );
+
+      const recentSourceOrder = tiedTimestamps
+        ? [...recent].sort().reverse()
+        : [...recent].reverse();
+      if (tiedTimestamps) {
+        // Make UUID order disagree with source order every time.
+        await pool.query(
+          "update conversation_items set source_sequence = array_position($1::uuid[], id) where id = any($1::uuid[])",
+          [recentSourceOrder]
+        );
+      }
+
+      for (const expected of [...recentSourceOrder, older[0]]) {
+        await repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit: 1
+        });
+        const result = await pool.query<{ projection_status: string }>(
+          "select projection_status from conversation_items where id = $1",
+          [expected]
+        );
+        expect(result.rows[0]?.projection_status).toBe("projected");
+      }
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`
@@ -30755,6 +31555,224 @@ describeDb("memory repository visibility", () => {
     expect(marked.rows.map((row) => row.transcript_type)).toEqual([
       "agent_message"
     ]);
+  });
+
+  it("projects a larger historical unit after a parked turn uses the runtime budget", async () => {
+    const alice = await repo.createUser({
+      email: `alice-seal-block-${randomUUID()}@example.com`
+    });
+    const session = async (name: string) =>
+      repo.createCapturedSession(
+        { userId: alice.id },
+        {
+          externalSessionId: `${name}-${randomUUID()}`,
+          sourceRuntime: "codex-cli",
+          captureMethod: "transcript",
+          idempotencyKey: `${name}-${randomUUID()}`
+        }
+      );
+    const open = await session("seal-block-open");
+    const later = await session("seal-block-later");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: Awaited<ReturnType<typeof session>>,
+      turn: string,
+      index: number,
+      eventType: string,
+      payload: Record<string, unknown>,
+      rawText: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turn,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, ...payload } },
+      rawText,
+      sourceHash: `${turn}-${index}-${randomUUID()}`,
+      idempotencyKey: `${turn}-${index}-${randomUUID()}`,
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    // The oldest pending work: a recent agent turn with no completion signal.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            open,
+            "open-turn",
+            0,
+            "agent_message",
+            { message: "Still working." },
+            "Still working."
+          )
+        ]
+      }
+    );
+    // A later, completed turn that alone is larger than the 100-row batch.
+    await repo.createConversationItems(
+      { userId: alice.id },
+      {
+        items: [
+          item(
+            later,
+            "later-turn",
+            1_000,
+            "user_message",
+            { message: "Summarise the plan." },
+            "Summarise the plan."
+          ),
+          ...Array.from({ length: 118 }, (_, index) =>
+            item(
+              later,
+              "later-turn",
+              1_001 + index,
+              "agent_message",
+              { message: `Step ${index}.` },
+              `Step ${index}.`
+            )
+          ),
+          item(later, "later-turn", 1_200, "task_complete", {}, "")
+        ]
+      }
+    );
+
+    const pass = (maxRuntimeMs?: number) =>
+      repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { workClass: "historical_import_backfill", limit: 100, maxRuntimeMs }
+      );
+    expect(await pass()).toMatchObject({
+      rawItemsProjected: 0,
+      rawItemsWaitingForAgentSeal: 1,
+      rawItemsNewlyWaitingForAgentSeal: 1
+    });
+    // Model a pass whose runtime budget expires before it reaches the later unit.
+    const start = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockReturnValueOnce(start)
+      .mockReturnValue(start + 101);
+    try {
+      expect(await pass(100)).toMatchObject({
+        rawItemsWaitingForAgentSeal: 1,
+        rawItemsNewlyWaitingForAgentSeal: 0
+      });
+    } finally {
+      clock.mockRestore();
+    }
+
+    const laterPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [later.id]
+    );
+    expect(laterPending.rows[0]?.pending).toBe("0");
+    const openPending = await pool.query<{ pending: string }>(
+      `select count(*)::text as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'
+         and agent_seal_waiting_at is not null`,
+      [open.id]
+    );
+    // The open turn keeps waiting for its seal.
+    expect(openPending.rows[0]?.pending).toBe("1");
+  });
+
+  it("admits a waiting historical assistant turn with the next prompt in its Conversation", async () => {
+    const owner = await repo.createUser({
+      email: `assistant-seal-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = async (name: string) => {
+      const id = `${name}-${randomUUID()}`;
+      return repo.createCapturedSession(actor, {
+        externalSessionId: id,
+        sourceRuntime: "codex-cli",
+        captureMethod: "transcript",
+        idempotencyKey: id
+      });
+    };
+    const open = await session("unrelated-open");
+    const later = await session("waiting-for-prompt");
+    const recent = Date.now() - 60_000;
+    const item = (
+      target: typeof open,
+      index: number,
+      turnId: string,
+      eventType: "agent_message" | "user_message",
+      message: string
+    ) => ({
+      sessionId: target.id,
+      sourceKind: "codex",
+      sourceAdapterVersion: "codex-transcript-v1",
+      sourceTransport: "historical_import",
+      externalSessionId: target.externalSessionId ?? undefined,
+      externalThreadId: target.externalSessionId ?? undefined,
+      externalTurnId: turnId,
+      sourceRecordType: "event_msg",
+      sourceEventType: eventType,
+      sourceSequence: index,
+      eventTime: new Date(recent + index).toISOString(),
+      rawJson: { type: "event_msg", payload: { type: eventType, message } },
+      rawText: message,
+      sourceHash: randomUUID(),
+      idempotencyKey: randomUUID(),
+      projectionStatus: "pending" as const,
+      metadata: { transcriptType: eventType }
+    });
+    await repo.createConversationItems(actor, {
+      items: [
+        ...Array.from({ length: 100 }, (_, index) =>
+          item(open, index, "open-turn", "agent_message", `Step ${index}.`)
+        ),
+        item(
+          later,
+          100,
+          "waiting-turn",
+          "agent_message",
+          "The result is ready."
+        )
+      ]
+    });
+    const pass = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        limit: 100
+      });
+    expect(await pass()).toMatchObject({
+      rawItemsNewlyWaitingForAgentSeal: 100
+    });
+    expect(await pass()).toMatchObject({ rawItemsNewlyWaitingForAgentSeal: 1 });
+
+    await repo.createConversationItems(actor, {
+      items: [
+        item(later, 101, "next-turn", "user_message", "Show me the result.")
+      ]
+    });
+    await pass();
+
+    const statuses = await pool.query<{ projection_status: string }>(
+      `select projection_status from conversation_items
+       where session_id = $1 order by source_sequence`,
+      [later.id]
+    );
+    expect(statuses.rows.map((row) => row.projection_status)).toEqual([
+      "projected",
+      "projected"
+    ]);
+    const unrelated = await pool.query<{ pending: number }>(
+      `select count(*)::int as pending from conversation_items
+       where session_id = $1 and projection_status = 'pending'`,
+      [open.id]
+    );
+    expect(unrelated.rows[0]?.pending).toBe(100);
   });
 
   it("checks runtime only before later atomic admission units", async () => {
@@ -33574,6 +34592,84 @@ describeDb("memory repository visibility", () => {
 
     expect(mismatchedRetry.id).toBe(first.id);
   });
+
+  it.each([antigravityCliSourceAdapter, antigravityAppSourceAdapter])(
+    "retains separate projected source links for identical $sourceKind replies across Conversations",
+    async (adapter) => {
+      const owner = await repo.createUser({
+        email: `identical-replies-${randomUUID()}@example.test`
+      });
+      const actor = { userId: owner.id };
+      const reply = "The same native reply in two Conversations.";
+      const sessionIds = [];
+      for (const suffix of ["first", "second"]) {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: adapter.sourceRuntime
+        });
+        sessionIds.push(session.id);
+        await repo.createConversationItems(actor, {
+          items: [
+            { actor: "user", text: `Start the ${suffix} Conversation.` },
+            { actor: "agent", text: reply },
+            { actor: "user", text: `Continue the ${suffix} Conversation.` }
+          ].map(({ actor: itemActor, text }, sequence) => {
+            const event =
+              itemActor === "user" ? "user_message" : "agent_message";
+            const rawJson = { type: event, role: itemActor, text };
+            const externalTurnId = sequence < 2 ? "step:0" : "step:2";
+            return {
+              sessionId: session.id,
+              sourceKind: adapter.sourceKind,
+              sourceAdapterVersion: adapter.sourceAdapterVersion,
+              sourceTransport: "transcript" as const,
+              externalSessionId,
+              externalThreadId: externalSessionId,
+              externalTurnId,
+              externalItemId: `step:${sequence}`,
+              sourceRecordType: event,
+              sourceEventType: event,
+              sourceSequence: sequence,
+              eventTime: new Date(
+                Date.UTC(2026, 3, 1, 12, 0, sequence)
+              ).toISOString(),
+              rawJson,
+              rawText: text,
+              sourceHash: createHash("sha256")
+                .update(JSON.stringify(rawJson))
+                .digest("hex"),
+              idempotencyKey: `${adapter.sourceRuntime}:${externalSessionId}:step:${sequence}`,
+              metadata: { actor: itemActor, transcriptType: event }
+            };
+          })
+        });
+        await repo.projectPendingConversationItems(actor, { limit: 10 });
+      }
+
+      const { rows } = await pool.query<{
+        session_id: string;
+        contributing_session_ids: string[];
+      }>(
+        `select me.session_id, array_agg(ci.session_id) as contributing_session_ids
+           from memory_events me
+           join memory_event_sources mes on mes.memory_event_id = me.id
+           join conversation_items ci on ci.id = mes.conversation_item_id
+          where me.owner_user_id = $1 and me.payload->>'content' = $2
+          group by me.id`,
+        [owner.id, reply]
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          sessionIds.map((id) => ({
+            session_id: id,
+            contributing_session_ids: [id]
+          }))
+        )
+      );
+    }
+  );
 
   it("deduplicates capture within each owner while preserving independent private histories", async () => {
     const alice = await repo.createUser({

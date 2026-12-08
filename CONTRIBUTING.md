@@ -66,3 +66,41 @@ and test globals, and enables TypeScript extensions in its imports.
 `scripts/oxlint-safety.test.mjs` checks typed rules,
 production/test overrides, native optional-chain checks, suppression behavior, and
 the JavaScript source-file policy.
+
+## Database-backed verification on WSL
+
+`pnpm verify` needs a test PostgreSQL server with pgvector installed. On WSL,
+suites can pass their assertions but time out in `afterAll`: PostgreSQL waits
+for a checkpoint during `DROP DATABASE`, and syncing a disk-backed cluster can
+outlast the test timeout. If `pg_stat_activity` shows the drop waiting on
+`CheckpointStart` or `CheckpointDone`, try an isolated RAM-backed test cluster
+before increasing timeouts or changing the fixtures.
+
+Run this from the repo in Bash with PostgreSQL 17's `pg_config` and `openssl`
+on `PATH`. The cluster needs free space in `/dev/shm` and an unused loopback
+port (55432 below). Some database-backed tests require credentials in the URL.
+
+```bash
+(
+  set -e
+  pg_bin=$(pg_config --bindir)
+  scratch=$(mktemp -d /dev/shm/koed-verify.XXXXXX)
+  cleanup() {
+    if [ -f "$scratch/data/postmaster.pid" ]; then
+      "$pg_bin/pg_ctl" -D "$scratch/data" -m fast -w stop || return
+    fi
+    rm -r -- "$scratch"
+  }
+  trap cleanup EXIT
+  password=$(openssl rand -hex 16)
+  "$pg_bin/initdb" -D "$scratch/data" -U koed -A scram-sha-256 \
+    --pwfile=<(printf '%s\n' "$password")
+  "$pg_bin/pg_ctl" -D "$scratch/data" -l "$scratch/postgres.log" \
+    -o "-h 127.0.0.1 -p 55432 -k $scratch" -w start
+  DATABASE_URL="postgresql://koed:$password@127.0.0.1:55432/postgres" pnpm verify
+)
+```
+
+This leaves PostgreSQL's durability settings unchanged and removes the scratch
+cluster when the command exits. Do not use RAM-backed storage for a Koed
+database you need to keep.

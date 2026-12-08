@@ -26,7 +26,24 @@ export {
 export { restartKoedServer } from "./restart.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
+export {
+  antigravityMemoryFileTokenStorage,
+  checkAntigravityIntegration,
+  assertAntigravityMemoryProfile,
+  configureAntigravityMemoryProfile,
+  discoverConnectedAntigravityInstallations,
+  readAntigravityMemoryProfileHome,
+  readAntigravityCaptureRegistration,
+  removeAntigravity,
+  setupAntigravity,
+  setupAntigravityProduct
+} from "./antigravity-integration.js";
 export { removeClaude, setupClaude } from "./claude-setup.js";
+export { withFileLock } from "./file-lock.js";
+export {
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction
+} from "./antigravity-preferences.js";
 export { startKoedServer } from "./start.js";
 export { stopKoedServer } from "./stop.js";
 export { runPersonalSyncCommand } from "./personal-sync.js";
@@ -105,6 +122,8 @@ export {
   setProjectAssociationLookup,
   refreshProjectAssociations,
   setProjectRepositoryAnchor,
+  readProjectCheckoutSnapshot,
+  readCurrentProjectCheckoutIdentity,
   listProjectMetadata,
   listNamedProjects,
   createNamedProject,
@@ -213,10 +232,35 @@ export { resolveRepositoryIdentity } from "./repository-identity.js";
 export {
   observeCaptureFolder,
   pinSourceFolderObservation,
+  readOrSealSourceFolderContext,
   readSourceFolderObservation,
   readCurrentSourceFolderObservation,
   readSourceRepositoryIdentity
 } from "./folder-context.js";
+export {
+  scoreFolderCreation,
+  scoreFolderHint,
+  scoreRepositoryAnchor,
+  scoreWorktreeParentHint
+} from "./folder-hint-confidence.js";
+export type {
+  FolderCreationResult,
+  FolderHintInput,
+  FolderHintResult,
+  FolderWorktreeResult,
+  RepositoryAnchorResult
+} from "./folder-hint-confidence.js";
+export {
+  gatherFolderHintInput,
+  hintForConversation,
+  hintsForConversation
+} from "./folder-hint-evidence.js";
+export { createClientWorktreeLookup } from "./client-worktree-source.js";
+export type { ClientWorktreeLookup } from "./client-worktree-source.js";
+export type {
+  FolderHintCandidate,
+  FolderHintConversation
+} from "./folder-hint-evidence.js";
 
 export {
   listPendingRepositoryChanges,

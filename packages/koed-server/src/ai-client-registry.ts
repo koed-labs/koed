@@ -71,6 +71,8 @@ const validateExecutableCandidate = (
   return "valid";
 };
 
+export class ExecutableNotFoundError extends Error {}
+
 export const resolveExecutablePath = (
   requestedPath: string,
   environment: NodeJS.ProcessEnv,
@@ -106,7 +108,9 @@ export const resolveExecutablePath = (
   if (invalid === "not-executable") {
     throw new Error(`AI Client executable is not executable: ${requested}`);
   }
-  throw new Error(`AI Client executable was not found: ${requested}`);
+  throw new ExecutableNotFoundError(
+    `AI Client executable was not found: ${requested}`
+  );
 };
 
 export const resolveExecutablePathWithPlatformFallbacks = (
@@ -128,10 +132,26 @@ export const resolveCodexExecutablePath = (
 ): string => {
   const requested =
     environment.MEMORY_CODEX_APP_SERVER_BINARY?.trim() || "codex";
-  return resolveExecutablePathWithPlatformFallbacks(
+  const directories = [...platformExecutableSearchDirectories(environment)];
+  if (process.platform === "darwin" && requested === "codex") {
+    for (const applications of [
+      "/Applications",
+      join(environment.HOME ?? homedir(), "Applications")
+    ]) {
+      const resources = join(
+        applications,
+        "ChatGPT.app",
+        "Contents",
+        "Resources"
+      );
+      directories.push(join(resources, "codex-cli", "bin"), resources);
+    }
+  }
+  return resolveExecutablePath(
     requested,
     environment,
-    dependencies
+    dependencies,
+    directories
   );
 };
 
@@ -317,11 +337,20 @@ export const registerExplicitAiClient = (input: {
   const target = registryPath(input.environment);
   const root = readRegistry(target);
   const instanceId = `${input.driverId}.default`;
+  const existing = root.instances.find(
+    (entry) => entry.instanceId === instanceId
+  );
+  if (existing && existing.driverId !== input.driverId) {
+    throw new Error(
+      `AI Client instance ${instanceId} belongs to another driver.`
+    );
+  }
   const entry: RegistryEntry = {
     instanceId,
     driverId: input.driverId,
     displayName: input.displayName,
     executablePath,
+    ...(existing?.enabled === false ? { enabled: false } : {}),
     ...(input.configHome && existsSync(input.configHome)
       ? { configHome: resolve(input.configHome) }
       : {})

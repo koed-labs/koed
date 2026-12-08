@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type Ref } from "react";
 import {
   Badge,
   Button,
@@ -8,66 +8,123 @@ import {
   DropdownMenuItem
 } from "@koed-labs/ui";
 import { Ellipsis } from "lucide-react";
-import { clients, type ClientId } from "./onboarding/model.js";
-import { aiClientHealth } from "./client-health.js";
+import {
+  antigravityIntegrationStatus,
+  clients,
+  type ClientId
+} from "./onboarding/model.js";
+import {
+  aiClientHealth,
+  clientModelLimitation,
+  clientSignedOut,
+  savedMemoryModelProblems
+} from "./client-health.js";
+import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.js";
+import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
+import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
 import { ConfirmAction, Group } from "./settings-controls.js";
 import { MemoryModelSettings } from "./MemoryModelSettings.js";
 import type { DesktopApi } from "../../types.js";
 import type {
-  DesktopCommand,
   DesktopStatusStore,
   StatusSnapshot
 } from "../services/desktop-commands.js";
-type Mutation =
-  | `setup_${ClientId}`
-  | `repair_${ClientId}`
-  | `remove_${ClientId}`;
+
+type Mutation = "Connect" | "Repair" | "Disconnect";
+const mutationCommands = {
+  Connect: "setup",
+  Repair: "repair",
+  Disconnect: "remove"
+} as const;
+const loginCommand = "claude auth login";
+const antigravityPreferences = {
+  enable_antigravity_history: {
+    title: "Allow Antigravity Historical Import?",
+    label: "Allow import",
+    description:
+      "Koed can read eligible earlier Antigravity Conversations from both supported installations as Personal Memory. This is separate from live Capture."
+  },
+  disable_antigravity_history: {
+    title: "Withdraw Antigravity Historical Import access?",
+    label: "Withdraw access",
+    description:
+      "Koed will stop importing earlier Conversations. Live Capture and already retained Memory will stay in place."
+  },
+  disable_antigravity_memory_profile: {
+    title: "Deselect the private Antigravity profile?",
+    label: "Deselect profile",
+    description:
+      "Koed will stop using this private profile without deleting its native sign-in or Conversations."
+  }
+} as const;
+type AntigravityPreference = keyof typeof antigravityPreferences;
 const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
+
 export function SettingsModels({
   api,
   statusStore,
-  snapshot
+  snapshot,
+  focusClient,
+  focusRef
 }: {
   api?: DesktopApi["localAiClients"];
   statusStore: DesktopStatusStore;
   snapshot: StatusSnapshot;
+  focusClient: ClientId | null | undefined;
+  focusRef: Ref<HTMLDivElement>;
 }) {
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPreference, setPendingPreference] =
+    useState<AntigravityPreference | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [pending, setPending] = useState<{
+    action: Mutation;
+    id: ClientId;
     label: string;
-    client: string;
-    command: Mutation;
   } | null>(null);
-  const [modelRevision, setModelRevision] = useState(0);
+  const picker = useMemoryModel(api);
+  const closeProfile = () => {
+    setProfileOpen(false);
+    picker.reread();
+  };
+  const problems = savedMemoryModelProblems(
+    picker.confirmedRead,
+    snapshot.status
+  );
   const portal = useRef<HTMLDivElement>(null);
+  const disabled = !!snapshot.busyCommand || !snapshot.status;
   const runCheck = async (id: ClientId) => {
     setActionError(null);
+    setNotice(null);
     try {
       const result = await statusStore.run<{
         ok?: boolean;
         message?: string;
+        error?: string;
         capabilityRefresh?: { refreshed?: boolean };
-      }>(`check_${id}` as DesktopCommand);
-      if (
-        result?.capabilityRefresh?.refreshed === false ||
-        result?.ok === false
-      )
-        throw new Error(result.message ?? "AI Client check needs attention.");
-      await statusStore.refresh();
-      setModelRevision((value) => value + 1);
+      }>(`check_${id}`);
+      const discoveryFailed = result?.capabilityRefresh?.refreshed === false;
+      if (result?.ok === false || discoveryFailed) {
+        setNotice(
+          result?.message ??
+            result?.error ??
+            "Couldn’t check AI Client capabilities. Try again."
+        );
+      }
+      if (!discoveryFailed) picker.reread();
     } catch (cause) {
       setActionError(errorText(cause));
     }
   };
   const runMutation = async () => {
     if (!pending) return;
-    const command = pending.command;
     setActionError(null);
     try {
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
-        command,
+        `${mutationCommands[pending.action]}_${pending.id}`,
         { operatorConsented: true }
       );
       if (result?.ok === false)
@@ -75,121 +132,280 @@ export function SettingsModels({
           result.message ??
             "AI Client integration did not complete successfully."
         );
-      await statusStore.refresh();
-      setModelRevision((value) => value + 1);
+      picker.reread();
+    } catch (cause) {
+      setActionError(errorText(cause));
+    }
+  };
+  const runAntigravityPreference = async (command: AntigravityPreference) => {
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await statusStore.run<{ ok?: boolean }>(command, {
+        operatorConsented: true
+      });
+      if (result?.ok !== true)
+        throw new Error("The Antigravity setting could not be updated.");
+      if (command === "disable_antigravity_memory_profile") picker.reread();
+    } catch (cause) {
+      setActionError(errorText(cause));
+    }
+  };
+  const copyLogin = async (command: string) => {
+    setActionError(null);
+    try {
+      const clipboard = window.koedDesktop?.clipboard;
+      if (!clipboard) throw new Error("Clipboard is unavailable.");
+      await clipboard.writeText(command);
+      setNotice("Login command copied.");
     } catch (cause) {
       setActionError(errorText(cause));
     }
   };
   return (
     <>
+      {notice && <p role="status">{notice}</p>}
       {snapshot.error && <p role="alert">{snapshot.error}</p>}
       {actionError && <p role="alert">{actionError}</p>}
       <Group title="AI Clients">
         {clients.map(({ id, label }) => {
           const health = aiClientHealth(id, snapshot.status);
-          const { configured, installed, needsAttention } = health;
-          const disabled = !!snapshot.busyCommand || !snapshot.status;
-          const ready = configured && health.description === "Connected";
-          const change = (action: "Connect" | "Repair" | "Disconnect") =>
-            setPending({
-              label: action,
-              client: label,
-              command:
-                action === "Connect"
-                  ? `setup_${id}`
-                  : action === "Repair"
-                    ? `repair_${id}`
-                    : `remove_${id}`
-            });
+          const registration = problems.find(
+            (problem) => problem.provider === id && problem.registration
+          )?.registration;
+          const limitation =
+            id === "antigravity" && !health.connected && !health.needsAttention
+              ? undefined
+              : (registration?.reason ??
+                clientModelLimitation(
+                  id,
+                  picker.confirmedRead,
+                  snapshot.status
+                ) ??
+                problems.find(({ provider }) => provider === id)?.reason);
+          const repairable =
+            health.repairable ||
+            (health.configured &&
+              problems.some(
+                (problem) =>
+                  problem.provider === id && problem.registration?.repairable
+              ));
+          const showConnect = !health.configured && !health.repairable;
+          const checkIntegration = health.needsAttention && !repairable;
+          const login =
+            !registration &&
+            id === "claude" &&
+            clientSignedOut(id, picker.confirmedRead, snapshot.status);
+          const antigravityDetails =
+            id === "antigravity"
+              ? snapshot.status?.antigravity?.details
+              : undefined;
+          const grants =
+            id === "antigravity"
+              ? antigravityIntegrationStatus(snapshot.status)?.details
+              : undefined;
+          const historyAuthorized = grants?.historyAuthorized === true;
+          const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
+          const privateProfileSelected = privateMemoryProfile === "selected";
+          const change = (action: Mutation) =>
+            setPending({ action, id, label });
           return (
-            <div key={id} className="client-row">
+            <div
+              key={id}
+              className="client-row"
+              data-client={id}
+              role="group"
+              aria-label={label}
+              tabIndex={-1}
+              ref={id === focusClient ? focusRef : undefined}
+            >
               <span className={"client-icon " + id}>
                 <AiClientLogo id={id} />
               </span>
               <div className="row-copy">
                 <strong>{label}</strong>
                 <small>
-                  {configured && !ready
+                  {health.needsAttention
                     ? health.description
-                    : !installed && !configured
-                      ? "Client unavailable on this device"
-                      : "Local AI Client"}
+                    : health.captureReady && health.mcpInstalled
+                      ? "Capture ready · MCP installed"
+                      : health.installed || health.configured
+                        ? "Local AI Client"
+                        : "Client unavailable on this device"}
                   {health.version && " · " + health.version}
                 </small>
               </div>
-              <Badge variant={ready ? "outline" : "neutral"}>
-                {ready && <i className="status-dot" />}
-                {ready
-                  ? "Ready"
-                  : needsAttention
-                    ? "Needs attention"
-                    : configured
-                      ? health.description
-                      : !snapshot.status
-                        ? "Checking…"
-                        : installed
+              <div className="client-actions">
+                <Badge variant={health.connected ? "outline" : "neutral"}>
+                  {health.connected && <i className="status-dot" />}
+                  {health.connected
+                    ? "Connected"
+                    : health.needsAttention
+                      ? "Needs attention"
+                      : health.unknown
+                        ? "Status unsure"
+                        : health.installed
                           ? "Disconnected"
                           : "Not installed"}
-              </Badge>
-              {!configured && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label={`Connect ${label}`}
-                  disabled={disabled || !installed}
-                  onClick={() => change("Connect")}
-                >
-                  Connect
-                </Button>
-              )}
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      disabled={disabled}
-                      aria-label={label + " actions"}
-                    />
-                  }
-                >
-                  <Ellipsis />
-                </DropdownMenuTrigger>
-                <DropdownMenuPopup align="end" portalContainer={portal}>
-                  <DropdownMenuItem onClick={() => void runCheck(id)}>
-                    Check connection
-                  </DropdownMenuItem>
-                  {configured && (
-                    <>
+                </Badge>
+                {showConnect && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Connect ${label}`}
+                    disabled={disabled || !health.installed || health.unknown}
+                    onClick={() => change("Connect")}
+                  >
+                    Connect
+                  </Button>
+                )}
+                {!showConnect && (checkIntegration || limitation) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => void runCheck(id)}
+                  >
+                    {checkIntegration && !limitation
+                      ? "Check integration again"
+                      : "Check again"}
+                  </Button>
+                )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={disabled}
+                        aria-label={label + " actions"}
+                      />
+                    }
+                  >
+                    <Ellipsis />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuPopup align="end" portalContainer={portal}>
+                    <DropdownMenuItem onClick={() => void runCheck(id)}>
+                      Check again
+                    </DropdownMenuItem>
+                    {id === "antigravity" &&
+                      (health.captureReady || historyAuthorized) && (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setPendingPreference(
+                              historyAuthorized
+                                ? "disable_antigravity_history"
+                                : "enable_antigravity_history"
+                            )
+                          }
+                        >
+                          {historyAuthorized ? "Stop import" : "Allow import"}
+                        </DropdownMenuItem>
+                      )}
+                    {id === "antigravity" &&
+                      health.captureReady &&
+                      snapshot.status?.antigravity?.configured && (
+                        <DropdownMenuItem onClick={() => setProfileOpen(true)}>
+                          Sign in
+                        </DropdownMenuItem>
+                      )}
+                    {id === "antigravity" &&
+                      (privateProfileSelected ||
+                        privateMemoryProfile === "invalid") && (
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setPendingPreference(
+                              "disable_antigravity_memory_profile"
+                            )
+                          }
+                        >
+                          Deselect profile
+                        </DropdownMenuItem>
+                      )}
+                    {repairable && (
                       <DropdownMenuItem onClick={() => change("Repair")}>
                         Repair integration
                       </DropdownMenuItem>
+                    )}
+                    {(health.configured || grants?.captureAuthorized) && (
                       <DropdownMenuItem onClick={() => change("Disconnect")}>
                         Disconnect
                       </DropdownMenuItem>
-                    </>
+                    )}
+                  </DropdownMenuPopup>
+                </DropdownMenu>
+              </div>
+              {limitation && (
+                <div className="client-model-note">
+                  <small>
+                    Memory Model:{" "}
+                    {login
+                      ? "Sign in to Claude Code in your terminal, then check again."
+                      : limitation}
+                  </small>
+                  {login && (
+                    <small>
+                      Recall through Claude Code is unavailable until you sign
+                      in to its CLI. Claude Desktop sign-in doesn’t sign in the
+                      CLI.
+                    </small>
                   )}
-                </DropdownMenuPopup>
-              </DropdownMenu>
+                  {login && (
+                    <div>
+                      <code>{loginCommand}</code>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void copyLogin(loginCommand)}
+                      >
+                        Copy command
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
       </Group>
-      <MemoryModelSettings key={modelRevision} api={api} />
+      <MemoryModelSettings
+        picker={picker}
+        writable={!!api?.setMemoryModel}
+        problems={problems}
+        busy={disabled || picker.refreshing}
+        onCheck={(id) => void runCheck(id)}
+      />
       <div ref={portal} />
+      {profileOpen && (
+        <AntigravityProfileDialog
+          open
+          statusStore={statusStore}
+          onClose={closeProfile}
+        />
+      )}
       {pending && (
         <ConfirmAction
-          title={pending.label + " " + pending.client + "?"}
-          label={pending.label}
-          destructive={pending.label === "Disconnect"}
+          title={`${pending.action} ${pending.label}?`}
+          label={pending.action}
+          destructive={pending.action === "Disconnect"}
           description={
-            pending.label === "Disconnect"
-              ? "Remove the Koed integration from this AI Client’s local profile."
-              : "Configure the Koed integration in this AI Client’s local profile."
+            pending.id === "antigravity"
+              ? integrationConsentCopy[
+                  `${mutationCommands[pending.action]}_${pending.id}`
+                ].description
+              : pending.action === "Disconnect"
+                ? "Remove the Koed integration from this AI Client’s local profile."
+                : "Configure the Koed integration in this AI Client’s local profile."
           }
           close={() => setPending(null)}
           confirm={() => void runMutation()}
+        />
+      )}
+      {pendingPreference && (
+        <ConfirmAction
+          {...antigravityPreferences[pendingPreference]}
+          close={() => setPendingPreference(null)}
+          confirm={() => void runAntigravityPreference(pendingPreference)}
         />
       )}
     </>

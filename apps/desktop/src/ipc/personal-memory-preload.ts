@@ -5,6 +5,7 @@ import {
   recallActivityDetailInputSchema,
   personalDesktopChangeSchema,
   personalDesktopLocalFolderPrepareInputSchema,
+  personalDesktopFolderHintInputSchema,
   personalDesktopProjectCreateInputSchema,
   personalProjectCommandSchema,
   personalMembershipSyncCommandSchema,
@@ -12,6 +13,7 @@ import {
   personalDesktopAskListInputSchema,
   personalDesktopAskSubmitInputSchema,
   personalDesktopAskThreadInputSchema,
+  personalDesktopConversationRecallInputSchema,
   personalDesktopConversationRecentListInputSchema,
   personalDesktopEventPageInputSchema,
   personalDesktopNoteCreateInputSchema,
@@ -154,6 +156,34 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid prepared Folder result.");
       return result.data.folder;
     },
+    folderHints: async (
+      value: Parameters<NonNullable<PersonalDesktopApi["folderHints"]>>[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.folders.hints",
+          input: personalDesktopFolderHintInputSchema.parse(value)
+        })
+      );
+      if (result.operation !== "personal.folders.hints")
+        throw new Error("Invalid Folder hint result.");
+      return result.data.hints;
+    },
+    confirmFolderHint: async (
+      value: Parameters<NonNullable<PersonalDesktopApi["confirmFolderHint"]>>[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.folders.hints.confirm",
+          input: value
+        })
+      );
+      if (result.operation !== "personal.folders.hints.confirm")
+        throw new Error("Invalid Folder confirmation result.");
+      return result.data;
+    },
     manageMembershipSync: async (
       value: Parameters<
         NonNullable<PersonalDesktopApi["manageMembershipSync"]>
@@ -220,6 +250,22 @@ export const createPersonalMemoryPreloadApi = (
       if (result.operation !== "personal.conversations.recent.list") {
         throw new Error("Invalid recent Conversations result.");
       }
+      return result.data;
+    },
+    loadConversationRecall: async (
+      value: Parameters<
+        NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+      >[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.conversations.recall",
+          input: personalDesktopConversationRecallInputSchema.parse(value)
+        })
+      );
+      if (result.operation !== "personal.conversations.recall")
+        throw new Error("Invalid Conversation Recall result.");
       return result.data;
     },
     listAskThreads: async (
@@ -365,12 +411,16 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Project creation result.");
       return result.data;
     },
-    listNamedProjects: async () => {
+    listNamedProjects: async (
+      options?: Parameters<
+        NonNullable<PersonalDesktopApi["listNamedProjects"]>
+      >[0]
+    ) => {
       const result = requireSuccess(
         await invokePersonalMemory(invoke, {
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
           operation: "personal.projects.named.list",
-          input: {}
+          input: options ?? {}
         })
       );
       if (result.operation !== "personal.projects.named.list")

@@ -89,6 +89,52 @@ afterEach(() => {
 });
 
 describe("headless remote integration", () => {
+  it.each(["antigravity", "antigravity-app"] as const)(
+    "sets up, checks and removes the native %s registration without storing remote credentials in its MCP config",
+    async (harness) => {
+      const { root, options, koedHome } = fixture();
+      const home = resolve(root, "native");
+      const executable = resolve(root, "fixture-agy");
+      mkdirSync(home);
+      writeFileSync(executable, '#!/bin/sh\nprintf "1.5.22\\n"\n', {
+        mode: 0o700
+      });
+      const environment = {
+        ...options.environment,
+        HOME: home,
+        KOED_ANTIGRAVITY_EXECUTABLE: executable,
+        KOED_ANTIGRAVITY_APP_EXECUTABLE: executable,
+        MEMORY_NODE_COMMAND: process.execPath
+      };
+      const configured = { ...options, environment, harness };
+      expect(await setupHeadlessRemoteIntegration(configured)).toMatchObject({
+        ok: true,
+        futureCaptureOnly: true
+      });
+      expect(readHeadlessRemoteIntegration(environment)?.harnesses).toEqual([
+        harness
+      ]);
+      expect(
+        isAiClientConnected(readAiClientConnections(koedHome), harness)
+      ).toBe(true);
+      expect(await checkHeadlessRemoteIntegration(configured)).toMatchObject({
+        ok: true
+      });
+      const mcp = resolve(home, ".gemini", "config", "mcp_config.json");
+      const nativeConfig = readFileSync(mcp, "utf8");
+      expect(nativeConfig).toContain(koedHome);
+      expect(nativeConfig).not.toContain("personal-secret-must-not-leak");
+      expect(nativeConfig).not.toContain(configured.backendUrl);
+      expect(removeHeadlessRemoteIntegration(configured)).toMatchObject({
+        ok: true
+      });
+      expect(
+        isAiClientConnected(readAiClientConnections(koedHome), harness)
+      ).toBe(false);
+      expect(readHeadlessRemoteIntegration(environment)).toBeNull();
+    }
+  );
+
   it("requires explicit consent and honors cancellation before creating local state", async () => {
     const { options, koedHome } = fixture();
     const setupHarness = vi.fn(() => ({ ok: true }));

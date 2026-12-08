@@ -30,6 +30,15 @@ export const validationId = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const at = "2026-11-04T12:00:00.000Z";
 export const validationOwner = validationId(999);
+export const validationIndependentProject = {
+  schemaVersion: 1,
+  localProjectId: "validation-chats",
+  displayName: "Chats",
+  contextKind: "independent",
+  discoveredAt: at,
+  lastSeenAt: at,
+  path: { cwd: "/validation/chats", projectRoot: null }
+} as const;
 type Project = {
   meta: PersonalNamedProject;
   rules: PersonalProjectRule[];
@@ -382,9 +391,22 @@ export function createProjectManagementValidationApi() {
   const requests = new Map<string, string>();
   const api: PersonalDesktopApi = {
     listProjects: async () => structuredClone(inventory()),
-    listNamedProjects: async () =>
+    listNamedProjects: async (options) =>
       structuredClone(
-        [...projects.values()].filter((p) => !p.meta.deletedAt).map(named)
+        [...projects.values()]
+          .filter((p) => !p.meta.deletedAt)
+          .map((p) =>
+            options?.catalogOnly
+              ? {
+                  id: p.meta.projectId,
+                  name: p.meta.name,
+                  namedProject: p.meta,
+                  path: null,
+                  eventCount: 0,
+                  threads: []
+                }
+              : named(p)
+          )
       ),
     listLocalFolders: async () => [],
     listProjectMetadata: async () => [],
@@ -426,11 +448,15 @@ export function createProjectManagementValidationApi() {
       }
     ],
     createProject: async ({ name, requestId }) => {
-      if (requestId && requests.has(requestId))
-        return { projectId: requests.get(requestId)! };
+      const requestedId = requestId ? requests.get(requestId) : undefined;
+      if (requestedId)
+        return {
+          projectId: requestedId,
+          project: projects.get(requestedId)!.meta
+        };
       const p = add(name);
       if (requestId) requests.set(requestId, p.meta.projectId);
-      return { projectId: p.meta.projectId };
+      return { projectId: p.meta.projectId, project: p.meta };
     },
     manageProject: async (input) => {
       const p = check(projects.get(input.projectId), input.expectedVersion);
@@ -440,6 +466,11 @@ export function createProjectManagementValidationApi() {
           explanations: input.sessionIds.map((sessionId) =>
             explain(p, sessionId)
           )
+        });
+      if (input.action === "list_exclusions")
+        return personalProjectCommandResultSchema.parse({
+          project: p.meta,
+          excludedSessionIds: [...p.exclusions.keys()]
         });
       if (input.action === "explain_session")
         return personalProjectCommandResultSchema.parse({

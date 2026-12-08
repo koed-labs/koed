@@ -13,7 +13,10 @@ import {
   classifyPersonalInventory,
   repositoryScopeId
 } from "@koed-labs/shared/personal-desktop";
-import type { PersonalFolderObservation } from "@koed-labs/shared";
+import type {
+  PersonalFolderObservation,
+  PersonalNamedProject
+} from "@koed-labs/shared";
 import {
   mergeProjectSources,
   type DesktopProject,
@@ -37,6 +40,18 @@ export type PersonalMemoryDetail = {
   thread: PersonalDesktopProjectThread;
 };
 
+type CachedPersonalMemoryDetail = PersonalMemoryDetail & {
+  loadedThread?: PersonalDesktopProjectThread;
+};
+
+type LoadProjectsOptions = {
+  silent?: boolean;
+  revalidateThread?: Pick<
+    PersonalDesktopProjectThread,
+    "id" | "projectId"
+  > | null;
+};
+
 export type PersonalMemorySnapshot = {
   inventory: ReturnType<typeof partitionPersonalInventory<DesktopProject>> & {
     localCheckouts: DesktopProjectMetadata[];
@@ -47,6 +62,8 @@ export type PersonalMemorySnapshot = {
   error: string | null;
   inventoryPhase: "empty" | "preview" | "full";
   loading: boolean;
+  // True while the latest inventory read, silent or not, hasn't finished.
+  reading?: boolean;
   projectOrder: string[];
   projectsById: ReadonlyMap<string, DesktopProject>;
   revision: number;
@@ -58,6 +75,26 @@ export type PersonalMemoryListener = () => void;
 export const personalMemoryThreadKey = (
   thread: Pick<PersonalDesktopProjectThread, "projectId" | "id">
 ): string => `${thread.projectId}:${thread.id}`;
+
+/**
+ * Change notices name a Conversation by its captured source: the capture
+ * project (often the working folder) and the AI Client's thread ID. Inventory
+ * may group that Conversation under a Git Anchor, Folder, or named Project, so
+ * match the source thread against every place the capture project can appear.
+ */
+const changeNamesThread = (
+  thread: PersonalDesktopProjectThread,
+  projectId: string,
+  threadId: string
+): boolean =>
+  Boolean(thread.sourceThreadId) &&
+  thread.sourceThreadId === threadId &&
+  [
+    thread.sourceProject?.id,
+    thread.sourceProject?.path,
+    thread.projectPath,
+    thread.capturedCwd
+  ].includes(projectId);
 
 const emptySnapshot = (): PersonalMemorySnapshot => ({
   inventory: {
@@ -84,8 +121,9 @@ const eventCursor = (event: PersonalDesktopConversationEvent) => ({
 
 export class PersonalMemoryStore {
   readonly #api: PersonalDesktopApi;
-  readonly #cache = new Map<string, PersonalMemoryDetail>();
+  readonly #cache = new Map<string, CachedPersonalMemoryDetail>();
   readonly #detailPageLoadKeys = new Set<string>();
+  readonly #detailRevalidationKeys = new Set<string>();
   readonly #detailRefreshEventIds = new Map<string, Set<string>>();
   readonly #detailRefreshRetryAttempts = new Map<string, number>();
   readonly #detailRefreshRetryTimers = new Map<
@@ -127,11 +165,7 @@ export class PersonalMemoryStore {
           eventIds.add(id);
           this.#detailRefreshEventIds.set(key, eventIds);
           for (const thread of this.#snapshot.threadsByKey.values()) {
-            if (
-              thread.sourceThreadId &&
-              thread.sourceProject?.id === projectId &&
-              thread.sourceThreadId === threadId
-            ) {
+            if (changeNamesThread(thread, projectId, threadId)) {
               const namedKey = personalMemoryThreadKey(thread);
               const pending =
                 this.#detailRefreshEventIds.get(namedKey) ?? new Set<string>();
@@ -153,6 +187,7 @@ export class PersonalMemoryStore {
       this.#subscriptionGeneration++;
       this.#projectRequest++;
       this.#projectRefreshPending = false;
+      this.#detailRevalidationKeys.clear();
       this.#detailRefreshEventIds.clear();
       for (const timer of this.#detailRefreshRetryTimers.values())
         clearTimeout(timer);
@@ -171,6 +206,71 @@ export class PersonalMemoryStore {
   refreshFromDurableEvent = (): void => {
     this.#projectRefreshPending = true;
     this.#scheduleLiveRefresh();
+  };
+
+  addCreatedProject = (namedProject: PersonalNamedProject): void => {
+    const snapshot = this.#snapshot;
+    if (!snapshot.projectsById.has(namedProject.projectId)) {
+      const project = mergeProjectSources(
+        [
+          {
+            id: namedProject.projectId,
+            name: namedProject.name,
+            namedProject,
+            path: null,
+            threads: [],
+            eventCount: 0
+          }
+        ],
+        []
+      )[0]!;
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.set(project.id, project);
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: [...snapshot.inventory.projects, project]
+        },
+        projectsById,
+        projectOrder: [...snapshot.projectOrder, project.id],
+        revision: snapshot.revision + 1
+      });
+    }
+    // A read started before creation can omit this Project. Supersede it
+    // without making Project settings wait for the replacement inventory.
+    void this.loadProjects({ silent: true });
+  };
+
+  removeDeletedProject = (
+    projectId: string
+  ): Promise<PersonalMemorySnapshot> => {
+    const snapshot = this.#snapshot;
+    if (snapshot.projectsById.get(projectId)?.namedProject) {
+      const projectsById = new Map(snapshot.projectsById);
+      projectsById.delete(projectId);
+      const threadsByKey = new Map(snapshot.threadsByKey);
+      for (const [key, thread] of threadsByKey) {
+        if (thread.projectId !== projectId) continue;
+        threadsByKey.delete(key);
+        this.#cache.delete(key);
+      }
+      this.#replace({
+        ...snapshot,
+        inventory: {
+          ...snapshot.inventory,
+          projects: snapshot.inventory.projects.filter(
+            ({ id }) => id !== projectId
+          )
+        },
+        projectsById,
+        projectOrder: snapshot.projectOrder.filter((id) => id !== projectId),
+        threadsByKey,
+        revision: snapshot.revision + 1
+      });
+    }
+    // Supersede inventory reads that may still include the deleted Project.
+    return this.loadProjects({ silent: true });
   };
 
   upsertThread = (thread: PersonalDesktopProjectThread): void => {
@@ -215,11 +315,21 @@ export class PersonalMemoryStore {
     return entry;
   }
 
-  async loadProjects({ silent = false } = {}): Promise<PersonalMemorySnapshot> {
-    const request = ++this.#projectRequest;
-    if (!silent) {
-      this.#replace({ ...this.#snapshot, loading: true, error: null });
+  async loadProjects({
+    silent = false,
+    revalidateThread
+  }: LoadProjectsOptions = {}): Promise<PersonalMemorySnapshot> {
+    if (revalidateThread) {
+      this.#detailRevalidationKeys.add(
+        personalMemoryThreadKey(revalidateThread)
+      );
     }
+    const request = ++this.#projectRequest;
+    this.#replace({
+      ...this.#snapshot,
+      reading: true,
+      ...(silent ? {} : { loading: true, error: null })
+    });
     let complete = false;
     let preview: PersonalDesktopProject[] | undefined;
     let details: {
@@ -270,12 +380,16 @@ export class PersonalMemoryStore {
         inventoryPhase:
           phase === "preview" && !graphProjects.length ? "empty" : phase,
         loading: phase === "preview",
+        reading: phase === "preview",
         projectOrder: projects.map(({ id }) => id),
         projectsById,
         revision: this.#snapshot.revision + 1,
         threadsByKey
       });
       this.#prune();
+      if (phase === "full" && this.#detailRevalidationKeys.size) {
+        this.#scheduleLiveRefresh();
+      }
     };
     let firstProjects: Promise<void> | undefined;
     try {
@@ -370,6 +484,7 @@ export class PersonalMemoryStore {
       this.#replace({
         ...this.#snapshot,
         loading: false,
+        reading: false,
         error: cause instanceof Error ? cause.message : String(cause)
       });
       return this.#snapshot;
@@ -411,6 +526,7 @@ export class PersonalMemoryStore {
           this.#projectRefreshPending = false;
           await this.loadProjects({ silent: true });
         }
+        await this.#revalidateCachedDetails();
         await this.#refreshChangedDetails();
       } while (this.#liveRefreshAgain);
     } finally {
@@ -445,9 +561,17 @@ export class PersonalMemoryStore {
     this.#detailRefreshEventIds.set(key, pending);
   }
 
+  revalidateSelected(thread: PersonalDesktopProjectThread): void {
+    const key = personalMemoryThreadKey(thread);
+    if (this.#cache.has(key)) {
+      this.#detailRevalidationKeys.add(key);
+      this.#scheduleLiveRefresh();
+    }
+  }
+
   async loadInitial(
     thread: PersonalDesktopProjectThread,
-    { refresh = false }: { refresh?: boolean } = {}
+    { refresh = false, revalidate = false } = {}
   ): Promise<PersonalMemoryDetail> {
     const key = personalMemoryThreadKey(thread);
     const existing = this.#cache.get(key);
@@ -455,6 +579,7 @@ export class PersonalMemoryStore {
     if (existing) existing.thread = thread;
     if (
       !refresh &&
+      !revalidate &&
       existing?.status === "ready" &&
       now - existing.loadedAt < personalMemoryCacheRetentionMs
     ) {
@@ -463,7 +588,7 @@ export class PersonalMemoryStore {
     }
     if (existing?.status === "loading") return existing;
 
-    const entry: PersonalMemoryDetail = existing ?? {
+    const entry: CachedPersonalMemoryDetail = existing ?? {
       events: [],
       error: null,
       hasOlder: false,
@@ -478,6 +603,10 @@ export class PersonalMemoryStore {
     entry.lastAccessedAt = now;
     this.#cache.set(key, entry);
     this.#emit();
+    const previous = entry.loadedThread;
+    const expectedVisibleCount =
+      entry.events.length +
+      Math.max(0, thread.eventCount - (previous?.eventCount ?? 0));
     try {
       const events = await this.#api.loadEventPage({
         projectId: thread.projectId,
@@ -497,26 +626,63 @@ export class PersonalMemoryStore {
               sessionId: thread.sessionId!
             }
           : {}),
-        limit: PERSONAL_DESKTOP_INITIAL_EVENT_LIMIT
+        limit:
+          revalidate &&
+          previous &&
+          expectedVisibleCount > PERSONAL_DESKTOP_INITIAL_EVENT_LIMIT
+            ? PERSONAL_DESKTOP_OLDER_EVENT_LIMIT
+            : PERSONAL_DESKTOP_INITIAL_EVENT_LIMIT
       });
       if (this.#cache.get(key) !== entry) return entry;
+      // An inventory refresh cannot tell us which older events changed.
+      // Resume pagination from the new page instead of keeping unverified rows.
       entry.events = mergeConversationEvents(
         refresh ? entry.events : [],
         events
       );
       entry.hasOlder = entry.events.length < thread.eventCount;
       entry.loadedAt = Date.now();
+      entry.loadedThread = thread;
       entry.status = "ready";
       entry.error = null;
     } catch (cause) {
       if (this.#cache.get(key) !== entry) return entry;
-      entry.status = "error";
-      entry.error = cause instanceof Error ? cause.message : String(cause);
+      if (revalidate && previous) entry.status = "ready";
+      else {
+        entry.status = "error";
+        entry.error = cause instanceof Error ? cause.message : String(cause);
+      }
     }
     this.#prune(new Set([key]));
     this.#emit();
-    if (this.#detailRefreshEventIds.has(key)) this.#scheduleLiveRefresh();
+    if (
+      this.#detailRevalidationKeys.has(key) ||
+      this.#detailRefreshEventIds.has(key)
+    )
+      this.#scheduleLiveRefresh();
     return entry;
+  }
+
+  async #revalidateCachedDetails(): Promise<void> {
+    for (const key of [...this.#detailRevalidationKeys]) {
+      if (this.#snapshot.reading || this.#snapshot.inventoryPhase !== "full")
+        return;
+      const entry = this.#cache.get(key);
+      if (entry?.status === "loading") continue;
+      this.#detailRevalidationKeys.delete(key);
+      const thread = this.#snapshot.threadsByKey.get(key);
+      if (!entry || !thread) continue;
+      const previous = entry.loadedThread;
+      if (
+        previous?.eventCount === thread.eventCount &&
+        previous.latestAt === thread.latestAt &&
+        previous.invalidatedCount === thread.invalidatedCount &&
+        previous.historicalEvidenceRevision ===
+          thread.historicalEvidenceRevision
+      )
+        continue;
+      await this.loadInitial(thread, { revalidate: true });
+    }
   }
 
   async #refreshChangedDetails(): Promise<void> {
@@ -650,7 +816,11 @@ export class PersonalMemoryStore {
       this.#detailPageLoadKeys.delete(key);
     }
     this.#emit();
-    if (this.#detailRefreshEventIds.has(key)) this.#scheduleLiveRefresh();
+    if (
+      this.#detailRevalidationKeys.has(key) ||
+      this.#detailRefreshEventIds.has(key)
+    )
+      this.#scheduleLiveRefresh();
     return entry;
   }
 

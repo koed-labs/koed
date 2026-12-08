@@ -34,7 +34,7 @@
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 32px;
-  min-height: 136px;
+  min-height: 117px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -45,45 +45,79 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  /* Clears the 5px attention ring around the keycap with room to spare. */
+  gap: 14px;
   font-size: 13px;
 }
-.v1-home-keycaps strong span {
-  font-weight: 400;
-  color: var(--v1-muted);
-}
+/* Drawn like a Kin: a soft cube lit from above, with a dark outline and
+   a dithered grain. The ledge along the bottom is the cube's front face, so
+   the logo sits centred on the top face above it. */
 .v1-home-keycap {
-  width: 64px;
-  height: 48px;
+  --cap: var(--v1-surface);
+  --ledge: 7px;
+  position: relative;
+  width: 60px;
+  height: 54px;
+  box-sizing: border-box;
   display: grid;
   place-items: center;
-  border-radius: 12px;
+  padding: 0 0 var(--ledge);
+  border: 0;
+  border-radius: 16px;
+  cursor: pointer;
   color: #fff;
-  background: var(--v1-surface);
-  box-shadow: inset 0 -6px 0 rgb(0 0 0 / 0.3);
+  background:
+    repeating-conic-gradient(rgb(0 0 0 / 0.16) 0 25%, transparent 0 50%) 0 0 /
+      2px 2px,
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--cap), #fff 22%),
+      var(--cap) 55%,
+      color-mix(in srgb, var(--cap), #000 12%)
+    );
+  box-shadow:
+    inset 0 calc(-1 * var(--ledge)) 0 color-mix(in srgb, var(--cap), #000 38%),
+    inset 0 2px 0 rgb(255 255 255 / 0.22),
+    0 0 0 2px rgb(0 0 0 / 0.7);
+  image-rendering: pixelated;
 }
 .v1-home-keycap svg {
   width: 24px;
   height: 24px;
   fill: currentColor;
+  filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.35));
 }
 .v1-home-keycap[data-client="codex"] {
-  background: #2f8f6b;
+  --cap: var(--v1-client-codex);
 }
 .v1-home-keycap[data-client="claude"] {
-  background: #d97757;
+  --cap: var(--v1-client-claude);
 }
 .v1-home-keycap[data-client="pi"] {
-  background: #4b4fa8;
+  --cap: var(--v1-client-pi);
+}
+.v1-home-keycap[data-client="antigravity"] {
+  --cap: var(--v1-client-antigravity);
 }
 .v1-home-keycaps li[data-state="detected"] .v1-home-keycap,
 .v1-home-keycaps li[data-state="unsure"] .v1-home-keycap {
   opacity: 0.45;
 }
-.v1-home-keycaps li[data-state="attention"] .v1-home-keycap {
+.v1-home-keycap:hover {
+  filter: brightness(1.12);
+}
+.v1-home-keycap:focus-visible,
+.v1-home-history-chip:focus-visible {
+  outline: 2px solid var(--v1-fg2);
+  outline-offset: 5px;
+}
+.v1-home-keycaps li[data-state="attention"] .v1-home-keycap,
+.v1-home-keycaps li[data-model-problem] .v1-home-keycap {
   box-shadow:
-    inset 0 -6px 0 rgb(0 0 0 / 0.3),
-    0 0 0 3px var(--v1-heat-3);
+    inset 0 calc(-1 * var(--ledge)) 0 color-mix(in srgb, var(--cap), #000 38%),
+    inset 0 2px 0 rgb(255 255 255 / 0.22),
+    0 0 0 2px rgb(0 0 0 / 0.7),
+    0 0 0 5px var(--v1-heat-3);
 }
 .v1-home-pill {
   padding: 3px 10px;
@@ -92,17 +126,21 @@
   color: var(--v1-muted);
   background: var(--v1-surface);
 }
-/* Connected and done carry a green dot, not a green fill, so they don't
-   blur into the Codex keycap's own green. */
-.v1-home-keycaps li[data-state="connected"] .v1-home-pill:not([data-lifecycle]),
-.v1-home-keycaps li .v1-home-pill[data-lifecycle="completed"] {
+/* Live capture has priority over history: the same green as Connected. */
+.v1-home-history-chip[data-live] {
+  color: var(--v1-heat-2);
+  background: color-mix(in srgb, var(--v1-heat-2) 14%, transparent);
+}
+/* Keep the Connected marker distinct from the Codex keycap's green. */
+.v1-home-keycaps
+  li[data-state="connected"]:not([data-model-problem])
+  .v1-home-pill {
   color: var(--v1-fg2);
   background: var(--v1-surface);
 }
 .v1-home-keycaps
-  li[data-state="connected"]
-  .v1-home-pill:not([data-lifecycle])::before,
-.v1-home-keycaps li .v1-home-pill[data-lifecycle="completed"]::before {
+  li[data-state="connected"]:not([data-model-problem])
+  .v1-home-pill::before {
   content: "";
   display: inline-block;
   width: 6px;
@@ -112,7 +150,8 @@
   vertical-align: 1px;
   background: var(--v1-heat-2);
 }
-.v1-home-keycaps li[data-state="attention"] .v1-home-pill {
+.v1-home-keycaps li[data-state="attention"] .v1-home-pill,
+.v1-home-keycaps li[data-model-problem] .v1-home-pill {
   color: var(--v1-heat-3);
   background: color-mix(in srgb, var(--v1-heat-3) 14%, transparent);
 }
@@ -399,6 +438,70 @@
   width: 100%;
   margin-bottom: auto;
 }
+.v1-home-top-progress {
+  position: relative;
+  z-index: 5;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto;
+  text-align: center;
+}
+/* A turning spinner marks the import as live and the chip as something
+   to hover for detail. */
+.v1-home-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px 5px 9px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.v1-home-history-chip svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  animation-duration: 1.35s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .v1-home-history-chip svg {
+    animation: none;
+  }
+}
+.v1-home-history-detail {
+  position: absolute;
+  inset: 100% auto auto 50%;
+  transform: translateX(-50%);
+  width: min(350px, 80vw);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--v1-surface);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.2);
+}
+.v1-home-history-live {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--v1-heat-2);
+}
+.v1-home-history-detail ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--v1-muted);
+}
+/* Open downward to keep the AI Client keycaps accessible. */
+.v1-home-top-progress .v1-home-skip-help [role="tooltip"] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.v1-home-top-progress .v1-home-progress {
+  margin-top: 0;
+}
+/* The processed line reads above the bar. */
+.v1-home-top-progress .v1-home-progress-track {
+  order: 1;
+}
 .v1-home-caption[data-wide] {
   width: min(600px, 100%);
 }
@@ -461,11 +564,6 @@
   height: 18px;
   margin: -9px 0 0 -9px;
   filter: drop-shadow(0 0 6px rgb(255 209 102 / 0.55));
-}
-.v1-home-coin svg {
-  display: block;
-  width: 100%;
-  height: 100%;
 }
 .v1-home-progress {
   display: grid;
@@ -531,24 +629,12 @@
   background-size: 17px 100%;
   animation: v1-home-indeterminate 0.8s linear infinite;
 }
-.v1-home-keycaps small {
-  font-size: 11px;
-  color: var(--v1-faint);
-}
 .v1-home-pill {
   white-space: nowrap;
 }
-.v1-home-keycaps li .v1-home-pill[data-lifecycle] {
-  color: var(--v1-muted);
-  background: var(--v1-surface);
-}
-.v1-home-keycaps li .v1-home-pill[data-lifecycle="running"] {
-  color: var(--v1-accent-text);
-  background: color-mix(in srgb, var(--v1-accent) 16%, transparent);
-}
-.v1-home-keycaps li .v1-home-pill[data-stuck] {
-  color: var(--v1-heat-3);
-  background: color-mix(in srgb, var(--v1-heat-3) 14%, transparent);
+.v1-home-pill:focus-visible {
+  outline: 2px solid var(--v1-heat-3);
+  outline-offset: 2px;
 }
 .v1-home-warnings {
   position: absolute;
@@ -612,19 +698,6 @@ button.v1-home-pill[data-repair] {
 }
 button.v1-home-pill[data-repair]:hover {
   background: color-mix(in srgb, var(--v1-heat-3) 24%, transparent);
-}
-.v1-home-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: var(--v1-accent-text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.v1-home-link[data-repair] {
-  color: var(--v1-heat-3);
 }
 .v1-home-actions {
   position: relative;
@@ -707,11 +780,13 @@ button.v1-home-pill[data-repair]:hover {
   position: absolute;
   left: var(--coin-x);
   bottom: var(--coin-y);
+  /* A lying coin's footprint; kin-engine draws it lying (the vector
+     fallback flattens itself). */
   width: 20px;
-  height: 20px;
-  /* Coins further back in the band lie slightly smaller and dimmer. */
-  transform: translateX(-50%) scale(calc(1 - 0.14 * var(--coin-depth, 0)))
-    scaleY(0.6);
+  height: 12px;
+  /* Coins keep one size, on the floor or in the hand; those further back
+     in the band lie slightly dimmer. */
+  transform: translateX(-50%);
   opacity: calc(1 - 0.25 * var(--coin-depth, 0));
   transform-origin: 50% 100%;
   cursor: grab;
@@ -722,26 +797,35 @@ button.v1-home-pill[data-repair]:hover {
     transform 160ms ease,
     left 220ms ease;
 }
-.v1-home-floor-coin > svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
 .v1-home-floor-coin[data-motion="rest"]:hover,
 .v1-home-floor-coin:focus-visible {
-  transform: translateX(-50%) translateY(-3px) scaleY(1);
+  transform: translateX(-50%) translateY(-3px);
+}
+/* Only painted artwork extends the standing coin's floor button. */
+.v1-home-floor-coin[data-motion="rest"] > .v1-coin-canvas[data-hover="show"] {
+  clip-path: var(--coin-hit-shape, inset(50%));
+  pointer-events: auto;
+}
+.v1-home-floor-coin[data-motion="rest"]
+  > .v1-coin-vector[data-hover="show"]
+  > svg
+  > :is(circle, ellipse, path, rect) {
+  pointer-events: visiblePainted;
 }
 /* Held or thrown, the coin stands up; in the air it tumbles end over end. */
 .v1-home-floor-coin:not([data-motion="rest"]) {
+  height: 20px;
   transform: translateX(-50%);
   transform-origin: 50% 50%;
   opacity: 1;
   cursor: grabbing;
   transition: none;
 }
-.v1-home-floor-coin[data-motion="flying"] > svg {
-  transform: rotate(calc(var(--coin-angle, 0deg) * 0.25))
-    scaleY(cos(var(--coin-angle, 0deg)));
+/* kin-engine draws the canvas coin's tumble itself; the flat vector coin
+   fakes it by squashing. */
+.v1-home-floor-coin[data-motion="flying"] > .v1-coin-vector > svg {
+  rotate: calc(var(--coin-angle, 0deg) * 0.25);
+  scale: 1 cos(var(--coin-angle, 0deg));
 }
 .v1-home-floor-coin:not([data-motion="rest"]) .v1-home-floor-tip {
   display: none;
@@ -860,6 +944,11 @@ button.v1-home-pill[data-repair]:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.v1-home-floor-ago {
+  flex: none;
+  color: var(--v1-muted);
+  font-variant-numeric: tabular-nums;
 }
 .v1-home-floor-coin:hover .v1-home-floor-title[style*="--marquee"],
 .v1-home-floor-coin:focus-visible .v1-home-floor-title[style*="--marquee"] {

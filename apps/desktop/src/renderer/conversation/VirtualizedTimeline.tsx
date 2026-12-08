@@ -22,6 +22,7 @@ export type VirtualizedTimelineHandle = {
    */
   retryOlder: () => boolean;
   scrollToEnd: () => void;
+  scrollToLatest: () => void;
 };
 
 export type TimelineItem = {
@@ -43,13 +44,16 @@ const olderPrefetchScreens = 1;
 export function VirtualizedTimeline<T extends TimelineItem>({
   ariaLabel,
   className,
+  listHeaderClassName,
   controllerRef,
   estimatedItemHeight = 156,
   events,
   hasOlderEvents,
-  olderPageKey = events[0]?.id,
+  newestFirst = false,
+  olderPageKey = (newestFirst ? events.at(-1) : events[0])?.id,
   hasNewerEvents = false,
   onAtEndChange,
+  onAtLatestChange = onAtEndChange,
   onLoadOlder,
   onLoadingOlderChange,
   onLoadNewer,
@@ -60,14 +64,17 @@ export function VirtualizedTimeline<T extends TimelineItem>({
 }: {
   ariaLabel?: string;
   className?: string;
+  listHeaderClassName?: string;
   controllerRef?: Ref<VirtualizedTimelineHandle>;
   estimatedItemHeight?: number;
   events: T[];
   hasOlderEvents: boolean;
+  newestFirst?: boolean;
   /** Source-page cursor, when visible rows group or omit source events. */
   olderPageKey?: string;
   hasNewerEvents?: boolean;
   onAtEndChange?: (atEnd: boolean) => void;
+  onAtLatestChange?: (atLatest: boolean) => void;
   onLoadOlder: () => Promise<void> | void;
   onLoadingOlderChange?: (loading: boolean) => void;
   onLoadNewer?: () => Promise<void> | void;
@@ -80,20 +87,20 @@ export function VirtualizedTimeline<T extends TimelineItem>({
   const olderRequestedBoundaryRef = useRef<string | null>(null);
   const loadGenerationRef = useRef(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const isPinnedToEndRef = useRef(true);
+  const isPinnedToLatestRef = useRef(true);
   const olderLoadInFlightRef = useRef(false);
   const newerLoadInFlightRef = useRef(false);
   const previousEventCountRef = useRef(events.length);
   const latestRenderedEventIdRef = useRef<string | null>(null);
   const scrollToEndFrameRefs = useRef<number[]>([]);
-  const lastReportedAtEndRef = useRef<boolean | null>(null);
+  const lastReportedAtLatestRef = useRef<boolean | null>(null);
   const callbackRef = useRef({
-    onAtEndChange,
+    onAtLatestChange,
     onLoadingOlderChange,
     onVisibleRangeChange
   });
   callbackRef.current = {
-    onAtEndChange,
+    onAtLatestChange,
     onLoadingOlderChange,
     onVisibleRangeChange
   };
@@ -110,10 +117,10 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     onPageLoadError
   };
 
-  const reportAtEnd = useCallback((atEnd: boolean) => {
-    if (lastReportedAtEndRef.current === atEnd) return;
-    lastReportedAtEndRef.current = atEnd;
-    callbackRef.current.onAtEndChange?.(atEnd);
+  const reportAtLatest = useCallback((atLatest: boolean) => {
+    if (lastReportedAtLatestRef.current === atLatest) return;
+    lastReportedAtLatestRef.current = atLatest;
+    callbackRef.current.onAtLatestChange?.(atLatest);
   }, []);
 
   const renderItem = useCallback(
@@ -121,8 +128,14 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     [renderEvent]
   );
   const listHeader = useMemo(
-    () => <div aria-hidden="true" style={{ height: 16 }} />,
-    []
+    () => (
+      <div
+        aria-hidden="true"
+        className={listHeaderClassName}
+        style={{ height: 16 }}
+      />
+    ),
+    [listHeaderClassName]
   );
   const listFooter = useMemo(
     () => <div aria-hidden="true" style={{ height: 16 }} />,
@@ -136,11 +149,15 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     scrollToEndFrameRefs.current = [];
   }, []);
 
-  const scrollToEndAfterLayout = useCallback(() => {
+  const scrollToLatest = useCallback(() => {
     cancelScrollToEndFrames();
-    isPinnedToEndRef.current = true;
+    isPinnedToLatestRef.current = true;
     const run = (remainingFrames: number) => {
-      void listRef.current?.scrollToEnd?.({ animated: false });
+      if (newestFirst) {
+        void listRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+      } else {
+        void listRef.current?.scrollToEnd?.({ animated: false });
+      }
       if (remainingFrames <= 0) {
         scrollToEndFrameRefs.current = [];
         return;
@@ -152,7 +169,7 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     };
     const frame = window.requestAnimationFrame(() => run(2));
     scrollToEndFrameRefs.current = [frame];
-  }, [cancelScrollToEndFrames]);
+  }, [cancelScrollToEndFrames, newestFirst]);
 
   useEffect(() => {
     olderRequestedBoundaryRef.current = null;
@@ -162,42 +179,37 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     newerLoadInFlightRef.current = false;
     previousEventCountRef.current = 0;
     latestRenderedEventIdRef.current = null;
-    lastReportedAtEndRef.current = null;
+    lastReportedAtLatestRef.current = null;
     callbackRef.current.onVisibleRangeChange?.(null);
-    scrollToEndAfterLayout();
+    scrollToLatest();
     return () => {
       loadGenerationRef.current += 1;
       cancelScrollToEndFrames();
     };
-  }, [cancelScrollToEndFrames, scrollToEndAfterLayout, threadKey]);
+  }, [cancelScrollToEndFrames, scrollToLatest, threadKey]);
 
   useEffect(() => {
     callbackRef.current.onLoadingOlderChange?.(loadingOlder);
   }, [loadingOlder]);
 
   useEffect(() => {
-    const latestEvent = events.at(-1);
+    const latestEvent = newestFirst ? events[0] : events.at(-1);
     if (
       latestEvent?.id &&
       latestEvent.id !== latestRenderedEventIdRef.current
     ) {
       latestRenderedEventIdRef.current = latestEvent.id;
-      if (isPinnedToEndRef.current) {
-        const frame = window.requestAnimationFrame(() => {
-          void listRef.current?.scrollToEnd?.({ animated: false });
-        });
-        return () => window.cancelAnimationFrame(frame);
-      }
+      if (isPinnedToLatestRef.current) scrollToLatest();
     }
-  }, [events]);
+  }, [events, newestFirst, scrollToLatest]);
 
   useEffect(() => {
     const previousEventCount = previousEventCountRef.current;
     previousEventCountRef.current = events.length;
     if (previousEventCount === 0 && events.length > 0) {
-      scrollToEndAfterLayout();
+      scrollToLatest();
     }
-  }, [events, scrollToEndAfterLayout]);
+  }, [events, scrollToLatest]);
 
   const handleViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: Array<ViewToken<T>> }) => {
@@ -221,7 +233,7 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     []
   );
 
-  const handleStartReached = useCallback(() => {
+  const requestOlder = useCallback(() => {
     const { hasOlderEvents, boundary, onLoadOlder, onPageLoadError } =
       olderPageRef.current;
     if (
@@ -259,41 +271,55 @@ export function VirtualizedTimeline<T extends TimelineItem>({
     if (!hasOlderEvents || !boundary) return false;
     if (!olderLoadInFlightRef.current) {
       olderRequestedBoundaryRef.current = null;
-      handleStartReached();
+      requestOlder();
     }
     return true;
-  }, [handleStartReached]);
+  }, [requestOlder]);
 
   useImperativeHandle(
     controllerRef,
-    () => ({ retryOlder, scrollToEnd: scrollToEndAfterLayout }),
-    [retryOlder, scrollToEndAfterLayout]
+    () => ({
+      retryOlder,
+      scrollToEnd: newestFirst
+        ? () => void listRef.current?.scrollToEnd({ animated: false })
+        : scrollToLatest,
+      scrollToLatest
+    }),
+    [newestFirst, retryOlder, scrollToLatest]
   );
 
   const handleScroll = useCallback(() => {
     const state = listRef.current?.getState?.();
     if (!state) return;
-    const nearStart = state.scroll <= state.scrollLength * olderPrefetchScreens;
-    if (!nearStart) olderRequestedBoundaryRef.current = null;
-    else handleStartReached();
-    isPinnedToEndRef.current = state.isAtEnd;
-    reportAtEnd(state.isAtEnd);
-  }, [handleStartReached, reportAtEnd]);
+    const nearOlder = newestFirst
+      ? state.contentLength - state.scroll - state.scrollLength <=
+        state.scrollLength * olderPrefetchScreens
+      : state.scroll <= state.scrollLength * olderPrefetchScreens;
+    if (!nearOlder) olderRequestedBoundaryRef.current = null;
+    else requestOlder();
+    const atLatest = newestFirst ? state.isAtStart : state.isAtEnd;
+    isPinnedToLatestRef.current = atLatest;
+    reportAtLatest(atLatest);
+  }, [requestOlder, newestFirst, reportAtLatest]);
 
   useEffect(() => {
     if (loadingOlder || !hasOlderEvents) return;
     const state = listRef.current?.getState?.();
-    // A prepend can finish inside the prefetch zone without another threshold
+    // An older page can finish inside the prefetch zone without another threshold
     // crossing. Continue only for a new boundary; an empty/failed page must not loop.
     if (
       state &&
-      state.scroll <= state.scrollLength * olderPrefetchScreens &&
-      (!state.isAtEnd || state.contentLength <= state.scrollLength + 1)
+      (newestFirst
+        ? state.contentLength - state.scroll - state.scrollLength <=
+            state.scrollLength * olderPrefetchScreens &&
+          (!state.isAtStart || state.contentLength <= state.scrollLength + 1)
+        : state.scroll <= state.scrollLength * olderPrefetchScreens &&
+          (!state.isAtEnd || state.contentLength <= state.scrollLength + 1))
     )
-      handleStartReached();
-  }, [olderPageKey, hasOlderEvents, loadingOlder, handleStartReached]);
+      requestOlder();
+  }, [olderPageKey, hasOlderEvents, loadingOlder, requestOlder, newestFirst]);
 
-  const handleEndReached = useCallback(() => {
+  const requestNewer = useCallback(() => {
     if (!hasNewerEvents || !onLoadNewer || newerLoadInFlightRef.current) {
       return;
     }
@@ -314,15 +340,15 @@ export function VirtualizedTimeline<T extends TimelineItem>({
       keyExtractor={(event) => event.id}
       renderItem={renderItem}
       estimatedItemSize={estimatedItemHeight}
-      initialScrollAtEnd
-      maintainScrollAtEnd
+      initialScrollAtEnd={!newestFirst}
+      maintainScrollAtEnd={!newestFirst}
       maintainScrollAtEndThreshold={0.1}
       maintainVisibleContentPosition={{ data: true, size: true }}
       onScroll={handleScroll}
-      onStartReached={handleStartReached}
-      onStartReachedThreshold={olderPrefetchScreens}
-      onEndReached={handleEndReached}
-      onEndReachedThreshold={0.25}
+      onStartReached={newestFirst ? requestNewer : requestOlder}
+      onStartReachedThreshold={newestFirst ? 0.25 : olderPrefetchScreens}
+      onEndReached={newestFirst ? requestOlder : requestNewer}
+      onEndReachedThreshold={newestFirst ? olderPrefetchScreens : 0.25}
       onViewableItemsChanged={handleViewableItemsChanged}
       viewabilityConfig={{ itemVisiblePercentThreshold: 1 }}
       className={className}
