@@ -36653,7 +36653,7 @@ describeDb("memory repository visibility", () => {
     ).rejects.toThrow("Memory node not found or not visible");
   });
 
-  it("leases Curated Memory review once and commits only the reviewed source revision", async () => {
+  it("leases Curated Memory review once and commits only the reviewed Codex source revision", async () => {
     const owner = await repo.createUser({
       email: `curated-review-lease-${randomUUID()}@example.com`
     });
@@ -36679,9 +36679,11 @@ describeDb("memory repository visibility", () => {
             sourceEventType: "user_message",
             rawJson: {
               type: "event_msg",
-              payload: { content: "Window seats are my strong preference." }
+              payload: {
+                type: "user_message",
+                message: "Window seats are my strong preference."
+              }
             },
-            rawText: "Window seats are my strong preference.",
             sourceHash,
             idempotencyKey: `curated-review-item-${randomUUID()}`,
             metadata: { transcriptType: "user_message" }
@@ -36689,12 +36691,23 @@ describeDb("memory repository visibility", () => {
         ]
       }
     );
+    const evidence = await repo.resolveCuratedMemoryProposalEvidence(
+      { userId: owner.id },
+      {
+        sessionId: session.id,
+        exactQuote: "Window seats are my strong preference."
+      }
+    );
+    expect(evidence).toEqual({
+      evidenceConversationItemIds: [item!.id],
+      evidenceMemoryEventIds: []
+    });
     const proposal = await repo.createCuratedMemoryProposal(
       { userId: owner.id },
       {
         proposedClaim: "window seat",
         proposedTopic: "Travel",
-        evidenceConversationItemIds: [item!.id]
+        ...evidence
       }
     );
 
@@ -36826,6 +36839,15 @@ describeDb("memory repository visibility", () => {
       createdByModel: "gpt-5.4-mini",
       createdByPromptVersion: "curated-memory-local-review-v1"
     });
+    const expanded = await repo.expandMemoryNode(processed.assertionId!, {
+      userId: owner.id
+    });
+    expect(expanded.sourceItems).toEqual([
+      expect.objectContaining({
+        sourceId: item!.id,
+        text: "Window seats are my strong preference."
+      })
+    ]);
   });
 
   it("rejects an accepted Curated Memory review after its evidence is deleted", async () => {

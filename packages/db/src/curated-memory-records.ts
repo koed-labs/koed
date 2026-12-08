@@ -1,4 +1,5 @@
 import { codexIdePromptUserText } from "@koed-labs/core";
+import { readCuratedConversationText } from "./curated-memory-conversation-text.js";
 import { CURATED_MEMORY_REVIEW_MAX_EVIDENCE } from "@koed-labs/shared";
 import {
   personalSourceSelectionSql,
@@ -320,42 +321,26 @@ export const createCuratedMemoryRecordMethods = ({
     );
     const matchingConversationItemIds: string[] = [];
     for (const row of conversationItems.rows) {
-      const encryptedColumns = Array.isArray(
-        row.metadata?.encryptedConversationItemColumns
-      )
-        ? row.metadata.encryptedConversationItemColumns.filter(
-            (column): column is string => typeof column === "string"
-          )
-        : [];
-      const decryptColumn = async (sourceColumn: "raw_json" | "raw_text") =>
-        (
-          await decryptAuthorizedEncryptedFieldPayloadWithClient(
-            pool,
-            actor,
-            requireEncryptionProvider(envelopeEncryptionProvider),
-            {
-              sourceTable: "conversation_items",
-              sourceId: row.id,
-              sourceColumn
-            }
-          )
-        )?.plaintext;
-      const rawMarker = recordValue(row.raw_json, null);
-      const rawJson =
-        encryptedColumns.includes("raw_json") ||
-        (rawMarker?.contentEncrypted === true &&
-          rawMarker.encryptedSourceTable === "conversation_items")
-          ? await decryptColumn("raw_json")
-          : row.raw_json;
-      const rawText = encryptedColumns.includes("raw_text")
-        ? await decryptColumn("raw_text")
-        : row.raw_text;
-      const rawRecord = recordValue(rawJson, null);
-      const payload = recordValue(rawRecord?.payload, rawRecord);
-      const text =
-        (typeof rawText === "string" && rawText.trim()) ||
-        (typeof payload?.content === "string" && payload.content.trim()) ||
-        "";
+      const text = await readCuratedConversationText(
+        {
+          rawText: row.raw_text,
+          rawJson: row.raw_json,
+          metadata: row.metadata
+        },
+        async (sourceColumn) =>
+          (
+            await decryptAuthorizedEncryptedFieldPayloadWithClient(
+              pool,
+              actor,
+              requireEncryptionProvider(envelopeEncryptionProvider),
+              {
+                sourceTable: "conversation_items",
+                sourceId: row.id,
+                sourceColumn
+              }
+            )
+          )?.plaintext
+      );
       if (!normalizedQuote || normalizeEvidenceText(text) === normalizedQuote) {
         matchingConversationItemIds.push(row.id);
       }
@@ -488,6 +473,7 @@ export const createCuratedMemoryRecordMethods = ({
     const conversationItems = await pool.query<{
       id: string;
       raw_text: string | null;
+      raw_json: unknown;
       metadata: Record<string, unknown> | null;
       source_hash: string;
       session_id: string | null;
@@ -496,7 +482,7 @@ export const createCuratedMemoryRecordMethods = ({
       source_order: number;
     }>(
       `
-        select ci.id, ci.raw_text, ci.metadata, ci.source_hash, ci.session_id,
+        select ci.id, ci.raw_text, ci.raw_json, ci.metadata, ci.source_hash, ci.session_id,
           coalesce(ci.event_time, ci.observed_at, ci.created_at) as occurred_at,
           ci.source_event_type,
           evidence.source_order::integer as source_order
@@ -548,29 +534,26 @@ export const createCuratedMemoryRecordMethods = ({
       order: number;
     }> = [];
     for (const row of conversationItems.rows) {
-      let text = row.raw_text?.trim() ?? "";
-      const encryptedColumns = Array.isArray(
-        row.metadata?.encryptedConversationItemColumns
-      )
-        ? row.metadata.encryptedConversationItemColumns
-        : [];
-      if (encryptedColumns.includes("raw_text")) {
-        const decrypted =
-          await decryptAuthorizedEncryptedFieldPayloadWithClient(
-            pool,
-            actor,
-            requireEncryptionProvider(envelopeEncryptionProvider),
-            {
-              sourceTable: "conversation_items",
-              sourceId: row.id,
-              sourceColumn: "raw_text"
-            }
-          );
-        text =
-          typeof decrypted?.plaintext === "string"
-            ? decrypted.plaintext.trim()
-            : "";
-      }
+      const text = await readCuratedConversationText(
+        {
+          rawText: row.raw_text,
+          rawJson: row.raw_json,
+          metadata: row.metadata
+        },
+        async (sourceColumn) =>
+          (
+            await decryptAuthorizedEncryptedFieldPayloadWithClient(
+              pool,
+              actor,
+              requireEncryptionProvider(envelopeEncryptionProvider),
+              {
+                sourceTable: "conversation_items",
+                sourceId: row.id,
+                sourceColumn
+              }
+            )
+          )?.plaintext
+      );
       if (text) {
         accepted.push({
           source: {
