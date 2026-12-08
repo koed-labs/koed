@@ -177,18 +177,13 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-primary-button"
-            disabled={
-              profileOpen || (!picker.canSave && !picker.canSetUpPrivateProfile)
-            }
+            disabled={profileOpen || !picker.canSubmit}
             onClick={() => {
-              if (picker.canSetUpPrivateProfile) {
-                picker.keepSelection();
-                setProfileOpen(true);
-                return;
-              }
-              void picker.save().then((saved) => {
-                if (saved) onContinue();
-              });
+              void picker
+                .save(() => setProfileOpen(true))
+                .then((saved) => {
+                  if (saved) onContinue();
+                });
             }}
           >
             {picker.saving ? "Saving…" : "Save and continue"} <Arrow />

@@ -11,12 +11,16 @@ export function MemoryModelSettings({
   writable,
   problems,
   onCheck,
+  onPrivateProfileRequired,
+  profileOpen,
   busy
 }: {
   picker: ReturnType<typeof useMemoryModel>;
   writable: boolean;
   problems: ReturnType<typeof savedMemoryModelProblems>;
   onCheck: (id: ClientId) => void;
+  onPrivateProfileRequired: () => void;
+  profileOpen: boolean;
   busy: boolean;
 }) {
   const [portal, setPortal] = useState<HTMLElement | null>(null);
@@ -55,15 +59,24 @@ export function MemoryModelSettings({
               <ProjectChoice
                 {...field}
                 portalContainer={portal}
-                disabled={picker.saving || !writable || !field.options.length}
+                disabled={
+                  picker.saving ||
+                  profileOpen ||
+                  !writable ||
+                  !field.options.length
+                }
               />
             </div>
           ))}
           <div className="memory-model-footer">
             <Button
               size="sm"
-              disabled={!picker.canSave || picker.unchanged}
-              onClick={() => void picker.save()}
+              disabled={
+                profileOpen ||
+                !picker.canSubmit ||
+                (picker.unchanged && !picker.canSetUpPrivateProfile)
+              }
+              onClick={() => void picker.save(onPrivateProfileRequired)}
             >
               {picker.saving ? "Saving…" : "Save Memory Model"}
             </Button>
@@ -117,7 +130,9 @@ export function MemoryModelSettings({
           </Button>
         </p>
       )}
-      {picker.settingsError && <p role="alert">{picker.settingsError}</p>}
+      {!profileOpen && picker.settingsError && (
+        <p role="alert">{picker.settingsError}</p>
+      )}
     </section>
   );
 }

@@ -208,7 +208,7 @@ export function useMemoryModel(
   const eligible =
     read?.instances.filter(
       (i) =>
-        statusFor(read, i.instanceId, undefined, onboarding).available &&
+        statusFor(read, i.instanceId, undefined, true).available &&
         modelsFor(i.instanceId).length
     ) ?? [];
   const instances = connectedProviders
@@ -293,7 +293,7 @@ export function useMemoryModel(
     (e) => e === choice?.reasoning_effort
   );
   const antigravityGroups =
-    onboarding && instance?.driverId === "antigravity"
+    instance?.driverId === "antigravity"
       ? antigravityModelGroups(models)
       : null;
   const group = antigravityGroups
@@ -304,104 +304,94 @@ export function useMemoryModel(
   const selectedReasoning = group?.[1].variants.find(
     (variant) => variant.model.id === model?.id
   )?.label;
-  const needsPrivateProfile = !!(
-    onboarding &&
-    read &&
-    instance?.driverId === "antigravity" &&
-    !statusFor(read, instance.instanceId).available
-  );
+  // The picker includes profile-setup candidates as well as ready instances.
+  const requiresPrivateProfile = (candidate: Instance) =>
+    !!read &&
+    candidate.driverId === "antigravity" &&
+    !statusFor(read, candidate.instanceId).available;
+  const needsPrivateProfile = !!instance && requiresPrivateProfile(instance);
   const execution = read && executionLimits(read);
   const edit = (next: Selection) => {
     setDraft(next);
     setSaved(false);
     setSaveError("");
   };
-  const fields = (
-    [
-      {
-        label: "AI Client",
-        value: instance?.instanceId ?? null,
-        placeholder: connectedProviders
-          ? "Choose a connected client"
-          : "Choose an AI Client",
-        options: instances.map((i) => ({
-          label: i.displayName,
-          value: i.instanceId
-        })),
-        onChange: (id: string) => {
-          const next = instances.find((i) => i.instanceId === id);
-          if (next)
-            edit(
-              startingSelection(
-                next,
-                connectedProviders ? undefined : choice?.reasoning_effort
-              )
-            );
-        }
-      },
-      {
-        label: "Model",
-        value: group?.[0] ?? model?.id ?? null,
-        placeholder:
-          connectedProviders && !instance
-            ? "Choose an AI Client first"
-            : "Choose a model",
-        options: antigravityGroups
-          ? [...antigravityGroups].map(([value, entry]) => ({
-              value,
-              label: entry.label
-            }))
-          : models.map((m) => ({
-              value: m.id,
-              label: connectedProviders
-                ? onboardingModelLabel(m)
-                : modelLabel(m)
-            })),
-        onChange: (id: string) => {
-          const variants = antigravityGroups?.get(id)?.variants;
-          const next = variants
-            ? (
-                variants.find(({ label }) => label === selectedReasoning) ??
-                variants[0]
-              )?.model
-            : models.find((m) => m.id === id);
-          if (instance && next)
-            edit(selectionFor(instance, next, choice?.reasoning_effort));
-        }
-      },
-      {
-        label: "Reasoning",
-        value: antigravityGroups ? (model?.id ?? null) : (effort ?? null),
-        placeholder:
-          connectedProviders && !model
-            ? "Choose a model first"
-            : "Choose reasoning",
-        options: antigravityGroups
-          ? (group?.[1].variants ?? []).map(({ model, label }) => ({
-              value: model.id,
-              label
-            }))
-          : (model?.reasoningEfforts ?? []).map((e) => ({
-              value: e,
-              label: reasoningLabel(e)
-            })),
-        onChange: (value: string) => {
-          if (antigravityGroups) {
-            const variant = group?.[1].variants.find(
-              ({ model }) => model.id === value
-            );
-            if (instance && variant)
-              edit(selectionFor(instance, variant.model));
-          } else if (choice) edit({ ...choice, reasoning_effort: value });
-        }
+  const fields = [
+    {
+      label: "AI Client",
+      value: instance?.instanceId ?? null,
+      placeholder: connectedProviders
+        ? "Choose a connected client"
+        : "Choose an AI Client",
+      options: instances.map((i) => ({
+        label: i.displayName,
+        value: i.instanceId
+      })),
+      onChange: (id: string) => {
+        const next = instances.find((i) => i.instanceId === id);
+        if (next)
+          edit(
+            startingSelection(
+              next,
+              connectedProviders ? undefined : choice?.reasoning_effort
+            )
+          );
       }
-    ] as const
-  ).filter(
-    ({ label }) =>
-      label !== "Reasoning" ||
-      onboarding ||
-      instance?.driverId !== "antigravity"
-  );
+    },
+    {
+      label: "Model",
+      value: group?.[0] ?? model?.id ?? null,
+      placeholder:
+        connectedProviders && !instance
+          ? "Choose an AI Client first"
+          : "Choose a model",
+      options: antigravityGroups
+        ? [...antigravityGroups].map(([value, entry]) => ({
+            value,
+            label: entry.label
+          }))
+        : models.map((m) => ({
+            value: m.id,
+            label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
+          })),
+      onChange: (id: string) => {
+        const variants = antigravityGroups?.get(id)?.variants;
+        const next = variants
+          ? (
+              variants.find(({ label }) => label === selectedReasoning) ??
+              variants[0]
+            )?.model
+          : models.find((m) => m.id === id);
+        if (instance && next)
+          edit(selectionFor(instance, next, choice?.reasoning_effort));
+      }
+    },
+    {
+      label: "Reasoning",
+      value: antigravityGroups ? (model?.id ?? null) : (effort ?? null),
+      placeholder:
+        connectedProviders && !model
+          ? "Choose a model first"
+          : "Choose reasoning",
+      options: antigravityGroups
+        ? (group?.[1].variants ?? []).map(({ model, label }) => ({
+            value: model.id,
+            label
+          }))
+        : (model?.reasoningEfforts ?? []).map((e) => ({
+            value: e,
+            label: reasoningLabel(e)
+          })),
+      onChange: (value: string) => {
+        if (antigravityGroups) {
+          const variant = group?.[1].variants.find(
+            ({ model }) => model.id === value
+          );
+          if (instance && variant) edit(selectionFor(instance, variant.model));
+        } else if (choice) edit({ ...choice, reasoning_effort: value });
+      }
+    }
+  ] as const;
   const canSubmit =
     !!(
       api?.setMemoryModel &&
@@ -412,7 +402,16 @@ export function useMemoryModel(
     ) &&
     !saving &&
     !refreshing;
-  const canSave = canSubmit && !needsPrivateProfile;
+  async function save(onPrivateProfileRequired: () => void) {
+    if (!canSubmit || !choice || !execution?.limits) return false;
+    if (needsPrivateProfile) {
+      setDraft(choice);
+      setSaveError("");
+      onPrivateProfileRequired();
+      return false;
+    }
+    return saveSelection(choice, execution.limits);
+  }
   async function finishPrivateProfile() {
     if (!api || choice?.provider !== "antigravity") return null;
     const { readModel } = await api.list();
@@ -465,14 +464,11 @@ export function useMemoryModel(
   return {
     fields,
     hasClients: !!instances.length,
-    canSave,
+    offersAntigravityProfileSetup: instances.some(requiresPrivateProfile),
+    canSubmit,
     canSetUpPrivateProfile: canSubmit && needsPrivateProfile,
-    keepSelection: () => setDraft(choice),
     finishPrivateProfile,
-    save: async () =>
-      canSave && choice && execution?.limits
-        ? saveSelection(choice, execution.limits)
-        : false,
+    save,
     saved,
     saving,
     refreshing,

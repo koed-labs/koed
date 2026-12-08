@@ -178,7 +178,10 @@ a reasoning level from the choices that Antigravity reports. Select
 through private profile setup. Copy the sign-in command and run it in your terminal.
 Paste the sign-in code from the browser into the terminal. Return to the
 dialog and select **Check Antigravity**. Koed saves your choice and continues
-when it finds the model in the private profile.
+when it finds the model in the private profile. In **Settings → AI models**,
+choose Antigravity, a model, and a reasoning level. Select **Save Memory Model**.
+If you need to sign in, Koed opens the same dialog and saves your choice after
+it checks the model.
 
 On Home, **Connect** turns on Capture straight away. If the Antigravity CLI
 needs a private profile or sign-in, Koed opens the same setup dialog. You can
@@ -204,10 +207,10 @@ uses file storage for sign-in and model requests, including on macOS. Credential
 hooks, and settings from your normal profile stay there. Capture and Recall
 from your normal profile stay connected. The private Memory Model is
 unavailable until Antigravity can report its signed-in model catalog. If the
-private profile is signed out, the onboarding picker can show models from the
-ordinary profile. The picker can also show these models before you set up the
-private profile. Koed confirms your choice against the private profile's own
-catalog before saving it.
+private profile is signed out, the Memory Model picker can show models from
+the ordinary profile. The picker can also show these models before you set up
+the private profile. Koed confirms your choice against the private profile's
+own catalog before saving it.
 
 Choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using

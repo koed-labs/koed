@@ -774,7 +774,7 @@ describe("V1Settings", () => {
   );
 
   it.each([true, false])(
-    "places the Antigravity action beside the badge and only shows model advice when connected (%s)",
+    "keeps the Antigravity connection status separate from model setup (%s)",
     async (connected) => {
       snapshot = {
         ...snapshot,
@@ -803,15 +803,110 @@ describe("V1Settings", () => {
         }
       });
       const row = container.querySelector('[data-client="antigravity"]')!;
-      expect(row.querySelector(".client-actions button")?.textContent).toBe(
-        connected ? "Check again" : "Connect"
+      expect(!!row.querySelector('[aria-label="Connect Antigravity"]')).toBe(
+        !connected
       );
-      expect(!!row.querySelector(".client-model-note")).toBe(connected);
-      expect(row.textContent).not.toContain("Antigravity is disabled");
-      if (connected) {
-        await clickButton("Check again");
-        expect(run).toHaveBeenCalledWith("check_antigravity");
-      }
+      expect(row.querySelector(".client-model-note")).toBeNull();
+    }
+  );
+
+  it.each([true, "signed_out"] as const)(
+    "starts private profile setup only when saving an Antigravity model (%s)",
+    async (profileRequirement) => {
+      let authenticated = false;
+      const fixture = memoryModelFixture(
+        () => ["codex", "antigravity"],
+        () => !authenticated && profileRequirement
+      );
+      const save = vi.spyOn(fixture, "setMemoryModel");
+      const check = vi.fn(async () => ({
+        result: { capabilityRefresh: { refreshed: true } },
+        status: snapshot.status
+      }));
+      Object.assign(statusStore, { runWithStatus: check });
+      run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
+      snapshot = {
+        ...snapshot,
+        status: {
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: { captureConnected: true }
+          }
+        } as never
+      };
+      await render("ai", {
+        localAiClients: { ...fixture, set: vi.fn(), reset: vi.fn() }
+      });
+      const choose = async (label: string, value: string) => {
+        const trigger = container.querySelector<HTMLButtonElement>(
+          `[role="combobox"][aria-label="${label}"]`
+        )!;
+        await act(async () =>
+          trigger.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
+          )
+        );
+        const option = [
+          ...container.querySelectorAll<HTMLElement>('[role="option"]')
+        ].find((item) => item.textContent === value);
+        expect(option).toBeDefined();
+        await act(async () => option!.click());
+      };
+      await choose("AI Client", "Antigravity");
+      await choose("Model", "Gemini 4 Hydrogen");
+      await choose("Reasoning", "High");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+      expect(container.querySelector(".client-model-note")).toBeNull();
+
+      await clickButton("Save Memory Model");
+      expect(
+        container.querySelector(".lp-profile-dialog")?.textContent
+      ).toContain("Sign in to use your Antigravity model");
+      expect(run).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      await clickButton("Set up private profile");
+      expect(run).toHaveBeenCalledExactlyOnceWith(
+        "enable_antigravity_memory_profile",
+        { operatorConsented: true }
+      );
+      await clickButton("Check Antigravity");
+      expect(save).not.toHaveBeenCalled();
+      expect(
+        container.querySelector(".lp-profile-dialog")?.textContent
+      ).toContain("Sign in from your terminal.");
+
+      await clickButton("Cancel");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+      expect(container.querySelector('[aria-label="Model"]')?.textContent).toBe(
+        "Gemini 4 Hydrogen"
+      );
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("High");
+      expect(save).not.toHaveBeenCalled();
+      await clickButton("Save Memory Model");
+      expect(
+        container.querySelector(".lp-profile-dialog")?.textContent
+      ).toContain("agy acp --login");
+      authenticated = true;
+      await clickButton("Check Antigravity");
+      expect(check).toHaveBeenLastCalledWith("check_antigravity");
+      const [input] = save.mock.calls[0]!;
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(input).toMatchObject({
+        provider: "antigravity",
+        model: "gemini-4-hydrogen-high",
+        reasoning_effort: "none"
+      });
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("High");
+      expect(container.textContent).toContain(
+        "Memory Model saved for all four tasks."
+      );
     }
   );
 

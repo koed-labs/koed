@@ -79,16 +79,23 @@ export function SettingsModels({
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingPreference, setPendingPreference] =
     useState<AntigravityPreference | null>(null);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<{
+    source: "menu" | "model";
+    open: boolean;
+  } | null>(null);
   const [pending, setPending] = useState<{
     action: Mutation;
     id: ClientId;
     label: string;
   } | null>(null);
   const picker = useMemoryModel(api);
+  const savingModel = profileDialog?.source === "model";
   const closeProfile = () => {
-    setProfileOpen(false);
-    picker.reread();
+    if (savingModel) setProfileDialog({ source: "model", open: false });
+    else {
+      setProfileDialog(null);
+      picker.reread();
+    }
   };
   const problems = savedMemoryModelProblems(
     picker.confirmedRead,
@@ -132,6 +139,8 @@ export function SettingsModels({
           result.message ??
             "AI Client integration did not complete successfully."
         );
+      if (pending.id === "antigravity" && pending.action === "Disconnect")
+        setProfileDialog(null);
       picker.reread();
     } catch (cause) {
       setActionError(errorText(cause));
@@ -146,7 +155,10 @@ export function SettingsModels({
       });
       if (result?.ok !== true)
         throw new Error("The Antigravity setting could not be updated.");
-      if (command === "disable_antigravity_memory_profile") picker.reread();
+      if (command === "disable_antigravity_memory_profile") {
+        setProfileDialog(null);
+        picker.reread();
+      }
     } catch (cause) {
       setActionError(errorText(cause));
     }
@@ -175,16 +187,20 @@ export function SettingsModels({
           const registration = problems.find(
             (problem) => problem.provider === id && problem.registration
           )?.registration;
+          const showModelLimitation =
+            id !== "antigravity" ||
+            (picker.confirmedRead &&
+              !picker.offersAntigravityProfileSetup &&
+              (health.connected || health.needsAttention));
           const limitation =
-            id === "antigravity" && !health.connected && !health.needsAttention
-              ? undefined
-              : (registration?.reason ??
-                clientModelLimitation(
+            registration?.reason ??
+            (showModelLimitation
+              ? (clientModelLimitation(
                   id,
                   picker.confirmedRead,
                   snapshot.status
-                ) ??
-                problems.find(({ provider }) => provider === id)?.reason);
+                ) ?? problems.find(({ provider }) => provider === id)?.reason)
+              : undefined);
           const repairable =
             health.repairable ||
             (health.configured &&
@@ -313,7 +329,11 @@ export function SettingsModels({
                     {id === "antigravity" &&
                       health.captureReady &&
                       snapshot.status?.antigravity?.configured && (
-                        <DropdownMenuItem onClick={() => setProfileOpen(true)}>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setProfileDialog({ source: "menu", open: true })
+                          }
+                        >
                           Sign in
                         </DropdownMenuItem>
                       )}
@@ -382,13 +402,23 @@ export function SettingsModels({
         problems={problems}
         busy={disabled || picker.refreshing}
         onCheck={(id) => void runCheck(id)}
+        onPrivateProfileRequired={() =>
+          setProfileDialog({ source: "model", open: true })
+        }
+        profileOpen={savingModel && profileDialog.open}
       />
       <div ref={portal} />
-      {profileOpen && (
+      {profileDialog && (
         <AntigravityProfileDialog
-          open
+          key={profileDialog.source}
+          open={profileDialog.open}
           statusStore={statusStore}
+          error={savingModel ? picker.settingsError : undefined}
+          finishSelection={
+            savingModel ? picker.finishPrivateProfile : undefined
+          }
           onClose={closeProfile}
+          onComplete={savingModel ? () => setProfileDialog(null) : closeProfile}
         />
       )}
       {pending && (
