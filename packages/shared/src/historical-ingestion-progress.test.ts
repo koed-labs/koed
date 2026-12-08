@@ -44,6 +44,30 @@ describe("summarizeHistoricalIngestionState", () => {
     });
   });
 
+  it("counts subagent threads as part of their parent Conversation", () => {
+    const subagent = (candidateId: string, parent: string, done?: string) => ({
+      candidateId,
+      ...(done ? { terminalState: done } : {}),
+      adapterState: { threadKind: "subagent", parentThreadId: parent }
+    });
+    const summary = summarizeHistoricalIngestionState(
+      state({
+        selections: [
+          { candidateId: "done", terminalState: "completed" },
+          subagent("done-child", "done", "skipped"),
+          subagent("done-grandchild", "done-child", "completed"),
+          { candidateId: "busy", terminalState: "completed" },
+          subagent("busy-child", "busy"),
+          { candidateId: "dropped", terminalState: "skipped" },
+          // Its parent is not selected, so it stands as a Conversation.
+          subagent("orphan", "unselected-parent", "completed")
+        ]
+      }),
+      now
+    );
+    expect(summary).toMatchObject({ selected: 4, completed: 2, skipped: 1 });
+  });
+
   it("treats an empty selection or completed run as completed", () => {
     expect(
       summarizeHistoricalIngestionState(state({ selections: [] }), now)

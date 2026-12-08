@@ -149,6 +149,13 @@ const profileMutationCommands = new Set([
   "setup_pi",
   "repair_pi",
   "remove_pi",
+  "setup_antigravity",
+  "repair_antigravity",
+  "remove_antigravity",
+  "enable_antigravity_history",
+  "disable_antigravity_history",
+  "enable_antigravity_memory_profile",
+  "disable_antigravity_memory_profile",
   "setup_claude",
   "repair_claude",
   "remove_claude"

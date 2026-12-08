@@ -94,9 +94,10 @@ describe("graph thread index response schema", () => {
     });
     expect(result.projects[0]!.directInclusions).toEqual([membership]);
   });
-  it("accepts Pi as the source AI Client for captured threads", () => {
-    expect(() =>
-      graphThreadIndexResponseSchema.parse({
+  it.each(["pi", "antigravity-cli", "antigravity-app"])(
+    "keeps %s as the source for captured Conversations",
+    (sourceAiClient) => {
+      const result = graphThreadIndexResponseSchema.parse({
         projects: [
           {
             id: "project-1",
@@ -106,9 +107,9 @@ describe("graph thread index response schema", () => {
             threads: [
               {
                 id: "thread-1",
-                name: "Pi Conversation",
+                name: "Captured Conversation",
                 sessionId: "00000000-0000-4000-8000-000000000001",
-                sourceAiClient: "pi",
+                sourceAiClient,
                 projectId: "project-1",
                 projectName: "Project",
                 projectPath: "/tmp/project",
@@ -117,7 +118,7 @@ describe("graph thread index response schema", () => {
                 eventCount: 2,
                 invalidatedCount: 0,
                 latestAt: "2026-08-18T10:34:59.308Z",
-                sample: "Captured from Pi",
+                sample: "Captured from the native client",
                 threadKind: "conversation",
                 parentThreadId: null,
                 parentSessionId: null,
@@ -126,7 +127,10 @@ describe("graph thread index response schema", () => {
             ]
           }
         ]
-      })
-    ).not.toThrow();
-  });
+      });
+      expect(result.projects[0]?.threads[0]?.sourceAiClient).toBe(
+        sourceAiClient
+      );
+    }
+  );
 });

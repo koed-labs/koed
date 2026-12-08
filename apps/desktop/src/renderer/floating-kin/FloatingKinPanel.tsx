@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Settings } from "lucide-react";
 import type {
   FloatingKinActivity,
@@ -9,9 +9,12 @@ import type {
 import { displayConversationTitle } from "@koed-labs/shared/conversation-title";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { previewText } from "./preview-text.js";
+import "../v1/conversation/conversation-summary.css";
 
 export type Conversation = FloatingKinActivity["conversations"][number];
 export const clientNames = {
+  "antigravity-app": "Antigravity",
+  "antigravity-cli": "Antigravity",
   codex: "Codex",
   "claude-code": "Claude Code",
   pi: "Pi"
@@ -20,7 +23,15 @@ export const clientNames = {
 export function ClientMark({ client }: { client: Conversation["client"] }) {
   return (
     <span className="fk-client">
-      <AiClientLogo id={client === "claude-code" ? "claude" : client} />
+      <AiClientLogo
+        id={
+          client === "claude-code"
+            ? "claude"
+            : client === "antigravity-cli"
+              ? "antigravity"
+              : client
+        }
+      />
     </span>
   );
 }
@@ -32,7 +43,7 @@ function CaptureTime({ iso }: { iso: string }) {
 const failures = {
   no_evidence: "No captured evidence for this summary.",
   client_unavailable:
-    "Floating Kin summaries require a ready Codex or Pi assignment under Settings → AI models.",
+    "Floating Kin summaries require a ready Codex, Pi or Antigravity assignment under Settings → AI models.",
   unavailable: "Summary unavailable. Try again from Floating Kin.",
   cancelled: "Summary cancelled.",
   busy: "A summary is already in progress.",
@@ -120,6 +131,7 @@ export function FloatingKinPanel({
   conversation,
   preview,
   age,
+  summaryCard,
   view,
   isCancelling,
   close,
@@ -133,6 +145,7 @@ export function FloatingKinPanel({
   // undefined while the first preview for this Conversation is loading.
   preview: FloatingKinPreview | undefined;
   age: string;
+  summaryCard?: ReactNode;
   view: {
     request: FloatingKinSummaryRequest;
     result: FloatingKinSummary | null;
@@ -254,8 +267,16 @@ export function FloatingKinPanel({
               <span className="fk-skeleton" style={{ width: "64%" }} />
             </div>
           )}
-          {!showingSummary && preview && <CapturedPreview preview={preview} />}
-          {result?.status === "answered" ? <Answer result={result} /> : null}
+          {summaryCard}
+          {result?.status === "answered" && (
+            <section
+              className="v1-conversation-summary is-popover fk-previous-summary"
+              aria-label="Previous summary"
+            >
+              <Answer result={result} />
+            </section>
+          )}
+          {preview && <CapturedPreview preview={preview} />}
           {working ? (
             <button
               type="button"
@@ -280,29 +301,31 @@ export function FloatingKinPanel({
                   Open last summary
                 </button>
               ) : null}
-              <div className="fk-actions">
-                <button
-                  type="button"
-                  disabled={isCancelling}
-                  onClick={() => {
-                    closeButton.current?.focus();
-                    summarize();
-                  }}
-                >
-                  Summarize conversation
-                </button>
-                {openAiModels ? (
+              {!summaryCard && (
+                <div className="fk-actions">
                   <button
                     type="button"
-                    className="fk-settings-button"
-                    aria-label="AI models settings"
-                    title="AI models settings"
-                    onClick={openAiModels}
+                    disabled={isCancelling}
+                    onClick={() => {
+                      closeButton.current?.focus();
+                      summarize();
+                    }}
                   >
-                    <Settings aria-hidden="true" size={16} />
+                    Summarize conversation
                   </button>
-                ) : null}
-              </div>
+                  {openAiModels ? (
+                    <button
+                      type="button"
+                      className="fk-settings-button"
+                      aria-label="AI models settings"
+                      title="AI models settings"
+                      onClick={openAiModels}
+                    >
+                      <Settings aria-hidden="true" size={16} />
+                    </button>
+                  ) : null}
+                </div>
+              )}
             </>
           )}
         </div>

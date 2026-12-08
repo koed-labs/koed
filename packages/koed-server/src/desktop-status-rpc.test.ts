@@ -4,17 +4,28 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isAiClientConnected,
-  readAiClientConnections
+  readAiClientConnections,
+  readAntigravityHistoricalImportConsent,
+  readAntigravityLiveCaptureConsent
 } from "@koed-labs/shared/ai-client-connections";
 const setup = vi.hoisted(() => ({
   home: "",
   verified: true,
   doctorOk: true,
   claude: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
-  pi: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
+  pi: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
+  antigravity: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
 }));
 vi.mock("./claude-setup.js", () => ({ setupClaude: setup.claude }));
 vi.mock("./pi-setup.js", () => ({ setupPi: setup.pi }));
+vi.mock("./antigravity-integration.js", () => ({
+  setupAntigravityProduct: setup.antigravity,
+  configureAntigravityMemoryProfile: (_home: string, enabled: boolean) =>
+    enabled ? { loginCommand: "agy acp --login" } : null,
+  detectAntigravityCli: () => true,
+  checkAntigravityIntegration: () => ({ ok: setup.verified }),
+  checkAntigravityProductIntegration: () => ({ ok: setup.verified })
+}));
 vi.mock("./status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./status.js")>()),
   collectKoedServerDoctor: async () => ({
@@ -41,7 +52,7 @@ afterEach(() => {
 });
 
 const runSetup = async (action: string) => {
-  setup.home = mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
+  setup.home ||= mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
   const capability = {} as never;
   const environment = {
     KOED_HOME: setup.home,
@@ -68,6 +79,103 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
+  it("defaults both Antigravity installations to history and preserves withdrawal during repair", async () => {
+    const client = "antigravity";
+    const other = "antigravity-app";
+    const denied = await runSetup("enable-antigravity-history");
+    expect(denied.send.mock.calls[0]?.[0]).toMatchObject({
+      error: "Connect or repair Antigravity before changing this setting."
+    });
+    await runSetup("setup-antigravity");
+    const live = readAntigravityLiveCaptureConsent(setup.home, client);
+    expect(live).not.toBeNull();
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, client)
+    ).not.toBeNull();
+    expect(readAntigravityHistoricalImportConsent(setup.home, other)).toEqual(
+      readAntigravityHistoricalImportConsent(setup.home, client)
+    );
+    const disabled = await runSetup("disable-antigravity-history");
+    expect(disabled.send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, historyAuthorized: false }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, client)
+    ).toBeNull();
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, other)
+    ).toBeNull();
+    await runSetup("repair-antigravity");
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, client)
+    ).toBeNull();
+    const enabled = await runSetup("enable-antigravity-history");
+    expect(enabled.send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, historyAuthorized: true }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, other)
+    ).not.toBeNull();
+    expect(readAntigravityLiveCaptureConsent(setup.home, client)).toEqual(live);
+  });
+
+  it("issues the native sign-in command through the private Desktop authority", async () => {
+    await runSetup("setup-antigravity");
+    const profile = await runSetup("enable-antigravity-memory-profile");
+    expect(profile.send.mock.calls[0]?.[0]).toMatchObject({
+      result: {
+        ok: true,
+        privateMemoryProfileSelected: true,
+        loginCommand: "agy acp --login"
+      }
+    });
+    expect(
+      readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+    ).not.toBeNull();
+  });
+  it("allows replacing another Koed installation during repair", async () => {
+    const { send, capability, environment } =
+      await runSetup("repair-antigravity");
+    expect(setup.antigravity).toHaveBeenLastCalledWith(
+      environment,
+      capability,
+      { replaceKoedIntegration: true }
+    );
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, koedHome: setup.home }
+    });
+    expect(
+      isAiClientConnected(readAiClientConnections(setup.home), "antigravity")
+    ).toBe(true);
+  });
+  it.each([true, false])(
+    "connects Antigravity with packaged authority and verified consent only (ok=%s)",
+    async (verified) => {
+      setup.verified = verified;
+      const { send, capability, environment } =
+        await runSetup("setup-antigravity");
+      expect(setup.antigravity).toHaveBeenLastCalledWith(
+        environment,
+        capability
+      );
+      const [message] = send.mock.calls[0] as [{ result: { ok: boolean } }];
+      expect(message.result.ok).toBe(verified);
+      expect(
+        isAiClientConnected(readAiClientConnections(setup.home), "antigravity")
+      ).toBe(verified);
+      expect(
+        isAiClientConnected(
+          readAiClientConnections(setup.home),
+          "antigravity-app"
+        )
+      ).toBe(verified);
+      expect(
+        Boolean(
+          readAntigravityHistoricalImportConsent(setup.home, "antigravity")
+        )
+      ).toBe(verified);
+    }
+  );
   it.each([true, false])(
     "persists the core doctor result for subsequent onboarding readiness checks (ok=%s)",
     async (ok) => {

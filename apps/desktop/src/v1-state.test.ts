@@ -26,6 +26,35 @@ const uuid = (number: number) =>
   `00000000-0000-4000-8000-${number.toString(16).padStart(12, "0")}`;
 
 describe("V1 state", () => {
+  it("reads a saved profile containing a Home tour preference", async () => {
+    const profile = {
+      agentName: "Ada",
+      onboarding: {
+        selections: {},
+        completed: true,
+        homeTour: "pending-replay"
+      }
+    };
+    const state = createV1State({
+      store: {
+        get: async () => JSON.stringify(profile),
+        put: async () => {
+          throw new Error("Reading a profile should not write it.");
+        }
+      },
+      ownerIdentity: async () => {
+        throw new Error("Reading a local profile does not need an owner.");
+      }
+    });
+
+    await expect(state.request({ operation: "profile_read" })).resolves.toEqual(
+      {
+        operation: "profile_read",
+        profile
+      }
+    );
+  });
+
   it("serializes concurrent intent writes and survives a new store instance", async () => {
     const path = root();
     const values = new Map<string, string>();

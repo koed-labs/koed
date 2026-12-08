@@ -15,6 +15,7 @@ export const resolveMcpConversationDirectory = (input: {
   clientName?: unknown;
   startupCwd: string;
 }): string | undefined => {
+  if (input.conversationCwd === null) return undefined;
   for (const cwd of [input.conversationCwd, input.managedCwd]) {
     if (cwd === undefined) continue;
     if (!isConversationDirectory(cwd))
@@ -35,7 +36,10 @@ export const resolveMcpConversationDirectory = (input: {
     }
     return undefined;
   }
-  if (typeof input.clientName === "string" && /codex/i.test(input.clientName))
+  if (
+    typeof input.clientName === "string" &&
+    /codex|antigravity/i.test(input.clientName)
+  )
     return undefined;
   // Compatibility for other stdio clients without native per-call context.
   return input.startupCwd;

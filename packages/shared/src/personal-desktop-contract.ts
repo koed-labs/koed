@@ -291,6 +291,137 @@ const projectNameSchema = z.string().trim().min(1).max(160);
 const localProjectPathSchema = z.string().trim().min(1).max(4_096);
 const timestampSchema = z.string().max(64).datetime({ offset: true });
 
+export const personalDesktopConversationRecallInputSchema = z
+  .object({
+    sessionIds: z.array(z.uuid().toLowerCase()).min(1).max(5_000),
+    projectId: z.uuid().toLowerCase().optional(),
+    includeTimeline: z.boolean().optional(),
+    transcriptIds: z.array(z.uuid()).max(250).optional(),
+    includeEvidence: z
+      .object({
+        kind: z.enum(["memory-event", "lcm-summary"]),
+        id: z.uuid()
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
+  .refine(
+    ({
+      projectId,
+      sessionIds,
+      includeTimeline,
+      transcriptIds,
+      includeEvidence
+    }) =>
+      projectId
+        ? includeTimeline === undefined &&
+          transcriptIds === undefined &&
+          includeEvidence === undefined
+        : sessionIds.length <= 50,
+    { message: "Load Project Recall status or Conversation Recall details" }
+  )
+  .refine((input) => !input.includeTimeline || input.sessionIds.length === 1, {
+    message: "Load a timeline for one Conversation at a time"
+  })
+  .refine((input) => !input.includeEvidence || input.includeTimeline === true, {
+    message: "Load a timeline to include specific Recall evidence"
+  })
+  .refine(
+    (input) =>
+      input.transcriptIds === undefined || input.sessionIds.length === 1,
+    { message: "Load transcript coverage for one Conversation at a time" }
+  );
+
+const personalDesktopCaptureSnippetSchema = z
+  .object({
+    id: z.uuid(),
+    timestamp: timestampSchema,
+    text: z.string().max(4096)
+  })
+  .strict();
+
+const personalDesktopRecallEvidenceSchema =
+  personalDesktopCaptureSnippetSchema.extend({
+    searchable: z.boolean(),
+    transcriptIds: z.array(z.uuid()).max(500)
+  });
+
+const pendingRecallSchema = z
+  .object({
+    count: z.number().int().safe().positive(),
+    position: z.enum(["recent", "earlier", "mixed"])
+  })
+  .strict();
+
+const personalDesktopConversationRecallSchema = z
+  .object({
+    sessionId: z.uuid(),
+    latestCapture: personalDesktopCaptureSnippetSchema.nullable(),
+    latestSearchableAt: timestampSchema.nullable(),
+    searchableCaptureCount: z.number().int().safe().nonnegative(),
+    lcmCaptureCount: z.number().int().safe().nonnegative(),
+    captureCount: z.number().int().safe().nonnegative(),
+    pendingRecall: pendingRecallSchema.optional(),
+    transcriptCoverage: z
+      .array(z.object({ id: z.uuid(), searchable: z.boolean() }).strict())
+      .max(250)
+      .optional(),
+    memoryEvents: z.array(personalDesktopRecallEvidenceSchema).max(50),
+    lcmSummaries: z
+      .array(
+        personalDesktopRecallEvidenceSchema.extend({
+          memoryEventIds: z.array(z.uuid()).max(500),
+          depth: z.number().int().safe().nonnegative(),
+          startAt: timestampSchema.nullable()
+        })
+      )
+      .max(50),
+    memoryQuestions: z
+      .array(
+        z
+          .object({
+            id: z.uuid(),
+            text: z.string().max(4096),
+            createdAt: timestampSchema
+          })
+          .strict()
+      )
+      .max(10)
+  })
+  .strict();
+
+const personalDesktopProjectRecallSchema = z
+  .object({
+    conversationCount: z.number().int().safe().nonnegative(),
+    recallableCount: z.number().int().safe().nonnegative(),
+    fullyRecallableCount: z.number().int().safe().nonnegative(),
+    pendingRecall: pendingRecallSchema.optional()
+  })
+  .strict();
+
+export type PersonalDesktopProjectRecall = z.infer<
+  typeof personalDesktopProjectRecallSchema
+>;
+
+export const personalDesktopConversationRecallDataSchema = z
+  .object({
+    conversations: z.array(personalDesktopConversationRecallSchema).max(50),
+    indexAvailable: z.boolean(),
+    projectRecall: personalDesktopProjectRecallSchema.optional()
+  })
+  .strict();
+
+export type PersonalDesktopConversationRecall = z.infer<
+  typeof personalDesktopConversationRecallSchema
+>;
+export type PersonalDesktopConversationRecallInput = z.infer<
+  typeof personalDesktopConversationRecallInputSchema
+>;
+export type PersonalDesktopConversationRecallData = z.infer<
+  typeof personalDesktopConversationRecallDataSchema
+>;
+
 export const personalConversationPresentationSchema = z
   .object({
     pinnedAt: timestampSchema.nullable(),
@@ -337,7 +468,14 @@ export const personalDesktopProjectThreadSchema = z
       .nullable()
       .optional(),
     sourceAiClient: z
-      .enum(["codex", "codex-cli", "claude-code", "pi"])
+      .enum([
+        "codex",
+        "codex-cli",
+        "claude-code",
+        "pi",
+        "antigravity-cli",
+        "antigravity-app"
+      ])
       .nullable(),
     projectId: identifierSchema,
     projectName: projectNameSchema,
@@ -345,6 +483,7 @@ export const personalDesktopProjectThreadSchema = z
     capturedCwd: localProjectPathSchema.nullable().optional(),
     projectAssignmentSource: z.enum(["detected", "user_override"]).nullable(),
     repositoryAssignment: repositoryAssignmentSchema.optional(),
+    historicalEvidenceRevision: z.number().int().nonnegative().optional(),
     eventCount: z.number().int().safe().nonnegative(),
     invalidatedCount: z.number().int().safe().nonnegative(),
     latestAt: timestampSchema,
@@ -748,6 +887,13 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
   z
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
+      operation: z.literal("personal.conversations.recall"),
+      input: personalDesktopConversationRecallInputSchema
+    })
+    .strict(),
+  z
+    .object({
+      contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
       operation: z.literal("personal.recall.overview"),
       input: recallActivityOverviewInputSchema
     })
@@ -833,7 +979,7 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
       operation: z.literal("personal.projects.named.list"),
-      input: z.object({}).strict()
+      input: z.object({ catalogOnly: z.literal(true).optional() }).strict()
     })
     .strict(),
   z
@@ -968,8 +1114,14 @@ export const personalDesktopEventsDataSchema = z
   .strict();
 
 export const personalDesktopProjectCreateDataSchema = z
-  .object({ projectId: identifierSchema })
-  .strict();
+  .object({
+    projectId: identifierSchema,
+    project: personalNamedProjectSchema.optional()
+  })
+  .strict()
+  .refine(
+    ({ projectId, project }) => !project || project.projectId === projectId
+  );
 
 export const personalDesktopSessionTitleDataSchema = z
   .object({
@@ -1043,6 +1195,15 @@ const failedResult = <Operation extends string>(operation: Operation) =>
     .strict();
 
 export const personalDesktopResultSchema = z.union([
+  z
+    .object({
+      ...resultBase,
+      operation: z.literal("personal.conversations.recall"),
+      ok: z.literal(true),
+      data: personalDesktopConversationRecallDataSchema
+    })
+    .strict(),
+  failedResult("personal.conversations.recall"),
   z
     .object({
       ...resultBase,
@@ -1436,6 +1597,9 @@ export const conversationToolKindAndLabel = (
 };
 
 export interface PersonalDesktopApi {
+  loadConversationRecall?: (
+    input: PersonalDesktopConversationRecallInput
+  ) => Promise<PersonalDesktopConversationRecallData>;
   recallActivityOverview?: (
     input: RecallActivityOverviewInput
   ) => Promise<RecallActivityOverview>;
@@ -1458,7 +1622,9 @@ export interface PersonalDesktopApi {
     input: z.infer<typeof personalDesktopProjectCreateInputSchema>
   ) => Promise<z.infer<typeof personalDesktopProjectCreateDataSchema>>;
   listProjects: () => Promise<PersonalDesktopProject[]>;
-  listNamedProjects?: () => Promise<PersonalDesktopProject[]>;
+  listNamedProjects?: (options?: {
+    catalogOnly?: true;
+  }) => Promise<PersonalDesktopProject[]>;
   projectStatus?: () => Promise<{ reconciliationPending: boolean }>;
   folderHints?: (
     input: z.infer<typeof personalDesktopFolderHintInputSchema>

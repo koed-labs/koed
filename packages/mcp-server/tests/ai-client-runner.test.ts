@@ -114,12 +114,9 @@ describe("Claude AI Client runner boundary", () => {
   });
 
   it("registers discovery-capable drivers for every supported AI Client", () => {
-    expect([...aiClientDriverRegistry.keys()]).toEqual([
-      "codex",
-      "claude",
-      "pi"
-    ]);
-    for (const driverId of ["codex", "claude", "pi"] as const) {
+    const supported = ["codex", "claude", "pi", "antigravity"] as const;
+    expect([...aiClientDriverRegistry.keys()]).toEqual(supported);
+    for (const driverId of supported) {
       const driver = aiClientDriverFor(driverId);
       expect(driver.id).toBe(driverId);
       expect(typeof driver.discover).toBe("function");

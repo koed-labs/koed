@@ -25,11 +25,16 @@ import type {
   MemoryAnswerTaskApi,
   MemoryAnswerTaskExecutionContext
 } from "./memory-answer-task-scheduler.js";
-import { memoryAnswerInputSchema } from "./memory-tool-schemas.js";
+import {
+  isNonRepositorySelection,
+  memoryAnswerInputSchema,
+  parsePinnedMemoryAnswerInput
+} from "./memory-tool-schemas.js";
 import { resolveProjectTeamWorkspaceRoute } from "./project-team-workspace-links.js";
 import {
   backendForDiscoveredWorkspace,
-  discoverTeamWorkspaces
+  discoverTeamWorkspaces,
+  remoteTeamBackendId
 } from "./team-workspace-discovery.js";
 
 export interface MemoryAnswerTaskBackend {
@@ -355,6 +360,8 @@ export const createMemoryAnswerTaskCoordinator = (
   environment: NodeJS.ProcessEnv,
   allowTeamRuntime = false
 ): MemoryAnswerTaskCoordinator => {
+  const headlessTeamUnavailable =
+    environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" && !allowTeamRuntime;
   const koedHome = path.resolve(
     environment.KOED_HOME?.trim() || path.join(os.homedir(), ".koed")
   );
@@ -395,6 +402,7 @@ export const createMemoryAnswerTaskCoordinator = (
         });
       return result;
     }
+    if (headlessTeamUnavailable) return result;
     const authorized = authorizedBackends();
     for (const id of boundClients.keys()) {
       if (!authorized.some((backend) => backend.id === id))
@@ -472,17 +480,11 @@ export const createMemoryAnswerTaskCoordinator = (
         ...request.request,
         input: request.request.input
       });
-      if (
-        selection?.version === 1 &&
-        (selection.target.kind === "projects" ||
-          selection.target.kind === "project" ||
-          selection.target.kind === "folder")
-      ) {
-        const raw = request.request.input as Record<string, unknown>;
-        const pinned = memoryAnswerInputSchema.parse({
-          ...raw,
-          repository_context: undefined
-        });
+      if (isNonRepositorySelection(selection)) {
+        const pinned = parsePinnedMemoryAnswerInput(
+          request.request.input,
+          selection
+        );
         if (pinned.team_workspace_id || pinned.team_backend_id)
           throw unavailable(
             "Personal selections cannot route to Team Memory",
@@ -494,7 +496,7 @@ export const createMemoryAnswerTaskCoordinator = (
             ...request,
             request: {
               ...request.request,
-              input: { ...pinned, repository_context: null }
+              input: pinned
             }
           }
         };
@@ -536,6 +538,8 @@ export const createMemoryAnswerTaskCoordinator = (
           }
         };
       }
+      if (headlessTeamUnavailable)
+        throw unavailable("Team Workspace access is not granted");
       let backendId = "remote-team";
       if (!allowTeamRuntime) {
         const requestedBackend = input.team_backend_id ?? route.backendId;
@@ -579,7 +583,10 @@ export const createMemoryAnswerTaskCoordinator = (
       } else {
         if (!supportsTeamMemoryAnswerTasks(await client.capabilities()))
           throw unavailable("Team Memory Answer tasks are not available");
-        if (input.team_backend_id && input.team_backend_id !== "remote")
+        if (
+          input.team_backend_id &&
+          input.team_backend_id !== remoteTeamBackendId
+        )
           throw unavailable("Requested Team backend is not available");
       }
       const normalized = { ...(await pin()) };

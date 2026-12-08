@@ -37,7 +37,11 @@ const responseSchema = z
 export const lookupAcceptedProjectSelection = async (
   paths: KoedServerPaths,
   checkout: { originatingDeviceId: string; checkoutId: string },
-  deps: { environment?: NodeJS.ProcessEnv; fetch?: typeof fetch } = {}
+  deps: {
+    environment?: NodeJS.ProcessEnv;
+    fetch?: typeof fetch;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<AssociatedRepositorySelection | undefined> => {
   const environment = deps.environment ?? process.env;
   const repoEnv = loadRepoEnv(paths.repoRoot);
@@ -70,7 +74,8 @@ export const lookupAcceptedProjectSelection = async (
     url,
     {
       headers: { authorization: `Bearer ${token.token}` },
-      redirect: "error"
+      redirect: "error",
+      signal: deps.signal
     },
     { timeoutMs: 10_000, maxBytes: 64 * 1024 }
   );

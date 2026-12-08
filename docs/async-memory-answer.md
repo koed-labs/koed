@@ -88,6 +88,11 @@ Cancellation is idempotent but can race with completion. The response reports
 bounded task state, not a cached answer or raw provider error. Disconnecting a
 client or ending a conversation is not an explicit cancellation of durable work.
 
+When Koed resolves Recall to the current Conversation's Personal Projects or an
+explicit Personal Project or Folder, the task keeps that selection. Those tasks
+do not require a Git repository. The worker does not switch to the current
+checkout or to Team Memory when it runs the task.
+
 ## Presentation And Compatibility
 
 These are ordinary model-callable tools. They do not require native MCP Tasks,

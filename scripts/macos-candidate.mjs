@@ -24,6 +24,7 @@ import {
   validateCandidateBundle
 } from "./candidate-macos-payload.mjs";
 import { signAndPackageCandidate } from "../apps/desktop/scripts/sign-candidate-macos.mjs";
+import { verifyMacosPackage } from "../apps/desktop/scripts/verify-macos-package.mjs";
 
 const maxBytes = 3 * 1024 ** 3;
 const required = (key) => {
@@ -36,6 +37,12 @@ const positive = (key) => {
   if (!/^[1-9]\d{0,14}$/.test(value) || !Number.isSafeInteger(Number(value)))
     throw new Error(`Invalid ${key}`);
   return Number(value);
+};
+const backgroundAgentRequested = () => {
+  const value = required("CANDIDATE_BACKGROUND_AGENT");
+  if (value !== "true" && value !== "false")
+    throw new Error("Invalid CANDIDATE_BACKGROUND_AGENT");
+  return value === "true";
 };
 const context = () => {
   const value = {
@@ -114,7 +121,8 @@ const fetchPayload = async (ctx, client, root, expectedId, expectedDigest) => {
   });
   const version = readCandidateVersion(extracted);
   const bundle = validateCandidateBundle(extracted, {
-    expectedVersion: version
+    expectedVersion: version,
+    backgroundAgent: backgroundAgentRequested()
   });
   return { id, sha256, version, bundle };
 };
@@ -125,7 +133,8 @@ const observation = async (tuple, ctx, payload, client) => {
     workflowSha: ctx.sha,
     artifactSha256: payload.sha256,
     expectedTeamId: required("DESKTOP_MACOS_APPLE_TEAM_ID"),
-    version: payload.version
+    version: payload.version,
+    backgroundAgent: backgroundAgentRequested()
   });
   return validateCandidateTuple(tuple, observed);
 };
@@ -142,7 +151,8 @@ const inspect = async (ctx, client) => {
     artifactId: payload.id,
     artifactSha256: payload.sha256,
     expectedTeamId: required("DESKTOP_MACOS_APPLE_TEAM_ID"),
-    version: payload.version
+    version: payload.version,
+    backgroundAgent: payload.bundle.backgroundAgent
   };
   await observation(tuple, ctx, payload, client);
   emit("tuple", JSON.stringify(tuple));
@@ -211,6 +221,17 @@ const verifyHashes = async () => {
       throw new Error("Signed artifact digest mismatch");
   }
 };
+const verifyPackage = () => {
+  const tuple = JSON.parse(required("CANDIDATE_TUPLE"));
+  validateTupleFormat(tuple);
+  verifyMacosPackage({
+    appPath: required("CANDIDATE_APP"),
+    dmgPath: join(required("CANDIDATE_OUTPUT_DIR"), "Koed.dmg"),
+    expectedVersion: tuple.version,
+    expectedTeamId: tuple.expectedTeamId,
+    candidateBackgroundAgent: tuple.backgroundAgent
+  });
+};
 const writeProvenance = async () => {
   await verifyHashes();
   const tuple = JSON.parse(required("CANDIDATE_TUPLE"));
@@ -233,6 +254,7 @@ const writeProvenance = async () => {
 const main = async () => {
   const command = process.argv[2];
   if (command === "verify-hashes") return verifyHashes();
+  if (command === "verify-package") return verifyPackage();
   if (command === "write-provenance") return writeProvenance();
   const ctx = context();
   const client = candidateGithub(required("GH_TOKEN"));

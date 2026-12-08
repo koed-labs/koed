@@ -16,6 +16,7 @@ import {
 } from "../views/preferences/local-ai-client-settings-helpers.js";
 
 type Selection = Omit<MemoryModelInput, "limits">;
+type ReportedModel = Parameters<typeof modelLabel>[0];
 export type MemoryModelApi = Pick<
   NonNullable<DesktopApi["localAiClients"]>,
   "list" | "refresh" | "setMemoryModel"
@@ -42,6 +43,45 @@ const onboardingModelLabel = (model: Parameters<typeof modelLabel>[0]) =>
     .trim() ||
   model.model ||
   model.id;
+export const reasoningLabel = (effort: string) =>
+  effort === "xhigh"
+    ? "Extra high"
+    : effort.charAt(0).toUpperCase() + effort.slice(1);
+
+export function antigravityModelLabel(id: string, label: string) {
+  const tier = id.match(/-(minimal|low|medium|high|xhigh|max)$/);
+  return {
+    key: tier ? id.slice(0, -tier[0].length) : id,
+    label: tier
+      ? label.replace(
+          /\s+(?:\((?:minimal|low|medium|high|xhigh|max)\)|(?:minimal|low|medium|high|xhigh|max))$/i,
+          ""
+        )
+      : label,
+    reasoning: tier ? reasoningLabel(tier[1]!) : undefined
+  };
+}
+
+function antigravityModelGroups(models: readonly ReportedModel[]) {
+  const groups = new Map<
+    string,
+    { label: string; variants: { model: ReportedModel; label: string }[] }
+  >();
+  for (const model of models) {
+    // Antigravity reports each reasoning level as a separate model ID.
+    const { key, label, reasoning } = antigravityModelLabel(
+      model.id,
+      onboardingModelLabel(model)
+    );
+    const group = groups.get(key) ?? { label, variants: [] };
+    group.variants.push({
+      model,
+      label: reasoning ?? "Default"
+    });
+    groups.set(key, group);
+  }
+  return groups;
+}
 
 function executionLimits(read: LocalAiClientReadModel) {
   const limits: Partial<MemoryModelInput["limits"]> = {};
@@ -107,7 +147,13 @@ export function useMemoryModelRead(
 
 export function useMemoryModel(
   api?: MemoryModelApi,
-  connectedProviders?: readonly Selection["provider"][]
+  {
+    connectedProviders,
+    discover = true
+  }: {
+    connectedProviders?: readonly Selection["provider"][];
+    discover?: boolean;
+  } = {}
 ) {
   const [read, setRead] = useState<LocalAiClientReadModel | null>(null);
   const [draft, setDraft] = useState<Selection | null>(null);
@@ -115,19 +161,19 @@ export function useMemoryModel(
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
-  const [saved, setSaved] = useState(false);
   const [refreshing, setRefreshing] = useState(!!api);
   const [reload, setReload] = useState({ revision: 0, discover: true });
   const readFrom = useRef(api);
   const onboarding = !!connectedProviders;
   useEffect(() => {
+    // Returning to Summaries during a save must not replace its result with an older read.
+    if (writing.current && readFrom.current === api) return;
     let active = true;
     if (readFrom.current !== api || onboarding) {
       readFrom.current = api;
       setRead(null);
       setDraft(null);
     }
-    setSaved(false);
     setSaveError("");
     setLoadError("");
     setRefreshing(!!api);
@@ -137,7 +183,7 @@ export function useMemoryModel(
           const cached = await api.list();
           if (!active) return;
           setRead(cached.readModel);
-          if (!reload.discover) return;
+          if (!discover || !reload.discover) return;
           const latest = await api.refresh();
           if (active) {
             setRead(latest.readModel);
@@ -152,7 +198,7 @@ export function useMemoryModel(
     return () => {
       active = false;
     };
-  }, [api, reload, onboarding]);
+  }, [api, reload, onboarding, discover]);
 
   const assignments = read
     ? memoryModelFlowKeys.map((key) => assignmentFrom(read, key))
@@ -175,7 +221,7 @@ export function useMemoryModel(
   const eligible =
     read?.instances.filter(
       (i) =>
-        statusFor(read, i.instanceId).available &&
+        statusFor(read, i.instanceId, undefined, true).available &&
         modelsFor(i.instanceId).length
     ) ?? [];
   const instances = connectedProviders
@@ -201,7 +247,11 @@ export function useMemoryModel(
   });
   function startingSelection(instance: Instance, previousEffort?: string) {
     const models = modelsFor(instance.instanceId);
-    if (!connectedProviders || instance.driverId === "pi") {
+    if (
+      !connectedProviders ||
+      instance.driverId === "pi" ||
+      instance.driverId === "antigravity"
+    ) {
       return selectionFor(instance, models[0]!, previousEffort);
     }
     const pattern = onboardingModelNames[instance.driverId];
@@ -239,12 +289,6 @@ export function useMemoryModel(
     }
   }
   const choice = draft ?? initial;
-  const savedSelections =
-    !connectedProviders && read
-      ? read.settings.filter((setting) =>
-          memoryModelFlowKeys.some((key) => key === setting.flowKey)
-        )
-      : [];
   const instance = instances.find(
     (i) =>
       i.instanceId === choice?.ai_client_instance_id &&
@@ -255,10 +299,27 @@ export function useMemoryModel(
   const effort = model?.reasoningEfforts.find(
     (e) => e === choice?.reasoning_effort
   );
+  const antigravityGroups =
+    instance?.driverId === "antigravity"
+      ? antigravityModelGroups(models)
+      : null;
+  const group = antigravityGroups
+    ? [...antigravityGroups].find(([, entry]) =>
+        entry.variants.some((variant) => variant.model.id === model?.id)
+      )
+    : undefined;
+  const selectedReasoning = group?.[1].variants.find(
+    (variant) => variant.model.id === model?.id
+  )?.label;
+  // The picker includes profile-setup candidates as well as ready instances.
+  const requiresPrivateProfile = (candidate: Instance) =>
+    !!read &&
+    candidate.driverId === "antigravity" &&
+    !statusFor(read, candidate.instanceId).available;
+  const needsPrivateProfile = !!instance && requiresPrivateProfile(instance);
   const execution = read && executionLimits(read);
   const edit = (next: Selection) => {
     setDraft(next);
-    setSaved(false);
     setSaveError("");
   };
   const fields = [
@@ -285,39 +346,59 @@ export function useMemoryModel(
     },
     {
       label: "Model",
-      value: model?.id ?? null,
+      value: group?.[0] ?? model?.id ?? null,
       placeholder:
         connectedProviders && !instance
           ? "Choose an AI Client first"
           : "Choose a model",
-      options: models.map((m) => ({
-        value: m.id,
-        label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
-      })),
+      options: antigravityGroups
+        ? [...antigravityGroups].map(([value, entry]) => ({
+            value,
+            label: entry.label
+          }))
+        : models.map((m) => ({
+            value: m.id,
+            label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
+          })),
       onChange: (id: string) => {
-        const next = models.find((m) => m.id === id);
+        const variants = antigravityGroups?.get(id)?.variants;
+        const next = variants
+          ? (
+              variants.find(({ label }) => label === selectedReasoning) ??
+              variants[0]
+            )?.model
+          : models.find((m) => m.id === id);
         if (instance && next)
           edit(selectionFor(instance, next, choice?.reasoning_effort));
       }
     },
     {
       label: "Reasoning",
-      value: effort ?? null,
+      value: antigravityGroups ? (model?.id ?? null) : (effort ?? null),
       placeholder:
         connectedProviders && !model
           ? "Choose a model first"
           : "Choose reasoning",
-      options: (model?.reasoningEfforts ?? []).map((e) => ({
-        value: e,
-        label:
-          e === "xhigh" ? "Extra high" : e.charAt(0).toUpperCase() + e.slice(1)
-      })),
+      options: antigravityGroups
+        ? (group?.[1].variants ?? []).map(({ model, label }) => ({
+            value: model.id,
+            label
+          }))
+        : (model?.reasoningEfforts ?? []).map((e) => ({
+            value: e,
+            label: reasoningLabel(e)
+          })),
       onChange: (value: string) => {
-        if (choice) edit({ ...choice, reasoning_effort: value });
+        if (antigravityGroups) {
+          const variant = group?.[1].variants.find(
+            ({ model }) => model.id === value
+          );
+          if (instance && variant) edit(selectionFor(instance, variant.model));
+        } else if (choice) edit({ ...choice, reasoning_effort: value });
       }
     }
   ] as const;
-  const canSave =
+  const canSubmit =
     !!(
       api?.setMemoryModel &&
       instance &&
@@ -327,30 +408,54 @@ export function useMemoryModel(
     ) &&
     !saving &&
     !refreshing;
-  async function save() {
-    if (
-      !canSave ||
-      !api?.setMemoryModel ||
-      !choice ||
-      !execution?.limits ||
-      writing.current
-    )
+  async function save(onPrivateProfileRequired: () => void) {
+    if (!canSubmit || !choice || !execution?.limits) return false;
+    if (needsPrivateProfile) {
+      setDraft(choice);
+      setSaveError("");
+      onPrivateProfileRequired();
       return false;
+    }
+    return saveSelection(choice, execution.limits);
+  }
+  async function finishPrivateProfile() {
+    if (!api || choice?.provider !== "antigravity") return null;
+    const { readModel } = await api.list();
+    const instanceId = choice.ai_client_instance_id;
+    if (!statusFor(readModel, instanceId).available) return null;
+    setRead(readModel);
+    const modelAvailable = snapshotFor(readModel, instanceId)?.models.some(
+      (model) =>
+        model.id === choice.model &&
+        model.reasoningEfforts.includes(choice.reasoning_effort)
+    );
+    if (!modelAvailable) {
+      setSaveError(
+        "Choose a model from the list for this Antigravity account."
+      );
+      return false;
+    }
+    const { limits } = executionLimits(readModel);
+    return limits ? saveSelection(choice, limits) : false;
+  }
+  async function saveSelection(
+    selection: Selection,
+    limits: MemoryModelInput["limits"]
+  ) {
+    if (!api?.setMemoryModel || writing.current) return false;
     writing.current = true;
     setSaving(true);
-    setSaved(false);
     setSaveError("");
     try {
       const response = await api.setMemoryModel({
-        provider: choice.provider,
-        ai_client_instance_id: choice.ai_client_instance_id,
-        model: choice.model,
-        reasoning_effort: choice.reasoning_effort,
-        limits: execution.limits
+        provider: selection.provider,
+        ai_client_instance_id: selection.ai_client_instance_id,
+        model: selection.model,
+        reasoning_effort: selection.reasoning_effort,
+        limits
       });
       setRead(response.readModel);
       setDraft(null);
-      setSaved(true);
       return true;
     } catch (cause) {
       setSaveError(errorText(cause));
@@ -363,14 +468,23 @@ export function useMemoryModel(
   return {
     fields,
     hasClients: !!instances.length,
-    canSave,
+    offersAntigravityProfileSetup: instances.some(requiresPrivateProfile),
+    canSubmit,
+    canSetUpPrivateProfile: canSubmit && needsPrivateProfile,
+    finishPrivateProfile,
     save,
-    saved,
     saving,
     refreshing,
     unchanged: matches(choice, common),
-    mixed: !!read && !common && !draft,
-    savedSelections,
+    mixed: !common && assignments.some(Boolean),
+    read,
+    common,
+    selectedProvider: instance?.driverId,
+    dirty: !!draft && !matches(draft, common),
+    reset: () => {
+      setDraft(null);
+      setSaveError("");
+    },
     confirmedRead: refreshing || loadError ? null : read,
     loadError,
     settingsError: saveError || execution?.error,

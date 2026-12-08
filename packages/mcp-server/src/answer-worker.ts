@@ -36,6 +36,7 @@ import {
   type CodexThreadTokenUsage
 } from "./codex-app-server-runner.js";
 import {
+  aiClientDriverFor,
   aiClientExecutionIdentity,
   claudeAgentSdkEffort,
   claudeAgentSdkExecutableOptions,
@@ -43,8 +44,13 @@ import {
   resolveClaudeCodeExecutable,
   resolvePiExecutable,
   runAiClientJsonTask,
-  type AiClientProvider
+  type AiClientProvider,
+  type AiClientTransport
 } from "./ai-client-runner.js";
+import {
+  AntigravityMemoryProviderError,
+  resolveAntigravityMemoryConnection
+} from "./antigravity-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -91,7 +97,7 @@ export interface MemoryAnswerWorkerConfig {
 export interface MemoryAnswerWorkerStatus {
   provider: string;
   aiClientInstanceId?: string;
-  transport?: "app_server" | "agent_sdk" | "pi_rpc";
+  transport?: AiClientTransport;
   promptVersion: string;
   jobId: string;
   model: string | null;
@@ -117,7 +123,7 @@ export interface MemoryAnswerWorkerStatus {
 export interface MemoryAnswerAppServerExecution {
   provider?: AiClientProvider;
   aiClientInstanceId?: string;
-  transport?: "app_server" | "agent_sdk" | "pi_rpc";
+  transport?: AiClientTransport;
   answerJobId?: string;
   attemptIndex?: number;
   status?: "succeeded" | "failed";
@@ -324,6 +330,44 @@ const memoryAnswerStatusSchema = z.enum([
   "insufficient",
   "pending_summary"
 ]);
+
+const antigravityMemoryAnswerOutputSchema = {
+  type: "object",
+  properties: {
+    schema_version: {
+      type: "string",
+      enum: [MEMORY_ANSWER_STRUCTURED_SCHEMA_VERSION]
+    },
+    memory_status: { type: "string", enum: memoryAnswerStatusSchema.options },
+    relevant_memory_found: { type: "boolean" },
+    answer_markdown: { type: "string" },
+    relevance_explanation: { type: "string" },
+    evidence: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          evidence_index: { type: "integer", minimum: 0 }
+        },
+        required: ["evidence_index"],
+        additionalProperties: false
+      }
+    },
+    missing: { type: "array", items: { type: "string" } },
+    missing_evidence: { type: "array", items: { type: "string" } }
+  },
+  required: [
+    "schema_version",
+    "memory_status",
+    "relevant_memory_found",
+    "answer_markdown",
+    "relevance_explanation",
+    "evidence",
+    "missing",
+    "missing_evidence"
+  ],
+  additionalProperties: false
+};
 
 type MemoryAnswerStatus = z.infer<typeof memoryAnswerStatusSchema>;
 
@@ -598,16 +642,23 @@ export const resolveMemoryAnswerWorkerConfig = (
     overrides.provider ??
     resolveEnvValue(env, "MEMORY_ANSWER_PROVIDER")?.toLowerCase() ??
     CODEX_ANSWER_PROVIDER;
-  if (provider !== "codex" && provider !== "claude" && provider !== "pi") {
+  if (
+    provider !== "codex" &&
+    provider !== "claude" &&
+    provider !== "pi" &&
+    provider !== "antigravity"
+  ) {
     throw new Error(`Unsupported Memory Answer provider: ${provider}`);
   }
   if (
-    provider === "pi" &&
+    (provider === "pi" || provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_ANSWER_MODEL")
   ) {
     throw new Error(
-      "Pi Memory Answer provider requires a full provider/model ID"
+      provider === "pi"
+        ? "Pi Memory Answer provider requires a full provider/model ID"
+        : "Antigravity Memory Answer provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -634,7 +685,7 @@ export const resolveMemoryAnswerWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_ANSWER_REASONING_EFFORT") ??
-      "low",
+      (provider === "antigravity" ? "none" : "low"),
     timeoutMs: parsePositiveInteger(
       overrides.timeoutMs ??
         resolveEnvValue(env, "MEMORY_ANSWER_HARD_TIMEOUT_MS"),
@@ -677,14 +728,17 @@ export const resolveMemoryAnswerWorkerConfig = (
       { min: 512, max: 200_000 }
     ),
     executablePath:
-      instance?.executablePath ??
-      (provider === "claude"
-        ? resolveClaudeCodeExecutable(instanceEnv)
-        : provider === "pi"
-          ? resolvePiExecutable(instanceEnv)
-          : resolveCodexAppServerBinary(instanceEnv, [
-              "MEMORY_ANSWER_CODEX_BINARY"
-            ])),
+      provider === "antigravity"
+        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+            .executablePath
+        : (instance?.executablePath ??
+          (provider === "claude"
+            ? resolveClaudeCodeExecutable(instanceEnv)
+            : provider === "pi"
+              ? resolvePiExecutable(instanceEnv)
+              : resolveCodexAppServerBinary(instanceEnv, [
+                  "MEMORY_ANSWER_CODEX_BINARY"
+                ]))),
     cwd: process.cwd(),
     env: instanceEnv
   };
@@ -2095,12 +2149,26 @@ const retainAdmissionOmissions = (
   state.admissionOmissions = [...entries.values()];
 };
 
-// A newly requested independent source observation need not inherit an older search window.
-const prioritizeExpandedEvidence = (
+// Admit the new request first. Only a delivered source can supersede an
+// earlier window. Keep the working set separate from the new tool response.
+const boundRequestedEvidence = (
   existing: unknown[],
-  incoming: unknown[]
-): unknown[] => {
-  const keys = new Set(incoming.map(sourceKey));
+  incoming: unknown[],
+  config: MemoryAnswerWorkerConfig
+) => {
+  const options = { allowEmpty: true, workerView: true };
+  const previous = new Map(existing.map((item) => [sourceKey(item), item]));
+  const requested = boundEvidence(
+    incoming.map((item) => {
+      const prior = previous.get(sourceKey(item));
+      return prior && !isCompleteEvidence(prior) && !isCompleteEvidence(item)
+        ? appendEvidence([prior], [item])[0]
+        : item;
+    }),
+    config,
+    options
+  );
+  const keys = new Set(requested.evidence.map(sourceKey));
   const retainedWindows = new Set(
     rankedEvidenceGroups(existing).flatMap((group) =>
       group.windowId && !group.items.some((item) => keys.has(sourceKey(item)))
@@ -2108,18 +2176,27 @@ const prioritizeExpandedEvidence = (
         : []
     )
   );
-  const retained = retainEventWindowMemberships(existing, retainedWindows);
-  const merged = appendEvidence(retained, incoming);
-  return [
-    ...incoming.map((item) =>
-      isCompleteEvidence(item)
-        ? item
-        : (merged.find(
-            (candidate) => sourceKey(candidate) === sourceKey(item)
-          ) ?? item)
-    ),
-    ...retained.filter((item) => !keys.has(sourceKey(item)))
-  ];
+  const remaining = retainEventWindowMemberships(
+    existing,
+    retainedWindows
+  ).filter((item) => !keys.has(sourceKey(item)));
+  const retained = boundEvidence(
+    remaining,
+    {
+      ...config,
+      maxCandidates: config.maxCandidates - requested.evidence.length,
+      maxEvidenceItems: config.maxEvidenceItems - requested.evidence.length,
+      maxEvidenceTokens: config.maxEvidenceTokens - requested.tokenEstimate
+    },
+    options
+  );
+  return {
+    requested: requested.evidence,
+    evidence: [...requested.evidence, ...retained.evidence],
+    tokenEstimate: requested.tokenEstimate + retained.tokenEstimate,
+    exhausted: [...new Set([...requested.exhausted, ...retained.exhausted])],
+    omissions: [...requested.omissions, ...retained.omissions]
+  };
 };
 
 const boundEvidence = (
@@ -2523,9 +2600,34 @@ export const parseStructuredMemoryAnswer = (
   value: unknown
 ): StructuredMemoryAnswer => structuredMemoryAnswerSchema.parse(value);
 
+// Keep selectors for targeted expansion. Under prompt pressure, repeated
+// descriptions of sources with no expansion target can share one example
+// per omission reason. The full ledger still drives delivery diagnostics.
+const omissionSummary = (
+  omissions: EvidenceAdmissionOmission[],
+  compact: boolean
+) => {
+  const reasons = new Set<EvidenceAdmissionOmission["reason"]>();
+  const visible = compact
+    ? omissions.filter((entry) => {
+        if (entry.nodeId) return true;
+        if (reasons.has(entry.reason)) return false;
+        reasons.add(entry.reason);
+        return true;
+      })
+    : omissions;
+  const omittedSources = visible.slice(0, 50);
+  return {
+    omittedSources,
+    omittedSourceCount: omissions.length,
+    omittedSourcesTruncated: omissions.length > omittedSources.length
+  };
+};
+
 const toolStateSummary = (
   state: MemoryAnswerToolState,
-  config: MemoryAnswerWorkerConfig
+  config: MemoryAnswerWorkerConfig,
+  compactOmissions = false
 ) => ({
   evidenceCount: state.evidence.length,
   citationCount: state.citations.length,
@@ -2534,9 +2636,7 @@ const toolStateSummary = (
   expansionCount: state.ledger.expansionAttempts,
   candidateCount: state.evidence.length,
   evidenceTokenEstimate: state.ledger.evidenceTokenEstimate,
-  omittedSources: (state.admissionOmissions ?? []).slice(0, 50),
-  omittedSourceCount: state.admissionOmissions?.length ?? 0,
-  omittedSourcesTruncated: (state.admissionOmissions?.length ?? 0) > 50,
+  ...omissionSummary(state.admissionOmissions ?? [], compactOmissions),
   configuredBudgets: {
     evidenceTokens: config.maxEvidenceTokens,
     promptTokens: config.maxPromptTokens,
@@ -3023,14 +3123,15 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const bounded = boundEvidence(
-          combineMemoryAnswerCandidateLists(
-            state.evidence,
-            [{ query: searchQuery, stage, hits }],
-            state.evaluation.fusion
-          ),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const incoming = combineMemoryAnswerCandidateLists(
+          [],
+          [{ query: searchQuery, stage, hits }],
+          state.evaluation.fusion
+        );
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          incoming,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3071,9 +3172,7 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const admittedHits = state.evidence.filter((candidate) =>
-          hitKeys.includes(sourceKey(candidate))
-        );
+        const admittedHits = bounded.requested;
         return dynamicToolResult({
           kind: "search_result",
           query: searchQuery,
@@ -3203,10 +3302,10 @@ const createMemoryAnswerDynamicToolHandler = (
             )
           )
         ];
-        const bounded = boundEvidence(
-          prioritizeExpandedEvidence(state.evidence, expandedEvidence),
-          options.config,
-          { allowEmpty: true, workerView: true }
+        const bounded = boundRequestedEvidence(
+          state.evidence,
+          expandedEvidence,
+          options.config
         );
         recordEvidenceBudgetExhaustions(state.ledger, bounded);
         state.evidence = bounded.evidence;
@@ -3216,11 +3315,7 @@ const createMemoryAnswerDynamicToolHandler = (
           state.citations,
           citationsFromHits(expandedEvidence)
         );
-        const admittedExpandedEvidence = state.evidence.filter((candidate) =>
-          expandedEvidence.some(
-            (item) => sourceKey(candidate) === sourceKey(item)
-          )
-        );
+        const admittedExpandedEvidence = bounded.requested;
         const expansionRecord: ToolExpansionRecord = {
           nodeId,
           phase: "worker",
@@ -3382,7 +3477,7 @@ const buildDynamicMemoryAnswerPrompt = (
         ? observation
         : boundedObservations[index]
     );
-    firstPassContext.admission = toolStateSummary(state, config);
+    firstPassContext.admission = toolStateSummary(state, config, true);
     const initialEvidenceSection = [
       state.evidence.length > 0
         ? "Initial evidence and first-pass diagnostics JSON:"
@@ -3391,7 +3486,7 @@ const buildDynamicMemoryAnswerPrompt = (
           : state.evaluation.scriptedFirstPass
             ? "The scripted first pass found no initial evidence. Retrieval errors and diagnostics still follow; use follow-up semantic searches only when budget remains."
             : "No scripted first pass ran. Start without scripted evidence and use only the enabled worker retrieval tools within the shared budget.",
-      JSON.stringify(firstPassContext, null, 2)
+      JSON.stringify(firstPassContext)
     ].join("\n");
     return (
       renderLoadedPrompt(promptTemplate, {
@@ -3498,6 +3593,7 @@ const runCodexWithRetries = async (
   );
   let lastErrorMessage: string | undefined;
   let lastProviderFailureCode: string | undefined;
+  let lastAntigravityProviderError: AntigravityMemoryProviderError | undefined;
   for (let attempt = 1; attempt <= config.maxAttempts; attempt += 1) {
     if (attempt > 1 && !canStartAttempt()) {
       break;
@@ -3526,6 +3622,11 @@ const runCodexWithRetries = async (
       return { run, validated };
     } catch (error) {
       lastErrorMessage = errorMessage(error);
+      lastAntigravityProviderError =
+        config.provider === "antigravity" &&
+        error instanceof AntigravityMemoryProviderError
+          ? error
+          : undefined;
       const providerFailure =
         error && typeof error === "object"
           ? (error as {
@@ -3607,11 +3708,11 @@ const runCodexWithRetries = async (
     }
   }
 
-  const workerName = config.provider === "pi" ? "Pi" : "Codex";
+  const workerName = aiClientDriverFor(config.provider).displayName;
   const message = lastErrorMessage
     ? `${workerName} memory answer failed after retry attempts: ${lastErrorMessage}`
     : `${workerName} memory answer failed after retry attempts`;
-  throw Object.assign(new Error(message), {
+  throw Object.assign(lastAntigravityProviderError ?? new Error(message), {
     appServerExecutions: attempts,
     ...(lastProviderFailureCode
       ? { memoryAnswerTaskErrorCode: lastProviderFailureCode }
@@ -5002,7 +5103,7 @@ const runDynamicToolMemoryAnswer = async (
             (expansionRecord.omittedSourceCount ?? 0)
           : 0;
         observation.reservedPromptTokens = 0;
-        const refresh = () => {
+        const measure = (compactOmissions: boolean) => {
           const record =
             field === "expandedEvidence"
               ? state.expansionRecords.at(-1)
@@ -5016,7 +5117,11 @@ const runDynamicToolMemoryAnswer = async (
             items,
             options.config
           );
-          observation.state = toolStateSummary(state, options.config);
+          observation.state = toolStateSummary(
+            state,
+            options.config,
+            compactOmissions
+          );
           // Include the response itself in the advertised remaining cumulative budget.
           let tokens = 0;
           for (let iteration = 0; iteration < 8; iteration += 1) {
@@ -5038,6 +5143,18 @@ const runDynamicToolMemoryAnswer = async (
           return countTokensForModel(response.text, {
             model: options.config.model
           }).tokens;
+        };
+        const refresh = () => {
+          const full = measure(false);
+          if (
+            field === "hits" &&
+            state.ledger.promptTokenEstimateConsumed + full >
+              options.config.maxPromptTokens &&
+            state.admissionOmissions?.some((entry) => !entry.nodeId)
+          ) {
+            return measure(true);
+          }
+          return full;
         };
         let tokens = refresh();
         const recoveryReserve = () => {
@@ -5112,12 +5229,10 @@ const runDynamicToolMemoryAnswer = async (
           } else {
             items = items.filter((item) => !last.items.includes(item));
           }
-          const bounded = boundEvidence(
-            field === "expandedEvidence"
-              ? prioritizeExpandedEvidence(previousEvidence, items)
-              : appendEvidence(previousEvidence, items),
-            options.config,
-            { allowEmpty: true, workerView: true }
+          const bounded = boundRequestedEvidence(
+            previousEvidence,
+            items,
+            options.config
           );
           state.evidence = bounded.evidence;
           state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
@@ -5252,6 +5367,32 @@ const runDynamicToolMemoryAnswer = async (
       state.ledger.workingSetTokens = state.ledger.evidenceTokenEstimate;
       return response;
     };
+    if (options.config.provider === "antigravity") {
+      const result = await runAiClientJsonTask(
+        prompt,
+        {
+          provider: "antigravity",
+          aiClientInstanceId: options.config.aiClientInstanceId,
+          executablePath: options.config.executablePath,
+          model: options.config.model,
+          reasoningEffort: options.config.reasoningEffort,
+          cwd: options.config.cwd,
+          env: options.config.env,
+          clientName: "koed-memory-answer-worker",
+          systemPrompt: koedMemoryAnswerBaseInstructions,
+          developerInstructions: [
+            koedMemoryAnswerDeveloperInstructions,
+            "Koed's scan, search and expand tools are provided by the private MCP server. Return the requested structure through the native finish tool."
+          ].join("\n"),
+          signal: options.signal,
+          dynamicTools: dynamicToolSpecs(),
+          dynamicToolHandler,
+          outputSchema: antigravityMemoryAnswerOutputSchema
+        },
+        remaining
+      );
+      return { result, state };
+    }
     if (options.config.provider === "pi") {
       const result = await runAiClientJsonTask(
         prompt,
@@ -5634,6 +5775,12 @@ export const answerWithMemoryWorker = async (
     options.evaluationController
   );
   assertMemoryAnswerEvaluationPayload(payload, evaluation);
+  const retrievalMode =
+    evaluation.retrievalVariant !== "production"
+      ? `retrieval_arena_${evaluation.retrievalVariant}`
+      : evaluation.scriptedFirstPass
+        ? "scripted_first_pass_with_worker_follow_up"
+        : "worker_directed_retrieval_without_scripted_first_pass";
   const promptTokens = countTokensForModel(
     queryFromPayload(payload) +
       "\n" +
@@ -5708,12 +5855,7 @@ export const answerWithMemoryWorker = async (
               answer.budgetLedger,
               answer.finalEvidenceBundle
             ),
-            mode:
-              evaluation.retrievalVariant !== "production"
-                ? `retrieval_arena_${evaluation.retrievalVariant}`
-                : evaluation.scriptedFirstPass
-                  ? "scripted_first_pass_with_worker_follow_up"
-                  : "worker_directed_retrieval_without_scripted_first_pass",
+            mode: retrievalMode,
             searches: answer.searches
               .slice(0, config.maxSearches)
               .map((search) => ({
@@ -5854,13 +5996,16 @@ export const answerWithMemoryWorker = async (
       retrievalIncomplete,
       exhaustedBudgets
     );
-    const displayMessage = workerFailureDisplayMessage(
-      config.provider,
-      workerErrorMessage,
-      failureKind,
-      exhaustedBudgets,
-      providerFailureCode
-    );
+    const displayMessage =
+      error instanceof AntigravityMemoryProviderError
+        ? error.message
+        : workerFailureDisplayMessage(
+            config.provider,
+            workerErrorMessage,
+            failureKind,
+            exhaustedBudgets,
+            providerFailureCode
+          );
     const incompleteAnswer: StructuredMemoryAnswer | undefined =
       failureKind === "validation" ||
       retrievalIncomplete ||
@@ -5910,12 +6055,7 @@ export const answerWithMemoryWorker = async (
                   failureState.ledger,
                   null
                 ),
-                mode:
-                  evaluation.retrievalVariant !== "production"
-                    ? `retrieval_arena_${evaluation.retrievalVariant}_failed`
-                    : evaluation.scriptedFirstPass
-                      ? "scripted_first_pass_with_worker_follow_up_failed"
-                      : "worker_directed_retrieval_without_scripted_first_pass_failed",
+                mode: `${retrievalMode}_failed`,
                 searches: failureState.searches
                   .slice(0, config.maxSearches)
                   .map((search) => ({

@@ -1,4 +1,6 @@
 import type {
+  AiClientSourceRuntime,
+  AntigravityCaptureScope,
   FloatingKinActivity,
   FloatingKinEvidence,
   FloatingKinEvidenceRequest,
@@ -6,6 +8,10 @@ import type {
   FloatingKinPreviewRequest
 } from "@koed-labs/shared";
 import type { RecallActivityRepository } from "./recall-activity-repository.js";
+import type {
+  PersonalDesktopConversationRecallData,
+  PersonalDesktopConversationRecallInput
+} from "@koed-labs/shared/personal-desktop";
 import type { MemoryModelFlowKey } from "@koed-labs/shared/ai-client-flow-defaults";
 import type {
   PersonalSelectionConsumerRepository,
@@ -71,7 +77,7 @@ export type Visibility = "personal";
 
 export type CaptureMethod = "transcript" | "mcp" | "web" | "api";
 
-export type SourceRuntime = "codex" | "codex-cli" | "claude-code" | "pi";
+export type SourceRuntime = AiClientSourceRuntime;
 
 export type SourceAiClient = SourceRuntime;
 
@@ -725,6 +731,8 @@ export interface EffectiveCapturePolicy {
   pauseUntil: string | null;
   source: "default" | CapturePolicyTarget;
   policy: CapturePolicyRecord | null;
+  /** Conservative lower bound for recovering journal writes after inactivity. */
+  captureNotBefore?: string | null;
 }
 
 export type HistoricalImportState =
@@ -894,6 +902,7 @@ export interface ConversationSourceArtifactRecord {
   sourceRuntime: SourceRuntime;
   externalSessionId: string;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
   artifactFormat: string;
   artifactFormatVersion: number;
   sourceAdapterVersion: string;
@@ -1227,6 +1236,7 @@ export interface LcmGraphEvent {
 }
 
 export interface LcmGraphThread {
+  historicalEvidenceRevision?: number;
   sourceReferences?: Array<{
     sessionId: string;
     logicalSessionId: string;
@@ -1618,6 +1628,10 @@ export interface ConversationProjectionResult {
   rawItemsScanned: number;
   rawItemsProjected: number;
   rawItemsWaitingForAgentSeal: number;
+  /** Historical rows that this pass first marked as waiting for a seal. */
+  rawItemsNewlyWaitingForAgentSeal?: number;
+  /** Earliest stale-seal deadline for an agent bundle left pending by this pass. */
+  nextAgentSealAtMs?: number;
   messagesCreated: number;
   toolEventsCreated: number;
   memoryEventsCreated: number;
@@ -2038,6 +2052,10 @@ export interface MemorySourceRepository
     SharedMemoryRepository,
     TeamConversationSourceRepository,
     WorkflowTokenUsageRepository {
+  getConversationRecall(
+    actor: ActorContext,
+    input: PersonalDesktopConversationRecallInput
+  ): Promise<PersonalDesktopConversationRecallData>;
   getFloatingKinActivity(actor: ActorContext): Promise<FloatingKinActivity>;
   getFloatingKinPreview(
     actor: ActorContext,
@@ -2639,7 +2657,13 @@ export interface MemorySourceRepository
   ): Promise<HistoricalImportSourceRecord | null>;
   getEffectiveCapturePolicy(
     actor: ActorContext,
-    input?: { projectId?: string; threadId?: string; sessionId?: string }
+    input?: {
+      projectId?: string;
+      threadId?: string;
+      sessionId?: string;
+      includeCaptureBoundary?: boolean;
+      requireUniformProjectCapture?: boolean;
+    }
   ): Promise<EffectiveCapturePolicy>;
   listCapturePolicies(
     actor: ActorContext,

@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useState } from "react";
+
+export const SidebarPinsContext = createContext<
+  ReturnType<typeof useSidebarPins>
+>({ pins: [], toggle: () => false, error: null, ready: false });
 
 /** Store identifiers only, isolated by the authenticated backend/owner scope. */
 export function useSidebarPins(scopeKey: string | null) {

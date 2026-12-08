@@ -1,7 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import type { MemorySourceRepository } from "@koed-labs/db";
-import type { MemoryAnswerTaskExecutionAuthority } from "@koed-labs/shared";
-import { memoryAnswerInputSchema } from "@koed-labs/mcp-server/runtime-contracts";
+import {
+  personalSelectionCompatibilityError,
+  personalSelectionFromTaskRequest,
+  type MemoryAnswerTaskExecutionAuthority
+} from "@koed-labs/shared";
+import {
+  isNonRepositorySelection,
+  parsePinnedMemoryAnswerInput
+} from "@koed-labs/mcp-server/runtime-contracts";
 import { finalMemoryQuestionSchema } from "./questions-schemas.js";
 import {
   issueMemoryAnswerAuthorizationBoundary,
@@ -16,6 +23,23 @@ import {
   heartbeatMemoryAnswerTaskSchema,
   memoryAnswerTaskParamsSchema
 } from "./memory-answer-task-schemas.js";
+
+const parseTaskInput = (request: Record<string, unknown>) => {
+  const selection = personalSelectionFromTaskRequest({
+    ...request,
+    input: request.input
+  });
+  if (isNonRepositorySelection(selection)) {
+    // The accepted Personal grouping, not a Git checkout, supplies the scope.
+    const input = request.input as Record<string, unknown>;
+    if (input.repository_context != null || input.team_workspace_id != null) {
+      throw personalSelectionCompatibilityError(
+        "Personal Project and Folder tasks cannot have a repository or Team Workspace context"
+      );
+    }
+  }
+  return parsePinnedMemoryAnswerInput(request.input, selection);
+};
 
 export const registerMemoryAnswerTaskRoutes = (
   app: FastifyInstance,
@@ -69,7 +93,7 @@ export const registerMemoryAnswerTaskRoutes = (
     { preHandler: memoryWrite },
     async (request) => {
       const input = acceptMemoryAnswerTaskSchema.parse(request.body);
-      const toolInput = memoryAnswerInputSchema.parse(input.request.input);
+      const toolInput = parseTaskInput(input.request);
       const actor = actorFor(
         await authenticateMemoryAnswerTask(
           request,

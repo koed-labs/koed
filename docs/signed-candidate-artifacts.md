@@ -21,8 +21,10 @@ candidate files as hostile data and does not run candidate executables, scripts,
 hooks, entitlements, packaging configuration, or dependencies.
 
 The signer uses a temporary keychain and trusted-main signing code and
-entitlements, refreshes runtime manifests after nested signing and before the
-outer seal, then notarizes and staples an app ZIP and a DMG. It uploads an
+entitlements. If Background Agent testing was requested, it adds the reviewed
+LaunchAgent plist from `main` before signing; it never accepts LaunchAgents from
+the PR bundle. It refreshes runtime manifests after nested signing and before
+sealing the app, then notarizes and staples an app ZIP and a DMG. It uploads an
 explicitly **UNVERIFIED** intermediate. A separate job without Apple signing
 secrets verifies hashes, Team ID, signatures, Gatekeeper and stapling, then runs
 trusted-main smoke of the candidate-reported CLI version and Desktop ready/quit
@@ -100,21 +102,59 @@ self-hosted runner security guidance.
    head SHA**. The candidate can contain arbitrary code even if the PR is trusted.
 2. In Actions, choose **Signed macOS candidate artifact**, select `main`, and
    dispatch with the PR number and exact head SHA. Never select an unmerged branch
-   as the workflow ref. The uncredentialed build may take significant time.
+   as the workflow ref. To test the Background Agent on a branch that packages
+   its native bridge (such as PR #537), turn on `include_background_agent`.
+   This option is off by default and does not change the uncredentialed build.
 3. Open the run summary after inspection and compare repository, PR number, head
    SHA, workflow SHA, run ID/attempt, unsigned artifact ID and SHA-256, expected
-   Team ID, and version with the intended reviewed candidate. Check the candidate
-   diff and confirm the requester is not the approver. Approve the protected job
+   Team ID, version, and `backgroundAgent` option with the intended reviewed
+   candidate. Check the PR diff and confirm the requester is not the approver.
+   Approve the protected job
    only if every value is correct. Approval does not itself authenticate the tuple.
 4. Wait for signing, platform verification and smoke to finish. Download only the
    `koed-macos-candidate-pr…` artifact from that successful run; an `UNVERIFIED-…`
    intermediate is not equivalent. The artifact contains `Koed.zip`, `Koed.dmg`,
    and `provenance.json` with the input tuple and both output SHA-256 values.
    Check downloaded file hashes against that provenance and the run before use.
-5. On an isolated test Mac, preserve quarantine and launch normally. Record the
-   candidate SHA, output digest, macOS version, signature/Team ID, and Desktop and
-   Background Agent results. A successful Actions run is not a substitute for real
-   clean-Mac acceptance or for the separate production release gates.
+5. On an isolated test Mac, install `Koed.app` in `/Applications`, preserve
+   quarantine, and launch normally. Record the candidate SHA, output digest,
+   macOS version, signature/Team ID, and Desktop and Background Agent results.
+   For an opted-in run, verification checks the exact LaunchAgent plist and
+   the native bridge's `arm64` Mach-O header in both the ZIP and DMG. It does not
+   load the bridge or register or launch the Agent.
+
+   For #537, use the installed candidate's CLI as the same macOS user and with
+   the same `KOED_HOME` as Desktop and the Agent. The status command below
+   queries an existing host without starting it or changing lifecycle state.
+   Define this helper again in the new Terminal session after logging back in:
+
+   ```bash
+   koed_candidate() {
+     local app=/Applications/Koed.app
+     ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Koed" \
+       "$app/Contents/Resources/app.asar/node_modules/@koed-labs/server/dist/desktop-cli-entrypoint.js" \
+       "$@"
+   }
+   ```
+
+   1. With Desktop open and Koed running, run `koed_candidate stop --json`.
+      Run `koed_candidate __control-plane-startup-status --json` and confirm
+      `snapshot.state` is `stopped`. In Desktop's menu bar menu, choose
+      **Background Agent… → Enable**, then choose **Start Koed** from the
+      Agent's menu. Enabling the Agent does not clear an explicit Stop.
+   2. Quit Desktop without stopping Koed or quitting the Agent. Confirm the
+      Agent stays running and the status command returns `snapshot.state: ready`.
+      Record `snapshot.instanceId`.
+   3. Log out and back in. **Do not reopen Desktop or choose Start Koed.** Confirm
+      the Agent launched at login. Run the same status command until it returns
+      `ready` with a different `snapshot.instanceId`. Seeing the Agent alone
+      or observing the same runtime instance is not a pass.
+   4. Choose **Quit Koed** from the Agent's menu. This stops Koed and unregisters
+      the Agent. Log out and back in once more to verify the Agent does not
+      relaunch.
+
+   A successful Actions run is not a substitute for clean-Mac acceptance or for
+   the separate production release gates.
 
 If the workflow fails or a tuple changes, do not work around the gate or manually
 promote the intermediate. Inspect redacted job diagnostics, fix the cause, and

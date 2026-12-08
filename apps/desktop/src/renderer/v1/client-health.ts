@@ -5,11 +5,16 @@ import {
   modelMatches,
   snapshotFor
 } from "../views/preferences/local-ai-client-settings-helpers.js";
-import { clients, type ClientId } from "./onboarding/model.js";
+import {
+  antigravityInstalledVersion,
+  antigravityIntegrationStatus,
+  clients,
+  type ClientId
+} from "./onboarding/model.js";
 
 // One reading of an AI Client's health, shared by Settings and Home so they
 // never disagree. It combines the client's integration check
-// (status.codex/claudeCode/pi) with its automatic_capture readiness.
+// with its automatic_capture readiness.
 export type AiClientHealth = {
   installed: boolean;
   configured: boolean;
@@ -32,7 +37,19 @@ export const clientIntegrationStatus = (
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.pi;
+      : id === "antigravity"
+        ? antigravityIntegrationStatus(status)
+        : status?.[id];
+
+export function antigravityProfileReady(status: KoedServerStatus | null) {
+  return (
+    status?.antigravity?.details?.privateMemoryProfile === "selected" &&
+    status.aiClients?.antigravity?.capabilities.some(
+      (capability) =>
+        capability.id === "local_synthesis" && capability.readiness === "ready"
+    ) === true
+  );
+}
 
 const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
   hook?.state === "needs_attention" &&
@@ -42,6 +59,12 @@ const captureProblem = (
   id: ClientId,
   status: KoedServerStatus
 ): string | null => {
+  if (
+    id === "antigravity" &&
+    status.antigravityApp?.configured &&
+    status.antigravityApp.details?.captureConnected
+  )
+    return null;
   const capture = status.aiClients?.[id]?.capabilities?.find(
     ({ id: capability }) => capability === "automatic_capture"
   );
@@ -69,12 +92,7 @@ export function aiClientHealth(
   const readiness = status?.aiClients?.[id];
   const configured = integration?.configured === true;
   const installed =
-    readiness?.installed.state === "healthy" ||
-    (id === "claude"
-      ? status?.claudeCode?.detected === true
-      : id === "pi"
-        ? status?.pi?.detected === true
-        : false);
+    readiness?.installed.state === "healthy" || integration?.detected === true;
   const details = integration?.details;
   const signedOut =
     details?.authenticated === false ||
@@ -101,6 +119,9 @@ export function aiClientHealth(
       readiness?.snapshotState === "unknown");
   const unknown =
     !status ||
+    // Desktop's stand-in status reports every client as needing attention
+    // while Koed is stopped or restarting. A repair cannot fix that.
+    status.diagnostic === true ||
     details?.inspectionState === "unknown" ||
     details?.kind === "inspection_error" ||
     integration?.state === "starting";
@@ -111,6 +132,7 @@ export function aiClientHealth(
       (details?.mcpConfigured === false &&
         details?.captureConfigured === true));
   const repairable =
+    (id === "antigravity" && details?.needsRepair === true && !unknown) ||
     missingConsent ||
     hookFault ||
     (!unknown &&
@@ -137,7 +159,10 @@ export function aiClientHealth(
     description:
       capture ??
       (needsAttention ? (integration?.message ?? "Needs attention") : ""),
-    version: readiness?.version ?? null
+    version:
+      id === "antigravity"
+        ? antigravityInstalledVersion(status)
+        : (readiness?.version ?? null)
   };
 }
 
@@ -194,7 +219,10 @@ export function clientModelLimitation(
   const label = clients.find((client) => client.id === provider)!.label;
   const profile = status?.aiClients?.[provider];
   if (clientSignedOut(provider, read, status, instanceId))
-    return signedOutReason(provider, label);
+    return provider === "antigravity" &&
+      status?.antigravity?.details?.privateMemoryProfile === "selected"
+      ? "The private Antigravity Memory Model profile is signed out."
+      : signedOutReason(provider, label);
   const target =
     instanceId ??
     profile?.instanceId ??
@@ -215,7 +243,10 @@ export function clientModelLimitation(
   )
     return `${label} doesn’t support this Memory Model setup. Choose another AI Client.`;
   if (snapshot.localSynthesis?.readiness === "not_ready")
-    return `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
+    return provider === "antigravity" &&
+      snapshot.requiresAntigravityPrivateProfile
+      ? "Set up a private Antigravity profile to use it as a Memory Model. Capture and Recall through another Memory Model are still available."
+      : `Local Synthesis isn’t ready in ${label}. Check again or choose another AI Client.`;
   return null;
 }
 

@@ -1,4 +1,5 @@
 import {
+  cloneElement,
   useCallback,
   useEffect,
   useId,
@@ -7,8 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject
 } from "react";
@@ -16,17 +16,33 @@ import {
   AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   AUTOMATIC_HISTORICAL_WINDOW_DAYS
 } from "@koed-labs/shared/historical-ingestion-progress";
-import { Button, Spinner } from "@koed-labs/ui";
+import {
+  Badge,
+  Button,
+  Spinner,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger
+} from "@koed-labs/ui";
 import { Power } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
   type IntegrationMutationCommand
 } from "../../views/preferences/integration-consent.js";
+import { coinAge } from "../coin/coin-age.js";
+import {
+  CoinFace,
+  RestingCoin,
+  type CoinLook
+} from "../coin/ConversationCoin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
-import { wakePixelkins } from "../pixelkin/stage.js";
-import { KinSpin } from "../onboarding/kin-spin.js";
+import type { PixelkinCuriosity } from "../pixelkin/stage.js";
+import { useKinSpins } from "../pixelkin/use-kin-spin.js";
+import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
+import { antigravityProfileReady } from "../client-health.js";
 import type { ClientId } from "../onboarding/model.js";
 import { projectKinLook, type AgentLook } from "../pixelkin/agent-kin.js";
 import {
@@ -35,6 +51,8 @@ import {
   holdHomeOrder,
   homeHeat,
   rankHomeProjects,
+  keycapPill,
+  MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
   type HomeIngestionClient,
@@ -49,114 +67,13 @@ import {
   type StageSlot
 } from "./stage-layout.js";
 import "./home.css";
+import "./home-onboarding.css";
+import type { HomeOnboardingPhase } from "./use-home-startup.js";
 
 // Re-ranking waits at least this long between moves so Kin don't jostle.
 export const HOME_RERANK_MS = 6_000;
 // Repeated activity for one Kin within this window shares one tile.
 const FEED_COALESCE_MS = 1_200;
-
-// Drag a Kin sideways to spin it, as with the onboarding Kin; it springs back
-// to face front. A drag doesn't count as a click, so it doesn't open anything.
-function useKinSpins() {
-  const spins = useRef(new Map<string, KinSpin>());
-  const pointer = useRef<number | null>(null);
-  const frame = useRef(0);
-  const captured = useRef<HTMLElement | null>(null);
-  const stopWindow = useRef<(() => void) | null>(null);
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(frame.current);
-      stopWindow.current?.();
-    },
-    []
-  );
-  return (id: string) => {
-    let spin = spins.current.get(id);
-    if (!spin) {
-      spin = new KinSpin();
-      spins.current.set(id, spin);
-    }
-    const current = spin;
-    // Anything that ends a drag (button up, the browser cancelling it, or the
-    // pointer capture being taken away by a re-render) is a release: the Kin
-    // keeps the momentum it was given rather than snapping back to the front.
-    const finish = (pointerId: number, timeStamp: number) => {
-      if (pointer.current !== pointerId) return;
-      pointer.current = null;
-      stopWindow.current?.();
-      cancelAnimationFrame(frame.current);
-      current.end(timeStamp, reducedMotion());
-      const control = captured.current;
-      captured.current = null;
-      if (control?.hasPointerCapture?.(pointerId))
-        control.releasePointerCapture(pointerId);
-      wakePixelkins();
-    };
-    const handlers = {
-      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.button !== 0 || !event.isPrimary || pointer.current !== null)
-          return;
-        pointer.current = event.pointerId;
-        const width = event.currentTarget.getBoundingClientRect().width;
-        current.begin(event.clientX, event.timeStamp, width, current.angle);
-        const control = event.currentTarget;
-        captured.current = control;
-        const pointerId = event.pointerId;
-        control.setPointerCapture?.(pointerId);
-        // A release anywhere in the window counts, even if the element lost
-        // the pointer (re-render, re-rank) mid-drag.
-        stopWindow.current?.();
-        const onWindowEnd = (windowEvent: PointerEvent) => {
-          if (windowEvent.pointerId === pointerId)
-            finish(pointerId, windowEvent.timeStamp);
-        };
-        window.addEventListener("pointerup", onWindowEnd);
-        window.addEventListener("pointercancel", onWindowEnd);
-        stopWindow.current = () => {
-          window.removeEventListener("pointerup", onWindowEnd);
-          window.removeEventListener("pointercancel", onWindowEnd);
-          stopWindow.current = null;
-        };
-        const checkDrag = () => {
-          if (pointer.current !== pointerId) return;
-          if (current.dragging) {
-            frame.current = requestAnimationFrame(checkDrag);
-          } else {
-            pointer.current = null;
-            stopWindow.current?.();
-            if (control.hasPointerCapture?.(pointerId))
-              control.releasePointerCapture(pointerId);
-          }
-        };
-        frame.current = requestAnimationFrame(checkDrag);
-        wakePixelkins();
-      },
-      onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-        if (pointer.current !== event.pointerId) return;
-        // Every hardware sample since the last frame, for a truer velocity.
-        for (const sample of coalesced(event.nativeEvent))
-          current.move(sample.clientX, sample.timeStamp);
-        wakePixelkins();
-      },
-      onPointerUp: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onPointerCancel: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onClickCapture: (event: ReactMouseEvent<HTMLElement>) => {
-        if (!current.moved) return;
-        current.moved = false;
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    return { spin: current, handlers };
-  };
-}
-
-const reducedMotion = () =>
-  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 const useReducedMotion = () => {
   const query = useMemo(
@@ -225,8 +142,50 @@ const useDismiss = (
   }, [open, root]);
 };
 
-// A detected client can be connected and a client needing attention
-// repaired, with the same consent step as Settings.
+// Long enough that sweeping the pointer across the keycaps doesn't flash
+// reasons, short enough that a deliberate hover still finds them.
+const HINT_DELAY_MS = 600;
+
+// A keycap pill only ever names its action or a short state; the reason
+// behind it waits for a deliberate hover or keyboard focus.
+function Hinted({
+  reasons,
+  disabled,
+  trigger,
+  children
+}: {
+  reasons: readonly string[];
+  disabled?: boolean;
+  trigger: ReactElement<{ children?: ReactNode }>;
+  children: ReactNode;
+}) {
+  const descriptionId = useId();
+  if (!reasons.length) return cloneElement(trigger, undefined, children);
+  return (
+    <Tooltip disabled={disabled}>
+      <TooltipTrigger
+        delay={HINT_DELAY_MS}
+        render={trigger}
+        aria-describedby={descriptionId}
+      >
+        {children}
+      </TooltipTrigger>
+      {/* The popup mounts only while open; this keeps the reason announced. */}
+      <span id={descriptionId} hidden>
+        {reasons.join(" ")}
+      </span>
+      <TooltipPopup className="max-w-72">
+        <span className="grid gap-1">
+          {reasons.map((reason) => (
+            <span key={reason}>{reason}</span>
+          ))}
+        </span>
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+// A detected client can be connected and a client needing attention repaired.
 const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
   client.state === "detected"
     ? `setup_${client.id}`
@@ -237,14 +196,19 @@ const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
 function ClientAction({
   client,
   statusStore,
+  onProfile,
   variant,
-  label
+  label,
+  reasons = []
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
-  // A pill under a keycap, a link in its small line, or a caption button.
-  variant: "pill" | "link" | "primary" | "secondary";
+  onProfile: () => void;
+  // A pill under a keycap or a caption button.
+  variant: "pill" | "primary" | "secondary";
   label?: string;
+  // Why the action is offered, shown on hover or focus.
+  reasons?: readonly string[];
 }) {
   const command = clientCommand(client);
   const [open, setOpen] = useState(false);
@@ -257,12 +221,31 @@ function ClientAction({
   });
   if (!command) return null;
   const connect = client.state === "detected";
+  const direct = command === "setup_antigravity";
   const copy = integrationConsentCopy[command];
   const run = async () => {
     setOpen(false);
     setBusy(true);
     setError(null);
     try {
+      if (direct) {
+        const { result, status } = await statusStore.runWithStatus<{
+          ok: boolean;
+          error?: string;
+          message?: string;
+          clientVersion?: string;
+        }>("setup_antigravity", { operatorConsented: true });
+        if (!result.ok)
+          throw new Error(
+            result.error ??
+              result.message ??
+              "Koed could not connect Antigravity."
+          );
+        // Only the CLI can run a Memory Model. The standalone App can capture on its own.
+        const cli = status?.antigravity?.configured ?? !!result.clientVersion;
+        if (cli && !antigravityProfileReady(status)) onProfile();
+        return;
+      }
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
         command,
         { operatorConsented: true }
@@ -273,32 +256,40 @@ function ClientAction({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
-      void statusStore.refresh();
+      if (!direct) void statusStore.refresh();
     }
   };
   return (
     <span className="v1-home-client-action" ref={root}>
-      <button
-        type="button"
-        className={`v1-home-${variant}`}
-        data-repair={!connect || undefined}
-        disabled={busy}
-        aria-expanded={open}
-        aria-label={
-          label ? undefined : `${connect ? "Connect" : "Repair"} ${client.name}`
+      <Hinted
+        reasons={reasons}
+        disabled={open || error !== null}
+        trigger={
+          <button
+            type="button"
+            className={`v1-home-${variant}`}
+            data-repair={!connect || undefined}
+            disabled={busy}
+            aria-expanded={direct ? undefined : open}
+            aria-label={
+              label
+                ? undefined
+                : `${connect ? "Connect" : "Repair"} ${client.name}`
+            }
+            onClick={() => {
+              if (direct) return void run();
+              setError(null);
+              setOpen((value) => !value);
+            }}
+          />
         }
-        title={connect ? undefined : client.label}
-        onClick={() => {
-          setError(null);
-          setOpen((value) => !value);
-        }}
       >
         {busy
           ? connect
             ? "Connecting…"
             : "Repairing…"
           : (label ?? (connect ? "Connect" : "Repair"))}
-      </button>
+      </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
           <strong>{copy.title}</strong>
@@ -329,6 +320,7 @@ function ClientAction({
               type="button"
               className="v1-home-primary"
               onClick={() => {
+                if (direct) return void run();
                 setError(null);
                 setOpen(true);
               }}
@@ -347,13 +339,51 @@ function ClientAction({
 
 type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
 
+function KeycapPill({
+  client,
+  statusStore,
+  onProfile
+}: {
+  client: HomeClient;
+  statusStore: DesktopStatusStore;
+  onProfile: () => void;
+}) {
+  const { action, text, reasons } = keycapPill(client);
+  if (action)
+    return (
+      <ClientAction
+        client={client}
+        statusStore={statusStore}
+        onProfile={onProfile}
+        variant="pill"
+        reasons={reasons}
+      />
+    );
+  if (!text) return null;
+  return (
+    <Hinted
+      reasons={reasons}
+      trigger={
+        <span
+          className="v1-home-pill"
+          tabIndex={reasons.length ? 0 : undefined}
+        />
+      }
+    >
+      {text}
+    </Hinted>
+  );
+}
+
 function Keycaps({
   clients,
   statusStore,
+  onProfile,
   onOpen
 }: {
   clients: readonly HomeClient[];
   statusStore: DesktopStatusStore;
+  onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
   if (!clients.length) return null;
@@ -370,39 +400,16 @@ function Keycaps({
             className="v1-home-keycap"
             data-client={client.id}
             aria-label={`Open ${client.name} in AI models`}
-            title={`${client.name} · ${client.label}${client.modelProblem ? " · Memory Model unavailable" : ""}`}
+            title={`${client.name} · ${client.label}${client.modelProblem ? ` · ${MODEL_UNAVAILABLE}` : ""}`}
             onClick={(event) => onOpen?.(client.id, event.currentTarget)}
           >
             <AiClientLogo id={client.id} />
           </button>
-          {client.state === "detected" ? (
-            <ClientAction
-              client={client}
-              statusStore={statusStore}
-              variant="pill"
-            />
-          ) : (
-            (client.state === "attention" || client.modelProblem) && (
-              <span className="v1-home-pill">
-                {client.state === "attention"
-                  ? client.label
-                  : "Memory Model unavailable"}
-              </span>
-            )
-          )}
-          {client.repairable && (
-            <small>
-              <ClientAction
-                client={client}
-                statusStore={statusStore}
-                variant="link"
-              />
-            </small>
-          )}
-          {client.modelProblem &&
-            (client.state === "attention" || client.state === "detected") && (
-              <small>Memory Model unavailable</small>
-            )}
+          <KeycapPill
+            client={client}
+            statusStore={statusStore}
+            onProfile={onProfile}
+          />
         </li>
       ))}
     </ul>
@@ -794,6 +801,7 @@ function ProjectsStage({
                 (received.get(entry.id) ?? 0)
               }
               spin={spinProps.spin}
+              curiosity={homeCuriosity}
             />
             <span className="v1-home-kin-shadow" aria-hidden="true" />
             {dropTarget?.id === entry.id && (
@@ -924,6 +932,7 @@ function SoloStage({
             expression={expression}
             hopKey={hopKey}
             spin={hostSpin.spin}
+            curiosity={homeCuriosity}
           />
         )}
         {showStageHost && (
@@ -962,8 +971,37 @@ type Coin = {
 export type HomeConversation = {
   key: string;
   aliases: readonly string[];
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   projectIds: readonly string[];
+};
+
+const centre = (element: Element) => {
+  const rect = element.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+};
+
+// Home's Kin watch a coin in the air, the most recently thrown if several
+// are, and now and then glance down at coins on the floor or up at AI
+// Clients before looking back at the pointer.
+const homeCuriosity: PixelkinCuriosity = {
+  lure: (kin) => {
+    let latest: { element: Element; flown: number } | null = null;
+    for (const coin of kin
+      .closest(".v1-home-stage")
+      ?.querySelectorAll('.v1-home-floor-coin[data-motion="flying"]') ?? []) {
+      const flown = Number((coin as HTMLElement).dataset.flown ?? 0);
+      if (!latest || flown > latest.flown) latest = { element: coin, flown };
+    }
+    return latest ? centre(latest.element) : null;
+  },
+  interests: (kin) =>
+    [
+      ...(kin
+        .closest(".v1-home-stage")
+        ?.querySelectorAll(
+          '.v1-home-floor-coin[data-motion="rest"], .v1-home-keycap'
+        ) ?? [])
+    ].map(centre)
 };
 
 function FlyingCoin({ coin, onDone }: { coin: Coin; onDone: () => void }) {
@@ -1012,66 +1050,12 @@ function FlyingCoin({ coin, onDone }: { coin: Coin; onDone: () => void }) {
   }, [coin]);
   return (
     <span className="v1-home-coin" ref={ref}>
-      <CoinArtwork />
+      {/* Falling face-on into the Kin, warm from the AI Client's keycap. */}
+      <CoinFace
+        look={{ client: null, turns: 24, pose: "standing", glow: 0.6 }}
+        vectorSize={18}
+      />
     </span>
-  );
-}
-
-// Vector edges retain detail while the coins scale, flatten and tumble.
-function CoinArtwork({
-  client = null
-}: {
-  client?: HomeLooseConversation["client"];
-}) {
-  return (
-    <svg
-      viewBox="0 0 32 32"
-      shapeRendering="geometricPrecision"
-      aria-hidden="true"
-    >
-      <ellipse cx="16" cy="17" rx="14.25" ry="14" fill="#7a4a12" />
-      <circle
-        cx="16"
-        cy="15"
-        r="14"
-        fill="#e0a03a"
-        stroke="#7a4a12"
-        strokeWidth="1.5"
-      />
-      <circle
-        cx="16"
-        cy="14.5"
-        r="12.5"
-        fill="#ffd166"
-        stroke="#fff4c2"
-        strokeWidth="0.75"
-      />
-      <circle cx="16" cy="14.5" r="10.25" fill="#e0a03a" />
-      <circle cx="16" cy="15.25" r="9.5" fill="#ffd166" />
-      <path
-        d="M6.5 11a10 10 0 0 1 12-6"
-        fill="none"
-        stroke="#fff4c2"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-      {client ? (
-        // The originating AI Client's mark, struck into the coin.
-        <svg x="9.25" y="8" width="13.5" height="13.5" fill="#7a4a12">
-          <AiClientLogo id={client} />
-        </svg>
-      ) : (
-        <>
-          <rect x="12.5" y="11.5" width="7" height="7" rx="1" fill="#7a4a12" />
-          <path
-            d="M13 18.5h5.5a1 1 0 0 0 1-1V12"
-            fill="none"
-            stroke="#fff4c2"
-            strokeWidth="0.75"
-          />
-        </>
-      )}
-    </svg>
   );
 }
 
@@ -1082,7 +1066,7 @@ export type HomeLooseConversation = {
   aliases?: readonly string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
 };
 // A dragged coin must stay over a Kin this long before letting go adds its
 // conversation, so one flung across the stage doesn't add by accident.
@@ -1369,7 +1353,11 @@ function FloorCoin({
   const title = useRef<HTMLSpanElement>(null);
   // A title wider than the tooltip is cut off with an ellipsis and, while the
   // tooltip is up, slides to show the rest (not under reduced motion).
-  const measureTitle = () =>
+  // When the tooltip last opened, for how long ago the Conversation was
+  // active; it is read again each time the tooltip opens.
+  const [tipAt, setTipAt] = useState(() => Date.now());
+  const measureTitle = () => {
+    setTipAt(Date.now());
     requestAnimationFrame(() => {
       const label = title.current;
       if (!label) return;
@@ -1378,6 +1366,7 @@ function FloorCoin({
         label.style.setProperty("--marquee", `-${overflow + 4}px`);
       else label.style.removeProperty("--marquee");
     });
+  };
   const [flight, setFlight] = useState<CoinMotion | null>(null);
   // How far up the resting band this coin lies; it lands on this lane.
   const lane = home.lane;
@@ -1399,6 +1388,8 @@ function FloorCoin({
   // Grabbed while still moving: letting go without a drag must resume it.
   const caught = useRef(false);
   const frame = useRef(0);
+  // When the coin last took off, so Kin watch the newest throw.
+  const flown = useRef(0);
   const ceiling = useRef(400);
   // Taken into a Project: it shrinks away until the list catches up.
   const [absorbed, setAbsorbed] = useState(false);
@@ -1466,6 +1457,7 @@ function FloorCoin({
   };
   const fly = () => {
     let last = performance.now();
+    flown.current = last;
     const step = (now: number) => {
       const dt = Math.min((now - last) / 1000, 0.032);
       last = now;
@@ -1618,13 +1610,22 @@ function FloorCoin({
   const stopWindow = useRef<(() => void) | null>(null);
   useEffect(() => () => stopWindow.current?.(), []);
 
+  // Loose Conversations carry no turn count, so every floor coin is the
+  // middle weight.
+  const coinLook: CoinLook = {
+    client: conversation.client,
+    turns: 24,
+    age: coinAge(conversation.latestAt, new Date())
+  };
+
   return (
     <button
       ref={ref}
       type="button"
-      className="v1-home-floor-coin"
+      className="v1-home-floor-coin v1-coin-host"
       data-coin-conversation={conversation.key}
       data-motion={absorbed ? "absorbed" : motion.mode}
+      data-flown={flown.current || undefined}
       style={
         {
           "--coin-x": `calc(50% + ${motion.x}px)`,
@@ -1729,7 +1730,20 @@ function FloorCoin({
         onOpen(conversation.key);
       }}
     >
-      <CoinArtwork client={conversation.client} />
+      {/* Lying on the floor, standing to face you when hovered; held or
+          thrown, it stands and shows its face. */}
+      {motion.mode === "rest" && !absorbed ? (
+        <RestingCoin look={coinLook} vectorSize={20} />
+      ) : (
+        <CoinFace
+          look={{
+            ...coinLook,
+            pose: "standing",
+            tumble: (motion.angle * Math.PI) / 180
+          }}
+          vectorSize={20}
+        />
+      )}
       {/* The coin carries the client's mark; the tooltip carries the title. */}
       <span className="v1-home-floor-tip" role="tooltip">
         {conversation.client && (
@@ -1739,6 +1753,9 @@ function FloorCoin({
         )}
         <span className="v1-home-floor-title" ref={title}>
           {conversation.title}
+        </span>
+        <span className="v1-home-floor-ago">
+          {formatHomeAgo(conversation.latestAt, tipAt)}
         </span>
       </span>
     </button>
@@ -2017,7 +2034,28 @@ function IngestionProgress({
   );
 }
 
+// Live priority starts and stops with each burst of new conversation, so the
+// pill keeps the live state briefly instead of flickering between labels.
+export const LIVE_PRIORITY_HOLD_MS = 10_000;
+
+function useHeldLivePriority(livePriority: boolean): boolean {
+  const [held, setHeld] = useState(livePriority);
+  useEffect(() => {
+    if (livePriority) {
+      setHeld(true);
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setHeld(false),
+      LIVE_PRIORITY_HOLD_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [livePriority]);
+  return livePriority || held;
+}
+
 function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
+  const live = useHeldLivePriority(ingestion.livePriority);
   const id = useId();
   const chip = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -2055,6 +2093,7 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
         ref={chip}
         type="button"
         className="v1-home-pill v1-home-history-chip"
+        data-live={live || undefined}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
@@ -2065,12 +2104,19 @@ function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
           }
         }}
       >
-        Importing history
+        <Spinner aria-hidden="true" role={undefined} strokeWidth={2.25} />
+        {live ? "Capturing live" : "Importing history"}
       </button>
       <div id={id} className="v1-home-history-detail" hidden={!open}>
         {open && (
           <>
             <IngestionProgress ingestion={ingestion} compact />
+            {live && (
+              <p className="v1-home-history-live">
+                New conversations are captured first. History continues when
+                they are saved.
+              </p>
+            )}
             <ul>
               {ingestion.clients.map((client) => (
                 <li key={client.id}>
@@ -2125,22 +2171,101 @@ function HomeWarnings({
 
 type HomeAgent = { name: string; look: AgentLook; gradientTop?: string };
 
-export function Home({
-  view,
-  clients,
-  entries,
+export function HomeOnboarding({
   agent,
+  phase,
+  outgoing,
+  warnings,
   statusStore,
-  onOpenProject,
-  onOpenAiClient,
-  looseConversations = [],
-  onOpenConversation,
-  onDropConversation,
-  conversations,
-  conversationScope = "home",
-  statusError = null,
-  showStageHost = true
+  onStartTour,
+  onSkipTour,
+  skipError
 }: {
+  agent: HomeAgent;
+  phase: HomeOnboardingPhase;
+  outgoing: boolean;
+  warnings: readonly HomeProblem[];
+  statusStore: DesktopStatusStore;
+  onStartTour: () => void;
+  onSkipTour: () => Promise<void>;
+  skipError: boolean;
+}) {
+  const { spin, handlers } = useKinSpins()("onboarding");
+  const [hop, setHop] = useState(0);
+  const ready = phase === "ready";
+  return (
+    <section
+      className="v1-home-onboarding"
+      data-phase={phase}
+      data-outgoing={outgoing || undefined}
+      inert={outgoing || undefined}
+    >
+      <HomeWarnings problems={warnings} statusStore={statusStore} />
+      <div className="v1-kin-spot" aria-hidden="true" />
+      <Button
+        className="v1-home-onboarding-kin"
+        variant="ghost"
+        aria-label={`Make ${agent.name} hop. Drag sideways to spin.`}
+        title="Click to hop or drag to spin"
+        {...handlers}
+        onClickCapture={(event) => {
+          if (event.detail) handlers.onClickCapture(event);
+        }}
+        onClick={() => setHop((value) => value + 1)}
+      >
+        <Pixelkin
+          {...agent}
+          size={280}
+          fit={0.86}
+          presentation="stage"
+          motion="unfocused"
+          expression="happy"
+          spin={spin}
+          hopKey={hop}
+        />
+      </Button>
+      <h1 aria-live="polite">
+        {ready ? "Home is ready" : "Getting Home ready"}
+      </h1>
+      <p>
+        {ready
+          ? "Take a quick tour to find and organize your conversations."
+          : "I’ll show you around when your first Conversation is ready."}
+      </p>
+      {ready ? (
+        <div className="v1-home-onboarding-actions">
+          <Button size="sm" onClick={onStartTour}>
+            Start tour
+          </Button>
+          <Button
+            className="v1-home-onboarding-skip"
+            size="xs"
+            variant="link"
+            onClick={() => void onSkipTour()}
+          >
+            skip tour
+          </Button>
+          {skipError && (
+            <p role="alert">Koed couldn’t save your choice. Try again.</p>
+          )}
+        </div>
+      ) : (
+        <Badge
+          className="v1-home-onboarding-status"
+          variant="outline"
+          role="status"
+        >
+          <Spinner aria-hidden="true" role={undefined} strokeWidth={1.75} />
+          {phase === "preparing"
+            ? "Looking for past Conversations"
+            : "Making conversations searchable"}
+        </Badge>
+      )}
+    </section>
+  );
+}
+
+type HomeProps = {
   view: HomeView;
   statusError?: string | null;
   showStageHost?: boolean;
@@ -2156,7 +2281,44 @@ export function Home({
   onOpenConversation?: (key: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
-}) {
+};
+
+// Connecting removes the action and can switch Home to the import screen.
+// Keep the sign-in dialog mounted across both changes.
+export function Home(props: HomeProps) {
+  const [profileOpen, setProfileOpen] = useState(false);
+  const close = () => setProfileOpen(false);
+  return (
+    <>
+      <HomeContent {...props} onProfile={() => setProfileOpen(true)} />
+      {profileOpen && (
+        <AntigravityProfileDialog
+          open
+          statusStore={props.statusStore}
+          onClose={close}
+        />
+      )}
+    </>
+  );
+}
+
+function HomeContent({
+  view,
+  clients,
+  entries,
+  agent,
+  statusStore,
+  onProfile,
+  onOpenProject,
+  onOpenAiClient,
+  looseConversations = [],
+  onOpenConversation,
+  onDropConversation,
+  conversations,
+  conversationScope = "home",
+  statusError = null,
+  showStageHost = true
+}: HomeProps & { onProfile: () => void }) {
   const arrivals = useLooseArrivals(
     looseConversations,
     conversations !== undefined,
@@ -2284,11 +2446,15 @@ export function Home({
         <SoloStage
           agent={agent}
           keycaps={
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onOpen={onOpenAiClient}
-            />
+            <>
+              <Keycaps
+                clients={clients}
+                statusStore={statusStore}
+                onProfile={onProfile}
+                onOpen={onOpenAiClient}
+              />
+              {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
+            </>
           }
           expression="neutral"
           label="No Projects yet"
@@ -2298,9 +2464,11 @@ export function Home({
             <>
               <h1>A quiet stage, for now</h1>
               <p className="v1-home-sub">
-                {clients.some(({ state }) => state !== "detected")
-                  ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
-                  : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
+                {view.ingestion
+                  ? `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
+                  : clients.some(({ state }) => state !== "detected")
+                    ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
+                    : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
               </p>
               {connectable.length > 0 && (
                 <div className="v1-home-actions">
@@ -2309,6 +2477,7 @@ export function Home({
                       key={client.id}
                       client={client}
                       statusStore={statusStore}
+                      onProfile={onProfile}
                       variant={index === 0 ? "primary" : "secondary"}
                       label={`Connect ${client.name}`}
                     />
@@ -2331,6 +2500,7 @@ export function Home({
             <Keycaps
               clients={clients}
               statusStore={statusStore}
+              onProfile={onProfile}
               onOpen={onOpenAiClient}
             />
             {view.ingestion && <HistoryImport ingestion={view.ingestion} />}

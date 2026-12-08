@@ -8,7 +8,10 @@ import type {
   PersonalDesktopProjectMetadata,
   PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
-import { PERSONAL_DESKTOP_CONTRACT_VERSION } from "@koed-labs/shared/personal-desktop";
+import {
+  PERSONAL_DESKTOP_CONTRACT_VERSION,
+  personalDesktopEventPageInputSchema
+} from "@koed-labs/shared/personal-desktop";
 import { describe, expect, it, vi } from "vitest";
 import {
   PersonalMemoryStore,
@@ -155,6 +158,66 @@ describe("PersonalMemoryStore", () => {
     ).toContain(fixture.projectId);
     expect(store.current().inventory.localFolders).toEqual([]);
     expect(store.current().error).toBeNull();
+  });
+
+  it("publishes a created Project immediately and supersedes older inventory reads", async () => {
+    const fixture = createProjectSourceFixture();
+    const reads: Array<(groups: typeof fixture.groups) => void> = [];
+    const store = new PersonalMemoryStore(
+      api({
+        listProjects: () =>
+          new Promise<typeof fixture.groups>((resolve) => reads.push(resolve))
+      })
+    );
+    const staleRead = store.loadProjects({ silent: true });
+    store.addCreatedProject(fixture.project.namedProject!);
+    expect(store.current().inventory.projects[0]?.id).toBe(fixture.projectId);
+    expect(
+      store.current().projectsById.get(fixture.projectId)?.threads
+    ).toEqual([]);
+    reads[0]!([]);
+    await staleRead;
+    expect(store.current().projectOrder).toContain(fixture.projectId);
+    reads[1]!(fixture.groups);
+    await vi.waitFor(() => {
+      expect(store.current().reading).toBe(false);
+      expect(
+        store.current().projectsById.get(fixture.projectId)?.threads
+      ).toHaveLength(fixture.project.threads.length);
+    });
+  });
+
+  it("removes a deleted Project immediately and ignores an older inventory read", async () => {
+    const fixture = createProjectSourceFixture();
+    const reads: Array<(groups: typeof fixture.groups) => void> = [];
+    const listProjects = vi
+      .fn<PersonalDesktopApi["listProjects"]>()
+      .mockResolvedValueOnce(fixture.groups)
+      .mockImplementation(() => new Promise((resolve) => reads.push(resolve)));
+    const store = new PersonalMemoryStore(api({ listProjects }));
+    const before = await store.loadProjects();
+    const staleRead = store.loadProjects({ silent: true });
+    const refresh = store.removeDeletedProject(fixture.projectId);
+
+    expect(store.current().projectsById.has(fixture.projectId)).toBe(false);
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().inventory.projects).toEqual([]);
+    expect(store.current().inventory.gitSources).toBe(
+      before.inventory.gitSources
+    );
+    expect(store.current().inventory.folders).toBe(before.inventory.folders);
+    const memberKey = personalMemoryThreadKey(fixture.project.threads[0]!);
+    expect(before.threadsByKey.has(memberKey)).toBe(true);
+    expect(store.current().threadsByKey.has(memberKey)).toBe(false);
+
+    reads[0]!(fixture.groups);
+    await staleRead;
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().reading).toBe(true);
+    reads[1]!(fixture.groups.filter(({ id }) => id !== fixture.projectId));
+    await refresh;
+    expect(store.current().projectOrder).not.toContain(fixture.projectId);
+    expect(store.current().reading).toBe(false);
   });
 
   it("prepares eligible native Folders beside an unresolved checkout", async () => {
@@ -455,6 +518,160 @@ describe("PersonalMemoryStore", () => {
     ]);
     expect(paged.hasOlder).toBe(false);
   });
+
+  it("shows the cached Conversation immediately and refreshes it when selected again", async () => {
+    const first = { ...thread(1), eventCount: 1 };
+    const other = { ...thread(2), eventCount: 1 };
+    let inventory = [first, other];
+    let finishUpdate!: (events: PersonalDesktopConversationEvent[]) => void;
+    const update = new Promise<PersonalDesktopConversationEvent[]>(
+      (resolve) => {
+        finishUpdate = resolve;
+      }
+    );
+    const loadEventPage = vi
+      .fn<PersonalDesktopApi["loadEventPage"]>(() => update)
+      .mockResolvedValueOnce([event(1)])
+      .mockResolvedValueOnce([event(10)]);
+    const store = new PersonalMemoryStore(
+      api({
+        loadEventPage,
+        listProjects: async () => [project(inventory)]
+      })
+    );
+
+    await store.loadProjects();
+    await store.loadInitial(first);
+    await store.loadInitial(other);
+    const updated = { ...first, eventCount: 2, latestAt: event(2).timestamp };
+    inventory = [updated, other];
+    await store.loadProjects({ silent: true, revalidateThread: other });
+    expect(loadEventPage).toHaveBeenCalledTimes(2);
+
+    store.revalidateSelected(updated);
+    await store.loadInitial(updated);
+    expect(store.detail(updated)?.events).toEqual([event(1)]);
+    await vi.waitFor(() => expect(loadEventPage).toHaveBeenCalledTimes(3));
+    finishUpdate([event(1), event(2)]);
+    await vi.waitFor(() =>
+      expect(store.detail(updated)?.events).toEqual([event(1), event(2)])
+    );
+
+    store.revalidateSelected(updated);
+    await store.loadInitial(updated);
+    expect(loadEventPage).toHaveBeenCalledTimes(3);
+  });
+
+  it("revalidates a selected Conversation after in-flight pagination finishes", async () => {
+    const selected = { ...thread(1), eventCount: 3 };
+    const updated = {
+      ...selected,
+      eventCount: 4,
+      latestAt: event(4).timestamp
+    };
+    let finishOlder!: (events: PersonalDesktopConversationEvent[]) => void;
+    const older = new Promise<PersonalDesktopConversationEvent[]>((resolve) => {
+      finishOlder = resolve;
+    });
+    const loadEventPage = vi.fn<PersonalDesktopApi["loadEventPage"]>(
+      (input) => {
+        personalDesktopEventPageInputSchema.parse(input);
+        if (input.cursor) return older;
+        return Promise.resolve([event(4), event(3), event(2), event(1)]);
+      }
+    );
+    loadEventPage.mockResolvedValueOnce([event(3)]);
+    const store = new PersonalMemoryStore(
+      api({
+        loadEventPage,
+        listProjects: vi.fn(async () => [project([updated])])
+      })
+    );
+    await store.loadInitial(selected);
+    const page = store.loadOlder(selected);
+    await store.loadProjects({ silent: true, revalidateThread: selected });
+    expect(loadEventPage).toHaveBeenCalledTimes(2);
+    expect(store.detail(selected)?.events).toEqual([event(3)]);
+
+    finishOlder([event(1), event(2)]);
+    await page;
+    await vi.waitFor(() =>
+      expect(store.detail(selected)?.events).toEqual([
+        event(1),
+        event(2),
+        event(3),
+        event(4)
+      ])
+    );
+    expect(loadEventPage).toHaveBeenCalledTimes(3);
+    expect(store.detail(selected)?.hasOlder).toBe(false);
+  });
+
+  it.each(["invalidate", "backfill"])(
+    "discards unverified older pages after a missed %s and reloads them from the fresh cursor",
+    async (change) => {
+      const initial = Array.from({ length: 600 }, (_, index) =>
+        event(index + 1)
+      );
+      const backfill = {
+        ...event(1_000),
+        timestamp: initial[49]!.timestamp.replace(".000Z", ".500Z")
+      };
+      let visible = initial;
+      const currentThread = () => ({
+        ...thread(1),
+        eventCount: visible.length,
+        // The inventory excludes invalidated rows before counting them.
+        latestAt: visible.at(-1)!.timestamp
+      });
+      const loadEventPage = vi.fn<PersonalDesktopApi["loadEventPage"]>(
+        async ({ cursor, limit }) =>
+          visible
+            .filter(({ timestamp }) => !cursor || timestamp < cursor.timestamp)
+            .slice(-limit)
+      );
+      const store = new PersonalMemoryStore(
+        api({
+          loadEventPage,
+          listProjects: async () => [project([currentThread()])]
+        })
+      );
+
+      await store.loadProjects();
+      await store.loadInitial(currentThread());
+      await store.loadOlder(currentThread());
+      await store.loadOlder(currentThread());
+      expect(store.detail(currentThread())?.events).toHaveLength(600);
+
+      visible =
+        change === "invalidate"
+          ? [
+              ...initial.filter(({ id }) => id !== initial[49]!.id),
+              event(601),
+              event(602)
+            ]
+          : [...initial.slice(0, 50), backfill, ...initial.slice(50)];
+      await store.loadProjects({
+        silent: true,
+        revalidateThread: currentThread()
+      });
+      await vi.waitFor(() =>
+        expect(store.detail(currentThread())?.events).toEqual(
+          visible.slice(-500)
+        )
+      );
+      expect(store.detail(currentThread())?.hasOlder).toBe(true);
+
+      await store.loadOlder(currentThread());
+      expect(loadEventPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          cursor: expect.objectContaining({ id: visible.at(-500)!.id })
+        })
+      );
+      expect(store.detail(currentThread())?.events).toEqual(visible);
+      expect(store.detail(currentThread())?.hasOlder).toBe(false);
+    }
+  );
 
   it("bounds and concurrency-limits prewarming", async () => {
     const resolvers: Array<() => void> = [];

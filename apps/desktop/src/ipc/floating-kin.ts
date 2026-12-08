@@ -1,12 +1,18 @@
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import {
+  conversationSummaryRequestSchema,
   floatingKinPreviewRequestSchema,
   floatingKinSummaryRequestSchema,
   floatingKinSummaryTargetSchema,
+  pageSummaryBatchRequestSchema,
+  projectPageSummaryRequestSchema,
+  type ConversationSummaryState,
   type FloatingKinPreview,
   type FloatingKinPreviewRequest,
   type FloatingKinSummary,
-  type FloatingKinSummaryRequest
+  type FloatingKinSummaryRequest,
+  type PageSummaryBatchResult,
+  type PageSummaryRequest
 } from "@koed-labs/shared";
 import {
   floatingKinChannels as channels,
@@ -18,6 +24,15 @@ import {
   type KinReopenedSummary,
   type KinSummaryTarget
 } from "./floating-kin-protocol.js";
+
+type ReadPageSummary = (
+  id: string,
+  signal: AbortSignal
+) => Promise<ConversationSummaryState | null>;
+type RefreshPageSummary = (
+  id: string,
+  signal: AbortSignal
+) => Promise<FloatingKinSummary>;
 
 type FloatingKinRuntime = {
   activity: (signal: AbortSignal) => Promise<FloatingKinActivityState>;
@@ -37,6 +52,14 @@ type FloatingKinRuntime = {
     target: KinSummaryTarget,
     signal: AbortSignal
   ) => Promise<KinReopenedSummary>;
+  readPageSummaryBatch?: (
+    targets: readonly PageSummaryRequest[],
+    signal: AbortSignal
+  ) => Promise<PageSummaryBatchResult>;
+  readConversationSummary?: ReadPageSummary;
+  refreshConversationSummary?: RefreshPageSummary;
+  readProjectSummary?: ReadPageSummary;
+  refreshProjectSummary?: RefreshPageSummary;
 };
 
 // A captured session id; anything longer is not one.
@@ -109,6 +132,21 @@ const summaryRequests = (runtime: FloatingKinRuntime) => {
         (signal) => runtime.reopen(input.data, signal),
         null
       );
+    },
+    refreshConversation(sessionId: string, visible: () => boolean) {
+      const refresh = runtime.refreshConversationSummary;
+      if (!visible() || !refresh) return { status: "unavailable" as const };
+      if (pending) return { status: "busy" as const };
+      return run<FloatingKinSummary>(
+        async (signal) => {
+          const preview = await runtime.preview({ sessionId }, signal);
+          if (!preview || signal.aborted || !visible())
+            return { status: "unavailable" };
+          const result = await refresh(sessionId, signal);
+          return visible() ? result : { status: "cancelled" };
+        },
+        { status: "cancelled" }
+      );
     }
   };
 };
@@ -171,6 +209,7 @@ export const registerFloatingKinIpc = ({
   completeExit,
   openDesktop,
   openAiModels,
+  openSummarySettings,
   openConversation,
   interactive,
   resize,
@@ -187,6 +226,7 @@ export const registerFloatingKinIpc = ({
   completeExit: (revision: number) => void;
   openDesktop: () => void;
   openAiModels: () => void;
+  openSummarySettings?: () => void;
   openConversation: (sessionId: string) => void;
   interactive: (value: boolean) => void;
   resize: (size: FloatingKinSize) => void;
@@ -196,9 +236,10 @@ export const registerFloatingKinIpc = ({
     url: string;
     isShellVisible: () => boolean;
     setShellVisible: (visible: boolean) => void;
+    acknowledgeNavigation: (id: number) => void;
     confirmPresentation: (revision: number) => void;
   };
-}): ((surface?: "overlay" | "desktop" | "all") => void) => {
+}): ((surface?: "overlay" | "desktop" | "kin" | "all") => void) => {
   const trusted = (event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) =>
     event.sender === getWebContents() &&
     event.senderFrame === event.sender.mainFrame &&
@@ -221,6 +262,85 @@ export const registerFloatingKinIpc = ({
   });
   const overlayRequests = createRequests();
   const desktopRequests = createRequests();
+  const pageSummaryRefreshes = new Set<AbortController>();
+  const cancelPageSummaryRefreshes = () => {
+    for (const controller of pageSummaryRefreshes) controller.abort();
+    pageSummaryRefreshes.clear();
+  };
+  const registerPageSummary = (
+    readChannel: string,
+    refreshChannel: string,
+    validateId: (value: unknown) => string | null,
+    read: ReadPageSummary | undefined,
+    refresh: RefreshPageSummary | undefined
+  ) => {
+    const authorizedId = (event: IpcMainInvokeEvent, value: unknown) => {
+      if (!desktopTrusted(event))
+        throw new Error("Untrusted page summary IPC sender.");
+      return desktop?.isShellVisible() ? validateId(value) : null;
+    };
+    ipcMain.handle(readChannel, (event, value: unknown) => {
+      const id = authorizedId(event, value);
+      return id ? (read?.(id, AbortSignal.timeout(6000)) ?? null) : null;
+    });
+    ipcMain.handle(
+      refreshChannel,
+      (
+        event,
+        value: unknown
+      ): FloatingKinSummary | Promise<FloatingKinSummary> => {
+        const id = authorizedId(event, value);
+        if (!id || !refresh) return { status: "unavailable" };
+        const controller = new AbortController();
+        pageSummaryRefreshes.add(controller);
+        return refresh(id, controller.signal)
+          .then<FloatingKinSummary>((result) =>
+            controller.signal.aborted ? { status: "cancelled" } : result
+          )
+          .finally(() => pageSummaryRefreshes.delete(controller));
+      }
+    );
+  };
+  registerPageSummary(
+    channels.readConversationSummary,
+    channels.refreshConversationSummary,
+    (sessionId) =>
+      conversationSummaryRequestSchema.safeParse({ sessionId }).data
+        ?.sessionId ?? null,
+    runtime.readConversationSummary,
+    runtime.refreshConversationSummary
+  );
+  registerPageSummary(
+    channels.readProjectSummary,
+    channels.refreshProjectSummary,
+    (projectId) =>
+      projectPageSummaryRequestSchema.safeParse({ projectId }).data
+        ?.projectId ?? null,
+    runtime.readProjectSummary,
+    runtime.refreshProjectSummary
+  );
+  ipcMain.handle(
+    channels.readPageSummaryBatch,
+    (
+      event,
+      targets: unknown
+    ): PageSummaryBatchResult | Promise<PageSummaryBatchResult> => {
+      if (!desktopTrusted(event))
+        throw new Error("Untrusted page summary IPC sender.");
+      const parsed = pageSummaryBatchRequestSchema.safeParse({ targets });
+      if (
+        !desktop?.isShellVisible() ||
+        !parsed.success ||
+        !runtime.readPageSummaryBatch
+      )
+        return { status: "unavailable" };
+      return runtime
+        .readPageSummaryBatch(parsed.data.targets, AbortSignal.timeout(6_000))
+        .then((result) =>
+          desktop.isShellVisible() ? result : { status: "unavailable" }
+        );
+    }
+  );
   const requestsFor = (event: IpcMainInvokeEvent, revision: unknown) => {
     const inApp = desktopTrusted(event);
     if (!inApp) assertTrusted(event);
@@ -231,6 +351,15 @@ export const registerFloatingKinIpc = ({
     )
       return null;
     return inApp ? desktopRequests : overlayRequests;
+  };
+  const visibleOn = (requests: typeof desktopRequests, revision: unknown) => {
+    const state = presentation();
+    if (state.revision !== revision) return false;
+    return requests === desktopRequests
+      ? state.placement === "sidebar" &&
+          !state.sidebarPending &&
+          Boolean(desktop?.isShellVisible())
+      : state.placement === "desktop" && overlayVisible();
   };
   ipcMain.handle(channels.mainWindowFocused, (event) => {
     assertTrusted(event);
@@ -256,19 +385,50 @@ export const registerFloatingKinIpc = ({
     (event, value: unknown, revision: unknown) => {
       const requests = requestsFor(event, revision);
       if (!requests) return null;
-      const visible = () => {
-        const state = presentation();
-        if (state.revision !== revision) return false;
-        return requests === desktopRequests
-          ? state.placement === "sidebar" &&
-              !state.sidebarPending &&
-              desktop?.isShellVisible()
-          : state.placement === "desktop" && overlayVisible();
-      };
+      const visible = () => visibleOn(requests, revision);
       if (!visible()) return null;
       return requests.preview
         .run(value)
         .then((result) => (visible() ? result : null));
+    }
+  );
+  ipcMain.handle(
+    channels.readRecentConversationSummary,
+    (event, id: unknown, revision: unknown) => {
+      const requests = requestsFor(event, revision);
+      const read = runtime.readConversationSummary;
+      const input = conversationSummaryRequestSchema.safeParse({
+        sessionId: id
+      });
+      if (
+        !requests ||
+        !input.success ||
+        !read ||
+        !visibleOn(requests, revision)
+      )
+        return null;
+      const signal = AbortSignal.timeout(6000);
+      // The same recent-capture check used by the preview limits the popup's access.
+      const visible = () => !signal.aborted && visibleOn(requests, revision);
+      return runtime.preview(input.data, signal).then(async (preview) => {
+        if (!preview || !visible()) return null;
+        const result = await read(input.data.sessionId, signal);
+        return visible() ? result : null;
+      });
+    }
+  );
+  ipcMain.handle(
+    channels.refreshRecentConversationSummary,
+    (event, id: unknown, revision: unknown) => {
+      const requests = requestsFor(event, revision);
+      const input = conversationSummaryRequestSchema.safeParse({
+        sessionId: id
+      });
+      return requests && input.success
+        ? requests.summaries.refreshConversation(input.data.sessionId, () =>
+            visibleOn(requests, revision)
+          )
+        : { status: "unavailable" };
     }
   );
   ipcMain.handle(
@@ -302,9 +462,21 @@ export const registerFloatingKinIpc = ({
   });
   ipcMain.on(channels.setShellVisible, (event, value: unknown) => {
     if (desktopTrusted(event) && typeof value === "boolean") {
-      if (!value) desktopRequests.preview.cancel();
+      if (!value) {
+        desktopRequests.preview.cancel();
+        desktopRequests.summaries.cancel();
+        cancelPageSummaryRefreshes();
+      }
       desktop?.setShellVisible(value);
     }
+  });
+  ipcMain.on(channels.acknowledgeNavigation, (event, id: unknown) => {
+    if (
+      desktopTrusted(event) &&
+      typeof id === "number" &&
+      Number.isSafeInteger(id)
+    )
+      desktop?.acknowledgeNavigation(id);
   });
   ipcMain.on(channels.confirmPresentation, (event, value: unknown) => {
     if (desktopTrusted(event) && value === presentation().revision)
@@ -325,6 +497,12 @@ export const registerFloatingKinIpc = ({
     if (!trusted(event)) return;
     const { placement, revision } = presentation();
     if (placement === "desktop" && value === revision) openAiModels();
+  });
+  ipcMain.on(channels.openSummarySettings, (event, value: unknown) => {
+    if (!trusted(event)) return;
+    const { placement, revision } = presentation();
+    if (placement === "desktop" && value === revision && overlayVisible())
+      openSummarySettings?.();
   });
   ipcMain.on(
     channels.openConversation,
@@ -364,6 +542,7 @@ export const registerFloatingKinIpc = ({
       desktopRequests.activity.cancel();
       desktopRequests.summaries.cancel();
       desktopRequests.preview.cancel();
+      if (surface !== "kin") cancelPageSummaryRefreshes();
     }
   };
 };

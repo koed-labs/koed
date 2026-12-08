@@ -9,6 +9,7 @@ import {
   projectKinLook
 } from "../pixelkin/agent-kin.js";
 import { KinSpin } from "../onboarding/kin-spin.js";
+import * as stage from "../pixelkin/stage.js";
 import { fitRestingSpots, Home, HOME_RERANK_MS } from "./Home.js";
 import type { HomeProjectEntry, HomeView } from "./home-model.js";
 
@@ -281,18 +282,99 @@ describe("Home", () => {
     const coins = [
       ...container.querySelectorAll<HTMLButtonElement>(".v1-home-floor-coin")
     ];
-    // Newest first; the tooltip names it, with its client's logo.
+    // Newest first; the tooltip names it, with its client's logo and how
+    // long ago it was active.
     expect(coins.map((coin) => coin.getAttribute("aria-label"))).toEqual([
       "Open Pi OAuth and Extension Repair",
       "Open Older loose chat"
     ]);
-    expect(coins[0]!.querySelector('[role="tooltip"]')?.textContent).toBe(
+    expect(coins[0]!.querySelector(".v1-home-floor-title")?.textContent).toBe(
       "Pi OAuth and Extension Repair"
+    );
+    expect(coins[0]!.querySelector(".v1-home-floor-ago")?.textContent).toBe(
+      "12h ago"
+    );
+    expect(coins[1]!.querySelector(".v1-home-floor-ago")?.textContent).toBe(
+      "3d ago"
     );
     expect(coins[0]!.querySelector(".v1-home-floor-client")).not.toBeNull();
     expect(coins[1]!.querySelector(".v1-home-floor-client")).toBeNull();
     await act(async () => coins[0]!.click());
     expect(onOpenConversation.mock.calls).toEqual([["newer"]]);
+  });
+
+  it("keeps Home mounted with SVG coins when the first WebGL draw throws", async () => {
+    const draw = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("WebGL context lost");
+      })
+      .mockReturnValue(null);
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    vi.spyOn(stage, "sharedKinRenderer").mockReturnValue({
+      render: draw,
+      canvas: document.createElement("canvas"),
+      available: true,
+      ready: Promise.resolve(),
+      gl: null
+    });
+    const onOpenConversation = vi.fn();
+    await render({
+      entries: [],
+      looseConversations: [
+        {
+          key: "loose",
+          title: "Loose chat",
+          latestAt: "2026-11-03T00:00:00Z",
+          client: null
+        }
+      ],
+      onOpenConversation
+    });
+
+    expect(draw).toHaveBeenCalled();
+    const coin = container.querySelector<HTMLButtonElement>(
+      ".v1-home-floor-coin"
+    )!;
+    expect(coin.querySelectorAll(".v1-coin-vector > svg")).toHaveLength(2);
+    await act(async () => coin.click());
+    expect(onOpenConversation).toHaveBeenCalledWith("loose");
+  });
+
+  it("does not cache coin artwork when a completed draw loses WebGL", async () => {
+    const canvas = document.createElement("canvas");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+      clearRect: vi.fn()
+    } as unknown as CanvasRenderingContext2D);
+    const draw = vi.fn().mockReturnValue(canvas);
+    const gl = { isContextLost: () => true } as WebGL2RenderingContext;
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    vi.spyOn(stage, "sharedKinRenderer").mockReturnValue({
+      render: draw,
+      canvas,
+      available: true,
+      ready: Promise.resolve(),
+      gl
+    });
+    const conversation = {
+      title: "Loose chat",
+      latestAt: "2026-11-02T00:00:00Z",
+      client: null
+    };
+    await render({
+      entries: [],
+      looseConversations: [
+        { ...conversation, key: "first" },
+        { ...conversation, key: "second" }
+      ],
+      onOpenConversation: vi.fn()
+    });
+
+    expect(draw).toHaveBeenCalledTimes(4);
+    expect(
+      container.querySelectorAll(".v1-home-floor-coin .v1-coin-vector > svg")
+    ).toHaveLength(4);
   });
 
   const pointer = (
@@ -913,6 +995,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 4,
           selected: null,
           clients: [
@@ -991,6 +1074,7 @@ describe("Home", () => {
     warnings: [],
     ingestion: {
       active: true,
+      livePriority: false,
       finished: completed,
       selected: 10,
       clients: [
@@ -1471,6 +1555,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 1,
           selected: null,
           clients: [
@@ -1510,6 +1595,132 @@ describe("Home", () => {
     label: "Detected · not connected",
     version: "2.1.312"
   };
+
+  const antigravity = {
+    ...claude,
+    id: "antigravity" as const,
+    name: "Antigravity"
+  };
+  const click = async (label: string, scope: ParentNode = document.body) =>
+    act(async () => {
+      const button = [...scope.querySelectorAll("button")].find(
+        (item) =>
+          item.textContent === label ||
+          item.getAttribute("aria-label") === label
+      );
+      expect(button).toBeDefined();
+      button!.click();
+    });
+
+  it.each(["keycap", "empty stage"])(
+    "connects Antigravity directly from the %s and keeps sign-in open across Home updates",
+    async (entryPoint) => {
+      const statusStore = new DesktopStatusStore();
+      const check = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+        result: { ok: true },
+        status: { antigravity: { configured: true } } as never
+      });
+      const run = vi
+        .spyOn(statusStore, "run")
+        .mockResolvedValue({ ok: true, loginCommand: "example login" });
+      const save = vi.fn();
+      const writeText = vi.fn();
+      vi.stubGlobal("koedDesktop", {
+        localAiClients: { setMemoryModel: save },
+        clipboard: { writeText }
+      });
+      await render({
+        view: { kind: "empty", warnings: [] },
+        entries: [],
+        clients: [antigravity],
+        statusStore
+      });
+      await click(
+        "Connect Antigravity",
+        container.querySelector(
+          entryPoint === "keycap" ? ".v1-home-keycaps" : ".v1-home-actions"
+        )!
+      );
+      expect(check).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
+        operatorConsented: true
+      });
+      expect(container.querySelector(".v1-home-consent")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      await render({ entries: [], clients: [], statusStore });
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain(
+        "Your current Memory Model stays the same"
+      );
+      await click("Set up private profile", dialog);
+      expect(run).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
+        operatorConsented: true
+      });
+      await click("Copy sign-in command", dialog);
+      expect(writeText).toHaveBeenCalledWith("example login");
+      await click("Check Antigravity", dialog);
+      expect(dialog.textContent).toContain("Sign in from your terminal");
+      check.mockResolvedValue({
+        result: { ok: true },
+        status: {
+          antigravity: { details: { privateMemoryProfile: "selected" } },
+          aiClients: {
+            antigravity: {
+              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
+            }
+          }
+        } as never
+      });
+      await click("Check Antigravity", dialog);
+      expect(check).toHaveBeenLastCalledWith("check_antigravity");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+    }
+  );
+
+  it("can cancel the optional profile without undoing the Home connection", async () => {
+    const statusStore = new DesktopStatusStore();
+    const setup = vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+      result: { ok: true },
+      status: { antigravity: { configured: true } } as never
+    });
+    await render({ entries: [], clients: [antigravity], statusStore });
+    await click("Connect Antigravity");
+    await click("Cancel");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(setup).toHaveBeenCalledExactlyOnceWith("setup_antigravity", {
+      operatorConsented: true
+    });
+  });
+
+  it.each(["App only", "already signed in", "failed setup"])(
+    "skips Antigravity profile setup for %s",
+    async (scenario) => {
+      const statusStore = new DesktopStatusStore();
+      vi.spyOn(statusStore, "runWithStatus").mockResolvedValue({
+        result: { ok: scenario !== "failed setup", error: "Setup failed" },
+        status: {
+          antigravity: {
+            configured: scenario !== "App only",
+            details: {
+              privateMemoryProfile:
+                scenario === "already signed in" ? "selected" : "not_selected"
+            }
+          },
+          antigravityApp: { configured: true },
+          aiClients: {
+            antigravity: {
+              capabilities: [{ id: "local_synthesis", readiness: "ready" }]
+            }
+          }
+        } as never
+      });
+      await render({ entries: [], clients: [antigravity], statusStore });
+      await click("Connect Antigravity");
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      if (scenario === "failed setup")
+        expect(container.textContent).toContain("Setup failed");
+    }
+  );
 
   it("connects a detected AI Client from its keycap after consent", async () => {
     const statusStore = new DesktopStatusStore();
@@ -1589,7 +1800,7 @@ describe("Home", () => {
     });
   });
 
-  it("repairs an AI Client from the Repair link under its keycap", async () => {
+  it("repairs an AI Client from the Repair pill under its keycap", async () => {
     const statusStore = new DesktopStatusStore();
     const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
     vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
@@ -1612,6 +1823,7 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
+          livePriority: false,
           finished: 14,
           selected: 50,
           clients: [
@@ -1631,10 +1843,21 @@ describe("Home", () => {
     });
     // The keycap is the only place the problem is flagged.
     expect(container.querySelector(".v1-home-warnings")).toBeNull();
-    const repair = container.querySelector<HTMLButtonElement>(
-      '.v1-home-keycaps small button[aria-label="Repair Codex"]'
-    )!;
+    const pills = container.querySelectorAll(".v1-home-keycaps .v1-home-pill");
+    expect(pills).toHaveLength(1);
+    const repair = pills[0] as HTMLButtonElement;
+    expect(repair.getAttribute("aria-label")).toBe("Repair Codex");
+    // The pill names the action; the reason waits for hover or focus.
     expect(repair.textContent).toBe("Repair");
+    expect(repair.hasAttribute("title")).toBe(false);
+    const described = document.getElementById(
+      repair.getAttribute("aria-describedby")!
+    )!;
+    expect(described.hidden).toBe(true);
+    expect(described.textContent).toBe(
+      "Codex Koed integration points at a different Local AI Runtime."
+    );
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
     await act(async () => repair.click());
     expect(run).not.toHaveBeenCalled();
     const confirm = container.querySelector<HTMLButtonElement>(
@@ -1644,6 +1867,90 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
+  });
+
+  it("shows Capturing live in green while live capture has priority", async () => {
+    const view = (livePriority: boolean): HomeView => ({
+      kind: "projects",
+      warnings: [],
+      ingestion: {
+        active: true,
+        livePriority,
+        finished: 3,
+        selected: 50,
+        clients: [
+          {
+            id: "codex",
+            name: "Codex",
+            lifecycle: "waiting",
+            selected: 50,
+            completed: 3,
+            skipped: 0,
+            lastErrorCode: null,
+            stuck: false
+          }
+        ]
+      }
+    });
+    const chip = () =>
+      container.querySelector<HTMLButtonElement>(".v1-home-history-chip")!;
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
+
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(true)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    expect(chip().hasAttribute("data-live")).toBe(true);
+    await act(async () => chip().click());
+    expect(container.querySelector(".v1-home-history-live")?.textContent).toBe(
+      "New conversations are captured first. History continues when they are saved."
+    );
+
+    // A short gap between live bursts keeps the live state.
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      view: view(false)
+    });
+    expect(chip().textContent).toBe("Capturing live");
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(chip().textContent).toBe("Importing history");
+    expect(chip().hasAttribute("data-live")).toBe(false);
+  });
+
+  it("keeps an unrepairable client's reason out of its pill", async () => {
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      clients: [
+        {
+          id: "claude",
+          name: "Claude Code",
+          state: "attention",
+          repairable: false,
+          modelProblem: true,
+          label: "The transcript watcher stopped.",
+          version: null
+        }
+      ],
+      view: { kind: "projects", warnings: [] }
+    });
+    const pill = container.querySelector<HTMLElement>(
+      ".v1-home-keycaps .v1-home-pill"
+    )!;
+    expect(pill.tagName).toBe("SPAN");
+    expect(pill.textContent).toBe("Needs attention");
+    expect(pill.tabIndex).toBe(0);
+    expect(
+      document.getElementById(pill.getAttribute("aria-describedby")!)
+        ?.textContent
+    ).toBe("The transcript watcher stopped. Memory Model unavailable");
+    expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
   });
 
   it("closes the warnings list on an outside click or Escape", async () => {

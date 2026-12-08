@@ -11,12 +11,13 @@ import {
 } from "../pixelkin/agent-kin.js";
 
 export type OnboardingAgent = { name: string; look: AgentLook };
-export type ClientId = "codex" | "claude" | "pi";
 export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
-  { id: "pi", label: "Pi" }
+  { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity" }
 ] as const;
+export type ClientId = (typeof clients)[number]["id"];
 export type OnboardingDraft = {
   version: 2;
   step: "setup" | "hardware" | "clients" | "memory-model" | "complete";
@@ -44,7 +45,10 @@ export function restoreOnboarding(value: unknown): OnboardingDraft {
       ? clients
           .filter(
             (c) =>
-              draft.selected instanceof Array && draft.selected.includes(c.id)
+              draft.selected instanceof Array &&
+              (draft.selected.includes(c.id) ||
+                (c.id === "antigravity" &&
+                  draft.selected.includes("antigravity-app")))
           )
           .map((c) => c.id)
       : [],
@@ -231,10 +235,83 @@ export function setupState(snapshot: DesktopSetupSnapshot | null) {
     percent: Math.floor(value)
   };
 }
+export function antigravityInstalledVersion(status: KoedServerStatus | null) {
+  const cli = status?.antigravity?.details?.version;
+  const app = status?.antigravityApp?.details?.version;
+  if (typeof cli === "string") return cli;
+  if (typeof app === "string") return app;
+  // Older status responses omit both fields. An explicit null is a current reading.
+  return cli === undefined && app === undefined
+    ? (status?.aiClients?.antigravity?.version ?? null)
+    : null;
+}
+
+export function antigravityIntegrationStatus(status: KoedServerStatus | null):
+  | (NonNullable<KoedServerStatus["antigravity"]> & {
+      details: Record<string, unknown> & {
+        captureConnected: boolean;
+        captureAuthorized: boolean;
+        needsRepair: boolean;
+        historyAuthorized: boolean;
+      };
+    })
+  | undefined {
+  const available = [status?.antigravity, status?.antigravityApp];
+  const connected = available.find(
+    (component) => component?.configured && component.details?.captureConnected
+  );
+  const configured =
+    connected ?? available.find((component) => component?.configured);
+  const detected = available.some((component) => component?.detected);
+  const inspected =
+    configured ??
+    available.find((component) => component?.detected) ??
+    available[0] ??
+    available[1];
+  if (!inspected) return undefined;
+  const captureAuthorized = available.some(
+    (component) => component?.details?.captureConnected === true
+  );
+  const needsRepair =
+    available.some(
+      (component) =>
+        component?.detected &&
+        !component.configured &&
+        (captureAuthorized || component.state === "needs_attention")
+    ) ||
+    (captureAuthorized && !connected);
+  return {
+    ...inspected,
+    detected,
+    state: needsRepair && !connected ? "needs_attention" : inspected.state,
+    message: needsRepair
+      ? "Repair the Antigravity integration."
+      : connected
+        ? "Antigravity is connected."
+        : detected
+          ? "Connect or repair Antigravity."
+          : "Antigravity was not found on this device.",
+    details: {
+      ...inspected.details,
+      captureConnected: !!connected,
+      captureAuthorized,
+      needsRepair,
+      historyAuthorized: available.some(
+        (component) => component?.details?.historyAuthorized
+      )
+    }
+  };
+}
+
 export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null
 ): boolean {
+  if (id === "antigravity")
+    return (
+      antigravityIntegrationStatus(status)?.detected === true ||
+      status?.aiClients?.antigravity?.installed.state === "healthy"
+    );
   const client = status?.aiClients?.[id];
   return (
     !!client &&
@@ -255,6 +332,10 @@ export function clientReady(
     status.api.state !== "healthy"
   )
     return false;
+  if (id === "antigravity")
+    return (
+      antigravityIntegrationStatus(status)?.details.captureConnected === true
+    );
   const client = status.aiClients?.[id];
   return (
     !!client &&
@@ -265,6 +346,12 @@ export function clientReady(
   );
 }
 export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
+  if (id === "antigravity") {
+    const integration = antigravityIntegrationStatus(status);
+    if (integration?.details.needsRepair) return "repair_antigravity";
+    if (integration?.details.captureConnected) return "check_antigravity";
+    return integration?.configured ? "repair_antigravity" : "setup_antigravity";
+  }
   const client = status?.aiClients?.[id];
   const missingRegistration = client?.capabilities.some((c) =>
     c.diagnostics.some((d) => d.code === "instance_not_registered")
@@ -278,7 +365,7 @@ export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
       ? status?.codex.configured
       : id === "claude"
         ? status?.claudeCode?.configured
-        : status?.pi?.configured);
+        : status?.[id]?.configured);
   return configured ? (`repair_${id}` as const) : (`setup_${id}` as const);
 }
 export const errorText = (cause: unknown) =>
@@ -297,6 +384,9 @@ export function authenticationGuidance(
   status: KoedServerStatus | null
 ): string {
   const client = status?.aiClients?.[id];
+  if (id === "antigravity" && client?.authentication !== "authenticated") {
+    return "Sign in to Antigravity on this device, then check again.";
+  }
   if (client?.authentication === "unauthenticated")
     return id === "claude"
       ? "Run `claude auth login` in your terminal, then check again. Claude Desktop sign-in does not authenticate Claude Code."

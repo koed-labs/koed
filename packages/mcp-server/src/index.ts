@@ -12,10 +12,15 @@ import {
   personalSelectionCompatibilityError,
   personalProjectRecallResolutionInputSchema,
   personalProjectRecallResolutionSchema,
+  personalNamedProjectSchema,
+  personalProjectRuleSchema,
   memoryAnswerTaskResponseSchema,
   memoryAnswerTaskHeartbeatResponseSchema,
   type AcceptMemoryAnswerTaskInput,
+  type AiClientSourceKind,
   type AiClientModelCapability,
+  type SupportedMemoryModelDriverId,
+  isSupportedMemoryModelDriverId,
   type ClaimMemoryAnswerTaskInput,
   type CompleteMemoryAnswerTaskInput,
   type FailMemoryAnswerTaskInput,
@@ -288,7 +293,7 @@ export const workerOverridesFromLocalMemorySetting = (
   setting: LocalMemoryAgentSettingRecord | undefined
 ):
   | {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId: string;
       model: string;
       reasoningEffort: string;
@@ -297,9 +302,7 @@ export const workerOverridesFromLocalMemorySetting = (
     }
   | undefined =>
   setting
-    ? setting.provider === "codex" ||
-      setting.provider === "claude" ||
-      setting.provider === "pi"
+    ? isSupportedMemoryModelDriverId(setting.provider)
       ? {
           provider: setting.provider,
           aiClientInstanceId: setting.aiClientInstanceId,
@@ -605,6 +608,7 @@ export class MemoryApiClient {
       projectId?: string;
       threadId?: string;
       sessionId?: string;
+      includeCaptureBoundary?: boolean;
     },
     options?: { signal?: AbortSignal; runtimeAuthorization?: string }
   ): Promise<Record<string, unknown>> {
@@ -612,6 +616,7 @@ export class MemoryApiClient {
     if (input.projectId) params.set("projectId", input.projectId);
     if (input.threadId) params.set("threadId", input.threadId);
     if (input.sessionId) params.set("sessionId", input.sessionId);
+    if (input.includeCaptureBoundary) params.set("includeCaptureBoundary", "1");
     return this.request(
       "GET",
       `/v1/capture-policy/effective?${params.toString()}`,
@@ -634,9 +639,10 @@ export class MemoryApiClient {
 
   async lookupConversationSourceArtifact(
     input: {
-      sourceKind: "codex" | "claude-code" | "pi";
+      sourceKind: AiClientSourceKind;
       externalSessionId: string;
       sourceComponentId?: string;
+      earliestJournalStart?: boolean;
     },
     options?: { signal?: AbortSignal; runtimeAuthorization?: string }
   ): Promise<Record<string, unknown>> {
@@ -645,6 +651,8 @@ export class MemoryApiClient {
       external_session_id: input.externalSessionId,
       source_component_id: input.sourceComponentId ?? "main"
     });
+    if (input.earliestJournalStart)
+      params.set("earliest_journal_start", "true");
     return this.request(
       "GET",
       `/v1/conversation-source-artifacts/lookup?${params.toString()}`,
@@ -830,6 +838,7 @@ export class MemoryApiClient {
     projectId?: string;
     threadId?: string;
     sessionId?: string;
+    requireUniformProjectCapture?: "1";
   }): Promise<Record<string, unknown>> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(input)) {
@@ -1161,6 +1170,42 @@ export class MemoryApiClient {
     });
   }
 
+  async readProjectSummaryMetadata(
+    projectId: string,
+    runtimeAuthorization: string,
+    signal: AbortSignal
+  ) {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Project summary requires a loopback Personal Memory API"
+      );
+    const payload = await this.request<{ project: unknown; rules: unknown[] }>(
+      "GET",
+      `/v1/personal/projects/${encodeURIComponent(projectId)}/rules`,
+      undefined,
+      { runtimeAuthorization, signal }
+    );
+    const project = personalNamedProjectSchema.parse(payload.project);
+    const rules = payload.rules.map((rule) =>
+      personalProjectRuleSchema.parse(rule)
+    );
+    if (
+      project.projectId !== projectId ||
+      project.deletedAt ||
+      rules.some((rule) => rule.projectId !== projectId)
+    )
+      throw new Error(
+        "Project summary metadata belongs to a different Project"
+      );
+    return { project, rules: rules.filter(({ removedAt }) => !removedAt) };
+  }
+
   async listAiClientInstances(signal?: AbortSignal): Promise<{
     instances: Array<{
       instanceId: string;
@@ -1408,6 +1453,10 @@ export class MemoryApiClient {
       },
       { authorization }
     );
+  }
+
+  async teamContexts(signal?: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/team-context", undefined, { signal });
   }
 
   async teamWorkspaceContexts(

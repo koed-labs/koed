@@ -11,6 +11,8 @@ const bridge: FloatingKinBridge = {
   completeExit: (revision) => ipcRenderer.send(channels.completeExit, revision),
   openDesktop: (revision) => ipcRenderer.send(channels.openDesktop, revision),
   openAiModels: (revision) => ipcRenderer.send(channels.openAiModels, revision),
+  openSummarySettings: (revision) =>
+    ipcRenderer.send(channels.openSummarySettings, revision),
   openConversation: (revision, sessionId) =>
     ipcRenderer.send(channels.openConversation, revision, sessionId),
   setInteractive: (interactive) =>

@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  antigravitySourceAdapters,
   createLocalTestKeyEnvelopeEncryptionProvider,
   floatingKinEvidenceLimit
 } from "@koed-labs/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "../../mcp-server/src/antigravity-transcript-adapter.js";
 import {
   createDbPool,
   createMemorySourceRepository,
@@ -24,6 +29,115 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
   afterAll(async () => {
     await pool?.end();
   });
+
+  it.each(antigravitySourceAdapters)(
+    "shows $sourceRuntime captured activity and authorized projected previews without guessing live work",
+    async (source) => {
+      const { sourceRuntime } = source;
+      const repo = createMemorySourceRepository(pool!);
+      const owner = await repo.createUser({
+        email: `kin-${randomUUID()}@example.test`
+      });
+      const other = await repo.createUser({
+        email: `kin-${randomUUID()}@example.test`
+      });
+      const actor = { userId: owner.id };
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime,
+        captureMethod: "api"
+      });
+      const timestamp = Date.now() - 10_000;
+      const bytes = Buffer.from(
+        [
+          {
+            step_index: 1,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: "<USER_REQUEST>\nVerify the capture.\n</USER_REQUEST>"
+          },
+          {
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            source: "MODEL",
+            content: "Capture verified."
+          }
+        ]
+          .map(
+            (record) =>
+              JSON.stringify({
+                ...record,
+                status: "DONE",
+                created_at: new Date(
+                  timestamp + record.step_index * 100
+                ).toISOString()
+              }) + "\n"
+          )
+          .join("")
+      );
+      const identity = {
+        bytes,
+        source,
+        capturedSessionId: session.id,
+        externalSessionId
+      };
+      const { items, parserState } = parseAntigravityTranscriptSegment({
+        ...identity,
+        absoluteStartOffset: 0,
+        lineIndexOffset: 0,
+        sourceFingerprint: "1".repeat(64)
+      });
+      const [request, reply] = await repo.createConversationItems(actor, {
+        items: items.map((item) => ({ ...item, projectionStatus: "pending" }))
+      });
+      const activity = () => repo.getFloatingKinActivity(actor);
+      expect((await activity()).conversations).toEqual([
+        {
+          sessionId: session.id,
+          projectId: null,
+          client: sourceRuntime,
+          lastActivityAt: new Date(timestamp + 200).toISOString()
+        }
+      ]);
+      const completion = buildAntigravityTurnCompletion({
+        ...identity,
+        rawCursorState: parserState
+      });
+      expect(completion).not.toBeNull();
+      await repo.createConversationItems(actor, {
+        items: [{ ...completion!, projectionStatus: "pending" }]
+      });
+      expect((await activity()).conversations).toMatchObject([
+        { turn: "idle" }
+      ]);
+      await repo.projectPendingConversationItems(actor, { limit: 20 });
+      const input = { sessionId: session.id };
+      expect(await repo.getFloatingKinPreview(actor, input)).toMatchObject({
+        request: { text: "Verify the capture." },
+        reply: { text: "Capture verified." }
+      });
+      expect(
+        await repo.getFloatingKinEvidence(actor, {
+          ...input,
+          action: "conversation"
+        })
+      ).toMatchObject({
+        items: [
+          { kind: "memory_event", text: "Verify the capture." },
+          { kind: "memory_event", text: "Capture verified." }
+        ]
+      });
+      expect(
+        await repo.getFloatingKinPreview({ userId: other.id }, input)
+      ).toBeNull();
+      await pool!.query(
+        "update conversation_items set projection_work_class='historical_import_backfill' where id=any($1::uuid[])",
+        [[request!.id, reply!.id]]
+      );
+      expect((await activity()).conversations).toEqual([]);
+    }
+  );
 
   it("ranks unsealed owner sessions by source time, excludes approval and historical items, and caps output", async () => {
     const repo = createMemorySourceRepository(pool!);
@@ -707,6 +821,116 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
         })
       ).items
     ).toEqual(items);
+  });
+
+  it("samples both ends of a named Project directly and revalidates only its member evidence", async () => {
+    const repo = createMemorySourceRepository(pool!);
+    const actor = {
+      userId: (
+        await repo.createUser({
+          email: `kin-${randomUUID()}@example.test`
+        })
+      ).id
+    };
+    const other = {
+      userId: (
+        await repo.createUser({
+          email: `kin-${randomUUID()}@example.test`
+        })
+      ).id
+    };
+    const text = (index: number) => `Project evidence ${index}`;
+    const start = Date.now() - 60_000;
+    const capture = async (indexes: number[]) => {
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: "codex-cli",
+        captureMethod: "api"
+      });
+      await repo.createConversationItems(actor, {
+        items: indexes.flatMap((index) =>
+          (["user_message", "task_complete"] as const).map((type, item) => {
+            const sourceSequence = index * 2 + item + 1;
+            const message = type === "user_message" ? text(index) : undefined;
+            return {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: `turn-${index}`,
+              sourceKind: "codex" as const,
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "transcript" as const,
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              sourceSequence,
+              eventTime: new Date(start + sourceSequence * 100).toISOString(),
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID()
+            };
+          })
+        )
+      });
+      return session.id;
+    };
+    const indexes = Array.from(
+      { length: floatingKinEvidenceLimit + 2 },
+      (_, index) => index
+    );
+    const first = await capture(indexes.slice(0, 2));
+    const second = await capture(indexes.slice(2));
+    const outside = await capture([indexes.length]);
+    await repo.projectPendingConversationItems(actor, { limit: 100 });
+
+    let project = await repo.createNamedPersonalProject(actor, {
+      name: "Project evidence fixture"
+    });
+    for (const sessionId of [first, second])
+      project = (
+        await repo.addPersonalProjectSession(actor, project.projectId, {
+          sessionId,
+          expectedVersion: project.version
+        })
+      ).project;
+    const input = { action: "project" as const, projectId: project.projectId };
+    const recent = await repo.getFloatingKinEvidence(actor, input);
+    const oldest = await repo.getFloatingKinEvidence(actor, {
+      ...input,
+      order: "oldest"
+    });
+    expect(recent.truncated && oldest.truncated).toBe(true);
+    expect(recent.items.map(({ text }) => text)).toEqual(
+      indexes.slice(-floatingKinEvidenceLimit).map(text)
+    );
+    expect(oldest.items.map(({ text }) => text).sort()).toEqual(
+      indexes.slice(0, floatingKinEvidenceLimit).map(text).sort()
+    );
+    expect(new Set(oldest.items.map(({ sessionId }) => sessionId))).toEqual(
+      new Set([first, second])
+    );
+
+    const excluded = await repo.getFloatingKinEvidence(actor, {
+      action: "conversation",
+      sessionId: outside
+    });
+    expect(excluded.items).toHaveLength(1);
+    const cited = [
+      oldest.items.find(({ sessionId }) => sessionId === first)!,
+      recent.items.at(-1)!
+    ];
+    const lookup = {
+      ...input,
+      evidenceIds: [...cited, ...excluded.items].map(({ id }) => id)
+    };
+    expect(await repo.getFloatingKinEvidence(actor, lookup)).toEqual({
+      items: cited,
+      truncated: false
+    });
+    expect(await repo.getFloatingKinEvidence(other, lookup)).toEqual({
+      items: [],
+      truncated: false
+    });
   });
 
   it("uses a verified raw turn, omits hidden and foreign content, and falls back to sealed text after completion", async () => {

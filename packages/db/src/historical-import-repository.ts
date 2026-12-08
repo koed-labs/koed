@@ -1,4 +1,8 @@
 import type pg from "pg";
+import {
+  findAntigravitySourceAdapter,
+  safeHistoricalCursorParserState
+} from "@koed-labs/shared";
 import { createDb } from "./connection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
 import { currentEmbeddingConfig } from "./embedding-coverage.js";
@@ -993,7 +997,10 @@ const requireImportPolicy = async (
     createDb(client as unknown as pg.Pool)
   ).getEffectiveCapturePolicy(actor, {
     projectId: projectPolicyId(source),
-    threadId: source.sourceSessionId
+    threadId: source.sourceSessionId,
+    ...(findAntigravitySourceAdapter(source.sourceKind)
+      ? { sessionId: source.sessionId, requireUniformProjectCapture: true }
+      : {})
   });
   if (
     policy.visibility !== "personal" ||
@@ -1187,7 +1194,9 @@ const createSourceRecord = (
         and artifact.lifecycle = 'active'
         and (($4 = 'codex' and artifact.source_kind = 'codex')
           or ($4 = 'claude' and artifact.source_kind = 'claude-code')
-          or ($4 = 'pi' and artifact.source_kind = 'pi'))
+          or ($4 = 'pi' and artifact.source_kind = 'pi')
+          or ($4 = 'antigravity' and artifact.source_kind = 'antigravity')
+          or ($4 = 'antigravity-app' and artifact.source_kind = 'antigravity-app'))
        where run.id = $2 and run.owner_user_id = $1
          and run.state in ('discovered', 'eligible', 'queued', 'importing', 'paused')
        on conflict (owner_user_id, artifact_id)
@@ -1325,30 +1334,6 @@ const transitionSourceRecord = (
   });
 };
 
-// Only fields the real Codex/Claude historical adapters ever produce for
-// mid-parse resume (see codex-historical-ingestion.ts's parserState() and
-// claude-transcript-parser.ts's { currentTurnId }) are safe to persist here.
-// This is the write-side counterpart to apps/api's safeParserState(): every
-// read path (this repository's own mapSource() included) returns the
-// persisted parser_state column verbatim, so anything not filtered out here
-// would otherwise be free-form storage for arbitrary, potentially large
-// content such as raw transcript text.
-const SAFE_HISTORICAL_PARSER_STATE_KEYS = [
-  "activeTurnId",
-  "currentTurnId",
-  "lastEventTime",
-  "assistantMessagePreference"
-] as const;
-
-const safeHistoricalParserState = (
-  state: Record<string, unknown> | undefined
-): Record<string, unknown> =>
-  Object.fromEntries(
-    SAFE_HISTORICAL_PARSER_STATE_KEYS.filter(
-      (key) => (state ?? {})[key] !== undefined
-    ).map((key) => [key, (state ?? {})[key]])
-  );
-
 const ingestBatchRecord = (
   pool: pg.Pool,
   actor: ActorContext,
@@ -1413,7 +1398,7 @@ const ingestBatchRecord = (
         input.sourceOffset,
         input.sourceLine,
         input.lastVerifiedDigest,
-        safeHistoricalParserState(input.parserState),
+        safeHistoricalCursorParserState(input.parserState),
         input.expectedSourceOffset
       ]
     );
@@ -1464,6 +1449,34 @@ const ingestBatchRecord = (
     }
     return { items, source: updated, policy, replayed: false };
   });
+
+export const wakeHistoricalImportForSessionProgress = async (
+  client: Pick<pg.PoolClient, "query">,
+  ownerUserId: string,
+  source: { sessionId: string } | { memoryEventId: string }
+): Promise<void> => {
+  // Send only a wakeup, and only after the caller's transaction commits.
+  await client.query(
+    `select pg_notify('koed_projection_work', 'historical_import_progress')
+      where exists (
+        select 1 from conversation_source_artifacts artifact
+        join historical_import_sources source
+          on source.artifact_id = artifact.id
+         and source.owner_user_id = artifact.owner_user_id
+        where artifact.owner_user_id = $1
+          and artifact.session_id = coalesce($2::uuid, (
+            select event.session_id from memory_events event
+            where event.id = $3::uuid and event.owner_user_id = $1
+          ))
+          and source.state = 'importing'
+      )`,
+    [
+      ownerUserId,
+      "sessionId" in source ? source.sessionId : null,
+      "memoryEventId" in source ? source.memoryEventId : null
+    ]
+  );
+};
 
 const listSourcesNeedingLcmFinalization = async (
   pool: pg.Pool

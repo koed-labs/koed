@@ -9,7 +9,8 @@ import {
   Dialog,
   DialogClose,
   DialogPopup,
-  DialogTitle
+  DialogTitle,
+  ToastProvider
 } from "@koed-labs/ui";
 import { X } from "lucide-react";
 import type { ComponentStatus, DesktopApi } from "../../types.js";
@@ -29,6 +30,7 @@ import {
 import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
+import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import type { ClientId } from "./onboarding/model.js";
 import {
   SettingsServicePage,
@@ -60,11 +62,13 @@ export type V1SettingsProps = {
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
   clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
+  returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
   onRestartOnboarding?: () => Promise<void> | void;
   launchAtStartup?: DesktopApi["launchAtStartup"];
   presentationPreferences?: DesktopApi["presentationPreferences"];
   localAiClients?: DesktopApi["localAiClients"];
+  summaryRefresh?: ReturnType<typeof useSummaryRefresh>;
   update?: DesktopUpdateController;
   version?: string;
 };
@@ -75,11 +79,13 @@ export function V1Settings({
   initialTab = "general",
   initialPage,
   clientTarget,
+  returnFocus,
   cliInstall = window.koedDesktop?.cliInstall,
   onRestartOnboarding,
   launchAtStartup = window.koedDesktop?.launchAtStartup,
   presentationPreferences = window.koedDesktop?.presentationPreferences,
   localAiClients = window.koedDesktop?.localAiClients,
+  summaryRefresh,
   update,
   version
 }: V1SettingsProps) {
@@ -109,6 +115,7 @@ export function V1Settings({
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
   const aiClientRow = useRef<HTMLDivElement>(null);
+  const openMemoryModel = () => navigation.openPage("memory-model");
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -243,7 +250,7 @@ export function V1Settings({
         className="v1-settings-popup v1-app v1-project-ui"
         showCloseButton={false}
         initialFocus={() => aiClientRow.current ?? activeTab.current}
-        finalFocus={() => clientTarget?.opener ?? opener}
+        finalFocus={() => clientTarget?.opener ?? returnFocus ?? opener}
       >
         <DialogTitle className="sr-only">Desktop Settings</DialogTitle>
         <nav className="settings-nav" aria-label="Settings sections">
@@ -358,14 +365,22 @@ export function V1Settings({
               presentation={presentation}
             />
           )}
-          {tab === "ai" && (
-            <SettingsModels
-              focusClient={clientTarget?.id}
-              focusRef={aiClientRow}
-              api={localAiClients}
-              statusStore={statusStore}
-              snapshot={snapshot}
-            />
+          {page === "memory-model" && (
+            <PageHeading page={page} backTo={tab} onBack={navigation.back} />
+          )}
+          {(tab === "ai" || tab === "summaries") && (
+            <ToastProvider>
+              <SettingsModels
+                page={page === "memory-model" ? page : tab}
+                summaryRefresh={summaryRefresh}
+                onOpenMemoryModel={openMemoryModel}
+                focusClient={clientTarget?.id}
+                focusRef={aiClientRow}
+                api={localAiClients}
+                statusStore={statusStore}
+                snapshot={snapshot}
+              />
+            </ToastProvider>
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
@@ -385,6 +400,7 @@ export function V1Settings({
                 <SettingsServicesOverview
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
+                  teamCollaborationEnabled={teamCollaborationEnabled}
                   onOpen={navigation.openPage}
                 />
               )}

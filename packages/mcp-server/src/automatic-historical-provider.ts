@@ -60,6 +60,7 @@ export const selectRecentHistoricalCandidates = <
       byConversation.set(candidate.sourceSessionId, candidate);
     }
   }
+  // Newest first: recent Conversations become recallable soonest.
   return [...byConversation.values()]
     .sort(
       (left, right) =>
@@ -67,11 +68,6 @@ export const selectRecentHistoricalCandidates = <
         left.sourceSessionId.localeCompare(right.sourceSessionId)
     )
     .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
-    .sort(
-      (left, right) =>
-        left.latestActivityAt.localeCompare(right.latestActivityAt) ||
-        left.sourceSessionId.localeCompare(right.sourceSessionId)
-    )
     .map((candidate) => ({
       aiClient: input.aiClient,
       candidateId: candidate.sourceSessionId,
@@ -98,13 +94,20 @@ export const historicalObjectValue = objectValue;
 
 export const automaticHistoricalPolicyAdmits = async (
   client: MemoryApiClient,
-  selection: HistoricalCandidateSelection
+  selection: HistoricalCandidateSelection,
+  sessionId?: string,
+  requireUniformProjectCapture = false
 ): Promise<boolean> => {
   const response = await client.effectiveCapturePolicy({
-    ...(typeof selection.adapterState?.projectId === "string"
-      ? { projectId: selection.adapterState.projectId }
-      : {}),
-    threadId: selection.candidateId
+    ...(sessionId
+      ? { sessionId }
+      : typeof selection.adapterState?.projectId === "string"
+        ? { projectId: selection.adapterState.projectId }
+        : {}),
+    threadId: selection.candidateId,
+    ...(requireUniformProjectCapture
+      ? { requireUniformProjectCapture: "1" }
+      : {})
   });
   const policy = objectValue<Record<string, unknown>>(
     response,
@@ -207,6 +210,11 @@ export const isHistoricalRunClosed = (error: unknown): boolean =>
   error.status === 409 &&
   errorCode(error) === "historical_import_run_not_found";
 
+export const isHistoricalSourceFrontierConflict = (error: unknown): boolean =>
+  error instanceof MemoryApiError &&
+  error.status === 409 &&
+  errorCode(error) === "historical_import_frontier_conflict";
+
 export const createHistoricalSourceInOpenRun = async (
   client: MemoryApiClient,
   runId: string | undefined,
@@ -269,6 +277,28 @@ export const completeAutomaticHistoricalSource = async (
     if (!outcome) throw error;
     return outcome;
   }
+};
+
+// The transitions commit separately. Retry from the stored source state after
+// an interruption or conflict.
+export const skipAutomaticHistoricalSource = async (
+  client: MemoryApiClient,
+  source: { id: string; state: string },
+  failureReason: string
+): Promise<void> => {
+  if (source.state === "completed" || source.state === "skipped") return;
+  if (source.state === "importing") {
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: "importing",
+      state: "failed",
+      failureReason
+    });
+  }
+  await client.transitionHistoricalImportSource(source.id, {
+    expectedState: source.state === "importing" ? "failed" : source.state,
+    state: "skipped",
+    failureReason
+  });
 };
 
 export const completeAutomaticHistoricalRun = async (

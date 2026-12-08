@@ -706,8 +706,8 @@ requests reject redirects rather than allowing a transport downgrade.
 
 Registering an upstream is not sufficient to route memory traffic. Route policy
 defaults are fail-closed for capture-bearing writes, Team Workspace reads,
-Share Grant management, sync/offload, and admin operations. `koed-server
-upstream refresh --id <id> --json` validates the upstream `/v1/capabilities`
+Share Grant management, sync/offload, and admin operations. `koed upstream
+refresh --id <id> --json` validates the upstream `/v1/capabilities`
 contract and records checked, expiry, schema, profile, release, and failure
 metadata. `koed upstream policy --id <id> --... enabled --json`
 explicitly enables the operation families the Operator has approved. Stale,
@@ -1050,6 +1050,11 @@ health or another client's capture path.
     Pre-frontier records are historical; post-frontier/downtime-recovery records
     are live. No Team,
     Workspace Access, or Share Grant mutation occurs.
+    A batch may name a journal range instead of carrying records, when a
+    transcript record is too large to send. API checks Capture Policy and
+    the registration frontier before it reads the stored segment, then commits
+    the record through the same batch transaction. The Local AI Runtime resumes
+    from the committed checkpoint and parser state in the response.
 15. Worker consumes queued jobs from Redis/BullMQ or `local_work_queue`.
     Both backends use lower-number-first priority and FIFO as the current
     within-class tie-breaker, so

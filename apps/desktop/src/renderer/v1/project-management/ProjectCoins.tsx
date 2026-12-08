@@ -1,12 +1,20 @@
+import type { ReactNode } from "react";
 import "./project-coins.css";
 
 /** The count on a coin: three digits get a smaller face so they stay inside. */
 const faceSize = (count: number) =>
   String(count).length >= 3 ? 9.5 : String(count).length === 2 ? 12 : 14;
 
-function CoinFace({ count, tone }: { count: number; tone: "gold" | "silver" }) {
-  // The same struck-coin construction as the Home floor coins, with a number
-  // where an AI Client's mark would be. Silver is the grey of a coin not yet won.
+function CoinFace({
+  tone,
+  sparkle,
+  children
+}: {
+  tone: "gold" | "silver";
+  sparkle?: boolean;
+  children: (ink: string) => ReactNode;
+}) {
+  // The same struck-coin construction as the Home floor coins.
   const c =
     tone === "gold"
       ? {
@@ -55,19 +63,8 @@ function CoinFace({ count, tone }: { count: number; tone: "gold" | "silver" }) {
         strokeWidth="1.5"
         strokeLinecap="round"
       />
-      <text
-        x="16"
-        y="15.5"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fontSize={faceSize(count)}
-        fontWeight="700"
-        fill={c.ink}
-        fontFamily="inherit"
-      >
-        {count}
-      </text>
-      {tone === "silver" && (
+      {children(c.ink)}
+      {sparkle && (
         <g fill="#ffffff">
           <path
             className="v1-pm-coin-sparkle"
@@ -98,7 +95,22 @@ export function CountCoin({
       role="img"
       aria-label={String(count)}
     >
-      <CoinFace count={count} tone={tone} />
+      <CoinFace tone={tone} sparkle={tone === "silver"}>
+        {(ink) => (
+          <text
+            x="16"
+            y="15.5"
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={faceSize(count)}
+            fontWeight="700"
+            fill={ink}
+            fontFamily="inherit"
+          >
+            {count}
+          </text>
+        )}
+      </CoinFace>
     </span>
   );
 }

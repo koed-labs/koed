@@ -1,6 +1,7 @@
 /* global AbortSignal, clearTimeout, console, fetch, setTimeout, WebSocket */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { loadRendererValidation } from "./renderer-validation-assets.mjs";
@@ -45,7 +46,7 @@ export const terminateChild = async (child, graceMs = 2_000) => {
 };
 
 export const waitForRendererTarget = async ({
-  debuggingPort,
+  userDataDir,
   readChildExit,
   startupTimeoutMs = 30_000,
   requestTimeoutMs = 1_000,
@@ -53,25 +54,48 @@ export const waitForRendererTarget = async ({
   now = Date.now,
   delayImpl = delay
 }) => {
+  // Chromium publishes the port chosen by the OS in this launch's profile.
+  const portPath = resolve(userDataDir, "DevToolsActivePort");
+  let debuggingPort;
   const startupDeadline = now() + startupTimeoutMs;
   while (now() < startupDeadline && !readChildExit()) {
+    if (!debuggingPort) {
+      const endpoint = await readFile(portPath, "utf8").catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return "";
+      });
+      // Wait for both lines so a partially written port is not used.
+      const [port, browserPath] = endpoint.split(/\r?\n/u);
+      const value = Number(port);
+      if (
+        Number.isInteger(value) &&
+        value > 0 &&
+        value <= 65_535 &&
+        browserPath?.startsWith("/devtools/browser/")
+      ) {
+        debuggingPort = value;
+      }
+    }
+
     const remainingMs = startupDeadline - now();
-    try {
-      const targets = await fetchImpl(
-        `http://127.0.0.1:${debuggingPort}/json/list`,
-        {
-          signal: AbortSignal.timeout(
-            Math.max(1, Math.min(requestTimeoutMs, remainingMs))
-          )
-        }
-      ).then((response) => response.json());
-      const target = targets.find(
-        (item) => item.type === "page" && item.webSocketDebuggerUrl
-      );
-      if (target) return target;
-    } catch {
-      // Chromium may not be listening yet, or a request may reach its bounded
-      // timeout while the renderer starts.
+    if (debuggingPort && remainingMs > 0 && !readChildExit()) {
+      try {
+        const targets = await fetchImpl(
+          `http://127.0.0.1:${debuggingPort}/json/list`,
+          {
+            signal: AbortSignal.timeout(
+              Math.max(1, Math.min(requestTimeoutMs, remainingMs))
+            )
+          }
+        ).then((response) => response.json());
+        const target = targets.find(
+          (item) => item.type === "page" && item.webSocketDebuggerUrl
+        );
+        if (target) return target;
+      } catch {
+        // Chromium may not be listening yet, or a request may reach its bounded
+        // timeout while the renderer starts.
+      }
     }
     const delayMs = Math.min(50, startupDeadline - now());
     if (delayMs > 0) await delayImpl(delayMs);
@@ -226,12 +250,6 @@ export const smokePackagedRendererFaults = async ({
   koedHome
 }) => {
   const userDataDir = mkdtempSync(resolve(tmpdir(), "koed-renderer-faults-"));
-  const debuggingPort =
-    45_000 +
-    [...userDataDir].reduce(
-      (hash, character) => (hash * 33 + character.codePointAt(0)) % 10_000,
-      0
-    );
   const launchEnvironment = { ...env, KOED_HOME: koedHome };
   delete launchEnvironment.ELECTRON_RUN_AS_NODE;
   let stdoutTail = "";
@@ -241,7 +259,7 @@ export const smokePackagedRendererFaults = async ({
     executable,
     [
       "--use-mock-keychain",
-      `--remote-debugging-port=${debuggingPort}`,
+      "--remote-debugging-port=0",
       `--user-data-dir=${userDataDir}`,
       "--no-first-run"
     ],
@@ -263,7 +281,7 @@ export const smokePackagedRendererFaults = async ({
   let validationAssets;
   try {
     const target = await waitForRendererTarget({
-      debuggingPort,
+      userDataDir,
       readChildExit: () => childExit
     });
     if (!target) {

@@ -4,9 +4,11 @@ import type {
 } from "@koed-labs/shared";
 import {
   aiClientSourceAdapterRegistry,
+  antigravitySourceAdapters,
   floatingKinEvidenceLimit
 } from "@koed-labs/shared";
 import type pg from "pg";
+import { antigravityTurnCompletionSql } from "./antigravity-turn-completion.js";
 import {
   approvalConversationItemSql,
   semanticMemoryEventEligibleSql
@@ -21,6 +23,9 @@ const displayLimit = 5;
 // Leave room for sealed rows that yield no message without unbounded hydration.
 const sealedCandidateScanLimit = 4 * floatingKinEvidenceLimit;
 const adapters = JSON.stringify(aiClientSourceAdapterRegistry);
+const antigravityRuntimes = antigravitySourceAdapters
+  .map(({ sourceRuntime }) => `'${sourceRuntime}'`)
+  .join(",");
 const conversationMessageSql = `(
   ci.source_event_type in ('user_message','agent_message','assistant_message')
   or (ci.source_kind='codex' and ci.source_record_type='response_item'
@@ -31,10 +36,16 @@ const conversationMessageSql = `(
 )`;
 const regularConversationSql = (s: "s" | "caller") => `
   (${s}.capture_method='transcript'
-    or (${s}.capture_method='api' and ${s}.source_runtime in ('claude-code','codex-cli','pi')))
+    or (${s}.capture_method='api'
+      and ${s}.source_runtime in ('claude-code','codex-cli','pi',${antigravityRuntimes})))
   and coalesce(${s}.metadata->>'managedConversation', 'false') <> 'true'
   and coalesce(${s}.metadata->>'approvalReview', 'false') <> 'true'
   and coalesce(${s}.metadata->>'approvalHelperConversation', 'false') <> 'true'
+`;
+const floatingKinSourceAdapterSql = (registry: string) => `
+  exists (select 1 from jsonb_array_elements(${registry}::jsonb) a
+    where a->>'sourceKind'=ci.source_kind and a->>'sourceAdapterVersion'=ci.source_adapter_version
+      and a->>'sourceRuntime'=s.source_runtime::text)
 `;
 const floatingKinLiveItemSql = (
   owner: string,
@@ -53,9 +64,7 @@ const floatingKinLiveItemSql = (
   and not ${approvalConversationItemSql("ci")}
   and coalesce(ci.metadata->>'managedConversation', 'false') <> 'true'
   and not (ci.metadata ? 'managedConversationSourceRole' or ci.metadata ? 'managedConversationReconciliation')
-  and exists (select 1 from jsonb_array_elements(${registry}::jsonb) a
-    where a->>'sourceKind'=ci.source_kind and a->>'sourceAdapterVersion'=ci.source_adapter_version
-      and a->>'sourceRuntime'=s.source_runtime::text)
+  and ${floatingKinSourceAdapterSql(registry)}
 `;
 
 // Claude Code child agents write their own transcripts into the same session.
@@ -74,7 +83,8 @@ const floatingKinRecentItemSql = `
 `;
 
 // Guess whether a Codex or Claude Code turn is underway from its latest
-// captured signal. Pi is left out: only its extension's live report counts.
+// captured signal. Pi uses its extension's live report. Antigravity only
+// contributes completed turns, so its captured items never imply live work.
 // Turn-end markers come from transcripts (Codex task_complete) and hooks
 // (Claude Code turn_completed). Codex doesn't always record task_complete, so
 // an assistant reply that has been quiet for a while also counts as finished.
@@ -90,15 +100,19 @@ const codexBookkeepingEvents = `('token_count','token_usage_record','world_state
   'inter_agent_communication_metadata','thread_name_updated','thread_rolled_back')`;
 const codexMessageRoleSql = `ci.raw_json->'payload'->>'role'`;
 export const floatingKinTurnActiveMinutes = 10;
-const floatingKinTurnSql = (owner: string) => `
+const floatingKinTurnSql = (owner: string, registry: string) => `
   select case
+    when s.source_runtime in (${antigravityRuntimes}) then
+      case when sig.antigravity_completed then 'idle' end
     when sig.kind='end' then 'idle'
     when sig.kind='reply'
       and sig.event_time <= now() - interval '${floatingKinTurnQuietSeconds} seconds' then 'idle'
     when sig.event_time > now() - interval '${floatingKinTurnActiveMinutes} minutes' then 'active'
   end turn
   from (
-    select ci.event_time, case
+    select ci.event_time,
+      ${antigravityTurnCompletionSql("ci")} as antigravity_completed,
+      case
       when ci.source_event_type in ('task_complete','turn_aborted','turn_completed')
         or ci.metadata->>'semanticControl'='turn_completed' then 'end'
       when ci.source_event_type in ('agent_message','assistant_message')
@@ -113,6 +127,12 @@ const floatingKinTurnSql = (owner: string) => `
     where ci.session_id=recent.session_id and ci.owner_user_id=${owner}
       and ci.visibility='personal' and ci.import_observed_at is null
       and ci.personal_deleted_at is null and ci.memory_excluded_at is null
+      and (s.source_runtime not in (${antigravityRuntimes}) or (
+        ci.source_transport='transcript' and ci.projection_work_class='live_capture_projection'
+        and coalesce(ci.metadata->>'managedConversation', 'false') <> 'true'
+        and not ${approvalConversationItemSql("ci")}
+        and ${floatingKinSourceAdapterSql(registry)}
+      ))
       and ci.event_time is not null and ci.event_time <= now()
       and ci.event_time > now() - interval '30 minutes'
       and not (coalesce(ci.metadata->'encryptedConversationItemColumns', '[]'::jsonb) ? 'metadata')
@@ -133,7 +153,9 @@ const floatingKinTurnSql = (owner: string) => `
         or ci.metadata->>'canonicalConversationItemKind' in
           ('message','tool_call','tool_result','reasoning','reasoning_summary')
       )
-    order by ci.event_time desc, ci.source_sequence desc nulls last, ci.id desc
+    order by ci.event_time desc, ci.source_sequence desc nulls last,
+      case when s.source_runtime in (${antigravityRuntimes}) then ci.observed_at end desc,
+      ci.id desc
     limit 1
   ) sig
 `;
@@ -173,7 +195,7 @@ export const getFloatingKinActivity = async (
     case when s.source_runtime='codex-cli' then 'codex' else s.source_runtime::text end client
   from recent join sessions s on s.id=recent.session_id
   cross join lateral (${floatingKinProjectLookupSql}) project
-  left join lateral (${floatingKinTurnSql("$1")}) turn on true
+  left join lateral (${floatingKinTurnSql("$1", "$3")}) turn on true
   order by recent.activity_at desc, recent.session_id`,
     [actor.userId, floatingKinOwnerSelection(actor), adapters, displayLimit]
   );
@@ -397,15 +419,16 @@ export const readFloatingKinSealedRows = <Row extends pg.QueryResultRow>(
   select me.*, (select count(*)::int from memory_event_sources ref
     where ref.memory_event_id=me.id and ref.source_role='derived_from'
       and ref.conversation_item_id=$8::uuid) as matching_raw_count
-  from anchor cross join memory_events me join sessions s on s.id=me.session_id
+  from memory_events me join sessions s on s.id=me.session_id
+  left join anchor on true
   where me.owner_user_id=$1 and me.visibility='personal' and me.event_type='captured'
     and me.invalidated_at is null and me.personal_deleted_at is null
     and me.include_in_lcm and me.seal_reason is not null and me.source_event_time <= now()
     and ${personalSourceSelectionSql("s", "$2")} and ${regularConversationSql("s")}
     and (${semanticMemoryEventEligibleSql("me")}) ${eligibleSealedLineageSql}
     and (case when $4='conversation' then s.id=anchor.id else exists (
-      select 1 from personal_named_projects p where p.project_id::text=anchor.project_id
-      and anchor.project_id=$6::text
+      select 1 from personal_named_projects p where p.project_id::text=$6::text
+      and ($3::uuid is null or anchor.project_id=$6::text)
       and ${personalSessionProjectMembershipSql("s", "p")}
     ) end)
     and (case when $8::uuid is not null then exists (
@@ -413,11 +436,11 @@ export const readFloatingKinSealedRows = <Row extends pg.QueryResultRow>(
         and ref.source_role='derived_from' and ref.conversation_item_id=$8::uuid
     ) when $7::uuid[] is not null then me.id=any($7::uuid[])
     else true end)
-  order by me.source_event_time desc, me.id limit $5`,
+  order by me.source_event_time ${input.action === "project" && input.order === "oldest" ? "asc" : "desc"}, me.id limit $5`,
     [
       actor.userId,
       floatingKinOwnerSelection(actor),
-      input.sessionId,
+      input.sessionId ?? null,
       input.action,
       rawId
         ? 2

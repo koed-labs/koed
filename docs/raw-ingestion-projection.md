@@ -61,6 +61,11 @@ backlog, the worker may promote only held turns whose matching transcript
 the crash and concurrent-reader recovery path without weakening the terminal
 evidence boundary.
 
+Projected Memory Event revisions include their canonical source identities as
+well as the content hashes. Two Conversations with identical text must keep
+separate Memory Events and source links. Replaying a Conversation still uses
+its existing projection idempotency key.
+
 Each Projection pass computes the complete session and canonical-item advisory
 lock set for its selected batch, sorts and deduplicates each group, acquires all
 session locks before any canonical-item lock, and acquires every lock before
@@ -103,10 +108,12 @@ live Conversation. The separate authenticated presentation rebuild invalidates
 only `messages` and `tool_events`, then reapplies presentation policy to retained
 canonical items without changing source Projection state. See ADR 0042.
 
-Provider adapters map Codex transcript items, Claude transcript records, and Pi
-session entries into canonical source item types while retaining their adapter
-identity. Canonical `function_call` and `function_call_output` items, rather than
+Provider adapters map native transcript records into canonical source item
+types while retaining their adapter identity. Canonical `function_call` and
+`function_call_output` items, rather than
 lower-level MCP or patch lifecycle telemetry, are eligible for semantic policy.
+Turn creation and Projection resolve the recorded AI Client through the same
+mapping. App and CLI records keep their distinct Antigravity source runtimes.
 
 ## Pi Session Adapter
 
@@ -126,6 +133,225 @@ other controls remain raw provenance. Entry ID, parent ID, append position,
 provider/model identity, parent-session lineage, and cwd Project context remain
 in metadata. Activation baseline and explicit historical import use separate
 frontiers.
+
+## Antigravity App Source Contract
+
+Antigravity App uses `sourceKind=antigravity-app`,
+`sourceRuntime=antigravity-app`, `artifactFormat=antigravity_app_transcript_jsonl`,
+and `sourceAdapterVersion=antigravity-app-transcript-v1`. This preserves the
+native Conversation ID without mixing App and CLI records.
+
+After explicit App connection, Koed's Capture Hook takes a fully idle
+`Stop` observation. An empty native working directory with an empty mount
+list records no Folder. Otherwise the working directory must resolve to
+one of the reported local Folders. The hook checks that the transcript
+belongs to the App's documented store and queues only its native
+Conversation ID, Folder scope, consent revision, and the byte range and
+digest of the last explicit completed turn. It does not queue prompt text.
+The Transcript Watcher opens only the canonical public `transcript.jsonl`,
+never a hook-provided path or the full internal transcript. It verifies the
+observed bytes, processes queued turns in native order within a Conversation,
+and uses a signed successor across unobserved gaps rather than filling them
+with an authorization from a later turn.
+The watcher scans the full signal queue for the oldest turn in each
+Conversation before applying its per-pass limit on Conversations.
+
+The App shares the CLI's bounded range reader, Capture Policy checks,
+signed journal, Projection and Pause handling. A multi-Folder source keeps
+the original native default working Folder as its recorded Folder. The complete
+observed mount set belongs to the local journal generation, not Project
+membership or Conversation identity. Every mounted Folder and the
+Conversation's Capture Target must allow Personal Capture, the latest
+applicable boundary wins, and the server rechecks the generation's scope for
+each append. If a later request has a different permitted scope, the Watcher
+starts a signed successor at the verified native frontier, including an
+adjacent frontier when no bytes were excluded. It preserves the original
+Session, source fingerprint and prior signed bytes. The new generation ID
+binds a digest of the new scope; raw Folder paths stay local and are not
+included in replicated journal manifests. Earlier generations without an
+explicit scope still check their original fingerprint-bound Folder metadata.
+The App and CLI keep separate Capture consent and share one local MCP
+configuration entry. In the opt-in [headless remote setup](headless-remote-mcp.md),
+the same journal rules apply to future live Capture using delegated OAuth and
+encrypted hosted storage. Remote Historical Import is disabled.
+App Historical Import discovers candidates only under the documented public
+transcript root. A separately authorized App import can keep a Conversation
+whose historical Folder is unknown without claiming it ran with no mounts.
+The CLI uses its recorded default path for Capture Policy. Folder grouping
+requires a source-time Folder observation or an explicit correction. The full
+mount set can be unknown on both surfaces. Historical registration, append,
+and Projection stop if a restrictive Folder policy could change authorization.
+
+For a first-turn Project Recall, the Local AI Runtime can register the
+Session and an empty journal frontier before Stop. The pre-tool hook must
+agree with the native first request and its pre-invocation mount scope. The
+Runtime revalidates the observation, consent revision, and Capture Policy
+for every mounted Folder. The CLI also checks the independent ACP working
+Folder. Registration does not append a segment, project a message, or
+change the existing owner-checked Project membership resolver. The usual
+verified Stop path is still required for Capture.
+
+Both surfaces use the shared source-time Folder registry for grouping.
+The native `SessionStart` hook records the identity of the default Folder
+and any detected Git Anchor without retaining prompt text. The watcher
+uses that evidence only for the same source kind, Conversation ID, and
+recorded path. The path without a startup observation still applies
+Capture Policy, but does not by itself establish a Folder incarnation or
+Git Anchor. Historical Import can read a previously recorded observation;
+it does not inspect today's checkout to create a new original assignment.
+
+## Antigravity CLI Source Contract
+
+Antigravity CLI uses `sourceKind=antigravity`, `sourceRuntime=antigravity-cli`,
+`artifactFormat=antigravity_cli_transcript_jsonl`, and
+`sourceAdapterVersion=antigravity-cli-transcript-v1`. The provider reports the
+native Conversation ID and Folder through the read-only ACP session list. The
+source path is derived from that ID in the native CLI home, never from a hook
+payload. The journal uses the public `transcript.jsonl`, not the separate
+`transcript_full.jsonl` diagnostic file.
+
+`koed setup antigravity` installs named entries in the native `hooks.json` and
+`mcp_config.json` files. Koed records the connection only after verifying those
+entries for the current `KOED_HOME`. A fully idle Stop records the mounted
+Folders and a bounded byte range and digest for the last explicit turn. For
+both App and CLI, it must match the consent revision, request digest and
+mounted scope observed before model invocation. If later invocations of that
+request report a different scope, the stop does not authorize its bytes.
+The TypeScript Capture Hook does not store prompt or reply text. The watcher
+requires the hook's default Folder to match the independent ACP association,
+and uses the full native mount list for Capture Policy. An explicit ACP
+additional-directory list must agree with the hook; an omitted list does not
+establish a historical turn's scope. The Local AI Runtime
+can recover queued observations even if it missed a wake signal, but ACP
+does not authorize an unobserved interval. To emit a completed-turn control
+for Personal Device Sync, the watcher compares the exact observed interval
+against verified journal segments and checks that the durable live cursor
+consumed it. Setup refuses to replace a same-name entry it does not own.
+Remove revokes Capture before touching the client configuration and retains
+previously captured Personal Memory.
+
+The local journal requires an authoritative Folder and an enabled, unpaused
+Capture Policy at registration and append. Ordinary registration starts at the
+live frontier. Eligible live records must be
+strictly newer than both the current connection consent and the conservative
+Capture Policy boundary, which includes applicable policy mutations and expired
+pauses. Capture drops an observed turn when its explicit request predates the
+boundary, even if a reply arrives later. A source gap becomes a successor generation starting after the skipped
+bytes; it does not overwrite prior signed evidence or retain the excluded span.
+The durable `canonical_live` cursor advances only after verified journal
+consumption. The last retained native segment is checked before extending the
+source. The parser projects completed
+explicit user requests and visible assistant replies only. It strips the user
+request's harness envelope and does not emit source items for system notices,
+reasoning or tool records. The Personal source journal and semantic Projection
+remain distinct: exact eligible source records are provenance, not searchable
+by default. A turn association is discarded when its Capture boundary changes,
+so an eligible reply cannot materialize a previously excluded request. This
+parser does not grant Team source access or hosted capture authority. The
+headless path requires a separate, current delegated `koed:capture` grant.
+
+An independently authorized [Team Conversation Source grant](team-conversation-source-sharing.md)
+may sanitize visible messages from a finalized Antigravity artifact. The
+Worker reuses the visible-message parser but retains only the filtered text
+and structural message fields in the separate Team derivative. A Capture
+grant alone does not authorize this operation.
+
+The [hosted Personal replication Worker](adr/0014-hosted-personal-source-replication.md)
+uses the same Antigravity parser for accepted live-only App and CLI source
+replicas. It materializes from the existing encrypted journal and advances
+the independent `remote_processing` cursor. This path is not a second Capture
+entry point or a Share Grant. Local Historical Import consent does not grant
+hosted replication: the Worker rejects a separate history component or a
+generation that includes a historical prefix before uploading or processing
+its bytes. If Historical Import registered the main journal first, new
+verified live bytes begin in a separate signed successor generation. This
+keeps imported bytes local without blocking eligible live Capture. The
+successor keeps the original source creation date, so rolling the journal
+forward does not enroll an older Session in automatic hosted Personal replication.
+
+The native Capture path emits a contentless completion item only when it can
+verify the observed Stop range against the consumed journal. Projection uses
+the normalized item to seal pending visible assistant messages. Device Sync
+and Floating Kin recognize the same marker. A visible reply alone does not
+establish native completion.
+
+The segment ending at an Antigravity Stop now carries its bounded byte range
+and digest in the signed manifest. The journal API verifies the range,
+including earlier segments of the same generation, before signing it. The
+hosted receiver rechecks the signature, stored bytes, and the completed
+native turn before emitting the same contentless control item. Older Antigravity
+segments without this field retain their original signatures and do not assert
+a completed frontier. Pair compatible origin and receiver builds for the new
+Antigravity proof; other source adapters do not send it.
+
+After a generation is explicitly finalized at that signed completed frontier,
+the next eligible turn can resume in a linked generation without changing the
+Conversation or its recorded Folder. At an adjacent frontier the byte and line
+positions must match. Normally, Capture finishes processing the previous
+generation first. If a removed Folder now blocks that work, the server checks
+its Capture Policy and allows the next authorized scope to start separately.
+The previous generation keeps its original cursor. Its pending records stay
+under the previous scope.
+
+The local Historical Import API can register a separate, earlier journal
+frontier for either Antigravity source kind only with the current explicit
+history grant for that surface and Koed home. Appending before the live
+frontier also requires the grant and cannot cross the frontier. Import reads
+verified journal ranges using the artifact's parser and rechecks the grant
+before ingesting items. The historical cursor stores only the positions
+needed to recover message and turn identity across batches. If a live turn
+arrives during an unfinished import, the watcher closes the partial journal
+and continues at or after the live frontier in a successor generation.
+Historical Import consumes a prefix only after the journal holds the entire
+range. When permission and capacity allow, it can therefore recover the
+interrupted prefix in a separate history component up to the original live
+frontier. Withdrawing history preserves the live consent boundary.
+A new verified local Antigravity connection grants
+Historical Import by default. An existing live-only connection keeps its
+history setting until the User changes it. Live Capture and Historical Import
+read the registered regular profile. Memory Model workers use a separate
+profile.
+
+With explicit consent, the CLI uses Antigravity's read-only ACP session
+listing to associate native Conversations with their recorded Folders.
+The import uses the original canonical path for Capture Policy, even when
+the Folder was removed. It rejects non-canonical paths and paths redirected
+by symlinks instead of assigning the Conversation to a new location.
+The shared Historical Import coordinator freezes a recent selection and
+bounds each pass through the usual Capture Policy and admission checks.
+Before applying the selection limit, Antigravity checks the first complete
+record against the live boundary. A mixed Conversation can still contribute
+its earlier prefix. On upgrade, Koed can repeat discovery for an unfinished
+full selection that skipped only newer Conversations without a journal or
+server run. An empty or all-skipped selection can finish locally. When a
+server run exists, Koed waits for its completion before recording success.
+If a native record exceeds the 4 MiB read limit, the importer records
+`antigravity_transcript_record_too_large`, skips that Conversation for the
+current run and continues with the next one. Invalid JSON or UTF-8 in a
+complete historical line follows the same rule with
+`antigravity_transcript_record_invalid`. Partial trailing lines stay outside
+the prefix. Transient read failures remain retryable.
+Antigravity CLI participates in the shared ordering by latest native
+activity. Only complete, newline-terminated user or assistant records can
+establish that timestamp; file modification time and a partial tail cannot
+move a Conversation ahead. Source registration cannot exceed the saved cutoff.
+The CLI imports only complete records at or before the live Capture
+boundary; later records stay with the live watcher. For an existing
+live-only journal, the importer writes a separate, signed history component
+on the same Captured Session. Its range ends no later than the earliest
+registered main journal start, including across live successor generations.
+It never rewrites the live journal or advances its cursor. The history
+component accepts only earlier, explicitly authorized bytes. The standalone
+App discovers earlier Conversations in its documented public transcript store.
+The guarded Git Anchor correction uses the first user record in the committed
+historical prefix and requires the artifact's recorded working directory to
+match the Conversation's recorded directory. This supports both a primary
+artifact with history and a separate history component. Imported copies,
+Conversations without a recorded directory, and previously corrected Git
+Anchors are ineligible. The Desktop still checks the local checkout and Git
+remote before recording the inference.
+The same checks apply if an existing import has an unresolved Git Anchor
+marked as missing before its source context is published.
 
 ## Current Codex Adapters
 
@@ -283,29 +509,34 @@ progress. A headless remote runtime never connects a client when it starts;
 its descriptor alone does not restart capture after a removal. Stopping keeps the coordinator's
 state, so a client that is connected again resumes its frozen cohort.
 
-The first successful bounded full discovery cycle establishes activation and
-freezes an automatic-history cohort for each connected supported AI Client.
-Codex, Claude Code, and Pi each discover their own source-of-truth transcripts;
-the provider-neutral coordinators select Conversations by latest source
-activity in the inclusive previous 30 days, cap each provider cohort at the
-newest 50, and process selected pre-frontier ranges in chronological order. A
-Conversation that began earlier remains eligible when its latest activity is
-inside the window. Transient discovery failures retry without freezing an
-incomplete cohort. After restart, an incomplete frozen cohort rediscovers local
-source descriptors only to rehydrate its already selected Conversation IDs;
-rediscovery cannot add candidates or expand persisted frontiers. On shutdown,
-the coordinator waits for an active ingestion pass but not outstanding
-discovery; late discovery results and errors are ignored and no retry is
-scheduled. If a live watcher registered the artifact before automatic discovery, its earlier
-immutable activation frontier narrows the frozen selection and remains
-authoritative. Provider-local
-cursor state and run completion are isolated under `KOED_HOME`, so one
-unavailable AI Client does not block another. Raw producer operations share one
-runtime lease across providers even though their discovery and durable retry
-state remain independent. Each lease may append only one configured complete
-Conversation Source Journal page before yielding; a single complete source
-record may exceed the target page size up to the source-record ceiling. These
-product bounds are fixed, not silently expanded by configuration.
+On first activation, Koed selects up to 50 Conversations for each connected AI
+Client. The selection covers Conversations active in the previous 30 days. It
+includes Conversations active exactly 30 days earlier. For Claude Code and Pi,
+Koed reads the main transcript from the end to find the last complete record
+with a valid timestamp. A record must end with a newline to count toward
+activity or enter the saved import range. Koed skips Claude Code
+`api-request-blob` records when it looks for that timestamp.
+
+Koed retries temporary discovery failures before it saves the selection for
+each AI Client. On restart, Koed keeps the same Conversation IDs and import
+limits. On shutdown, Koed waits for the active import pass to finish. It
+discards any discovery results that arrive after shutdown starts. Each AI
+Client keeps its import progress under `KOED_HOME`.
+
+At startup, when one AI Client is ready to import, Koed gives the others up to
+one second to finish discovery. This includes saved imports that need to find
+their transcripts after a restart. After each batch, Koed picks the most recent
+Conversation that is ready across all AI Clients. Codex subagents use their
+parent Conversation's activity time for this order. An AI Client that needs to
+retry leaves the other clients free to import.
+
+Koed appends up to one page of records to the Conversation Source Journal
+before it picks the next batch. A single record can exceed the page size up to
+the limit for one source record. For pending historical work, Projection
+uses the first import time for each Conversation. That time still sets the
+order after Projection processes the first page. Within a Conversation,
+Projection orders turns by timestamp. When turns share a timestamp,
+Projection uses their recorded sequence.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a
@@ -313,14 +544,20 @@ path-free boundary for its main and auxiliary components; Codex and Pi persist
 their primary boundary. Whichever producer wins registration writes one
 artifact with journal start zero and an immutable `live_start_offset`. If the
 watcher registered first and the transcript advanced before discovery, the
-coordinator narrows its selection to that earlier artifact boundary. A later
-artifact boundary than the frozen selection remains a conflict because it
-would classify post-selection bytes as history. The coordinator skips that
-Conversation and logs the conflict code instead of retrying it on every pass,
-so it cannot hold back newer selections. This closes the old gap where
-an unchanged baseline source existed only in watcher-local state. Local source
-paths remain transient discovery inputs and do not enter the coordinator's
-durable state or canonical identity. Unselected baseline sources retain the
+coordinator narrows its selection to that earlier artifact boundary. If the
+artifact boundary comes after the saved import boundary, the coordinator skips
+that Conversation and logs a conflict. This keeps newer records out of
+historical import and lets the next Conversation proceed. If a saved Claude
+Code or Pi range ends within a record, Koed uses the previous complete record
+before it registers the source. If the source already has an invalid boundary,
+Koed skips it and logs the reason. When Pi resumes a registered import, Koed
+checks the last byte of the saved range in the journal. If that byte is inside
+a record, Koed saves the skip reason for that source. After a restart, Koed can
+find the Pi source even if the local state lacks its artifact ID. For a
+registered Claude Code source with an invalid boundary, Koed saves the skip
+before it moves to the next source. Koed uses local paths
+to find the transcripts. It saves the selection and the source identity without
+those paths. Unselected baseline sources retain the
 normal deferred behavior and register only if they later grow. The Codex
 watcher also keeps each deferred frontier per Conversation, so growth still
 registers from that frontier after Codex replaces a plain transcript with its
@@ -333,6 +570,12 @@ complete record. Post-frontier ranges, including restart recovery, advance the
 durable `canonical_live` cursor independently while selected pre-frontier bytes
 advance `canonical_historical`. History can therefore be paused, skipped,
 retried, or incomplete without delaying live append capture.
+
+The Claude Code watcher processes complete records and saves its progress.
+If the final record ends mid-write or lacks a newline, the watcher keeps any
+turn or session end signal until that record is complete.
+When capture starts within a transcript, Koed counts every byte in each line
+ending so that the boundary falls between records.
 
 The automatic historical coordinator for each AI Client keeps its selection in
 `KOED_HOME/state/<client>-historical-ingestion.json`, with a `progress` record
@@ -369,8 +612,14 @@ blocking newer selections. A Codex batch-ingestion request also skips it when
 the Memory API returns HTTP 400 with one of `observation_only_canonical_identity`,
 `canonical_identity_incomplete`, `canonical_component_mismatch`, or
 `canonical_identity_mismatch`. The code is recorded as the failure reason and
-logged. Other errors, including other 400 responses and errors fetching source
-segments or content, propagate for retry.
+logged. The same applies when the Codex parser refuses a record that contradicts
+the state the batch resumed from: `codex_transcript_invalid_ordinal`,
+`codex_transcript_history_mode_changed`, or
+`codex_transcript_history_boundary_changed`. Records the parser resolved before
+the refused one are imported first. If an interruption leaves the source in
+the failed state with one of these permanent failure reasons, the next pass
+finishes the skip. Other errors, including other 400 responses and errors
+fetching source segments or content, propagate for retry.
 
 Before each page,
 Koed compares cursor offset with bounded SHA-256 first/last prefix sentinels.
@@ -505,7 +754,11 @@ themselves seal an incomplete turn. Journal consumption may continue
 creating idempotent `messages` and `tool_events` while leaving an incomplete
 agent bundle pending until one of those seal conditions arrives. The stale
 catch-up timeout is based on the newest source item in the pending bundle, so an
-active long turn does not seal merely because its first item is old. If adding
+active long turn does not seal merely because its first item is old. The Worker
+schedules a one-shot recheck for the earliest pending deadline so a quiet
+installation does not require another Conversation to finish this work. The
+next pass still checks the actual latest activity and all normal admission
+rules. If adding
 the next complete source item would cross
 `MEMORY_EVENT_MAX_TOKENS`, projection seals the current bundle and rolls the
 overflowing item into the next `agent_turn` bundle. `MEMORY_EVENT_MAX_TOKENS` is
@@ -607,10 +860,21 @@ transport-chunk bytes before admission. Completed-turn segments remain atomic.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
-turn would block every later segment, even at the maximum caps. Runtime is
-an atomic-segment boundary rather than a strict wall-clock cancellation: Koed
-finishes an admitted segment, then yields before starting another segment after
-the deadline. Admission backlog counts exclude rows attached to invalidated or
+turn would block every later segment, even at the maximum caps. A segment that
+an earlier pass left waiting for an agent seal, with no rows added since, makes
+no progress. The first segment after it that can progress is admitted on the
+same terms, even when it exceeds a cap, so a turn that stays open does not
+block later work. Earlier waiting segments in the same Conversation thread
+are admitted with it, so a new user prompt can close them before it is
+processed. PostgreSQL computes the first actionable segment once per batch.
+The waiting segment is still checked on every pass, so it
+projects when its seal arrives or the turn goes stale. When a pass first marks
+a historical row as waiting, the Worker schedules a follow-up pass so later
+segments can progress in a quiet installation. Rows already marked as waiting
+do not schedule another pass. Runtime is
+an atomic-segment boundary. Koed finishes the current segment before yielding.
+If waiting segments use up the runtime budget, the first actionable segment
+still runs. Admission backlog counts exclude rows attached to invalidated or
 deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.
@@ -653,12 +917,30 @@ Transcript Watcher live cursor are separate
 transactional streams; neither can advance, rewind, or overwrite the other.
 Source growth is accepted, while truncation, rotation, sentinel-covered prefix
 mutation, and stale submissions fail visibly without changing either stream.
+A historical import batch may instead name a range of complete records in a
+verified journal segment (`kind: "journal_range"`), for records the Local AI
+Runtime cannot send as a batch. The API reads the range from the Conversation
+Source Artifact, builds the raw records with that AI Client's parser, and
+commits them with the parser state, counters, and historical checkpoint in the
+one batch transaction. A Claude Code or Pi range covers exactly one record.
+For a Claude Code `api-request-blob` range, the API advances the checkpoint and
+leaves the record in the journal. The API creates zero Conversation Items for
+that record. A Codex range covers the records that resolve together and carries
+their thread kind. It also carries the assistant message preference when a
+response item outside the range affects how the API stores assistant events.
+The API rejects other ranges before it writes any data.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only
 a basename-style redacted label, stable fingerprint, and path-free detected
 Project fields. Historical routes are available only in `developer` and
 `local_personal` profiles and require owning User authentication.
+
+When a Personal Session has an importing source, committing an Embedding for
+one of its Memory Events or a Session LCM Summary wakes the existing Projection
+Worker to recheck Historical Import progress. The wakeup contains no Session,
+User, or content data. The Worker still uses the committed Projection,
+Embedding and LCM coverage to decide when the source can complete.
 
 Every historical-import HTTP 409 carries a machine-readable `code`. A rejected
 run or source transition reports one of three codes:

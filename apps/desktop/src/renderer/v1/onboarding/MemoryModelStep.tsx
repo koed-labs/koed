@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { AppWindow, Brain, Cpu } from "lucide-react";
 import {
   Select,
@@ -8,6 +8,8 @@ import {
   SelectValue
 } from "@koed-labs/ui";
 import { useMemoryModel } from "../use-memory-model.js";
+import { AntigravityProfileDialog } from "./AntigravityProfileDialog.js";
+import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { Arrow } from "./ClientSetup.js";
 import type { ClientId } from "./model.js";
 import "./memory-model-step.css";
@@ -16,16 +18,19 @@ const icons = { "AI Client": AppWindow, Model: Cpu, Reasoning: Brain };
 export function MemoryModelStep({
   portalContainer,
   connected,
+  statusStore,
   onBack,
   onContinue
 }: {
   portalContainer: RefObject<HTMLElement | null>;
   connected: readonly ClientId[];
+  statusStore: DesktopStatusStore;
   onBack: () => void;
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(api, connected);
+  const picker = useMemoryModel(api, { connectedProviders: connected });
+  const [profileOpen, setProfileOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
@@ -57,9 +62,13 @@ export function MemoryModelStep({
                 <Select
                   items={field.options}
                   value={field.value}
-                  disabled={picker.saving || !field.options.length}
+                  disabled={
+                    picker.saving || profileOpen || !field.options.length
+                  }
                   onValueChange={(value) => {
-                    if (value !== null) field.onChange(value);
+                    if (value !== null) {
+                      field.onChange(value);
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -116,7 +125,15 @@ export function MemoryModelStep({
           </div>
         </div>
       )}
-      {picker.error && (
+      <AntigravityProfileDialog
+        open={profileOpen}
+        statusStore={statusStore}
+        error={picker.settingsError}
+        finishSelection={picker.finishPrivateProfile}
+        onClose={() => setProfileOpen(false)}
+        onComplete={onContinue}
+      />
+      {!profileOpen && picker.error && (
         <p className="lp-error" role="alert">
           {picker.error}
         </p>
@@ -125,11 +142,21 @@ export function MemoryModelStep({
         <button
           type="button"
           className="lp-text-button"
-          disabled={picker.saving}
+          disabled={picker.saving || profileOpen}
           onClick={onBack}
         >
           Back to AI Clients
         </button>
+        {!setupUnavailable && !empty && picker.canSetUpPrivateProfile && (
+          <button
+            type="button"
+            className="lp-text-button"
+            disabled={profileOpen}
+            onClick={onContinue}
+          >
+            Set up later
+          </button>
+        )}
         {setupUnavailable || empty ? (
           <button
             type="button"
@@ -150,11 +177,13 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-primary-button"
-            disabled={!picker.canSave}
+            disabled={profileOpen || !picker.canSubmit}
             onClick={() => {
-              void picker.save().then((saved) => {
-                if (saved) onContinue();
-              });
+              void picker
+                .save(() => setProfileOpen(true))
+                .then((saved) => {
+                  if (saved) onContinue();
+                });
             }}
           >
             {picker.saving ? "Saving…" : "Save and continue"} <Arrow />

@@ -7,6 +7,7 @@ import type {
   CollaborationRendererEvent,
   EmbeddingStateSnapshot,
   HistoricalIngestionProgress,
+  SupportedMemoryModelDriverId,
   PersonalDesktopApi
 } from "@koed-labs/shared";
 import type { PersonalDevicePairingProgress } from "./ipc/personal-device-pairing-protocol.js";
@@ -43,7 +44,7 @@ export interface ComponentStatus {
 }
 
 export interface AiClientReadiness {
-  driverId: "codex" | "claude" | "pi";
+  driverId: SupportedMemoryModelDriverId;
   instanceId: string;
   displayName: string;
   installed: ComponentStatus;
@@ -70,11 +71,19 @@ export interface KoedServerStartupStatus {
   privacyService: ComponentStatus;
   localAiRuntime: ComponentStatus;
   apiToken: ComponentStatus & { configured: boolean };
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
 }
 
 export interface KoedServerStatus {
   ok: boolean;
   state: ComponentState;
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
   lifecycle?: {
     state: "running" | "starting" | "stopped" | "unavailable";
     message: string;
@@ -98,9 +107,11 @@ export interface KoedServerStatus {
   codexTranscriptWatcher?: ComponentStatus;
   claudeTranscriptWatcher?: ComponentStatus;
   piTranscriptWatcher?: ComponentStatus;
-  codex: ComponentStatus & { configured: boolean };
+  codex: ComponentStatus & { configured: boolean; detected?: boolean };
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;
   aiClientFlowReadiness?: Record<string, ComponentStatus>;
@@ -190,8 +201,10 @@ export interface DesktopLaunchAtStartupState {
 }
 
 export interface DesktopApi {
+  macTitleBar?: boolean;
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
+  previewSidebarTour?: boolean;
   kin?: DesktopKinBridge;
   invoke: <T = unknown>(
     command: string,
@@ -206,7 +219,7 @@ export interface DesktopApi {
     set: (
       flowKey: LocalAiClientFlowKey,
       assignment: {
-        provider: "codex" | "claude" | "pi";
+        provider: SupportedMemoryModelDriverId;
         ai_client_instance_id: string;
         model: string;
         reasoning_effort: string;

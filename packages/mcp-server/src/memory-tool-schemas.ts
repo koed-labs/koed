@@ -3,9 +3,12 @@ import {
   repositoryIdentitySchema,
   personalProjectReferenceSchema,
   personalFolderReferenceSchema,
-  CURATED_MEMORY_REVIEW_MAX_EVIDENCE
+  personalProjectNativeRecallSourceSchema,
+  CURATED_MEMORY_REVIEW_MAX_EVIDENCE,
+  type PersonalSelectionSnapshot
 } from "@koed-labs/shared";
 import { z } from "zod";
+import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { memoryAnswerRetrievalHintsSchema } from "./memory-answer-request.js";
 import { MEMORY_ANSWER_DELIVERY_MODES } from "../integrations/pi/memory-answer-delivery-policy.mjs";
 
@@ -161,6 +164,35 @@ export const parseMemoryAnswerRequest = (raw: unknown) => {
   return memoryAnswerInputSchema.parse(input);
 };
 
+/** A Personal Project or Folder selection recalls without a repository. */
+export const isNonRepositorySelection = (
+  selection: PersonalSelectionSnapshot | undefined
+): boolean =>
+  selection?.version === 1 &&
+  (selection.target.kind === "projects" ||
+    selection.target.kind === "project" ||
+    selection.target.kind === "folder");
+
+/**
+ * The pinned input of a selection without a repository records that as an
+ * explicit null. Acceptance, routing and execution read the input through this
+ * parser so they agree on that shape.
+ */
+export const parsePinnedMemoryAnswerInput = (
+  raw: unknown,
+  selection: PersonalSelectionSnapshot | undefined
+): z.infer<typeof memoryAnswerInputSchema> => {
+  if (!isNonRepositorySelection(selection))
+    return memoryAnswerInputSchema.parse(raw);
+  return {
+    ...memoryAnswerInputSchema.parse({
+      ...z.record(z.string(), z.unknown()).parse(raw),
+      repository_context: undefined
+    }),
+    repository_context: null
+  };
+};
+
 export const memoryAnswerAdapterInputSchema =
   memoryAnswerRequestSchema.safeExtend({
     conversation_id: z
@@ -171,8 +203,7 @@ export const memoryAnswerAdapterInputSchema =
       .describe(
         "Native Conversation ID supplied by the AI Client integration."
       ),
-    conversation_source: z
-      .enum(["codex-cli", "claude-code", "pi"])
+    conversation_source: personalProjectNativeRecallSourceSchema
       .optional()
       .describe(
         "Native Conversation source supplied by the AI Client integration."
@@ -184,6 +215,7 @@ export const memoryAnswerAdapterInputSchema =
       .refine(isConversationDirectory, {
         message: "conversation_cwd must be an absolute conversation directory"
       })
+      .nullable()
       .optional()
       .describe(
         "Current conversation directory, supplied automatically by the client integration. Overrides the MCP process directory, without changing an explicit Project target."
@@ -195,6 +227,28 @@ export const memoryAnswerAdapterInputSchema =
         "Use non-blocking by default. Set delivery_mode=non_blocking for those memory_answer calls. Blocking is an option only when you absolutely cannot start any work until you have checked for relevant memory."
       )
   });
+
+export const memoryAnswerMcpSchema = (
+  adapterSchema: z.ZodObject = memoryAnswerAdapterInputSchema
+): StandardSchemaWithJSON => {
+  const publicSchema = z.strictObject(
+    Object.fromEntries(
+      Object.entries(adapterSchema.shape).filter(
+        ([field]) =>
+          field !== "conversation_id" &&
+          field !== "conversation_source" &&
+          field !== "conversation_cwd"
+      )
+    )
+  );
+  // Capture Hooks still add context to the actual request after the model calls.
+  return {
+    "~standard": {
+      ...adapterSchema["~standard"],
+      jsonSchema: publicSchema["~standard"].jsonSchema
+    }
+  };
+};
 
 export const memoryIntakeProposeInputSchema = z
   .object({
