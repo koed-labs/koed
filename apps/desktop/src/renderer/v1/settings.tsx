@@ -382,6 +382,7 @@ export function V1Settings({
                 <SettingsServicesOverview
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
+                  teamCollaborationEnabled={teamCollaborationEnabled}
                   onOpen={navigation.openPage}
                 />
               )}

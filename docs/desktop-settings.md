@@ -147,8 +147,9 @@ include only the existing allowlisted service states and timestamp.
 
 Hardware Acceleration appears below Service details. Its processing selector
 shows the saved preference; the model row reports the backend verified by the
-Embedding Service. Privacy Filter reports its own verified provider in a
-separate row.
+Embedding Service. The Privacy Filter row appears when Team collaboration is
+enabled or Privacy Filter is installed. It reports the verified provider or
+the current status.
 CPU, CUDA, and Metal are processing backends; they are separate from the AI
 Client's Memory Model. A saved automatic preference does not establish that a
 GPU is active. Stopped services and unavailable observations are shown explicitly.
