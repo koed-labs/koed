@@ -21,8 +21,10 @@ candidate files as hostile data and does not run candidate executables, scripts,
 hooks, entitlements, packaging configuration, or dependencies.
 
 The signer uses a temporary keychain and trusted-main signing code and
-entitlements, refreshes runtime manifests after nested signing and before the
-outer seal, then notarizes and staples an app ZIP and a DMG. It uploads an
+entitlements. If Background Agent testing was requested, it adds the reviewed
+LaunchAgent plist from `main` before signing; it never accepts LaunchAgents from
+the PR bundle. It refreshes runtime manifests after nested signing and before
+sealing the app, then notarizes and staples an app ZIP and a DMG. It uploads an
 explicitly **UNVERIFIED** intermediate. A separate job without Apple signing
 secrets verifies hashes, Team ID, signatures, Gatekeeper and stapling, then runs
 trusted-main smoke of the candidate-reported CLI version and Desktop ready/quit
@@ -100,20 +102,29 @@ self-hosted runner security guidance.
    head SHA**. The candidate can contain arbitrary code even if the PR is trusted.
 2. In Actions, choose **Signed macOS candidate artifact**, select `main`, and
    dispatch with the PR number and exact head SHA. Never select an unmerged branch
-   as the workflow ref. The uncredentialed build may take significant time.
+   as the workflow ref. To test the Background Agent on a branch that packages
+   its native bridge (such as PR #537), turn on `include_background_agent`.
+   This option is off by default and does not change the uncredentialed build.
 3. Open the run summary after inspection and compare repository, PR number, head
    SHA, workflow SHA, run ID/attempt, unsigned artifact ID and SHA-256, expected
-   Team ID, and version with the intended reviewed candidate. Check the candidate
-   diff and confirm the requester is not the approver. Approve the protected job
+   Team ID, version, and `backgroundAgent` option with the intended reviewed
+   candidate. Check the PR diff and confirm the requester is not the approver.
+   Approve the protected job
    only if every value is correct. Approval does not itself authenticate the tuple.
 4. Wait for signing, platform verification and smoke to finish. Download only the
    `koed-macos-candidate-pr…` artifact from that successful run; an `UNVERIFIED-…`
    intermediate is not equivalent. The artifact contains `Koed.zip`, `Koed.dmg`,
    and `provenance.json` with the input tuple and both output SHA-256 values.
    Check downloaded file hashes against that provenance and the run before use.
-5. On an isolated test Mac, preserve quarantine and launch normally. Record the
-   candidate SHA, output digest, macOS version, signature/Team ID, and Desktop and
-   Background Agent results. A successful Actions run is not a substitute for real
+5. On an isolated test Mac, install `Koed.app` in `/Applications`, preserve
+   quarantine, and launch normally. Record the candidate SHA, output digest,
+   macOS version, signature/Team ID, and Desktop and Background Agent results.
+   For an opted-in run, verification checks the exact LaunchAgent plist and
+   confirms the native bridge is present in both the ZIP and DMG. It does not
+   load the bridge or register or launch the Agent. On the isolated Mac, enable
+   the Agent, quit Desktop and verify the Agent keeps running, then log out and
+   back in and confirm it starts at login. Disable it and verify that it does not
+   relaunch at the next login. A successful Actions run is not a substitute for
    clean-Mac acceptance or for the separate production release gates.
 
 If the workflow fails or a tuple changes, do not work around the gate or manually

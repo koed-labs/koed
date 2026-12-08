@@ -175,6 +175,85 @@ test("signing uses only trusted fixed entitlements and rejects unvalidated bundl
   );
 });
 
+const agentPlistPath =
+  "Contents/Library/LaunchAgents/ai.koed.desktop.background-agent.plist";
+const agentBridge = {
+  name: "Koed.app/Contents/Resources/koed-runtime/control/koed_background_xpc.node",
+  data: "native bridge fixture"
+};
+
+test("only opted-in candidates receive the trusted LaunchAgent before signing", async (t) => {
+  for (const backgroundAgent of [false, true]) {
+    const { archive, options } = fixture(t, [...bundleEntries(), agentBridge]);
+    const extracted = await validateCandidateArchive(archive, options);
+    const bundle = validateCandidateBundle(extracted, {
+      expectedVersion: "1.0.0",
+      backgroundAgent
+    });
+    const path = join(bundle.appPath, agentPlistPath);
+    assert.throws(() => lstatSync(path), { code: "ENOENT" });
+    await signCandidateBundle(
+      bundle,
+      { identity: "A".repeat(40), keychain: "/tmp/trusted.keychain" },
+      {
+        sign: async () => {
+          if (!backgroundAgent)
+            return assert.throws(() => lstatSync(path), { code: "ENOENT" });
+          assert.deepEqual(plist.parse(readFileSync(path, "utf8")), {
+            Label: "ai.koed.desktop.background-agent",
+            BundleProgram: "Contents/MacOS/Koed",
+            ProgramArguments: [
+              "Contents/MacOS/Koed",
+              "--koed-background-agent"
+            ],
+            MachServices: { "ai.koed.desktop.background-agent": true },
+            RunAtLoad: true,
+            KeepAlive: true,
+            ProcessType: "Interactive"
+          });
+        }
+      }
+    );
+  }
+});
+
+test("opt-in fails at inspection without a packaged native Background Agent bridge", async (t) => {
+  const { archive, options } = fixture(t, bundleEntries());
+  const extracted = await validateCandidateArchive(archive, options);
+  assert.throws(
+    () =>
+      validateCandidateBundle(extracted, {
+        expectedVersion: "1.0.0",
+        backgroundAgent: true
+      }),
+    /Background Agent bridge/
+  );
+});
+
+test("rejects candidate-supplied LaunchAgents and a redirected Library before signing", async (t) => {
+  for (const entry of [
+    { name: `Koed.app/${agentPlistPath}`, data: "candidate plist" },
+    { name: "Koed.app/Contents/Library", data: "Resources", mode: 0o120777 }
+  ]) {
+    const { archive, options } = fixture(t, [
+      ...bundleEntries(),
+      agentBridge,
+      entry
+    ]);
+    const extracted = await validateCandidateArchive(archive, options);
+    for (const backgroundAgent of [false, true]) {
+      assert.throws(
+        () =>
+          validateCandidateBundle(extracted, {
+            expectedVersion: "1.0.0",
+            backgroundAgent
+          }),
+        /LaunchAgents|Library/
+      );
+    }
+  }
+});
+
 test("refuses to sign if validated bytes change before signing", async (t) => {
   const { archive, options } = fixture(t, bundleEntries());
   const extracted = await validateCandidateArchive(archive, options);
