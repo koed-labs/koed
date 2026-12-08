@@ -52,6 +52,7 @@ import {
 import type { ProjectMetadataV1 } from "@koed-labs/shared";
 import type { CodexHistoricalCandidate } from "./codex-historical-ingestion.js";
 import { CodexCompressedTranscriptReader } from "./codex-compressed-transcript.js";
+import { resolveLocalAiClientInstance } from "./ai-client-instance-registry.js";
 import { resolveCodexAppServerBinary } from "./codex-app-server-runner.js";
 import {
   createCodexHistoryMetadataReader,
@@ -173,6 +174,27 @@ const configuredTranscriptRoot = (
   return resolved;
 };
 
+// Setup records where Codex is installed. A packaged app started from Finder
+// does not inherit the shell PATH, so the command name alone may not resolve.
+// An unusable registration must not stop capture from starting.
+const registeredCodexExecutable = (
+  env: NodeJS.ProcessEnv
+): string | undefined => {
+  try {
+    return resolveLocalAiClientInstance({
+      instanceId: "codex.default",
+      driverId: "codex",
+      env
+    })?.executablePath;
+  } catch {
+    logger.warn(
+      { aiClient: "codex" },
+      "registered Codex instance is unusable; history metadata uses the Codex command name"
+    );
+    return undefined;
+  }
+};
+
 export const resolveCodexTranscriptWatcherConfig = (
   env: NodeJS.ProcessEnv = process.env
 ): CodexTranscriptWatcherConfig => {
@@ -187,6 +209,7 @@ export const resolveCodexTranscriptWatcherConfig = (
     .map((value) => value.trim())
     .filter(Boolean)
     .map((value) => configuredTranscriptRoot(value, home));
+  const koedHome = path.resolve(env.KOED_HOME ?? path.join(home, ".koed"));
   return {
     roots: uniqueAbsoluteRoots(
       configuredRoots?.length
@@ -196,10 +219,12 @@ export const resolveCodexTranscriptWatcherConfig = (
             path.join(codexHome, "archived_sessions")
           ]
     ),
-    koedHome: path.resolve(env.KOED_HOME ?? path.join(home, ".koed")),
+    koedHome,
     futureCaptureOnly: env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1",
     historyMetadata: {
-      binary: resolveCodexAppServerBinary(env),
+      binary:
+        registeredCodexExecutable({ ...env, KOED_HOME: koedHome }) ??
+        resolveCodexAppServerBinary(env),
       codexHome,
       env: { ...env }
     },
@@ -938,6 +963,8 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (this.discoverySweepActive) {
         if (discovery.cycleComplete) {
           this.discoverySweepActive = false;
+          // An older transcript can belong to a recent Conversation. Offer a
+          // cohort only after discovery has had a chance to find those threads.
           this.historicalObserver?.offerCandidates([
             ...this.historicalCandidates.values()
           ]);
@@ -1043,7 +1070,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         code === "codex_history_response_oversized"
       ) {
         // A new filesystem hint cannot repair an already journalled range, and
-        // an oversized first native page stays oversized as the thread grows.
+        // an oversized native thread read does not shrink as the thread grows.
         // Keep retrying for recovery, without letting a damaged file monopolize scans.
         const attempts = Math.min((previousFailure?.attempts ?? 0) + 1, 7);
         this.sourceFailures.delete(transcriptPath);

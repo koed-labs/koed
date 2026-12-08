@@ -1,6 +1,7 @@
 /* global AbortSignal, clearTimeout, console, fetch, setTimeout, WebSocket */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { loadRendererValidation } from "./renderer-validation-assets.mjs";
@@ -52,18 +53,16 @@ export const waitForDevtoolsPort = async ({
   delayImpl = delay
 }) => {
   const deadline = now() + startupTimeoutMs;
+  // Chromium publishes the port chosen by the OS in this launch's profile.
+  const portPath = resolve(userDataDir, "DevToolsActivePort");
   while (now() < deadline && !readChildExit()) {
-    let contents;
-    try {
-      contents = readFileSync(
-        resolve(userDataDir, "DevToolsActivePort"),
-        "utf8"
-      );
-    } catch (error) {
+    const contents = await readFile(portPath, "utf8").catch((error) => {
       if (error.code !== "ENOENT") throw error;
-    }
-    if (contents?.includes("\n")) {
-      const [raw, endpoint] = contents.split("\n");
+      return "";
+    });
+    // Wait for both lines so a partially written port is not used.
+    const [raw, endpoint] = contents.split(/\r?\n/u);
+    if (endpoint) {
       const port = Number(raw);
       if (
         !/^\d+$/u.test(raw) ||
@@ -82,7 +81,7 @@ export const waitForDevtoolsPort = async ({
 };
 
 export const waitForRendererTarget = async ({
-  debuggingPort,
+  userDataDir,
   readChildExit,
   startupTimeoutMs = 30_000,
   requestTimeoutMs = 1_000,
@@ -91,24 +90,35 @@ export const waitForRendererTarget = async ({
   delayImpl = delay
 }) => {
   const startupDeadline = now() + startupTimeoutMs;
+  const debuggingPort = await waitForDevtoolsPort({
+    userDataDir,
+    readChildExit,
+    startupTimeoutMs: Math.max(0, startupDeadline - now()),
+    now,
+    delayImpl
+  });
+  if (!debuggingPort) return undefined;
+
   while (now() < startupDeadline && !readChildExit()) {
     const remainingMs = startupDeadline - now();
-    try {
-      const targets = await fetchImpl(
-        `http://127.0.0.1:${debuggingPort}/json/list`,
-        {
-          signal: AbortSignal.timeout(
-            Math.max(1, Math.min(requestTimeoutMs, remainingMs))
-          )
-        }
-      ).then((response) => response.json());
-      const target = targets.find(
-        (item) => item.type === "page" && item.webSocketDebuggerUrl
-      );
-      if (target) return target;
-    } catch {
-      // Chromium may not be listening yet, or a request may reach its bounded
-      // timeout while the renderer starts.
+    if (remainingMs > 0) {
+      try {
+        const targets = await fetchImpl(
+          `http://127.0.0.1:${debuggingPort}/json/list`,
+          {
+            signal: AbortSignal.timeout(
+              Math.max(1, Math.min(requestTimeoutMs, remainingMs))
+            )
+          }
+        ).then((response) => response.json());
+        const target = targets.find(
+          (item) => item.type === "page" && item.webSocketDebuggerUrl
+        );
+        if (target) return target;
+      } catch {
+        // Chromium may not be listening yet, or a request may reach its bounded
+        // timeout while the renderer starts.
+      }
     }
     const delayMs = Math.min(50, startupDeadline - now());
     if (delayMs > 0) await delayImpl(delayMs);
@@ -293,18 +303,10 @@ export const smokePackagedRendererFaults = async ({
   let cdp;
   let validationAssets;
   try {
-    const startupDeadline = Date.now() + 30_000;
-    const debuggingPort = await waitForDevtoolsPort({
+    const target = await waitForRendererTarget({
       userDataDir,
       readChildExit: () => childExit
     });
-    const target = debuggingPort
-      ? await waitForRendererTarget({
-          debuggingPort,
-          readChildExit: () => childExit,
-          startupTimeoutMs: Math.max(0, startupDeadline - Date.now())
-        })
-      : undefined;
     if (!target) {
       const exitDetail = childExit
         ? ` Electron exited with code ${String(childExit.code)} and signal ${String(childExit.signal)}.`

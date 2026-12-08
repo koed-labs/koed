@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   calculateConversationSourceClosureDigest,
   calculateConversationSourceSetClosureDigest,
@@ -16,6 +16,13 @@ import {
   verifyConversationSourceReplicationManifestForAcceptance,
   decryptEnvelopeToUtf8,
   conversationSourceRewriteGenerationId,
+  captureResumeRewriteSourceKind,
+  findAntigravitySourceAdapter,
+  isAntigravityLiveSource,
+  antigravityCaptureScopeSchema,
+  antigravityCaptureScopeRewriteDigest,
+  antigravitySourceIdentity,
+  type AntigravityCaptureScope,
   type ConversationSourceRewriteFrontier,
   type ConversationSourceOriginKeyRegistration,
   type EncryptedPayloadEnvelope,
@@ -24,6 +31,8 @@ import {
   type SignedConversationSourceSetClosureManifest
 } from "@koed-labs/shared";
 import type pg from "pg";
+import { createDb } from "./connection.js";
+import { createSettingsRepository } from "./settings-repository.js";
 import { createCapturedSessionRepository } from "./captured-session-repository.js";
 import type {
   ActorContext,
@@ -50,6 +59,36 @@ import type {
   SourceRuntime
 } from "./types.js";
 
+const removedFolderBlocksCapture = async (
+  client: pg.PoolClient,
+  actor: ActorContext,
+  sessionId: string,
+  prior: AntigravityCaptureScope,
+  next: AntigravityCaptureScope
+): Promise<boolean> => {
+  const folders = (scope: AntigravityCaptureScope) =>
+    scope.workspacePaths ?? (scope.cwd ? [scope.cwd] : []);
+  const retained = new Set(folders(next));
+  await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `capture-policy:${actor.userId}`
+  ]);
+  const settings = createSettingsRepository(createDb(client));
+  for (const projectId of folders(prior)) {
+    if (retained.has(projectId)) continue;
+    const policy = await settings.getEffectiveCapturePolicy(actor, {
+      sessionId,
+      projectId
+    });
+    if (
+      policy.captureState !== "enabled" ||
+      policy.paused ||
+      policy.visibility !== "personal"
+    )
+      return true;
+  }
+  return false;
+};
+
 export interface EnsureConversationSourceArtifactInput {
   sessionId: string;
   logicalSourceId: string;
@@ -63,6 +102,7 @@ export interface EnsureConversationSourceArtifactInput {
   sourceRuntime: SourceRuntime;
   externalSessionId: string;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
   artifactFormat: string;
   artifactFormatVersion: number;
   sourceAdapterVersion: string;
@@ -162,6 +202,7 @@ type ArtifactRow = {
   source_runtime: SourceRuntime;
   external_session_id: string;
   source_fingerprint: string;
+  antigravity_capture_scope: AntigravityCaptureScope | null;
   artifact_format: string;
   artifact_format_version: number;
   source_adapter_version: string;
@@ -398,6 +439,18 @@ const assertSignedSegmentMetadata = (input: {
   }
 };
 
+const schedulesPersonalReplication = (row: ArtifactRow): boolean =>
+  row.replica_role === "origin_local" &&
+  (!findAntigravitySourceAdapter(row.source_kind) ||
+    isAntigravityLiveSource({
+      sourceComponentId: row.source_component_id,
+      sourceComponentRole: row.source_component_role,
+      journalStartOffset: Number(row.journal_start_offset),
+      liveStartOffset: Number(row.live_start_offset),
+      journalStartLine: row.journal_start_line,
+      liveStartLine: row.live_start_line
+    }));
+
 const mapArtifact = (row: ArtifactRow): ConversationSourceArtifactRecord => ({
   id: row.id,
   ownerUserId: row.owner_user_id,
@@ -413,6 +466,9 @@ const mapArtifact = (row: ArtifactRow): ConversationSourceArtifactRecord => ({
   sourceRuntime: row.source_runtime,
   externalSessionId: row.external_session_id,
   sourceFingerprint: row.source_fingerprint,
+  ...(row.antigravity_capture_scope
+    ? { antigravityCaptureScope: row.antigravity_capture_scope }
+    : {}),
   artifactFormat: row.artifact_format,
   artifactFormatVersion: row.artifact_format_version,
   sourceAdapterVersion: row.source_adapter_version,
@@ -691,6 +747,7 @@ const ARTIFACT_COLUMNS = `
   content_framing,
   replica_role, source_kind, source_runtime, external_session_id, source_fingerprint,
   artifact_format, artifact_format_version, source_adapter_version, lifecycle,
+  antigravity_capture_scope,
   journal_start_offset, journal_start_line, live_start_offset, live_start_line,
   provider_cursor_offset, provider_cursor_line,
   current_source_length, current_journal_sequence, source_created_at,
@@ -712,7 +769,7 @@ const ARTIFACT_SELECT_COLUMNS = `
   artifact.source_runtime,
   artifact.source_fingerprint, artifact.artifact_format,
   artifact.artifact_format_version, artifact.source_adapter_version,
-  artifact.lifecycle,
+  artifact.lifecycle, artifact.antigravity_capture_scope,
   artifact.journal_start_offset, artifact.journal_start_line,
   artifact.live_start_offset, artifact.live_start_line,
   artifact.provider_cursor_offset, artifact.provider_cursor_line,
@@ -837,6 +894,16 @@ const ensureConversationSourceArtifactWithClient = async (
       "priorGenerationClosure"
     );
   }
+  if (
+    input.antigravityCaptureScope !== undefined &&
+    (!findAntigravitySourceAdapter(input.sourceKind) ||
+      input.replicaRole !== "origin_local" ||
+      (input.sourceKind === "antigravity" &&
+        !input.antigravityCaptureScope.cwd) ||
+      !antigravityCaptureScopeSchema.safeParse(input.antigravityCaptureScope)
+        .success)
+  )
+    throw statusError("Antigravity Capture scope is invalid", 409);
   if (!/^[A-Za-z0-9_-]{43}$/.test(input.originPublicKey)) {
     throw statusError("originPublicKey must be a raw Ed25519 public key", 400);
   }
@@ -918,13 +985,13 @@ const ensureConversationSourceArtifactWithClient = async (
           source_created_at, source_modified_at, storage_provider,
           storage_prefix, origin_deployment_id, origin_device_id, origin_key_id,
           origin_public_key, prior_generation_closure, redacted_source_label,
-          source_runtime
+          source_runtime, antigravity_capture_scope
         )
         select
           $1, s.id, $3, $4, $28, $29, $30, $31,
           $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
           $15, $12, $13, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
-          $26, $27
+          $26, $27, $32::jsonb
         from sessions s
         where s.id = $2
           and s.owner_user_id = $1
@@ -958,6 +1025,8 @@ const ensureConversationSourceArtifactWithClient = async (
             excluded.external_session_id
           and conversation_source_artifacts.source_fingerprint =
             excluded.source_fingerprint
+          and conversation_source_artifacts.antigravity_capture_scope
+            is not distinct from excluded.antigravity_capture_scope
           and conversation_source_artifacts.artifact_format =
             excluded.artifact_format
           and conversation_source_artifacts.artifact_format_version =
@@ -1022,7 +1091,8 @@ const ensureConversationSourceArtifactWithClient = async (
         sourceComponentId,
         sourceComponentRole,
         parentSourceComponentId,
-        contentFraming
+        contentFraming,
+        input.antigravityCaptureScope ?? null
       ]
     );
   } catch (error) {
@@ -1065,7 +1135,7 @@ const ensureConversationSourceArtifactWithClient = async (
     }
     throw statusError("Conversation source identity conflict", 409);
   }
-  if (row.replica_role === "origin_local") {
+  if (schedulesPersonalReplication(row)) {
     const registration = await client.query(
       `insert into conversation_source_replication_outbox (
          owner_user_id, artifact_id, operation_kind, segment_id,
@@ -1116,6 +1186,7 @@ export interface ConversationSourceJournalRepository {
     actor: ActorContext,
     input: {
       parentArtifactId: string;
+      legacyParentScope?: AntigravityCaptureScope;
       expectedParentClosureHash: string;
       sourceGenerationId: string;
       originDeploymentId: string;
@@ -1149,6 +1220,7 @@ export interface ConversationSourceJournalRepository {
       sourceKind: string;
       externalSessionId: string;
       sourceComponentId?: string;
+      earliestJournalStart?: boolean;
     }
   ): Promise<ConversationSourceArtifactRecord | null>;
   getConversationSourceArtifactByGeneration(
@@ -1518,73 +1590,6 @@ export const createConversationSourceJournalRepository = (
         contentDigest: parent.closure_hash,
         closedAt: parent.finalized_at.toISOString()
       };
-      if (input.sourceRewrite) {
-        const rewrite = input.sourceRewrite;
-        const captureResume = rewrite.kind === "pi_capture_resume";
-        if (
-          parent.source_kind !== (captureResume ? "pi" : "codex") ||
-          parent.source_component_role !== "primary" ||
-          parent.replica_role !== "origin_local" ||
-          ![
-            "codex_legacy_to_paginated",
-            "codex_paginated_continuation",
-            "pi_capture_resume"
-          ].includes(rewrite.kind) ||
-          (rewrite.kind === "codex_paginated_continuation" &&
-            (parent.source_adapter_version !== "codex-transcript-v2" ||
-              typeof rewrite.redactedSourceLabel !== "string" ||
-              !/^rollout-[a-zA-Z0-9_.-]+\.jsonl(?:\.zst)?$/.test(
-                rewrite.redactedSourceLabel
-              ))) ||
-          !Number.isSafeInteger(rewrite.journalStartOffset) ||
-          rewrite.journalStartOffset < 0 ||
-          (captureResume
-            ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
-              rewrite.journalStartOffset <=
-                Number(parent.provider_cursor_offset) ||
-              rewrite.redactedSourceLabel !== undefined
-            : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
-          !Number.isSafeInteger(rewrite.journalStartLine) ||
-          rewrite.journalStartLine < 0 ||
-          (captureResume
-            ? rewrite.journalStartLine !== rewrite.liveStartLine ||
-              rewrite.journalStartLine <= parent.provider_cursor_line
-            : rewrite.journalStartLine >= rewrite.liveStartLine) ||
-          !Number.isSafeInteger(rewrite.liveStartOffset) ||
-          rewrite.liveStartOffset <= 0 ||
-          !Number.isSafeInteger(rewrite.liveStartLine) ||
-          rewrite.liveStartLine <= 0 ||
-          !Number.isSafeInteger(rewrite.currentSourceLength) ||
-          rewrite.currentSourceLength < rewrite.liveStartOffset ||
-          rewrite.currentSourceLength > 512 * 1024 * 1024 ||
-          !/^[a-f0-9]{64}$/.test(rewrite.prefixDigest) ||
-          input.sourceGenerationId !==
-            conversationSourceRewriteGenerationId(
-              parent.source_generation_id,
-              rewrite.prefixDigest
-            )
-        ) {
-          throw statusError(
-            "Conversation source rewrite frontier is invalid",
-            409,
-            "conversation_source_rewrite_invalid"
-          );
-        }
-        const cursor = await client.query<{ source_offset: string }>(
-          "select source_offset from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
-          [parent.id]
-        );
-        if (
-          !captureResume &&
-          Number(cursor.rows[0]?.source_offset) !==
-            Number(parent.provider_cursor_offset)
-        )
-          throw statusError(
-            "Conversation source canonical capture is incomplete",
-            409,
-            "conversation_source_rewrite_capture_incomplete"
-          );
-      }
       const existing = await client.query<ArtifactRow>(
         `select ${ARTIFACT_COLUMNS}
            from conversation_source_artifacts
@@ -1601,6 +1606,208 @@ export const createConversationSourceJournalRepository = (
           parent.source_component_id
         ]
       );
+      if (input.sourceRewrite) {
+        const rewrite = input.sourceRewrite;
+        const resumeSourceKind = captureResumeRewriteSourceKind(rewrite.kind);
+        const captureResume = resumeSourceKind !== null;
+        const scope = rewrite.antigravityCaptureScope;
+        const antigravity = findAntigravitySourceAdapter(parent.source_kind);
+        const changedScope =
+          scope !== undefined &&
+          antigravity !== undefined &&
+          (parent.antigravity_capture_scope
+            ? !isDeepStrictEqual(scope, parent.antigravity_capture_scope)
+            : parent.source_fingerprint !==
+              createHash("sha256")
+                .update(
+                  antigravitySourceIdentity(
+                    antigravity,
+                    parent.external_session_id,
+                    scope.cwd ?? undefined,
+                    scope.workspacePaths
+                  )
+                )
+                .digest("hex"));
+        const parentOffset = Number(parent.provider_cursor_offset);
+        const parentLine = parent.provider_cursor_line;
+        const interruptedHistory =
+          antigravity && parentOffset < Number(parent.live_start_offset);
+        const crossesHistoryBoundary =
+          interruptedHistory &&
+          (rewrite.liveStartOffset < Number(parent.live_start_offset) ||
+            rewrite.liveStartLine < parent.live_start_line ||
+            (rewrite.liveStartOffset === Number(parent.live_start_offset)) !==
+              (rewrite.liveStartLine === parent.live_start_line));
+        const offsetRewound = rewrite.journalStartOffset < parentOffset;
+        const lineRewound = rewrite.journalStartLine < parentLine;
+        const offsetAdjacent = rewrite.journalStartOffset === parentOffset;
+        const lineAdjacent = rewrite.journalStartLine === parentLine;
+        const adjacentAntigravityResume =
+          antigravity !== undefined &&
+          scope === undefined &&
+          offsetAdjacent &&
+          lineAdjacent &&
+          rewrite.prefixDigest ===
+            createHash("sha256")
+              .update(JSON.stringify([rewrite.kind, parentOffset, parentLine]))
+              .digest("hex");
+        // Historical bytes stay local; a verified live generation may begin at
+        // the indexed parent's exact frontier without skipping provider bytes.
+        const separatesLocalHistory =
+          adjacentAntigravityResume &&
+          Number(parent.journal_start_offset) <
+            Number(parent.live_start_offset) &&
+          parentOffset >= Number(parent.live_start_offset) &&
+          parentLine >= parent.live_start_line;
+        let resumesCompletedFrontier = false;
+        if (
+          adjacentAntigravityResume &&
+          !separatesLocalHistory &&
+          parent.current_journal_sequence >= 0
+        ) {
+          const {
+            rows: [last]
+          } = await client.query<{
+            signed_manifest: unknown;
+            content_digest: string;
+          }>(
+            `select signed_manifest, content_digest from conversation_source_segments
+              where artifact_id=$1 and segment_index=$2`,
+            [parent.id, parent.current_journal_sequence]
+          );
+          if (
+            last &&
+            last.content_digest === parent.closure_manifest?.chainHeadDigest
+          ) {
+            const manifest = parseConversationSourceReplicationManifest(
+              last.signed_manifest
+            );
+            const proof = manifest.antigravityCompletedTurn;
+            resumesCompletedFrontier =
+              proof !== undefined &&
+              proof.endOffset === parentOffset &&
+              proof.startOffset >= Number(parent.live_start_offset) &&
+              manifest.endItemCursor === parentLine &&
+              manifest.sourceGenerationId === parent.source_generation_id;
+          }
+        }
+        // Each transition declares the existing frontier it is authorized to
+        // reuse. Ordinary gap resumes cannot reuse it.
+        const transition = changedScope
+          ? "scope-change"
+          : separatesLocalHistory
+            ? "separate-history"
+            : resumesCompletedFrontier
+              ? "completed-turn"
+              : captureResume
+                ? "gap"
+                : "rewrite";
+        const allowsAdjacent =
+          transition === "scope-change" ||
+          transition === "separate-history" ||
+          transition === "completed-turn";
+        if (
+          parent.source_kind !== (resumeSourceKind ?? "codex") ||
+          parent.source_component_role !== "primary" ||
+          parent.replica_role !== "origin_local" ||
+          ![
+            "codex_legacy_to_paginated",
+            "codex_paginated_continuation",
+            "pi_capture_resume",
+            "antigravity_capture_resume",
+            "antigravity_app_capture_resume"
+          ].includes(rewrite.kind) ||
+          (rewrite.kind === "codex_paginated_continuation" &&
+            (parent.source_adapter_version !== "codex-transcript-v2" ||
+              typeof rewrite.redactedSourceLabel !== "string" ||
+              !/^rollout-[a-zA-Z0-9_.-]+\.jsonl(?:\.zst)?$/.test(
+                rewrite.redactedSourceLabel
+              ))) ||
+          !Number.isSafeInteger(rewrite.journalStartOffset) ||
+          rewrite.journalStartOffset < 0 ||
+          (captureResume
+            ? rewrite.journalStartOffset !== rewrite.liveStartOffset ||
+              crossesHistoryBoundary ||
+              offsetRewound ||
+              (!allowsAdjacent && offsetAdjacent) ||
+              rewrite.redactedSourceLabel !== undefined
+            : rewrite.journalStartOffset >= rewrite.liveStartOffset) ||
+          !Number.isSafeInteger(rewrite.journalStartLine) ||
+          rewrite.journalStartLine < 0 ||
+          (captureResume
+            ? rewrite.journalStartLine !== rewrite.liveStartLine ||
+              lineRewound ||
+              (!allowsAdjacent && lineAdjacent)
+            : rewrite.journalStartLine >= rewrite.liveStartLine) ||
+          !Number.isSafeInteger(rewrite.liveStartOffset) ||
+          rewrite.liveStartOffset <= 0 ||
+          !Number.isSafeInteger(rewrite.liveStartLine) ||
+          rewrite.liveStartLine <= 0 ||
+          !Number.isSafeInteger(rewrite.currentSourceLength) ||
+          rewrite.currentSourceLength < rewrite.liveStartOffset ||
+          rewrite.currentSourceLength > 512 * 1024 * 1024 ||
+          (scope !== undefined &&
+            (!changedScope ||
+              !antigravityCaptureScopeSchema.safeParse(scope).success ||
+              (parent.source_kind === "antigravity" && scope.cwd === null) ||
+              offsetAdjacent !== lineAdjacent ||
+              rewrite.prefixDigest !==
+                antigravityCaptureScopeRewriteDigest(rewrite, scope))) ||
+          !/^[a-f0-9]{64}$/.test(rewrite.prefixDigest) ||
+          input.sourceGenerationId !==
+            conversationSourceRewriteGenerationId(
+              parent.source_generation_id,
+              rewrite.prefixDigest
+            )
+        ) {
+          throw statusError(
+            "Conversation source rewrite frontier is invalid",
+            409,
+            "conversation_source_rewrite_invalid"
+          );
+        }
+        if (!existing.rowCount && transition !== "gap" && !interruptedHistory) {
+          const {
+            rows: [cursor]
+          } = await client.query<{
+            source_offset: string;
+            source_line: number;
+          }>(
+            "select source_offset, source_line from conversation_source_consumer_cursors where artifact_id=$1 and consumer_kind='canonical_live'",
+            [parent.id]
+          );
+          const offset =
+            cursor?.source_offset ??
+            (transition === "scope-change" || transition === "separate-history"
+              ? parent.live_start_offset
+              : NaN);
+          const incomplete =
+            Number(offset) !== parentOffset ||
+            (transition === "completed-turn" &&
+              cursor?.source_line !== parentLine);
+          // A removed Folder may now prohibit draining the signed parent.
+          // Leave its cursor untouched and start the child under its own scope.
+          const priorScope =
+            parent.antigravity_capture_scope ?? input.legacyParentScope;
+          const blockedParent =
+            incomplete &&
+            scope &&
+            priorScope &&
+            (await removedFolderBlocksCapture(
+              client,
+              actor,
+              parent.session_id,
+              priorScope,
+              scope
+            ));
+          if (incomplete && !blockedParent)
+            throw statusError(
+              "Conversation source canonical capture is incomplete",
+              409,
+              "conversation_source_rewrite_capture_incomplete"
+            );
+        }
+      }
       if (existing.rows[0]) {
         const replay = existing.rows[0];
         if (
@@ -1609,6 +1816,11 @@ export const createConversationSourceJournalRepository = (
           replay.origin_device_id !== input.originDeviceId ||
           replay.origin_key_id !== input.originKeyId ||
           replay.origin_public_key !== input.originPublicKey ||
+          !isDeepStrictEqual(
+            replay.antigravity_capture_scope,
+            input.sourceRewrite?.antigravityCaptureScope ??
+              parent.antigravity_capture_scope
+          ) ||
           (input.sourceRewrite != null &&
             (Number(replay.journal_start_offset) !==
               input.sourceRewrite.journalStartOffset ||
@@ -1646,11 +1858,15 @@ export const createConversationSourceJournalRepository = (
           sourceRuntime: parent.source_runtime,
           externalSessionId: parent.external_session_id,
           sourceFingerprint: parent.source_fingerprint,
+          antigravityCaptureScope:
+            input.sourceRewrite?.antigravityCaptureScope ??
+            parent.antigravity_capture_scope ??
+            undefined,
           artifactFormat: parent.artifact_format,
           artifactFormatVersion: parent.artifact_format_version,
           sourceAdapterVersion:
             input.sourceRewrite &&
-            input.sourceRewrite.kind !== "pi_capture_resume"
+            captureResumeRewriteSourceKind(input.sourceRewrite.kind) === null
               ? "codex-transcript-v2"
               : parent.source_adapter_version,
           journalStartOffset:
@@ -1667,7 +1883,9 @@ export const createConversationSourceJournalRepository = (
           currentSourceLength:
             input.sourceRewrite?.currentSourceLength ??
             Number(parent.provider_cursor_offset),
-          sourceCreatedAt: input.sourceCreatedAt,
+          sourceCreatedAt: findAntigravitySourceAdapter(parent.source_kind)
+            ? parent.source_created_at.toISOString()
+            : input.sourceCreatedAt,
           sourceModifiedAt: parent.source_modified_at?.toISOString(),
           storageProvider: input.storageProvider,
           storagePrefix: input.storagePrefix,
@@ -1732,7 +1950,11 @@ export const createConversationSourceJournalRepository = (
           and source_component_id = $4
           and replica_role = 'origin_local'
           and lifecycle <> 'deleted'
-        order by created_at desc, id desc
+        order by ${
+          input.earliestJournalStart
+            ? "journal_start_offset asc, journal_start_line asc, created_at asc, id asc"
+            : "created_at desc, id desc"
+        }
         limit 1`,
       [
         actor.userId,
@@ -1977,8 +2199,9 @@ export const createConversationSourceJournalRepository = (
           input.sourceModifiedAt ?? null
         ]
       );
-      await client.query(
-        `insert into conversation_source_replication_outbox (
+      if (schedulesPersonalReplication(artifactRow)) {
+        await client.query(
+          `insert into conversation_source_replication_outbox (
            owner_user_id, artifact_id, operation_kind, segment_id,
            target_upstream_id, mode
          )
@@ -1996,14 +2219,15 @@ export const createConversationSourceJournalRepository = (
                  and artifact.source_created_at >= policy.effective_from
             )
          on conflict do nothing`,
-        [actor.userId, input.artifactId, segmentRow.id]
-      );
-      await notifyConversationSourceReplication(
-        client,
-        "upload",
-        nextArtifact.rows[0]!.source_generation_id,
-        nextArtifact.rows[0]!.logical_source_id
-      );
+          [actor.userId, input.artifactId, segmentRow.id]
+        );
+        await notifyConversationSourceReplication(
+          client,
+          "upload",
+          nextArtifact.rows[0]!.source_generation_id,
+          nextArtifact.rows[0]!.logical_source_id
+        );
+      }
       await client.query("commit");
       return {
         artifact: mapArtifact(nextArtifact.rows[0]!),
@@ -2189,7 +2413,7 @@ export const createConversationSourceJournalRepository = (
           "conversation_source_closure_conflict"
         );
       }
-      if (artifact.replica_role === "origin_local") {
+      if (schedulesPersonalReplication(artifact)) {
         await client.query(
           `insert into conversation_source_replication_outbox (
              owner_user_id, artifact_id, operation_kind, segment_id,
@@ -2668,7 +2892,7 @@ export const createConversationSourceJournalRepository = (
 
   async advanceConversationSourceConsumerCursor(actor, input) {
     const result = await pool.query<CursorRow>(
-      `insert into conversation_source_consumer_cursors (
+      `with advanced as (insert into conversation_source_consumer_cursors (
          artifact_id, consumer_kind, segment_index, source_offset,
          source_line, last_verified_digest, parser_state
        )
@@ -2719,7 +2943,35 @@ export const createConversationSourceJournalRepository = (
        where conversation_source_consumer_cursors.source_offset = $9
          and excluded.source_offset >
            conversation_source_consumer_cursors.source_offset
-       returning ${CURSOR_COLUMNS}`,
+       returning ${CURSOR_COLUMNS})
+       select advanced.*,
+         case when exists (
+           select 1 from conversation_source_artifacts artifact
+           join conversation_source_segments stop on stop.artifact_id=artifact.id
+           where artifact.id=advanced.artifact_id
+             and artifact.lifecycle='active'
+             and artifact.source_kind in ('antigravity','antigravity-app')
+             and artifact.prior_generation_closure is not null
+             and exists (
+               select 1 from team_conversation_source_grants grant_row
+                where grant_row.owner_user_id=artifact.owner_user_id
+                  and grant_row.session_id=artifact.session_id
+                  and grant_row.logical_source_id=artifact.logical_source_id
+                  and grant_row.mode='continuous' and grant_row.lifecycle='active'
+                  and grant_row.revoked_at is null
+             )
+             and (
+               (artifact.replica_role='origin_local' and advanced.consumer_kind='canonical_live')
+               or (artifact.replica_role='hosted_personal' and advanced.consumer_kind='remote_processing')
+             )
+             and stop.segment_index<=advanced.segment_index
+             and stop.source_end_offset>$9
+             and stop.source_end_offset<=advanced.source_offset
+             and stop.source_end_line<=advanced.source_line
+             and stop.signed_manifest ? 'antigravityCompletedTurn'
+         ) then pg_notify('koed_conversation_source_replication', '{"reason":"materialize"}')
+         end as team_publication_wake
+       from advanced`,
       [
         actor.userId,
         input.artifactId,

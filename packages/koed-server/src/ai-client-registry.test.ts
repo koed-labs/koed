@@ -31,6 +31,8 @@ afterEach(() => {
 });
 
 describe("AI Client instance registry", () => {
+  const chatgptLauncher =
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
   const executableDependencies = (
     candidates: Record<string, "executable" | "not-executable">
   ) =>
@@ -52,10 +54,40 @@ describe("AI Client instance registry", () => {
       resolveCodexExecutablePath(
         { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
         executableDependencies({
-          "/opt/homebrew/bin/codex": "executable"
+          "/opt/homebrew/bin/codex": "executable",
+          [chatgptLauncher]: "executable"
         })
       )
     ).toBe("/opt/homebrew/bin/codex");
+  });
+
+  it.each([
+    chatgptLauncher,
+    `/Users/operator${chatgptLauncher}`,
+    "/Applications/ChatGPT.app/Contents/Resources/codex"
+  ])(
+    "finds the bundled Codex launcher at %s without a CLI install",
+    (launcher) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      expect(
+        resolveCodexExecutablePath(
+          { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+          executableDependencies({ [launcher]: "executable" })
+        )
+      ).toBe(launcher);
+    }
+  );
+
+  it("does not identify a ChatGPT app with no Codex launcher as Codex", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    expect(() =>
+      resolveCodexExecutablePath(
+        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+        executableDependencies({
+          "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "executable"
+        })
+      )
+    ).toThrow("AI Client executable was not found: codex");
   });
 
   it("finds Codex through the fnm default alias with a Finder-style PATH", () => {
@@ -162,6 +194,63 @@ describe("AI Client instance registry", () => {
       )
     ).toMatchObject({
       executablePath: "/bin/sh"
+    });
+  });
+
+  it("does not replace a default registration owned by another driver", () => {
+    const registry = resolve(home(), "instances.json");
+    const previous = JSON.stringify({
+      version: 1,
+      instances: [
+        {
+          instanceId: "codex.default",
+          driverId: "pi",
+          displayName: "Pi",
+          executablePath: "/bin/sh"
+        }
+      ]
+    });
+    writeFileSync(registry, previous);
+
+    expect(() =>
+      registerExplicitAiClient({
+        environment: { KOED_AI_CLIENT_INSTANCE_REGISTRY: registry },
+        driverId: "codex",
+        executablePath: "/bin/sh",
+        displayName: "Codex"
+      })
+    ).toThrow("AI Client instance codex.default belongs to another driver.");
+    expect(readFileSync(registry, "utf8")).toBe(previous);
+  });
+
+  it("preserves an explicitly disabled registration when refreshing it", () => {
+    const registry = resolve(home(), "instances.json");
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        version: 1,
+        instances: [
+          {
+            instanceId: "codex.default",
+            driverId: "codex",
+            displayName: "Codex",
+            executablePath: "/bin/sh",
+            enabled: false
+          }
+        ]
+      })
+    );
+
+    expect(
+      registerExplicitAiClient({
+        environment: { KOED_AI_CLIENT_INSTANCE_REGISTRY: registry },
+        driverId: "codex",
+        executablePath: "/bin/sh",
+        displayName: "Codex"
+      })
+    ).toBe(true);
+    expect(JSON.parse(readFileSync(registry, "utf8"))).toMatchObject({
+      instances: [{ instanceId: "codex.default", enabled: false }]
     });
   });
 

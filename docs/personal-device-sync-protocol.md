@@ -664,6 +664,22 @@ only on the explicit manifest `version: "4"` and
 `profile: "cumulative_checkpoint"`; it must reject an unsupported profile and
 must never interpret a checkpoint as a closed-session manifest.
 
+Automatic checkpoints exclude source items known only through local Historical
+Import, even when they belong to a Session that already syncs. Later live turns
+can extend that same checkpoint without reordering its prior signed records.
+The receiver still rejects a conflicting prefix. Local Historical Import does
+not become a Personal Device Sync grant.
+
+When raw ingestion splits a message into transport chunks, the publisher
+reconstructs the complete message before assigning its checkpoint ordinal.
+It uses the same chunk validation as Projection. New messages get one source
+record each. If an older publisher already signed individual chunks at separate
+ordinals, later checkpoints retain those records in their original positions.
+Once a checkpoint covers a complete message, Personal Device Sync counts all
+of its chunks as published. It does not queue the Session again for those chunks.
+An incomplete new group stops publication
+until the remaining chunks arrive. The usual source record size limits apply.
+
 The v4 manifest has exactly these top-level fields, with
 `projectAliasManifest` optional under section 9's rules:
 
@@ -758,6 +774,13 @@ The publisher uses durable capture evidence rather than a hook notification or
 process exit. Current boundaries are Pi's canonical terminal assistant record,
 Codex transcript `task_complete`/`turn_aborted` or app-server
 `turn/completed`, and Claude Code's journalled `turn_completed` frontier.
+For Antigravity App and CLI, a fully idle observation is not sufficient on
+its own: Capture verifies the exact native range against the journal and
+checks that the durable consumer cursor consumed it before writing a
+canonical, contentless `antigravity_turn_completed` item. For CLI, the
+observation must agree with a single Folder from the native session list.
+Antigravity checkpoints must carry the matching source kind, runtime, and
+adapter version.
 Publication chooses the latest completed prefix, so several turns may be
 coalesced into one checkpoint; content after the latest completed boundary is
 excluded. Capture Policy and Personal Sync Policy still apply, and only

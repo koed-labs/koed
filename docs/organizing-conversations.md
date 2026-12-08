@@ -22,10 +22,17 @@ counts as original evidence and when it stays unresolved.
   It does not match subfolders, or a replacement directory at the same path.
 - **Git Anchor** matches the selected repository across matching clones and
   worktrees, independently of Folder selection.
-- **Named Project** groups Conversations directly or through Folder and Git
-  Anchor rules. Rules match existing and future Conversations. A Conversation
+- **Anchor** is a Git Anchor or a Folder. Project settings lists a Project's
+  Anchors and adds one with **Add Anchor**.
+- **Named Project** groups Conversations directly or through its Anchors. An
+  Anchor matches existing and future Conversations. A Conversation
   can belong to several named Projects, but Projects do not nest. An exclusion
   overrides every inclusion reason in that Project only.
+
+Use **Project memberships** to manage the named Projects that include a
+Conversation. When it belongs to exactly one named Project, **Move to Project**
+can replace that membership. In the sidebar, **No anchor** is a view for
+Conversations with no Git Anchor or Folder, not an Anchor you can assign.
 
 **Add to Project** changes membership without changing source context.
 **Correct source context** previews a change to the effective Folder or Git
@@ -59,7 +66,7 @@ but does not establish which device recorded the Conversation.
 Guarded historical Git Anchor hints use reviewed source correction and a
 fresh device-side score before preview and apply.
 When saving a Project suggestion, Koed previews whether the correction would
-newly include the Conversation in that exact Project through its rules. This is
+newly include the Conversation in that exact Project through its Anchors. This is
 not direct membership. A Folder hint alone never changes attribution or
 membership.
 
@@ -75,5 +82,12 @@ Device sync is not required. When Koed cannot infer an anchor, eligible Project
 suggestions remain available for review. Neither inference nor correction rewrites
 the original. See
 [ADR 0070](adr/0070-inferred-git-anchors-for-unresolved-history.md).
+
+An imported Conversation can appear under “No anchor” at startup. When Koed
+has both the evidence and a matching Project rule, Desktop assigns the inferred
+Git Anchor and moves the Conversation to that Anchor.
+Desktop checks again when Koed saves more Claude Code history for the
+Conversation. If Desktop finds no hint, it also checks again when more events
+appear.
 
 See [Desktop IPC](personal-memory-desktop-ipc.md) for the review contract.

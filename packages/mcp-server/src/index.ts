@@ -12,10 +12,15 @@ import {
   personalSelectionCompatibilityError,
   personalProjectRecallResolutionInputSchema,
   personalProjectRecallResolutionSchema,
+  personalNamedProjectSchema,
+  personalProjectRuleSchema,
   memoryAnswerTaskResponseSchema,
   memoryAnswerTaskHeartbeatResponseSchema,
   type AcceptMemoryAnswerTaskInput,
+  type AiClientSourceKind,
   type AiClientModelCapability,
+  type SupportedMemoryModelDriverId,
+  isSupportedMemoryModelDriverId,
   type ClaimMemoryAnswerTaskInput,
   type CompleteMemoryAnswerTaskInput,
   type FailMemoryAnswerTaskInput,
@@ -24,9 +29,12 @@ import {
   isLoopbackHostname,
   floatingKinActivitySchema,
   floatingKinEvidenceSchema,
+  floatingKinPreviewSchema,
   type FloatingKinActivity,
   type FloatingKinEvidence,
-  type FloatingKinEvidenceRequest
+  type FloatingKinEvidenceRequest,
+  type FloatingKinPreview,
+  type FloatingKinPreviewRequest
 } from "@koed-labs/shared";
 import type { LcmSummaryServiceHandle } from "./lcm-summary-service.js";
 import { BackgroundApiRequestScheduler } from "./background-api-requests.js";
@@ -285,7 +293,7 @@ export const workerOverridesFromLocalMemorySetting = (
   setting: LocalMemoryAgentSettingRecord | undefined
 ):
   | {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId: string;
       model: string;
       reasoningEffort: string;
@@ -294,9 +302,7 @@ export const workerOverridesFromLocalMemorySetting = (
     }
   | undefined =>
   setting
-    ? setting.provider === "codex" ||
-      setting.provider === "claude" ||
-      setting.provider === "pi"
+    ? isSupportedMemoryModelDriverId(setting.provider)
       ? {
           provider: setting.provider,
           aiClientInstanceId: setting.aiClientInstanceId,
@@ -597,18 +603,25 @@ export class MemoryApiClient {
     return this.request<Record<string, unknown>>("GET", "/v1/capabilities");
   }
 
-  async getEffectiveCapturePolicy(input: {
-    projectId?: string;
-    threadId?: string;
-    sessionId?: string;
-  }): Promise<Record<string, unknown>> {
+  async getEffectiveCapturePolicy(
+    input: {
+      projectId?: string;
+      threadId?: string;
+      sessionId?: string;
+      includeCaptureBoundary?: boolean;
+    },
+    options?: { signal?: AbortSignal; runtimeAuthorization?: string }
+  ): Promise<Record<string, unknown>> {
     const params = new URLSearchParams();
     if (input.projectId) params.set("projectId", input.projectId);
     if (input.threadId) params.set("threadId", input.threadId);
     if (input.sessionId) params.set("sessionId", input.sessionId);
+    if (input.includeCaptureBoundary) params.set("includeCaptureBoundary", "1");
     return this.request(
       "GET",
-      `/v1/capture-policy/effective?${params.toString()}`
+      `/v1/capture-policy/effective?${params.toString()}`,
+      undefined,
+      options
     );
   }
 
@@ -624,19 +637,27 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/conversation-source-artifacts", input);
   }
 
-  async lookupConversationSourceArtifact(input: {
-    sourceKind: "codex" | "claude-code" | "pi";
-    externalSessionId: string;
-    sourceComponentId?: string;
-  }): Promise<Record<string, unknown>> {
+  async lookupConversationSourceArtifact(
+    input: {
+      sourceKind: AiClientSourceKind;
+      externalSessionId: string;
+      sourceComponentId?: string;
+      earliestJournalStart?: boolean;
+    },
+    options?: { signal?: AbortSignal; runtimeAuthorization?: string }
+  ): Promise<Record<string, unknown>> {
     const params = new URLSearchParams({
       source_kind: input.sourceKind,
       external_session_id: input.externalSessionId,
       source_component_id: input.sourceComponentId ?? "main"
     });
+    if (input.earliestJournalStart)
+      params.set("earliest_journal_start", "true");
     return this.request(
       "GET",
-      `/v1/conversation-source-artifacts/lookup?${params.toString()}`
+      `/v1/conversation-source-artifacts/lookup?${params.toString()}`,
+      undefined,
+      options
     );
   }
 
@@ -817,6 +838,7 @@ export class MemoryApiClient {
     projectId?: string;
     threadId?: string;
     sessionId?: string;
+    requireUniformProjectCapture?: "1";
   }): Promise<Record<string, unknown>> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(input)) {
@@ -1069,6 +1091,57 @@ export class MemoryApiClient {
     );
   }
 
+  async readFloatingKinPreview(
+    input: FloatingKinPreviewRequest,
+    runtimeAuthorization: string,
+    signal: AbortSignal
+  ): Promise<FloatingKinPreview> {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    ) {
+      throw new Error(
+        "Floating Kin preview requires a loopback Personal Memory API"
+      );
+    }
+    return floatingKinPreviewSchema.parse(
+      await this.request("POST", "/v1/memory/floating-kin/preview", input, {
+        signal,
+        runtimeAuthorization
+      })
+    );
+  }
+
+  async readFloatingKinHistoryOwner(
+    runtimeAuthorization: string,
+    signal: AbortSignal
+  ): Promise<string | null> {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      return null;
+
+    const identity = await this.requestOnce<AccessCheckResult>(
+      "GET",
+      "/v1/access/check",
+      undefined,
+      { signal, runtimeAuthorization }
+    );
+    return identity.ok &&
+      identity.auth === "bearer_api_token" &&
+      typeof identity.user?.id === "string" &&
+      identity.user.id
+      ? identity.user.id
+      : null;
+  }
+
   async readFloatingKinEvidence(
     input: FloatingKinEvidenceRequest,
     runtimeAuthorization: string,
@@ -1095,6 +1168,42 @@ export class MemoryApiClient {
     return this.request("GET", "/v1/memory/local-agent-settings", undefined, {
       signal
     });
+  }
+
+  async readProjectSummaryMetadata(
+    projectId: string,
+    runtimeAuthorization: string,
+    signal: AbortSignal
+  ) {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Project summary requires a loopback Personal Memory API"
+      );
+    const payload = await this.request<{ project: unknown; rules: unknown[] }>(
+      "GET",
+      `/v1/personal/projects/${encodeURIComponent(projectId)}/rules`,
+      undefined,
+      { runtimeAuthorization, signal }
+    );
+    const project = personalNamedProjectSchema.parse(payload.project);
+    const rules = payload.rules.map((rule) =>
+      personalProjectRuleSchema.parse(rule)
+    );
+    if (
+      project.projectId !== projectId ||
+      project.deletedAt ||
+      rules.some((rule) => rule.projectId !== projectId)
+    )
+      throw new Error(
+        "Project summary metadata belongs to a different Project"
+      );
+    return { project, rules: rules.filter(({ removedAt }) => !removedAt) };
   }
 
   async listAiClientInstances(signal?: AbortSignal): Promise<{
@@ -1344,6 +1453,10 @@ export class MemoryApiClient {
       },
       { authorization }
     );
+  }
+
+  async teamContexts(signal?: AbortSignal): Promise<unknown> {
+    return this.request("GET", "/v1/team-context", undefined, { signal });
   }
 
   async teamWorkspaceContexts(

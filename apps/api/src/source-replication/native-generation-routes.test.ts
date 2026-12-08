@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+  antigravitySourceAdapters,
   calculateConversationSourceGenerationRegistrationDigest,
   calculateConversationSourceReplicationOperationDigest,
   createEncryptedJsonPackage,
@@ -8,6 +9,7 @@ import {
   createRecipientPublicKeyEnvelopeEncryptionProvider,
   generateConversationSourceReplicationOriginKeyPair,
   generateRecipientKeyMaterial,
+  type AntigravitySourceAdapter,
   type ConversationSourceReplicationSourceDescriptor
 } from "@koed-labs/shared";
 import Fastify from "fastify";
@@ -16,7 +18,7 @@ import { z } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
 import { registerConversationSourceReplicationRoutes } from "./routes.js";
 
-const fixture = async () => {
+const fixture = async (antigravity?: AntigravitySourceAdapter) => {
   const userId = randomUUID();
   const deploymentId = randomUUID();
   const logicalSourceId = randomUUID();
@@ -39,7 +41,13 @@ const fixture = async () => {
     originKeyId: keys.originKeyId,
     publicKey: keys.publicKeyBase64url,
     sourceCreatedAt: "2026-10-07T00:00:00.000Z",
-    priorGenerationClosure: null,
+    priorGenerationClosure: antigravity
+      ? {
+          sourceGenerationId: randomUUID(),
+          contentDigest: "2".repeat(64),
+          closedAt: "2026-10-07T00:00:01.000Z"
+        }
+      : null,
     lifecycle: "active" as const
   };
   const source: ConversationSourceReplicationSourceDescriptor = {
@@ -65,12 +73,23 @@ const fixture = async () => {
     liveStartOffset: 0,
     liveStartLine: 0,
     project: null,
-    codexHistory: {
-      historyMode: "paginated",
-      externalThreadId: nativeThreadId,
-      threadKind: "conversation",
-      subagentHistoryStartOrdinal: null
-    }
+    ...(antigravity
+      ? {
+          ...antigravity,
+          redactedSourceLabel: "transcript.jsonl",
+          journalStartOffset: 512,
+          journalStartLine: 5,
+          liveStartOffset: 512,
+          liveStartLine: 5
+        }
+      : {
+          codexHistory: {
+            historyMode: "paginated",
+            externalThreadId: nativeThreadId,
+            threadKind: "conversation",
+            subagentHistoryStartOrdinal: null
+          }
+        })
   };
   const sessionId = randomUUID();
   const repository = {
@@ -191,6 +210,33 @@ const fixture = async () => {
 };
 
 describe("Native source generation HTTP intake", () => {
+  it.each(antigravitySourceAdapters)(
+    "registers a live-only $sourceKind successor without transferring its historical predecessor",
+    async (source) => {
+      const f = await fixture(source);
+      try {
+        const response = await f.post(await f.request());
+        expect(response.statusCode, response.body).toBe(200);
+        expect(f.repository.createCapturedSession).toHaveBeenCalledOnce();
+        expect(
+          f.repository.registerConversationSourceReplicaGeneration
+        ).toHaveBeenCalledExactlyOnceWith(
+          { userId: f.userId },
+          expect.objectContaining({
+            ...source,
+            sessionId: f.sessionId,
+            journalStartOffset: 512,
+            liveStartOffset: 512,
+            sourceCreatedAt: f.registration.sourceCreatedAt,
+            priorGenerationClosure: f.registration.priorGenerationClosure
+          })
+        );
+      } finally {
+        await f.app.close();
+      }
+    }
+  );
+
   it("binds native identity to the authenticated logical Session on registration and replay", async () => {
     const f = await fixture();
     try {

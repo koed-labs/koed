@@ -3,11 +3,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { homeStatus } from "./home/home-status.fixture.js";
+import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import {
   PERSONAL_DESKTOP_CONTRACT_VERSION,
   type PersonalDesktopApi,
   type PersonalDesktopChange,
-  type PersonalDesktopProject
+  type PersonalDesktopConversationEvent,
+  type PersonalDesktopProject,
+  type PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../project-memory-ui.js";
 import type { KoedServerStatus } from "../../types.js";
@@ -21,6 +24,19 @@ import type {
   ManagedConversationDesktopApi,
   ManagedConversationLaunchOptions
 } from "../../ipc/managed-conversation-protocol.js";
+import type { PersonalMemoryStore } from "../state/personal-memory.js";
+import { usePersonalMemoryDetail } from "../views/personal/use-personal-memory-detail.js";
+
+function CapturedConversation({
+  store,
+  thread
+}: {
+  store: PersonalMemoryStore;
+  thread: PersonalDesktopProjectThread;
+}) {
+  const { detail } = usePersonalMemoryDetail(store, thread);
+  return <div>{detail?.events.map(({ content }) => content).join(" | ")}</div>;
+}
 
 const inventoryLoad = vi.hoisted(() => ({
   pending: null as Promise<unknown> | null,
@@ -108,6 +124,7 @@ vi.mock("../state/personal-memory.js", async (importOriginal) => {
     upsertThread = () => undefined;
   }
   return {
+    ...actual,
     PersonalMemoryStore: function (
       ...args: ConstructorParameters<typeof actual.PersonalMemoryStore>
     ) {
@@ -172,6 +189,14 @@ vi.mock("../state/use-status.js", async (importOriginal) => {
 vi.mock("../views/personal/PersonalMemoryViews.js", () => ({
   StoreConversation: (props: Record<string, unknown>) => {
     inventoryLoad.conversationProps = props;
+    if (inventoryLoad.realApi) {
+      return (
+        <CapturedConversation
+          store={props.store as PersonalMemoryStore}
+          thread={props.thread as PersonalDesktopProjectThread}
+        />
+      );
+    }
     return <div>Conversation opened</div>;
   }
 }));
@@ -249,6 +274,495 @@ describe("V1App launch integration", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
+
+  it("opens the Project summary and a Conversation, and resolves the row's exact Memory Question", async () => {
+    const scopeKey = "a".repeat(64);
+    const now = new Date().toISOString();
+    const sessionId = uuid(98);
+    const summaryId = uuid(80);
+    const questionId = uuid(81);
+    const cadenceKey = `koed:summary-refresh:${scopeKey}`;
+    localStorage.setItem(cadenceKey, JSON.stringify({ conversation: 1 }));
+    const generatedSummary = {
+      status: "answered" as const,
+      captured: "Keep both Anchor membership reasons.",
+      inferred: null,
+      asOf: now,
+      truncated: false,
+      sources: [
+        {
+          id: uuid(79),
+          sessionId,
+          kind: "conversation_item" as const,
+          occurredAt: now
+        }
+      ],
+      client: "codex",
+      model: "test-model",
+      effort: "low"
+    };
+    let savedSummary: typeof generatedSummary | null = null;
+    const readSummary = vi.fn(async () => ({
+      summary: savedSummary,
+      hasNewEvidence: savedSummary === null,
+      newEvidenceCount: savedSummary === null ? 1 : 0,
+      hasModelChanged: false
+    }));
+    const refreshSummary = vi.fn(async () => {
+      savedSummary = generatedSummary;
+      return generatedSummary;
+    });
+    const projectEvidence = {
+      id: uuid(79),
+      sessionId,
+      kind: "memory_event" as const,
+      occurredAt: now
+    };
+    const refreshProjectSummary = vi.fn();
+    const readProjectSummary = vi.fn(async () => ({
+      summary: {
+        ...generatedSummary,
+        captured: "Validate navigation for Projects.",
+        sources: [projectEvidence],
+        overview: {
+          text: "Bring captured AI Client work together.",
+          sources: [projectEvidence]
+        }
+      },
+      hasNewEvidence: true,
+      newEvidenceCount: 3,
+      hasModelChanged: false
+    }));
+    const project = {
+      ...externalProject,
+      threads: [
+        {
+          ...externalProject.threads[0]!,
+          membershipReasons: [
+            {
+              kind: "session" as const,
+              inclusionId: uuid(66),
+              revisionId: uuid(67)
+            }
+          ],
+          latestAt: now,
+          sourceAiClient: "pi" as const,
+          eventCount: 150
+        }
+      ]
+    };
+    inventoryLoad.load = () => ({
+      ...snapshot,
+      projectsById: new Map(snapshot.projectsById).set(project.id, project)
+    });
+    Object.defineProperty(window, "koedDesktop", {
+      configurable: true,
+      value: {
+        kin: {
+          conversationSummary: { read: readSummary, refresh: refreshSummary },
+          projectSummary: {
+            read: readProjectSummary,
+            refresh: refreshProjectSummary
+          },
+          onPresentation: () => () => undefined,
+          onOpenAiModels: () => () => undefined,
+          onOpenConversation: () => () => undefined,
+          setShellVisible: () => undefined
+        },
+        v1State: {
+          readProfile: async () => ({
+            agentName: "Ada",
+            onboarding: { selections: {}, completed: true }
+          }),
+          readIdentity: async () => ({ ownerId: uuid(3), scopeKey }),
+          readProvenance: async () => ({
+            schemaVersion: 1,
+            projects: {},
+            conversations: {}
+          })
+        }
+      }
+    });
+    const loadConversationRecall = vi.fn<
+      NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+    >(async () => ({
+      indexAvailable: true,
+      conversations: [
+        {
+          sessionId,
+          latestCapture: {
+            id: uuid(79),
+            timestamp: now,
+            text: "Check Project membership"
+          },
+          latestSearchableAt: now,
+          captureCount: 1,
+          searchableCaptureCount: 1,
+          lcmCaptureCount: 1,
+          memoryEvents: [],
+          lcmSummaries: [
+            {
+              id: summaryId,
+              timestamp: now,
+              text: "Keep both Anchor reasons.",
+              searchable: true,
+              transcriptIds: [uuid(79)],
+              memoryEventIds: [],
+              depth: 0,
+              startAt: now
+            }
+          ],
+          memoryQuestions: [
+            { id: questionId, text: "Which Anchors match?", createdAt: now }
+          ]
+        }
+      ]
+    }));
+    const loadRecallActivity = vi.fn(async () => {
+      throw new Error("No detail in this fixture");
+    });
+    const api = {
+      loadConversationRecall,
+      loadRecallActivity,
+      manageProject: vi.fn(),
+      manageSourceContext: vi.fn(async () => {
+        throw new Error("No source context in this fixture");
+      }),
+      createProject: vi.fn(),
+      subscribe: () => () => undefined
+    } as unknown as PersonalDesktopApi;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <V1App
+          personalMemoryApi={api}
+          statusStore={{ refresh: async () => undefined } as never}
+          themeStore={{ load: async () => undefined } as never}
+        />
+      )
+    );
+    const projectLink = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-project-link"
+    )!;
+    await act(async () => projectLink.click());
+    expect(projectLink.getAttribute("aria-current")).toBe("page");
+    expect(container.querySelector("h1")?.textContent).toBe(project.name);
+    const actionsLabel = `[aria-label="Actions for Project ${project.name}"]`;
+    const projectMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-project-page-hero ${actionsLabel}`
+    )!;
+    const menuItem = (label: string) =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === label
+      );
+    const conversationSettings = container.querySelector<HTMLButtonElement>(
+      '.v1-project-anchors button[title="1 Conversation added directly"]'
+    )!;
+    await act(async () => conversationSettings.click());
+    expect(document.querySelector(".v1-pm-page-heading h2")?.textContent).toBe(
+      "Conversations"
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Close Project settings"]'
+        )!
+        .click()
+    );
+    await act(async () => projectMenu.click());
+    expect(menuItem("Project settings")).toBeDefined();
+    await act(async () => menuItem("Pin Project")!.click());
+    expect(projectLink.querySelector('[aria-label="Pinned"]')).not.toBeNull();
+    const sidebarMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-navigation-sidebar ${actionsLabel}`
+    )!;
+    await act(async () => sidebarMenu.click());
+    await act(async () => menuItem("Unpin Project")!.click());
+    expect(projectLink.querySelector('[aria-label="Pinned"]')).toBeNull();
+    localStorage.removeItem(`koed:sidebar-pins:${scopeKey}`);
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId]
+    });
+    const question = container.querySelector<HTMLButtonElement>(
+      ".v1-project-question-trigger"
+    )!;
+    await act(async () => question.click());
+    expect(loadRecallActivity).toHaveBeenCalledWith({ questionId });
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[role="dialog"] [aria-label="Close"]'
+        )!
+        .click()
+    );
+    expect(refreshProjectSummary).not.toHaveBeenCalled();
+    const projectSummary = container.querySelector<HTMLElement>(
+      ".v1-conversation-summary.is-project"
+    )!;
+    expect(readProjectSummary).toHaveBeenCalledWith(project.id);
+    const projectSummaryTitle = projectSummary.querySelector("h2");
+    expect(projectSummaryTitle?.textContent).toBe("Summary");
+    expect(
+      projectSummaryTitle?.nextElementSibling?.getAttribute("aria-label")
+    ).toBe("Refresh summary");
+    expect(projectSummary.textContent).toContain(
+      "Bring captured AI Client work together."
+    );
+    expect(projectSummary.textContent).toContain("Recent priorities");
+    expect(
+      projectSummary.querySelector(".v1-summary-title + .v1-summary-status")
+        ?.textContent
+    ).toBe("3 items since summary");
+    expect(container.textContent).not.toMatch(
+      /Latest capture|Latest searchable/u
+    );
+    const conversationLink = container.querySelector<HTMLButtonElement>(
+      ".v1-project-conversation-head h3 button"
+    )!;
+    const conversationActions =
+      '[aria-label="Actions for External captured Conversation"]';
+    const rowMenu = container.querySelector<HTMLButtonElement>(
+      `.v1-project-conversation-head ${conversationActions}`
+    )!;
+    expect(
+      conversationLink.parentElement?.nextElementSibling?.contains(rowMenu)
+    ).toBe(true);
+    await act(async () => rowMenu.click());
+    expect(menuItem("Project memberships")).toBeDefined();
+    expect(menuItem("Move to Project")).toBeDefined();
+    expect(menuItem("Correct source context")).toBeDefined();
+    await act(async () => menuItem("Pin")!.click());
+    loadConversationRecall.mockClear();
+    await act(async () => conversationLink.click());
+    const readTranscriptRecall = inventoryLoad.conversationProps
+      ?.loadTranscriptRecall as (transcriptIds: string[]) => Promise<unknown>;
+    const transcriptIds = [uuid(79)];
+    loadConversationRecall.mockRejectedValueOnce(
+      new Error("This backend does not accept transcript IDs")
+    );
+    await readTranscriptRecall(transcriptIds);
+    expect(loadConversationRecall.mock.calls).toEqual([
+      [{ sessionIds: [sessionId], transcriptIds }],
+      [{ sessionIds: [sessionId] }]
+    ]);
+    const heading = container.querySelector(".v1-conversation-heading");
+    expect(heading?.querySelector("h1")?.textContent).toBe(
+      "External captured Conversation"
+    );
+    expect(
+      heading?.querySelector('[role="img"][aria-label="Pi"] svg')
+    ).not.toBeNull();
+    const contextStrip = heading?.nextElementSibling;
+    expect(contextStrip?.classList.contains("v1-detail-context")).toBe(true);
+    expect(
+      contextStrip?.querySelector('[aria-label="Conversation tags"]')
+        ?.textContent
+    ).toContain(project.name);
+    const conversationMenu =
+      heading?.querySelector<HTMLButtonElement>(conversationActions);
+    expect(conversationMenu).toBeTruthy();
+    await act(async () => conversationMenu?.click());
+    expect(menuItem("Project memberships")).toBeDefined();
+    expect(menuItem("Move to Project")).toBeDefined();
+    expect(menuItem("Correct source context")).toBeDefined();
+    await act(async () => menuItem("Unpin")!.click());
+    const conversationSummary = container.querySelector(
+      ".v1-conversation-summary.is-conversation"
+    )!;
+    expect(conversationSummary.querySelector("h2")?.textContent).toBe(
+      "Summary"
+    );
+    expect(refreshSummary).not.toHaveBeenCalled();
+    const settingsButton = conversationSummary.querySelector<HTMLButtonElement>(
+      '[aria-label="Summary settings"]'
+    )!;
+    await act(async () => settingsButton.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      "Conversation summaries"
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[role="dialog"] [aria-label="Close settings"]'
+        )!
+        .click()
+    );
+    const generationButton =
+      conversationSummary.querySelector<HTMLButtonElement>(
+        '[aria-label="Generate summary"]'
+      )!;
+    expect(generationButton.disabled).toBe(false);
+    await act(async () => generationButton.click());
+    expect(refreshSummary).toHaveBeenCalledWith(sessionId);
+    expect(conversationSummary.textContent).toContain(
+      "Keep both Anchor membership reasons."
+    );
+    expect(
+      conversationSummary.querySelector<HTMLButtonElement>(
+        '.v1-summary-title [aria-label="Refresh summary"]'
+      )?.disabled
+    ).toBe(true);
+    expect(
+      conversationSummary.querySelector(
+        ".v1-summary-title + .v1-summary-status"
+      )?.textContent
+    ).toBe("Up to date");
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Go back"]')!
+        .click()
+    );
+    expect(projectLink.getAttribute("aria-current")).toBe("page");
+    expect(
+      container.querySelector(".v1-project-route")?.hasAttribute("hidden")
+    ).toBe(false);
+    expect(
+      container.querySelector(".v1-conversation-summary.is-row")?.textContent
+    ).toContain("Keep both Anchor membership reasons.");
+    localStorage.removeItem(cadenceKey);
+  });
+
+  it.each([
+    "signed out",
+    "signed out with saved model",
+    "missing registration"
+  ])(
+    "opens AI models from a Claude square and restores focus (%s)",
+    async (scenario) => {
+      const saved = scenario !== "signed out";
+      const missingRegistration = scenario === "missing registration";
+      const fixture = memoryModelFixture(() => ["claude"]);
+      const initial = (await fixture.list()).readModel;
+      const readModel = {
+        ...initial,
+        settings: saved
+          ? [
+              {
+                flowKey: "mcp_memory_answer" as const,
+                provider: "claude" as const,
+                aiClientInstanceId: "claude.default",
+                model: "haiku",
+                reasoningEffort: "medium",
+                timeoutMs: 120000,
+                maxAttempts: 2,
+                createdAt: "",
+                updatedAt: ""
+              }
+            ]
+          : []
+      };
+      const localAiClients = {
+        list: vi.fn(async () => ({ readModel })),
+        refresh: vi.fn(async () => ({ readModel }))
+      };
+      desktopStatus.status = {
+        ...desktopStatus.status,
+        claudeCode: {
+          configured: true,
+          detected: true,
+          state: missingRegistration ? "healthy" : "needs_attention",
+          details: { captureConfigured: true, mcpConfigured: true }
+        },
+        aiClients: {
+          claude: {
+            driverId: "claude",
+            instanceId: "claude.default",
+            installed: { state: "healthy" },
+            authentication: missingRegistration
+              ? "authenticated"
+              : "unauthenticated",
+            capabilities: missingRegistration
+              ? [
+                  {
+                    id: "local_synthesis",
+                    diagnostics: [{ code: "local_registration_missing" }]
+                  }
+                ]
+              : [],
+            snapshotState: "current"
+          }
+        }
+      } as unknown as KoedServerStatus;
+      Object.defineProperty(window, "koedDesktop", {
+        configurable: true,
+        value: {
+          localAiClients,
+          v1State: {
+            readProfile: async () => ({
+              agentName: "Ada",
+              onboarding: { selections: {}, completed: true }
+            }),
+            readIdentity: async () => ({
+              ownerId: uuid(3),
+              scopeKey: "a".repeat(64)
+            }),
+            readProvenance: async () => ({
+              schemaVersion: 1,
+              projects: {},
+              conversations: {}
+            })
+          }
+        }
+      });
+      container = document.createElement("div");
+      document.body.append(container);
+      root = createRoot(container);
+      await act(async () =>
+        root!.render(
+          <V1App
+            personalMemoryApi={{} as never}
+            managedConversations={null}
+            statusStore={{ refresh: async () => undefined } as never}
+            themeStore={{ load: async () => undefined } as never}
+          />
+        )
+      );
+      const square = container.querySelector<HTMLButtonElement>(
+        'button.v1-home-keycap[data-client="claude"]'
+      )!;
+      expect(square).not.toBeNull();
+      expect(square.closest("li")?.textContent).toBe(
+        saved ? "Memory Model unavailable" : ""
+      );
+      expect(localAiClients.refresh).not.toHaveBeenCalled();
+      await act(async () => {
+        square.focus();
+        square.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(
+        document.querySelector('[role="tab"][aria-selected="true"]')
+          ?.textContent
+      ).toBe("AI models");
+      expect(document.activeElement).toBe(
+        document.querySelector('.client-row[data-client="claude"]')
+      );
+      const model = document.querySelector('[aria-label="Memory Model"]')!;
+      if (saved) {
+        expect(model.textContent).toContain(
+          "Saved: Claude Code · haiku · medium"
+        );
+        expect(model.querySelector('[role="alert"]')?.textContent).toContain(
+          missingRegistration ? "no longer registered" : "claude auth login"
+        );
+      } else expect(model.querySelector('[role="alert"]')).toBeNull();
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Close settings"]'
+          )!
+          .click()
+      );
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(document.activeElement).toBe(square);
+    }
+  );
 
   const previewCases = [
     "success",
@@ -585,9 +1099,7 @@ describe("V1App launch integration", () => {
     expect(container.textContent).toContain("Making room for your Projects");
     expect(container.textContent).not.toContain("needs a hand");
     expect(container.textContent).not.toContain("No conversations yet");
-    expect(container.textContent).toContain(
-      "Pin Projects or Conversations to keep them here"
-    );
+    expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
     // The window opens before runtime startup. Its first lifecycle event must
@@ -601,9 +1113,7 @@ describe("V1App launch integration", () => {
     });
     expect(container.textContent).toContain("Services starting…");
     expect(container.textContent).not.toContain("No conversations yet");
-    expect(container.textContent).toContain(
-      "Pin Projects or Conversations to keep them here"
-    );
+    expect(container.querySelector(".v1-nav-projects")).not.toBeNull();
     expect(inventoryLoad.calls).toBe(0);
 
     // A running supervisor is not yet a ready API. Readiness may change
@@ -645,16 +1155,22 @@ describe("V1App launch integration", () => {
     root = undefined;
     expect(listeners.size).toBe(0);
   });
-  const renderOwner = async () => {
+  const renderOwner = async (
+    profile: V1Profile = {
+      agentName: "Ada",
+      onboarding: { selections: {}, completed: true }
+    },
+    previewSidebarTour = false,
+    writeProfile?: (profile: V1Profile) => Promise<V1Profile>
+  ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
+        previewSidebarTour,
         status: { subscribe: () => () => {} },
         v1State: {
-          readProfile: async () => ({
-            agentName: "Ada",
-            onboarding: { selections: {}, completed: true }
-          }),
+          readProfile: async () => profile,
+          writeProfile,
           readIdentity: async () => ({
             ownerId: uuid(3),
             scopeKey: "a".repeat(64)
@@ -670,17 +1186,392 @@ describe("V1App launch integration", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () =>
-      root!.render(
-        <V1App
-          personalMemoryApi={{} as never}
-          managedConversations={null}
-          statusStore={{ refresh: async () => undefined } as never}
-          themeStore={{ load: async () => undefined } as never}
-        />
-      )
-    );
+    const personalMemoryApi =
+      inventoryLoad.realApi ?? ({} as PersonalDesktopApi);
+    const statusStore = {
+      refresh: async () => undefined
+    } as unknown as DesktopStatusStore;
+    const themeStore = { load: async () => undefined } as never;
+    const render = () =>
+      act(async () =>
+        root!.render(
+          <V1App
+            personalMemoryApi={personalMemoryApi}
+            managedConversations={null}
+            statusStore={statusStore}
+            themeStore={themeStore}
+          />
+        )
+      );
+    await render();
+    return render;
   };
+
+  it.each(["dismissed", "pending"] as const)(
+    "closes the development tour preview on Skip without changing a %s tour",
+    async (homeTour) => {
+      const writeProfile = vi.fn(async (profile: V1Profile) => profile);
+      const render = await renderOwner(
+        {
+          onboarding: { selections: {}, completed: true, homeTour }
+        },
+        true,
+        writeProfile
+      );
+      const tour = () => document.querySelector("[data-home-tour]");
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>(
+            ".v1-home-onboarding-actions button"
+          )!
+          .click();
+      });
+      const click = async (label: string) => {
+        const button = [...tour()!.querySelectorAll("button")].find(
+          (control) => control.textContent === label
+        );
+        expect(button).toBeDefined();
+        await act(async () => button!.click());
+      };
+      await act(async () => {
+        container!
+          .querySelector(".v1-home-scene[data-entering]")!
+          .dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+      expect(tour()?.getAttribute("data-home-tour")).toBe("1");
+      await click("Skip tour");
+      await render();
+      expect(tour()).toBeNull();
+      expect(writeProfile).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ["a named Project", "Start tour"],
+    ["No anchor", "Start tour"],
+    ["No anchor", "skip tour"]
+  ])(
+    "offers the tour when a captured Conversation appears in %s and fades on %s",
+    async (group, choice) => {
+      const initialInventory = deferred<unknown>();
+      inventoryLoad.pending = initialInventory.promise;
+      const progress = (completed: number) => ({
+        lifecycle: "running" as const,
+        selected: 2,
+        completed,
+        skipped: 0,
+        updatedAt: null,
+        lastErrorCode: null,
+        failingSince: null
+      });
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(0) }
+      });
+      const savedProfile = deferred<V1Profile>();
+      const writeProfile = vi.fn((_profile: V1Profile) => savedProfile.promise);
+      const render = await renderOwner(
+        {
+          onboarding: { selections: {}, completed: true, homeTour: "pending" }
+        },
+        false,
+        writeProfile
+      );
+      const tour = () => document.querySelector("[data-home-tour]");
+      const quietStart = () => container!.querySelector(".v1-home-onboarding");
+      expect(tour()).toBeNull();
+      expect(quietStart()?.getAttribute("data-phase")).toBe("preparing");
+      await act(async () =>
+        initialInventory.resolve({
+          ...snapshot,
+          projectsById: new Map([
+            [localProject.id, localProject],
+            [externalProject.id, { ...externalProject, threads: [] }]
+          ])
+        })
+      );
+      expect(quietStart()?.getAttribute("data-phase")).toBe("importing");
+      expect(quietStart()?.textContent).toContain(
+        "Making conversations searchable"
+      );
+      expect(container!.textContent).toContain("Loading conversations…");
+      expect(tour()).toBeNull();
+
+      const importedProject =
+        group === "a named Project"
+          ? externalProject
+          : { ...externalProject, namedProject: undefined };
+      inventoryLoad.load = () => ({
+        ...snapshot,
+        projectsById: new Map([
+          [localProject.id, localProject],
+          [importedProject.id, importedProject]
+        ])
+      });
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(1) }
+      });
+      await render();
+      expect(tour()).toBeNull();
+      expect(quietStart()?.getAttribute("data-phase")).toBe("ready");
+      expect(quietStart()?.hasAttribute("inert")).toBe(false);
+      expect(
+        container!.querySelector('[data-home-tour-target="anchors"]')
+          ?.textContent
+      ).toBe("Anchors");
+      const choices = [
+        ...quietStart()!.querySelectorAll<HTMLButtonElement>(
+          ".v1-home-onboarding-actions button"
+        )
+      ];
+      expect(choices.map((button) => button.textContent)).toEqual([
+        "Start tour",
+        "skip tour"
+      ]);
+      await act(async () =>
+        choices.find((button) => button.textContent === choice)!.click()
+      );
+      expect(tour()).toBeNull();
+      expect(quietStart()?.hasAttribute("inert")).toBe(true);
+      const home = container!.querySelector(".v1-home-scene[data-entering]");
+      expect(home).not.toBeNull();
+      await act(async () => {
+        home!.dispatchEvent(new Event("animationend", { bubbles: true }));
+      });
+      expect(quietStart()).toBeNull();
+      expect(home!.querySelector(".v1-home-history-chip")).not.toBeNull();
+      if (choice === "Start tour") {
+        expect(tour()?.textContent).toContain(
+          "Koed makes conversations from your connected AI clients searchable."
+        );
+        expect(writeProfile).not.toHaveBeenCalled();
+      } else {
+        expect(tour()).toBeNull();
+        const saved = writeProfile.mock.calls[0]?.[0];
+        expect(saved?.onboarding.homeTour).toBe("dismissed");
+        await act(async () => savedProfile.resolve(saved!));
+        expect(quietStart()).toBeNull();
+        expect(tour()).toBeNull();
+      }
+
+      desktopStatus.status = homeStatus({
+        historicalIngestion: { codex: progress(1) },
+        lifecycle: { state: "stopped", message: "Stopped" }
+      });
+      await render();
+      if (choice === "Start tour") {
+        expect(tour()?.getAttribute("data-home-tour")).toBe("1");
+        expect(tour()?.textContent).toContain(
+          "Wait for Projects and Anchors to load."
+        );
+      } else expect(tour()).toBeNull();
+    }
+  );
+
+  it.each(["unknown", "waiting", "completed"] as const)(
+    "offers the tour with no captured Conversation when history import is %s",
+    async (lifecycle) => {
+      vi.useFakeTimers();
+      inventoryLoad.load = () => ({
+        ...snapshot,
+        projectsById: new Map([[localProject.id, localProject]])
+      });
+      desktopStatus.status = homeStatus(
+        {
+          historicalIngestion: {
+            codex: {
+              lifecycle,
+              selected:
+                lifecycle === "waiting"
+                  ? 2
+                  : lifecycle === "completed"
+                    ? 0
+                    : null,
+              completed: 0,
+              skipped: 0,
+              updatedAt: null,
+              lastErrorCode: null,
+              failingSince: null
+            }
+          }
+        },
+        { codex: {} }
+      );
+      await renderOwner({
+        onboarding: { selections: {}, completed: true, homeTour: "pending" }
+      });
+      const phase = () =>
+        container!
+          .querySelector(".v1-home-onboarding")
+          ?.getAttribute("data-phase");
+      if (lifecycle !== "completed") {
+        expect(phase()).toBe("importing");
+        await act(async () => vi.advanceTimersByTime(30_000));
+      }
+      expect(phase()).toBe("ready");
+      await act(async () =>
+        container!
+          .querySelector<HTMLButtonElement>(
+            ".v1-home-onboarding-actions button"
+          )!
+          .click()
+      );
+      await act(async () =>
+        container!
+          .querySelector(".v1-home-scene[data-entering]")!
+          .dispatchEvent(new Event("animationend", { bubbles: true }))
+      );
+      expect(container!.querySelector('[data-home-tour="1"]')).not.toBeNull();
+    }
+  );
+
+  it("starts a replay before inventory loads and keeps step one available after a failed read", async () => {
+    const initialInventory = deferred<unknown>();
+    inventoryLoad.pending = initialInventory.promise;
+    await renderOwner({
+      onboarding: {
+        selections: {},
+        completed: true,
+        homeTour: "pending-replay"
+      }
+    });
+    expect(
+      container!.querySelector('.v1-home-onboarding[data-phase="ready"]')
+    ).not.toBeNull();
+    expect(container!.querySelector("[data-home-tour]")).toBeNull();
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(".v1-home-onboarding-actions button")!
+        .click()
+    );
+    await act(async () =>
+      container!
+        .querySelector(".v1-home-scene[data-entering]")!
+        .dispatchEvent(new Event("animationend", { bubbles: true }))
+    );
+    const stepOne = () => container!.querySelector('[data-home-tour="1"]');
+    const next = () =>
+      [...stepOne()!.querySelectorAll("button")].find(
+        (button) => button.textContent === "Next"
+      )!;
+    expect(stepOne()?.textContent).toContain("Your conversations");
+    expect(next().disabled).toBe(true);
+    await act(async () =>
+      initialInventory.resolve({
+        ...snapshot,
+        inventoryPhase: "empty",
+        error: "Could not load inventory"
+      })
+    );
+    expect(stepOne()).not.toBeNull();
+    expect(next().disabled).toBe(true);
+    inventoryLoad.load = () => snapshot;
+    const retry = [...container!.querySelectorAll("button")].find(
+      (button) => button.textContent === "Retry"
+    )!;
+    await act(async () => retry.click());
+    expect(next().disabled).toBe(false);
+    await act(async () => next().click());
+    expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();
+  });
+
+  it.each(["on focus", "on selection"])(
+    "revalidates a cached Conversation %s after a missed change notice",
+    async (trigger) => {
+      const first: PersonalDesktopConversationEvent = {
+        id: uuid(1),
+        actor: "user",
+        eventType: "message",
+        timestamp: "2026-07-23T00:00:00.000Z",
+        sourceEventTime: null,
+        sourceSequence: 1,
+        content: "First captured message",
+        contentPreview: "First captured message",
+        invalidatedAt: null,
+        metadata: {}
+      };
+      const second = {
+        ...first,
+        id: uuid(2),
+        timestamp: "2026-07-23T00:00:01.000Z",
+        sourceSequence: 2,
+        content: "Second captured message"
+      };
+      const initialThread: PersonalDesktopProjectThread = {
+        id: uuid(98),
+        sessionId: uuid(98),
+        name: "External captured Conversation",
+        sourceAiClient: "codex",
+        projectId: "unassigned",
+        projectName: "Unresolved history",
+        projectPath: null,
+        projectAssignmentSource: null,
+        eventCount: 1,
+        invalidatedCount: 0,
+        latestAt: first.timestamp,
+        sample: "",
+        presentation: null
+      };
+      let thread = initialThread;
+      const detail = deferred<PersonalDesktopConversationEvent[]>();
+      const loadEventPage = vi
+        .fn(() => detail.promise)
+        .mockResolvedValueOnce([first]);
+      const api: PersonalDesktopApi = {
+        listProjects: async () => [
+          {
+            id: initialThread.projectId,
+            name: initialThread.projectName,
+            path: null,
+            eventCount: thread.eventCount,
+            threads: [thread]
+          }
+        ],
+        loadEventPage,
+        updateSessionTitle: async ({ title }) => ({ title }),
+        updateSessionPresentation: async () => {
+          throw new Error("not used");
+        },
+        subscribe: () => () => undefined
+      };
+      inventoryLoad.realApi = api;
+      await renderOwner();
+      const conversation = () =>
+        container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
+      await vi.waitFor(() => expect(conversation()).not.toBeNull());
+      await act(async () => conversation()!.click());
+      expect(container!.textContent).toContain(first.content);
+      expect(loadEventPage).toHaveBeenCalledOnce();
+
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(loadEventPage).toHaveBeenCalledOnce();
+
+      if (trigger === "on selection") {
+        await act(async () =>
+          container!
+            .querySelector<HTMLButtonElement>('[aria-label="Koed, home"]')!
+            .click()
+        );
+      }
+      thread = { ...thread, eventCount: 2, latestAt: second.timestamp };
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      if (trigger === "on selection") {
+        expect(loadEventPage).toHaveBeenCalledOnce();
+        await act(async () => conversation()!.click());
+      }
+      expect(inventoryLoad.conversationProps?.thread).toMatchObject({
+        eventCount: 2
+      });
+      expect(loadEventPage).toHaveBeenCalledTimes(2);
+      expect(container!.textContent).toContain(first.content);
+      expect(container!.textContent).not.toContain(second.content);
+
+      await act(async () => detail.resolve([first, second]));
+      expect(container!.textContent).toContain(
+        `${first.content} | ${second.content}`
+      );
+    }
+  );
+
   it("reveals recovery after the initial grace and does not hide it on returning Home", async () => {
     vi.useFakeTimers();
     desktopStatus.status = homeStatus({
@@ -930,10 +1821,10 @@ describe("V1App launch integration", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    const rail = [
-      ...container.querySelectorAll<HTMLButtonElement>(".v1-nav-project")
-    ].find((button) => button.textContent?.includes("Made here"));
-    expect(rail).toBeDefined();
+    const rail = container.querySelector<HTMLButtonElement>(
+      ".v1-nav-project-disclosure[aria-label='Expand Made here'], .v1-nav-project-disclosure[aria-label='Collapse Made here']"
+    );
+    expect(rail).not.toBeNull();
     await act(async () => rail!.click());
     expect(container.querySelector(".v1-project-page")).toBeNull();
     snapshot.projectsById.delete(namedId);
@@ -1197,8 +2088,8 @@ describe("V1App launch integration", () => {
     // Home is the stage; there is no new-chat composer any more.
     expect(container.querySelector(".v1-home")).not.toBeNull();
     expect(container.querySelector('[aria-label="First message"]')).toBeNull();
-    expect(container.querySelector(".v1-navigation-title")?.textContent).toBe(
-      "Home"
-    );
+    expect(
+      container.querySelector(".v1-navigation-bar")?.querySelectorAll("button")
+    ).toHaveLength(3);
   });
 });

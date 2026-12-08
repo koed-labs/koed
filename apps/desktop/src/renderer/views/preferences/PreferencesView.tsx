@@ -43,6 +43,7 @@ import { EmbeddingStateDetails } from "./EmbeddingStateDetails.js";
 import { LocalAiClientSettingsSection } from "./LocalAiClientSettingsSection.js";
 import { CliInstallSettingsSection } from "./CliInstallSettingsSection.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { antigravityIntegrationStatus } from "../../v1/onboarding/model.js";
 import "../ai-client-card.css";
 import "./preferences.css";
 import "./general-preferences.css";
@@ -635,24 +636,29 @@ function AiClientsSection({
   );
 }
 
+type PreferenceClientId = "codex" | "claude" | "pi" | "antigravity";
+
 const preferenceClients: readonly {
-  id: "codex" | "claude" | "pi";
+  id: PreferenceClientId;
   label: string;
 }[] = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
-  { id: "pi", label: "Pi" }
+  { id: "pi", label: "Pi" },
+  { id: "antigravity", label: "Antigravity" }
 ];
 
 const flatClientStatus = (
-  id: "codex" | "claude" | "pi",
+  id: PreferenceClientId,
   status: KoedServerStatus | null
 ): (ComponentStatus & { configured: boolean }) | undefined =>
   id === "codex"
     ? status?.codex
     : id === "claude"
       ? status?.claudeCode
-      : status?.pi;
+      : id === "antigravity"
+        ? antigravityIntegrationStatus(status)
+        : status?.[id];
 
 function AiClientIntegrationsSection({
   statusStore
@@ -667,9 +673,9 @@ function AiClientIntegrationsSection({
   >({});
   const [pendingCommand, setPendingCommand] =
     useState<IntegrationMutationCommand | null>(null);
-  const [detailsClient, setDetailsClient] = useState<
-    "codex" | "claude" | "pi" | null
-  >(null);
+  const [detailsClient, setDetailsClient] = useState<PreferenceClientId | null>(
+    null
+  );
   const status = snapshot.status;
 
   useEffect(() => {
@@ -681,6 +687,7 @@ function AiClientIntegrationsSection({
       | "check_codex"
       | "check_claude"
       | "check_pi"
+      | "check_antigravity"
       | IntegrationMutationCommand
   ) => {
     setActionError(null);
@@ -758,7 +765,10 @@ function AiClientIntegrationsSection({
       <div className="koed-pref-client-grid">
         {preferenceClients.map(({ id, label }) => {
           const readiness = status?.aiClients?.[id];
-          const detected = readiness?.installed.state === "healthy";
+          const detected =
+            id === "antigravity"
+              ? antigravityIntegrationStatus(status)?.detected === true
+              : readiness?.installed.state === "healthy";
           const flat = flatClientStatus(id, status);
           const profileState = flat?.state ?? "not_configured";
           const authenticationRequired =
@@ -857,6 +867,10 @@ function AiClientIntegrationsSection({
                       Claude Code profile configured. Run `claude auth login`,
                       then check or refresh capabilities. Claude Desktop sign-in
                       does not authenticate Claude Code.
+                    </>
+                  ) : id === "antigravity" ? (
+                    <>
+                      Run `agy` and sign in through the CLI, then check again.
                     </>
                   ) : (
                     <>

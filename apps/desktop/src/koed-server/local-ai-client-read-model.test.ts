@@ -46,7 +46,9 @@ describe("local AI Client read model", () => {
                 supportedReasoningEfforts: ["low"]
               }
             ],
-            capabilities: {},
+            capabilities: {
+              diagnostics: [{ code: "model_discovery_partial" }]
+            },
             observedAt: "",
             expiresAt: "",
             stale: true
@@ -58,6 +60,9 @@ describe("local AI Client read model", () => {
       {}
     );
 
+    expect(model.capabilitySnapshots[0]).toMatchObject({
+      modelCatalogPartial: true
+    });
     expect(model.capabilitySnapshots[0]?.models[0]).toMatchObject({
       id: "gpt-5.6-luna",
       fullId: "openai/gpt-5.6-luna"
@@ -131,6 +136,43 @@ describe("local AI Client read model", () => {
       expiresAt: "2026-07-27T00:10:00.000Z"
     });
   });
+
+  it.each([
+    ["antigravity_profile_customized", "authenticated"],
+    ["antigravity_private_profile_required", "authenticated"],
+    ["antigravity_private_profile_sign_in_required", "unauthenticated"]
+  ])(
+    "carries %s without marking synthesis ready",
+    (code, authenticationState) => {
+      const model = readLocalAiClientReadModel(
+        {
+          capabilitySnapshots: [
+            {
+              instanceId: "antigravity.default",
+              authenticationState,
+              healthState: "healthy",
+              capabilities: {
+                descriptors: {
+                  local_synthesis: {
+                    support: "supported",
+                    readiness: "not_ready",
+                    diagnostics: [{ code }]
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {}
+      );
+
+      expect(model.capabilitySnapshots[0]).toMatchObject({
+        authenticationState,
+        requiresAntigravityPrivateProfile: true,
+        localSynthesis: { support: "supported", readiness: "not_ready" }
+      });
+    }
+  );
 
   it("maps missing lifecycle descriptors to unknown instead of enabling controls", () => {
     const model = readLocalAiClientReadModel(

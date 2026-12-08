@@ -1,6 +1,23 @@
+import {
+  encryptedConversationItemSource,
+  hydrateConversationProjectionRow,
+  loadLogicalConversationProjectionItem,
+  type ConversationProjectionRawRow,
+  type LogicalConversationProjectionItem
+} from "./conversation-item-content.js";
+import { decryptAuthorizedEncryptedFieldPayload } from "./encrypted-payload-repository.js";
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
+import { readConversationRecall } from "./conversation-recall-repository.js";
+import {
+  antigravityTurnCompletionSql,
+  isAntigravityTurnCompletion
+} from "./antigravity-turn-completion.js";
 import { personalSharingToolMetadata } from "./personal-sharing-tool-metadata.js";
-import { personalOwnerIdSchema } from "@koed-labs/shared";
+import {
+  personalOwnerIdSchema,
+  stripHarnessBlocks,
+  stripHarnessMarkup
+} from "@koed-labs/shared";
 import {
   createPersonalSelectionConsumerRepository,
   createPersonalInventorySelectionRepository
@@ -20,7 +37,10 @@ import {
   repositoryScopeId,
   planRepositorySearch
 } from "@koed-labs/shared";
-import { globalRepositoryContextJoinSql } from "./global-repository-context-sql.js";
+import {
+  personalSearchCandidatesSql,
+  type RetrievalStageName
+} from "./personal-search-candidates-sql.js";
 import {
   authorizedPersonalRawEvidence,
   personalSourceSelectionSql,
@@ -30,7 +50,6 @@ import {
 import {
   authorizedPersonalDerivedEvidence,
   personalMemoryNodeSelectionSql,
-  personalMemoryNodeHasSelectedSourcesSql,
   personalCuratedMemorySelectionSql,
   personalNodeLineageSql
 } from "./personal-derived-selection-sql.js";
@@ -62,14 +81,18 @@ import { createPersonalProjectRuleRepository } from "./personal-project-rule-rep
 import { createCapturedSessionRepository } from "./captured-session-repository.js";
 import {
   getFloatingKinActivity,
+  readFloatingKinPreviewHeader,
+  readFloatingKinProjectedPreview,
   readFloatingKinRawRows,
   readFloatingKinSealedRows
 } from "./floating-kin-repository.js";
 import {
   floatingKinEvidenceBudgetBytes,
   floatingKinEvidenceLimit,
+  floatingKinPreviewTextLimit,
   type FloatingKinEvidence,
-  type FloatingKinEvidenceRequest
+  type FloatingKinEvidenceRequest,
+  type FloatingKinPreview
 } from "@koed-labs/shared";
 import { checkDatabase, createDb } from "./connection.js";
 import {
@@ -88,6 +111,7 @@ import {
   type SemanticBundleSealReason
 } from "./conversation-semantic-projection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
+import { conversationSourceRuntime } from "./conversation-source-runtime.js";
 import { createConversationSourceJournalRepository } from "./conversation-source-journal-repository.js";
 import { createConversationPresentationRepository } from "./conversation-presentation-repository.js";
 import {
@@ -95,7 +119,10 @@ import {
   ownerVisibleApprovalPresentationSql,
   type ConversationPresentationPolicySnapshot
 } from "./conversation-presentation-policy.js";
-import { createHistoricalImportRepository } from "./historical-import-repository.js";
+import {
+  createHistoricalImportRepository,
+  wakeHistoricalImportForSessionProgress
+} from "./historical-import-repository.js";
 import { embeddingTableForDimensions } from "./embedding-coverage.js";
 import { createCollaborationRepository } from "./collaboration-repository.js";
 import { invalidateDerivedMemoryForMemoryEvents } from "./derived-memory-invalidation.js";
@@ -143,6 +170,7 @@ import {
 } from "./presentation.js";
 import {
   isRecord,
+  stringField,
   looksLikeToolPayloadText,
   truncateDisplayText
 } from "./value-helpers.js";
@@ -172,20 +200,13 @@ import type {
 } from "@koed-labs/core";
 import {
   classifyApprovalActivity,
-  combineStorageSanitizationCounts,
   canonicalizePdsJson,
   decideConversationItemPresentation,
   DEFAULT_EMBEDDING_QUERY_INSTRUCTION,
   formatEmbeddingRetrievalQuery,
-  metadataWithStorageSanitization,
   resolveSupportedEmbeddingModelConfig,
   pdsArtifactCompatibilityHash,
   lcmCompactionQueueJobId,
-  RAW_CONVERSATION_LOGICAL_ITEM_MAX_BYTES,
-  RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT,
-  sanitizeForPostgresStorage,
-  decryptEnvelopeToUtf8,
-  type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider,
   type ConversationPresentationDecision,
   type KoedWorkClass
@@ -236,57 +257,6 @@ interface LcmNodeForSummarizationRow {
   summary_structured_schema_version: string | null;
   lcm_algorithm_version: string | null;
 }
-
-type ConversationProjectionRawRow = {
-  projection_source_table?:
-    | "conversation_items"
-    | "conversation_item_observations";
-  id: string;
-  owner_user_id: string | null;
-  visibility: Visibility;
-  session_id: string | null;
-  turn_id: string | null;
-  source_kind: string;
-  source_adapter_version: string;
-  source_transport: string;
-  external_session_id: string | null;
-  external_thread_id: string | null;
-  external_turn_id: string | null;
-  external_item_id: string | null;
-  source_record_type: string;
-  source_event_type: string | null;
-  source_sequence: number | null;
-  event_time: Date | null;
-  observed_at: Date;
-  raw_json: unknown;
-  raw_text: string | null;
-  logical_source_id: string | null;
-  transport_chunk_index: number;
-  transport_chunk_count: number;
-  transport_chunk_text: string | null;
-  transport_chunk_encoding: string | null;
-  source_hash: string;
-  canonical_item_key: string;
-  canonical_source_priority?: number;
-  projection_policy_revision: number | null;
-  idempotency_key: string;
-  projection_work_class:
-    | "live_capture_projection"
-    | "historical_import_backfill";
-  metadata: Record<string, unknown> | null;
-  session_project_id: string | null;
-  session_cwd: string | null;
-  session_metadata: Record<string, unknown> | null;
-  selection_unit_id?: string;
-};
-
-type LogicalConversationProjectionItem = {
-  row: ConversationProjectionRawRow;
-  sourceIds: string[];
-  sourceIdentity: string;
-  sourceHash: string;
-  representativeSourceHash: string;
-};
 
 type ConversationProjectionBoundary = {
   visibility: Visibility;
@@ -447,6 +417,7 @@ const mapLcmGraphEvent = (row: {
 };
 
 const mapLcmGraphThreadRow = (row: {
+  historical_evidence_revision?: number | null;
   project_id: string;
   project_name: string;
   project_path: string | null;
@@ -499,6 +470,9 @@ const mapLcmGraphThreadRow = (row: {
     projectAssignmentSource: row.project_assignment_source,
     capturedProjectProvenance: row.captured_project_provenance ?? {},
     repositoryAssignment: row.repository_assignment,
+    ...(row.historical_evidence_revision != null
+      ? { historicalEvidenceRevision: row.historical_evidence_revision }
+      : {}),
     eventCount: Number(row.event_count),
     invalidatedCount: Number(row.invalidated_count),
     latestAt: row.latest_at.toISOString(),
@@ -515,37 +489,6 @@ const numberField = (
 ): number | null => {
   const field = value[key];
   return typeof field === "number" && Number.isFinite(field) ? field : null;
-};
-
-const stringField = (
-  value: Record<string, unknown>,
-  key: string
-): string | null => {
-  const field = value[key];
-  return typeof field === "string" && field.trim() ? field : null;
-};
-
-const conversationSourceRuntime = (
-  sourceKind: string,
-  metadata?: Record<string, unknown> | null
-): SourceRuntime => {
-  const explicit = metadata ? stringField(metadata, "sourceRuntime") : null;
-  if (
-    explicit === "codex" ||
-    explicit === "codex-cli" ||
-    explicit === "claude-code" ||
-    explicit === "pi"
-  ) {
-    return explicit;
-  }
-  if (
-    sourceKind === "codex-cli" ||
-    sourceKind === "claude-code" ||
-    sourceKind === "pi"
-  ) {
-    return sourceKind;
-  }
-  return "codex";
 };
 
 const stringFromNestedField = (
@@ -1135,6 +1078,7 @@ type ConversationProjectionCandidate = {
   semanticItem: ConversationSemanticProjectionItem | null;
   disposition: ConversationProjectionDisposition;
   selectionUnitId: string;
+  selectionUnitSealParked: boolean;
 };
 
 type ConversationProjectionDisposition =
@@ -1439,6 +1383,7 @@ const classifyConversationItemProjection = (
 };
 
 const conversationItemTurnCompleteSealReason = (row: {
+  source_kind: string;
   source_adapter_version?: string;
   source_transport?: string;
   source_event_type: string | null;
@@ -1462,6 +1407,7 @@ const conversationItemTurnCompleteSealReason = (row: {
     (row.source_adapter_version === "pi-session-v1" &&
       stringField(row.metadata ?? {}, "semanticControl") ===
         "turn_completed") ||
+    isAntigravityTurnCompletion(row) ||
     (row.source_transport === "pds_relay" &&
       ["pds_session_closed", "pds_turn_completed"].includes(
         row.source_event_type ?? ""
@@ -1510,6 +1456,8 @@ const turnCompleteSignalSql = (alias: string): string => `
     (${alias}.source_adapter_version = 'pi-session-v1'
       and coalesce(${alias}.metadata ->> 'semanticControl' = 'turn_completed', false))
     or
+    ${antigravityTurnCompletionSql(alias)}
+    or
     (${alias}.source_transport = 'pds_relay'
       and ${alias}.source_event_type in ('pds_session_closed', 'pds_turn_completed'))
   )`;
@@ -1539,449 +1487,6 @@ const semanticMemoryRebuildDebounceMs = (): number =>
     "SEMANTIC_MEMORY_REBUILD_DEBOUNCE_MS",
     DEFAULT_SEMANTIC_MEMORY_REBUILD_DEBOUNCE_MS
   );
-
-const isTransportChunkRow = (row: {
-  logical_source_id: string | null;
-  transport_chunk_count: number;
-  transport_chunk_text: string | null;
-}): boolean =>
-  Boolean(row.logical_source_id) ||
-  row.transport_chunk_count > 1 ||
-  row.transport_chunk_text !== null;
-
-const encryptedConversationItemSource = (row: {
-  projection_source_table?:
-    | "conversation_items"
-    | "conversation_item_observations";
-  metadata: Record<string, unknown> | null;
-  raw_json: unknown;
-  raw_text?: string | null;
-  transport_chunk_text?: string | null;
-}): {
-  sourceTable: "conversation_items" | "conversation_item_observations";
-  columns: Set<string>;
-} => {
-  const observationColumns =
-    row.metadata?.encryptedConversationItemObservationColumns;
-  const itemColumns = row.metadata?.encryptedConversationItemColumns;
-  const sourceTable = row.projection_source_table ?? "conversation_items";
-  const rawColumns =
-    sourceTable === "conversation_item_observations"
-      ? observationColumns
-      : itemColumns;
-  const values = Array.isArray(rawColumns)
-    ? rawColumns.filter(
-        (column): column is string => typeof column === "string"
-      )
-    : [];
-  if (
-    isRecord(row.raw_json) &&
-    row.raw_json.contentEncrypted === true &&
-    row.raw_json.encryptedSourceTable === sourceTable
-  ) {
-    values.push("raw_json");
-  }
-  if (
-    row.metadata?.contentEncrypted === true &&
-    row.metadata.encryptedSourceTable === sourceTable &&
-    row.metadata.encryptedSourceColumn === "metadata"
-  ) {
-    values.push("metadata");
-  }
-  if (
-    row.raw_text === "[koed encrypted conversation item]" ||
-    row.raw_text === "[koed encrypted conversation item observation]"
-  ) {
-    values.push("raw_text");
-  }
-  if (
-    row.transport_chunk_text === "[koed encrypted conversation item]" ||
-    row.transport_chunk_text ===
-      "[koed encrypted conversation item observation]"
-  ) {
-    values.push("transport_chunk_text");
-  }
-  return { sourceTable, columns: new Set(values) };
-};
-
-const decryptConversationItemColumn = async (
-  pool: pg.Pool,
-  provider: EnvelopeEncryptionProvider | undefined,
-  row: ConversationProjectionRawRow,
-  sourceTable: "conversation_items" | "conversation_item_observations",
-  sourceColumn: "raw_json" | "raw_text" | "transport_chunk_text" | "metadata"
-): Promise<unknown> => {
-  const plaintext = await decryptAuthorizedEncryptedFieldPayload(
-    pool,
-    provider,
-    {
-      ownerUserId: row.owner_user_id,
-      sourceTable,
-      sourceId: row.id,
-      sourceColumn
-    }
-  );
-  if (plaintext === null) {
-    throw new Error(
-      `Encrypted conversation item source is missing ${sourceColumn}`
-    );
-  }
-  return plaintext;
-};
-
-const hydrateConversationProjectionRow = async (
-  pool: pg.Pool,
-  provider: EnvelopeEncryptionProvider | undefined,
-  row: ConversationProjectionRawRow
-): Promise<ConversationProjectionRawRow> => {
-  const encryptedSource = encryptedConversationItemSource(row);
-  const encryptedColumns = encryptedSource.columns;
-  if (encryptedColumns.size === 0) {
-    return row;
-  }
-  if (!provider) {
-    throw new Error(
-      "Envelope encryption provider is required to project encrypted conversation items"
-    );
-  }
-  const rawJson = encryptedColumns.has("raw_json")
-    ? await decryptConversationItemColumn(
-        pool,
-        provider,
-        row,
-        encryptedSource.sourceTable,
-        "raw_json"
-      )
-    : row.raw_json;
-  const rawText = encryptedColumns.has("raw_text")
-    ? await decryptConversationItemColumn(
-        pool,
-        provider,
-        row,
-        encryptedSource.sourceTable,
-        "raw_text"
-      )
-    : row.raw_text;
-  const transportChunkText = encryptedColumns.has("transport_chunk_text")
-    ? await decryptConversationItemColumn(
-        pool,
-        provider,
-        row,
-        encryptedSource.sourceTable,
-        "transport_chunk_text"
-      )
-    : row.transport_chunk_text;
-  const metadata = encryptedColumns.has("metadata")
-    ? await decryptConversationItemColumn(
-        pool,
-        provider,
-        row,
-        encryptedSource.sourceTable,
-        "metadata"
-      )
-    : row.metadata;
-
-  return {
-    ...row,
-    raw_json: rawJson,
-    raw_text: typeof rawText === "string" ? rawText : row.raw_text,
-    metadata: isRecord(metadata) ? metadata : row.metadata,
-    transport_chunk_text:
-      typeof transportChunkText === "string"
-        ? transportChunkText
-        : row.transport_chunk_text
-  };
-};
-
-const decodeTransportChunkEnvelope = (
-  text: string,
-  encoding: string | null
-): {
-  rawJson: unknown;
-  rawText: string | null;
-  metadata?: Record<string, unknown>;
-} => {
-  const parsed = JSON.parse(text) as unknown;
-  if (
-    encoding === "conversation-item-json-v1" ||
-    encoding === "conversation-item-json-v2"
-  ) {
-    if (!isRecord(parsed)) {
-      throw new Error("Invalid conversation item transport chunk envelope");
-    }
-    return {
-      rawJson: parsed.rawJson,
-      rawText: typeof parsed.rawText === "string" ? parsed.rawText : null,
-      ...(encoding === "conversation-item-json-v2" && isRecord(parsed.metadata)
-        ? { metadata: parsed.metadata }
-        : {})
-    };
-  }
-  return { rawJson: parsed, rawText: null };
-};
-
-const decodedConversationMetadata = (
-  metadata: Record<string, unknown> | undefined
-): Record<string, unknown> => {
-  const serverAuthoritative = new Set([
-    "managedConversation",
-    "projectionPolicyKey",
-    "projectionActor",
-    "semanticControl",
-    "canonicalConversationItemKey",
-    "canonicalConversationItemActor",
-    "canonicalConversationItemKind",
-    "canonicalConversationItemContentHash",
-    "canonicalStableItemId",
-    "includeInLcm",
-    "projectId",
-    "storageSanitization",
-    "koedSanitization",
-    "transportChunkGroupId",
-    "sourceItemHash",
-    "sourceChunkIndex",
-    "sourceChunkCount"
-  ]);
-  return Object.fromEntries(
-    Object.entries(metadata ?? {}).filter(
-      ([key]) => !serverAuthoritative.has(key)
-    )
-  );
-};
-
-const loadLogicalConversationProjectionItem = async (
-  pool: pg.Pool,
-  provider: EnvelopeEncryptionProvider | undefined,
-  row: ConversationProjectionRawRow
-): Promise<LogicalConversationProjectionItem> => {
-  if (!isTransportChunkRow(row)) {
-    return {
-      row,
-      sourceIds: [row.id],
-      sourceIdentity:
-        stringField(row.metadata ?? {}, "canonicalConversationItemKey") ??
-        row.canonical_item_key,
-      sourceHash: row.source_hash,
-      representativeSourceHash: row.source_hash
-    };
-  }
-
-  if (!row.logical_source_id) {
-    throw new Error("Transport chunk row is missing logical_source_id");
-  }
-  const transportChunkGroupId = stringField(
-    row.metadata ?? {},
-    "transportChunkGroupId"
-  );
-  if (!transportChunkGroupId) {
-    throw new Error("Transport chunk row is missing its group identity");
-  }
-  if (
-    row.transport_chunk_count < 1 ||
-    row.transport_chunk_count > RAW_CONVERSATION_TRANSPORT_CHUNK_MAX_COUNT
-  ) {
-    throw new Error("Transport chunk count exceeds the server limit");
-  }
-
-  const observationChunks = await pool.query<ConversationProjectionRawRow>(
-    `
-      select
-        'conversation_item_observations'::text as projection_source_table,
-        cio.id, cio.owner_user_id, cio.visibility, cio.session_id,
-        ci.turn_id, cio.source_kind, cio.source_adapter_version,
-        cio.source_transport, cio.external_session_id, cio.external_thread_id,
-        cio.external_turn_id, cio.external_item_id, cio.source_record_type,
-        cio.source_event_type, cio.source_sequence,
-        cio.event_time, cio.raw_json, cio.raw_text, ci.logical_source_id,
-        cio.transport_chunk_index, cio.transport_chunk_count,
-        cio.transport_chunk_text, cio.transport_chunk_encoding,
-        cio.source_hash, ci.canonical_item_key, ci.canonical_source_priority,
-        ci.projection_policy_revision, ci.projection_work_class,
-        cio.source_idempotency_key as idempotency_key,
-        cio.metadata, cio.observed_at,
-        coalesce(
-          s.project_override_id,
-          s.automatic_project_id,
-          s.metadata ->> 'projectId',
-          s.cwd
-        ) as session_project_id,
-        s.cwd as session_cwd,
-        s.metadata as session_metadata
-      from conversation_item_observations cio
-      join conversation_items ci on ci.id = cio.conversation_item_id
-      left join sessions s on s.id = cio.session_id
-      where cio.conversation_item_id = $1
-        and cio.owner_user_id = $2
-        and cio.visibility = $3::visibility_scope
-        and cio.ingestion_status = 'persisted'
-        and cio.transport_chunk_count is not null
-        and cio.transport_chunk_count = $4
-        and cio.source_kind = $5
-        and cio.source_adapter_version = $6
-        and cio.source_transport = $7
-        and cio.metadata ->> 'transportChunkGroupId' = $8
-        and cio.transport_chunk_encoding = $9
-      order by cio.transport_chunk_index asc, cio.id asc
-    `,
-    [
-      row.id,
-      row.owner_user_id,
-      row.visibility,
-      row.transport_chunk_count,
-      row.source_kind,
-      row.source_adapter_version,
-      row.source_transport,
-      transportChunkGroupId,
-      row.transport_chunk_encoding
-    ]
-  );
-  const expectedCount = row.transport_chunk_count;
-  const usesObservationChunks =
-    expectedCount > 1 && observationChunks.rows.length === expectedCount;
-  const parentChunks = usesObservationChunks
-    ? null
-    : await pool.query<ConversationProjectionRawRow>(
-        `
-      select
-        'conversation_items'::text as projection_source_table,
-        ci.id, ci.owner_user_id, ci.visibility, ci.session_id,
-        ci.turn_id, ci.source_kind, ci.source_adapter_version,
-        ci.source_transport, ci.external_session_id, ci.external_thread_id,
-        ci.external_turn_id, ci.external_item_id, ci.source_record_type,
-        ci.source_event_type, ci.source_sequence,
-        ci.event_time, ci.raw_json, ci.raw_text, ci.logical_source_id,
-        ci.transport_chunk_index, ci.transport_chunk_count,
-        ci.transport_chunk_text, ci.transport_chunk_encoding,
-        ci.source_hash, ci.canonical_item_key, ci.canonical_source_priority,
-        ci.projection_policy_revision, ci.idempotency_key,
-        ci.projection_work_class, ci.metadata, ci.observed_at,
-        coalesce(
-          s.project_override_id,
-          s.automatic_project_id,
-          s.metadata ->> 'projectId',
-          s.cwd
-        ) as session_project_id,
-        s.cwd as session_cwd,
-        s.metadata as session_metadata
-      from conversation_items ci
-      left join sessions s on s.id = ci.session_id
-      where ci.logical_source_id = $1
-        and ci.visibility = $2::visibility_scope
-        and ci.owner_user_id = $3
-        and (
-          ($4::text is not null and ci.metadata ->> 'transportChunkGroupId' = $4)
-          or ($4::text is null and not (ci.metadata ? 'transportChunkGroupId'))
-        )
-        and ci.memory_excluded_at is null
-      order by ci.transport_chunk_index asc, ci.id asc
-    `,
-        [
-          row.logical_source_id,
-          row.visibility,
-          row.owner_user_id,
-          stringField(row.metadata ?? {}, "transportChunkGroupId")
-        ]
-      );
-  const chunkRows = usesObservationChunks
-    ? observationChunks.rows
-    : (parentChunks?.rows ?? []);
-
-  const hydratedChunks = await Promise.all(
-    chunkRows.map((chunk) =>
-      hydrateConversationProjectionRow(pool, provider, chunk)
-    )
-  );
-  if (hydratedChunks.length !== expectedCount) {
-    throw new Error(
-      `Incomplete transport chunk group: expected ${expectedCount}, found ${hydratedChunks.length}`
-    );
-  }
-  const logicalItemBytes = hydratedChunks.reduce(
-    (total, chunk) =>
-      total + Buffer.byteLength(chunk.transport_chunk_text ?? "", "utf8"),
-    0
-  );
-  if (logicalItemBytes > RAW_CONVERSATION_LOGICAL_ITEM_MAX_BYTES) {
-    throw new Error("Transport chunk group exceeds the logical item limit");
-  }
-
-  const seen = new Set<number>();
-  for (const chunk of hydratedChunks) {
-    if (chunk.transport_chunk_count !== expectedCount) {
-      throw new Error("Transport chunk count mismatch");
-    }
-    if (
-      chunk.transport_chunk_index < 0 ||
-      chunk.transport_chunk_index >= expectedCount
-    ) {
-      throw new Error("Transport chunk index out of range");
-    }
-    if (seen.has(chunk.transport_chunk_index)) {
-      throw new Error("Duplicate transport chunk index");
-    }
-    if (typeof chunk.transport_chunk_text !== "string") {
-      throw new Error("Transport chunk text is missing");
-    }
-    seen.add(chunk.transport_chunk_index);
-  }
-  for (let index = 0; index < expectedCount; index += 1) {
-    if (!seen.has(index)) {
-      throw new Error(`Missing transport chunk index ${index}`);
-    }
-  }
-
-  const sorted = [...hydratedChunks].sort(
-    (a, b) => a.transport_chunk_index - b.transport_chunk_index
-  );
-  const encoding = sorted[0]?.transport_chunk_encoding ?? null;
-  const envelope = sorted
-    .map((chunk) => chunk.transport_chunk_text ?? "")
-    .join("");
-  const decoded = decodeTransportChunkEnvelope(envelope, encoding);
-  const decodedRawJson = sanitizeForPostgresStorage(decoded.rawJson);
-  const decodedRawText = sanitizeForPostgresStorage(decoded.rawText);
-  const decodedMetadata = metadataWithStorageSanitization(
-    {
-      ...(row.metadata ?? {}),
-      ...decodedConversationMetadata(decoded.metadata)
-    },
-    combineStorageSanitizationCounts(decodedRawJson, decodedRawText)
-  );
-  const representative =
-    sorted.find((chunk) => chunk.transport_chunk_index === 0) ?? row;
-  const representativeSourceHash = representative.source_hash;
-  const sourceItemHash =
-    stringField(representative.metadata ?? {}, "sourceItemHash") ??
-    row.logical_source_id;
-
-  return {
-    row: {
-      ...representative,
-      ...(usesObservationChunks
-        ? {
-            id: row.id,
-            canonical_item_key: row.canonical_item_key,
-            canonical_source_priority: row.canonical_source_priority,
-            idempotency_key: row.idempotency_key,
-            logical_source_id: row.logical_source_id,
-            turn_id: row.turn_id
-          }
-        : {}),
-      raw_json: decodedRawJson.value,
-      raw_text: decodedRawText.value as string | null,
-      metadata: decodedMetadata,
-      source_hash: sourceItemHash
-    },
-    sourceIds: usesObservationChunks
-      ? [row.id]
-      : sorted.map((chunk) => chunk.id),
-    sourceIdentity: usesObservationChunks
-      ? row.canonical_item_key
-      : row.logical_source_id,
-    sourceHash: sourceItemHash,
-    representativeSourceHash
-  };
-};
 
 const conversationProjectionBoundary = (
   row: ConversationProjectionRawRow
@@ -2322,6 +1827,17 @@ const ENCRYPTED_MEMORY_NODE_TEXT = "[koed encrypted memory node]";
 const ENCRYPTED_MEMORY_EVENT_TEXT = "[koed encrypted memory event]";
 const ENCRYPTED_EMBEDDING_SOURCE_TEXT = "[koed encrypted embedding source]";
 
+// Test the stored fields before joining them. Captured code can quote either
+// placeholder inside an otherwise ordinary summary.
+const nodeEmbeddingTextSql = `
+  ('${ENCRYPTED_MEMORY_NODE_TEXT}' in (mn.summary_text, mn.body_text)) is true as encrypted_node_text,
+  case
+    when mn.body_text is null or btrim(mn.body_text) = ''
+      or btrim(mn.body_text) = btrim(mn.summary_text)
+    then btrim(mn.summary_text)
+    else btrim(mn.summary_text || ' ' || mn.body_text)
+  end as text`;
+
 const encryptedDisplayPayloadMarker = (
   sourceTable: "messages" | "tool_events"
 ): Record<string, unknown> => ({
@@ -2476,6 +1992,7 @@ const floatingKinTranscriptText = (
 
 type FloatingKinRawRow = ConversationProjectionRawRow & {
   turn_closed: boolean;
+  observed_at: Date;
   has_sealed_projection: boolean;
   evidence_turn: string;
   evidence_project: string;
@@ -2488,6 +2005,13 @@ type FloatingKinSealedRow = {
   matching_raw_count: number;
 };
 const floatingKinEvidenceTextLimit = 8192;
+type FloatingKinPreviewSide = "request" | "reply";
+const boundedFloatingKinPreviewText = (text: string | null) =>
+  text
+    ?.trim()
+    .slice(0, floatingKinPreviewTextLimit)
+    .replace(/[\uD800-\uDBFF]$/, "")
+    .trimEnd() || null;
 const isOversizedClaudeInitiatingBlock = (
   row: FloatingKinRawRow,
   actor: MemoryActor | null,
@@ -2705,101 +2229,6 @@ const memoryEventLcmContent = (
   return typeof payload.content === "string" && payload.content.trim()
     ? payload.content
     : null;
-};
-
-type EncryptedFieldPayloadLookupRow = {
-  plaintext_content_type: string;
-  envelope_version: number;
-  provider_mode: EncryptedPayloadEnvelope["providerMode"];
-  key_id: string;
-  key_version: number;
-  scope: EncryptedPayloadEnvelope["scope"];
-  provenance: EncryptedPayloadEnvelope["provenance"];
-  algorithm: EncryptedPayloadEnvelope["algorithm"];
-  ciphertext: string;
-  nonce: string;
-  tag: string;
-  wrapped_dek: EncryptedPayloadEnvelope["wrappedDek"];
-  ciphertext_location: string;
-  aad: EncryptedPayloadEnvelope["aad"];
-  envelope_created_at: Date;
-  envelope_reencrypted_at: Date | null;
-};
-
-const encryptedEnvelopeFromLookupRow = (
-  row: EncryptedFieldPayloadLookupRow
-): EncryptedPayloadEnvelope => ({
-  version: row.envelope_version as EncryptedPayloadEnvelope["version"],
-  providerMode: row.provider_mode,
-  keyId: row.key_id,
-  keyVersion: row.key_version,
-  scope: row.scope,
-  provenance: row.provenance,
-  algorithm: row.algorithm,
-  ciphertext: row.ciphertext,
-  nonce: row.nonce,
-  tag: row.tag,
-  wrappedDek: row.wrapped_dek,
-  ciphertextLocation: row.ciphertext_location,
-  aad: row.aad,
-  createdAt: row.envelope_created_at.toISOString(),
-  reencryptedAt: row.envelope_reencrypted_at?.toISOString() ?? null
-});
-
-const decryptAuthorizedEncryptedFieldPayload = async (
-  pool: pg.Pool | pg.PoolClient,
-  provider: EnvelopeEncryptionProvider | undefined,
-  input: {
-    ownerUserId: string | null;
-    sourceTable: string;
-    sourceId: string;
-    sourceColumn: string;
-  }
-): Promise<unknown | null> => {
-  if (!provider || !input.ownerUserId) {
-    return null;
-  }
-  const encrypted = await pool.query<EncryptedFieldPayloadLookupRow>(
-    `
-      select
-        plaintext_content_type,
-        envelope_version,
-        provider_mode,
-        key_id,
-        key_version,
-        scope,
-        provenance,
-        algorithm,
-        ciphertext,
-        nonce,
-        tag,
-        wrapped_dek,
-        ciphertext_location,
-        aad,
-        envelope_created_at,
-        envelope_reencrypted_at
-      from encrypted_field_payloads
-      where owner_user_id = $1
-        and source_table = $2
-        and source_id = $3
-        and source_column = $4
-        and invalidated_at is null
-      limit 1
-    `,
-    [input.ownerUserId, input.sourceTable, input.sourceId, input.sourceColumn]
-  );
-  const row = encrypted.rows[0];
-  if (!row) {
-    return null;
-  }
-  const plaintext = await decryptEnvelopeToUtf8(
-    provider,
-    encryptedEnvelopeFromLookupRow(row)
-  );
-  if (row.plaintext_content_type === "application/json") {
-    return JSON.parse(plaintext) as unknown;
-  }
-  return plaintext;
 };
 
 type HydratableMemoryNodeRow = {
@@ -3170,7 +2599,7 @@ const normalizeSessionTitle = (value: unknown): string | null => {
   return normalized ? normalized.slice(0, 120) : null;
 };
 
-const deriveProvisionalSessionTitle = (
+export const deriveProvisionalSessionTitle = (
   actor: MemoryActor,
   content: string,
   metadata: Record<string, unknown> | undefined
@@ -3178,7 +2607,10 @@ const deriveProvisionalSessionTitle = (
   if (actor !== "user") {
     return null;
   }
-  const presented = presentMemoryText(content, {
+  // Strip AI Client context before presentation shortens the text, so a long
+  // injected block can't crowd out the User's words. Keep line breaks: the
+  // Codex request parser looks for its "My request for Codex:" heading line.
+  const presented = presentMemoryText(stripHarnessBlocks(content), {
     project_name: getStringField(metadata ?? {}, "projectName"),
     project_path: getStringField(metadata ?? {}, "projectPath")
   });
@@ -3189,11 +2621,7 @@ const deriveProvisionalSessionTitle = (
   ) {
     return null;
   }
-  const cleaned = presented
-    .replace(
-      /<environment_context\b[^>]*>[\s\S]*?<\/environment_context>/gi,
-      " "
-    )
+  const cleaned = stripHarnessMarkup(presented)
     .replace(/<image\b[\s\S]*?<\/image>/gi, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
@@ -3778,6 +3206,7 @@ const rebuiltSemanticMemoryEventsFromSources = async (
           projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
           rebuiltFromMemoryEventId: input.memoryEventId,
           unitType,
+          sourceIdentities: chunk.sourceIdentities,
           sourceHashes: chunk.sourceHashes,
           content: chunk.content,
           embeddingContent,
@@ -4425,12 +3854,14 @@ export const createMemorySourceRepository = (
   });
   const readFloatingKinRawEvidence = async (
     actor: ActorContext,
-    sessionId: string
+    sessionId: string,
+    previewRoles?: Map<string, FloatingKinPreviewSide>
   ): Promise<FloatingKinEvidence | null> => {
     const { rows } = await readFloatingKinRawRows<FloatingKinRawRow>(
       pool,
       actor,
-      sessionId
+      sessionId,
+      { preview: Boolean(previewRoles) }
     );
     const head = rows[0];
     if (!head || head.turn_closed) return null;
@@ -4442,6 +3873,7 @@ export const createMemorySourceRepository = (
     let sequence = Infinity;
     let truncated = false;
     let initiating: FloatingKinRawRow | undefined;
+    const recentSince = Date.now() - 30 * 60 * 1000;
     try {
       for (const candidate of rows.slice(0, floatingKinEvidenceLimit)) {
         if (
@@ -4455,6 +3887,7 @@ export const createMemorySourceRepository = (
           !sameFloatingKinTurn(head, candidate) ||
           candidate.turn_closed ||
           !candidate.event_time ||
+          (previewRoles && candidate.observed_at.getTime() <= recentSince) ||
           candidate.source_sequence === null ||
           candidate.source_sequence >= sequence
         )
@@ -4466,7 +3899,13 @@ export const createMemorySourceRepository = (
         if (isOversizedClaudeInitiatingBlock(row, actorType, content))
           return gap;
         truncated ||= content.length > floatingKinEvidenceTextLimit;
-        items.push(rawEvidenceItem(row, content));
+        // A sealed source may establish the boundary, but only Projection supplies its preview.
+        if (!previewRoles || !candidate.has_sealed_projection) {
+          items.push(rawEvidenceItem(row, content));
+          if (actorType === "user") previewRoles?.set(row.id, "request");
+          else if (actorType === "agent" || actorType === "assistant")
+            previewRoles?.set(row.id, "reply");
+        }
         if (actorType === "user") {
           if (row.source_kind !== "claude-code")
             return { items: items.reverse(), truncated };
@@ -4479,6 +3918,61 @@ export const createMemorySourceRepository = (
     return initiating && completeClaudeInitiatingMessage(hydrated, initiating)
       ? { items: items.reverse(), truncated }
       : gap;
+  };
+  const readFloatingKinPreviewSnippets = async (
+    actor: ActorContext,
+    sessionId: string
+  ) => {
+    const previewRoles = new Map<string, FloatingKinPreviewSide>();
+    const [raw, projected] = await Promise.all([
+      readFloatingKinRawEvidence(actor, sessionId, previewRoles),
+      readFloatingKinProjectedPreview(pool, actor, sessionId)
+    ]);
+    const snippets: Pick<
+      NonNullable<FloatingKinPreview>,
+      FloatingKinPreviewSide
+    > = { request: null, reply: null };
+    const add = (
+      side: FloatingKinPreviewSide,
+      content: string | null,
+      occurredAt: string
+    ) => {
+      const text = boundedFloatingKinPreviewText(content);
+      if (
+        text &&
+        (!snippets[side] || snippets[side].occurredAt <= occurredAt)
+      ) {
+        snippets[side] = { text, occurredAt };
+      }
+    };
+    for (const { id, role, content, event_time } of projected) {
+      const plaintext =
+        content !== ENCRYPTED_MESSAGE_CONTENT
+          ? content
+          : options.envelopeEncryptionProvider
+            ? await decryptAuthorizedEncryptedFieldPayload(
+                pool,
+                options.envelopeEncryptionProvider,
+                {
+                  ownerUserId: actor.userId,
+                  sourceTable: "messages",
+                  sourceId: id,
+                  sourceColumn: "content"
+                }
+              )
+            : null;
+      add(
+        role === "user" ? "request" : "reply",
+        typeof plaintext === "string" ? plaintext : null,
+        event_time.toISOString()
+      );
+    }
+    // Only items returned by the existing unfinished-turn proof can become snippets.
+    for (const item of raw?.items ?? []) {
+      const side = previewRoles.get(item.id);
+      if (side) add(side, item.text, item.occurredAt);
+    }
+    return snippets;
   };
   const floatingKinSealedPayload = async (
     actor: ActorContext,
@@ -4497,14 +3991,14 @@ export const createMemorySourceRepository = (
 
   const revalidateFloatingKinRawEvidence = async (
     actor: ActorContext,
-    input: FloatingKinEvidenceRequest,
+    input: Extract<FloatingKinEvidenceRequest, { action: "conversation" }>,
     ids: string[]
   ): Promise<FloatingKinEvidence["items"]> => {
     const { rows } = await readFloatingKinRawRows<FloatingKinRawRow>(
       pool,
       actor,
       input.sessionId,
-      ids
+      { evidenceIds: ids }
     );
     if (!rows.length) return [];
     const needsSeal = (row: FloatingKinRawRow) =>
@@ -4525,8 +4019,7 @@ export const createMemorySourceRepository = (
             pool,
             actor,
             input.sessionId,
-            undefined,
-            row.id
+            { initiatingFor: row.id }
           );
         const blocks = await Promise.all(candidates.map(readRaw));
         const first = blocks.at(-1)?.row;
@@ -4594,8 +4087,7 @@ export const createMemorySourceRepository = (
               pool,
               actor,
               input.sessionId,
-              undefined,
-              row.id
+              { initiatingFor: row.id }
             );
           const users = await Promise.all(candidates.map(readRaw));
           if (
@@ -4665,6 +4157,7 @@ export const createMemorySourceRepository = (
   ): Promise<T[]> =>
     Promise.all(rows.map((row) => hydrateRepositoryMemoryNodeRow(client, row)));
 
+  const localEmbedding = createLocalEmbeddingStatusRepository();
   const repository: MemorySourceRepository = {
     ...createRepositoryReviewRepository(pool),
     // Drizzle fragments cover table-shaped account, auth session, audit, and settings workflows.
@@ -4695,6 +4188,15 @@ export const createMemorySourceRepository = (
     }),
     ...createCapturedSessionRepository(pool),
     getFloatingKinActivity: (actor) => getFloatingKinActivity(pool, actor),
+    async getFloatingKinPreview(actor, { sessionId }) {
+      const header = await readFloatingKinPreviewHeader(pool, actor, sessionId);
+      if (!header) return null;
+      return {
+        title: boundedFloatingKinPreviewText(header.title),
+        projectName: boundedFloatingKinPreviewText(header.project_name),
+        ...(await readFloatingKinPreviewSnippets(actor, sessionId))
+      };
+    },
     async getFloatingKinEvidence(actor, input) {
       if (input.evidenceIds && input.action === "conversation") {
         const [raw, sealed] = await Promise.all([
@@ -4788,7 +4290,7 @@ export const createMemorySourceRepository = (
     ...createPersonalDeviceSyncRelayRepository(pool),
     ...curatedMemoryRepository,
     ...encryptedPayloadRepository,
-    ...createLocalEmbeddingStatusRepository(),
+    ...localEmbedding,
     ...createMemoryNodeRepository(pool, {
       envelopeEncryptionProvider: options.envelopeEncryptionProvider,
       onSourceLifecycleChanged: async (client, actor) => {
@@ -4811,6 +4313,28 @@ export const createMemorySourceRepository = (
     ...createRecallActivityRepository(pool, {
       envelopeEncryptionProvider: options.envelopeEncryptionProvider
     }),
+    getConversationRecall: (actor, input) =>
+      readConversationRecall(pool, actor, input, {
+        embeddingStatus: localEmbedding.getLocalEmbeddingStatus,
+        envelopeEncryptionProvider: options.envelopeEncryptionProvider,
+        async decryptText(owner, reference) {
+          return decryptAuthorizedEncryptedFieldPayload(
+            pool,
+            reference.sourceTable === "memory_nodes"
+              ? await resolveMemoryNodeEncryptionProvider(reference.sourceId)
+              : options.envelopeEncryptionProvider,
+            { ownerUserId: owner.userId, ...reference }
+          );
+        },
+        async decryptMemoryEventText(owner, memoryEventId) {
+          const payload = await decryptAuthorizedMemoryEventPayload(
+            pool,
+            await resolveMemoryEventEncryptionProvider(memoryEventId),
+            { ownerUserId: owner.userId, memoryEventId }
+          );
+          return payload?.content;
+        }
+      }),
 
     health: () => checkDatabase(pool),
 
@@ -5138,7 +4662,12 @@ export const createMemorySourceRepository = (
           [actor.userId]
         );
       }
-      const rows = await pool.query<ConversationProjectionRawRow>(
+      const rows = await pool.query<
+        ConversationProjectionRawRow & {
+          selection_unit_id: string;
+          selection_unit_seal_parked: boolean;
+        }
+      >(
         `
         with pending_items as (
           select
@@ -5154,7 +4683,7 @@ export const createMemorySourceRepository = (
             ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
             ci.projection_work_class, ci.metadata,
             ci.canonical_source_priority, ci.projection_policy_revision,
-            ci.observed_at,
+            ci.observed_at, ci.agent_seal_waiting_at,
             coalesce(
               s.project_override_id,
               s.automatic_project_id,
@@ -5175,6 +4704,7 @@ export const createMemorySourceRepository = (
               'unknown-project'
             ) as boundary_project,
             coalesce(ci.event_time, ci.observed_at) as boundary_order_at,
+            ci.import_observed_at,
             ${turnCompleteSignalSql("ci")} as is_turn_complete_signal,
             ${turnCompleteSignalSql("ci")} as is_semantic_turn_complete_signal
           from conversation_items ci
@@ -5219,9 +4749,33 @@ export const createMemorySourceRepository = (
             )
             and ci.owner_user_id = $1
             and pds_session_recall_ready(ci.session_id)
+        ), pending_historical_sessions as (
+          select distinct session_id, visibility
+          from pending_items
+          where projection_work_class = 'historical_import_backfill'
+            and session_id is not null
+        ), historical_admissions as (
+          -- The first page still sets priority after Projection processes it.
+          select history.session_id, history.visibility,
+            min(history.import_observed_at) as first_admission_at
+          from pending_historical_sessions pending
+          join conversation_items history
+            on history.session_id = pending.session_id
+            and history.visibility = pending.visibility
+            and history.owner_user_id = $1
+          where history.import_observed_at is not null
+            and history.memory_excluded_at is null
+            and history.personal_deleted_at is null
+          group by history.session_id, history.visibility
         ), ordered_items as (
           select
-            *,
+            pending_items.*,
+            case when projection_work_class = 'historical_import_backfill'
+              then coalesce(historical_admissions.first_admission_at, min(import_observed_at) over (
+                partition by boundary_session, boundary_thread,
+                  boundary_project, projection_work_class
+              ))
+            end as historical_admission_at,
             coalesce(sum(is_turn_complete_signal::integer) over (
               partition by boundary_session, boundary_thread,
                 boundary_project, projection_work_class
@@ -5229,6 +4783,7 @@ export const createMemorySourceRepository = (
               rows between unbounded preceding and 1 preceding
             ), 0) as completed_scope_segment
           from pending_items
+          left join historical_admissions using (session_id, visibility)
         ), scoped_items as (
           select
             *,
@@ -5285,9 +4840,14 @@ export const createMemorySourceRepository = (
             boundary_thread,
             boundary_project,
             projection_work_class,
+            min(historical_admission_at) as historical_admission_at,
             min(boundary_order_at) as oldest_at,
+            min(source_sequence) as first_source_sequence,
             min(id::text) as oldest_id,
             count(*) as row_count,
+            -- An earlier pass left every row waiting for an agent seal, and
+            -- nothing has arrived since.
+            bool_and(agent_seal_waiting_at is not null) as seal_parked,
             sum(
               octet_length(raw_json::text)
               + octet_length(coalesce(raw_text, ''))
@@ -5307,6 +4867,8 @@ export const createMemorySourceRepository = (
           select
             *,
             row_number() over projection_order as unit_number,
+            sum(case when seal_parked then 0 else 1 end)
+              over projection_order as actionable_number,
             sum(row_count) over projection_order as selected_row_count,
             sum(byte_count) over projection_order as selected_byte_count
           from selected_units
@@ -5316,15 +4878,40 @@ export const createMemorySourceRepository = (
                 when 'live_capture_projection' then 0
                 else 1
               end,
+              historical_admission_at asc nulls last,
               oldest_at asc,
+              -- Source positions are local to a transcript scope.
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_session end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_thread end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then boundary_project end asc,
+              case when projection_work_class = 'historical_import_backfill'
+                then first_source_sequence end asc nulls last,
               oldest_id asc
           )
+        ), first_actionable_unit as materialized (
+          select * from ranked_units
+          where not seal_parked and actionable_number = 1
         ), admitted_units as (
           -- Units are atomic, so the oldest unit is admitted alone even when it
-          -- exceeds the caps; otherwise it would block every later unit.
+          -- exceeds the caps; otherwise it would block every later unit. A
+          -- unit still waiting for an agent seal makes no progress, so the
+          -- first unit that can progress is admitted on the same terms. Bring
+          -- along earlier waiting units in its scope so a new prompt can seal
+          -- them before it is marked projected.
           select *
           from ranked_units
           where unit_number = 1
+            or exists (
+              select 1 from first_actionable_unit first
+              where ranked_units.unit_number <= first.unit_number
+                and ranked_units.boundary_session = first.boundary_session
+                and ranked_units.boundary_thread = first.boundary_thread
+                and ranked_units.boundary_project = first.boundary_project
+                and ranked_units.projection_work_class = first.projection_work_class
+            )
             or (
               (
                 ($5::text = 'historical_import_backfill' and selected_row_count <= $2)
@@ -5348,7 +4935,8 @@ export const createMemorySourceRepository = (
           pi.projection_work_class, pi.metadata, pi.observed_at,
           pi.canonical_source_priority, pi.projection_policy_revision,
           pi.session_project_id, pi.session_cwd, pi.session_metadata,
-          au.oldest_id as selection_unit_id
+          au.oldest_id as selection_unit_id,
+          au.seal_parked as selection_unit_seal_parked
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -5661,7 +5249,8 @@ export const createMemorySourceRepository = (
               semanticUnitType,
               semanticItem,
               disposition,
-              selectionUnitId: sourceRow.selection_unit_id ?? sourceRow.id
+              selectionUnitId: sourceRow.selection_unit_id,
+              selectionUnitSealParked: sourceRow.selection_unit_seal_parked
             });
           } catch (error) {
             if (presentationOnly) throw error;
@@ -5754,6 +5343,7 @@ export const createMemorySourceRepository = (
                 JSON.stringify({
                   projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
                   unitType,
+                  sourceIdentities: chunk.sourceIdentities,
                   sourceHashes: chunk.sourceHashes,
                   content: chunk.content,
                   embeddingContent,
@@ -5986,17 +5576,27 @@ export const createMemorySourceRepository = (
 
         const waitingForAgentSealSourceIds = new Set<string>();
         let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
 
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
+            firstActionableUnitId === undefined &&
             deadlineAt &&
             Date.now() >= deadlineAt
           ) {
             break;
           }
           activeSelectionUnitId = candidate.selectionUnitId;
+          if (activeSelectionUnitId === firstActionableUnitId)
+            firstActionableUnitId = undefined;
           const {
             logicalItem,
             row,
@@ -6734,19 +6334,32 @@ export const createMemorySourceRepository = (
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
         if (!presentationOnly) {
-          // Record this pass's outcome for live-pressure accounting: only
-          // rows Projection actually left waiting for a seal are marked.
-          await pool.query(
+          const staleMs = projectionAgentTurnStaleMs();
+          for (const bundle of pendingAgentBundles.values()) {
+            const lastActivity = pendingAgentLatestActivityTime(bundle);
+            if (lastActivity)
+              result.nextAgentSealAtMs = Math.min(
+                result.nextAgentSealAtMs ?? Infinity,
+                lastActivity.getTime() + staleMs
+              );
+          }
+          // Count only rows whose waiting mark was set by this pass.
+          const marks = await pool.query<{ newly_waiting: number }>(
             `
-            update conversation_items
-            set agent_seal_waiting_at = case
-              when id = any($1::uuid[])
-                then coalesce(agent_seal_waiting_at, now())
-              else null
-            end
-            where id = any($2::uuid[])
-              and projection_status = 'pending'
-              and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+            with updated as (
+              update conversation_items
+              set agent_seal_waiting_at = case
+                when id = any($1::uuid[]) then now()
+                else null
+              end
+              where id = any($2::uuid[])
+                and projection_status = 'pending'
+                and (agent_seal_waiting_at is null) = (id = any($1::uuid[]))
+              returning agent_seal_waiting_at
+            )
+            select count(*) filter (where agent_seal_waiting_at is not null)::int
+              as newly_waiting
+            from updated
           `,
             [
               waitingSourceIds,
@@ -6756,6 +6369,10 @@ export const createMemorySourceRepository = (
               ])
             ]
           );
+          if (workClass === "historical_import_backfill") {
+            result.rawItemsNewlyWaitingForAgentSeal =
+              marks.rows[0]?.newly_waiting ?? 0;
+          }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{
           revision: string;
@@ -8734,8 +8351,23 @@ export const createMemorySourceRepository = (
         )
         select ranked_threads.*, replica_origins.origin_device_id,
           local_memory.logical_memory_id,
+          committed_history.historical_evidence_revision,
           coalesce(source_bindings.source_references, '[]'::jsonb) as source_references
         from ranked_threads
+        left join lateral (
+          select max(cursor.source_line) as historical_evidence_revision
+          from conversation_source_artifacts artifact
+          join historical_import_sources history on history.artifact_id = artifact.id
+            and history.owner_user_id = artifact.owner_user_id
+            and history.ai_client = 'claude' and history.raw_ingested_record_count > 0
+          join conversation_source_consumer_cursors cursor on cursor.artifact_id = artifact.id
+            and cursor.consumer_kind = 'canonical_historical'
+          where $11::boolean and ranked_threads.source_ai_client = 'claude-code'
+            and artifact.owner_user_id = $1 and artifact.session_id = ranked_threads.session_id
+            and artifact.source_kind = 'claude-code' and artifact.source_component_role = 'primary'
+            and artifact.source_component_id = 'main' and artifact.prior_generation_closure is null
+            and artifact.replica_role = 'origin_local' and artifact.lifecycle in ('active', 'finalizing', 'finalized')
+        ) committed_history on true
         left join lateral (
           select jsonb_agg(jsonb_build_object(
             'sessionId', binding.id, 'logicalSessionId', binding.logical_session_id,
@@ -8805,6 +8437,9 @@ export const createMemorySourceRepository = (
           projectAssignmentSource: thread.projectAssignmentSource,
           capturedProjectProvenance: thread.capturedProjectProvenance,
           repositoryAssignment: thread.repositoryAssignment,
+          ...(thread.historicalEvidenceRevision !== undefined
+            ? { historicalEvidenceRevision: thread.historicalEvidenceRevision }
+            : {}),
           eventCount: thread.eventCount,
           invalidatedCount: thread.invalidatedCount,
           latestAt: thread.latestAt,
@@ -9016,6 +8651,7 @@ export const createMemorySourceRepository = (
         visibility: Visibility;
         source_hash: string | null;
         source_revision: Date | null;
+        encrypted_node_text: boolean;
         text: string | null;
         summary_structured_json: unknown;
         summary_model: string | null;
@@ -9041,13 +8677,7 @@ export const createMemorySourceRepository = (
             mn.work_class,
             null::text as reconciliation_job_id,
             null::timestamptz as source_event_time,
-            case
-              when mn.body_text is null
-                or btrim(mn.body_text) = ''
-                or btrim(mn.body_text) = btrim(mn.summary_text)
-              then btrim(mn.summary_text)
-              else btrim(mn.summary_text || ' ' || mn.body_text)
-            end as text,
+            ${nodeEmbeddingTextSql},
             mn.created_at
           from memory_nodes mn
           where mn.invalidated_at is null and mn.personal_deleted_at is null
@@ -9071,6 +8701,7 @@ export const createMemorySourceRepository = (
               then 'projection-embed-' || me.id::text
               else null end as reconciliation_job_id,
             processing.source_event_time,
+            false as encrypted_node_text,
             case
               when me.include_in_embedding = false
                 then ''
@@ -9107,6 +8738,7 @@ export const createMemorySourceRepository = (
             'normal_embedding_lcm'::text as work_class,
             null::text as reconciliation_job_id,
             cma.observed_at as source_event_time,
+            false as encrypted_node_text,
             btrim(concat_ws(E'\n',
               cma.assertion_text,
               case when cmt.title is not null then 'Topic: ' || cmt.title end,
@@ -9122,7 +8754,7 @@ export const createMemorySourceRepository = (
             and ${activeCuratedMemoryEvidencePredicate("cma")}
         )
         select source_type, source_id, owner_user_id, visibility, source_hash,
-          source_revision, text, summary_structured_json, summary_model, work_class,
+          source_revision, encrypted_node_text, text, summary_structured_json, summary_model, work_class,
           reconciliation_job_id
         from sources s
         where (
@@ -9311,10 +8943,7 @@ export const createMemorySourceRepository = (
               : null;
           }
           if (row.source_type === "memory_node") {
-            if (
-              row.text !== ENCRYPTED_MEMORY_NODE_TEXT &&
-              !row.text?.includes(ENCRYPTED_MEMORY_NODE_TEXT)
-            ) {
+            if (!row.encrypted_node_text) {
               if (
                 row.summary_model !== null &&
                 !isAnchorAwareLcmSummary(row.summary_structured_json)
@@ -9441,6 +9070,7 @@ export const createMemorySourceRepository = (
         visibility: Visibility;
         source_hash: string | null;
         source_revision: Date | null;
+        encrypted_node_text: boolean;
         text: string | null;
         summary_structured_json: unknown;
         summary_model: string | null;
@@ -9461,13 +9091,7 @@ export const createMemorySourceRepository = (
             mn.updated_at as source_revision,
             mn.summary_structured_json,
             mn.summary_model,
-            case
-              when mn.body_text is null
-                or btrim(mn.body_text) = ''
-                or btrim(mn.body_text) = btrim(mn.summary_text)
-              then btrim(mn.summary_text)
-              else btrim(mn.summary_text || ' ' || mn.body_text)
-            end as text
+            ${nodeEmbeddingTextSql}
           from memory_nodes mn
           where mn.invalidated_at is null and mn.personal_deleted_at is null
 
@@ -9482,6 +9106,7 @@ export const createMemorySourceRepository = (
             me.updated_at as source_revision,
             null::jsonb as summary_structured_json,
             null::text as summary_model,
+            false as encrypted_node_text,
             case
               when me.include_in_embedding = false
                 then ''
@@ -9510,6 +9135,7 @@ export const createMemorySourceRepository = (
             greatest(cma.updated_at, coalesce(cmt.updated_at, cma.updated_at)) as source_revision,
             null::jsonb as summary_structured_json,
             null::text as summary_model,
+            false as encrypted_node_text,
             btrim(concat_ws(E'\n',
               cma.assertion_text,
               case when cmt.title is not null then 'Topic: ' || cmt.title end,
@@ -9524,7 +9150,7 @@ export const createMemorySourceRepository = (
             and ${activeCuratedMemoryEvidencePredicate("cma")}
         )
         select source_type, source_id, owner_user_id, visibility, source_hash,
-          source_revision, text, summary_structured_json, summary_model
+          source_revision, encrypted_node_text, text, summary_structured_json, summary_model
         from sources
         where source_type = $1
           and source_id = $2
@@ -9619,9 +9245,7 @@ export const createMemorySourceRepository = (
         }
       }
       const row =
-        rawRow?.source_type === "memory_node" &&
-        (rawRow.text === ENCRYPTED_MEMORY_NODE_TEXT ||
-          rawRow.text?.includes(ENCRYPTED_MEMORY_NODE_TEXT))
+        rawRow?.source_type === "memory_node" && rawRow.encrypted_node_text
           ? {
               ...rawRow,
               text: await (async () => {
@@ -10869,6 +10493,17 @@ export const createMemorySourceRepository = (
           }
         }
 
+        if (
+          hydratedCurrentNode.visibility === "personal" &&
+          hydratedCurrentNode.owner_user_id &&
+          hydratedCurrentNode.session_id
+        ) {
+          await wakeHistoricalImportForSessionProgress(
+            client,
+            hydratedCurrentNode.owner_user_id,
+            { sessionId: hydratedCurrentNode.session_id }
+          );
+        }
         await client.query("commit");
       } catch (error) {
         await client.query("rollback");
@@ -11318,6 +10953,16 @@ export const createMemorySourceRepository = (
           await client.query(
             "select pg_notify('koed_pds_local_sync','embedding_ready')"
           );
+          if (
+            input.source.visibility === "personal" &&
+            input.source.ownerUserId
+          ) {
+            await wakeHistoricalImportForSessionProgress(
+              client,
+              input.source.ownerUserId,
+              { memoryEventId: input.source.sourceId }
+            );
+          }
         }
         await client.query("commit");
         return { ids, inserted: true };
@@ -11938,13 +11583,6 @@ export const createMemorySourceRepository = (
         temporalFilter
       });
 
-      type RetrievalStageName =
-        | "rollup_search"
-        | "scoped_leaf_search"
-        | "leaf_search"
-        | "curated_memory_search"
-        | "fresh_pending_search"
-        | "raw_fallback_search";
       type VectorRow = {
         id: string;
         embedding_id: string | null;
@@ -11965,6 +11603,7 @@ export const createMemorySourceRepository = (
           projectPath?: string | null;
         }> | null;
         visibility: Visibility;
+        encrypted_text_source: "embedding" | "node" | null;
         summary_text: string;
         summary_structured_json: unknown;
         lexical_anchors: string[] | null;
@@ -12222,10 +11861,7 @@ export const createMemorySourceRepository = (
               };
             }
             let hydrated = row;
-            if (
-              row.summary_text === ENCRYPTED_EMBEDDING_SOURCE_TEXT ||
-              row.summary_text.includes(ENCRYPTED_EMBEDDING_SOURCE_TEXT)
-            ) {
+            if (row.encrypted_text_source === "embedding") {
               if (!row.embedding_id) {
                 throw new Error(
                   "Encrypted embedding source text is missing its embedding id"
@@ -12258,11 +11894,7 @@ export const createMemorySourceRepository = (
                 summary_text: sourceText
               };
             }
-            if (
-              hydrated.source_type === "memory_node" &&
-              (hydrated.summary_text === ENCRYPTED_MEMORY_NODE_TEXT ||
-                hydrated.summary_text.includes(ENCRYPTED_MEMORY_NODE_TEXT))
-            ) {
+            if (row.encrypted_text_source === "node") {
               if (!options.envelopeEncryptionProvider) {
                 throw new Error(
                   "Envelope encryption provider is required to search encrypted Memory Nodes"
@@ -12364,13 +11996,13 @@ export const createMemorySourceRepository = (
               if (pools.current > 0) searchPasses = 2;
               databaseReads += 1;
               // Admit summary generations, then retain their chunks as citations.
-              const summaryStage =
-                stage === "rollup_search" ||
-                stage === "leaf_search" ||
-                stage === "scoped_leaf_search";
+              const candidates = personalSearchCandidatesSql(
+                searchDomain,
+                stage
+              );
               const vectorResult = await pool.query<VectorRow>(
                 `
-              with candidates as (
+              with ${candidates.ctes} candidates as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12383,26 +12015,16 @@ export const createMemorySourceRepository = (
                   coalesce(me.memory_node_id, me.memory_event_id, me.message_id, me.curated_memory_assertion_id) as source_id,
                   me.owner_user_id,
                   $8::text as retrieval_stage,
-                  coalesce(
-                    (
-                      select array_agg(parent.parent_memory_node_id::text order by parent.parent_memory_node_id::text)
-                      from memory_node_children parent
-                      join memory_nodes parent_node
-                        on parent_node.id = parent.parent_memory_node_id
-                        and parent_node.invalidated_at is null
-                        and parent_node.personal_deleted_at is null
-                      where parent.child_memory_node_id = me.memory_node_id
-                        and parent_node.visibility = 'personal'
-                        and parent_node.owner_user_id = $1
-                        and ${personalMemoryNodeSelectionSql("parent_node.id", "$14", "$9", "$10")}
-                    ),
-                    array[]::text[]
-                  ) as parent_node_ids,
+                  ${candidates.parentNodeIds} as parent_node_ids,
                   false as has_out_of_window_sources,
                   null::json as filtered_source_items,
                   me.visibility,
                   mn.summary_structured_json,
                   null::text[] as lexical_anchors,
+                  case
+                    when mn.summary_text = '${ENCRYPTED_MEMORY_NODE_TEXT}' then 'node'
+                    when mn.summary_text is null and me.source_text = '${ENCRYPTED_EMBEDDING_SOURCE_TEXT}' then 'embedding'
+                  end as encrypted_text_source,
                   case
                     when me.memory_node_id is not null
                     then coalesce(mn.summary_text, me.source_text, '')
@@ -12458,8 +12080,8 @@ export const createMemorySourceRepository = (
                     case when me.memory_node_id is not null then 1 else coalesce(me.source_chunk_count, 1) end,
                     case when me.memory_node_id is not null then mn.summary_embedding_revision else null end
                   ) as candidate_key,
-                  repo_context.contexts as repository_contexts
-                from memory_embeddings me
+                  ${candidates.repositoryContexts} as repository_contexts
+                from ${candidates.from}
                 join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
                 left join memory_events ev on ev.id = me.memory_event_id and ev.invalidated_at is null and ev.include_in_embedding = true
@@ -12469,7 +12091,7 @@ export const createMemorySourceRepository = (
                  and cma.status = 'current'
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
-                ${searchDomain === "global" ? globalRepositoryContextJoinSql("$9", "$10") : "left join lateral (select null::jsonb as contexts) repo_context on true"}
+                ${candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id
                 left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id
@@ -12488,23 +12110,6 @@ export const createMemorySourceRepository = (
                       where approval_item.owner_user_id=msg.owner_user_id
                         and msg.idempotency_key='message:' || coalesce(approval_item.metadata ->> 'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
                         and ${approvalConversationItemSql("approval_item")}
-                    )
-                  )
-                  and not (
-                    me.memory_node_id is not null
-                    and exists (
-                      select 1 from memory_node_sources approval_node_source
-                      left join memory_events approval_event on approval_event.id=approval_node_source.memory_event_id
-                      left join messages approval_message on approval_message.id=approval_node_source.message_id
-                      where approval_node_source.memory_node_id=me.memory_node_id
-                        and (
-                          not (${semanticMemoryEventEligibleSql("approval_event")})
-                          or exists (
-                            select 1 from conversation_items approval_item
-                            where approval_message.idempotency_key='message:' || coalesce(approval_item.metadata ->> 'canonicalConversationItemKey',approval_item.canonical_item_key,approval_item.logical_source_id,approval_item.id::text)
-                              and ${approvalConversationItemSql("approval_item")}
-                          )
-                        )
                     )
                   )
                   and me.embedding_model = $5
@@ -12537,44 +12142,13 @@ export const createMemorySourceRepository = (
                   and me.visibility = 'personal'
                   and (me.memory_event_id is null or sync_session_recall_ready(ev.session_id))
                   and (me.message_id is null or sync_session_recall_ready(msg.session_id))
-                  and (
-                    me.memory_node_id is null
-                    or not exists (
-                      select 1
-                      from memory_node_sources ready_mns
-                      left join memory_events ready_ev on ready_ev.id = ready_mns.memory_event_id
-                      left join messages ready_msg on ready_msg.id = ready_mns.message_id
-                      where ready_mns.memory_node_id = me.memory_node_id
-                        and not sync_session_recall_ready(coalesce(ready_ev.session_id, ready_msg.session_id))
-                    )
-                  )
                   and me.owner_user_id = $1
                   and ($2::visibility_scope is null or me.visibility = $2::visibility_scope)
-                  and (me.memory_node_id is null or ${personalMemoryNodeSelectionSql("mn.id", "$14", "$9", "$10")}
-                    or (mn.summary_model is null and ${personalMemoryNodeHasSelectedSourcesSql("mn.id", "$14", "$9", "$10")}))
                   and (me.curated_memory_assertion_id is null or ${personalCuratedMemorySelectionSql("cma", "$14", "$9", "$10")})
                   and (me.memory_event_id is null or (($9::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) >= $9) and ($10::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) < $10)))
                   and (me.message_id is null or (($9::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) >= $9) and ($10::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) < $10)))
                   and (
-                    ($8::text = 'rollup_search' and me.memory_node_id is not null and mn.kind = 'rollup')
-                    or ($8::text = 'leaf_search' and me.memory_node_id is not null and mn.kind = 'leaf')
-                    or (
-                      $8::text = 'scoped_leaf_search'
-                      and me.memory_node_id is not null
-                      and mn.kind = 'leaf'
-                      and exists (
-                        select 1
-                        from memory_node_children scoped_parent
-                        join memory_nodes scoped_parent_node
-                          on scoped_parent_node.id = scoped_parent.parent_memory_node_id
-                          and scoped_parent_node.invalidated_at is null
-                          and scoped_parent_node.personal_deleted_at is null
-                        where scoped_parent.child_memory_node_id = me.memory_node_id
-                          and scoped_parent.parent_memory_node_id = any($11::uuid[])
-                          and scoped_parent_node.visibility = 'personal'
-                          and scoped_parent_node.owner_user_id = $1
-                      )
-                    )
+                    ($8::text in ('rollup_search', 'leaf_search', 'scoped_leaf_search') and mn.id is not null)
                     or (
                       $8::text = 'fresh_pending_search'
                       and me.memory_node_id is null
@@ -12618,7 +12192,7 @@ export const createMemorySourceRepository = (
               )
               select * from (
                 ${
-                  searchDomain === "global" || summaryStage
+                  searchDomain === "global" || candidates.summaryStage
                     ? `(select candidates.*, 'global'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates group by candidate_key
@@ -12629,7 +12203,7 @@ export const createMemorySourceRepository = (
                 }
                 union all
                 ${
-                  summaryStage
+                  candidates.summaryStage
                     ? `(select candidates.*, 'current'::text as candidate_pool from candidates
                   join (
                     select candidate_key from candidates
@@ -13800,7 +13374,10 @@ export const createMemorySourceRepository = (
               where target_source.local_session_id = mn.session_id
                 and target_replica.replica_role = 'target'
             )
-          order by mn.created_at asc, mn.id asc
+          -- Leaves made in one compaction share created_at (transaction time)
+          -- and have random ids, so order by the source time they cover.
+          order by mn.source_span_start asc nulls last,
+            mn.source_span_end asc nulls last, mn.created_at asc, mn.id asc
         `,
           [input.visibility, ownerUserId, workClass, input.sessionId ?? null]
         );

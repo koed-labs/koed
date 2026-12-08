@@ -23,6 +23,11 @@ index, recall, and share the last synchronized state. The source deployment
 remains the origin of truth unless the User later performs an explicit
 Fork/Import operation.
 
+The selected Captured Session can originate from Codex, Claude Code, Pi,
+Antigravity CLI or Antigravity App. Registration and the semantic package use
+the same AI Client source runtime registry. This flow requires separate consent
+for the selected Session and does not transfer its raw Conversation Source Journal.
+
 Fork/Import is a separate future operation. It intentionally creates a new
 memory lifespan that can diverge from the source. Koed should not use import
 language, copy semantics, or mutable Team-personal replicas for normal

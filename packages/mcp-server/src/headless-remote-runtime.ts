@@ -1,4 +1,5 @@
 import { defaultConfig, MemoryApiClient } from "./index.js";
+import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import { supportsTeamMemoryAnswerTasks } from "./memory-answer-task-coordinator.js";
 import {
   startLocalAiRuntime,
@@ -10,7 +11,7 @@ export interface HeadlessRemoteRuntimeDescriptor {
   version: 1;
   backendUrl: string;
   credentialRef: "config/remote-mcp-credentials.json";
-  harnesses: Array<"codex" | "claude" | "pi">;
+  harnesses: AiClientConnectionId[];
   futureCaptureOnly: true;
 }
 
@@ -43,6 +44,12 @@ export const startHeadlessRemoteLocalAiRuntime = async ({
     ),
     MEMORY_PI_TRANSCRIPT_WATCHER_ENABLED: String(
       descriptor.harnesses.includes("pi")
+    ),
+    MEMORY_ANTIGRAVITY_TRANSCRIPT_WATCHER_ENABLED: String(
+      descriptor.harnesses.includes("antigravity")
+    ),
+    MEMORY_ANTIGRAVITY_APP_TRANSCRIPT_WATCHER_ENABLED: String(
+      descriptor.harnesses.includes("antigravity-app")
     )
   };
   const config = {

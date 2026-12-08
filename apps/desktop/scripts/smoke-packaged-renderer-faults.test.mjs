@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -207,10 +208,22 @@ test("trusted renderer clicks foreground the page and dispatch real mouse input"
   ]);
 });
 
-test("renderer target discovery bounds a stalled CDP request", async () => {
+const createDebuggingProfile = (t) => {
+  const userDataDir = mkdtempSync(resolve(tmpdir(), "koed-cdp-discovery-"));
+  t.after(() => rmSync(userDataDir, { recursive: true, force: true }));
+  return {
+    userDataDir,
+    writePort: (value) =>
+      writeFileSync(resolve(userDataDir, "DevToolsActivePort"), value)
+  };
+};
+
+test("renderer target discovery bounds a stalled CDP request", async (t) => {
+  const { userDataDir, writePort } = createDebuggingProfile(t);
+  writePort("45001\n/devtools/browser/test");
   const startedAt = performance.now();
   const target = await waitForRendererTarget({
-    debuggingPort: 45_001,
+    userDataDir,
     readChildExit: () => undefined,
     startupTimeoutMs: 40,
     requestTimeoutMs: 10,
@@ -230,19 +243,29 @@ test("renderer target discovery bounds a stalled CDP request", async () => {
   );
 });
 
-test("renderer target discovery returns the first page target", async () => {
+test("renderer target discovery waits for the port published by its own Electron launch", async (t) => {
+  const { userDataDir, writePort } = createDebuggingProfile(t);
+  const requests = [];
+  let delays = 0;
   const expected = {
     type: "page",
     webSocketDebuggerUrl: "ws://127.0.0.1/devtools/page/1"
   };
   const target = await waitForRendererTarget({
-    debuggingPort: 45_002,
+    userDataDir,
     readChildExit: () => undefined,
-    fetchImpl: async () => ({
-      json: async () => [{ type: "browser" }, expected]
-    })
+    delayImpl: async () => {
+      delays += 1;
+      writePort(delays === 1 ? "46" : "46002\n/devtools/browser/test");
+    },
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return { json: async () => [{ type: "browser" }, expected] };
+    }
   });
   assert.deepEqual(target, expected);
+  assert.equal(delays, 2);
+  assert.deepEqual(requests, ["http://127.0.0.1:46002/json/list"]);
 });
 
 test("renderer child termination escalates and waits for exit", async () => {

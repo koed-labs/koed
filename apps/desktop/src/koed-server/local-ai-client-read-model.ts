@@ -7,14 +7,17 @@ import {
   type LocalAiClientReadModel
 } from "../ipc/local-ai-client-protocol.js";
 import { environmentDefaultFor } from "./local-ai-client-defaults.js";
+import { isSupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
 const objectValue = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 
-const provider = (value: unknown): "codex" | "claude" | "pi" | null =>
-  value === "codex" || value === "claude" || value === "pi" ? value : null;
+const provider = (value: unknown) =>
+  typeof value === "string" && isSupportedMemoryModelDriverId(value)
+    ? value
+    : null;
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value : null;
@@ -79,8 +82,25 @@ const readSnapshots = (value: unknown) =>
         const instanceId = text(item?.instanceId);
         if (!item || !instanceId) return [];
         const capabilities = objectValue(item.capabilities);
+        const diagnostics = capabilities?.diagnostics;
+        const modelCatalogPartial =
+          Array.isArray(diagnostics) &&
+          diagnostics.some(
+            (item) => objectValue(item)?.code === "model_discovery_partial"
+          );
         const descriptors = objectValue(capabilities?.descriptors);
         const synthesis = objectValue(descriptors?.local_synthesis);
+        const synthesisDiagnostics = synthesis?.diagnostics;
+        const requiresAntigravityPrivateProfile =
+          Array.isArray(synthesisDiagnostics) &&
+          synthesisDiagnostics.some((item) => {
+            const code = objectValue(item)?.code;
+            return (
+              code === "antigravity_profile_customized" ||
+              code === "antigravity_private_profile_required" ||
+              code === "antigravity_private_profile_sign_in_required"
+            );
+          });
         const managedDescriptor = (id: string) =>
           objectValue(descriptors?.[id]);
         const managedStart = managedDescriptor("managed_conversation_start");
@@ -94,6 +114,10 @@ const readSnapshots = (value: unknown) =>
             authenticationState: readAuthentication(item.authenticationState),
             healthState: readHealth(item.healthState),
             models: readModels(item.models),
+            ...(modelCatalogPartial ? { modelCatalogPartial } : {}),
+            ...(requiresAntigravityPrivateProfile
+              ? { requiresAntigravityPrivateProfile }
+              : {}),
             localSynthesis: {
               support: readSupport(synthesis?.support),
               readiness: readReadiness(synthesis?.readiness)

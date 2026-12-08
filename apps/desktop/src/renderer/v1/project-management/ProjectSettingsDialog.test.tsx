@@ -72,6 +72,7 @@ it("opens sync conflict review even when a retained exclusion blocks membership 
           onSave={vi.fn()}
           onRefresh={vi.fn()}
           onDelete={vi.fn()}
+          deviceSync
         />
       )
     );
@@ -99,6 +100,42 @@ it("opens sync conflict review even when a retained exclusion blocks membership 
   }
 });
 
+it("hides the Sync page while Personal Device Sync is off", async () => {
+  const f = createProjectManagementValidationApi();
+  const projectId = validationId(2);
+  const projects = mergeProjectSources(f.inventory(), []);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const navigation = () =>
+    [...document.querySelectorAll(".v1-pm-nav-link")].map((link) =>
+      link.textContent?.trim()
+    );
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectSettingsDialog
+          api={f.api}
+          store={new PersonalMemoryStore(f.api)}
+          projects={projects}
+          projectId={projectId}
+          page="sync"
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+          onRefresh={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      )
+    );
+    expect(navigation()).toEqual(["General", "Kin", "Conversations"]);
+    expect(document.querySelector(".v1-pm-page-heading")?.textContent).toBe(
+      "General"
+    );
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("previews, discards and retries a Kin edit, then restores the saved Kin for an empty Project", async () => {
   const f = createProjectManagementValidationApi();
   const store = new PersonalMemoryStore(f.api);
@@ -116,22 +153,28 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
     document.querySelector<HTMLButtonElement>(
       '[role="combobox"][aria-label="Personality"]'
     )!;
+  let savedItems: string[] | undefined;
+  const readProjects = async () =>
+    mergeProjectSources(await f.api.listProjects(), []).map((project) =>
+      project.id === projectId ? { ...project, kinItems: savedItems } : project
+    );
   const save = vi
     .fn<Parameters<typeof ProjectSettingsDialog>[0]["onSave"]>(
-      async (project, changes) => {
+      async (project, changes, _accepted, _rejected, kinItems) => {
         await f.api.manageProject!({
           action: "apply_sources",
           projectId,
           expectedVersion: project.namedProject!.version,
           changes
         });
-        return mergeProjectSources(await f.api.listProjects(), []);
+        savedItems = kinItems;
+        return readProjects();
       }
     )
     .mockRejectedValueOnce(new Error("Save failed"));
   const close = vi.fn();
   const open = async () => {
-    const projects = mergeProjectSources(await f.api.listProjects(), []);
+    const projects = await readProjects();
     await act(async () =>
       root.render(
         <ProjectSettingsDialog
@@ -160,6 +203,7 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
       preview().querySelector(".v1-pixelkin")!.getAttribute("data-kin-colour")
     ).toBe(initial.palette.base);
     const shape = initial.body.shape === "sphere" ? "Cube" : "Sphere";
+    await click(button("Appearance"));
     await click(button(shape));
     await click(button("Cancel"));
     await click(button("Discard changes"));
@@ -168,6 +212,31 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
     await act(async () => root.render(null));
     await open();
     expect(button("Save changes").disabled).toBe(true);
+    const accessoryNames = () =>
+      [...document.querySelectorAll(".v1-pm-kin-catalogue button")].map(
+        (tile) => tile.getAttribute("aria-label")
+      );
+    const tile = (label: string) =>
+      document.querySelector<HTMLButtonElement>(
+        `.v1-pm-kin-catalogue button[aria-label="${label}"]`
+      )!;
+    expect(accessoryNames()).toEqual(["Beanie", "Classic bowler hat"]);
+    await click(tile("Beanie"));
+    await click(tile("Classic bowler hat"));
+    expect(tile("Beanie").getAttribute("aria-pressed")).toBe("false");
+    expect(tile("Classic bowler hat").getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    await click(button("Eyewear"));
+    expect(accessoryNames()).toEqual([
+      "Circle sunglasses",
+      "Circle eyeglasses",
+      "Square sunglasses",
+      "Square eyeglasses",
+      "Aviator"
+    ]);
+    await click(tile("Circle eyeglasses"));
+    await click(button("Appearance"));
     await click(button(shape));
     await click(swatch());
     await click(personality());
@@ -186,10 +255,19 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
       colour: "#55cca3",
       personality: "curious"
     };
+    const kinItems = ["bowler", "circle_eyeglasses"];
     expect(f.projects.get(projectId)!.meta.kin).toEqual(kin);
+    expect(savedItems).toEqual(kinItems);
     await act(async () => root.render(null));
     await open();
     expect(button("Save changes").disabled).toBe(true);
+    expect(
+      document.querySelector('[aria-label="Remove Classic bowler hat"]')
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[aria-label="Remove Circle eyeglasses"]')
+    ).not.toBeNull();
+    await click(button("Appearance"));
     expect(button(shape).getAttribute("aria-pressed")).toBe("true");
     expect(swatch().getAttribute("aria-pressed")).toBe("true");
     expect(personality().textContent).toContain("Curious");
@@ -201,10 +279,8 @@ it("previews, discards and retries a Kin edit, then restores the saved Kin for a
       sessionId: validationId(100)
     });
     expect(
-      homeProjectEntries(
-        mergeProjectSources(await f.api.listProjects(), [])
-      ).find((p) => p.id === projectId)?.kin
-    ).toEqual(kin);
+      homeProjectEntries(await readProjects()).find((p) => p.id === projectId)
+    ).toMatchObject({ kin, kinItems });
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -381,15 +457,19 @@ it("keeps a staged exclusion individually undoable when its final rule is remove
     );
     expect(row(excludedTitle)?.textContent).toContain("Will be excluded");
     expect(row(excludedTitle)?.textContent).not.toContain(
-      "Leaves with this rule"
+      "Leaves with this Anchor"
     );
-    expect(row(untouchedTitle)?.textContent).toContain("Leaves with this rule");
+    expect(row(untouchedTitle)?.textContent).toContain(
+      "Leaves with this Anchor"
+    );
     expect(action(`Undo for ${untouchedTitle}`)).toBeNull();
     const ruleStatus = () =>
       document.querySelector(".v1-pm-group-toggle")?.textContent;
     expect(ruleStatus()).toContain("Will be removed · 5 leave");
     await click(action(`Undo for ${excludedTitle}`)!);
-    expect(row(excludedTitle)?.textContent).toContain("Leaves with this rule");
+    expect(row(excludedTitle)?.textContent).toContain(
+      "Leaves with this Anchor"
+    );
     expect(action(`Undo for ${excludedTitle}`)).toBeNull();
     expect(action(`Undo for ${ruleName}`)).not.toBeNull();
     expect(ruleStatus()).toContain("Will be removed · 6 leave");
@@ -486,7 +566,7 @@ it("distinguishes same-named Folder rule options by path, device, and directory 
         />
       )
     );
-    await click(button("Add rule"));
+    await click(button("Add Anchor"));
     const options = [
       ...document.querySelectorAll<HTMLElement>("[role=menuitem]")
     ];
@@ -627,7 +707,13 @@ it("discloses unverified recording origin from collapsed bulk Add through Save c
       [ordinary, historical],
       []
     );
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(button("General").getAttribute("aria-current")).toBe("page");
+    expect(
+      document.querySelector<HTMLInputElement>("#v1-pm-project-name")?.value
+    ).toBe(project.name);
+    expect(description(button("Save changes"))).toBeNull();
+    expect(button("Save changes").disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -696,7 +782,7 @@ it("groups suggestions by rule and saves ticked ones with the Project's changes"
     expect(document.body.textContent).not.toContain("Suggested 1");
     // The first section is the Project's rules, titled without a count.
     const heading = document.querySelector(".v1-pm-group-heading h3")!;
-    expect(heading.textContent).toBe("Rules");
+    expect(heading.textContent).toBe("Anchors");
     expect(heading.querySelector(".v1-pm-coin")).toBeNull();
     await openGroups();
     const text = document.body.textContent ?? "";

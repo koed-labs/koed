@@ -3,6 +3,16 @@ import { requireWorkspaceSourceNotExcluded } from "./workspace-conversation-excl
 import type pg from "pg";
 import { isPrivacyMaterializationSourceAdapter } from "@koed-labs/shared";
 import { recordAuditEventWithClient } from "./audit-repository.js";
+import {
+  antigravityCompletedFrontierSql,
+  privateAntigravityHistorySql,
+  teamSourceLifecycleSql,
+  teamSourceSetReadySql
+} from "./team-source-publication-frontier.js";
+import {
+  finalizeTeamAntigravityFrontier,
+  type TeamAntigravityClosureSigner
+} from "./team-antigravity-finalization.js";
 import type {
   ActorContext,
   ConversationSourceArtifactRecord,
@@ -75,6 +85,7 @@ export interface TeamConversationSourceRepository {
       expectedVersion: number;
       mode: TeamConversationSourceGrantMode;
       creatorAuthority: string;
+      signAntigravityClosure?: TeamAntigravityClosureSigner;
     }
   ): Promise<TeamConversationSourceGrantRecord>;
   revokeTeamConversationSourceGrant(
@@ -89,7 +100,7 @@ export interface TeamConversationSourceRepository {
   ): Promise<TeamConversationSourceGrantRecord>;
   getTeamConversationSourceAccess(
     actor: ActorContext,
-    input: { shareGrantId: string }
+    input: { shareGrantId: string; sourceArtifactId?: string }
   ): Promise<TeamConversationSourceAccessRecord | null>;
   getTeamConversationSourceManifest(
     actor: ActorContext,
@@ -328,8 +339,9 @@ const authorizedAccessFromSql = `
    and share_grant.team_id = source_grant.team_id
    and share_grant.team_workspace_id = source_grant.team_workspace_id
   join lateral (
-    select candidate.*
+    select candidate.*, stop.segment_index as verified_segment_index
       from conversation_source_artifacts candidate
+      left join lateral (${antigravityCompletedFrontierSql}) stop on true
      where candidate.owner_user_id = source_grant.owner_user_id
        and candidate.session_id = source_grant.session_id
        and candidate.logical_source_id = source_grant.logical_source_id
@@ -337,6 +349,20 @@ const authorizedAccessFromSql = `
        and candidate.source_component_role = 'primary'
        and (source_grant.mode = 'continuous'
          or candidate.source_generation_id = source_grant.source_generation_id)
+       and ($4::uuid is null or (
+         candidate.id = $4 and (
+           source_grant.mode = 'snapshot' or exists (
+             select 1 from conversation_source_artifacts anchor
+              where anchor.id = source_grant.artifact_id
+                and anchor.owner_user_id = source_grant.owner_user_id
+                and anchor.session_id = source_grant.session_id
+                and anchor.logical_source_id = source_grant.logical_source_id
+                and anchor.source_kind = candidate.source_kind
+                and (candidate.source_created_at, candidate.created_at, candidate.id)
+                 >= (anchor.source_created_at, anchor.created_at, anchor.id)
+           )
+         )
+       ))
        and ($3::uuid is null or exists (
          select 1
            from conversation_source_segments requested_segment
@@ -347,18 +373,10 @@ const authorizedAccessFromSql = `
             and requested_artifact.logical_source_id = candidate.logical_source_id
             and requested_artifact.source_generation_id = candidate.source_generation_id
        ))
-       and candidate.lifecycle = 'finalized'
-       and (
-         candidate.source_set_finalized_at is not null
-         or not exists (
-           select 1 from conversation_source_artifacts sibling
-            where sibling.owner_user_id = candidate.owner_user_id
-              and sibling.logical_source_id = candidate.logical_source_id
-              and sibling.source_generation_id = candidate.source_generation_id
-              and sibling.id <> candidate.id
-         )
-       )
-     order by candidate.source_created_at desc, candidate.id desc
+       and ${teamSourceLifecycleSql}
+       and (candidate.lifecycle='finalized' or $4::uuid is not null)
+       and ${teamSourceSetReadySql("candidate")}
+     order by candidate.source_created_at desc, candidate.created_at desc, candidate.id desc
      limit 1
   ) artifact on true
   join teams team on team.id = source_grant.team_id
@@ -392,7 +410,6 @@ const authorizedAccessWhereSql = `
     and share_grant.lifecycle = 'active' and share_grant.revoked_at is null
     and ${workspaceSourceIsNotExcludedSql({ ownerUserId: "share_grant.owner_user_id", logicalMemoryId: "share_grant.logical_memory_id", teamWorkspaceId: "share_grant.team_workspace_id" })}
     and share_grant.personal_deleted_at is null
-    and artifact.lifecycle = 'finalized'
 `;
 
 const listVerifiedComponents = async (
@@ -407,6 +424,7 @@ const listVerifiedComponents = async (
         and artifact.logical_source_id = $3
         and artifact.source_generation_id = $4
         and artifact.lifecycle = 'finalized'
+        and not ${privateAntigravityHistorySql("artifact")}
       order by case when artifact.source_component_role = 'primary' then 0 else 1 end,
                artifact.source_component_id`,
     [
@@ -580,44 +598,6 @@ export const createTeamConversationSourceRepository = (
         String(parentRow.logical_memory_id),
         String(parentRow.team_workspace_id)
       );
-      const artifactResult = await client.query<Row>(
-        `select candidate.* from conversation_source_artifacts candidate
-          where candidate.owner_user_id = $1 and candidate.session_id = $2
-            and candidate.source_component_id = 'main'
-            and candidate.source_component_role = 'primary'
-            and candidate.lifecycle = 'finalized'
-            and (
-              candidate.source_set_finalized_at is not null
-              or not exists (
-                select 1 from conversation_source_artifacts sibling
-                 where sibling.owner_user_id = candidate.owner_user_id
-                   and sibling.logical_source_id = candidate.logical_source_id
-                   and sibling.source_generation_id = candidate.source_generation_id
-                   and sibling.id <> candidate.id
-              )
-            )
-          order by source_created_at desc, id desc
-          limit 1
-          for share`,
-        [actor.userId, parentRow.local_session_id]
-      );
-      const artifact = artifactResult.rows[0];
-      if (!artifact) {
-        throw new TeamConversationSourceConflictError(
-          "Conversation Source Artifact is unavailable"
-        );
-      }
-      if (
-        !isPrivacyMaterializationSourceAdapter({
-          sourceKind: artifact.source_kind,
-          artifactFormat: artifact.artifact_format,
-          artifactFormatVersion: artifact.artifact_format_version
-        })
-      ) {
-        throw new TeamConversationSourceConflictError(
-          "Conversation Source Artifact cannot be sanitized for Team access"
-        );
-      }
       const existing = await client.query<Row>(
         `select * from team_conversation_source_grants
           where share_grant_id = $1 for update`,
@@ -642,13 +622,59 @@ export const createTeamConversationSourceRepository = (
           "Conversation source grant version conflict"
         );
       }
+      if (input.signAntigravityClosure)
+        await finalizeTeamAntigravityFrontier({
+          client,
+          actor,
+          sessionId: stringValue(parentRow.local_session_id),
+          signerFor: input.signAntigravityClosure
+        });
+      const artifactResult = await client.query<Row>(
+        `select candidate.*, stop.segment_index as verified_segment_index,
+                stop.source_end_offset as verified_source_offset
+           from conversation_source_artifacts candidate
+           left join lateral (${antigravityCompletedFrontierSql}) stop on true
+          where candidate.owner_user_id = $1 and candidate.session_id = $2
+            and candidate.source_component_id = 'main'
+            and candidate.source_component_role = 'primary'
+            and candidate.lifecycle = 'finalized'
+            and ${teamSourceSetReadySql("candidate")}
+            and (candidate.source_kind not in ('antigravity','antigravity-app')
+                 or stop.segment_index is not null)
+          order by source_created_at desc, created_at desc, id desc
+          limit 1
+          for share of candidate`,
+        [actor.userId, parentRow.local_session_id]
+      );
+      const artifact = artifactResult.rows[0];
+      if (!artifact) {
+        throw new TeamConversationSourceConflictError(
+          "Conversation Source Artifact is unavailable"
+        );
+      }
+      if (
+        !isPrivacyMaterializationSourceAdapter({
+          sourceKind: artifact.source_kind,
+          artifactFormat: artifact.artifact_format,
+          artifactFormatVersion: artifact.artifact_format_version
+        })
+      ) {
+        throw new TeamConversationSourceConflictError(
+          "Conversation Source Artifact cannot be sanitized for Team access"
+        );
+      }
       const maximumSegmentIndex =
         input.mode === "snapshot"
-          ? numberValue(artifact.current_journal_sequence)
+          ? numberValue(
+              artifact.verified_segment_index ??
+                artifact.current_journal_sequence
+            )
           : null;
       const maximumSourceOffset =
         input.mode === "snapshot"
-          ? numberValue(artifact.provider_cursor_offset)
+          ? numberValue(
+              artifact.verified_source_offset ?? artifact.provider_cursor_offset
+            )
           : null;
       if (
         input.mode === "snapshot" &&
@@ -843,7 +869,7 @@ export const createTeamConversationSourceRepository = (
        ${authorizedAccessFromSql}
        ${authorizedAccessWhereSql}
        limit 1`,
-      [input.shareGrantId, actor.userId, null]
+      [input.shareGrantId, actor.userId, null, input.sourceArtifactId ?? null]
     );
     const row = result.rows[0];
     if (!row) return null;
@@ -851,7 +877,10 @@ export const createTeamConversationSourceRepository = (
     return {
       grant: mapGrant(row),
       artifact,
-      components: await listVerifiedComponents(pool, artifact)
+      components:
+        artifact.lifecycle === "finalized"
+          ? await listVerifiedComponents(pool, artifact)
+          : []
     };
   },
 
@@ -864,11 +893,11 @@ export const createTeamConversationSourceRepository = (
       const access = await client.query<Row>(
         `select source_grant.*,
                 source_grant.source_generation_id as grant_source_generation_id,
-                ${artifactColumns}
+                ${artifactColumns}, artifact.verified_segment_index
          ${authorizedAccessFromSql}
          ${authorizedAccessWhereSql}
          limit 1`,
-        [input.shareGrantId, actor.userId, null]
+        [input.shareGrantId, actor.userId, null, null]
       );
       const row = access.rows[0];
       if (!row) {
@@ -914,7 +943,7 @@ export const createTeamConversationSourceRepository = (
           grant.mode === "snapshot" &&
           selectedComponent.sourceComponentRole === "primary"
             ? grant.maximumSegmentIndex
-            : null,
+            : (row.verified_segment_index ?? null),
           limit
         ]
       );
@@ -975,15 +1004,18 @@ export const createTeamConversationSourceRepository = (
         and segment_artifact.logical_source_id = source_grant.logical_source_id
         and segment_artifact.source_generation_id = artifact.source_generation_id
         and segment_artifact.lifecycle = 'finalized'
+        and not ${privateAntigravityHistorySql("segment_artifact")}
        join conversation_source_segments segment
          on segment.artifact_id = segment_artifact.id
         and segment.id = $3
+        and (artifact.verified_segment_index is null
+          or segment.segment_index<=artifact.verified_segment_index)
         and (source_grant.maximum_segment_index is null
           or segment_artifact.source_component_role <> 'primary'
           or segment.segment_index <= source_grant.maximum_segment_index)
        ${authorizedAccessWhereSql}
        limit 1`,
-      [input.shareGrantId, actor.userId, input.segmentId]
+      [input.shareGrantId, actor.userId, input.segmentId, null]
     );
     const row = result.rows[0];
     if (!row) return null;

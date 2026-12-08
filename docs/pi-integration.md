@@ -186,6 +186,21 @@ Watcher:
 
 Pi `--no-session` sessions have no source artifact and cannot be captured automatically. Extension reports warning instead of healthy capture.
 
+### Floating Kin status
+
+On Pi versions that emit `agent_start` and `agent_settled`, the Koed extension
+reports a **Working** signal to the authenticated Local AI Runtime on loopback.
+It renews the signal every five seconds during work and clears it on settlement
+or session shutdown. If Pi exits unexpectedly, the last signal expires after
+15 seconds. Koed shows the badge only on an existing recent Personal
+Conversation chip while Pi is connected and its Capture Policy allows it. No
+badge is not an idle signal. Run Pi setup again and restart Pi to load an
+updated Koed extension.
+
+The signal contains only a session identifier, a publisher identifier, and
+lifecycle timing and state. It is not persisted or sent to a remote backend.
+This does not change the Transcript Watcher, Projection, or response streaming.
+
 ### Projection
 
 Adapter tuple:
@@ -202,20 +217,26 @@ In-place `/tree` branching remains one append-only Conversation Source Artifact.
 
 ## Historical import
 
-Activation baseline is separate from historical import. On first activation,
-the Local AI Runtime automatically considers Pi Conversations active in the
-inclusive previous 30 days, selects at most the newest 50, and imports them
-oldest-first through the provider-neutral historical-ingestion coordinator.
-Explicit User-selected import remains available through the same boundary. The
-live watcher never projects pre-activation records as fresh activity.
+On first activation, Koed selects up to 50 Pi Conversations active in the
+previous 30 days. The cutoff includes Conversations active exactly 30 days
+earlier. Koed uses the last complete record with a valid timestamp in each
+session file. If the message timestamp is invalid, Koed uses the record
+timestamp when valid. It imports the most recent Conversation first.
+
+You can also select Conversations to import. Live capture starts at the
+activation boundary.
+
 Historical import uses `pi-session-v1` and `historical_import` transport through
 the canonical source journal and historical import APIs. Capture Policy,
 Capture Pause, and workload admission are evaluated before transcript artifact
 registration or segment upload. A complete record above the ordinary upload
 target uses the canonical transport-chunk envelope. If its representation is
-still above the historical API product ceiling, Koed advances past only that
-record with a digest-addressed, raw-only gap observation and skipped-record
-counter, then continues the Conversation.
+still above the historical API product ceiling, or does not fit the envelope,
+the Local AI Runtime names the record's range in the Conversation Source
+Journal and the local API imports the complete record from the stored segment.
+Only when the API cannot import the record either does Koed advance past it
+with a digest-addressed, raw-only gap observation and skipped-record counter.
+Either way the Conversation continues.
 
 ## Managed Conversations
 

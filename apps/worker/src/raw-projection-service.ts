@@ -21,6 +21,8 @@ interface ProjectionReport {
   projected: number;
   scanned: number;
   waitingForAgentSeal: number;
+  newlyWaitingForAgentSeal: number;
+  nextAgentSealAtMs?: number;
 }
 
 interface HistoricalAdmissionHealth {
@@ -91,7 +93,8 @@ const emptyProjectionReport = (): ProjectionReport => ({
   noProgressActors: 0,
   projected: 0,
   scanned: 0,
-  waitingForAgentSeal: 0
+  waitingForAgentSeal: 0,
+  newlyWaitingForAgentSeal: 0
 });
 
 const addProjectionResult = (
@@ -104,6 +107,13 @@ const addProjectionResult = (
   report.projected += result.rawItemsProjected;
   report.scanned += result.rawItemsScanned;
   report.waitingForAgentSeal += result.rawItemsWaitingForAgentSeal;
+  report.newlyWaitingForAgentSeal +=
+    result.rawItemsNewlyWaitingForAgentSeal ?? 0;
+  if (result.nextAgentSealAtMs !== undefined)
+    report.nextAgentSealAtMs = Math.min(
+      report.nextAgentSealAtMs ?? Infinity,
+      result.nextAgentSealAtMs
+    );
   if (result.rawItemsScanned > 0 && result.rawItemsProjected === 0) {
     report.noProgressActors += 1;
   }
@@ -383,6 +393,10 @@ export const createRawProjectionService = (
   let wakeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let wakeReconnectAttempt = 0;
   let dueTimer: ReturnType<typeof setTimeout> | null = null;
+  let agentSealWake: {
+    atMs: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let recoveryAttempt = 0;
 
@@ -432,10 +446,15 @@ export const createRawProjectionService = (
         continueImmediately:
           live.projected > 0 ||
           historical.report.projected > 0 ||
+          historical.report.newlyWaitingForAgentSeal > 0 ||
           rebuild.jobs > 0 ||
           historicalCompletion.sourcesCompleted > 0 ||
           historicalCompletion.runsCompleted > 0,
         nextRebuildDueAt,
+        nextAgentSealAtMs: Math.min(
+          live.nextAgentSealAtMs ?? Infinity,
+          historical.report.nextAgentSealAtMs ?? Infinity
+        ),
         recoveryNeeded:
           embeddingAdmissionFailed ||
           lcmAdmissionFailed ||
@@ -483,6 +502,7 @@ export const createRawProjectionService = (
       }
       currentRun = runOnce()
         .then((result) => {
+          if (stopped) return;
           recoveryAttempt = 0;
           if (!result.recoveryNeeded && recoveryTimer) {
             clearTimeout(recoveryTimer);
@@ -497,6 +517,20 @@ export const createRawProjectionService = (
             );
             dueTimer = setTimeout(requestProcessing, delayMs);
             dueTimer.unref?.();
+          }
+          // A later pass may not select the same bundle. Keep its early wake.
+          const agentSealAt = result.nextAgentSealAtMs;
+          if (agentSealAt < (agentSealWake?.atMs ?? Infinity)) {
+            if (agentSealWake) clearTimeout(agentSealWake.timer);
+            const timer = setTimeout(
+              () => {
+                agentSealWake = null;
+                requestProcessing();
+              },
+              Math.min(Math.max(agentSealAt - Date.now(), 0), 2_147_483_647)
+            );
+            timer.unref?.();
+            agentSealWake = { atMs: agentSealAt, timer };
           }
           if (result.recoveryNeeded && !recoveryTimer) {
             recoveryTimer = setTimeout(() => {
@@ -579,6 +613,8 @@ export const createRawProjectionService = (
       wakeReconnectTimer = null;
       if (dueTimer) clearTimeout(dueTimer);
       dueTimer = null;
+      if (agentSealWake) clearTimeout(agentSealWake.timer);
+      agentSealWake = null;
       if (recoveryTimer) clearTimeout(recoveryTimer);
       recoveryTimer = null;
       if (wakeClient) {

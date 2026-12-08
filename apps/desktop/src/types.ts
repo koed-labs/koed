@@ -7,10 +7,12 @@ import type {
   CollaborationRendererEvent,
   EmbeddingStateSnapshot,
   HistoricalIngestionProgress,
+  SupportedMemoryModelDriverId,
   PersonalDesktopApi
 } from "@koed-labs/shared";
 import type { PersonalDevicePairingProgress } from "./ipc/personal-device-pairing-protocol.js";
 import type { DesktopThemePreference } from "./window/theme-preference.js";
+import type { PresentationPreferencesApi } from "./ipc/presentation-preferences-protocol.js";
 import type { ManagedConversationDesktopApi } from "./ipc/managed-conversation-protocol.js";
 import type { V1StateDesktopApi } from "./ipc/v1-state-protocol.js";
 import type {
@@ -19,6 +21,7 @@ import type {
   LocalAiClientResponse
 } from "./ipc/local-ai-client-protocol.js";
 import type { DesktopFeatureFlags } from "./ipc/desktop-feature-flags.js";
+import type { DesktopKinBridge } from "./ipc/floating-kin-protocol.js";
 import type { ManagedProjectDesktopApi } from "./ipc/managed-project-protocol.js";
 import type { CliInstallApi } from "./cli-install/protocol.js";
 import type { DesktopUpdateApi } from "@koed-labs/shared/desktop-update-contract";
@@ -41,7 +44,7 @@ export interface ComponentStatus {
 }
 
 export interface AiClientReadiness {
-  driverId: "codex" | "claude" | "pi";
+  driverId: SupportedMemoryModelDriverId;
   instanceId: string;
   displayName: string;
   installed: ComponentStatus;
@@ -68,11 +71,19 @@ export interface KoedServerStartupStatus {
   privacyService: ComponentStatus;
   localAiRuntime: ComponentStatus;
   apiToken: ComponentStatus & { configured: boolean };
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
 }
 
 export interface KoedServerStatus {
   ok: boolean;
   state: ComponentState;
+  // Desktop's stand-in while Koed's real status is unavailable, for example
+  // while it is stopped or restarting. Its AI Client entries are not an
+  // inspection, so they say nothing about the clients' health.
+  diagnostic?: true;
   lifecycle?: {
     state: "running" | "starting" | "stopped" | "unavailable";
     message: string;
@@ -96,9 +107,11 @@ export interface KoedServerStatus {
   codexTranscriptWatcher?: ComponentStatus;
   claudeTranscriptWatcher?: ComponentStatus;
   piTranscriptWatcher?: ComponentStatus;
-  codex: ComponentStatus & { configured: boolean };
+  codex: ComponentStatus & { configured: boolean; detected?: boolean };
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;
   aiClientFlowReadiness?: Record<string, ComponentStatus>;
@@ -188,8 +201,11 @@ export interface DesktopLaunchAtStartupState {
 }
 
 export interface DesktopApi {
+  macTitleBar?: boolean;
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
+  previewSidebarTour?: boolean;
+  kin?: DesktopKinBridge;
   invoke: <T = unknown>(
     command: string,
     args?: Record<string, unknown>
@@ -203,7 +219,7 @@ export interface DesktopApi {
     set: (
       flowKey: LocalAiClientFlowKey,
       assignment: {
-        provider: "codex" | "claude" | "pi";
+        provider: SupportedMemoryModelDriverId;
         ai_client_instance_id: string;
         model: string;
         reasoning_effort: string;
@@ -233,13 +249,7 @@ export interface DesktopApi {
       preference: DesktopThemePreference
     ) => Promise<{ preference: DesktopThemePreference; resolvedDark: boolean }>;
   };
-  presentationPreferences?: {
-    get: () => Promise<{ graphicsAcceleration: boolean; showMenuBar: boolean }>;
-    set: (value: {
-      graphicsAcceleration: boolean;
-      showMenuBar: boolean;
-    }) => Promise<{ graphicsAcceleration: boolean; showMenuBar: boolean }>;
-  };
+  presentationPreferences?: PresentationPreferencesApi;
   acceleration?: DesktopAccelerationApi;
   performance?: DesktopPerformanceApi;
   hardwareAcceleration?: {

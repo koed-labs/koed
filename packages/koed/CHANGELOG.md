@@ -1,5 +1,75 @@
 # @koed/koed
 
+## 1.6.0
+
+### Minor Changes
+
+- 06c26c7: Koed imports the most recent ready Conversations across Claude Code, Codex, and
+  Pi. You can keep using Codex while Koed imports its history. Koed skips Claude
+  Code request snapshots when it builds Conversation Items. Eligible Claude Code
+  Conversations move from No anchor to their Git Anchor when the Project rule is
+  ready.
+- 228d43b: After setup, the Koed Desktop tour shows how to find Conversations, create a Project, and customize it. The tour shows how to add an Anchor or drag one Conversation into a Project. To replay the tour, choose **Run setup again** in Settings and finish setup. New Projects appear as soon as they are saved. Drag the sidebar edge to give Conversation titles more room. During a Conversation drag, its icon and title follow the pointer and the destination Project lights up.
+- 36b6fe2: Close the Desktop window to hide it when the Koed icon is available. Open it again from the icon to see the same Projects and Conversations while Desktop loads updates.
+- 77751a6: Connect Antigravity once on Linux, WSL, or macOS for Capture and Recall in the App and CLI. Koed detects either installation if you add it later. New connections import eligible history by default. Pending imports can finish without further activity.
+
+  To use the CLI as a Memory Model, sign in to a private profile during onboarding, from Home, or in Settings. Antigravity still runs the Conversation.
+
+  Personal Device Sync stops retrying long replies after it publishes them.
+
+- cbc7f7c: Open a Project for its summary, Recall status, and scrolling Conversation list with pinned rows first. Use the chips to manage memberships or expand the Anchor map to preview Conversations and unroll coins. Select Projects in the sidebar to return to the Kin overview. Conversation pages show a newest-first transcript with sticky timestamps and Recall coverage details. Active Conversations share their summaries with the floating Kin. Choose Generate or Refresh to run the Memory Model.
+
+### Patch Changes
+
+- 59fb829: Keep Claude historical import moving when a record exceeds the journal's 16 MiB segment limit or the API cannot import it from the journal. Koed skips that source component, logs the reason, and continues importing the Conversation's other components and later Conversations. The Conversation stays open until its other components finish. If Koed stops during the skip, the next import pass resumes it.
+- 59fb829: Include older parent and subagent transcripts when they belong to a recently active Codex Conversation. Koed finishes discovery before freezing the selection so those transcripts can be included.
+- 59fb829: Capture Codex Conversations whose first message has a large inline image. The history metadata check accepts an oversized first page after Codex sends the complete response. If the helper stops partway through the response, the check fails.
+- 59fb829: Codex historical import retries smaller batches when an upload is too large and uses a journal range if the smallest batch still fails. If the API also rejects the range, Koed logs `historical_record_exceeds_batch_limit`, skips the source, and continues with later Conversations. Interrupted skips resume on the next pass. A slow initial journal read leaves time to parse the first record, and further look-ahead shares one deadline.
+- 9d482f0: Correct documentation that disagreed with the code: `AGENTS.md` now lists Pi as a supported AI Client and names the Transcript Watcher as the automatic capture path, the database guide describes the migrations after the baseline, and two guides use `koed upstream refresh` instead of the removed `koed-server` command.
+- 12766e6: Speed up Recall by checking summary sources and repository details once per Memory Node. Fix searches that failed when text quoted an encryption placeholder. Give new matches priority and keep earlier evidence available when an overlapping result exceeds the limit.
+- 59fb829: Keep historical import moving while a captured AI Client turn is still open. Koed schedules a follow-up pass when it first marks a historical turn as waiting for its end signal. A later user prompt can close a waiting assistant turn in the same Conversation while unrelated Conversations continue to make progress.
+- 59fb829: Home's history pill reads Capturing live and turns green while new conversations are captured ahead of history.
+- 59fb829: Home no longer offers Repair for every AI Client while Koed restarts. The clients stay dimmed until Koed reports their status.
+- afcdaba: Fix Claude Code history import getting stuck on a large transcript record, such as a message with pasted screenshots. Koed now imports that record from the verified Conversation Source Journal and continues with later Conversations.
+- 005a958: Import large Codex and Pi transcript records from the verified Conversation Source Journal during automatic history import. Codex imports such a record instead of skipping the rest of the Conversation, and no longer stalls when a pending assistant event and the record that resolves it fall into different journal segments. Pi imports the record instead of leaving a gap, unless the API cannot import it.
+- 59fb829: Import historical Conversations newest first, so recent work becomes recallable soonest. Codex subagent threads now come in with their parent Conversation and no longer take places in the 50-Conversation limit, which before could leave only a few real Conversations selected.
+- 052bcbc: Fix Codex history import losing track of a paginated history after its first batch. A subagent's inherited parent messages no longer become new Memory, and its approval reviews stay marked as reviews.
+- 59fb829: Keep summary rollups in conversation order. Leaf summaries created in the same compaction share a creation time, so a rollup could take non-adjacent leaves and present them out of order. Rollups now select and order their leaves by the source time each leaf covers. This mostly affected historical import, which compacts a long conversation into many leaves at once.
+- bb01350: Fix Project Kin in the sidebar stretching across the row when graphics acceleration is off. Each Kin keeps its size and the Project name gets its space back.
+
+## 1.5.1
+
+### Patch Changes
+
+- 602a282: Koed now finds Codex inside the ChatGPT Mac app during setup, even without a separate Codex installation.
+
+## 1.5.0
+
+### Minor Changes
+
+- 1e84461: Home and Settings now distinguish AI Client connection health from Memory Model availability. Selecting a client on Home opens its Settings row. Historical imports count terminal observations and wait for Projection, Embedding, and LCM progress to agree before completing.
+- ca91f31: Home's Conversation coins are now drawn by kin-engine, with the same renderer as the Kin. Coins render at the display's density (or as crisp pixel art with the classic Kin resolution), carry their AI Client's mark, gleam when active today and tarnish after 30 days. A hovered coin stands up to face you. Without WebGL2, Home keeps the vector coin.
+
+### Patch Changes
+
+- 8f3f8be: Fix Memory Answers requested from Claude Code and Codex failing immediately with `personal_selection_incompatible`. Accepted tasks that carry the current Conversation binding now run instead of being rejected before retrieval.
+- f919f61: Fix Codex Conversations never being captured when Koed Desktop is started from Finder and Codex is installed outside the inherited `PATH`, for example with Homebrew on Apple Silicon. The Transcript Watcher now reads history metadata through the Codex executable that setup registered.
+
+## 1.4.0
+
+### Minor Changes
+
+- bab3429: The live Chief of Staff Kin now sits atop the left rail, with live Conversation chips docked beneath it, and fades to the Koed logo when quiet. Chips and tracked sidebar rows show a green dot while a turn looks underway (reported by Pi, a best guess for Codex and Claude Code), otherwise their capture age. Home shows import progress above logo-only AI Client keycaps. Titles no longer show injected AI Client context, and quitting no longer shows an EPIPE error.
+- 7227b2f: Desktop uses the published Kin engine for onboarding, avatars, and Floating Kin. Previously saved looks retain their accessories. The Project settings preview uses the same high-resolution rendering as Home.
+
+  General settings now includes a Graphics page with three Kin resolution presets, a live preview, and the existing graphics acceleration switch.
+
+  Project Kin settings adds a live accessory gallery for items that require no server unlock. Accessories stay on this device.
+
+### Patch Changes
+
+- 65ef40c: Fix live capture for Pi sessions whose tool-call IDs contain a pipe separator, including Pi sessions launched through Paseo.
+
 ## 1.3.0
 
 ### Minor Changes

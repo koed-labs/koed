@@ -1,4 +1,6 @@
 import { PerformanceSettings } from "./PerformanceSettings.js";
+import { GraphicsSettings } from "./GraphicsSettings.js";
+import { usePresentationPreferences } from "./use-presentation-preferences.js";
 import { useEffect, useRef, useState } from "react";
 import {
   Button,
@@ -25,6 +27,9 @@ import {
 import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
+import { SummarySettings } from "./project-page/SummarySettings.js";
+import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
+import type { ClientId } from "./onboarding/model.js";
 import {
   SettingsServicePage,
   SettingsServicesOverview,
@@ -54,11 +59,14 @@ export type V1SettingsProps = {
   onClose: () => void;
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
+  clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
+  returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
   onRestartOnboarding?: () => Promise<void> | void;
   launchAtStartup?: DesktopApi["launchAtStartup"];
   presentationPreferences?: DesktopApi["presentationPreferences"];
   localAiClients?: DesktopApi["localAiClients"];
+  summaryRefresh?: ReturnType<typeof useSummaryRefresh>;
   update?: DesktopUpdateController;
   version?: string;
 };
@@ -68,11 +76,14 @@ export function V1Settings({
   onClose,
   initialTab = "general",
   initialPage,
+  clientTarget,
+  returnFocus,
   cliInstall = window.koedDesktop?.cliInstall,
   onRestartOnboarding,
   launchAtStartup = window.koedDesktop?.launchAtStartup,
   presentationPreferences = window.koedDesktop?.presentationPreferences,
   localAiClients = window.koedDesktop?.localAiClients,
+  summaryRefresh,
   update,
   version
 }: V1SettingsProps) {
@@ -83,13 +94,21 @@ export function V1Settings({
     initialPage,
     teamCollaborationEnabled
   );
-  const { tab, page, setTab } = navigation;
+  const { tab, page, setTab, bodyRef } = navigation;
+  const presentation = usePresentationPreferences(presentationPreferences);
   const [serviceBusy, setServiceBusy] = useState<ServiceAction | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
   const [serviceNotice, setServiceNotice] = useState<string | null>(null);
   const servicesRefreshDeadline = useRef<number | null>(null);
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
+  const aiClientRow = useRef<HTMLDivElement>(null);
+  const [jumpToMemoryModel, setJumpToMemoryModel] = useState(false);
+  useEffect(() => {
+    if (tab !== "ai" || !jumpToMemoryModel) return;
+    bodyRef.current?.querySelector<HTMLElement>("#v1-memory-model")?.focus();
+    setJumpToMemoryModel(false);
+  }, [bodyRef, jumpToMemoryModel, tab]);
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -223,8 +242,8 @@ export function V1Settings({
       <DialogPopup
         className="v1-settings-popup v1-app v1-project-ui"
         showCloseButton={false}
-        initialFocus={activeTab}
-        finalFocus={() => opener}
+        initialFocus={() => aiClientRow.current ?? activeTab.current}
+        finalFocus={() => clientTarget?.opener ?? returnFocus ?? opener}
       >
         <DialogTitle className="sr-only">Desktop Settings</DialogTitle>
         <nav className="settings-nav" aria-label="Settings sections">
@@ -306,9 +325,10 @@ export function V1Settings({
                   {...{
                     themeStore,
                     launchAtStartup,
-                    presentationPreferences,
+                    presentation,
                     onRestartOnboarding
                   }}
+                  onOpenPage={navigation.openPage}
                 />
                 <SettingsTools
                   api={cliInstall}
@@ -326,11 +346,29 @@ export function V1Settings({
                 />
               )
             ))}
+          {page === "graphics" && (
+            <GraphicsSettings
+              onBack={navigation.back}
+              presentation={presentation}
+            />
+          )}
           {tab === "ai" && (
             <SettingsModels
+              focusClient={clientTarget?.id}
+              focusRef={aiClientRow}
               api={localAiClients}
               statusStore={statusStore}
               snapshot={snapshot}
+            />
+          )}
+          {tab === "summaries" && (
+            <SummarySettings
+              refresh={summaryRefresh}
+              modelApi={localAiClients}
+              onOpenMemoryModel={() => {
+                setJumpToMemoryModel(true);
+                setTab("ai");
+              }}
             />
           )}
           {tab === "services" && page === "performance" && (

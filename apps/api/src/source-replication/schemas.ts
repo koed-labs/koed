@@ -24,22 +24,16 @@ const boundedBase64 = z
 const encryptedPackageObjectClass = z.literal("sync_package");
 const sourceKinds = [
   ...new Set(aiClientSourceAdapterRegistry.map(({ sourceKind }) => sourceKind))
-] as ["codex" | "claude-code" | "pi", ...("codex" | "claude-code" | "pi")[]];
+];
 const sourceRuntimes = [
   ...new Set(
     aiClientSourceAdapterRegistry.map(({ sourceRuntime }) => sourceRuntime)
   )
-] as [
-  "codex" | "codex-cli" | "claude-code" | "pi",
-  ...("codex" | "codex-cli" | "claude-code" | "pi")[]
 ];
 const artifactFormats = [
   ...new Set(
     aiClientSourceAdapterRegistry.map(({ artifactFormat }) => artifactFormat)
   )
-] as [
-  "codex_rollout_jsonl" | "claude_session_jsonl" | "pi_session_jsonl",
-  ...("codex_rollout_jsonl" | "claude_session_jsonl" | "pi_session_jsonl")[]
 ];
 const artifactFormatVersions = [
   ...new Set(
@@ -47,26 +41,13 @@ const artifactFormatVersions = [
       ({ artifactFormatVersion }) => artifactFormatVersion
     )
   )
-] as [1, ...1[]];
+];
 const sourceAdapterVersions = [
   ...new Set(
     aiClientSourceAdapterRegistry.map(
       ({ sourceAdapterVersion }) => sourceAdapterVersion
     )
   )
-] as [
-  (
-    | "codex-transcript-v1"
-    | "codex-transcript-v2"
-    | "claude-code-transcript-v1"
-    | "pi-session-v1"
-  ),
-  ...(
-    | "codex-transcript-v1"
-    | "codex-transcript-v2"
-    | "claude-code-transcript-v1"
-    | "pi-session-v1"
-  )[]
 ];
 
 export const sourceReplicationRecipientKeySchema = z

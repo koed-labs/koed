@@ -13,6 +13,7 @@ import {
   personalDesktopAskListInputSchema,
   personalDesktopAskSubmitInputSchema,
   personalDesktopAskThreadInputSchema,
+  personalDesktopConversationRecallInputSchema,
   personalDesktopConversationRecentListInputSchema,
   personalDesktopEventPageInputSchema,
   personalDesktopNoteCreateInputSchema,
@@ -251,6 +252,22 @@ export const createPersonalMemoryPreloadApi = (
       }
       return result.data;
     },
+    loadConversationRecall: async (
+      value: Parameters<
+        NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+      >[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.conversations.recall",
+          input: personalDesktopConversationRecallInputSchema.parse(value)
+        })
+      );
+      if (result.operation !== "personal.conversations.recall")
+        throw new Error("Invalid Conversation Recall result.");
+      return result.data;
+    },
     listAskThreads: async (
       value: Parameters<NonNullable<PersonalDesktopApi["listAskThreads"]>>[0]
     ) => {
@@ -394,12 +411,16 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Project creation result.");
       return result.data;
     },
-    listNamedProjects: async () => {
+    listNamedProjects: async (
+      options?: Parameters<
+        NonNullable<PersonalDesktopApi["listNamedProjects"]>
+      >[0]
+    ) => {
       const result = requireSuccess(
         await invokePersonalMemory(invoke, {
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
           operation: "personal.projects.named.list",
-          input: {}
+          input: options ?? {}
         })
       );
       if (result.operation !== "personal.projects.named.list")

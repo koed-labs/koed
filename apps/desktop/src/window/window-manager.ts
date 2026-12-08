@@ -1,10 +1,13 @@
 import type { BrowserWindowConstructorOptions } from "electron";
 import { resolve } from "node:path";
+import { desktopTourPreviewArgument } from "../ipc/desktop-feature-flags.js";
 
 export const createMainWindowOptions = (
   appDir: string,
   iconPath?: string,
-  backgroundColor = "#fbfbfa"
+  backgroundColor = "#fbfbfa",
+  previewSidebarTour = false,
+  platform: NodeJS.Platform = process.platform
 ): BrowserWindowConstructorOptions => ({
   title: "Koed",
   width: 1320,
@@ -14,8 +17,14 @@ export const createMainWindowOptions = (
   icon: iconPath,
   backgroundColor,
   show: false,
+  ...(platform === "darwin"
+    ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 14 } }
+    : {}),
   webPreferences: {
     preload: resolve(appDir, "preload.cjs"),
+    ...(previewSidebarTour && {
+      additionalArguments: [desktopTourPreviewArgument]
+    }),
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,

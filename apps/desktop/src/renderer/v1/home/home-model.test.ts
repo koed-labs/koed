@@ -7,10 +7,13 @@ import {
   homeClients,
   homeHeat,
   homeProjectEntries,
+  keycapPill,
   rankHomeProjects,
   selectHomeView,
+  settlingHomeClients,
   type HomeProjectEntry
 } from "./home-model.js";
+import { aiClientHealth } from "../client-health.js";
 
 const entry = (
   id: string,
@@ -19,6 +22,19 @@ const entry = (
 ): HomeProjectEntry => ({ id, name, eventCount: 1, latestAt });
 
 describe("selectHomeView", () => {
+  it("does not ask for the Codex hook when Antigravity Capture is ready", () => {
+    const status = homeStatus({
+      codex: { state: "not_configured", configured: false },
+      antigravity: {
+        state: "healthy",
+        configured: true,
+        detected: true,
+        details: { captureConnected: true }
+      },
+      captureHook: { state: "not_configured" }
+    });
+    expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
+  });
   it("waits for status and for the first Project load", () => {
     expect(selectHomeView(null, [])).toEqual({ kind: "loading" });
     expect(selectHomeView(homeStatus(), null)).toEqual({ kind: "loading" });
@@ -155,6 +171,36 @@ describe("ingestion", () => {
     failingSince: null as string | null
   });
 
+  it("shows one Antigravity import with the combined progress of both native stores", () => {
+    const status = homeStatus({
+      antigravityApp: {
+        state: "healthy",
+        detected: true,
+        configured: true,
+        details: { captureConnected: true }
+      },
+      historicalIngestion: {
+        antigravity: progress("completed", 4, 4),
+        "antigravity-app": progress("running", 6, 3, 1)
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "ingesting",
+      ingestion: {
+        clients: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            lifecycle: "running",
+            selected: 10,
+            completed: 7,
+            skipped: 1
+          }
+        ]
+      }
+    });
+  });
+
   it("keeps preparing the first Projects only while a run is running or retrying", () => {
     const running = homeStatus({
       claudeCode: { state: "healthy", configured: true, detected: true },
@@ -182,6 +228,58 @@ describe("ingestion", () => {
       historicalIngestion: { codex: progress("waiting", 10, 3) }
     } as Partial<KoedServerStatus>);
     expect(selectHomeView(waiting, []).kind).toBe("ingesting");
+  });
+
+  it("reports live priority only while history waits for live capture", () => {
+    const withAdmission = (
+      lifecycle: string,
+      admission: Record<string, unknown> | null
+    ) =>
+      homeStatus({
+        historicalIngestion: { codex: progress(lifecycle, 10, 3) },
+        embeddingState: {
+          historicalAdmission: admission
+        } as unknown as KoedServerStatus["embeddingState"]
+      } as Partial<KoedServerStatus>);
+    const livePriority = (status: KoedServerStatus) =>
+      selectHomeView(status, []).kind === "ingesting"
+        ? (
+            selectHomeView(status, []) as {
+              ingestion: { livePriority: boolean };
+            }
+          ).ingestion.livePriority
+        : null;
+
+    expect(
+      livePriority(
+        withAdmission("waiting", {
+          admitted: false,
+          reason: "live_projection_pressure"
+        })
+      )
+    ).toBe(true);
+    expect(
+      livePriority(
+        withAdmission("waiting", {
+          admitted: false,
+          reason: "embedding_service_degraded"
+        })
+      )
+    ).toBe(false);
+    expect(livePriority(withAdmission("running", { admitted: true }))).toBe(
+      false
+    );
+    expect(livePriority(withAdmission("running", null))).toBe(false);
+    // No active history run: nothing to prioritise against.
+    expect(
+      selectHomeView(
+        withAdmission("completed", {
+          admitted: false,
+          reason: "live_projection_pressure"
+        }),
+        []
+      ).kind
+    ).toBe("empty");
   });
 
   it("shows Projects with their progress once any exist during ingestion", () => {
@@ -281,6 +379,67 @@ describe("ingestion", () => {
 });
 
 describe("homeClients", () => {
+  it("does not offer Repair from the stand-in status Desktop shows while Koed restarts", () => {
+    const notRunning = (diagnostic: boolean) =>
+      homeStatus({
+        ...(diagnostic ? { diagnostic: true as const } : {}),
+        codex: {
+          state: "needs_attention",
+          message: "Koed is not running.",
+          configured: false
+        },
+        claudeCode: {
+          state: "needs_attention",
+          message: "Koed is not running.",
+          configured: false,
+          detected: false
+        }
+      } as Partial<KoedServerStatus>);
+
+    // Without the marker these entries read as broken integrations.
+    expect(aiClientHealth("codex", notRunning(false))).toMatchObject({
+      repairable: true
+    });
+    expect(aiClientHealth("codex", notRunning(true))).toMatchObject({
+      repairable: false,
+      needsAttention: false
+    });
+    expect(aiClientHealth("claude", notRunning(true))).toMatchObject({
+      repairable: false,
+      needsAttention: false
+    });
+    expect(homeClients(notRunning(true))).toEqual([]);
+  });
+
+  it("keeps the last known clients settling, without a pill", () => {
+    const settling = settlingHomeClients([
+      {
+        id: "codex",
+        name: "Codex",
+        state: "attention",
+        label: "Codex Koed integration points at a different Local AI Runtime.",
+        version: null,
+        repairable: true,
+        modelProblem: true
+      },
+      {
+        id: "claude",
+        name: "Claude Code",
+        state: "connected",
+        label: "Connected",
+        version: null
+      }
+    ]);
+    expect(settling.map(({ id, state }) => [id, state])).toEqual([
+      ["codex", "unsure"],
+      ["claude", "unsure"]
+    ]);
+    expect(settling.map(keycapPill)).toEqual([
+      { action: false, text: null, reasons: [] },
+      { action: false, text: null, reasons: [] }
+    ]);
+  });
+
   it("lists detected or configured AI Clients only", () => {
     const status = homeStatus(
       {},
@@ -364,6 +523,57 @@ describe("homeClients", () => {
     // The keycap carries the Repair action, so the warnings chip doesn't
     // offer a second one.
     expect(selectHomeView(status, [])).toEqual({ kind: "empty", warnings: [] });
+  });
+});
+
+describe("keycapPill", () => {
+  const client = {
+    id: "codex",
+    name: "Codex",
+    label: "Connected",
+    version: null
+  } as const;
+
+  it("gives the pill to an action and keeps the reason for hover", () => {
+    expect(keycapPill({ ...client, state: "detected", label: "x" })).toEqual({
+      action: true,
+      text: null,
+      reasons: []
+    });
+    expect(
+      keycapPill({
+        ...client,
+        state: "attention",
+        repairable: true,
+        modelProblem: true,
+        label: "Koed is not reading conversations."
+      })
+    ).toEqual({
+      action: true,
+      text: null,
+      reasons: [
+        "Koed is not reading conversations.",
+        "Memory Model unavailable"
+      ]
+    });
+  });
+
+  it("names a short state when there is no action", () => {
+    expect(
+      keycapPill({ ...client, state: "attention", label: "Watcher stopped." })
+    ).toEqual({
+      action: false,
+      text: "Needs attention",
+      reasons: ["Watcher stopped."]
+    });
+    expect(
+      keycapPill({ ...client, state: "connected", modelProblem: true })
+    ).toEqual({ action: false, text: "Memory Model unavailable", reasons: [] });
+    expect(keycapPill({ ...client, state: "connected" })).toEqual({
+      action: false,
+      text: null,
+      reasons: []
+    });
   });
 });
 

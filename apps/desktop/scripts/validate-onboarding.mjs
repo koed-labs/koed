@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { app, BrowserWindow, nativeTheme } from "electron";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { fileURLToPath, URL } from "node:url";
@@ -489,11 +490,7 @@ const run = async () => {
     const kinState = await evaluate(
       "document.querySelector('.lp-kin-scene').dataset.kinState"
     );
-    assert.equal(
-      kinState,
-      "ready",
-      "Branch Pixelkin engine renders in Electron"
-    );
+    assert.equal(kinState, "ready", "Published Kin engine renders in Electron");
     await evaluate(
       "document.querySelector('.lp-kin-scene canvas').dispatchEvent(new Event('webglcontextlost'))"
     );
@@ -503,32 +500,44 @@ const run = async () => {
     await capture("desktop-dark-webgl-fallback");
 
     // Full application: durable completion, relaunch, and Settings restart.
+    const reachSetupCompletion = async () => {
+      await waitFor("document.body.innerText.includes('Your Koed is ready.')");
+      await click("Next");
+      await waitFor(
+        "!!document.querySelector('input[aria-label=\"Enable Pi\"]:checked')"
+      );
+      await click("Connect");
+      await waitFor(
+        "document.body.innerText.includes('Everyone’s connected.')"
+      );
+      await click("Continue");
+      await chooseMemoryModel();
+      await click("Save and continue");
+      await waitFor("document.body.innerText.includes('You’re all set.')");
+    };
     await window.loadFile(page, {
-      query: { onboarding: "1", full: "1", scene: "ready", outcome: "success" }
+      // A clean Koed home can still use an existing Electron profile.
+      query: {
+        onboarding: "1",
+        full: "1",
+        scene: "ready",
+        outcome: "success",
+        existingProfile: "1"
+      }
     });
-    await waitFor("document.body.innerText.includes('Your Koed is ready.')");
-    await click("Next");
-    await waitFor(
-      "!!document.querySelector('input[aria-label=\"Enable Pi\"]:checked')"
-    );
-    await click("Connect");
-    await waitFor("document.body.innerText.includes('Everyone’s connected.')");
-    await click("Continue");
-    await chooseMemoryModel();
-    await click("Save and continue");
-    await waitFor("document.body.innerText.includes('You’re all set.')");
+    await reachSetupCompletion();
     await evaluate("window.onboardingValidation.failCompletionWrites=1");
     await click("Let’s go");
     await waitFor("document.body.innerText.includes('Profile save failed')");
     assert.equal(
       await evaluate(
-        "window.onboardingValidation.profile().onboarding.completed"
+        "window.onboardingValidation.profile().onboarding.homeTour"
       ),
-      false
+      "dismissed"
     );
     assert.equal(
       await evaluate("localStorage.getItem('onboarding-backend-complete')"),
-      "true"
+      null
     );
     await click("Let’s go");
     await waitFor(
@@ -547,9 +556,26 @@ const run = async () => {
     const savedLook = await evaluate(
       "window.onboardingValidation.profile().agentLook"
     );
-    await window.reload();
+    assert.equal(
+      await evaluate(
+        "window.onboardingValidation.profile().onboarding.homeTour"
+      ),
+      "pending",
+      "finishing first-run setup makes the Home tour available"
+    );
+    const reloaded = once(window.webContents, "did-finish-load");
+    window.reload();
+    await reloaded;
     await waitFor(
-      "!!document.querySelector('.v1-app') && !document.querySelector('.lp-workspace')"
+      `!!document.querySelector('.v1-home-onboarding[data-phase="ready"]')`
+    );
+    await click("Start tour");
+    await waitFor("!!document.querySelector('[data-home-tour=\"1\"]')");
+    await click("Next");
+    await waitFor("!!document.querySelector('[data-home-tour=\"2\"]')");
+    await click("Skip tour");
+    await waitFor(
+      "window.onboardingValidation.profile().onboarding.homeTour === 'dismissed'"
     );
     await evaluate(
       "document.querySelector('button[aria-label=\"Settings\"]').click()"
@@ -563,6 +589,25 @@ const run = async () => {
       savedLook
     );
     await capture("full-app-restarted-setup");
+    await reachSetupCompletion();
+    await click("Let’s go");
+    await waitFor(
+      `!!document.querySelector('.v1-home-onboarding[data-phase="ready"]')`
+    );
+    assert.equal(
+      await evaluate(
+        "window.onboardingValidation.profile().onboarding.homeTour"
+      ),
+      "pending-replay"
+    );
+    await click("skip tour");
+    await waitFor(
+      "window.onboardingValidation.profile().onboarding.homeTour === 'dismissed' && !document.querySelector('.v1-home-onboarding')"
+    );
+    assert.equal(
+      await evaluate("!!document.querySelector('[data-home-tour]')"),
+      false
+    );
     // Emulate the accessibility preference through Chromium's supported protocol.
     window.webContents.debugger.attach("1.3");
     await window.webContents.debugger.sendCommand(
@@ -602,15 +647,15 @@ const run = async () => {
     );
     key("Tab");
     await waitFor(
-      "document.activeElement?.getAttribute('aria-label')==='Enable Codex'"
+      "document.activeElement?.matches('[data-provider=codex] input')"
     );
     key("Space");
     await waitFor(
-      "!document.querySelector('input[aria-label=\"Enable Codex\"]').checked"
+      "!document.querySelector('[data-provider=codex] input').checked"
     );
     key("Space");
     await waitFor(
-      "document.querySelector('input[aria-label=\"Enable Codex\"]').checked"
+      "document.querySelector('[data-provider=codex] input').checked"
     );
     for (let i = 0; i < 4; i++) key("Tab");
     await waitFor("document.activeElement?.textContent.trim()==='Connect'");
@@ -679,6 +724,7 @@ const run = async () => {
             "full-app-profile-save-retry",
             "relaunch",
             "settings-restart",
+            "sidebar-tour-replay",
             "keyboard",
             "drag-spin",
             "reduced-motion"

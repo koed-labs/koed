@@ -11,6 +11,14 @@
       "types": "./dist/project-selection-desktop.d.ts",
       "import": "./dist/project-selection-desktop.js"
     },
+    "./conversation-title": {
+      "types": "./dist/conversation-title.d.ts",
+      "import": "./dist/conversation-title.js"
+    },
+    "./floating-kin": {
+      "types": "./dist/floating-kin.d.ts",
+      "import": "./dist/floating-kin.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

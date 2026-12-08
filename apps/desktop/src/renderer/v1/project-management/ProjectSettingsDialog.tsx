@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Badge, Button, DialogFooter, Input } from "@koed-labs/ui";
 import {
   Check,
@@ -14,6 +14,11 @@ import type { PersonalProjectBatchInput } from "@koed-labs/shared";
 import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { PersonalMemoryStore } from "../../state/personal-memory.js";
+import {
+  HomeSidebarTour,
+  type HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
+import { projectKinEquipped, projectKinLook } from "../pixelkin/agent-kin.js";
 import { ProjectSyncDetails } from "../../views/personal/ProjectSyncDetails.js";
 import { ProjectChoice, ProjectError, ProjectPopup } from "./controls.js";
 import {
@@ -29,7 +34,7 @@ import {
 } from "./project-settings-model.js";
 import { projectErrorMessage } from "./use-organization-review.js";
 
-import { Pixelkin } from "../pixelkin/Pixelkin.js";
+import { ProjectKinEditor } from "./ProjectKinEditor.js";
 import { SuggestionCoin } from "./ProjectCoins.js";
 import {
   ConversationsPanel,
@@ -43,8 +48,7 @@ import {
 } from "./folder-hint-suggestion.js";
 import { recordingOriginWarning } from "./proposal-text.js";
 import { clientOf, type SuggestionRow } from "./use-folder-suggestions.js";
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
-import { AgentLookPicker } from "../pixelkin/AgentLookPicker.js";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
 const pages = [
   { id: "general", name: "General", Icon: Settings2 },
@@ -53,6 +57,11 @@ const pages = [
   { id: "sync", name: "Sync", Icon: RefreshCw }
 ] as const;
 export type ProjectSettingsPage = (typeof pages)[number]["id"];
+
+// Personal Device Sync is opt-in; while it is off there is nothing to review.
+const deviceSyncEnabled = () =>
+  typeof window !== "undefined" &&
+  window.koedDesktop?.featureFlags?.personalDeviceSyncEnabled === true;
 
 function stagedApprovalKey(projectId: string, row: SuggestionRow): string {
   return JSON.stringify([
@@ -65,21 +74,32 @@ export function ProjectSettingsDialog({
   api,
   store,
   projects,
+  inventoryPending = false,
   projectId,
   page = "general",
+  anchorId,
+  opener,
   suggestions,
+  homeTour,
+  onTourBack,
   onClose,
   onSave,
   onRefresh,
-  onDelete
+  onDelete,
+  deviceSync = deviceSyncEnabled()
 }: {
   api: PersonalDesktopApi;
   store: PersonalMemoryStore;
   projects: readonly DesktopProject[];
+  inventoryPending?: boolean;
   projectId: string;
   page?: ProjectSettingsPage;
+  anchorId?: string | null;
+  opener?: HTMLElement | undefined;
   /** Conversations suggested in the background, for every Project. */
   suggestions?: { rows: readonly SuggestionRow[]; loading: boolean };
+  homeTour?: HomeSidebarTourState;
+  onTourBack?: () => void;
   onClose: () => void;
   /** Saves changes and suggestions, returning refreshed Projects, or null if
    * the save completed but the inventory could not be refreshed. */
@@ -87,20 +107,30 @@ export function ProjectSettingsDialog({
     project: DesktopProject,
     changes: PersonalProjectBatchInput["changes"],
     accepted: SuggestionRow[],
-    rejected: SuggestionRow[]
+    rejected: SuggestionRow[],
+    kinItems?: string[]
   ) => Promise<readonly DesktopProject[] | null>;
   onRefresh: () => Promise<readonly DesktopProject[]>;
   onDelete: (project: DesktopProject) => Promise<void>;
+  /** Shows the Sync page; defaults to the Personal Device Sync switch. */
+  deviceSync?: boolean;
 }) {
+  const visiblePages = deviceSync
+    ? pages
+    : pages.filter(({ id }) => id !== "sync");
   const [reviewedProjects, setReviewedProjects] = useState<
-    readonly DesktopProject[] | null
-  >(projects);
+    readonly DesktopProject[] | null | undefined
+  >(inventoryPending ? undefined : projects);
+  if (reviewedProjects === undefined && !inventoryPending)
+    setReviewedProjects(projects);
   const [active, setActive] = useState(projectId);
-  const [panel, setPanel] = useState<ProjectSettingsPage>(page);
-  const livePanel = useRef(panel);
+  const [panel, setPanel] = useState<ProjectSettingsPage>(
+    page === "sync" && !deviceSync ? "general" : page
+  );
   const showPanel = (next: ProjectSettingsPage) => {
-    livePanel.current = next;
     setPanel(next);
+    if (homeTour?.step === 6 && next === "conversations") homeTour.onStep(7);
+    if (homeTour?.step === 7 && next !== "conversations") homeTour.onStep(6);
   };
   const [draft, setDraft] = useState<ProjectSettingsDraft>();
   const [refreshAfterSave, setRefreshAfterSave] = useState(false);
@@ -111,16 +141,17 @@ export function ProjectSettingsDialog({
   const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set());
   // Suggested Conversations turned down; saving excludes them.
   const [rejected, setRejected] = useState<ReadonlySet<string>>(new Set());
-  const [confirmation, setConfirmation] = useState<"delete" | "discard" | null>(
-    null
-  );
+  const [confirmation, setConfirmation] = useState<
+    "delete" | "discard" | "tour-back" | null
+  >(null);
   const [nextProject, setNextProject] = useState<string>();
   const [syncOpen, setSyncOpen] = useState(false);
   const named = activeNamedProjects(reviewedProjects ?? projects);
   useEffect(() => {
     let current = true;
     setDraft(undefined);
-    if (!reviewedProjects) {
+    if (reviewedProjects === undefined) return;
+    if (reviewedProjects === null) {
       setError("Changes were saved, but Project settings could not refresh.");
       return;
     }
@@ -187,8 +218,25 @@ export function ProjectSettingsDialog({
     validRejected.has(suggestionApprovalKey(active, row))
   );
   const changes = draft ? settingsChanges(draft) : [];
+  const equipped = draft && projectKinEquipped(draft.look);
+  const initialItems =
+    draft &&
+    projectKinEquipped(
+      projectKinLook(
+        draft.project.id,
+        draft.project.namedProject?.kin,
+        draft.project.kinItems
+      )
+    );
+  const kinItems =
+    equipped && JSON.stringify(equipped) !== JSON.stringify(initialItems)
+      ? equipped
+      : undefined;
   const dirty =
-    changes.length > 0 || acceptedRows.length > 0 || rejectedRows.length > 0;
+    kinItems !== undefined ||
+    changes.length > 0 ||
+    acceptedRows.length > 0 ||
+    rejectedRows.length > 0;
   // "1 to add · 1 to remove", plus any other edits on the other pages.
   const footerSummary = (() => {
     if (!draft) return "";
@@ -203,7 +251,8 @@ export function ProjectSettingsDialog({
       ...(add > 0 ? [`${add} to add`] : []),
       ...(remove > 0 ? [`${remove} to remove`] : []),
       ...(rejectedRows.length > 0 ? [`${rejectedRows.length} to exclude`] : []),
-      ...(changes.some((c) => !membershipActions.has(c.action)) ||
+      ...(kinItems !== undefined ||
+      changes.some((c) => !membershipActions.has(c.action)) ||
       (add === 0 && remove === 0 && rejectedRows.length === 0)
         ? ["Unsaved changes"]
         : [])
@@ -215,11 +264,33 @@ export function ProjectSettingsDialog({
     (draft?.sync?.catalog && draft.sync.catalog.state !== "available"
       ? "Review Project sync before making changes."
       : undefined);
+  const canSave = draft && !editError && dirty && draft.name.trim() && !busy;
   const close = () => {
     setNextProject(undefined);
     if (dirty) setConfirmation("discard");
     else onClose();
   };
+  const settingsTour =
+    homeTour && !confirmation && !syncOpen
+      ? {
+          ...homeTour,
+          saveAndContinue:
+            homeTour.step === 7 && dirty
+              ? {
+                  disabled: !canSave,
+                  describedBy: saveWarning ? saveWarningId : undefined,
+                  onSave: () => draft && void run(() => save(draft, true))
+                }
+              : undefined,
+          onStep: (step: HomeSidebarTourState["step"]) => {
+            if (step === 5) {
+              if (dirty) setConfirmation("tour-back");
+              else onTourBack?.();
+            } else if (step === 6) showPanel("general");
+            else if (step === 8) close();
+          }
+        }
+      : undefined;
   const switchProject = (id: string) => {
     if (dirty) {
       setNextProject(id);
@@ -247,7 +318,9 @@ export function ProjectSettingsDialog({
       setBusy(false);
     }
   };
-  const save = async (current: ProjectSettingsDraft) => {
+  const save = async (current: ProjectSettingsDraft, continueTour = false) => {
+    const accessoryChange: [] | [string[]] =
+      kinItems === undefined ? [] : [kinItems];
     const refreshed = await onSave(
       current.project,
       [
@@ -258,9 +331,10 @@ export function ProjectSettingsDialog({
         }))
       ],
       acceptedRows,
-      rejectedRows
+      rejectedRows,
+      ...accessoryChange
     );
-    if (livePanel.current !== "conversations") {
+    if (continueTour) {
       onClose();
       return;
     }
@@ -268,7 +342,7 @@ export function ProjectSettingsDialog({
     setRejected(new Set());
     setRefreshAfterSave(true);
     setDraft(undefined);
-    setReviewedProjects(refreshed);
+    setReviewedProjects(refreshed && [...refreshed]);
   };
   const retryRefresh = async () => {
     const refreshed = await onRefresh();
@@ -283,7 +357,7 @@ export function ProjectSettingsDialog({
   const facts = useMemo(() => {
     const map = new Map<
       string,
-      { client?: SupportedAiClientDriverId; latestAt?: string }
+      { client?: SupportedMemoryModelDriverId; latestAt?: string }
     >();
     for (const project of projects)
       for (const thread of project.threads)
@@ -312,7 +386,14 @@ export function ProjectSettingsDialog({
     )
   ];
   return (
-    <ProjectPopup title="Project settings" settings busy={busy} onClose={close}>
+    <ProjectPopup
+      title="Project settings"
+      settings
+      busy={busy}
+      opener={opener}
+      onClose={close}
+      withTour={!!settingsTour}
+    >
       <nav
         className="v1-pm-settings-nav"
         aria-label="Project settings sections"
@@ -323,18 +404,27 @@ export function ProjectSettingsDialog({
           value={active}
           options={named.map((p) => ({
             value: p.id,
-            label: p.id === active ? draft?.name || p.name : p.name
+            label: p.id === active ? draft?.name || p.name : p.name,
+            look:
+              p.id === active && draft
+                ? draft.look
+                : projectKinLook(p.id, p.namedProject?.kin, p.kinItems)
           }))}
           onChange={switchProject}
           disabled={busy || !reviewedProjects}
         />
         <div className="v1-pm-settings-links">
-          {pages.map(({ id, name, Icon }) => (
+          {visiblePages.map(({ id, name, Icon }) => (
             <Button
               key={id}
               variant="ghost"
               className="v1-pm-nav-link"
               aria-current={panel === id ? "page" : undefined}
+              data-home-tour-highlight={
+                settingsTour?.step === 6 && id === "conversations"
+                  ? true
+                  : undefined
+              }
               onClick={() => {
                 showPanel(id);
                 setQuery("");
@@ -359,6 +449,15 @@ export function ProjectSettingsDialog({
           <h2>{pages.find((p) => p.id === panel)?.name}</h2>
         </header>
         <div className="v1-pm-settings-body">
+          {settingsTour &&
+            (settingsTour.step === 6 || !draft || !!editError) && (
+              <HomeSidebarTour
+                tour={settingsTour}
+                inDialog
+                busy={busy}
+                canAddAnchor={false}
+              />
+            )}
           {!draft && !error && <p role="status">Loading…</p>}
           <ProjectError error={error} />
           {panel !== "sync" && <ProjectError error={editError} />}
@@ -372,25 +471,11 @@ export function ProjectSettingsDialog({
             </Button>
           )}
           {draft && !editError && panel === "kin" && (
-            <fieldset
+            <ProjectKinEditor
+              look={draft.look}
               disabled={busy}
-              className="v1-pm-kin-builder"
-              aria-label="Project Kin"
-            >
-              <div
-                className="v1-pm-kin-preview"
-                role="img"
-                aria-label="Kin preview"
-              >
-                <div className="v1-kin-spot" aria-hidden="true" />
-                <Pixelkin look={draft.look} size={142} hopOnChange />
-              </div>
-              <AgentLookPicker
-                look={draft.look}
-                disabled={busy}
-                onChange={(look) => mutate((old) => ({ ...old, look }))}
-              />
-            </fieldset>
+              onChange={(look) => mutate((old) => ({ ...old, look }))}
+            />
           )}
           {draft && !editError && panel === "general" && (
             <>
@@ -416,12 +501,12 @@ export function ProjectSettingsDialog({
                   Conversations
                 </Badge>
                 <Badge>
-                  {projectRules(draft).length} rule
+                  {projectRules(draft).length} Anchor
                   {projectRules(draft).length === 1 ? "" : "s"}
                 </Badge>
               </div>
               <div className="v1-pm-setting-row">
-                <span>Folders and Git Anchors</span>
+                <span>Anchors</span>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -446,7 +531,9 @@ export function ProjectSettingsDialog({
           )}
           {draft && !editError && panel === "conversations" && (
             <ConversationsPanel
+              homeTour={settingsTour?.step === 7 ? settingsTour : undefined}
               draft={draft}
+              anchorId={draft.project.id === projectId ? anchorId : undefined}
               busy={busy}
               query={query}
               onQuery={setQuery}
@@ -551,9 +638,7 @@ export function ProjectSettingsDialog({
           </Button>
           <Button
             aria-describedby={saveWarning ? saveWarningId : undefined}
-            disabled={
-              !draft || !!editError || !dirty || !draft.name.trim() || busy
-            }
+            disabled={!canSave}
             onClick={() => draft && void run(() => save(draft))}
           >
             {busy ? "Saving…" : "Save changes"}
@@ -589,6 +674,7 @@ export function ProjectSettingsDialog({
               onClick={() => {
                 if (confirmation === "delete")
                   void run(() => onDelete(draft.project));
+                else if (confirmation === "tour-back") onTourBack?.();
                 else if (nextProject) {
                   setActive(nextProject);
                   showPanel("general");

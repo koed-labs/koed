@@ -3,6 +3,7 @@ import {
   repositoryIdentitySchema,
   personalProjectReferenceSchema,
   personalFolderReferenceSchema,
+  personalProjectNativeRecallSourceSchema,
   CURATED_MEMORY_REVIEW_MAX_EVIDENCE
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -171,8 +172,7 @@ export const memoryAnswerAdapterInputSchema =
       .describe(
         "Native Conversation ID supplied by the AI Client integration."
       ),
-    conversation_source: z
-      .enum(["codex-cli", "claude-code", "pi"])
+    conversation_source: personalProjectNativeRecallSourceSchema
       .optional()
       .describe(
         "Native Conversation source supplied by the AI Client integration."
@@ -184,6 +184,7 @@ export const memoryAnswerAdapterInputSchema =
       .refine(isConversationDirectory, {
         message: "conversation_cwd must be an absolute conversation directory"
       })
+      .nullable()
       .optional()
       .describe(
         "Current conversation directory, supplied automatically by the client integration. Overrides the MCP process directory, without changing an explicit Project target."
