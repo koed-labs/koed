@@ -13,17 +13,27 @@ const state = {
 };
 
 describe("Desktop update preload API", () => {
-  it("exposes only frozen state, check, open, and subscribe operations", async () => {
+  it("exposes only fixed commands and validated subscriptions", async () => {
     const invoke = vi.fn(async () => state);
     const events = { on: vi.fn(), removeListener: vi.fn() };
     const api = createDesktopUpdatePreloadApi(invoke, events);
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.keys(api).sort()).toEqual([
       "checkForUpdates",
+      "downloadUpdate",
       "getState",
+      "installUpdate",
       "openReleasePage",
       "subscribe"
     ]);
+    await api.downloadUpdate();
+    expect(invoke).toHaveBeenCalledWith(desktopUpdateCommandChannel, {
+      operation: "download"
+    });
+    await api.installUpdate();
+    expect(invoke).toHaveBeenCalledWith(desktopUpdateCommandChannel, {
+      operation: "install"
+    });
     await api.checkForUpdates();
     expect(invoke).toHaveBeenCalledWith(desktopUpdateCommandChannel, {
       operation: "check"

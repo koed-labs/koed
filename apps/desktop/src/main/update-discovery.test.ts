@@ -54,6 +54,56 @@ const fetchForPages = (
 afterEach(() => vi.useRealTimers());
 
 describe("update discovery", () => {
+  it.each([
+    "official",
+    "missing",
+    "unexpected URL",
+    "duplicate",
+    "oversized",
+    "unsigned",
+    "outside Applications"
+  ] as const)(
+    "selects only an installable official Mac ZIP (%s)",
+    async (kind) => {
+      const entry = version("1.2.3");
+      const zip = {
+        ...entry.assets[0]!,
+        name: "Koed-1.2.3-arm64.zip",
+        browser_download_url:
+          kind === "unexpected URL"
+            ? "https://example.com/bad.zip"
+            : "https://github.com/koed-labs/koed/releases/download/v1.2.3/Koed-1.2.3-arm64.zip"
+      };
+      if (kind === "oversized") zip.size = 2 * 1024 ** 3 + 1;
+      if (kind !== "missing") entry.assets.push(zip);
+      if (kind === "duplicate") entry.assets.push(zip);
+      const discovery = createUpdateDiscovery({
+        eligible: true,
+        allowInApp:
+          kind === "unsigned"
+            ? async () => false
+            : kind !== "outside Applications",
+        installedVersion: "1.2.2",
+        platform: "darwin",
+        arch: "arm64",
+        fetch: fetchForPages([[entry]])
+      });
+      expect((await discovery.check()).status).toBe("available");
+      if (kind === "official") {
+        expect(discovery.current().release?.inApp).toBe(true);
+        expect(discovery.asset()).toEqual({
+          version: "1.2.3",
+          url: zip.browser_download_url,
+          sha256: "a".repeat(64),
+          size: 100
+        });
+      } else {
+        expect(discovery.current().release?.inApp).toBeUndefined();
+        expect(discovery.asset()).toBeNull();
+      }
+      discovery.dispose();
+    }
+  );
   it("resolves the official installer download for the running platform", () => {
     expect(officialInstallerDownload("0.10.3", "darwin", "arm64")).toBe(
       "https://github.com/koed-labs/koed/releases/download/v0.10.3/Koed-0.10.3-arm64.dmg"

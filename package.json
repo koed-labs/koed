@@ -1,6 +1,6 @@
 {
   "name": "koed",
-  "version": "1.6.0",
+  "version": "1.5.99",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -21,7 +21,7 @@
     "desktop:build": "pnpm --filter @koed-labs/desktop build",
     "desktop:dev": "pnpm --filter @koed-labs/desktop dev",
     "desktop:package": "pnpm --filter @koed-labs/desktop package",
-    "desktop:package:mac": "pnpm --filter @koed-labs/desktop package:mac",
+    "desktop:package:mac": "sh scripts/package-mac-upgrade-rehearsal.sh",
     "desktop:package:linux": "pnpm --filter @koed-labs/desktop package:linux",
     "desktop:package:linux:release": "pnpm --filter @koed-labs/desktop package:linux:release",
     "desktop:package:internal:mac": "pnpm --filter @koed-labs/desktop package:internal:mac",

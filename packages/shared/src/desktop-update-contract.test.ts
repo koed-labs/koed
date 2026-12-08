@@ -6,13 +6,20 @@ import {
 
 describe("desktop update contract", () => {
   it("accepts only fixed update commands", () => {
-    for (const operation of ["get_state", "check", "open_release"]) {
+    for (const operation of [
+      "get_state",
+      "check",
+      "open_release",
+      "download",
+      "install"
+    ]) {
       expect(desktopUpdateRequestSchema.safeParse({ operation }).success).toBe(
         true
       );
     }
     for (const request of [
-      { operation: "download" },
+      { operation: "download", url: "https://example.com/Koed.zip" },
+      { operation: "install", version: "9.9.9" },
       { operation: "restart" },
       { operation: "check", url: "https://evil.example" },
       { operation: "check", extra: true },
@@ -20,6 +27,27 @@ describe("desktop update contract", () => {
     ]) {
       expect(desktopUpdateRequestSchema.safeParse(request).success).toBe(false);
     }
+  });
+
+  it("only accepts progress for an available in-app release", () => {
+    const state = {
+      installedVersion: "1.0.0",
+      status: "available",
+      checkedAt: null,
+      release: { version: "1.0.1", summary: "", inApp: true },
+      transfer: { phase: "downloading", percent: 47 }
+    };
+    expect(desktopUpdateStateSchema.safeParse(state).success).toBe(true);
+    for (const bad of [
+      { ...state, status: "current" },
+      { ...state, release: { version: "1.0.1", summary: "" } },
+      { ...state, transfer: { phase: "downloading", percent: 120 } },
+      {
+        ...state,
+        transfer: { phase: "ready", percent: 100, path: "/private/update.zip" }
+      }
+    ])
+      expect(desktopUpdateStateSchema.safeParse(bad).success).toBe(false);
   });
 
   it("requires a release only for available state", () => {

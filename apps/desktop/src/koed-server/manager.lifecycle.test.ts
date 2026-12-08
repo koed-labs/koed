@@ -62,6 +62,10 @@ const harness = (
     startupFailure?: string;
     managementStderr?: string;
     invalidManagementHandshake?: boolean;
+    supervisorStopped?: () => void;
+    stopExitCode?: number;
+    statusReply?: (action: string) => Promise<Record<string, unknown>>;
+    verifyExclusiveUpdateExecutable?: () => Promise<void>;
   } = {}
 ) => {
   const spawned: EventEmitter[] = [];
@@ -128,7 +132,10 @@ const harness = (
           const result =
             message.action === "lifecycle"
               ? lifecycleResult()
-              : { ok: true, api: { state: "healthy" } };
+              : (options.statusReply?.(String(message.action)) ?? {
+                  ok: true,
+                  api: { state: "healthy" }
+                });
           void Promise.resolve(result).then((resolvedResult) =>
             queueMicrotask(() =>
               child.emit("message", {
@@ -139,7 +146,10 @@ const harness = (
             )
           );
         } else if (message.type === "koed.desktop.supervisor.stop") {
-          queueMicrotask(() => child.emit("exit", 0, null));
+          queueMicrotask(() => {
+            options.supervisorStopped?.();
+            child.emit("exit", options.stopExitCode ?? 0, null);
+          });
         }
       }
     });
@@ -160,6 +170,9 @@ const harness = (
       env: {}
     }),
     packagedResourcesPath: "/app/Contents/Resources",
+    platform: "darwin",
+    verifyExclusiveUpdateExecutable:
+      options.verifyExclusiveUpdateExecutable ?? (async () => {}),
     existsSync: () => true,
     execFile,
     spawn: spawn as never,
@@ -355,6 +368,203 @@ describe("Desktop manager shared lifecycle", () => {
     });
     expect(execFile).not.toHaveBeenCalled();
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("does not stop or adopt a live CLI instance, even one sharing Desktop's installation", async () => {
+    observed.current = live(91);
+    const { manager, spawned, execFile } = harness(verifiedHome(), () =>
+      lifecycleReply(live(91), true)
+    );
+    await manager.handlers.start_daemon();
+    const count = spawned.length;
+    await expect(manager.prepareForUpdate()).rejects.toThrow(
+      /CLI or Desktop that started/
+    );
+    expect(spawned).toHaveLength(count);
+    expect(
+      execFile.mock.calls.some(([, args]) =>
+        (args as string[]).includes("stop")
+      )
+    ).toBe(false);
+  });
+
+  it("requires the privately owned supervisor to acknowledge its live pin, exit cleanly, and release lifecycle state", async () => {
+    const checkExecutable = vi.fn(async () => {});
+    const { manager, spawned, execFile } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        supervisorStopped: () => {
+          observed.current = { ...stopped };
+        },
+        verifyExclusiveUpdateExecutable: checkExecutable
+      }
+    );
+    await manager.handlers.start_daemon();
+    observed.current = live(4001);
+    await manager.prepareForUpdate();
+    expect(checkExecutable).toHaveBeenCalledTimes(1);
+    await manager.verifyUpdatePreparation();
+    expect(checkExecutable).toHaveBeenCalledTimes(2);
+    await expect(manager.handlers.start_daemon()).rejects.toThrow(
+      /preparing to install/
+    );
+    await expect(manager.resume()).resolves.toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/preparing to install/)
+    });
+    await expect(manager.stop()).rejects.toThrow(/preparing to install/);
+    expect(spawned).toHaveLength(2);
+    expect(execFile).not.toHaveBeenCalled();
+    manager.releaseUpdatePreparation();
+    await expect(manager.handlers.start_daemon()).resolves.toMatchObject({
+      ok: true,
+      startedPid: 4003
+    });
+  });
+
+  it.each([
+    ["setup_core", "setup-core"],
+    ["repair_codex", "repair-codex"]
+  ] as const)(
+    "refuses updates during live %s and refuses new mutations during update preparation",
+    async (command, action) => {
+      let finishMutation!: (reply: Record<string, unknown>) => void;
+      const mutation = new Promise<Record<string, unknown>>((resolve) => {
+        finishMutation = resolve;
+      });
+      let confirmOwner!: (reply: Record<string, unknown>) => void;
+      const ownership = new Promise<Record<string, unknown>>((resolve) => {
+        confirmOwner = resolve;
+      });
+      const stoppedSpy = vi.fn(() => {
+        observed.current = { ...stopped };
+      });
+      const { manager, actions } = harness(
+        verifiedHome(),
+        () =>
+          observed.current.state === "running"
+            ? ownership
+            : lifecycleReply(stopped, false),
+        { supervisorStopped: stoppedSpy, statusReply: async () => mutation }
+      );
+      await manager.handlers.start_daemon();
+      observed.current = live(4001);
+      const pending = manager.handlers[command]();
+      expect(actions).toContain(action);
+      await expect(manager.prepareForUpdate()).rejects.toThrow(
+        /current Koed operation/
+      );
+      expect(stoppedSpy).not.toHaveBeenCalled();
+      finishMutation({ ok: true });
+      await pending;
+      const preparation = manager.prepareForUpdate();
+      expect(actions.at(-1)).toBe("lifecycle");
+      await expect(manager.handlers[command]()).rejects.toThrow(
+        /preparing to install/
+      );
+      expect(actions.filter((item) => item === action)).toHaveLength(1);
+      confirmOwner(lifecycleReply(observed.current, true));
+      await preparation;
+      expect(stoppedSpy).toHaveBeenCalledOnce();
+    }
+  );
+
+  it("does not treat a timed-out live mutation as confirmed complete", async () => {
+    const stoppedSpy = vi.fn();
+    const { manager } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        statusReply: () => new Promise(() => {}),
+        supervisorStopped: stoppedSpy
+      }
+    );
+    await manager.handlers.start_daemon();
+    observed.current = live(4001);
+    vi.useFakeTimers();
+    try {
+      const pending = expect(manager.handlers.setup_core()).rejects.toThrow(
+        /timed out/
+      );
+      await vi.advanceTimersByTimeAsync(330_000);
+      await pending;
+      await expect(manager.prepareForUpdate()).rejects.toThrow(
+        /could not confirm.*finished/
+      );
+      expect(stoppedSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["koed-server.lock", "runtime-generation.json", "koed-server.json"])(
+    "refuses installation when a stopped observation masks retained %s",
+    async (file) => {
+      const home = verifiedHome();
+      writeFileSync(resolve(home, "run", file), "{}");
+      const { manager, execFile, spawned } = harness(home, () => ({
+        ...stopped
+      }));
+      await expect(manager.prepareForUpdate()).rejects.toThrow(
+        /could not verify/
+      );
+      expect(spawned).toHaveLength(0);
+      expect(execFile).not.toHaveBeenCalled();
+    }
+  );
+
+  it("does not stage after an abnormal owned exit even if lifecycle records disappeared", async () => {
+    const { manager } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        stopExitCode: 1,
+        supervisorStopped: () => {
+          observed.current = { ...stopped };
+        }
+      }
+    );
+    await manager.handlers.start_daemon();
+    observed.current = live(4001);
+    await expect(manager.prepareForUpdate()).rejects.toThrow(
+      /did not shut down cleanly/
+    );
+    await expect(manager.verifyUpdatePreparation()).rejects.toThrow();
+  });
+
+  it("refuses unknown state and a raced CLI start before the last native staging check", async () => {
+    observed.current = { state: "unavailable", epoch: "unavailable" };
+    const { manager } = harness(verifiedHome(), () => ({ ...stopped }));
+    await expect(manager.prepareForUpdate()).rejects.toThrow(
+      /could not verify/
+    );
+    observed.current = { ...stopped };
+    await manager.prepareForUpdate();
+    observed.current = live(92);
+    await expect(manager.verifyUpdatePreparation()).rejects.toThrow(
+      /could not verify/
+    );
+    manager.releaseUpdatePreparation();
+    await expect(manager.prepareForUpdate()).rejects.toThrow(/CLI or Desktop/);
+  });
+
+  it("refuses an overlapping startup instead of waiting for or interrupting it", async () => {
+    let resolveLifecycle!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>((resolve) => {
+      resolveLifecycle = resolve;
+    });
+    const { manager, spawn } = harness(verifiedHome(), () => pending);
+    const starting = manager.handlers.start_daemon();
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    await expect(manager.prepareForUpdate()).rejects.toThrow(
+      /current Koed operation/
+    );
+    resolveLifecycle(lifecycleReply(stopped, false));
+    await expect(starting).resolves.toMatchObject({
+      ok: true,
+      startedPid: 4001
+    });
   });
 
   it("fences a status collected for an older supervisor epoch and notifies on external stop", async () => {

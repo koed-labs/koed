@@ -38,7 +38,8 @@ import {
 import type { AccountDesktopApi } from "@koed-labs/shared/account";
 import {
   DesktopUpdateDot,
-  DesktopUpdateNotice
+  DesktopUpdateNotice,
+  DesktopUpdateRail
 } from "../update/DesktopUpdate.js";
 import type { DesktopUpdateController } from "../update/use-desktop-update.js";
 import {
@@ -275,6 +276,7 @@ function ShellContent(
         )}
         <SidebarFooter>
           <SidebarMenu>
+            <DesktopUpdateRail update={props.update} />
             {railButton(
               "Recall activity",
               <ChartNoAxesColumn size={19} strokeWidth={2} />,
@@ -286,7 +288,9 @@ function ShellContent(
               "Settings",
               <>
                 <Settings size={19} strokeWidth={2} />
-                <DesktopUpdateDot update={props.update} />
+                {!props.update?.state?.release?.inApp && (
+                  <DesktopUpdateDot update={props.update} />
+                )}
               </>,
               props.onSettings
             )}
