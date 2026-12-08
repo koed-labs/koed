@@ -93,7 +93,6 @@ it.runIf(liveProvider === "codex" || liveProvider === "claude")(
     const config = resolveMemoryAnswerWorkerConfig(
       {
         ...process.env,
-        KOED_EXPERIMENTAL_PROGRESSIVE_EVIDENCE: "1",
         MEMORY_ANSWER_PROVIDER: liveProvider!,
         MEMORY_ANSWER_MAX_ATTEMPTS: "1",
         MEMORY_ANSWER_MAX_PROMPT_TOKENS: "12000",

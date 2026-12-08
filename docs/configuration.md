@@ -1320,10 +1320,6 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_ANSWER_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_ANSWER_MODEL`: provider model for MCP Memory Answer synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_ANSWER_REASONING_EFFORT`: provider-supported reasoning effort. Default `low`.
-- `KOED_EXPERIMENTAL_PROGRESSIVE_EVIDENCE=1`: opts in to the MCP evidence
-  delivery preview. Set it on the Local AI Runtime and the process serving
-  MCP, then restart both. Unset by default. See
-  [opt-in evidence delivery](durable-memory-answer.md#opt-in-evidence-delivery).
 - `MEMORY_ANSWER_NO_PROGRESS_TIMEOUT_MS`: maximum time without a completed
   synthesis or retrieval progress milestone (default `300000`).
 - `MEMORY_ANSWER_HARD_TIMEOUT_MS`: hard ceiling for one local Memory Answer
@@ -1340,12 +1336,12 @@ These values are copied into the AI Client configuration and are not consumed au
   default. Those logs can contain Memory content, provider responses or
   credentials, so do not share them. See [observability](observability.md).
 - `MEMORY_ANSWER_MAX_ATTEMPTS`: maximum local MCP Memory Answer synthesis attempts.
-- `MEMORY_ANSWER_MAX_SEARCHES`: maximum Koed RAG search tool calls per MCP Memory Answer worker turn.
-- `MEMORY_ANSWER_MAX_EXPANSIONS`: maximum Koed RAG evidence expansion tool calls per MCP Memory Answer worker turn.
-- `MEMORY_ANSWER_MAX_CANDIDATES`: maximum internal candidates retained by one Memory Answer. Default `50`; valid range `1`–`200`.
-- `MEMORY_ANSWER_MAX_EVIDENCE_ITEMS`: maximum evidence items admitted to one Memory Answer prompt. Default `50`; valid range `1`–`200`.
-- `MEMORY_ANSWER_MAX_EVIDENCE_TOKENS`: local tokenizer limit for one helper-visible evidence working set, and independently for final selected support with its full reference metadata. Default `24000`; valid range `256`–`100000`. Compact observations do not relax the final support limit. Complete sources and event-context windows are omitted with navigation information rather than clipped.
-- `MEMORY_ANSWER_MAX_PROMPT_TOKENS`: shared local tokenizer budget for rendered Memory Answer prompts and complete-evidence tool observations across attempts. Default `48000`; valid range `512`–`200000`. This is an application budget, not the provider's native context limit or billing counter. See [evidence admission](durable-memory-answer.md#complete-evidence-admission).
+- `MEMORY_ANSWER_MAX_SEARCHES`: maximum Koed retrieval searches per Memory Answer request. Default `12`.
+- `MEMORY_ANSWER_MAX_EXPANSIONS`: maximum Koed evidence expansions per Memory Answer request. Default `10`.
+- `MEMORY_ANSWER_MAX_CANDIDATES`: maximum candidate count used when planning Memory Answer retrieval. Default `50`; valid range `1`–`200`.
+- `MEMORY_ANSWER_MAX_EVIDENCE_ITEMS`: maximum selected sources in a saved Memory Answer Evidence Bundle. Default `50`; valid range `1`–`200`.
+- `MEMORY_ANSWER_MAX_EVIDENCE_TOKENS`: reference value used in Memory Answer diagnostics. Default `24000`. Evidence reads use per-page and per-request limits, and the saved Evidence Bundle has its own size limit. See [Evidence delivery](durable-memory-answer.md#evidence-delivery).
+- `MEMORY_ANSWER_MAX_PROMPT_TOKENS`: local tokenizer limit for the initial prompt of each synthesis attempt. Default `48000`. Valid range `512`–`200000`. Worker evidence pages have separate limits. See [evidence admission](durable-memory-answer.md#complete-evidence-admission).
 - `MEMORY_LCM_SUMMARY_PROVIDER`: AI Client provider for LCM Summary and session-title synthesis. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_LCM_SUMMARY_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_LCM_SUMMARY_MODEL`: provider model for LCM Summary synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.

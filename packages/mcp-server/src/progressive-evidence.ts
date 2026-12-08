@@ -6,9 +6,6 @@ import {
 import type { MemoryAnswerTask } from "@koed-labs/shared";
 import { uuidSchema } from "./memory-tool-schemas.js";
 
-export const progressiveEvidenceEnabled = (env: NodeJS.ProcessEnv) =>
-  env.KOED_EXPERIMENTAL_PROGRESSIVE_EVIDENCE === "1";
-
 const readSelection = z
   .object({
     source: z.number().int().positive().safe().optional(),
