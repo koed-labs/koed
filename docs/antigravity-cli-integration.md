@@ -37,11 +37,13 @@ the other installation's Antigravity hooks and MCP Server entry in this
 profile. Approve MCP tool use through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
-Setup and repair verify each detected installation in the current profile
-before changing Capture or Historical Import permissions. If one installation
-fails, Koed names it and keeps the previous permissions. A working installation
-can continue to capture under those permissions. In Desktop, **Disconnect**
-remains available even if a hook needs repair.
+Setup and repair check the hooks for each detected installation and the shared
+MCP Server entry before writing any changes. If either installation has a
+conflict, Koed leaves both connections unchanged. If a write or the final
+verification fails, Koed restores the files it changed unless another process
+edited them. Koed changes Capture or Historical Import permissions only after
+verification succeeds. In Desktop, **Disconnect** remains available even if a
+hook needs repair.
 
 If you uninstall the App or the CLI, you can still manage the other installation.
 Desktop and the CLI use the active native profile to report connection status.

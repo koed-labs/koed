@@ -698,6 +698,71 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         });
       }));
 
+    it.each(["custom App hook", "failed final verification"])(
+      "keeps the previous CLI connection when Repair encounters a %s",
+      (failure) =>
+        profileFixture(async ({ env, home, koedHome, hooksPath, mcpPath }) => {
+          expect((await cli(env, "setup")).code).toBe(0);
+          const newHome = path.join(home, "new");
+          const repair = {
+            ...env,
+            KOED_HOME: newHome,
+            KOED_ANTIGRAVITY_APP_EXECUTABLE: env.KOED_ANTIGRAVITY_EXECUTABLE
+          };
+          if (failure === "custom App hook") {
+            const hooks = JSON.parse(
+              await readFile(hooksPath, "utf8")
+            ) as Record<string, unknown>;
+            hooks["koed-app"] = { Stop: [{ command: "custom", timeout: 4 }] };
+            await writeFile(hooksPath, JSON.stringify(hooks));
+          } else {
+            // Fail the second version probe, after Koed writes the new receipt.
+            await writeFile(
+              env.KOED_ANTIGRAVITY_EXECUTABLE!,
+              '#!/bin/sh\n[ -f "$HOME/new/config/antigravity-cli.json" ] && exit 1\necho 1.5.21\n'
+            );
+          }
+          const hooks = await readFile(hooksPath, "utf8");
+          const mcp = await readFile(mcpPath, "utf8");
+          const grants = readAiClientConnections(koedHome);
+          expect(await cli(repair, "repair")).toMatchObject({
+            code: 1,
+            output: {
+              ok: false,
+              captureConnected: false,
+              error: expect.stringMatching(
+                failure === "custom App hook"
+                  ? /Antigravity App.*hooks\.json/
+                  : /CLI version/
+              ) as unknown
+            }
+          });
+          expect(await readFile(hooksPath, "utf8")).toBe(hooks);
+          expect(await readFile(mcpPath, "utf8")).toBe(mcp);
+          expect(readAntigravityCaptureRegistration(newHome, "cli")).toBeNull();
+          expect(readAntigravityCaptureRegistration(newHome, "app")).toBeNull();
+          expect(
+            readAiClientConnections(newHome)?.clients.antigravity?.connected
+          ).not.toBe(true);
+          expect(readAiClientConnections(koedHome)).toEqual(grants);
+          expect(checkAntigravityIntegration(koedHome, "cli").ok).toBe(true);
+        })
+    );
+
+    it("repairs the CLI and App together when both belong to an older installation", () =>
+      profileFixture(async ({ env, koedHome }) => {
+        env.KOED_ANTIGRAVITY_APP_EXECUTABLE = env.KOED_ANTIGRAVITY_EXECUTABLE;
+        expect(
+          (await cli({ ...env, KOED_HOME: koedHome + "-old" }, "setup")).code
+        ).toBe(0);
+        expect(await cli(env, "repair")).toMatchObject({
+          code: 0,
+          output: { captureConnected: true }
+        });
+        expect(checkAntigravityIntegration(koedHome, "cli").ok).toBe(true);
+        expect(checkAntigravityIntegration(koedHome, "app").ok).toBe(true);
+      }));
+
     it("preserves a custom command added to the Koed hook entry", () =>
       profileFixture(async ({ env, hooksPath, mcpPath }) => {
         expect(await setupAntigravity(env)).toMatchObject({ ok: true });

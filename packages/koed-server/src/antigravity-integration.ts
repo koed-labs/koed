@@ -97,10 +97,12 @@ const save = (file: string, text: string | null) => {
     rmSync(temporary, { force: true });
   }
 };
-const commit = (
-  changes: Array<{ before: FileSnapshot; value: ObjectRecord | null }>
+const commit = <T extends { ok: boolean }>(
+  changes: Array<{ before: FileSnapshot; value: ObjectRecord | null }>,
+  verify: () => T
 ) => {
   const written: Array<{ before: FileSnapshot; text: string | null }> = [];
+  let verified = false;
   try {
     for (const { before, value } of changes) {
       if (
@@ -118,12 +120,16 @@ const commit = (
       save(before.file, text);
       written.push({ before, text });
     }
-  } catch (error) {
-    for (const { before, text } of written.reverse()) {
-      if (readSnapshot(before.file).text === text)
-        save(before.file, before.text);
+    const result = verify();
+    verified = result.ok;
+    return result;
+  } finally {
+    if (!verified) {
+      for (const { before, text } of written.reverse()) {
+        if (readSnapshot(before.file).text === text)
+          save(before.file, before.text);
+      }
     }
-    throw error;
   }
 };
 
@@ -431,14 +437,15 @@ const generatedMcpHome = (value: unknown) => {
 const assertOwnedOrMissing = (
   value: unknown,
   expected: unknown,
-  file: string
+  file: string,
+  label = "Antigravity"
 ) => {
   if (
     value !== undefined &&
     (expected === undefined || !isDeepStrictEqual(value, expected))
   )
     throw new Error(
-      `Antigravity ${file} contains a Koed entry this installation does not own. It was not overwritten.`
+      `${label} ${file} contains a Koed entry this installation does not own. It was not overwritten.`
     );
 };
 
@@ -847,26 +854,31 @@ export const inspectAntigravityIntegration = (
 
 type AntigravitySetupOptions = { replaceKoedIntegration?: boolean };
 
-export const setupAntigravity = async (
-  environment: NodeJS.ProcessEnv = process.env,
-  desktopRuntimeCapability?: DesktopRuntimeCapability,
-  surface: AntigravitySurface = "cli",
-  {
-    replaceKoedIntegration = false,
-    discovery
-  }: AntigravitySetupOptions & {
-    discovery?: { existing: Registration; stillAuthorized: () => boolean };
-  } = {}
+type AntigravityDiscovery = {
+  existing: Registration;
+  stillAuthorized: () => boolean;
+};
+
+const prepareRegistrations = async (
+  environment: NodeJS.ProcessEnv,
+  desktopRuntimeCapability: DesktopRuntimeCapability | undefined,
+  installed: AntigravitySurface[],
+  discovery?: AntigravityDiscovery
 ) => {
   const paths = resolveKoedServerPaths(environment);
-  const installation = antigravityExecutable(environment, surface);
-  const { home, search, executablePath } = installation;
-  const clientVersion =
-    surface === "cli" ? probeAntigravityCliVersion(installation) : null;
-  if (surface === "cli") {
-    const error = cliVersionError(clientVersion);
-    if (error) throw new Error(error);
-  }
+  const installations = installed.map((surface) => {
+    const installation = antigravityExecutable(environment, surface);
+    const clientVersion =
+      surface === "cli" ? probeAntigravityCliVersion(installation) : null;
+    if (surface === "cli") {
+      const error = cliVersionError(clientVersion);
+      if (error) throw new Error(error);
+    }
+    return { ...installation, surface, clientVersion };
+  });
+  const first = installations[0];
+  if (!first) throw new Error("Antigravity is not installed.");
+  const { home, search } = first;
   if (discovery && discovery.existing.home !== home)
     throw new Error(
       "Antigravity discovery resolved a different local profile."
@@ -900,78 +912,144 @@ export const setupAntigravity = async (
       environment.MEMORY_NODE_COMMAND?.trim() || process.execPath,
       search
     );
-  const registration = registrationSchema.parse({
-    version: 1,
+  const shared = {
     koedHome: paths.koedHome,
     home,
-    executablePath,
-    ...(clientVersion ? { clientVersion } : {}),
-    surface,
-    ...(surface === "app" ? { startupFolderHook: true } : {}),
-    invocationScopeHook: true,
     node,
     electronAsNode:
       discovery?.existing.electronAsNode ??
       (node === process.execPath && Boolean(process.versions.electron)),
     mcp: runtime.mcpCli,
     hook: runtime.captureHook
-  });
-  const profile = profileDirectory(home, true);
+  };
+  const registrations = installations.map(
+    ({ surface, executablePath, clientVersion }) =>
+      registrationSchema.parse({
+        ...shared,
+        version: 1,
+        executablePath,
+        ...(clientVersion ? { clientVersion } : {}),
+        surface,
+        ...(surface === "app" ? { startupFolderHook: true } : {}),
+        invocationScopeHook: true
+      })
+  );
+  return { paths, home, registrations, server: nativeMcp(shared) };
+};
+
+// Both installations share the profile files. Check every receipt and hook
+// against the same snapshots before changing either installation.
+const planAntigravitySetup = (
+  profile: string,
+  setup: Awaited<ReturnType<typeof prepareRegistrations>>,
+  product: boolean,
+  canRecover: (owner: string | undefined) => boolean
+) => {
+  const {
+    paths: { koedHome },
+    home,
+    registrations,
+    server
+  } = setup;
+  const hooks = readSnapshot(path.join(profile, "hooks.json"));
+  const mcp = readSnapshot(path.join(profile, "mcp_config.json"));
+  const servers = mcpServers(mcp);
+  const activeMcp = servers[integrationKey];
+  const nextHooks = { ...hooks.value };
+  const receipts = [];
+  let ownsMcp = false;
+  for (const surface of surfaces) {
+    const before = readSnapshot(registrationPath(koedHome, surface));
+    const previous = registrationFrom(before, koedHome, surface);
+    const registration = registrations.find((item) => item.surface === surface);
+    // A product grant covers both registrations, even if one executable is absent.
+    if ((product || registration) && previous && previous.home !== home)
+      throw new Error(wrongProfile(surface));
+    const old = previous?.home === home ? nativeEntries(previous) : null;
+    if (old && isDeepStrictEqual(activeMcp, old.mcp)) ownsMcp = true;
+    if (!registration) continue;
+    const key = hookKey(surface);
+    const activeHooks = hooks.value[key];
+    if (!canRecover(generatedHookHome(activeHooks, surface)))
+      assertOwnedOrMissing(
+        activeHooks,
+        old?.hooks,
+        "hooks.json",
+        surfaceLabel(surface)
+      );
+    nextHooks[key] = nativeHooks(registration);
+    receipts.push({ before, value: registration });
+  }
+  if (!ownsMcp && !canRecover(generatedMcpHome(activeMcp)))
+    assertOwnedOrMissing(activeMcp, undefined, "mcp_config.json");
+  return [
+    { before: hooks, value: nextHooks },
+    {
+      before: mcp,
+      value: {
+        ...mcp.value,
+        mcpServers: { ...servers, [integrationKey]: server }
+      }
+    },
+    ...receipts
+  ];
+};
+
+const configureInstallations = async (
+  environment: NodeJS.ProcessEnv,
+  capability: DesktopRuntimeCapability | undefined,
+  target: AntigravitySurface | "product",
+  {
+    replaceKoedIntegration = false,
+    discovery
+  }: AntigravitySetupOptions & {
+    discovery?: AntigravityDiscovery;
+  } = {}
+): Promise<AntigravityIntegrationResult> => {
+  const installed =
+    target === "product"
+      ? surfaces.filter((surface) => installedSurface(environment, surface))
+      : [target];
+  const setup = await prepareRegistrations(
+    environment,
+    capability,
+    installed,
+    discovery
+  );
+  const { koedHome, configDir } = setup.paths;
+  const profile = profileDirectory(setup.home, true);
   const unlock = lockfile.lockSync(path.join(profile, "mcp_config.json"), {
     realpath: false
   });
   try {
     if (discovery && !discovery.stillAuthorized())
-      return { ok: false, koedHome: paths.koedHome };
-    const stored = readSnapshot(registrationPath(paths.koedHome, surface));
-    const previous = registrationFrom(stored, paths.koedHome, surface);
-    const sibling = readAntigravityCaptureRegistration(
-      paths.koedHome,
-      otherSurface(surface)
+      return { ok: false, koedHome };
+    const changes = planAntigravitySetup(
+      profile,
+      setup,
+      target === "product",
+      (owner) =>
+        !discovery &&
+        owner !== undefined &&
+        (owner === koedHome || replaceKoedIntegration)
     );
-    if (previous && previous.home !== home)
-      throw new Error(
-        `Remove the existing ${surfaceLabel(surface)} registration before changing profiles.`
-      );
-    const old = previous ? nativeEntries(previous) : null;
-    const expected = nativeEntries(registration);
-    const hooks = readSnapshot(path.join(profile, "hooks.json"));
-    const mcp = readSnapshot(path.join(profile, "mcp_config.json"));
-    const servers = mcpServers(mcp);
-    const activeHooks = hooks.value[hookKey(surface)];
-    const activeMcp = servers[integrationKey];
-    const canRecover = (owner: string | undefined) =>
-      owner !== undefined &&
-      (owner === paths.koedHome || replaceKoedIntegration);
-    if (discovery || !canRecover(generatedHookHome(activeHooks, surface)))
-      assertOwnedOrMissing(activeHooks, old?.hooks, "hooks.json");
-    const siblingMcp =
-      sibling?.home === home ? nativeEntries(sibling).mcp : undefined;
-    if (
-      !isDeepStrictEqual(activeMcp, siblingMcp) &&
-      (discovery || !canRecover(generatedMcpHome(activeMcp)))
-    )
-      assertOwnedOrMissing(activeMcp, old?.mcp, "mcp_config.json");
-    mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
-    commit([
-      {
-        before: hooks,
-        value: { ...hooks.value, [hookKey(surface)]: expected.hooks }
-      },
-      {
-        before: mcp,
-        value: {
-          ...mcp.value,
-          mcpServers: { ...servers, [integrationKey]: expected.mcp }
-        }
-      },
-      { before: stored, value: registration }
-    ]);
+    mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    return commit(changes, () =>
+      target === "product"
+        ? checkAntigravityProductIntegration(koedHome, environment)
+        : checkAntigravityIntegration(koedHome, target)
+    );
   } finally {
     unlock();
   }
-  return checkAntigravityIntegration(paths.koedHome, surface);
 };
+
+export const setupAntigravity = (
+  environment: NodeJS.ProcessEnv = process.env,
+  capability?: DesktopRuntimeCapability,
+  surface: AntigravitySurface = "cli",
+  options?: AntigravitySetupOptions & { discovery?: AntigravityDiscovery }
+) => configureInstallations(environment, capability, surface, options);
 
 const installedSurface = (
   environment: NodeJS.ProcessEnv,
@@ -1022,44 +1100,20 @@ export const setupAntigravityProduct = async (
   capability?: DesktopRuntimeCapability,
   options?: AntigravitySetupOptions
 ): Promise<AntigravityIntegrationResult> => {
-  const { koedHome } = resolveKoedServerPaths(environment);
-  const installed = surfaces.filter((surface) =>
-    installedSurface(environment, surface)
-  );
-  if (!installed.length)
-    return { ok: false, koedHome, error: "Antigravity is not installed." };
-  // A product grant covers both registrations. Check both homes before
-  // installing either hook, even when only one executable is visible.
-  const home = realpathSync(environment.HOME ?? homedir());
-  for (const surface of surfaces) {
-    const registration = readAntigravityCaptureRegistration(koedHome, surface);
-    if (registration && registration.home !== home)
-      return {
-        ok: false,
-        koedHome,
-        error: wrongProfile(surface)
-      };
+  try {
+    return await configureInstallations(
+      environment,
+      capability,
+      "product",
+      options
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      koedHome: resolveKoedServerPaths(environment).koedHome,
+      error: error instanceof Error ? error.message : String(error)
+    };
   }
-  const failures: string[] = [];
-  for (const surface of installed) {
-    try {
-      const result = await setupAntigravity(
-        environment,
-        capability,
-        surface,
-        options
-      );
-      if (!result.ok)
-        failures.push(result.error ?? `${surfaceLabel(surface)} setup failed.`);
-    } catch (error) {
-      failures.push(
-        `${surfaceLabel(surface)}: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-  if (failures.length)
-    return { ok: false, koedHome, error: failures.join(" ") };
-  return checkAntigravityProductIntegration(koedHome, environment);
 };
 
 /** Discover additional installations only under explicit product-level consent. */
@@ -1148,17 +1202,19 @@ export const removeAntigravity = (
       servers[integrationKey] = siblingMcp;
       updateMcp = true;
     }
-    commit([
-      { before: hooks, value: newHooks },
-      ...(updateMcp
-        ? [{ before: mcp, value: { ...mcp.value, mcpServers: servers } }]
-        : []),
-      { before: stored, value: null }
-    ]);
+    return commit(
+      [
+        { before: hooks, value: newHooks },
+        ...(updateMcp
+          ? [{ before: mcp, value: { ...mcp.value, mcpServers: servers } }]
+          : []),
+        { before: stored, value: null }
+      ],
+      () => ({ ok: true, koedHome })
+    );
   } finally {
     unlock();
   }
-  return { ok: true, koedHome };
 };
 
 export const removeAntigravityProduct = (koedHome: string) => {
