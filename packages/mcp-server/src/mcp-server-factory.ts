@@ -24,11 +24,11 @@ import {
   CLIENT_INFO_META_KEY,
   McpServer,
   PROTOCOL_VERSION_META_KEY,
-  type McpRequestContext
+  type McpRequestContext,
+  type StandardSchemaWithJSON
 } from "@modelcontextprotocol/server";
 import releaseManifest from "@koed-labs/koed/package.json" with { type: "json" };
 import { assertKoedReleaseVersion } from "@koed-labs/koed/release-version";
-import { z } from "zod";
 import {
   allTools,
   exposedTools,
@@ -51,7 +51,7 @@ import type {
 } from "./local-runtime-protocol.js";
 import {
   memoryAccessCheckInputSchema,
-  memoryAnswerAdapterInputSchema,
+  memoryAnswerMcpSchema,
   parseMemoryAnswerRequest,
   memoryExpandInputSchema,
   memoryIntakeProposeInputSchema,
@@ -185,10 +185,10 @@ const toolTitle = (name: LocalRuntimeToolName): string => {
   }
 };
 
-const toolSchema = (name: LocalRuntimeToolName) => {
+const toolSchema = (name: LocalRuntimeToolName): StandardSchemaWithJSON => {
   switch (name) {
     case "memory_answer":
-      return memoryAnswerAdapterInputSchema;
+      return memoryAnswerMcpSchema();
     case "memory_workspaces":
       return memoryWorkspacesInputSchema;
     case "memory_intake_propose":
@@ -343,7 +343,7 @@ export const createKoedMcpServer = async (
         ...(toolName === "memory_answer"
           ? { annotations: { readOnlyHint: true, destructiveHint: false } }
           : {}),
-        inputSchema: toolSchema(toolName) as z.ZodObject
+        inputSchema: toolSchema(toolName)
       },
       async (input, context) => {
         try {

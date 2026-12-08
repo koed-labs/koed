@@ -298,3 +298,140 @@ it.each(statuses)("uses local authority while %s", async (status) => {
     rmSync(koedHome, { recursive: true, force: true });
   }
 });
+
+it("posts named Project summary requests and discards responses from a previous account", async () => {
+  const koedHome = mkdtempSync(join(tmpdir(), "koed-floating-kin-"));
+  const projectId = "d861e091-bbd9-45c3-9907-463cb3c42744";
+  const authorization = `Bearer ${"a".repeat(32)}`;
+  const asOf = "2026-10-01T12:00:00.000Z";
+  const summary = {
+    status: "answered",
+    captured: "- Verify the release checklist.",
+    inferred: null,
+    asOf,
+    truncated: false,
+    sources: [
+      {
+        id: "453181f5-310b-4cab-ae84-faac1797a25a",
+        sessionId: "803c2792-c18b-4484-a699-b33c7d8a7576",
+        kind: "memory_event",
+        occurredAt: asOf
+      }
+    ],
+    overview: {
+      text: "The Project maintains the release checklist.",
+      sources: [],
+      anchorSources: [{ id: "anchor-1", label: "Release README.md" }]
+    },
+    client: "codex",
+    model: "test-model",
+    effort: null
+  };
+  const state = {
+    summary,
+    hasNewEvidence: true,
+    newEvidenceCount: 2,
+    hasModelChanged: false
+  };
+  const readPath = "/v1/desktop/floating-kin/summary/project/read";
+  const batchPath = "/v1/desktop/floating-kin/summary/read-batch";
+  const targets = [{ action: "project", projectId }] as const;
+  const refreshPath = "/v1/desktop/floating-kin/summary/project/refresh";
+  const calls: unknown[] = [];
+  const signedIn = "signed_in:original-user";
+  let accountKey = signedIn;
+  let switchAccount = false;
+  let malformed = false;
+  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    calls.push([
+      request.method,
+      request.url,
+      request.headers.authorization,
+      Buffer.concat(chunks).toString()
+    ]);
+    if (switchAccount) accountKey = "signed_in:changed-user";
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === readPath) {
+      const data = malformed ? { ...state, newEvidenceCount: -1 } : state;
+      response.end(JSON.stringify(data));
+    } else if (request.url === batchPath) {
+      response.end(JSON.stringify({ status: "ready", states: [state] }));
+    } else if (request.url === refreshPath) {
+      response.end(JSON.stringify(summary));
+    } else {
+      response.writeHead(404).end("{}");
+    }
+  };
+  const server = createServer((request, response) => {
+    void handle(request, response).catch(() => response.destroy());
+  });
+  try {
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("No HTTP address");
+    mkdirSync(join(koedHome, "run"));
+    writeFileSync(
+      join(koedHome, "run", "local-ai-runtime.json"),
+      JSON.stringify({
+        protocolVersion: 1,
+        url: `http://127.0.0.1:${address.port}`,
+        authorization,
+        pid: process.pid,
+        startedAt: new Date().toISOString()
+      }),
+      { mode: 0o600 }
+    );
+    const runtime = createFloatingKinRuntime({
+      koedHome,
+      lifecycle: () => "running",
+      accountKey: () => accountKey
+    });
+    const signal = new AbortController().signal;
+    expect(await runtime.readProjectSummary(projectId, signal)).toEqual(state);
+    expect(await runtime.refreshProjectSummary(projectId, signal)).toEqual(
+      summary
+    );
+    expect(calls).toEqual(
+      [readPath, refreshPath].map((path) => [
+        "POST",
+        path,
+        authorization,
+        JSON.stringify({ projectId })
+      ])
+    );
+
+    expect(await runtime.readPageSummaryBatch(targets, signal)).toEqual({
+      status: "ready",
+      states: [state]
+    });
+    expect(calls.at(-1)).toEqual([
+      "POST",
+      batchPath,
+      authorization,
+      JSON.stringify({ targets })
+    ]);
+
+    malformed = true;
+    expect(await runtime.readProjectSummary(projectId, signal)).toBeNull();
+    malformed = false;
+    switchAccount = true;
+    expect(await runtime.readProjectSummary(projectId, signal)).toBeNull();
+    accountKey = signedIn;
+    expect(await runtime.readPageSummaryBatch(targets, signal)).toEqual({
+      status: "unavailable"
+    });
+    accountKey = signedIn;
+    expect(await runtime.refreshProjectSummary(projectId, signal)).toEqual({
+      status: "unavailable"
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(koedHome, { recursive: true, force: true });
+  }
+});

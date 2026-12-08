@@ -33,6 +33,11 @@ export const sections = {
     icon: Cpu,
     description: "Connect your AI Clients and choose a Memory Model."
   },
+  summaries: {
+    label: "Summaries",
+    icon: Layers3,
+    description: "See how Koed summarizes Projects and Conversations."
+  },
   services: {
     label: "Services",
     icon: Activity,
@@ -108,14 +113,14 @@ export function Row({
   children
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   children?: ReactNode;
 }) {
   return (
     <div className="setting-row">
       <div className="row-copy">
         <strong>{title}</strong>
-        {description && <p>{description}</p>}
+        {typeof description === "string" ? <p>{description}</p> : description}
       </div>
       {children}
     </div>

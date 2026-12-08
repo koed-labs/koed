@@ -8,6 +8,7 @@ import {
   type PersonalSelectionSnapshot
 } from "@koed-labs/shared";
 import { z } from "zod";
+import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { memoryAnswerRetrievalHintsSchema } from "./memory-answer-request.js";
 import { MEMORY_ANSWER_DELIVERY_MODES } from "../integrations/pi/memory-answer-delivery-policy.mjs";
 
@@ -226,6 +227,28 @@ export const memoryAnswerAdapterInputSchema =
         "Use non-blocking by default. Set delivery_mode=non_blocking for those memory_answer calls. Blocking is an option only when you absolutely cannot start any work until you have checked for relevant memory."
       )
   });
+
+export const memoryAnswerMcpSchema = (
+  adapterSchema: z.ZodObject = memoryAnswerAdapterInputSchema
+): StandardSchemaWithJSON => {
+  const publicSchema = z.strictObject(
+    Object.fromEntries(
+      Object.entries(adapterSchema.shape).filter(
+        ([field]) =>
+          field !== "conversation_id" &&
+          field !== "conversation_source" &&
+          field !== "conversation_cwd"
+      )
+    )
+  );
+  // Capture Hooks still add context to the actual request after the model calls.
+  return {
+    "~standard": {
+      ...adapterSchema["~standard"],
+      jsonSchema: publicSchema["~standard"].jsonSchema
+    }
+  };
+};
 
 export const memoryIntakeProposeInputSchema = z
   .object({

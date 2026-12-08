@@ -1,6 +1,8 @@
 # Desktop settings
 
-Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
+Open Settings with the gear button at the bottom of the Desktop sidebar. Choose
+General, AI models, Summaries, Services, or About in the Settings sidebar.
+In a narrow window, these sections appear across the top.
 
 ## General
 
@@ -72,6 +74,19 @@ warning. A confirmed missing local registration for the saved default AI Client
 also offers **Repair integration** without changing the **Connected** badge.
 Koed does not switch models automatically. Each task keeps its own
 execution timeout and retry limit when you save.
+
+## Summaries
+
+Project and Conversation summaries are generated on demand. Koed still checks
+visible cards for newer eligible evidence or a changed Memory Model. These
+checks do not run the Memory Model. Use **Generate** or **Refresh** on the card
+when new evidence or a changed Memory Model is available.
+
+Both summary types use the Memory Model shown under **Summary generation**.
+Expand **Ingredients** or **Prompt** for either type to see the evidence, task
+prompt, and synthesis instructions. Both start collapsed. The cog beside
+**Memory Model** opens the shared setting in **AI models**. The cog on a
+summary card opens **Summaries** directly.
 
 ## Services
 

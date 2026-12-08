@@ -88,7 +88,8 @@ const run = async () => {
     );
     const sidebarColumns = (section) =>
       evaluate(`(() => {
-      const group = document.querySelector('.v1-nav-${section} .v1-nav-project[aria-expanded="true"]');
+      const disclosure = document.querySelector('.v1-nav-${section} :is(.v1-nav-project, .v1-nav-project-disclosure)[aria-expanded="true"]');
+      const group = disclosure?.closest('.v1-pm-project-row')?.querySelector('.v1-nav-project');
       const conversation = group?.closest('li')?.querySelector('.v1-nav-conversation');
       if (!conversation) return null;
       const center = (element) => {
@@ -128,6 +129,18 @@ const run = async () => {
       await evaluate(`document.querySelector('.v1-nav-anchors [aria-current="page"]')
       ?.textContent.includes('The second notebook')`),
       true
+    );
+    await paint();
+    assert.ok(
+      await evaluate(`(() => {
+        const code = document.querySelector('.v1-conversation-message.is-user pre');
+        if (!code) return false;
+        const bubble = code.closest('[data-slot="bubble"]').getBoundingClientRect();
+        const column = code.closest('[data-slot="message-content"]').getBoundingClientRect();
+        code.scrollLeft = code.scrollWidth;
+        return bubble.left >= column.left - 1 && bubble.right <= column.right + 1 && code.scrollLeft > 0;
+      })()`),
+      "Wide code scrolls inside the user message without pushing the bubble outside its column"
     );
     // Hovering a tracked row swaps its live marker for the Actions button in
     // the same place, as a row's time does.

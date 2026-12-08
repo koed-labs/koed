@@ -7,6 +7,7 @@ import {
 } from "./conversation-item-content.js";
 import { decryptAuthorizedEncryptedFieldPayload } from "./encrypted-payload-repository.js";
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
+import { readConversationRecall } from "./conversation-recall-repository.js";
 import {
   antigravityTurnCompletionSql,
   isAntigravityTurnCompletion
@@ -3990,7 +3991,7 @@ export const createMemorySourceRepository = (
 
   const revalidateFloatingKinRawEvidence = async (
     actor: ActorContext,
-    input: FloatingKinEvidenceRequest,
+    input: Extract<FloatingKinEvidenceRequest, { action: "conversation" }>,
     ids: string[]
   ): Promise<FloatingKinEvidence["items"]> => {
     const { rows } = await readFloatingKinRawRows<FloatingKinRawRow>(
@@ -4156,6 +4157,7 @@ export const createMemorySourceRepository = (
   ): Promise<T[]> =>
     Promise.all(rows.map((row) => hydrateRepositoryMemoryNodeRow(client, row)));
 
+  const localEmbedding = createLocalEmbeddingStatusRepository();
   const repository: MemorySourceRepository = {
     ...createRepositoryReviewRepository(pool),
     // Drizzle fragments cover table-shaped account, auth session, audit, and settings workflows.
@@ -4288,7 +4290,7 @@ export const createMemorySourceRepository = (
     ...createPersonalDeviceSyncRelayRepository(pool),
     ...curatedMemoryRepository,
     ...encryptedPayloadRepository,
-    ...createLocalEmbeddingStatusRepository(),
+    ...localEmbedding,
     ...createMemoryNodeRepository(pool, {
       envelopeEncryptionProvider: options.envelopeEncryptionProvider,
       onSourceLifecycleChanged: async (client, actor) => {
@@ -4311,6 +4313,28 @@ export const createMemorySourceRepository = (
     ...createRecallActivityRepository(pool, {
       envelopeEncryptionProvider: options.envelopeEncryptionProvider
     }),
+    getConversationRecall: (actor, input) =>
+      readConversationRecall(pool, actor, input, {
+        embeddingStatus: localEmbedding.getLocalEmbeddingStatus,
+        envelopeEncryptionProvider: options.envelopeEncryptionProvider,
+        async decryptText(owner, reference) {
+          return decryptAuthorizedEncryptedFieldPayload(
+            pool,
+            reference.sourceTable === "memory_nodes"
+              ? await resolveMemoryNodeEncryptionProvider(reference.sourceId)
+              : options.envelopeEncryptionProvider,
+            { ownerUserId: owner.userId, ...reference }
+          );
+        },
+        async decryptMemoryEventText(owner, memoryEventId) {
+          const payload = await decryptAuthorizedMemoryEventPayload(
+            pool,
+            await resolveMemoryEventEncryptionProvider(memoryEventId),
+            { ownerUserId: owner.userId, memoryEventId }
+          );
+          return payload?.content;
+        }
+      }),
 
     health: () => checkDatabase(pool),
 

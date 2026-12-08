@@ -35,6 +35,10 @@ import type {
   PersonalFolderObservation,
   SyncProfileTransitionReceipt
 } from "@koed-labs/shared";
+import {
+  approvalConversationItemSql,
+  approvalMessageKeyHashSql
+} from "./approval-activity-sql.js";
 
 const privacyLabelPolicyCheck = (column: AnyPgColumn) => {
   const keys = sql.raw(
@@ -6025,6 +6029,9 @@ export const conversationItems = pgTable(
       table.observedAt,
       table.id
     ),
+    index("conversation_items_approval_message_key_idx")
+      .on(table.ownerUserId, sql.raw(approvalMessageKeyHashSql()))
+      .where(sql.raw(approvalConversationItemSql())),
     index("conversation_items_session_turn_observed_idx").on(
       table.sessionId,
       table.turnId,

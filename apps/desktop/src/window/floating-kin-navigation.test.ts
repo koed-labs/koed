@@ -4,7 +4,8 @@ import { createFloatingKinNavigation } from "./floating-kin-navigation.js";
 describe("Floating Kin navigation", () => {
   it.each([
     { kind: "conversation", sessionId: "conversation" },
-    { kind: "ai-models" }
+    { kind: "ai-models" },
+    { kind: "summary-settings" }
   ] as const)(
     "replays a pending $kind destination after renderer replacement",
     (destination) => {

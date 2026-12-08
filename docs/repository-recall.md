@@ -126,10 +126,12 @@ supply a native ID and runtime or a captured Session UUID. The MCP transport's
 
 Codex and Claude Code `PreToolUse` hooks copy their native source Session ID and
 runtime into adapter-only `conversation_id` and `conversation_source` fields,
-along with `conversation_cwd`. The adapter validates and removes these fields
-before blocking or non-blocking execution. Native metadata and trusted caller
-context take precedence; conflicting body fields reject the call rather than
-selecting another Conversation.
+along with `conversation_cwd`. These fields are not advertised in the
+`memory_answer` tool schema. The adapter still accepts, validates, and removes
+hook-supplied fields before execution. Native metadata and trusted caller context
+take precedence: a partial hint cannot replace an existing binding or establish
+a new one. Conflicting identities reject the call rather than selecting another
+Conversation.
 
 Hook-only body fields are client-supplied claims. In particular, the adapter
 cannot cryptographically prove that Claude's hook produced them or that they
