@@ -29,6 +29,15 @@ import type {
 
 describe("V1Settings", () => {
   const container = document.body;
+  const expectModelDescription = (expected: string) => {
+    const link = container.querySelector(
+      '[aria-label="Open Memory Model settings"]'
+    )!;
+    const id = link.getAttribute("aria-describedby");
+    const description = document.getElementById(id ?? "");
+    expect(description?.textContent).toBe(expected);
+    expect(link.contains(description)).toBe(true);
+  };
   let mount: HTMLDivElement;
   let root: Root;
   let snapshot: StatusSnapshot;
@@ -173,9 +182,7 @@ describe("V1Settings", () => {
           )
         ).toEqual(expectedIngredients);
       }
-      expect(
-        panel.querySelector('[data-settings-page="memory-model"]')?.textContent
-      ).toContain("Codex · GPT-5.6 Luna · Low reasoning");
+      expectModelDescription("Codex · GPT-5.6 Luna · Low reasoning");
 
       expect(
         panel.querySelector('[aria-label="Summaries auto-refresh"]')
@@ -463,6 +470,16 @@ describe("V1Settings", () => {
     expect(slider.value).toBe("2");
     expect(currentKinResolution()).toBe("max");
   });
+  it("describes mixed task assignments on the AI models button", async () => {
+    await render("ai", {
+      localAiClients: {
+        ...memoryModelFixture(() => ["codex", "pi"]),
+        set: vi.fn(),
+        reset: vi.fn()
+      }
+    });
+    expectModelDescription("Different models by task");
+  });
   it("shows a single memory model for synthesis-capable clients and hides Conversation defaults", async () => {
     const assignment = {
       provider: "codex" as const,
@@ -536,9 +553,7 @@ describe("V1Settings", () => {
     expect(
       modelLink?.closest("section")?.querySelector("h3")?.textContent
     ).toBe("Model settings");
-    expect(modelLink?.textContent).toContain(
-      "Codex · Model A · Medium reasoning"
-    );
+    expectModelDescription("Codex · Model A · Medium reasoning");
     await openModel();
     expect(container.textContent).not.toContain("Model settings");
     expect(container.querySelector(".page-heading p")?.textContent).toContain(
@@ -669,6 +684,7 @@ describe("V1Settings", () => {
     expect(document.activeElement?.textContent).toContain(
       "Codex · GPT-5.6 Luna · High reasoning"
     );
+    expectModelDescription("Codex · GPT-5.6 Luna · High reasoning");
     expect(
       container.querySelectorAll('[data-toast][data-tone="success"]')
     ).toHaveLength(1);

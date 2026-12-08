@@ -147,12 +147,14 @@ export function PageLink({
   ariaLabel?: string;
 }) {
   const { icon: Icon, label, description } = pages[page];
+  const noteId = useId();
   return (
     <Button
       variant="ghost"
       className={Icon ? "page-link" : "page-link page-link-plain"}
       data-settings-page={page}
       aria-label={ariaLabel}
+      aria-describedby={ariaLabel ? noteId : undefined}
       onClick={() => onOpen(page)}
     >
       {icon ??
@@ -163,7 +165,7 @@ export function PageLink({
         ))}
       <span className="row-copy">
         <strong>{label}</strong>
-        <small>{note ?? description}</small>
+        <small id={noteId}>{note ?? description}</small>
       </span>
       <ChevronRight className="trailing-icon" />
     </Button>
