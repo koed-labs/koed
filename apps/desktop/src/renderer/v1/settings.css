@@ -98,6 +98,12 @@
     margin-bottom: 23px;
     padding-right: 20px;
   }
+  .page-heading[data-page="memory-model"] {
+    margin-bottom: 16px;
+  }
+  .page-heading[data-page="memory-model"] p {
+    margin-top: 10px;
+  }
   .page-heading h2 {
     margin: 0;
     font-size: 25px;
@@ -127,8 +133,7 @@
     font-weight: 600;
     letter-spacing: -0.01em;
   }
-  .group-card,
-  :scope .memory-model-settings > [data-slot="card"] {
+  .group-card {
     background: var(--v1-field);
   }
   .group-card > :not(:last-child) {
@@ -657,9 +662,6 @@
 
   .client-row + .client-row {
     border-top: 0;
-  }
-  .group-block + .memory-model-settings {
-    margin-top: 22px;
   }
 }
 

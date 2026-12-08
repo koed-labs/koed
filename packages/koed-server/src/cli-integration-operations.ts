@@ -147,7 +147,8 @@ export const runIntegrationCommand = async (
                 () =>
                   setupAntigravityProduct(
                     process.env,
-                    dependencies.desktopRuntimeCapability
+                    dependencies.desktopRuntimeCapability,
+                    { replaceKoedIntegration: command === "repair" }
                   ),
                 command === "setup" && options.importHistory ? true : undefined
               );

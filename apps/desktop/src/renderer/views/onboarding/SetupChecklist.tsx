@@ -20,13 +20,17 @@ import type {
 } from "../../../types.js";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
-import { antigravityIntegrationStatus } from "../../v1/onboarding/model.js";
+import {
+  antigravityIntegrationStatus,
+  clientCommand as onboardingClientCommand
+} from "../../v1/onboarding/model.js";
 import {
   clientVersionLabel,
   summarizeCapabilities
 } from "../ai-client-card.js";
 import { compactHealthSummary } from "./setup-model.js";
 import { CliInstallSettingsSection } from "../preferences/CliInstallSettingsSection.js";
+import { antigravityRepairNotice } from "../preferences/integration-consent.js";
 import { TrustBoundaryGuide } from "./TrustBoundaryGuide.js";
 import "../ai-client-card.css";
 import "./onboarding.css";
@@ -405,12 +409,7 @@ const clientCommand = (
   status: KoedServerStatus | null
 ): `${"check" | "setup" | "repair"}_${OnboardingClientId}` => {
   if (id === "antigravity") {
-    const integration = antigravityIntegrationStatus(status);
-    return integration?.details.captureConnected
-      ? "check_antigravity"
-      : integration?.configured
-        ? "repair_antigravity"
-        : "setup_antigravity";
+    return onboardingClientCommand(id, status);
   }
   const readiness = status?.aiClients?.[id];
   const missingRegistration = readiness?.capabilities.some((capability) =>
@@ -620,6 +619,7 @@ function AiClientSetup({
           <div>
             <h1 id="koed-client-setup-title">Connect AI Clients</h1>
             <p>Core setup is complete. Choose which AI clients to connect.</p>
+            {selected.has("antigravity") && <p>{antigravityRepairNotice}</p>}
           </div>
         </header>
         <fieldset

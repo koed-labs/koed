@@ -4,7 +4,8 @@ import {
   personalProjectReferenceSchema,
   personalFolderReferenceSchema,
   personalProjectNativeRecallSourceSchema,
-  CURATED_MEMORY_REVIEW_MAX_EVIDENCE
+  CURATED_MEMORY_REVIEW_MAX_EVIDENCE,
+  type PersonalSelectionSnapshot
 } from "@koed-labs/shared";
 import { z } from "zod";
 import type { StandardSchemaWithJSON } from "@modelcontextprotocol/server";
@@ -161,6 +162,35 @@ export const parseMemoryAnswerRequest = (raw: unknown) => {
   const { recall_target: _target, ...input } = request;
   void _target;
   return memoryAnswerInputSchema.parse(input);
+};
+
+/** A Personal Project or Folder selection recalls without a repository. */
+export const isNonRepositorySelection = (
+  selection: PersonalSelectionSnapshot | undefined
+): boolean =>
+  selection?.version === 1 &&
+  (selection.target.kind === "projects" ||
+    selection.target.kind === "project" ||
+    selection.target.kind === "folder");
+
+/**
+ * The pinned input of a selection without a repository records that as an
+ * explicit null. Acceptance, routing and execution read the input through this
+ * parser so they agree on that shape.
+ */
+export const parsePinnedMemoryAnswerInput = (
+  raw: unknown,
+  selection: PersonalSelectionSnapshot | undefined
+): z.infer<typeof memoryAnswerInputSchema> => {
+  if (!isNonRepositorySelection(selection))
+    return memoryAnswerInputSchema.parse(raw);
+  return {
+    ...memoryAnswerInputSchema.parse({
+      ...z.record(z.string(), z.unknown()).parse(raw),
+      repository_context: undefined
+    }),
+    repository_context: null
+  };
 };
 
 export const memoryAnswerAdapterInputSchema =

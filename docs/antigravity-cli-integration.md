@@ -31,15 +31,19 @@ Setup verifies the client version, registers Koed's MCP Server and Capture Hook
 in the Antigravity user profile, and records Capture consent for the active
 Koed home. Setup and repair can replace Koed-generated entries for that
 home and recreate a missing registration receipt. Koed preserves custom
-entries and entries for other Koed homes. Approve MCP tool use
-through the client's normal approval flow.
+entries. To switch Koed installations, confirm **Repair** in
+**Settings > AI models** or run `koed repair antigravity`. Repair can replace
+the other installation's Antigravity hooks and MCP Server entry in this
+profile. Approve MCP tool use through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
-Setup and repair verify each detected installation in the current profile
-before changing Capture or Historical Import permissions. If one installation
-fails, Koed names it and keeps the previous permissions. A working installation
-can continue to capture under those permissions. In Desktop, **Disconnect**
-remains available even if a hook needs repair.
+Setup and repair check the hooks for each detected installation and the shared
+MCP Server entry before writing any changes. If either installation has a
+conflict, Koed leaves both connections unchanged. If a write or the final
+verification fails, Koed restores the files it changed unless another process
+edited them. Koed changes Capture or Historical Import permissions only after
+verification succeeds. In Desktop, **Disconnect** remains available even if a
+hook needs repair.
 
 If you uninstall the App or the CLI, you can still manage the other installation.
 Desktop and the CLI use the active native profile to report connection status.
@@ -176,7 +180,10 @@ a reasoning level from the choices that Antigravity reports. Select
 through private profile setup. Copy the sign-in command and run it in your terminal.
 Paste the sign-in code from the browser into the terminal. Return to the
 dialog and select **Check Antigravity**. Koed saves your choice and continues
-when it finds the model in the private profile.
+when it finds the model in the private profile. In **Settings → AI models → Memory Model**,
+choose Antigravity, a model, and a reasoning level. Select **Save**.
+If you need to sign in, Koed opens the same dialog and saves your choice after
+it checks the model.
 
 On Home, **Connect** turns on Capture straight away. If the Antigravity CLI
 needs a private profile or sign-in, Koed opens the same setup dialog. You can
@@ -202,10 +209,10 @@ uses file storage for sign-in and model requests, including on macOS. Credential
 hooks, and settings from your normal profile stay there. Capture and Recall
 from your normal profile stay connected. The private Memory Model is
 unavailable until Antigravity can report its signed-in model catalog. If the
-private profile is signed out, the onboarding picker can show models from the
-ordinary profile. The picker can also show these models before you set up the
-private profile. Koed confirms your choice against the private profile's own
-catalog before saving it.
+private profile is signed out, the Memory Model picker can show models from
+the ordinary profile. The picker can also show these models before you set up
+the private profile. Koed confirms your choice against the private profile's
+own catalog before saving it.
 
 Choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
