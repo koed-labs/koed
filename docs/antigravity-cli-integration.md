@@ -31,8 +31,10 @@ Setup verifies the client version, registers Koed's MCP Server and Capture Hook
 in the Antigravity user profile, and records Capture consent for the active
 Koed home. Setup and repair can replace Koed-generated entries for that
 home and recreate a missing registration receipt. Koed preserves custom
-entries and entries for other Koed homes. Approve MCP tool use
-through the client's normal approval flow.
+entries. To switch Koed installations, confirm **Repair** in
+**Settings > AI models** or run `koed repair antigravity`. Repair can replace
+the other installation's Antigravity hooks and MCP Server entry in this
+profile. Approve MCP tool use through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
 Setup and repair verify each detected installation in the current profile

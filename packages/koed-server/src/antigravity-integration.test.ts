@@ -559,6 +559,11 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         await expect(setupAntigravity(env)).rejects.toThrow(
           "entry this installation does not own"
         );
+        const result = await setupAntigravityProduct(env, undefined, {
+          replaceKoedIntegration: true
+        });
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain("mcp_config.json");
         expect(await readFile(mcpPath, "utf8")).toBe(existing);
         expect(readAntigravityCaptureRegistration(koedHome)).toBeNull();
       }));
@@ -628,6 +633,71 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         expect(await readFile(mcpPath, "utf8")).toBe(mcp);
       }));
 
+    it("repairs an Antigravity integration from another Koed home", () =>
+      profileFixture(async ({ env, koedHome, hooksPath, mcpPath }) => {
+        const userHooks = { Stop: [{ command: "user-hook", timeout: 4 }] };
+        const userServer = { command: "user-server" };
+        await writeFile(hooksPath, JSON.stringify({ user: userHooks }));
+        await writeFile(
+          mcpPath,
+          JSON.stringify({ mcpServers: { user: userServer } })
+        );
+        const previousHome = koedHome + "-dev";
+        const previous = { ...env, KOED_HOME: previousHome };
+        expect(await setupAntigravityProduct(previous)).toMatchObject({
+          ok: true
+        });
+        const previousHooks = await readFile(hooksPath, "utf8");
+        const previousMcp = await readFile(mcpPath, "utf8");
+        expect(
+          inspectAntigravityIntegration(koedHome, "cli", env)
+        ).toMatchObject({
+          registered: false,
+          repairable: true,
+          result: { ok: false }
+        });
+        const status = await collectKoedServerStatus(env, {
+          appRuntime: null,
+          desktopRuntimeCapability: null,
+          fetch: async () => new Response(null, { status: 503 }),
+          spawnSync: () => ({
+            status: 1,
+            stdout: "",
+            stderr: "",
+            pid: 0,
+            output: [],
+            signal: null
+          })
+        });
+        expect(status.antigravity).toMatchObject({
+          configured: false,
+          detected: true,
+          state: "needs_attention"
+        });
+        expect(await cli(env, "setup")).toMatchObject({
+          code: 1,
+          output: { ok: false }
+        });
+        expect(await readFile(hooksPath, "utf8")).toBe(previousHooks);
+        expect(await readFile(mcpPath, "utf8")).toBe(previousMcp);
+
+        expect(await cli(env, "repair")).toMatchObject({
+          code: 0,
+          output: { ok: true, captureConnected: true }
+        });
+        expect(checkAntigravityIntegration(koedHome).ok).toBe(true);
+        expect(checkAntigravityIntegration(previousHome).ok).toBe(false);
+        expect(JSON.parse(await readFile(hooksPath, "utf8"))).toMatchObject({
+          user: userHooks
+        });
+        expect(JSON.parse(await readFile(mcpPath, "utf8"))).toMatchObject({
+          mcpServers: {
+            user: userServer,
+            koed: { env: { KOED_HOME: koedHome } }
+          }
+        });
+      }));
+
     it("preserves a custom command added to the Koed hook entry", () =>
       profileFixture(async ({ env, hooksPath, mcpPath }) => {
         expect(await setupAntigravity(env)).toMatchObject({ ok: true });
@@ -638,9 +708,11 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         const customized = JSON.stringify(hooks);
         const mcp = await readFile(mcpPath, "utf8");
         await writeFile(hooksPath, customized);
-        await expect(setupAntigravity(env)).rejects.toThrow(
-          "entry this installation does not own"
-        );
+        const result = await setupAntigravityProduct(env, undefined, {
+          replaceKoedIntegration: true
+        });
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain("hooks.json");
         expect(await readFile(hooksPath, "utf8")).toBe(customized);
         expect(await readFile(mcpPath, "utf8")).toBe(mcp);
       }));

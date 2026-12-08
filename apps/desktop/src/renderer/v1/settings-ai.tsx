@@ -165,7 +165,9 @@ export function SettingsModels({
   return (
     <>
       {notice && <p role="status">{notice}</p>}
-      {snapshot.error && <p role="alert">{snapshot.error}</p>}
+      {snapshot.error && snapshot.error !== actionError && (
+        <p role="alert">{snapshot.error}</p>
+      )}
       {actionError && <p role="alert">{actionError}</p>}
       <Group title="AI Clients">
         {clients.map(({ id, label }) => {
@@ -204,6 +206,12 @@ export function SettingsModels({
             id === "antigravity"
               ? antigravityIntegrationStatus(snapshot.status)?.details
               : undefined;
+          const showRepair =
+            id === "antigravity" &&
+            !health.configured &&
+            health.repairable &&
+            !grants?.captureAuthorized;
+          const primaryAction = showRepair ? "Repair" : "Connect";
           const historyAuthorized = grants?.historyAuthorized === true;
           const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
           const privateProfileSelected = privateMemoryProfile === "selected";
@@ -248,15 +256,15 @@ export function SettingsModels({
                           ? "Disconnected"
                           : "Not installed"}
                 </Badge>
-                {showConnect && (
+                {(showConnect || showRepair) && (
                   <Button
                     size="sm"
                     variant="outline"
-                    aria-label={`Connect ${label}`}
+                    aria-label={`${primaryAction} ${label}`}
                     disabled={disabled || !health.installed || health.unknown}
-                    onClick={() => change("Connect")}
+                    onClick={() => change(primaryAction)}
                   >
-                    Connect
+                    {primaryAction}
                   </Button>
                 )}
                 {!showConnect && (checkIntegration || limitation) && (
@@ -322,7 +330,7 @@ export function SettingsModels({
                           Deselect profile
                         </DropdownMenuItem>
                       )}
-                    {repairable && (
+                    {repairable && !showRepair && (
                       <DropdownMenuItem onClick={() => change("Repair")}>
                         Repair integration
                       </DropdownMenuItem>

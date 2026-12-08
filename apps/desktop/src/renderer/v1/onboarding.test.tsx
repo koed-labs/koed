@@ -391,6 +391,26 @@ describe("desktop onboarding", () => {
     ]);
   });
 
+  it("uses Repair during onboarding when an existing Antigravity integration needs attention", async () => {
+    const status = serverStatus(["antigravity"]);
+    status.antigravity = {
+      configured: false,
+      detected: true,
+      state: "needs_attention",
+      details: { captureConnected: false, version: "1.5.23" }
+    };
+    const { click, invoke } = await render({ status });
+    await click("Next");
+    expect(text()).toContain(
+      "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation."
+    );
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith("repair_antigravity", {
+      operatorConsented: true
+    });
+    expect(text()).toContain("Everyone’s connected.");
+  });
+
   it("connects an independently installed Antigravity CLI only on confirmation", async () => {
     const memory = memoryModelFixture(() => ["antigravity"]);
     const { click, invoke } = await render({

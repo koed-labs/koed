@@ -3317,7 +3317,7 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const { result, detected, version, registered } =
+      const { result, detected, version, registered, repairable } =
         inspectAntigravityIntegration(
           paths.koedHome,
           "cli",
@@ -3334,7 +3334,7 @@ export const collectKoedServerStatus = async (
       return {
         state: result?.ok
           ? ("healthy" as const)
-          : detected && registered
+          : detected && (registered || repairable)
             ? ("needs_attention" as const)
             : ("not_configured" as const),
         configured: result?.ok === true,
@@ -3361,7 +3361,7 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const { result, detected, version, registered } =
+      const { result, detected, version, registered, repairable } =
         inspectAntigravityIntegration(
           paths.koedHome,
           "app",
@@ -3370,7 +3370,7 @@ export const collectKoedServerStatus = async (
       return {
         state: result?.ok
           ? "healthy"
-          : detected && registered
+          : detected && (registered || repairable)
             ? "needs_attention"
             : "not_configured",
         configured: result?.ok === true,

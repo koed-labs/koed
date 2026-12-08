@@ -815,6 +815,38 @@ describe("V1Settings", () => {
     }
   );
 
+  it("offers Repair for a stale Antigravity connection and asks before replacing it", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        antigravity: {
+          configured: false,
+          detected: true,
+          state: "needs_attention",
+          details: { captureConnected: false }
+        }
+      } as never
+    };
+    await render("ai");
+    expect(
+      container.querySelector('[aria-label="Connect Antigravity"]')
+    ).toBeNull();
+    await clickButton("Repair Antigravity");
+    const confirmation = container.querySelector(".v1-settings-confirm");
+    expect(confirmation?.textContent).toContain(
+      "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation."
+    );
+    expect(run).not.toHaveBeenCalled();
+    await act(async () =>
+      [...confirmation!.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => button.textContent === "Repair")!
+        .click()
+    );
+    expect(run).toHaveBeenCalledExactlyOnceWith("repair_antigravity", {
+      operatorConsented: true
+    });
+  });
+
   it.each([undefined, "selected"])(
     "provides an Antigravity sign-in command from the action menu (private profile=%s)",
     async (privateMemoryProfile) => {
