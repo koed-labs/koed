@@ -1,13 +1,14 @@
 import { useRef, useState, type Ref } from "react";
 import {
   Badge,
+  useToast,
   Button,
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuPopup,
   DropdownMenuItem
 } from "@koed-labs/ui";
-import { Ellipsis } from "lucide-react";
+import { CircleCheck, Ellipsis } from "lucide-react";
 import {
   antigravityIntegrationStatus,
   clients,
@@ -20,11 +21,13 @@ import {
   savedMemoryModelProblems
 } from "./client-health.js";
 import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.js";
+import { SummarySettings } from "./project-page/SummarySettings.js";
+import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
 import { ConfirmAction, Group } from "./settings-controls.js";
-import { MemoryModelSettings } from "./MemoryModelSettings.js";
+import { MemoryModelLink, MemoryModelSettings } from "./MemoryModelSettings.js";
 import type { DesktopApi } from "../../types.js";
 import type {
   DesktopStatusStore,
@@ -63,12 +66,18 @@ const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
 
 export function SettingsModels({
+  page,
+  summaryRefresh,
+  onOpenMemoryModel,
   api,
   statusStore,
   snapshot,
   focusClient,
   focusRef
 }: {
+  page: "ai" | "summaries" | "memory-model";
+  summaryRefresh?: ReturnType<typeof useSummaryRefresh> | undefined;
+  onOpenMemoryModel: () => void;
   api?: DesktopApi["localAiClients"];
   statusStore: DesktopStatusStore;
   snapshot: StatusSnapshot;
@@ -79,22 +88,46 @@ export function SettingsModels({
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingPreference, setPendingPreference] =
     useState<AntigravityPreference | null>(null);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<{
+    source: "menu" | "model";
+    open: boolean;
+  } | null>(null);
   const [pending, setPending] = useState<{
     action: Mutation;
     id: ClientId;
     label: string;
   } | null>(null);
-  const picker = useMemoryModel(api);
+  const picker = useMemoryModel(api, { discover: page !== "summaries" });
+  const portal = useRef<HTMLDivElement>(null);
+  const { toast } = useToast();
+  if (page === "summaries") {
+    return (
+      <SummarySettings
+        refresh={summaryRefresh}
+        read={picker.read}
+        onOpenMemoryModel={onOpenMemoryModel}
+      />
+    );
+  }
+  const showSaved = () => {
+    toast({
+      tone: "success",
+      icon: <CircleCheck />,
+      title: "Saved for all memory tasks."
+    });
+  };
+  const savingModel = profileDialog?.source === "model";
   const closeProfile = () => {
-    setProfileOpen(false);
-    picker.reread();
+    if (savingModel) setProfileDialog({ source: "model", open: false });
+    else {
+      setProfileDialog(null);
+      picker.reread();
+    }
   };
   const problems = savedMemoryModelProblems(
     picker.confirmedRead,
     snapshot.status
   );
-  const portal = useRef<HTMLDivElement>(null);
   const disabled = !!snapshot.busyCommand || !snapshot.status;
   const runCheck = async (id: ClientId) => {
     setActionError(null);
@@ -132,6 +165,8 @@ export function SettingsModels({
           result.message ??
             "AI Client integration did not complete successfully."
         );
+      if (pending.id === "antigravity" && pending.action === "Disconnect")
+        setProfileDialog(null);
       picker.reread();
     } catch (cause) {
       setActionError(errorText(cause));
@@ -146,7 +181,10 @@ export function SettingsModels({
       });
       if (result?.ok !== true)
         throw new Error("The Antigravity setting could not be updated.");
-      if (command === "disable_antigravity_memory_profile") picker.reread();
+      if (command === "disable_antigravity_memory_profile") {
+        setProfileDialog(null);
+        picker.reread();
+      }
     } catch (cause) {
       setActionError(errorText(cause));
     }
@@ -162,27 +200,28 @@ export function SettingsModels({
       setActionError(errorText(cause));
     }
   };
-  return (
+  const renderClients = () => (
     <>
-      {notice && <p role="status">{notice}</p>}
-      {snapshot.error && <p role="alert">{snapshot.error}</p>}
-      {actionError && <p role="alert">{actionError}</p>}
       <Group title="AI Clients">
         {clients.map(({ id, label }) => {
           const health = aiClientHealth(id, snapshot.status);
           const registration = problems.find(
             (problem) => problem.provider === id && problem.registration
           )?.registration;
+          const showModelLimitation =
+            id !== "antigravity" ||
+            (picker.confirmedRead &&
+              !picker.offersAntigravityProfileSetup &&
+              (health.connected || health.needsAttention));
           const limitation =
-            id === "antigravity" && !health.connected && !health.needsAttention
-              ? undefined
-              : (registration?.reason ??
-                clientModelLimitation(
+            registration?.reason ??
+            (showModelLimitation
+              ? (clientModelLimitation(
                   id,
                   picker.confirmedRead,
                   snapshot.status
-                ) ??
-                problems.find(({ provider }) => provider === id)?.reason);
+                ) ?? problems.find(({ provider }) => provider === id)?.reason)
+              : undefined);
           const repairable =
             health.repairable ||
             (health.configured &&
@@ -204,6 +243,12 @@ export function SettingsModels({
             id === "antigravity"
               ? antigravityIntegrationStatus(snapshot.status)?.details
               : undefined;
+          const showRepair =
+            id === "antigravity" &&
+            !health.configured &&
+            health.repairable &&
+            !grants?.captureAuthorized;
+          const primaryAction = showRepair ? "Repair" : "Connect";
           const historyAuthorized = grants?.historyAuthorized === true;
           const privateMemoryProfile = antigravityDetails?.privateMemoryProfile;
           const privateProfileSelected = privateMemoryProfile === "selected";
@@ -248,15 +293,15 @@ export function SettingsModels({
                           ? "Disconnected"
                           : "Not installed"}
                 </Badge>
-                {showConnect && (
+                {(showConnect || showRepair) && (
                   <Button
                     size="sm"
                     variant="outline"
-                    aria-label={`Connect ${label}`}
+                    aria-label={`${primaryAction} ${label}`}
                     disabled={disabled || !health.installed || health.unknown}
-                    onClick={() => change("Connect")}
+                    onClick={() => change(primaryAction)}
                   >
-                    Connect
+                    {primaryAction}
                   </Button>
                 )}
                 {!showConnect && (checkIntegration || limitation) && (
@@ -305,7 +350,11 @@ export function SettingsModels({
                     {id === "antigravity" &&
                       health.captureReady &&
                       snapshot.status?.antigravity?.configured && (
-                        <DropdownMenuItem onClick={() => setProfileOpen(true)}>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            setProfileDialog({ source: "menu", open: true })
+                          }
+                        >
                           Sign in
                         </DropdownMenuItem>
                       )}
@@ -322,7 +371,7 @@ export function SettingsModels({
                           Deselect profile
                         </DropdownMenuItem>
                       )}
-                    {repairable && (
+                    {repairable && !showRepair && (
                       <DropdownMenuItem onClick={() => change("Repair")}>
                         Repair integration
                       </DropdownMenuItem>
@@ -368,19 +417,58 @@ export function SettingsModels({
           );
         })}
       </Group>
-      <MemoryModelSettings
-        picker={picker}
-        writable={!!api?.setMemoryModel}
-        problems={problems}
-        busy={disabled || picker.refreshing}
-        onCheck={(id) => void runCheck(id)}
-      />
+      <Group title="Model settings">
+        <MemoryModelLink
+          read={picker.read}
+          assignment={picker.common}
+          mixed={picker.mixed}
+          onOpen={onOpenMemoryModel}
+        />
+      </Group>
+    </>
+  );
+  return (
+    <>
+      {notice && <p role="status">{notice}</p>}
+      {snapshot.error && snapshot.error !== actionError && (
+        <p role="alert">{snapshot.error}</p>
+      )}
+      {actionError && <p role="alert">{actionError}</p>}
+      {page === "memory-model" ? (
+        <MemoryModelSettings
+          picker={picker}
+          onSaved={showSaved}
+          writable={!!api?.setMemoryModel}
+          problems={problems}
+          busy={disabled || picker.refreshing}
+          onCheck={(id) => void runCheck(id)}
+          onPrivateProfileRequired={() =>
+            setProfileDialog({ source: "model", open: true })
+          }
+          profileOpen={savingModel && profileDialog.open}
+        />
+      ) : (
+        renderClients()
+      )}
       <div ref={portal} />
-      {profileOpen && (
+      {profileDialog && (
         <AntigravityProfileDialog
-          open
+          key={profileDialog.source}
+          open={profileDialog.open}
           statusStore={statusStore}
+          error={savingModel ? picker.settingsError : undefined}
+          finishSelection={
+            savingModel ? picker.finishPrivateProfile : undefined
+          }
           onClose={closeProfile}
+          onComplete={
+            savingModel
+              ? () => {
+                  setProfileDialog(null);
+                  showSaved();
+                }
+              : closeProfile
+          }
         />
       )}
       {pending && (

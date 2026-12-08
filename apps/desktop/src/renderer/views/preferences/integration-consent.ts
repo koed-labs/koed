@@ -14,6 +14,9 @@ export type IntegrationMutationCommand =
   | "repair_claude"
   | "remove_claude";
 
+export const antigravityRepairNotice =
+  "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation.";
+
 export const integrationConsentCopy: Record<
   IntegrationMutationCommand,
   { title: string; description: string; confirmLabel: string }
@@ -62,8 +65,7 @@ export const integrationConsentCopy: Record<
   },
   repair_antigravity: {
     title: "Repair the Antigravity integration?",
-    description:
-      "Koed will repair its MCP Server and Capture Hooks for Antigravity. A new connection includes Historical Import by default.",
+    description: `${antigravityRepairNotice} A new connection includes Historical Import by default.`,
     confirmLabel: "Repair Antigravity"
   },
   remove_antigravity: {
