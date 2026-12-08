@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 const hash = (s) => createHash("sha256").update(s).digest("hex");
-const setup = (t) => {
+const setup = (t, backgroundAgent = false) => {
   const base = resolve("scratch", "candidate-cli-tests");
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, "run-"));
@@ -29,7 +29,8 @@ const setup = (t) => {
     artifactId: 2,
     artifactSha256: "c".repeat(64),
     expectedTeamId: "ABCDEFGHIJ",
-    version: "1.0.0"
+    version: "1.0.0",
+    backgroundAgent
   };
   return {
     root,
@@ -49,17 +50,20 @@ const run = (command, env) =>
     encoding: "utf8"
   });
 
-test("checks signed bytes and writes provenance only for matching digests", (t) => {
-  const { root, tuple, env } = setup(t);
-  assert.equal(run("verify-hashes", env).status, 0);
-  assert.equal(run("write-provenance", env).status, 0);
-  const result = JSON.parse(
-    readFileSync(join(root, "provenance.json"), "utf8")
-  );
-  assert.deepEqual(result.tuple, tuple);
-  assert.equal(result.zipSha256, hash("zip"));
-  assert.equal(run("write-provenance", env).status, 1);
-});
+for (const backgroundAgent of [false, true]) {
+  test(`checks signed bytes and writes provenance with Background Agent opt-in=${backgroundAgent}`, (t) => {
+    const { root, tuple, env } = setup(t, backgroundAgent);
+    assert.equal(run("verify-hashes", env).status, 0);
+    const write = run("write-provenance", env);
+    assert.equal(write.status, 0, write.stderr);
+    const result = JSON.parse(
+      readFileSync(join(root, "provenance.json"), "utf8")
+    );
+    assert.deepEqual(result.tuple, tuple);
+    assert.equal(result.zipSha256, hash("zip"));
+    assert.equal(run("write-provenance", env).status, 1);
+  });
+}
 
 test("rejects altered signed output before writing provenance", (t) => {
   const { root, env } = setup(t);
