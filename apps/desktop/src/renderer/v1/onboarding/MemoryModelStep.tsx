@@ -29,7 +29,7 @@ export function MemoryModelStep({
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(api, connected);
+  const picker = useMemoryModel(api, { connectedProviders: connected });
   const [profileOpen, setProfileOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {

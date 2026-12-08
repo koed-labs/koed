@@ -1,13 +1,14 @@
 import { useRef, useState, type Ref } from "react";
 import {
   Badge,
+  useToast,
   Button,
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuPopup,
   DropdownMenuItem
 } from "@koed-labs/ui";
-import { Ellipsis } from "lucide-react";
+import { CircleCheck, Ellipsis } from "lucide-react";
 import {
   antigravityIntegrationStatus,
   clients,
@@ -20,11 +21,13 @@ import {
   savedMemoryModelProblems
 } from "./client-health.js";
 import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.js";
+import { SummarySettings } from "./project-page/SummarySettings.js";
+import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
 import { ConfirmAction, Group } from "./settings-controls.js";
-import { MemoryModelSettings } from "./MemoryModelSettings.js";
+import { MemoryModelLink, MemoryModelSettings } from "./MemoryModelSettings.js";
 import type { DesktopApi } from "../../types.js";
 import type {
   DesktopStatusStore,
@@ -63,12 +66,18 @@ const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
 
 export function SettingsModels({
+  page,
+  summaryRefresh,
+  onOpenMemoryModel,
   api,
   statusStore,
   snapshot,
   focusClient,
   focusRef
 }: {
+  page: "ai" | "summaries" | "memory-model";
+  summaryRefresh?: ReturnType<typeof useSummaryRefresh> | undefined;
+  onOpenMemoryModel: () => void;
   api?: DesktopApi["localAiClients"];
   statusStore: DesktopStatusStore;
   snapshot: StatusSnapshot;
@@ -88,7 +97,25 @@ export function SettingsModels({
     id: ClientId;
     label: string;
   } | null>(null);
-  const picker = useMemoryModel(api);
+  const picker = useMemoryModel(api, { discover: page !== "summaries" });
+  const portal = useRef<HTMLDivElement>(null);
+  const { toast } = useToast();
+  if (page === "summaries") {
+    return (
+      <SummarySettings
+        refresh={summaryRefresh}
+        read={picker.read}
+        onOpenMemoryModel={onOpenMemoryModel}
+      />
+    );
+  }
+  const showSaved = () => {
+    toast({
+      tone: "success",
+      icon: <CircleCheck />,
+      title: "Saved for all memory tasks."
+    });
+  };
   const savingModel = profileDialog?.source === "model";
   const closeProfile = () => {
     if (savingModel) setProfileDialog({ source: "model", open: false });
@@ -101,7 +128,6 @@ export function SettingsModels({
     picker.confirmedRead,
     snapshot.status
   );
-  const portal = useRef<HTMLDivElement>(null);
   const disabled = !!snapshot.busyCommand || !snapshot.status;
   const runCheck = async (id: ClientId) => {
     setActionError(null);
@@ -174,13 +200,8 @@ export function SettingsModels({
       setActionError(errorText(cause));
     }
   };
-  return (
+  const renderClients = () => (
     <>
-      {notice && <p role="status">{notice}</p>}
-      {snapshot.error && snapshot.error !== actionError && (
-        <p role="alert">{snapshot.error}</p>
-      )}
-      {actionError && <p role="alert">{actionError}</p>}
       <Group title="AI Clients">
         {clients.map(({ id, label }) => {
           const health = aiClientHealth(id, snapshot.status);
@@ -396,17 +417,39 @@ export function SettingsModels({
           );
         })}
       </Group>
-      <MemoryModelSettings
-        picker={picker}
-        writable={!!api?.setMemoryModel}
-        problems={problems}
-        busy={disabled || picker.refreshing}
-        onCheck={(id) => void runCheck(id)}
-        onPrivateProfileRequired={() =>
-          setProfileDialog({ source: "model", open: true })
-        }
-        profileOpen={savingModel && profileDialog.open}
-      />
+      <Group title="Model settings">
+        <MemoryModelLink
+          read={picker.read}
+          assignment={picker.common}
+          mixed={picker.mixed}
+          onOpen={onOpenMemoryModel}
+        />
+      </Group>
+    </>
+  );
+  return (
+    <>
+      {notice && <p role="status">{notice}</p>}
+      {snapshot.error && snapshot.error !== actionError && (
+        <p role="alert">{snapshot.error}</p>
+      )}
+      {actionError && <p role="alert">{actionError}</p>}
+      {page === "memory-model" ? (
+        <MemoryModelSettings
+          picker={picker}
+          onSaved={showSaved}
+          writable={!!api?.setMemoryModel}
+          problems={problems}
+          busy={disabled || picker.refreshing}
+          onCheck={(id) => void runCheck(id)}
+          onPrivateProfileRequired={() =>
+            setProfileDialog({ source: "model", open: true })
+          }
+          profileOpen={savingModel && profileDialog.open}
+        />
+      ) : (
+        renderClients()
+      )}
       <div ref={portal} />
       {profileDialog && (
         <AntigravityProfileDialog
@@ -418,7 +461,14 @@ export function SettingsModels({
             savingModel ? picker.finishPrivateProfile : undefined
           }
           onClose={closeProfile}
-          onComplete={savingModel ? () => setProfileDialog(null) : closeProfile}
+          onComplete={
+            savingModel
+              ? () => {
+                  setProfileDialog(null);
+                  showSaved();
+                }
+              : closeProfile
+          }
         />
       )}
       {pending && (

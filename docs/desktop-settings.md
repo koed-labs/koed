@@ -62,13 +62,18 @@ making changes.
 During onboarding, you choose a Memory Model after connecting your AI Clients.
 This client, model, and reasoning level apply to Memory Answer synthesis, LCM
 summaries, captured-session titles, and Curated Memory reviews. To change your
-choice later, open **Settings → AI models**, choose the new model, and select
-**Save Memory Model**. The selector lists clients with a current, authenticated Local Synthesis
-capability and a reported model and reasoning level.
+choice later, open **Settings → AI models → Memory Model** or
+**Settings → Summaries → Memory Model**. Choose the AI Client, model and
+reasoning level, then select **Save**. A notification confirms the change.
+Back returns to the section you opened the page from.
+
+The selector lists clients that report available models and support Local
+Synthesis. If Antigravity needs a private profile, Koed prompts you to sign in
+when you save an Antigravity model.
 
 When earlier assignments differ, Settings asks you to choose a shared model.
 Opening Settings preserves the existing assignments, even when a saved choice
-can no longer run. A confirmed failure is shown in the Memory Model section
+can no longer run. A confirmed failure is shown on the Memory Model page
 and on the matching Home square; unconfirmed availability does not trigger a
 warning. A confirmed missing local registration for the saved default AI Client
 also offers **Repair integration** without changing the **Connected** badge.
@@ -84,9 +89,9 @@ when new evidence or a changed Memory Model is available.
 
 Both summary types use the Memory Model shown under **Summary generation**.
 Expand **Ingredients** or **Prompt** for either type to see the evidence, task
-prompt, and synthesis instructions. Both start collapsed. The cog beside
-**Memory Model** opens the shared setting in **AI models**. The cog on a
-summary card opens **Summaries** directly.
+prompt, and synthesis instructions. Both start collapsed. Select the
+**Memory Model** row to open the shared selector. The cog on a summary card
+opens **Summaries** directly.
 
 ## Services
 

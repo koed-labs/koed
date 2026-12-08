@@ -178,8 +178,8 @@ a reasoning level from the choices that Antigravity reports. Select
 through private profile setup. Copy the sign-in command and run it in your terminal.
 Paste the sign-in code from the browser into the terminal. Return to the
 dialog and select **Check Antigravity**. Koed saves your choice and continues
-when it finds the model in the private profile. In **Settings → AI models**,
-choose Antigravity, a model, and a reasoning level. Select **Save Memory Model**.
+when it finds the model in the private profile. In **Settings → AI models → Memory Model**,
+choose Antigravity, a model, and a reasoning level. Select **Save**.
 If you need to sign in, Koed opens the same dialog and saves your choice after
 it checks the model.
 

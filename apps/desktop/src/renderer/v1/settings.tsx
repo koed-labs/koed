@@ -7,7 +7,8 @@ import {
   Dialog,
   DialogClose,
   DialogPopup,
-  DialogTitle
+  DialogTitle,
+  ToastProvider
 } from "@koed-labs/ui";
 import { X } from "lucide-react";
 import type { ComponentStatus, DesktopApi } from "../../types.js";
@@ -27,7 +28,6 @@ import {
 import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
-import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import type { ClientId } from "./onboarding/model.js";
 import {
@@ -94,7 +94,7 @@ export function V1Settings({
     initialPage,
     teamCollaborationEnabled
   );
-  const { tab, page, setTab, bodyRef } = navigation;
+  const { tab, page, setTab } = navigation;
   const presentation = usePresentationPreferences(presentationPreferences);
   const [serviceBusy, setServiceBusy] = useState<ServiceAction | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
@@ -103,12 +103,7 @@ export function V1Settings({
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
   const aiClientRow = useRef<HTMLDivElement>(null);
-  const [jumpToMemoryModel, setJumpToMemoryModel] = useState(false);
-  useEffect(() => {
-    if (tab !== "ai" || !jumpToMemoryModel) return;
-    bodyRef.current?.querySelector<HTMLElement>("#v1-memory-model")?.focus();
-    setJumpToMemoryModel(false);
-  }, [bodyRef, jumpToMemoryModel, tab]);
+  const openMemoryModel = () => navigation.openPage("memory-model");
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -352,24 +347,22 @@ export function V1Settings({
               presentation={presentation}
             />
           )}
-          {tab === "ai" && (
-            <SettingsModels
-              focusClient={clientTarget?.id}
-              focusRef={aiClientRow}
-              api={localAiClients}
-              statusStore={statusStore}
-              snapshot={snapshot}
-            />
+          {page === "memory-model" && (
+            <PageHeading page={page} backTo={tab} onBack={navigation.back} />
           )}
-          {tab === "summaries" && (
-            <SummarySettings
-              refresh={summaryRefresh}
-              modelApi={localAiClients}
-              onOpenMemoryModel={() => {
-                setJumpToMemoryModel(true);
-                setTab("ai");
-              }}
-            />
+          {(tab === "ai" || tab === "summaries") && (
+            <ToastProvider>
+              <SettingsModels
+                page={page === "memory-model" ? page : tab}
+                summaryRefresh={summaryRefresh}
+                onOpenMemoryModel={openMemoryModel}
+                focusClient={clientTarget?.id}
+                focusRef={aiClientRow}
+                api={localAiClients}
+                statusStore={statusStore}
+                snapshot={snapshot}
+              />
+            </ToastProvider>
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings

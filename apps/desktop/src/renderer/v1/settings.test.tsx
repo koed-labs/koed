@@ -173,13 +173,9 @@ describe("V1Settings", () => {
           )
         ).toEqual(expectedIngredients);
       }
-      const model = (await api.list()).readModel.defaults.mcp_memory_answer
-        .assignment;
-      expect(model).not.toBeNull();
-      expect(panel.textContent).toContain(model!.model);
-      expect(panel.textContent).toContain(
-        `${model!.reasoning_effort} reasoning effort`
-      );
+      expect(
+        panel.querySelector('[data-settings-page="memory-model"]')?.textContent
+      ).toContain("Codex · GPT-5.6 Luna · Low reasoning");
 
       expect(
         panel.querySelector('[aria-label="Summaries auto-refresh"]')
@@ -202,10 +198,17 @@ describe("V1Settings", () => {
       );
       expect(
         container
-          .querySelector("#v1-settings-tab-ai")
+          .querySelector("#v1-settings-tab-summaries")
           ?.getAttribute("aria-selected")
       ).toBe("true");
-      expect(document.activeElement?.id).toBe("v1-memory-model");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        "Back to Summaries"
+      );
+      expect(panel.querySelector(".page-heading h2")?.textContent).toBe(
+        "Memory Model"
+      );
+      expect(panel.querySelector(".client-row")).toBeNull();
+      await backTo("Summaries");
     } finally {
       localStorage.removeItem(storageKey);
     }
@@ -526,6 +529,39 @@ describe("V1Settings", () => {
     };
     await render("ai", { localAiClients });
     expect(container.textContent).toContain("Memory Model");
+    expect(container.querySelector('[aria-label="AI Client"]')).toBeNull();
+    const modelLink = container.querySelector(
+      '[data-settings-page="memory-model"]'
+    );
+    expect(
+      modelLink?.closest("section")?.querySelector("h3")?.textContent
+    ).toBe("Model settings");
+    expect(modelLink?.textContent).toContain(
+      "Codex · Model A · Medium reasoning"
+    );
+    await openModel();
+    expect(container.textContent).not.toContain("Model settings");
+    expect(container.querySelector(".page-heading p")?.textContent).toContain(
+      "The model and reasoning level you save here apply to all four tasks below."
+    );
+    expect(container.textContent).not.toContain("Where Koed uses this model");
+    const usage = container.querySelector('ul[aria-label="Memory tasks"]')!;
+    const selector = container
+      .querySelector(".memory-model-row")!
+      .closest("section")!;
+    expect(selector.querySelector("h3")?.textContent).toBe("Choose a model");
+    expect(
+      usage.compareDocumentPosition(selector) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      [...usage.querySelectorAll("strong")].map((task) => task.textContent)
+    ).toEqual([
+      "Memory Answers",
+      "LCM summaries",
+      "Session titles",
+      "Curated Memory reviews"
+    ]);
+    expect(container.querySelector("[data-toast]")).toBeNull();
     expect(container.textContent).not.toContain("New Conversations");
     expect(
       container.querySelector('[aria-label="AI Client"]')?.textContent
@@ -543,21 +579,10 @@ describe("V1Settings", () => {
     };
     const save = vi.spyOn(api, "setMemoryModel");
     await render("ai", { localAiClients: api });
-    const client = container.querySelector<HTMLButtonElement>(
-      '[role="combobox"][aria-label="AI Client"]'
-    )!;
-    expect(client.disabled).toBe(false);
-    await act(async () =>
-      client.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
-      )
-    );
-    const option = [
-      ...container.querySelectorAll<HTMLElement>('[role="option"]')
-    ].find((o) => o.textContent === "Codex")!;
-    await act(async () => option.click());
+    await openModel();
+    await chooseModelField("AI Client", "Codex");
     const button = [...container.querySelectorAll("button")].find(
-      (b) => b.textContent === "Save Memory Model"
+      (b) => b.textContent === "Save"
     )!;
     expect(button.disabled).toBe(false);
     await act(async () => button.click());
@@ -572,10 +597,107 @@ describe("V1Settings", () => {
         }
       })
     );
-    expect(container.textContent).toContain(
-      "Memory Model saved for all four tasks."
+    expect(
+      container.querySelector('[data-toast][data-tone="success"]')?.textContent
+    ).toContain("Saved for all memory tasks.");
+    expect(
+      container.querySelector(".memory-model-settings")?.textContent
+    ).not.toContain("Saved for all");
+    await backTo("AI models");
+    expect(document.activeElement?.textContent).toContain(
+      "Codex · GPT-5.6 Luna"
     );
+    await clickButton("Dismiss notification");
+    await openModel();
+    expect(container.querySelector("[data-toast]")).toBeNull();
   });
+  it("restores navigation focus if the dialog takes it after a toast disappears", async () => {
+    await render("summaries");
+    await openModel();
+    vi.useFakeTimers({
+      toFake: ["requestAnimationFrame", "cancelAnimationFrame"]
+    });
+    await backTo("Summaries");
+    const link = document.activeElement;
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    await act(async () => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(document.activeElement).toBe(link);
+
+    await openModel();
+    const close = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Close settings"]'
+    )!;
+    close.focus();
+    await act(async () => {
+      vi.advanceTimersToNextFrame();
+    });
+    expect(document.activeElement).toBe(close);
+  });
+
+  it("updates Summaries when a save finishes after navigating back", async () => {
+    const fixture = memoryModelFixture(() => ["codex"]);
+    const refresh = vi.fn(fixture.refresh);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await render("summaries", {
+      localAiClients: {
+        ...fixture,
+        refresh,
+        set: vi.fn(),
+        reset: vi.fn(),
+        setMemoryModel: async (input) => {
+          await pending;
+          return fixture.setMemoryModel(input);
+        }
+      }
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    await openModel();
+    expect(refresh).toHaveBeenCalledOnce();
+    await chooseModelField("AI Client", "Codex");
+    await chooseModelField("Reasoning", "High");
+    await clickButton("Save");
+    await backTo("Summaries");
+    expect(container.querySelector("[data-toast]")).toBeNull();
+    await act(async () => finish());
+    expect(document.activeElement?.textContent).toContain(
+      "Codex · GPT-5.6 Luna · High reasoning"
+    );
+    expect(
+      container.querySelectorAll('[data-toast][data-tone="success"]')
+    ).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a failed save editable without showing success", async () => {
+    const fixture = memoryModelFixture(() => ["codex"]);
+    await render("ai", {
+      localAiClients: {
+        ...fixture,
+        set: vi.fn(),
+        reset: vi.fn(),
+        setMemoryModel: vi
+          .fn()
+          .mockRejectedValue(new Error("Could not write settings"))
+      }
+    });
+    await openModel();
+    await chooseModelField("AI Client", "Codex");
+    await clickButton("Save");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not write settings"
+    );
+    expect(container.querySelector("[data-toast]")).toBeNull();
+    await clickButton("Revert");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("keeps signed-out Claude connected without offering Repair for sign-in", async () => {
     const writeText = vi.fn(async () => undefined);
     window.koedDesktop = {
@@ -642,6 +764,41 @@ describe("V1Settings", () => {
       expect(button).toBeDefined();
       button!.click();
     });
+  };
+
+  const chooseModelField = async (label: string, value: string) => {
+    const trigger = container.querySelector<HTMLButtonElement>(
+      `[role="combobox"][aria-label="${label}"]`
+    )!;
+    await act(async () =>
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
+      )
+    );
+    const option = [
+      ...container.querySelectorAll<HTMLElement>('[role="option"]')
+    ].find((item) => item.textContent === value);
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
+  };
+
+  const openModel = () => clickButton("Open Memory Model settings");
+  const backTo = async (section: string) => {
+    await act(async () => {
+      const returned = new Promise<void>((resolve) =>
+        window.addEventListener("popstate", () => resolve(), { once: true })
+      );
+      container
+        .querySelector<HTMLButtonElement>(`[aria-label="Back to ${section}"]`)!
+        .click();
+      await returned;
+    });
+    expect(document.activeElement?.getAttribute("data-settings-page")).toBe(
+      "memory-model"
+    );
+    expect(
+      container.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+    ).toBe(section);
   };
 
   const confirmRepair = async (id: string, label: string) => {
@@ -839,28 +996,14 @@ describe("V1Settings", () => {
       await render("ai", {
         localAiClients: { ...fixture, set: vi.fn(), reset: vi.fn() }
       });
-      const choose = async (label: string, value: string) => {
-        const trigger = container.querySelector<HTMLButtonElement>(
-          `[role="combobox"][aria-label="${label}"]`
-        )!;
-        await act(async () =>
-          trigger.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })
-          )
-        );
-        const option = [
-          ...container.querySelectorAll<HTMLElement>('[role="option"]')
-        ].find((item) => item.textContent === value);
-        expect(option).toBeDefined();
-        await act(async () => option!.click());
-      };
-      await choose("AI Client", "Antigravity");
-      await choose("Model", "Gemini 4 Hydrogen");
-      await choose("Reasoning", "High");
-      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
       expect(container.querySelector(".client-model-note")).toBeNull();
-
-      await clickButton("Save Memory Model");
+      await openModel();
+      await chooseModelField("AI Client", "Antigravity");
+      await chooseModelField("Model", "Gemini 4 Hydrogen");
+      await chooseModelField("Reasoning", "High");
+      expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+      await clickButton("Save");
+      expect(container.querySelector("[data-toast]")).toBeNull();
       expect(
         container.querySelector(".lp-profile-dialog")?.textContent
       ).toContain("Sign in to use your Antigravity model");
@@ -886,7 +1029,7 @@ describe("V1Settings", () => {
         container.querySelector('[aria-label="Reasoning"]')?.textContent
       ).toBe("High");
       expect(save).not.toHaveBeenCalled();
-      await clickButton("Save Memory Model");
+      await clickButton("Save");
       expect(
         container.querySelector(".lp-profile-dialog")?.textContent
       ).toContain("agy acp --login");
@@ -904,8 +1047,12 @@ describe("V1Settings", () => {
       expect(
         container.querySelector('[aria-label="Reasoning"]')?.textContent
       ).toBe("High");
-      expect(container.textContent).toContain(
-        "Memory Model saved for all four tasks."
+      expect(
+        container.querySelectorAll('[data-toast][data-tone="success"]')
+      ).toHaveLength(1);
+      await backTo("AI models");
+      expect(document.activeElement?.textContent).toContain(
+        "Antigravity · Gemini 4 Hydrogen · High reasoning"
       );
     }
   );
@@ -1245,9 +1392,11 @@ describe("V1Settings", () => {
         "Connected"
       );
       expect(!!row.querySelector(".client-model-note")).toBe(warning);
+      await openModel();
       expect(
         !!container.querySelector('[aria-label="Memory Model"] [role="alert"]')
       ).toBe(warning);
+      await backTo("AI models");
       await clickButton(`${label} actions`);
       if (repair) await confirmRepair(provider, label);
       else expect(container.textContent).not.toContain("Repair integration");
@@ -1323,10 +1472,11 @@ describe("V1Settings", () => {
         setMemoryModel: vi.fn(fixture.setMemoryModel)
       };
       await render("ai", { localAiClients: api });
+      await openModel();
       const model = container.querySelector('[aria-label="Memory Model"]')!;
       const savedModel = readModel.settings[0]!.model;
       expect(model.textContent).toContain(
-        `Saved: Claude Code · ${savedModel} · medium`
+        `Claude Code · ${state === "not ready" ? "Haiku 5.5" : savedModel} · Medium reasoning`
       );
       if (state === "stale" || state === "partial catalog")
         expect(model.querySelector('[role="alert"]')).toBeNull();

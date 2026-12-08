@@ -43,10 +43,24 @@ const onboardingModelLabel = (model: Parameters<typeof modelLabel>[0]) =>
     .trim() ||
   model.model ||
   model.id;
-const reasoningLabel = (effort: string) =>
+export const reasoningLabel = (effort: string) =>
   effort === "xhigh"
     ? "Extra high"
     : effort.charAt(0).toUpperCase() + effort.slice(1);
+
+export function antigravityModelLabel(id: string, label: string) {
+  const tier = id.match(/-(minimal|low|medium|high|xhigh|max)$/);
+  return {
+    key: tier ? id.slice(0, -tier[0].length) : id,
+    label: tier
+      ? label.replace(
+          /\s+(?:\((?:minimal|low|medium|high|xhigh|max)\)|(?:minimal|low|medium|high|xhigh|max))$/i,
+          ""
+        )
+      : label,
+    reasoning: tier ? reasoningLabel(tier[1]!) : undefined
+  };
+}
 
 function antigravityModelGroups(models: readonly ReportedModel[]) {
   const groups = new Map<
@@ -55,21 +69,14 @@ function antigravityModelGroups(models: readonly ReportedModel[]) {
   >();
   for (const model of models) {
     // Antigravity reports each reasoning level as a separate model ID.
-    const tier = model.id.match(/-(minimal|low|medium|high|xhigh|max)$/);
-    const key = tier ? model.id.slice(0, -tier[0].length) : model.id;
-    const label = onboardingModelLabel(model);
-    const group = groups.get(key) ?? {
-      label: tier
-        ? label.replace(
-            /\s+(?:\((?:minimal|low|medium|high|xhigh|max)\)|(?:minimal|low|medium|high|xhigh|max))$/i,
-            ""
-          )
-        : label,
-      variants: []
-    };
+    const { key, label, reasoning } = antigravityModelLabel(
+      model.id,
+      onboardingModelLabel(model)
+    );
+    const group = groups.get(key) ?? { label, variants: [] };
     group.variants.push({
       model,
-      label: tier ? reasoningLabel(tier[1]!) : "Default"
+      label: reasoning ?? "Default"
     });
     groups.set(key, group);
   }
@@ -140,7 +147,13 @@ export function useMemoryModelRead(
 
 export function useMemoryModel(
   api?: MemoryModelApi,
-  connectedProviders?: readonly Selection["provider"][]
+  {
+    connectedProviders,
+    discover = true
+  }: {
+    connectedProviders?: readonly Selection["provider"][];
+    discover?: boolean;
+  } = {}
 ) {
   const [read, setRead] = useState<LocalAiClientReadModel | null>(null);
   const [draft, setDraft] = useState<Selection | null>(null);
@@ -148,19 +161,19 @@ export function useMemoryModel(
   const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
-  const [saved, setSaved] = useState(false);
   const [refreshing, setRefreshing] = useState(!!api);
   const [reload, setReload] = useState({ revision: 0, discover: true });
   const readFrom = useRef(api);
   const onboarding = !!connectedProviders;
   useEffect(() => {
+    // Returning to Summaries during a save must not replace its result with an older read.
+    if (writing.current && readFrom.current === api) return;
     let active = true;
     if (readFrom.current !== api || onboarding) {
       readFrom.current = api;
       setRead(null);
       setDraft(null);
     }
-    setSaved(false);
     setSaveError("");
     setLoadError("");
     setRefreshing(!!api);
@@ -170,7 +183,7 @@ export function useMemoryModel(
           const cached = await api.list();
           if (!active) return;
           setRead(cached.readModel);
-          if (!reload.discover) return;
+          if (!discover || !reload.discover) return;
           const latest = await api.refresh();
           if (active) {
             setRead(latest.readModel);
@@ -185,7 +198,7 @@ export function useMemoryModel(
     return () => {
       active = false;
     };
-  }, [api, reload, onboarding]);
+  }, [api, reload, onboarding, discover]);
 
   const assignments = read
     ? memoryModelFlowKeys.map((key) => assignmentFrom(read, key))
@@ -276,12 +289,6 @@ export function useMemoryModel(
     }
   }
   const choice = draft ?? initial;
-  const savedSelections =
-    !connectedProviders && read
-      ? read.settings.filter((setting) =>
-          memoryModelFlowKeys.some((key) => key === setting.flowKey)
-        )
-      : [];
   const instance = instances.find(
     (i) =>
       i.instanceId === choice?.ai_client_instance_id &&
@@ -313,7 +320,6 @@ export function useMemoryModel(
   const execution = read && executionLimits(read);
   const edit = (next: Selection) => {
     setDraft(next);
-    setSaved(false);
     setSaveError("");
   };
   const fields = [
@@ -439,7 +445,6 @@ export function useMemoryModel(
     if (!api?.setMemoryModel || writing.current) return false;
     writing.current = true;
     setSaving(true);
-    setSaved(false);
     setSaveError("");
     try {
       const response = await api.setMemoryModel({
@@ -451,7 +456,6 @@ export function useMemoryModel(
       });
       setRead(response.readModel);
       setDraft(null);
-      setSaved(true);
       return true;
     } catch (cause) {
       setSaveError(errorText(cause));
@@ -469,12 +473,18 @@ export function useMemoryModel(
     canSetUpPrivateProfile: canSubmit && needsPrivateProfile,
     finishPrivateProfile,
     save,
-    saved,
     saving,
     refreshing,
     unchanged: matches(choice, common),
-    mixed: !!read && !common && !draft,
-    savedSelections,
+    mixed: !common && assignments.some(Boolean),
+    read,
+    common,
+    selectedProvider: instance?.driverId,
+    dirty: !!draft && !matches(draft, common),
+    reset: () => {
+      setDraft(null);
+      setSaveError("");
+    },
     confirmedRead: refreshing || loadError ? null : read,
     loadError,
     settingsError: saveError || execution?.error,
