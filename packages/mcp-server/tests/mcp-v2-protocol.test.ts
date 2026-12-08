@@ -1010,7 +1010,7 @@ describe("Koed MCP 2026-07-28 protocol", () => {
     expect(result.isError).not.toBe(true);
     expect(callTool).toHaveBeenCalledWith(
       "memory_answer",
-      expect.not.objectContaining({ conversation_source: expect.anything() }),
+      expect.objectContaining({ query: "Recall the Project decision." }),
       expect.objectContaining({ conversation }),
       expect.any(AbortSignal),
       expect.any(String)
