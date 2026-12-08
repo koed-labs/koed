@@ -979,6 +979,44 @@ describe("Koed MCP 2026-07-28 protocol", () => {
     }
   );
 
+  it("keeps Conversation context off the tool schema and recalls with the trusted binding", async () => {
+    const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
+    const conversation = { sessionId: "e19cf47b-a553-4043-9bb5-c02134392c4a" };
+    const { client } = await connect({
+      callTool,
+      callerContextResolver: ({ defaultContext }) => ({
+        ...defaultContext,
+        conversation
+      })
+    });
+    const answer = (await client.listTools()).tools.find(
+      (tool) => tool.name === "memory_answer"
+    );
+    expect(answer?.inputSchema.properties).toHaveProperty("query");
+    for (const field of [
+      "conversation_id",
+      "conversation_source",
+      "conversation_cwd"
+    ]) {
+      expect(answer?.inputSchema.properties).not.toHaveProperty(field);
+    }
+    const result = await client.callTool({
+      name: "memory_answer",
+      arguments: {
+        query: "Recall the Project decision.",
+        conversation_source: "codex-cli"
+      }
+    });
+    expect(result.isError).not.toBe(true);
+    expect(callTool).toHaveBeenCalledWith(
+      "memory_answer",
+      expect.not.objectContaining({ conversation_source: expect.anything() }),
+      expect.objectContaining({ conversation }),
+      expect.any(AbortSignal),
+      expect.any(String)
+    );
+  });
+
   it("rejects a native binding that conflicts with trusted caller context", async () => {
     const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
     const { client } = await connect({
