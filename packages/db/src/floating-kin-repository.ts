@@ -77,6 +77,8 @@ const floatingKinMainTranscriptSql = `(ci.source_kind <> 'claude-code' or (
 const floatingKinRecentItemSql = `
   ci.event_time > now() - interval '30 minutes'
   and ci.observed_at > now() - interval '30 minutes'
+  and coalesce(s.metadata->>'threadKind', s.metadata->>'thread_kind',
+    s.metadata->>'threadSource', s.metadata->>'thread_source', '') <> 'subagent'
   and ${conversationMessageSql}
   and not (coalesce(ci.metadata->'encryptedConversationItemColumns', '[]'::jsonb) ? 'metadata')
   and ci.metadata->>'encryptedSourceColumn' is distinct from 'metadata'
