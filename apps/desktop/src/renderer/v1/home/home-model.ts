@@ -1,5 +1,7 @@
 import type { PersonalProjectKin } from "@koed-labs/shared";
 import type {
+  HistoricalIngestionActivity,
+  HistoricalIngestionIndexing,
   HistoricalIngestionLifecycle,
   HistoricalIngestionProgress
 } from "@koed-labs/shared/historical-ingestion-progress";
@@ -178,7 +180,9 @@ export function selectHomeView(
   if (!projects) return { kind: "loading" };
   return projects.length
     ? { kind: "projects", warnings, ...(ingestion.active && { ingestion }) }
-    : ingestion.active && !showHomeWhileImporting
+    : ingestion.active &&
+        !showHomeWhileImporting &&
+        !historySummariesPending(ingestion)
       ? { kind: "ingesting", warnings, ingestion }
       : { kind: "empty", warnings, ...(ingestion.active && { ingestion }) };
 }
@@ -192,7 +196,7 @@ export type HomeIngestionClient = {
   skipped: number;
   lastErrorCode: string | null;
   lastProgressAt?: string | null;
-  activity?: { recordsRead: number; embedded: number; eligible: number };
+  activity?: HistoricalIngestionActivity;
   // Failing with no progress for HOME_STUCK_MS: retries alone won't fix it.
   stuck: boolean;
 };
@@ -209,7 +213,31 @@ export type HomeIngestion = {
   // total is null until every listed client knows its selection.
   finished: number;
   selected: number | null;
+  indexing?: HistoricalIngestionIndexing;
 };
+
+function combineIndexing(phases: (HistoricalIngestionIndexing | undefined)[]) {
+  if (!phases.length || !phases.every((phase) => phase !== undefined))
+    return undefined;
+  return phases.reduce(
+    (total, phase) => ({
+      indexed: total.indexed + phase.indexed,
+      pendingSummaries: total.pendingSummaries + phase.pendingSummaries
+    }),
+    { indexed: 0, pendingSummaries: 0 }
+  );
+}
+
+export function historySummariesPending(ingestion: HomeIngestion): boolean {
+  const { indexing, selected, clients } = ingestion;
+  return (
+    !!indexing &&
+    indexing.pendingSummaries > 0 &&
+    indexing.indexed +
+      clients.reduce((total, client) => total + client.skipped, 0) ===
+      selected
+  );
+}
 
 export function homeIngestion(
   status: KoedServerStatus,
@@ -243,16 +271,22 @@ export function homeIngestion(
     const activities = samples.flatMap(({ activity }) =>
       activity ? [activity] : []
     );
-    const activity =
+    const indexing = combineIndexing(
+      samples.map((sample) => sample.activity?.indexing)
+    );
+    const activity: HistoricalIngestionActivity | undefined =
       activities.length === samples.length
-        ? activities.reduce(
-            (total, sample) => ({
-              recordsRead: total.recordsRead + sample.recordsRead,
-              embedded: total.embedded + sample.embedded,
-              eligible: total.eligible + sample.eligible
-            }),
-            { recordsRead: 0, embedded: 0, eligible: 0 }
-          )
+        ? {
+            ...activities.reduce(
+              (total, sample) => ({
+                recordsRead: total.recordsRead + sample.recordsRead,
+                embedded: total.embedded + sample.embedded,
+                eligible: total.eligible + sample.eligible
+              }),
+              { recordsRead: 0, embedded: 0, eligible: 0 }
+            ),
+            ...(indexing && { indexing })
+          }
         : undefined;
     return [
       {
@@ -294,7 +328,11 @@ export function homeIngestion(
   );
   // The same admission decision the importer receives before each batch.
   const admission = status.embeddingState?.historicalAdmission;
+  const indexing = combineIndexing(
+    listed.map((client) => client.activity?.indexing)
+  );
   return {
+    ...(indexing && { indexing }),
     active,
     livePriority:
       active &&
