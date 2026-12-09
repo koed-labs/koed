@@ -26,9 +26,10 @@ setup and automatic capture do not require an authenticated model. Models use
 full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
 `openai/gpt-5.4`.
 
-Koed first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`
-without loading interactive shell startup files. It stores the stable absolute
+Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
+macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
+interactive shell startup files. It stores the stable absolute
 launcher or verified npm package entry in the AI Client registry and resolves
 the launcher's current target at execution time. Node-based Pi entries are
 invoked through Koed's trusted Node runtime rather than depending on
