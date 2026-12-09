@@ -43,6 +43,15 @@ const onboardingModelLabel = (model: Parameters<typeof modelLabel>[0]) =>
     .trim() ||
   model.model ||
   model.id;
+
+function piModelLabel(model: ReportedModel, label: string): string {
+  const provider = model.provider?.trim();
+  if (!provider) return label;
+  const prefix = `${provider}/`;
+  const name = label.startsWith(prefix) ? label.slice(prefix.length) : label;
+  return `${name || label} [${provider}]`;
+}
+
 export const reasoningLabel = (effort: string) =>
   effort === "xhigh"
     ? "Extra high"
@@ -356,10 +365,16 @@ export function useMemoryModel(
             value,
             label: entry.label
           }))
-        : models.map((m) => ({
-            value: m.id,
-            label: connectedProviders ? onboardingModelLabel(m) : modelLabel(m)
-          })),
+        : models.map((m) => {
+            const label = connectedProviders
+              ? onboardingModelLabel(m)
+              : modelLabel(m);
+            return {
+              value: m.id,
+              label:
+                instance?.driverId === "pi" ? piModelLabel(m, label) : label
+            };
+          }),
       onChange: (id: string) => {
         const variants = antigravityGroups?.get(id)?.variants;
         const next = variants

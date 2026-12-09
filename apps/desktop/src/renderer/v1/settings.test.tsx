@@ -480,6 +480,47 @@ describe("V1Settings", () => {
     });
     expectModelDescription("Different models by task");
   });
+  it("distinguishes Pi models with the same name by provider and saves the full model ID", async () => {
+    const fixture = memoryModelFixture(() => ["pi"]);
+    const { readModel } = await fixture.list();
+    readModel.capabilitySnapshots[0]!.models = ["radius", "test-gateway"].map(
+      (provider) => ({
+        provider,
+        id: `${provider}/cheap`,
+        fullId: `${provider}/cheap`,
+        model: "cheap",
+        displayName: "cheap",
+        reasoningEfforts: ["low"]
+      })
+    );
+    const save = vi.fn(fixture.setMemoryModel);
+    await render("ai", {
+      localAiClients: {
+        ...fixture,
+        list: async () => ({ operation: "list", readModel }),
+        refresh: async () => ({ operation: "refresh", readModel }),
+        set: vi.fn(),
+        reset: vi.fn(),
+        setMemoryModel: save
+      }
+    });
+    await openModel();
+    const selected = () =>
+      container.querySelector('[aria-label="Model"]')?.textContent;
+    await chooseModelField("AI Client", "Pi");
+    expect(selected()).toBe("cheap [radius]");
+    await chooseModelField("Model", "cheap [test-gateway]");
+    expect(selected()).toBe("cheap [test-gateway]");
+    await clickButton("Save");
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        provider: "pi",
+        model: "test-gateway/cheap",
+        reasoning_effort: "low"
+      })
+    );
+  });
+
   it("shows a single memory model for synthesis-capable clients and hides Conversation defaults", async () => {
     const assignment = {
       provider: "codex" as const,
