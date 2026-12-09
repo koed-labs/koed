@@ -82,10 +82,17 @@ export const resolveProcessIdentity = (pid: number): string | null => {
       const startedAt = result.status === 0 ? result.stdout.trim() : "";
       return startedAt ? `${hostname()}:win32:${startedAt}` : null;
     }
-    const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2_000
-    });
+    const result = spawnSync(
+      process.platform === "darwin" ? "/bin/ps" : "ps",
+      ["-o", "lstart=", "-p", String(pid)],
+      {
+        encoding: "utf8",
+        timeout: 2_000,
+        // Match Desktop's default identity format across terminal locales.
+        // Don't inherit TZ either; both callers must use the system time zone.
+        ...(process.platform === "darwin" ? { env: { LC_ALL: "C" } } : {})
+      }
+    );
     const startedAt = result.status === 0 ? result.stdout.trim() : "";
     return startedAt ? `${hostname()}:${process.platform}:${startedAt}` : null;
   } catch {
@@ -139,6 +146,8 @@ export const acquireKoedServerSupervisorLock = (
     isProcessRunning?: (pid: number) => boolean;
     resolveProcessIdentity?: (pid: number) => string | null;
     sourceOwner?: RuntimeOwner;
+    reclaimStale?: boolean;
+    preserveLivePid?: boolean;
     // Exclusion for removing a stale record. The supervisor passes the lifecycle
     // lock, which stale-record cleanup in koed stop also takes.
     exclusive?: (action: () => void) => void;
@@ -184,10 +193,13 @@ export const acquireKoedServerSupervisorLock = (
       return { acquired: true, lockPath, ownerPid: pid, processIdentity };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (options.reclaimStale === false) return { acquired: false, lockPath };
       const observed = readLockText(lockPath);
       const owner = observed === null ? null : parseSupervisorLock(observed);
       if (!owner) return { acquired: false, lockPath };
       if (isRunning(owner.pid)) {
+        if (options.preserveLivePid)
+          return { acquired: false, lockPath, ownerPid: owner.pid };
         const ownerIdentity = identify(owner.pid);
         if (!ownerIdentity && isRunning(owner.pid)) {
           return { acquired: false, lockPath, ownerPid: owner.pid };

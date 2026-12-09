@@ -45,6 +45,41 @@ export const terminateChild = async (child, graceMs = 2_000) => {
   }
 };
 
+export const waitForDevtoolsPort = async ({
+  userDataDir,
+  readChildExit,
+  startupTimeoutMs = 30_000,
+  now = Date.now,
+  delayImpl = delay
+}) => {
+  const deadline = now() + startupTimeoutMs;
+  // Chromium publishes the port chosen by the OS in this launch's profile.
+  const portPath = resolve(userDataDir, "DevToolsActivePort");
+  while (now() < deadline && !readChildExit()) {
+    const contents = await readFile(portPath, "utf8").catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return "";
+    });
+    // Wait for both lines so a partially written port is not used.
+    const [raw, endpoint] = contents.split(/\r?\n/u);
+    if (endpoint) {
+      const port = Number(raw);
+      if (
+        !/^\d+$/u.test(raw) ||
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535 ||
+        !endpoint?.startsWith("/devtools/browser/")
+      ) {
+        throw new Error("Chromium wrote an invalid DevToolsActivePort file.");
+      }
+      return port;
+    }
+    await delayImpl(Math.min(50, Math.max(0, deadline - now())));
+  }
+  return undefined;
+};
+
 export const waitForRendererTarget = async ({
   userDataDir,
   readChildExit,
@@ -54,31 +89,19 @@ export const waitForRendererTarget = async ({
   now = Date.now,
   delayImpl = delay
 }) => {
-  // Chromium publishes the port chosen by the OS in this launch's profile.
-  const portPath = resolve(userDataDir, "DevToolsActivePort");
-  let debuggingPort;
   const startupDeadline = now() + startupTimeoutMs;
-  while (now() < startupDeadline && !readChildExit()) {
-    if (!debuggingPort) {
-      const endpoint = await readFile(portPath, "utf8").catch((error) => {
-        if (error.code !== "ENOENT") throw error;
-        return "";
-      });
-      // Wait for both lines so a partially written port is not used.
-      const [port, browserPath] = endpoint.split(/\r?\n/u);
-      const value = Number(port);
-      if (
-        Number.isInteger(value) &&
-        value > 0 &&
-        value <= 65_535 &&
-        browserPath?.startsWith("/devtools/browser/")
-      ) {
-        debuggingPort = value;
-      }
-    }
+  const debuggingPort = await waitForDevtoolsPort({
+    userDataDir,
+    readChildExit,
+    startupTimeoutMs: Math.max(0, startupDeadline - now()),
+    now,
+    delayImpl
+  });
+  if (!debuggingPort) return undefined;
 
+  while (now() < startupDeadline && !readChildExit()) {
     const remainingMs = startupDeadline - now();
-    if (debuggingPort && remainingMs > 0 && !readChildExit()) {
+    if (remainingMs > 0) {
       try {
         const targets = await fetchImpl(
           `http://127.0.0.1:${debuggingPort}/json/list`,
