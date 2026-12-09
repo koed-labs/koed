@@ -16,7 +16,8 @@ import {
   validateCandidateTuple,
   validateDispatchContext,
   validateSigningEnvironment,
-  validateTupleFormat
+  validateTupleFormat,
+  workflowIsInProtectedMainHistory
 } from "./candidate-artifact-provenance.mjs";
 import {
   readCandidateVersion,
@@ -80,12 +81,14 @@ const assertPr = (pr, ctx) => {
 };
 const prepare = async (ctx, api) => {
   await validateSigningEnvironment(api);
-  const [main, pr] = await Promise.all([
-    api("/repos/koed-labs/koed/git/ref/heads/main"),
+  const [trustedWorkflow, pr] = await Promise.all([
+    workflowIsInProtectedMainHistory(api, ctx.sha),
     api(`/repos/koed-labs/koed/pulls/${ctx.pr}`)
   ]);
-  if (main.object?.sha !== ctx.sha)
-    throw new Error("Protected main moved or does not match workflow SHA");
+  if (!trustedWorkflow)
+    throw new Error(
+      "Dispatched workflow commit is not in protected main history"
+    );
   assertPr(pr, ctx);
   emit("sha", ctx.candidateSha);
   emit("pr", ctx.pr);
