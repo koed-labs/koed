@@ -46,10 +46,17 @@ isolate all macOS registration, login items, Electron user data, or device proof
 GitHub environment approval applies to the **run**, not a cryptographic signature
 by a reviewer over the tuple. The inspector displays the tuple before the job waits
 for approval, and the signer revalidates it, but a reviewer must manually compare
-the run, tuple and source. If main, PR head, artifact, team, or environment policy
-changes, the job fails; dispatch a new run and review it again. Maintainers with
-repository/environment administration authority can change these controls, so
-restrict that authority and monitor changes.
+the run, tuple and source. Each run keeps the exact trusted workflow commit from
+dispatch. `main` may advance while a candidate is building or waiting for approval;
+the workflow commit must still be in protected `main` history. The job fails if
+that ancestry cannot be verified or if the PR head, artifact, Team ID, or required
+environment policy no longer matches. Dispatch a new run and review it again.
+
+A merge to `main` does not refresh or revoke the signing code in a queued run.
+If a change fixes a trust or signing issue, cancel outstanding runs using the
+affected workflow commit and dispatch new ones from the fixed `main`. Maintainers
+with repository/environment administration authority can change these controls,
+so restrict that authority and monitor changes.
 
 ## Administrator setup — separate authorization required
 
