@@ -11773,7 +11773,8 @@ export const createMemorySourceRepository = (
           sourceAfter,
           sourceBefore,
           false,
-          true
+          true,
+          { correlatedApprovalLookup: searchDomain === "session" }
         );
         if (
           rows.some(

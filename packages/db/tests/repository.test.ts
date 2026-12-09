@@ -19591,6 +19591,26 @@ describeDb("memory repository visibility", () => {
       ]
     );
 
+    const rollup = await repo.createMemoryNode(
+      { userId: alice.id },
+      {
+        visibility: "personal",
+        summaryText: "Session boundary rollup with an eligible descendant.",
+        captureMethod: "mcp",
+        sourceRuntime: "codex",
+        sourceHash: `valid-session-rollup-${randomUUID()}`
+      }
+    );
+    await pool.query(
+      "update memory_nodes set kind = 'rollup', depth = 1 where id = $1",
+      [rollup.id]
+    );
+    await pool.query(
+      `insert into memory_node_children (parent_memory_node_id, child_memory_node_id, child_order)
+       values ($1, $2, 0)`,
+      [rollup.id, validNode.id]
+    );
+
     await embedPendingSources();
     mockEmbeddingQuery();
     const search = await engine.searchMemory({
@@ -19606,6 +19626,7 @@ describeDb("memory repository visibility", () => {
     expect(search.results.map((result) => result.nodeId)).toContain(
       validNode.id
     );
+    expect(search.results.map((result) => result.nodeId)).toContain(rollup.id);
     expect(search.results.map((result) => result.nodeId)).not.toContain(
       mixedNode.id
     );

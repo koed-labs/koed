@@ -117,6 +117,7 @@ export const personalMemoryNodeSelectionSql = (
             (ref.memory_event_id is not null and ref.message_id is null and ref.tool_event_id is null and ${eventEligibleSql(selection, after, before, false, options)})
             or (ref.message_id is not null and ref.memory_event_id is null and ref.tool_event_id is null and ${messageEligibleSql(selection, after, before, options)})
           ),false)
+          ${options.correlatedApprovalLookup ? "offset 0" : ""}
         )
         or (
           not exists(select 1 from memory_node_sources ref where ref.memory_node_id=lineage.id)
