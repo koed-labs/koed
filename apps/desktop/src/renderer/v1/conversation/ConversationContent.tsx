@@ -158,12 +158,20 @@ export function ConversationMarkdown({
 }
 
 export function ConversationClientMark({
-  client
+  client,
+  labelled = false
 }: {
   client: ConversationClient;
+  labelled?: boolean;
 }) {
   return client.id ? (
-    <span className={`v1-conversation-client ${client.id}`} aria-hidden="true">
+    <span
+      className={`v1-conversation-client ${client.id}`}
+      role={labelled ? "img" : undefined}
+      aria-label={labelled ? client.label : undefined}
+      aria-hidden={!labelled || undefined}
+      title={labelled ? client.label : undefined}
+    >
       <AiClientLogo id={client.id} />
     </span>
   ) : null;

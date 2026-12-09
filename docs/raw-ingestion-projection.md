@@ -737,10 +737,11 @@ mistaken for the User's prompt. The same rule applies to externally managed tran
 their explicit `event_msg:user_message` remains the authoritative prompt row.
 Event-message duplicates that cannot be proven identical likewise remain
 observations rather than second canonical rows. Unique JSONL-only records retain
-canonical raw rows so Projection Policy can select them later. JSON-encoded tool
-arguments and standard Codex command results are normalized into structured
-tool metadata for Projection, while their exact strings remain in encrypted raw
-provenance.
+canonical raw rows so Projection Policy can select them later. Codex subagent
+lifecycle activity uses the same raw canonical component in the journal and
+app-server stream. JSON-encoded tool arguments and standard Codex command results
+are normalized into structured tool metadata for Projection, while their exact
+strings remain in encrypted raw provenance.
 
 The persisted rollout and Conversation Source Journal are the reconciliation
 and recovery source. Managed journal consumers use `sourceTransport=transcript`

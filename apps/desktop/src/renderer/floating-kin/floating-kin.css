@@ -616,3 +616,30 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
 .fk-body button:not(:disabled):hover {
   border-color: var(--fk-accent);
 }
+.fk-body .v1-conversation-summary {
+  --v1-field: var(--fk-bg);
+  --v1-fg: var(--fk-text);
+  --v1-muted: var(--fk-muted);
+  --v1-border: var(--fk-line);
+  --v1-surface: var(--fk-subtle);
+  --radius: 6px;
+}
+.fk-body .v1-summary-action {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+}
+.fk-body .v1-summary-action svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.fk-body .v1-summary-action:disabled {
+  opacity: 0.55;
+}
+.fk-previous-summary {
+  display: grid;
+  gap: 8px;
+}

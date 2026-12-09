@@ -1273,6 +1273,70 @@ describe("Codex Transcript Watcher source journal", () => {
     expect(latestActivityAt).toBe("2026-08-17T00:00:00.000Z");
   });
 
+  it("gives a fresh Codex Conversation time to record its Git Anchor before first registration", async () => {
+    const root = temporaryDirectory();
+    const projectRoot = path.join(root, "repo");
+    mkdirSync(projectRoot);
+    execFileSync("git", ["-C", projectRoot, "init", "--initial-branch=main"], {
+      stdio: "ignore"
+    });
+    const withHook = transcriptPath(root, "rollout-hook.jsonl");
+    const withoutHook = transcriptPath(root, "rollout-no-hook.jsonl");
+    const config = watcherConfig(root);
+    const client = new FakeWatcherClient();
+    const watcher = trackedWatcher(client, config);
+    await watcher.scanNow();
+
+    const startedAt = Date.now() + 10;
+    const timestamp = new Date(startedAt).toISOString();
+    const now = vi.spyOn(Date, "now").mockReturnValue(startedAt + 100);
+    try {
+      for (const [file, id] of [
+        [withHook, "with-hook"],
+        [withoutHook, "without-hook"]
+      ] as const) {
+        writeFileSync(
+          file,
+          line(sessionRecord(id, projectRoot, timestamp)) +
+            line({ ...userRecord("Fresh Conversation"), timestamp })
+        );
+      }
+
+      await watcher.scanNow();
+      expect(client.sourceSessions).toHaveLength(0);
+
+      await recordCaptureHookFolder(
+        { KOED_HOME: config.koedHome },
+        {
+          sourceSessionId: "with-hook",
+          cwd: projectRoot,
+          hookEventName: "SessionStart",
+          sessionStartSource: "startup"
+        },
+        []
+      );
+      await watcher.scanNow();
+      expect(client.sourceSessions).toMatchObject([
+        {
+          externalSessionId: "with-hook",
+          repositoryIdentity: { kind: "device_local_repository" }
+        }
+      ]);
+
+      now.mockReturnValue(startedAt + 11_000);
+      await watcher.scanNow();
+      expect(client.sourceSessions).toMatchObject([
+        { externalSessionId: "with-hook" },
+        {
+          externalSessionId: "without-hook",
+          repositoryIdentity: { kind: "unresolved" }
+        }
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("registers an opaque catalogued Project identity with the source session", async () => {
     const root = temporaryDirectory();
     const projectRoot = path.join(root, "project");

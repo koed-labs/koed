@@ -40,7 +40,8 @@ export const validateTupleFormat = (tuple) => {
     !sha1(tuple.workflowSha) ||
     !sha256(tuple.artifactSha256) ||
     !teamId(tuple.expectedTeamId) ||
-    !version(tuple.version)
+    !version(tuple.version) ||
+    typeof tuple.backgroundAgent !== "boolean"
   )
     throw new Error("Invalid candidate tuple");
 };
@@ -100,7 +101,15 @@ export const findRunArtifact = async (api, runId, runAttempt) => {
 
 export const gatherCandidateObservation = async (
   tuple,
-  { api, workflowRef, workflowSha, artifactSha256, expectedTeamId, version }
+  {
+    api,
+    workflowRef,
+    workflowSha,
+    artifactSha256,
+    expectedTeamId,
+    version,
+    backgroundAgent
+  }
 ) => {
   validateTupleFormat(tuple);
   const [main, pr, run, artifacts] = await Promise.all([
@@ -135,7 +144,8 @@ export const gatherCandidateObservation = async (
     matchingArtifactCount: artifacts.length,
     artifactSha256,
     expectedTeamId,
-    version
+    version,
+    backgroundAgent
   };
 };
 
@@ -162,7 +172,8 @@ export const validateCandidateTuple = (tuple, observed) => {
     observed.matchingArtifactCount !== 1 ||
     observed.artifactSha256 !== tuple.artifactSha256 ||
     observed.expectedTeamId !== tuple.expectedTeamId ||
-    observed.version !== tuple.version
+    observed.version !== tuple.version ||
+    observed.backgroundAgent !== tuple.backgroundAgent
   )
     throw new Error("Candidate provenance mismatch");
   return Object.freeze({
@@ -175,6 +186,7 @@ export const validateCandidateTuple = (tuple, observed) => {
     artifactId: tuple.artifactId,
     artifactSha256: tuple.artifactSha256,
     expectedTeamId: tuple.expectedTeamId,
-    version: tuple.version
+    version: tuple.version,
+    backgroundAgent: tuple.backgroundAgent
   });
 };

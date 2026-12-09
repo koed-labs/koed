@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationDescription } from "@koed-labs/kin-engine";
 import { pixelkinEngineAvailable } from "../pixelkin/stage.js";
+import { CountCoin } from "../project-management/ProjectCoins.js";
 import {
   currentKinResolution,
   subscribeKinResolution
@@ -13,6 +15,9 @@ import "./coin.css";
 /** What a coin shows, in the app's terms; kin-engine decides how. */
 export type CoinLook = {
   client: CoinClient;
+  /** Silver outside the viewed Project, gold inside it. Home's floor has no
+   * viewed Project, so leaves it out. */
+  membership?: "inside" | "outside";
   age?: CoinAge;
   /** Conversation turns: a thin dime to a heavy doubloon. */
   turns: number;
@@ -22,6 +27,8 @@ export type CoinLook = {
   glow?: number;
   /** A standing coin turned end over end, in radians: a thrown coin. */
   tumble?: number;
+  /** Conversations packed together: a roll, or from a hundred an ingot. */
+  count?: number;
 };
 
 /** How far a standing coin tips back towards the viewer, in radians. */
@@ -39,7 +46,7 @@ const tumbleStep = (tumble: number) => {
 };
 
 /** The vector coin's width: kin-engine's floor sizes, 14 to 28 pixels. */
-const fallbackCoinSize = (turns: number) =>
+export const fallbackCoinSize = (turns: number) =>
   Math.round(
     14 + 14 * Math.max(0, Math.min(1, Math.log2(Math.max(turns, 1)) / 7))
   );
@@ -61,7 +68,7 @@ export function CoinFace({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [vector, setVector] = useState(() => !pixelkinEngineAvailable());
-  const { client, age, turns, glow } = look;
+  const { client, membership, age, turns, glow, count } = look;
   const pose = look.pose ?? "lying";
   const turn = pose === "standing" ? tumbleStep(look.tumble ?? 0) : 0;
   // Repaint at the new density when the Kin's resolution setting changes.
@@ -73,23 +80,38 @@ export function CoinFace({
     const target = canvas.current;
     if (vector || !target) return;
     const mark = client && clientFaceMark(client);
-    // Home's floor has no viewed Project, so membership is left out.
-    const description: ConversationDescription = {
-      age: age ?? "current",
-      weight: turns,
-      pose:
-        pose === "standing"
-          ? // Tipped back a little, so the face looks up at the viewer and
-            // the edge shows below it, as a lying coin's does. A thrown coin
-            // turns end over end from there, drawn by the engine with its
-            // edge and light where they belong at every turn.
-            { kind: "tumbling", angle: FACING_TILT + turn }
-          : { kind: "lying" },
-      ...(glow && { glow }),
-      ...(mark && { faceMark: mark })
-    };
+    const member = membership && { membership };
+    const description: ConversationDescription = count
+      ? // A roll or ingot keeps kin-engine's angled presentation.
+        { ...member, age: age ?? "current", count }
+      : {
+          ...member,
+          age: age ?? "current",
+          weight: turns,
+          pose:
+            pose === "standing"
+              ? // Tipped back a little, so the face looks up at the viewer and
+                // the edge shows below it, as a lying coin's does. A thrown coin
+                // turns end over end from there, drawn by the engine with its
+                // edge and light where they belong at every turn.
+                { kind: "tumbling", angle: FACING_TILT + turn }
+              : { kind: "lying" },
+          ...(glow && { glow }),
+          ...(mark && { faceMark: mark })
+        };
     if (!paintCoin(target, description)) setVector(true);
-  }, [vector, client, age, turns, pose, glow, turn, resolution]);
+  }, [
+    vector,
+    client,
+    membership,
+    age,
+    turns,
+    pose,
+    glow,
+    turn,
+    count,
+    resolution
+  ]);
 
   if (!vector)
     return (
@@ -103,17 +125,23 @@ export function CoinFace({
         aria-hidden="true"
       />
     );
-  const size = vectorSize ?? fallbackCoinSize(turns);
+  const size = vectorSize ?? (count ? 28 : fallbackCoinSize(turns));
   return (
     <span
       className="v1-coin-vector"
       data-pose={pose}
       data-hover={hover}
       data-age={age}
+      data-membership={membership}
+      data-packed={count ? "" : undefined}
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      <CoinArtwork client={client} />
+      {count ? (
+        <CountCoin count={count} tone="gold" />
+      ) : (
+        <CoinArtwork client={client} />
+      )}
     </span>
   );
 }
@@ -144,5 +172,29 @@ export function RestingCoin({
         {...(vectorSize !== undefined && { vectorSize })}
       />
     </>
+  );
+}
+
+/** The hover card above a coin, as on Home's floor: the AI Client's mark,
+ * the Conversation's title and, when given, how long ago it was active. */
+export function CoinTip({
+  client,
+  title,
+  ago
+}: {
+  client: CoinClient;
+  title: string;
+  ago?: string;
+}) {
+  return (
+    <span className="v1-coin-tip" role="tooltip">
+      {client && (
+        <span className="v1-coin-tip-client" aria-hidden="true">
+          <AiClientLogo id={client} />
+        </span>
+      )}
+      <span className="v1-coin-tip-title">{title}</span>
+      {ago && <span className="v1-coin-tip-ago">{ago}</span>}
+    </span>
   );
 }

@@ -1,6 +1,8 @@
 # Desktop settings
 
-Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, History, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
+Open Settings with the gear button at the bottom of the Desktop sidebar. Choose
+General, AI models, History, Summaries, Services, or About in the Settings sidebar.
+In a narrow window, these sections appear across the top.
 
 ## General
 
@@ -63,13 +65,18 @@ to accept the model check. If the check fails, select **Try again** to refresh
 the list.
 This client, model, and reasoning level apply to Memory Answer synthesis, LCM
 summaries, captured-session titles, and Curated Memory reviews. To change your
-choice later, open **Settings → AI models**, choose the new model, and select
-**Save Memory Model**. The selector lists clients with a current, authenticated Local Synthesis
-capability and a reported model and reasoning level.
+choice later, open **Settings → AI models → Memory Model** or
+**Settings → Summaries → Memory Model**. Choose the AI Client, model and
+reasoning level, then select **Save**. A notification confirms the change.
+Back returns to the section you opened the page from.
+
+The selector lists clients that report available models and support Local
+Synthesis. If Antigravity needs a private profile, Koed prompts you to sign in
+when you save an Antigravity model.
 
 When earlier assignments differ, Settings asks you to choose a shared model.
 Opening Settings preserves the existing assignments, even when a saved choice
-can no longer run. A confirmed failure is shown in the Memory Model section
+can no longer run. A confirmed failure is shown on the Memory Model page
 and on the matching Home square; unconfirmed availability does not trigger a
 warning. A confirmed missing local registration for the saved default AI Client
 also offers **Repair integration** without changing the **Connected** badge.
@@ -109,6 +116,19 @@ changes, Koed saves it and restarts local services before starting the import.
 You can change it later with the History slider or the day field. Select **New**
 to stop automatic imports. Shortening the range keeps earlier imports.
 See [configuration](configuration.md) for environment overrides and restart behavior.
+
+## Summaries
+
+Project and Conversation summaries are generated on demand. Koed still checks
+visible cards for newer eligible evidence or a changed Memory Model. These
+checks do not run the Memory Model. Use **Generate** or **Refresh** on the card
+when new evidence or a changed Memory Model is available.
+
+Both summary types use the Memory Model shown under **Summary generation**.
+Expand **Ingredients** or **Prompt** for either type to see the evidence, task
+prompt, and synthesis instructions. Both start collapsed. Select the
+**Memory Model** row to open the shared selector. The cog on a summary card
+opens **Summaries** directly.
 
 ## Services
 
@@ -164,8 +184,9 @@ include only the existing allowlisted service states and timestamp.
 
 Hardware Acceleration appears below Service details. Its processing selector
 shows the saved preference; the model row reports the backend verified by the
-Embedding Service. Privacy Filter reports its own verified provider in a
-separate row.
+Embedding Service. The Privacy Filter row appears when Team collaboration is
+enabled or Privacy Filter is installed. It reports the verified provider or
+the current status.
 CPU, CUDA, and Metal are processing backends; they are separate from the AI
 Client's Memory Model. A saved automatic preference does not establish that a
 GPU is active. Stopped services and unavailable observations are shown explicitly.

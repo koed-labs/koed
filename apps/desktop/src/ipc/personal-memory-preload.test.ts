@@ -273,6 +273,7 @@ describe("Personal Memory preload bridge", () => {
       "listRecallActivity",
       "listRecentConversations",
       "loadAskThread",
+      "loadConversationRecall",
       "loadEventPage",
       "loadNote",
       "loadRecallActivity",

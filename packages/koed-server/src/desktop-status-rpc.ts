@@ -122,7 +122,9 @@ export const createDesktopStatusRpcHandler = (options: {
       ),
     "repair-antigravity": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "antigravity", () =>
-        setupAntigravityProduct(options.environment, options.capability)
+        setupAntigravityProduct(options.environment, options.capability, {
+          replaceKoedIntegration: true
+        })
       ),
     "enable-antigravity-history": () =>
       antigravityPreference("enable-antigravity-history"),

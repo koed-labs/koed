@@ -201,6 +201,7 @@ export interface DesktopLaunchAtStartupState {
 }
 
 export interface DesktopApi {
+  macTitleBar?: boolean;
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
   previewSidebarTour?: boolean;

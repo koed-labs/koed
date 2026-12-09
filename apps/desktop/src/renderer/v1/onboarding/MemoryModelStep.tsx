@@ -29,7 +29,7 @@ export function MemoryModelStep({
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(api, connected);
+  const picker = useMemoryModel(api, { connectedProviders: connected });
   const [profileOpen, setProfileOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -190,18 +190,13 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-primary-button"
-            disabled={
-              profileOpen || (!picker.canSave && !picker.canSetUpPrivateProfile)
-            }
+            disabled={profileOpen || !picker.canSubmit}
             onClick={() => {
-              if (picker.canSetUpPrivateProfile) {
-                picker.keepSelection();
-                setProfileOpen(true);
-                return;
-              }
-              void picker.save().then((saved) => {
-                if (saved) onContinue();
-              });
+              void picker
+                .save(() => setProfileOpen(true))
+                .then((saved) => {
+                  if (saved) onContinue();
+                });
             }}
           >
             {picker.saving

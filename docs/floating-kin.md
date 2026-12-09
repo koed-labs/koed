@@ -2,7 +2,8 @@
 
 The Chief of Staff Kin shows recent captured Personal Conversations. Capture
 can lag or miss activity, and imported history does not count as recent
-activity.
+activity. Subagent Captured Sessions are excluded from the recent Conversation
+chips, matching the Project sidebar's top-level Conversation list.
 
 Each chip and tracked sidebar row shows a pulsing green dot while its
 Conversation's turn looks underway, in place of the capture age. For Pi, only
@@ -117,7 +118,12 @@ model, and reasoning effort when available.
    Approval Activity, hidden reasoning, and generic raw
    records are not passed to the synthesis AI Client. The API does not do LLM
    synthesis.
-4. The runtime passes the evidence as data to a short, separate synthesis task
+4. Before sending a prompt, the runtime rechecks every proposed evidence item
+   by exact ID and content, including items the answer might never cite. For
+   Project pages it also verifies the Project name and local Anchor context
+   again. If verification fails, the runtime withholds the prompt.
+
+   The runtime passes the evidence as data to a short, separate synthesis task
    using the explicit Memory Answer assignment. The selected AI Client can
    differ from the AI Client shown in the captured activity. Codex, Pi and
    Antigravity CLI can synthesize; there is no fallback. The assignment needs a current capability
@@ -151,7 +157,7 @@ model, and reasoning effort when available.
    The Local AI Runtime logs a reason code without logging the provider's raw
    output. Synthesis uses the assigned AI Client subscription and may incur usage.
 
-5. The runtime validates citations and rechecks every admitted evidence item by
+5. The runtime validates citations and again checks every admitted evidence item by
    ID, including uncited items. Newer capture does not displace items from this
    check. An item that seals during synthesis must still match its eligible
    sealed source; ambiguous lineage, changed content, or revoked access causes
@@ -165,6 +171,43 @@ model, and reasoning effort when available.
    Project. History expires and is lost when the Local AI Runtime restarts.
    This path creates neither a Conversation nor a durable Memory Answer.
    It does not start, continue, interrupt, or hand off any captured work.
+
+Conversation summaries shown on the Project and Conversation pages reuse
+the same evidence selection, owner checks, isolated synthesis, and Memory
+Model assignment. The separate, bounded Local AI Runtime page caches expire
+after 24 hours or on runtime restart. Before returning a cached summary on
+read or refresh, the runtime verifies that every admitted item is still
+eligible, including uncited items and items that match the latest sample.
+Reading a card also checks for newer eligible items or a changed Memory Model
+assignment without a synthesis call. Desktop polls visible cards in bounded
+batches, rechecking rows that return to view and backing off when throttled.
+Each batch shares the owner and Memory Model checks, not evidence validation.
+If an evidence read is throttled, verified siblings can still update. Desktop
+retry batches get smaller and omit unverified summaries.
+Desktop only generates summaries on demand. If the Memory Model finds no
+supported overview or priorities for a named Project, Desktop remembers that
+successful result rather than retrying with the same evidence. A manual
+refresh can also apply a changed AI Client, model, or reasoning effort to the
+same evidence. Refresh uses the newest eligible
+evidence and a two-bullet task prompt. The runtime returns the current
+verified summary when both the evidence and model assignment are unchanged
+and admits only one refresh at a time per Conversation or Project.
+
+The Project page also has a Project-wide summary. The authenticated Personal
+Memory API selects eligible sealed Memory from Conversations included in that
+named Project directly or through an Anchor. The runtime combines bounded
+newest and oldest samples, up to 32 unique Memory items within 48 KB. It adds
+the Project name and up to eight local Anchor sources within 14 KB. It reads
+top-level README excerpts from verified Git Anchor checkouts and first-level
+file and folder names from available Folder Anchors. Before reading a README,
+the runtime checks current Git remote selection and all effective fetch and
+push URLs. It respects explicit checkout pins and does not write Project
+metadata. These sources supply the Project overview, which can be generated from a verified README before
+Memory is sealed. Recent priorities use the recent sealed Memory. The runtime
+checks Project context and all admitted Memory before showing a cached summary.
+The evidence count includes unique admitted Memory items and eligible Anchor
+sources. It compares the current inputs with the verified cached summary and
+counts all eligible inputs when there is no verified summary.
 
 See [Desktop settings](desktop-settings.md#general),
 [Raw ingestion and Projection](raw-ingestion-projection.md), and

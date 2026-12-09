@@ -35,7 +35,6 @@ export const resolveMcpConversationBinding = (input: {
   clientName?: unknown;
   trustedConversation?: LocalRuntimeConversationBinding;
 }): LocalRuntimeConversationBinding | undefined => {
-  const hook = nativeBinding(input.conversationId, input.conversationSource);
   const isCodex =
     (typeof input.clientName === "string" && /codex/i.test(input.clientName)) ||
     input.metadata?.["x-codex-turn-metadata"] !== undefined;
@@ -57,6 +56,24 @@ export const resolveMcpConversationBinding = (input: {
         throw new Error("Koed requires a valid captured Conversation ID.");
     } else nativeBinding(trusted.externalSessionId, trusted.sourceRuntime);
   }
+  const bound = trusted ?? native;
+  const partial =
+    (input.conversationId === undefined) !==
+    (input.conversationSource === undefined);
+  if (bound && partial && "externalSessionId" in bound) {
+    if (
+      (input.conversationId !== undefined &&
+        input.conversationId !== bound.externalSessionId) ||
+      (input.conversationSource !== undefined &&
+        input.conversationSource !== bound.sourceRuntime)
+    )
+      throw new Error("Koed received conflicting Conversation context.");
+  }
+  // A partial hint cannot bind a Conversation or replace integration context.
+  const hook =
+    bound && partial
+      ? undefined
+      : nativeBinding(input.conversationId, input.conversationSource);
   const candidates = [trusted, native, hook].filter(
     (value): value is LocalRuntimeConversationBinding => value !== undefined
   );

@@ -147,7 +147,12 @@ export function useDesktopKin(
   // Lets a request to open a Conversation wait for its row. Any change of
   // `route` (the User choosing somewhere else) cancels it; otherwise it is
   // dropped only after the rows have stayed loaded without it for a while.
-  navigation?: { route: unknown; rowsLoaded: boolean }
+  navigation?: {
+    route: unknown;
+    rowsLoaded: boolean;
+    openSummarySettings?: (opener?: HTMLButtonElement) => void;
+    summarySettingsOpen?: boolean;
+  }
 ) {
   const [presentation, setPresentation] = useState<KinPresentation | null>(
     null
@@ -169,6 +174,14 @@ export function useDesktopKin(
         acknowledgeAfterNavigation(acknowledge);
       });
   }, [bridge, openAiModels, acknowledgeAfterNavigation]);
+  const openSummarySettings = navigation?.openSummarySettings;
+  useLayoutEffect(() => {
+    if (openSummarySettings)
+      return bridge?.onOpenSummarySettings?.((acknowledge) => {
+        openSummarySettings();
+        acknowledgeAfterNavigation(acknowledge);
+      });
+  }, [bridge, openSummarySettings, acknowledgeAfterNavigation]);
   // A request from the overlay can arrive before Desktop has the row: while
   // it is still loading, or before a refresh brings in a newly captured
   // Conversation. Hold it, and retry whenever the rows change, until it
@@ -284,6 +297,8 @@ export function useDesktopKin(
     surface,
     visible: inApp && Boolean(activityBridge),
     openAiModels,
+    openSummarySettings,
+    summarySettingsOpen: navigation?.summarySettingsOpen,
     openConversation: openConversation ? openFromPanel : undefined
   });
   closePanel.current = summary.close;

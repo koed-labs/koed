@@ -18,7 +18,8 @@ const makeEvidence = () => ({
     artifactId: 456,
     artifactSha256: "c".repeat(64),
     expectedTeamId: "ABCDEFGHIJ",
-    version: "1.0.0"
+    version: "1.0.0",
+    backgroundAgent: true
   },
   observed: {
     repository: "koed-labs/koed",
@@ -39,7 +40,8 @@ const makeEvidence = () => ({
     matchingArtifactCount: 1,
     artifactSha256: "c".repeat(64),
     expectedTeamId: "ABCDEFGHIJ",
-    version: "1.0.0"
+    version: "1.0.0",
+    backgroundAgent: true
   }
 });
 
@@ -146,7 +148,8 @@ test("reads workflow, main, PR and artifacts independently from the API", async 
     workflowSha: tuple.workflowSha,
     artifactSha256: tuple.artifactSha256,
     expectedTeamId: tuple.expectedTeamId,
-    version: tuple.version
+    version: tuple.version,
+    backgroundAgent: true
   });
   assert.deepEqual(validateCandidateTuple(tuple, result), tuple);
   assert.equal(calls.length, 4);
@@ -155,6 +158,20 @@ test("reads workflow, main, PR and artifacts independently from the API", async 
 test("accepts only a complete exact tuple bound to independently observed evidence", () => {
   const { tuple, observed } = makeEvidence();
   assert.deepEqual(validateCandidateTuple(tuple, observed), tuple);
+});
+
+test("rejects changes to the approved Background Agent opt-in", () => {
+  const { tuple, observed } = makeEvidence();
+  assert.throws(
+    () =>
+      validateCandidateTuple(tuple, { ...observed, backgroundAgent: false }),
+    /mismatch/i
+  );
+  assert.throws(
+    () =>
+      validateCandidateTuple({ ...tuple, backgroundAgent: "true" }, observed),
+    /invalid/i
+  );
 });
 
 for (const [label, mutate] of [

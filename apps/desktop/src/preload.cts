@@ -62,6 +62,7 @@ const collaborationCommandChannel = "koed:collaboration:command";
 const collaborationEventChannel = "koed:collaboration:event";
 const allowedDesktopCommandNames = new Set<string>(desktopCommandNames);
 contextBridge.exposeInMainWorld("koedDesktop", {
+  macTitleBar: process.platform === "darwin",
   account: createAccountPreloadApi(
     (channel, value) => ipcRenderer.invoke(channel, value),
     ipcRenderer

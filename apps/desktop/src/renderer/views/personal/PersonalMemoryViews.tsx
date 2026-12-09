@@ -47,6 +47,7 @@ import type {
   PersonalConversationPresentation,
   PersonalDesktopApi,
   PersonalDesktopConversationEvent,
+  PersonalDesktopConversationRecall,
   PersonalDesktopProject,
   PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
@@ -95,7 +96,8 @@ import { useSlashCommandDiscovery } from "./use-slash-command-discovery.js";
 
 import {
   NativeConversationSurface,
-  type ConversationSurfaceModel
+  type ConversationSurfaceModel,
+  type NativeConversationSurfaceProps
 } from "../../../NativeConversationSurface.js";
 import {
   projectIdForSession,
@@ -1364,6 +1366,11 @@ export function StoreConversation({
   markdownAdapters,
   pendingCanonicalConversation,
   managedDraft,
+  newestFirst,
+  recall,
+  recallIndexAvailable,
+  loadTranscriptRecall,
+  transcriptRecallRevision,
   onRetryManagedConversation,
   onInspectEvent,
   project,
@@ -1380,6 +1387,14 @@ export function StoreConversation({
   markdownAdapters?: MarkdownPlatformAdapters;
   pendingCanonicalConversation: boolean;
   managedDraft: ManagedConversationDraft | null;
+  newestFirst?: boolean;
+  recall?: PersonalDesktopConversationRecall | null;
+  recallIndexAvailable?: boolean;
+  loadTranscriptRecall?: Extract<
+    NativeConversationSurfaceProps,
+    { model: ConversationSurfaceModel }
+  >["loadTranscriptRecall"];
+  transcriptRecallRevision?: string;
   onRetryManagedConversation: (() => void) | null;
   onInspectEvent?: (selection: PersonalMemoryInspectorEvent) => void;
   project: PersonalDesktopProject;
@@ -1762,6 +1777,11 @@ export function StoreConversation({
           <Surface
             markdownAdapters={markdownAdapters}
             model={model}
+            newestFirst={newestFirst}
+            recall={recall}
+            recallIndexAvailable={recallIndexAvailable}
+            loadTranscriptRecall={loadTranscriptRecall}
+            transcriptRecallRevision={transcriptRecallRevision}
             onInspectEvent={
               onInspectEvent
                 ? (event) => onInspectEvent({ event, project, thread })

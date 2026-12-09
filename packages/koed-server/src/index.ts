@@ -122,6 +122,8 @@ export {
   setProjectAssociationLookup,
   refreshProjectAssociations,
   setProjectRepositoryAnchor,
+  readProjectCheckoutSnapshot,
+  readCurrentProjectCheckoutIdentity,
   listProjectMetadata,
   listNamedProjects,
   createNamedProject,

@@ -187,6 +187,7 @@ const desktopWindowRetention = createDesktopWindowRetention<BrowserWindow>(
 );
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
+let cancelHiddenDesktopKin = () => {};
 let quitting = false;
 let desktopMenuBar: DesktopMenuBar | null = null;
 let disposeDesktopUpdateIpc: (() => void) | null = null;
@@ -420,6 +421,11 @@ const createWindow = async () => {
     )
   );
   mainWindow = window;
+  const cancelHiddenPageSummaries = () => {
+    if (window === mainWindow) cancelHiddenDesktopKin();
+  };
+  window.on("hide", cancelHiddenPageSummaries);
+  window.on("minimize", cancelHiddenPageSummaries);
   window.webContents.on("did-navigate", () => {
     if (window === mainWindow) clearKinRenderer();
   });
@@ -557,6 +563,8 @@ const configureFloatingKin = (
     navigation.deliver((destination, id) => {
       if (destination.kind === "ai-models")
         contents.send(floatingKinChannels.showAiModels, id);
+      else if (destination.kind === "summary-settings")
+        contents.send(floatingKinChannels.showSummarySettings, id);
       else
         contents.send(
           floatingKinChannels.showConversation,
@@ -588,7 +596,7 @@ const configureFloatingKin = (
       mainFocused
     });
     if (placement !== presentation.placement) {
-      cancel("all");
+      cancel("kin");
       // Commit removal in Desktop before showing the native panel. On return,
       // reveal the sidebar Kin only after the native panel is actually hidden.
       clearDockWait();
@@ -631,6 +639,7 @@ const configureFloatingKin = (
     completeExit: overlay.completeExit,
     openDesktop: () => revealDesktop(),
     openAiModels: () => revealDesktop({ kind: "ai-models" }),
+    openSummarySettings: () => revealDesktop({ kind: "summary-settings" }),
     openConversation: (sessionId) =>
       revealDesktop({ kind: "conversation", sessionId }),
     desktop: {
@@ -665,6 +674,7 @@ const configureFloatingKin = (
     resize: overlay.setSize,
     drag: overlay.drag
   });
+  cancelHiddenDesktopKin = () => cancel("desktop");
   // Drop rendered evidence when the runtime or User changes.
   const invalidate = () => {
     cancel("all");

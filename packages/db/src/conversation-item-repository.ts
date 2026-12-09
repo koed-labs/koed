@@ -630,17 +630,26 @@ const canonicalConversationKind = (
   const toolEventKind =
     stringField(metadata, "toolEventKind") ?? transcriptType;
 
-  const nativeItemType = stringField(itemPayload(item), "type");
-  if (
-    item.sourceKind === "codex" &&
-    transcriptType === "subAgentActivity" &&
-    (nativeItemType === "SubAgentActivity" ||
-      nativeItemType === "subAgentActivity")
-  ) {
-    return "raw";
-  }
   if (sourceRole === "supporting_context" || contextKind) {
     return `context:${contextKind ?? sourceRole ?? "supporting"}`;
+  }
+  if (
+    transcriptType === "subAgentActivity" &&
+    (item.sourceKind === "codex" || item.sourceKind === "codex-cli")
+  ) {
+    const nativeType = stringField(itemPayload(item), "type");
+    if (
+      (item.sourceAdapterVersion === "codex-transcript-v1" &&
+        item.sourceEventType === "item_completed" &&
+        nativeType === "SubAgentActivity") ||
+      (item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&
+        ["item/started", "item/completed"].includes(
+          item.sourceEventType ?? ""
+        ) &&
+        nativeType === "subAgentActivity")
+    ) {
+      return "raw";
+    }
   }
   if (actor === "tool") {
     return /output|result/i.test(toolEventKind ?? "")

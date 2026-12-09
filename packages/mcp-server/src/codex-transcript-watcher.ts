@@ -68,6 +68,7 @@ import { resourceProfileValues } from "@koed-labs/shared/resource-profiles";
 export { completeTranscriptBoundary } from "./codex-transcript-journal.js";
 
 const WATCHER_VERSION = 5;
+const SOURCE_START_CONTEXT_WAIT_MS = 10_000;
 const TRANSCRIPT_PATTERN = /^rollout-.*\.jsonl(?:\.zst)?$/;
 
 export interface CodexTranscriptWatcherConfig {
@@ -584,10 +585,7 @@ const sourceProjectId = (context: TranscriptContext): string | undefined => {
   return undefined;
 };
 
-const sourceStartedAfterActivation = (
-  context: TranscriptContext,
-  activatedAt: number
-): boolean => {
+const transcriptSourceStartTime = (context: TranscriptContext): number => {
   const timestamp = context.transcriptMetadata.timestamp;
   if (typeof timestamp !== "string") {
     throw new Error("transcript_source_created_at_missing");
@@ -596,7 +594,7 @@ const sourceStartedAfterActivation = (
   if (!Number.isFinite(sourceStartedAt)) {
     throw new Error("transcript_source_created_at_missing");
   }
-  return sourceStartedAt > activatedAt;
+  return sourceStartedAt;
 };
 
 const recordTimestamp = (value: unknown): string | null => {
@@ -1201,12 +1199,14 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           fileKey: identityKey
         });
         const sourceProjectPath = sourceProjectId(identity.context);
+        const source = {
+          sourceKind: "codex" as const,
+          externalSessionId: identity.sessionId,
+          env: { ...process.env, KOED_HOME: this.config.koedHome }
+        };
         const recordedRepository = readSourceRepositoryIdentity(
-          resolveKoedServerPaths({
-            ...process.env,
-            KOED_HOME: this.config.koedHome
-          }),
-          { sourceKind: "codex", externalSessionId: identity.sessionId }
+          resolveKoedServerPaths(source.env),
+          source
         );
         const currentProject =
           sourceProjectPath && recordedRepository?.checkoutId
@@ -1352,10 +1352,28 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         ) {
           throw new Error("codex_source_precedes_capture_consent");
         }
+        const sourceStartedAt =
+          baselineFrontier === undefined
+            ? transcriptSourceStartTime(identity.context)
+            : null;
         const startedAfterActivation =
-          baselineFrontier === undefined &&
-          this.activatedAt !== null &&
-          sourceStartedAfterActivation(identity.context, this.activatedAt);
+          sourceStartedAt !== null && sourceStartedAt > this.activatedAt;
+        if (
+          !existingArtifact &&
+          startedAfterActivation &&
+          !recordedRepository
+        ) {
+          const sourceAgeMs = Date.now() - sourceStartedAt;
+          // SessionStart can finish after the transcript first appears. Let
+          // the hook's wake or a periodic scan retry this fresh registration.
+          if (
+            sourceAgeMs >= 0 &&
+            sourceAgeMs < SOURCE_START_CONTEXT_WAIT_MS &&
+            !recordedCaptureFolderObservation(source)
+          ) {
+            return;
+          }
+        }
         if (
           !existingArtifact &&
           !startedAfterActivation &&

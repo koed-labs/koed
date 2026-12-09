@@ -23,7 +23,6 @@ import {
   ChartNoAxesColumn,
   ChevronLeft,
   ChevronRight,
-  Folder,
   Settings
 } from "lucide-react";
 import {
@@ -49,6 +48,7 @@ import {
   type SidebarProject,
   type SidebarProjectReveal
 } from "./project-sidebar-model.js";
+import { SidebarPinsContext, useSidebarPins } from "./use-sidebar-pins.js";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle.js";
 import { SidebarHistory, type SidebarHistoryProps } from "./SidebarHistory.js";
 import "./navigation.css";
@@ -60,10 +60,8 @@ type Props = {
   homeTour?: HomeSidebarTourState;
   route: NavigationRoute;
   scopeKey: string | null;
-  title?: string;
   // A Project for the sidebar to expand; see ProjectSidebar.
   revealProject?: SidebarProjectReveal | null;
-  projectName?: string;
   onSelect: (route: NavigationRoute) => void;
   onHome: () => void;
   onSettings: () => void;
@@ -87,15 +85,19 @@ type Props = {
   kinPanel?: (focusFallback: () => void, projectsVisible: boolean) => ReactNode;
 };
 export function NavigationShell(props: Props) {
+  const sidebarPins = useSidebarPins(props.scopeKey);
   const sidebarWidth = useSidebarWidth();
   return (
     <SidebarProvider
       className="v1-app v1-navigation"
+      data-mac-title-bar={window.koedDesktop?.macTitleBar || undefined}
       style={
         { "--sidebar-width": `${sidebarWidth.width}px` } as React.CSSProperties
       }
     >
-      <ShellContent {...props} sidebarWidth={sidebarWidth} />
+      <SidebarPinsContext.Provider value={sidebarPins}>
+        <ShellContent {...props} sidebarWidth={sidebarWidth} />
+      </SidebarPinsContext.Provider>
     </SidebarProvider>
   );
 }
@@ -154,7 +156,10 @@ function ShellContent(
     target?.focus({ preventScroll: true });
   }, []);
   const routeKey = JSON.stringify(props.route);
+  const previousRouteKey = useRef(routeKey);
   useEffect(() => {
+    if (previousRouteKey.current === routeKey) return;
+    previousRouteKey.current = routeKey;
     setOpenMobile(false);
     mainRef.current?.focus({ preventScroll: true });
   }, [routeKey, setOpenMobile]);
@@ -234,6 +239,46 @@ function ShellContent(
   );
   return (
     <>
+      <header className="v1-navigation-bar" aria-label="Window navigation">
+        <div
+          className="v1-navigation-controls"
+          data-sidebar-docked={(!isMobile && open) || undefined}
+        >
+          <SidebarTrigger
+            aria-label={isMobile ? "Open navigation" : "Toggle sidebar"}
+            ref={setTourNavigation}
+            data-home-tour-target="navigation"
+            data-home-tour-highlight={
+              projectStep && tour.step !== 3 && !projectsVisible
+                ? true
+                : undefined
+            }
+            aria-expanded={projectsVisible}
+            aria-keyshortcuts="Meta+B Control+B"
+            title="Toggle sidebar"
+          />
+          <div className="v1-navigation-history">
+            <button
+              type="button"
+              aria-label="Go back"
+              title="Go back"
+              disabled={!props.canGoBack}
+              onClick={props.onBack}
+            >
+              <ChevronLeft />
+            </button>
+            <button
+              type="button"
+              aria-label="Go forward"
+              title="Go forward"
+              disabled={!props.canGoForward}
+              onClick={props.onForward}
+            >
+              <ChevronRight />
+            </button>
+          </div>
+        </div>
+      </header>
       <Sidebar
         collapsible="none"
         className="v1-nav-rail"
@@ -292,10 +337,10 @@ function ShellContent(
           key={props.scopeKey}
           projects={props.projects}
           route={props.route}
-          scopeKey={props.scopeKey}
           onSelect={(route) => {
             setOpenMobile(false);
-            props.onSelect(route);
+            if (route.kind === "home") props.onHome();
+            else props.onSelect(route);
           }}
           searchRef={searchRef}
           loading={props.loading}
@@ -320,46 +365,6 @@ function ShellContent(
       )}
       {props.kinPanel?.(focusKinFallback, projectsVisible)}
       <SidebarInset className="v1-navigation-main" ref={mainRef} tabIndex={-1}>
-        <header className="v1-navigation-bar">
-          <SidebarTrigger
-            aria-label={isMobile ? "Open navigation" : "Toggle navigation"}
-            ref={setTourNavigation}
-            data-home-tour-target="navigation"
-            data-home-tour-highlight={
-              projectStep && tour.step !== 3 && !projectsVisible
-                ? true
-                : undefined
-            }
-          />
-          <div className="v1-navigation-history">
-            <button
-              type="button"
-              aria-label="Go back"
-              disabled={!props.canGoBack}
-              onClick={props.onBack}
-            >
-              <ChevronLeft />
-            </button>
-            <button
-              type="button"
-              aria-label="Go forward"
-              disabled={!props.canGoForward}
-              onClick={props.onForward}
-            >
-              <ChevronRight />
-            </button>
-          </div>
-          {props.projectName && (
-            <span className="v1-navigation-crumb">
-              <Folder />
-              {props.projectName}
-              <ChevronRight />
-            </span>
-          )}
-          <span className="v1-navigation-title">
-            {props.title ?? "Conversation"}
-          </span>
-        </header>
         {!tourInMobileSidebar && tourCard}
         <div className="v1-navigation-content">{props.children}</div>
       </SidebarInset>

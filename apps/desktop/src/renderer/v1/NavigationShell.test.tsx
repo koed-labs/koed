@@ -4,16 +4,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { Storage } from "happy-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NavigationShell } from "./NavigationShell.js";
+import type { NavigationRoute } from "./project-sidebar-model.js";
 
 let container: HTMLDivElement;
 let root: Root;
 
-function renderShell() {
+function renderShell(route: NavigationRoute = { kind: "home" }) {
   return act(async () => {
     root.render(
       <NavigationShell
         projects={[]}
-        route={{ kind: "home" }}
+        route={route}
         scopeKey="owner"
         onSelect={() => {}}
         onHome={() => {}}
@@ -82,6 +83,15 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+it("focuses the main pane after navigation without taking focus on launch", async () => {
+  await renderShell();
+  const main = container.querySelector("main")!;
+  expect(document.activeElement?.tagName).toBe("BODY");
+
+  await renderShell({ kind: "recall" });
+  expect(document.activeElement).toBe(main);
+});
+
 describe("Projects and Anchors sidebar resizing", () => {
   it("captures the pointer, previews the width and restores the finished width after collapse and remount", async () => {
     await renderShell();
@@ -99,7 +109,7 @@ describe("Projects and Anchors sidebar resizing", () => {
     await pointer(handle, "pointerup", 460);
 
     const toggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Toggle navigation"]'
+      'button[aria-label="Toggle sidebar"]'
     )!;
     await act(async () => toggle.click());
     expect(resizeHandle()).toBeNull();
