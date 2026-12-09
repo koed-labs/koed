@@ -1,11 +1,13 @@
 import type { LoginItemSettings } from "electron";
 import { describe, expect, it, vi } from "vitest";
+import { createBackgroundAgentControl } from "./control-client.js";
 import {
   BACKGROUND_AGENT_LAUNCH_ARGUMENT,
   BACKGROUND_AGENT_SERVICE_NAME,
   createBackgroundAgentLaunchService,
   isBackgroundAgentLaunch
 } from "./launch-service.js";
+import { agentSettingsChoices } from "./settings.js";
 
 const loginSettings = (
   overrides: Partial<LoginItemSettings> = {}
@@ -104,6 +106,53 @@ describe("background-agent launch service", () => {
       serviceName: BACKGROUND_AGENT_SERVICE_NAME
     });
   });
+
+  it.each([true, false])(
+    "offers first registration when macOS returns not-found and only attaches on confirmed registration (%s)",
+    async (registered) => {
+      const actions: string[] = [];
+      let attempted = false;
+      const registration = createBackgroundAgentLaunchService({
+        ...supportedInput(),
+        getLoginItemSettings: () =>
+          attempted && registered
+            ? loginSettings({ openAtLogin: true, status: "enabled" })
+            : loginSettings({ status: "not-found" }),
+        setLoginItemSettings: () => {
+          actions.push("register");
+          attempted = true;
+        }
+      });
+      const control = createBackgroundAgentControl({
+        registration,
+        ensureStopped: async () => {
+          actions.push("confirm-stopped");
+        },
+        command: async (command) => {
+          actions.push(command);
+          return { ok: true };
+        }
+      });
+      const before = await registration.get();
+      if (before.status === "unsupported") throw new Error("Agent unsupported");
+      expect(agentSettingsChoices(before.status)).toEqual(["Enable", "Cancel"]);
+      expect(actions).toEqual([]);
+
+      if (registered) {
+        await control.enable();
+        expect(actions).toEqual([
+          "confirm-stopped",
+          "register",
+          "agent-enable"
+        ]);
+      } else {
+        await expect(control.enable()).rejects.toThrow(
+          "registration is not confirmed enabled"
+        );
+        expect(actions).toEqual(["confirm-stopped", "register"]);
+      }
+    }
+  );
 
   it("refuses an unknown registration status rather than reporting disabled", async () => {
     const controller = createBackgroundAgentLaunchService({

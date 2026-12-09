@@ -137,11 +137,16 @@ self-hosted runner security guidance.
    }
    ```
 
-   1. With Desktop open and Koed running, run `koed_candidate stop --json`.
-      Run `koed_candidate __control-plane-startup-status --json` and confirm
-      `snapshot.state` is `stopped`. In Desktop's menu bar menu, choose
-      **Background Agent… → Enable**, then choose **Start Koed** from the
-      Agent's menu. Enabling the Agent does not clear an explicit Stop.
+   1. Turn off **Open Koed at login** in Desktop Settings so that it cannot mask
+      the Agent's login behavior. With Desktop open and Koed running, run
+      `koed_candidate __control-plane-startup-status --json` from your normal
+      terminal locale and confirm `snapshot.state` is `ready`. Run
+      `koed_candidate stop --json`, then query startup status again and confirm
+      `snapshot.state` is `stopped` and `snapshot.stopIntent` is `true`.
+      On a fresh registration, Desktop's menu bar menu should offer
+      **Background Agent… → Enable** even if macOS hasn't seen the Agent before.
+      Choose **Enable**, then choose **Start Koed** from the Agent's menu.
+      Enabling the Agent does not clear an explicit Stop.
    2. Quit Desktop without stopping Koed or quitting the Agent. Confirm the
       Agent stays running and the status command returns `snapshot.state: ready`.
       Record `snapshot.instanceId`.

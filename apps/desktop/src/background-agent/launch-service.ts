@@ -13,7 +13,12 @@ const agentServiceType = "agentService" as const;
 
 export type BackgroundAgentLaunchState = {
   enabled: boolean;
-  status: "unsupported" | "disabled" | "enabled" | "requires-approval";
+  status:
+    | "unsupported"
+    | "disabled"
+    | "enabled"
+    | "requires-approval"
+    | "not-found";
   supported: boolean;
 };
 
@@ -115,5 +120,10 @@ const stateFromSettings = (
   }
   if (settings.status === "enabled") return enabledState();
   if (settings.status === "not-registered") return disabledState();
+  // macOS can return not-found before the first registration of an embedded
+  // agent. Allow an explicit Enable, but don't use this to confirm Disable.
+  if (settings.status === "not-found") {
+    return { enabled: false, supported: true, status: "not-found" };
+  }
   throw new Error("Background Agent registration status is unavailable.");
 };

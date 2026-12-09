@@ -70,7 +70,9 @@ export function createBackgroundAgentControl(input: {
         const before = await input.registration.get();
         if (
           !before.supported ||
-          (before.status !== "disabled" && before.status !== "enabled")
+          (before.status !== "disabled" &&
+            before.status !== "enabled" &&
+            before.status !== "not-found")
         )
           throw new Error(
             "Background Agent registration requires Operator attention"

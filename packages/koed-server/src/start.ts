@@ -906,9 +906,14 @@ const createManagedProcessMonitor = (
       }
       const listener = {
         exit: (code: number | null, signal: NodeJS.Signals | null) => {
+          // The Local AI Runtime handles SIGTERM by closing its services and
+          // exiting with 128 + SIGTERM, rather than reporting a signal exit.
           if (
             stopping.has(child) &&
-            (code === 0 || signal === "SIGTERM" || signal === "SIGKILL")
+            (code === 0 ||
+              signal === "SIGTERM" ||
+              signal === "SIGKILL" ||
+              (name === "localAiRuntime" && code === 143))
           )
             return;
           recordExit(name, code, signal);

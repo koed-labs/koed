@@ -2,12 +2,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { mkdtempSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
   acquireKoedServerSupervisorLock,
   readSupervisorLock,
-  releaseKoedServerSupervisorLock
+  releaseKoedServerSupervisorLock,
+  resolveProcessIdentity
 } from "./supervisor-lock.js";
 
 const pathsForTest = () => {
@@ -17,6 +18,27 @@ const pathsForTest = () => {
 };
 
 describe("koed-server supervisor lock", () => {
+  it.skipIf(process.platform !== "darwin")(
+    "identifies the same live macOS owner from Desktop and from a differently configured shell",
+    () => {
+      try {
+        vi.stubEnv("LC_ALL", "C");
+        vi.stubEnv("TZ", undefined);
+        const desktopIdentity = resolveProcessIdentity(process.pid);
+        expect(desktopIdentity).not.toBeNull();
+
+        vi.stubEnv("LC_ALL", "en_GB.UTF-8");
+        expect(resolveProcessIdentity(process.pid)).toBe(desktopIdentity);
+
+        vi.stubEnv("TZ", "UTC-11");
+        vi.stubEnv("PATH", "/nonexistent");
+        expect(resolveProcessIdentity(process.pid)).toBe(desktopIdentity);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
+
   it("allows only one live supervisor to own KOED_HOME", () => {
     const paths = pathsForTest();
     const first = acquireKoedServerSupervisorLock(paths, {
