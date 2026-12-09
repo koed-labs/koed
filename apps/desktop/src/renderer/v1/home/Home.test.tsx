@@ -11,7 +11,12 @@ import {
 import { KinSpin } from "../onboarding/kin-spin.js";
 import * as stage from "../pixelkin/stage.js";
 import { fitRestingSpots, Home, HOME_RERANK_MS } from "./Home.js";
-import type { HomeProjectEntry, HomeView } from "./home-model.js";
+import {
+  selectHomeView,
+  type HomeProjectEntry,
+  type HomeView
+} from "./home-model.js";
+import { homeStatus } from "./home-status.fixture.js";
 
 const agent = { name: "Koed", look: DEFAULT_AGENT_LOOK };
 const projectsView: HomeView = { kind: "projects", warnings: [] };
@@ -1529,6 +1534,47 @@ describe("Home", () => {
     );
     expect(bar()).toBeNull();
     expect(container.querySelector("[data-coin-target]")).not.toBeNull();
+  });
+
+  it("shows indexed history separately from pending summaries without blocking Home", async () => {
+    const view = selectHomeView(
+      homeStatus({
+        historicalIngestion: {
+          codex: {
+            lifecycle: "running",
+            selected: 3,
+            completed: 0,
+            skipped: 0,
+            updatedAt: null,
+            lastErrorCode: null,
+            failingSince: null,
+            activity: {
+              recordsRead: 32,
+              embedded: 12,
+              eligible: 12,
+              indexing: { indexed: 3, pendingSummaries: 3 }
+            }
+          }
+        }
+      }),
+      []
+    );
+    expect(view.kind).toBe("empty");
+    await render({ entries: [], clients: [codexClient], view });
+    const chip = container.querySelector<HTMLButtonElement>(
+      ".v1-home-top-progress button"
+    )!;
+    expect(chip.textContent).toBe("Summaries pending");
+    await act(async () => chip.click());
+    expect(container.textContent).toContain(
+      "3 of 3 indexed · 3 awaiting summaries"
+    );
+    expect(container.textContent).toContain(
+      "Your imported Conversations are searchable"
+    );
+    expect(container.textContent).not.toContain(
+      "0 of 3 found conversations processed"
+    );
   });
 
   it("keeps stalled history guidance on the shared loading screen", async () => {

@@ -1202,6 +1202,24 @@ describe("desktop onboarding", () => {
     );
   });
 
+  it("shows the provider on Pi model options and the selected value", async () => {
+    const memoryApi = memoryModelFixture(() => ["pi"]);
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select } = await render({
+      draft: { version: 2, step: "memory-model", selected: ["pi"] },
+      memoryApi
+    });
+    const selected = () =>
+      container.querySelector('[aria-label="Model"]')?.textContent;
+    expect(selected()).toBe("GPT-5.6 Luna [openai]");
+    await select("Model", "Sonnet [anthropic]");
+    expect(selected()).toBe("Sonnet [anthropic]");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: "pi", model: "anthropic/sonnet" })
+    );
+  });
+
   it("offers Back and Set up later when connected clients have no usable model", async () => {
     const memoryApi = memoryModelFixture(() => []);
     const save = vi.spyOn(memoryApi, "setMemoryModel");

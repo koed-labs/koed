@@ -36,6 +36,20 @@ export type HistoricalIngestionLifecycle =
   | "failed"
   | "cancelled";
 
+export interface HistoricalIngestionIndexing {
+  /** Selected Conversations that have finished Projection and embedding. */
+  indexed: number;
+  /** Indexed Conversations with at least one unfinished LCM Summary. */
+  pendingSummaries: number;
+}
+
+export interface HistoricalIngestionActivity {
+  recordsRead: number;
+  embedded: number;
+  eligible: number;
+  indexing?: HistoricalIngestionIndexing;
+}
+
 export interface HistoricalIngestionProgress {
   lifecycle: HistoricalIngestionLifecycle;
   /** Selected Conversations; null until the selection is known. */
@@ -43,7 +57,7 @@ export interface HistoricalIngestionProgress {
   /** Conversations whose processing reached the completed outcome. */
   completed: number;
   /** Aggregate records and memory items for selected sources, when available. */
-  activity?: { recordsRead: number; embedded: number; eligible: number };
+  activity?: HistoricalIngestionActivity;
   /** Conversations explicitly skipped; reported apart from completions. */
   skipped: number;
   updatedAt: string | null;
@@ -123,6 +137,26 @@ const selectedConversations = (
   }
   return [...groups.values()];
 };
+
+export function summarizeHistoricalIndexing(
+  selections: Record<string, unknown>[],
+  sources: ReadonlyMap<string, { semanticReady: boolean; lcmComplete: boolean }>
+): HistoricalIngestionIndexing | undefined {
+  if (!sources.size) return undefined;
+  let indexed = 0;
+  let pendingSummaries = 0;
+  for (const members of selectedConversations(selections)) {
+    if (members[0]!.terminalState === "skipped") continue;
+    const phases = members
+      .filter((member) => member.terminalState !== "skipped")
+      .map((member) => sources.get(String(member.candidateId)));
+    if (!phases.every((phase) => phase?.semanticReady)) continue;
+    indexed += 1;
+    if (phases.some((phase) => phase?.lcmComplete === false))
+      pendingSummaries += 1;
+  }
+  return { indexed, pendingSummaries };
+}
 
 /** Summarises one AI Client's coordinator state file for presentation. */
 export function summarizeHistoricalIngestionState(
