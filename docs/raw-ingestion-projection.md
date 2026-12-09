@@ -944,6 +944,8 @@ is not a health gate, so it never changes the service health count.
 
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
+PostgreSQL ranks the pending segments using their ordering fields and byte
+counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
@@ -965,6 +967,10 @@ still runs. Admission backlog counts exclude rows attached to invalidated or
 deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.
+
+Historical Import status calculates the pending embedding queue once per read
+and uses it to estimate each source's position. Source readiness still checks
+the current Projection, Embedding, and LCM state.
 
 Projection writes durable processing-outbox rows before marking raw rows
 projected. Policy-eligible embedding and compaction jobs use deterministic ids

@@ -332,16 +332,18 @@ const SOURCE_SCOPE_JOINS = `
    and historical_cursor.consumer_kind = 'canonical_historical'
 `;
 
-const SOURCE_QUEUE_POSITION_JOIN = `
-  left join lateral (
-    select coalesce(sum(pending.tokens), 0)::bigint
-      as queue_ahead_estimated_tokens
-    from (
-      select greatest(coalesce(event.token_count, 0), 0)::bigint as tokens
+// Completeness depends on the event or summary, while queue position depends
+// on the source session. Find pending embeddings once per status statement.
+const EMBEDDING_QUEUE_CTES = `
+  with pending_embedding_events as materialized (
+      select event.session_id,
+        greatest(coalesce(event.token_count, 0), 0)::bigint as tokens,
+        coalesce(event.source_event_time, event.captured_at) as activity_at,
+        (processing.work_class = 'historical_import_backfill') is true as historical
       from memory_events event
       left join conversation_projection_processing_outbox processing
         on processing.event_id = event.id
-      where event.session_id <> artifact.session_id
+      where event.session_id is not null
         and event.invalidated_at is null
         and event.personal_deleted_at is null
         and event.include_in_embedding
@@ -360,38 +362,9 @@ const SOURCE_QUEUE_POSITION_JOIN = `
             and max(embedding.source_chunk_index) =
               max(embedding.source_chunk_count) - 1
         )
-        and (
-          coalesce(processing.work_class, 'normal_embedding_lcm') <>
-            'historical_import_backfill'
-          or coalesce(event.source_event_time, event.captured_at) > (
-            select min(coalesce(source_event.source_event_time,
-                                source_event.captured_at))
-            from memory_events source_event
-            where source_event.session_id = artifact.session_id
-              and source_event.invalidated_at is null
-              and source_event.personal_deleted_at is null
-              and source_event.include_in_embedding
-              and not exists (
-                select 1
-                from memory_embeddings source_embedding
-                where source_embedding.memory_event_id = source_event.id
-                  and source_embedding.invalidated_at is null
-                  and source_embedding.personal_deleted_at is null
-                  and source_embedding.source_hash = source_event.source_hash
-                group by source_embedding.memory_event_id,
-                         source_embedding.source_hash
-                having count(*) = max(source_embedding.source_chunk_count)
-                  and count(distinct source_embedding.source_chunk_index) =
-                    max(source_embedding.source_chunk_count)
-                  and min(source_embedding.source_chunk_index) = 0
-                  and max(source_embedding.source_chunk_index) =
-                    max(source_embedding.source_chunk_count) - 1
-              )
-          )
-        )
-      union all
-      select greatest(coalesce(node.summary_token_estimate,
-                               node.source_token_estimate, 0), 0)::bigint
+  ), pending_summary_tokens as materialized (
+      select coalesce(sum(greatest(coalesce(node.summary_token_estimate,
+                                      node.source_token_estimate, 0), 0)), 0)::bigint as tokens
       from memory_nodes node
       where node.invalidated_at is null
         and node.personal_deleted_at is null
@@ -411,7 +384,20 @@ const SOURCE_QUEUE_POSITION_JOIN = `
             and max(embedding.source_chunk_index) =
               max(embedding.source_chunk_count) - 1
         )
-    ) pending
+  )
+`;
+
+const SOURCE_QUEUE_POSITION_JOIN = `
+  left join lateral (
+    select (coalesce(sum(pending.tokens), 0) + (select tokens from pending_summary_tokens))::bigint
+      as queue_ahead_estimated_tokens
+    from pending_embedding_events pending
+    where pending.session_id <> artifact.session_id
+      and (not pending.historical or pending.activity_at > (
+        select min(source_event.activity_at)
+        from pending_embedding_events source_event
+        where source_event.session_id = artifact.session_id
+      ))
   ) embedding_position on true
 `;
 
@@ -638,7 +624,8 @@ const sourceQuery = async (
 ): Promise<HistoricalImportSourceRecord | null> => {
   const embedding = currentEmbeddingConfig();
   const result = await client.query<SourceRow>(
-    `select ${sourceSelect(embedding, liveProgress)} ${SOURCE_SCOPE_JOINS}
+    `${EMBEDDING_QUEUE_CTES}
+      select ${sourceSelect(embedding, liveProgress)} ${SOURCE_SCOPE_JOINS}
       ${liveProgress ? sourceProgressJoin(embedding) : ""}
       ${SOURCE_QUEUE_POSITION_JOIN}
       where source.owner_user_id = $1 and ${predicate}
@@ -1596,7 +1583,8 @@ export const createHistoricalImportRepository = (
     if (!run) return null;
     const embedding = currentEmbeddingConfig();
     const sources = await pool.query<SourceRow>(
-      `select ${sourceSelect(embedding, true)} ${SOURCE_SCOPE_JOINS}
+      `${EMBEDDING_QUEUE_CTES}
+        select ${sourceSelect(embedding, true)} ${SOURCE_SCOPE_JOINS}
         ${sourceProgressJoin(embedding)} ${SOURCE_QUEUE_POSITION_JOIN}
         where source.owner_user_id = $1 and source.run_id = $2
         order by source.discovered_at, source.id`,
