@@ -196,7 +196,8 @@ export type HomeIngestionClient = {
   skipped: number;
   lastErrorCode: string | null;
   lastProgressAt?: string | null;
-  activity?: HistoricalIngestionActivity;
+  activity?: Omit<HistoricalIngestionActivity, "indexing">;
+  indexing?: HistoricalIngestionIndexing;
   // Failing with no progress for HOME_STUCK_MS: retries alone won't fix it.
   stuck: boolean;
 };
@@ -272,21 +273,22 @@ export function homeIngestion(
       activity ? [activity] : []
     );
     const indexing = combineIndexing(
-      samples.map((sample) => sample.activity?.indexing)
+      samples.map((sample) =>
+        sample.selected === 0
+          ? { indexed: 0, pendingSummaries: 0 }
+          : sample.activity?.indexing
+      )
     );
-    const activity: HistoricalIngestionActivity | undefined =
+    const activity =
       activities.length === samples.length
-        ? {
-            ...activities.reduce(
-              (total, sample) => ({
-                recordsRead: total.recordsRead + sample.recordsRead,
-                embedded: total.embedded + sample.embedded,
-                eligible: total.eligible + sample.eligible
-              }),
-              { recordsRead: 0, embedded: 0, eligible: 0 }
-            ),
-            ...(indexing && { indexing })
-          }
+        ? activities.reduce(
+            (total, sample) => ({
+              recordsRead: total.recordsRead + sample.recordsRead,
+              embedded: total.embedded + sample.embedded,
+              eligible: total.eligible + sample.eligible
+            }),
+            { recordsRead: 0, embedded: 0, eligible: 0 }
+          )
         : undefined;
     return [
       {
@@ -311,6 +313,7 @@ export function homeIngestion(
             .sort()
             .at(-1) || undefined,
         activity,
+        ...(indexing && { indexing }),
         stuck: samples.some(
           (sample) =>
             sample.lifecycle === "failed" &&
@@ -328,9 +331,7 @@ export function homeIngestion(
   );
   // The same admission decision the importer receives before each batch.
   const admission = status.embeddingState?.historicalAdmission;
-  const indexing = combineIndexing(
-    listed.map((client) => client.activity?.indexing)
-  );
+  const indexing = combineIndexing(listed.map((client) => client.indexing));
   return {
     ...(indexing && { indexing }),
     active,

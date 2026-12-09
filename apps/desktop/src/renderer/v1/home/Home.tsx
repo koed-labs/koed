@@ -853,8 +853,8 @@ const ingestionLine = (client: HomeIngestionClient) => {
       : `${finished} of ${client.selected}`;
   switch (client.lifecycle) {
     case "running":
-      if (client.activity?.indexing)
-        return historyIndexingLine(client.activity.indexing, client.selected);
+      if (client.indexing)
+        return historyIndexingLine(client.indexing, client.selected);
       // Nothing read and no selection yet: still finding conversations.
       return finished === 0 && client.selected === null
         ? "Starting"
