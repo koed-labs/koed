@@ -73,6 +73,47 @@ it.each([
   }
 );
 
+it("discovers historical Claude identity after a relocated transcript prefix", async () => {
+  const claudeHome = await mkdtemp(
+    path.join(os.tmpdir(), "koed-claude-history-")
+  );
+  try {
+    const project = path.join(claudeHome, "projects", "-work-project");
+    await mkdir(project, { recursive: true });
+    const sourceSessionId = randomUUID();
+    const cwd = "/fixtures/current-project";
+    const transcript = path.join(project, `${sourceSessionId}.jsonl`);
+    const relocatedRecord = {
+      type: "assistant",
+      sessionId: randomUUID(),
+      cwd: "/fixtures/original-project",
+      message: { content: "x".repeat(1024 * 1024) }
+    };
+    const currentRecord = {
+      type: "user",
+      sessionId: sourceSessionId,
+      cwd,
+      timestamp: "2026-08-11T12:00:00.000Z"
+    };
+    await writeFile(
+      transcript,
+      `${JSON.stringify(relocatedRecord)}\n${JSON.stringify(currentRecord)}\n`
+    );
+
+    vi.mocked(listSubagents).mockResolvedValue([]);
+    const env = { CLAUDE_CONFIG_DIR: claudeHome };
+    for (const candidates of [
+      await discoverClaudeHistoricalCandidates(env),
+      await discoverClaudeHistoricalCandidates(env, [sourceSessionId])
+    ]) {
+      expect(candidates).toHaveLength(1);
+      expect(candidates[0]).toMatchObject({ sourceSessionId, cwd });
+    }
+  } finally {
+    await rm(claudeHome, { recursive: true, force: true });
+  }
+});
+
 it("selects automatic Claude history by the last complete timed record", async () => {
   const claudeHome = await mkdtemp(
     path.join(os.tmpdir(), "koed-claude-history-")

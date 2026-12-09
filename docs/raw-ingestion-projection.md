@@ -388,6 +388,10 @@ and historical consumers then parse those retained bytes into canonical raw
 items before Projection selects records for display, Memory Events, embedding,
 and LCM. None writes semantic `memory_events` directly.
 
+Codex subagent lifecycle items use the raw canonical component in the live
+app-server stream and in persisted transcripts. Both paths keep those items
+separate from messages written by a subagent.
+
 Conversation Source Journal custody does not make source bytes Team-visible.
 Team access requires both an active Captured Session Share Grant and a separate
 Conversation Source Access grant. Semantic expansion level and raw-source
@@ -572,14 +576,35 @@ registered Claude Code source with an invalid boundary, Koed saves the skip
 before it moves to the next source. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
-normal deferred behavior and register only if they later grow. The Codex
-watcher uses a registered artifact's live cutoff to date its original history
-when the Operator extends the lookback. A source that registered for live
-capture outside the original lookback may have no journal bytes before that
-cutoff. The coordinator records `codex_historical_frontier_conflict` for that
-source and continues the page. Its live records keep their original identity.
-The Codex
-watcher also keeps each deferred frontier per Conversation, so growth still
+normal deferred behavior and register only if they later grow.
+
+Claude Code Historical Import can find a matching session ID and recorded
+Folder beyond the initial scan budget for live Capture. A resumed transcript
+can contain a prefix from an earlier session. The first complete record that
+matches the transcript filename supplies the Folder for historical registration.
+
+An earlier transcript can register for live Capture before its history is
+selected. When a later Historical Import selection includes that Conversation,
+Codex, Claude Code, and Pi can recover the missing prefix in a separate
+auxiliary source component. Each component covers only complete records up to
+its parent's saved live boundary. Koed matches the source identity and checks
+the first signed live segment against the transcript when that segment exists.
+Live journal records and cursors keep their original identities. These
+auxiliary journals stay local and outside the signed live source set. A
+historical journal can recover a prefix after Claude Code closes the live
+source set at SessionEnd. Antigravity uses the same split between live and
+historical components and also requires its explicit history grant.
+
+On upgrade, the coordinator revisits eligible saved frontier skips once. It
+also checks older Claude Code and Pi completions that may have exhausted a
+live-only journal without importing its prefix. The saved lookback and
+selection boundaries still apply. If the transcript no longer matches the
+saved live boundary, the coordinator records a frontier conflict and
+continues with the next source.
+
+The Codex watcher uses a registered artifact's live cutoff to date its original
+history when the Operator extends the lookback. It also keeps each deferred
+frontier per Conversation, so growth still
 registers from that frontier after Codex replaces a plain transcript with its
 compressed sibling or the reverse. It adopts the frontier only when a bounded
 digest of the decoded bytes before it still matches; otherwise the replacement

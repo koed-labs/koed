@@ -20,6 +20,14 @@ import {
 } from "./codex-transcript-rewrite.js";
 
 import { MemoryApiError } from "./index.js";
+import {
+  historicalPrefixComponentId,
+  liveOnlyHistoryPrefix
+} from "@koed-labs/shared";
+import {
+  ensureHistoricalPrefix,
+  verifyHistoricalPrefixParent
+} from "./historical-source-prefix.js";
 import { rawConversationItemBatches } from "./raw-conversation-items.js";
 import {
   buildCodexTranscriptConversationItems,
@@ -36,6 +44,7 @@ const BOUNDARY_SCAN_BYTES = 64 * 1024;
 
 export interface ConversationSourceArtifact {
   id: string;
+  sourceComponentId?: string;
   sessionId: string;
   externalSessionId: string;
   sourceFingerprint: string;
@@ -144,6 +153,7 @@ export interface CodexTranscriptJournalClient {
   lookupConversationSourceArtifact(input: {
     sourceKind: "codex";
     externalSessionId: string;
+    sourceComponentId?: string;
   }): Promise<Record<string, unknown>>;
   appendConversationSourceSegment(
     artifactId: string,
@@ -353,12 +363,14 @@ export const countTranscriptLines = async (
 
 const lookupArtifact = async (
   client: CodexTranscriptJournalClient,
-  sourceSessionId: string
+  sourceSessionId: string,
+  sourceComponentId?: string
 ): Promise<ConversationSourceArtifact | null> => {
   try {
     const response = await client.lookupConversationSourceArtifact({
       sourceKind: "codex",
-      externalSessionId: sourceSessionId
+      externalSessionId: sourceSessionId,
+      ...(sourceComponentId ? { sourceComponentId } : {})
     });
     return responseValue<ConversationSourceArtifact>(response, "artifact");
   } catch (error) {
@@ -849,14 +861,60 @@ const appendCodexTranscriptJournal = async (
       };
     }
   }
+  const historyComponentId = historicalPrefixComponentId();
   let artifact =
     input.existingArtifact === undefined
       ? await lookupArtifact(input.client, input.sourceSessionId)
       : input.existingArtifact;
+  const mainArtifact = artifact;
+  let usingHistoryComponent = false;
+  if (
+    historical &&
+    ((artifact && liveOnlyHistoryPrefix(artifact)) ||
+      (input.expectedArtifactId && artifact?.id !== input.expectedArtifactId))
+  ) {
+    const prefix = await lookupArtifact(
+      input.client,
+      input.sourceSessionId,
+      historyComponentId
+    );
+    if (
+      prefix?.sourceComponentId === historyComponentId &&
+      (!input.expectedArtifactId || prefix.id === input.expectedArtifactId)
+    ) {
+      artifact = prefix;
+      usingHistoryComponent = true;
+    }
+  }
   if (input.expectedArtifactId) {
     if (!artifact) throw new Error(CODEX_HISTORICAL_SOURCE_UNAVAILABLE);
     if (artifact.id !== input.expectedArtifactId)
       throw new Error(CODEX_HISTORICAL_SOURCE_REPLACED);
+  }
+  const sourceFingerprint = sha256(
+    `codex-transcript-v1:${input.sourceSessionId}`
+  );
+  if (
+    usingHistoryComponent &&
+    artifact &&
+    artifact.providerCursorOffset < artifact.liveStartOffset
+  ) {
+    const frontier =
+      mainArtifact &&
+      (await verifyHistoricalPrefixParent({
+        client: input.client,
+        parent: mainArtifact,
+        sourceFingerprint,
+        transcriptPath: input.transcriptPath,
+        selectedOffset: input.liveStartOffset
+      }));
+    if (
+      !frontier ||
+      frontier.offset !== artifact.liveStartOffset ||
+      frontier.line !== artifact.liveStartLine ||
+      mainArtifact?.sourceGenerationId !== artifact.sourceGenerationId
+    )
+      throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT);
   }
   let rewriteParentParserState: TranscriptJournalParserState | undefined;
   if (artifact) {
@@ -874,6 +932,14 @@ const appendCodexTranscriptJournal = async (
         file.size
       );
     } catch (error) {
+      if (
+        usingHistoryComponent &&
+        error instanceof Error &&
+        ["transcript_prefix_mutated", "transcript_truncated"].includes(
+          error.message
+        )
+      )
+        throw new Error(CODEX_HISTORICAL_FRONTIER_CONFLICT, { cause: error });
       if (
         input.expectedArtifactId &&
         error instanceof Error &&
@@ -925,11 +991,11 @@ const appendCodexTranscriptJournal = async (
         throw new Error("codex_rollout_rewrite_source_changed");
     }
   }
-  const response = await input.client.ensureConversationSourceArtifact({
+  const registration = {
     sourceSession: input.sourceSession,
     sourceKind: "codex",
     externalSessionId: input.sourceSessionId,
-    sourceFingerprint: sha256(`codex-transcript-v1:${input.sourceSessionId}`),
+    sourceFingerprint,
     artifactFormat: "codex_rollout_jsonl",
     artifactFormatVersion: 1,
     journalStartOffset:
@@ -946,8 +1012,34 @@ const appendCodexTranscriptJournal = async (
     sourceModifiedAt: file.mtime.toISOString(),
     redactedSourceLabel:
       input.redactedSourceLabel ?? path.basename(input.transcriptPath)
-  });
-  artifact = responseValue<ConversationSourceArtifact>(response, "artifact");
+  };
+  if (!usingHistoryComponent) {
+    artifact = responseValue<ConversationSourceArtifact>(
+      await input.client.ensureConversationSourceArtifact(registration),
+      "artifact"
+    );
+    if (
+      historical &&
+      !input.expectedArtifactId &&
+      !artifact.priorGenerationClosure
+    ) {
+      const prefix = await ensureHistoricalPrefix({
+        client: input.client,
+        parent: artifact,
+        registration,
+        transcriptPath: input.transcriptPath,
+        selectedOffset: input.liveStartOffset
+      });
+      if (prefix) {
+        artifact = responseValue<ConversationSourceArtifact>(
+          prefix,
+          "artifact"
+        );
+        usingHistoryComponent = true;
+      }
+    }
+  }
+  if (!artifact) throw new Error(CODEX_HISTORICAL_SOURCE_UNAVAILABLE);
   const artifactId = artifact.id;
   const providerOffsetBefore = artifact.providerCursorOffset;
   if (input.expectedArtifactId && artifactId !== input.expectedArtifactId) {
@@ -980,7 +1072,9 @@ const appendCodexTranscriptJournal = async (
           plaintextDigest: sha256Bytes(bytes),
           plaintextSize: bytes.byteLength,
           bytesBase64: bytes.toString("base64"),
-          currentSourceLength: file.size,
+          currentSourceLength: usingHistoryComponent
+            ? artifact.liveStartOffset
+            : file.size,
           sourceModifiedAt: file.mtime.toISOString()
         })
         .catch(async (error: unknown) => {
@@ -995,7 +1089,8 @@ const appendCodexTranscriptJournal = async (
           // Accept forward progress only on the same verified source generation.
           const winner = await lookupArtifact(
             input.client,
-            input.sourceSessionId
+            input.sourceSessionId,
+            usingHistoryComponent ? historyComponentId : undefined
           );
           if (
             !winner ||

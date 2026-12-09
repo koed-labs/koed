@@ -2,7 +2,6 @@ import { createReadStream, mkdirSync } from "node:fs";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { text } from "node:stream/consumers";
 
 import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.js";
@@ -178,7 +177,8 @@ export const claudeProjectsHome = (env: NodeJS.ProcessEnv): string =>
   path.join(claudeHome(env), "projects");
 
 export const readClaudeTranscriptIdentity = async (
-  transcriptPath: string
+  transcriptPath: string,
+  scanCompleteHistory = false
 ): Promise<{ sessionId: string; cwd: string } | null> => {
   const sessionId = path.basename(transcriptPath, ".jsonl");
   if (
@@ -190,28 +190,32 @@ export const readClaudeTranscriptIdentity = async (
   }
   const completeBoundary = newlineTerminatedTranscriptBoundary(transcriptPath);
   if (completeBoundary === 0) return null;
-  const input = createReadStream(transcriptPath, {
-    encoding: "utf8",
-    end: Math.min(completeBoundary, 1024 * 1024) - 1
-  });
-  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  // A resumed Claude Conversation can begin with a large prefix retained
+  // from a different session. History can read beyond the live scan budget.
+  const boundary = scanCompleteHistory
+    ? completeBoundary
+    : Math.min(completeBoundary, 1024 * 1024);
   let inspected = 0;
-  for await (const line of lines) {
+  for await (const bytes of readCompleteTranscriptRecords(
+    transcriptPath,
+    boundary
+  )) {
     inspected += 1;
-    if (inspected > 2_000) break;
+    if (!scanCompleteHistory && inspected > 2_000) break;
     try {
-      const entry = JSON.parse(line) as Record<string, unknown>;
+      const entry = JSON.parse(bytes.toString("utf8")) as Record<
+        string,
+        unknown
+      > | null;
       if (
-        entry.sessionId === sessionId &&
+        entry?.sessionId === sessionId &&
         typeof entry.cwd === "string" &&
         entry.cwd.trim()
       ) {
-        lines.close();
-        input.destroy();
         return { sessionId, cwd: entry.cwd };
       }
     } catch {
-      return null;
+      if (!scanCompleteHistory) return null;
     }
   }
   return null;
@@ -309,7 +313,7 @@ export const discoverClaudeHistoricalTranscriptSignals = async (
     );
     for (const file of files) {
       const transcriptPath = path.join(projectPath, file.name);
-      const identity = await readClaudeTranscriptIdentity(transcriptPath);
+      const identity = await readClaudeTranscriptIdentity(transcriptPath, true);
       if (!identity || !requested.has(identity.sessionId)) continue;
       const details = await stat(transcriptPath);
       signals.push({
@@ -350,7 +354,7 @@ export const discoverAllClaudeHistoricalTranscriptSignals = async (
     );
     for (const file of files) {
       const transcriptPath = path.join(projectPath, file.name);
-      const identity = await readClaudeTranscriptIdentity(transcriptPath);
+      const identity = await readClaudeTranscriptIdentity(transcriptPath, true);
       if (!identity) continue;
       const details = await stat(transcriptPath);
       signals.push({

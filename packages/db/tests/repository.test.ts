@@ -25572,6 +25572,78 @@ describeDb("memory repository visibility", () => {
     expect(userRows[0]!.id).toBe(userRows[1]!.id);
   });
 
+  it("keeps Codex subagent lifecycle observations on the raw canonical component", async () => {
+    const owner = await repo.createUser({
+      email: `subagent-activity-${randomUUID()}@example.com`
+    });
+    const threadId = randomUUID();
+    const session = await repo.createCapturedSession(
+      { userId: owner.id },
+      {
+        sourceRuntime: "codex",
+        captureMethod: "api",
+        externalSessionId: threadId
+      }
+    );
+    const turnId = "turn-1";
+    const itemId = "agent-activity-1";
+    const canonicalItemKey = codexCanonicalConversationItemKey({
+      externalThreadId: threadId,
+      externalTurnId: turnId,
+      stableItemId: itemId,
+      component: "raw"
+    });
+    const base = {
+      sessionId: session.id,
+      sourceKind: "codex",
+      externalSessionId: threadId,
+      externalThreadId: threadId,
+      externalTurnId: turnId,
+      canonicalItemKey,
+      canonicalStableItemId: itemId,
+      observationComponent: "raw",
+      metadata: { transcriptType: "subAgentActivity" }
+    } as const;
+    const [live, history] = await repo.createConversationItems(
+      { userId: owner.id },
+      {
+        items: [
+          {
+            ...base,
+            sourceAdapterVersion: "codex-app-server-conversation-v1",
+            sourceTransport: "app_server",
+            sourceRecordType: "app_server_notification",
+            sourceEventType: "item/completed",
+            rawJson: {
+              method: "item/completed",
+              params: { item: { type: "subAgentActivity", id: itemId } }
+            },
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID()
+          },
+          {
+            ...base,
+            sourceAdapterVersion: "codex-transcript-v1",
+            sourceTransport: "historical_import",
+            sourceRecordType: "event_msg",
+            sourceEventType: "item_completed",
+            rawJson: {
+              type: "event_msg",
+              payload: {
+                type: "item_completed",
+                item: { type: "SubAgentActivity", id: itemId }
+              }
+            },
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID()
+          }
+        ]
+      }
+    );
+    expect(history?.id).toBe(live?.id);
+    expect(history?.canonicalItemKey).toBe(canonicalItemKey);
+  });
+
   it("converges a held managed turn from exact transcript terminal evidence", async () => {
     const owner = await repo.createUser({
       email: `canonical-turn-seal-${randomUUID()}@example.com`

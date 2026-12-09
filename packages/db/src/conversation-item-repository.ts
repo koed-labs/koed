@@ -630,6 +630,15 @@ const canonicalConversationKind = (
   const toolEventKind =
     stringField(metadata, "toolEventKind") ?? transcriptType;
 
+  const nativeItemType = stringField(itemPayload(item), "type");
+  if (
+    item.sourceKind === "codex" &&
+    transcriptType === "subAgentActivity" &&
+    (nativeItemType === "SubAgentActivity" ||
+      nativeItemType === "subAgentActivity")
+  ) {
+    return "raw";
+  }
   if (sourceRole === "supporting_context" || contextKind) {
     return `context:${contextKind ?? sourceRole ?? "supporting"}`;
   }
@@ -719,9 +728,13 @@ const withCanonicalConversationIdentity = (
     }
     if (
       kind &&
-      ["message", "reasoning_summary", "tool_call", "tool_result"].includes(
-        kind
-      ) &&
+      [
+        "message",
+        "reasoning_summary",
+        "tool_call",
+        "tool_result",
+        "raw"
+      ].includes(kind) &&
       component !== kind
     ) {
       throw Object.assign(

@@ -4,6 +4,7 @@ import type pg from "pg";
 import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
 import {
   calculateConversationSourceReplicationContentDigest,
+  calculateConversationSourceComponentSetDigest,
   calculateConversationSourceReplicationManifestDigest,
   calculateConversationSourceRootDigest,
   codexCanonicalConversationItemKey,
@@ -18,6 +19,7 @@ import {
   CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   generateConversationSourceReplicationOriginKeyPair,
   signConversationSourceClosureManifest,
+  signConversationSourceSetClosureManifest,
   signStoredConversationSourceClosure,
   signConversationSourceReplicationManifest,
   type ConversationSourceOriginKeyPair,
@@ -341,6 +343,152 @@ describeDb("journal-backed historical import repository", () => {
 
   afterAll(async () => {
     await pool?.end();
+  });
+
+  it("opens a local historical prefix after sealing the live source set", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `live-first-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const externalSessionId = randomUUID();
+    const liveKeys = generateConversationSourceReplicationOriginKeyPair();
+    const registration = {
+      ...sourceIdentity(liveKeys),
+      sourceKind: "claude-code",
+      sourceRuntime: "claude-code" as const,
+      sourceAdapterVersion: "claude-code-transcript-v1",
+      externalSessionId,
+      sourceFingerprint: digest(externalSessionId),
+      artifactFormat: "claude_session_jsonl",
+      artifactFormatVersion: 1,
+      journalStartOffset: 200,
+      journalStartLine: 2,
+      liveStartOffset: 200,
+      liveStartLine: 2,
+      currentSourceLength: 200,
+      storageProvider: "test",
+      storagePrefix: `live-first-${externalSessionId}`,
+      redactedSourceLabel: "conversation.jsonl"
+    };
+    const { artifact: main, session } =
+      await repo.ensureConversationSourceArtifactForCapturedSession(actor, {
+        session: {
+          externalSessionId,
+          sourceRuntime: "claude-code",
+          captureMethod: "api",
+          idempotencyKey: `journal-session:${externalSessionId}`
+        },
+        artifact: registration
+      });
+    const closedAt = new Date().toISOString();
+    const liveClosure = await repo.finalizeConversationSourceArtifact(actor, {
+      artifactId: main.id,
+      signedClosure: signStoredConversationSourceClosure({
+        source: main,
+        contentDigests: [],
+        closedAt,
+        sign: (payload) =>
+          sign(null, payload, liveKeys.privateKey).toString("base64url")
+      })
+    });
+    const components = [
+      {
+        sourceComponentId: "main",
+        sourceComponentRole: "primary" as const,
+        parentSourceComponentId: null,
+        contentFraming: "jsonl" as const,
+        artifactClosureDigest: liveClosure.artifact.closureHash!
+      }
+    ];
+    const signedClosure = signConversationSourceSetClosureManifest(
+      {
+        protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+        sourceSetClosureVersion: 1,
+        sourceComponentSchemaVersion: 1,
+        logicalSourceId: main.logicalSourceId,
+        sourceGenerationId: main.sourceGenerationId,
+        signingComponentId: "main",
+        originKeyId: main.originKeyId,
+        components,
+        componentSetDigest:
+          calculateConversationSourceComponentSetDigest(components),
+        closedAt
+      },
+      liveKeys.privateKey
+    );
+    const sourceSet = {
+      sourceGenerationId: main.sourceGenerationId,
+      signedClosure
+    };
+    const finalized = await repo.finalizeConversationSourceSet(
+      actor,
+      sourceSet
+    );
+    const targetUpstreamId = `up_${randomUUID().replaceAll("-", "")}`;
+    await repo.upsertPersonalSourceReplicationPolicy(actor, {
+      enabled: true,
+      targetUpstreamId,
+      mode: "hosted_personal",
+      effectiveFrom: "2026-06-01T00:00:00.000Z"
+    });
+    const prefixKeys = generateConversationSourceReplicationOriginKeyPair();
+    const prefixInput = {
+      ...registration,
+      sessionId: session.id,
+      sourceComponentId: "history",
+      sourceComponentRole: "auxiliary" as const,
+      parentSourceComponentId: "main",
+      originKeyId: prefixKeys.originKeyId,
+      originPublicKey: prefixKeys.publicKeyBase64url,
+      storagePrefix: `${registration.storagePrefix}-prefix`,
+      journalStartOffset: 0,
+      journalStartLine: 0
+    };
+    const prefix = await repo.ensureConversationSourceArtifact(
+      actor,
+      prefixInput
+    );
+    expect(prefix).toMatchObject({
+      sessionId: session.id,
+      providerCursorOffset: 0,
+      liveStartOffset: 200
+    });
+    await expect(
+      repo.ensureConversationSourceArtifact(actor, prefixInput)
+    ).resolves.toMatchObject({ id: prefix.id });
+    await expect(
+      repo.ensureConversationSourceArtifact(actor, {
+        ...prefixInput,
+        sourceComponentId: "subagent.late"
+      })
+    ).rejects.toMatchObject({
+      code: "conversation_source_set_membership_finalized"
+    });
+    await expect(
+      repo.finalizeConversationSourceSet(actor, sourceSet)
+    ).resolves.toMatchObject({
+      artifacts: finalized.artifacts,
+      replayed: true
+    });
+    await expect(
+      repo.listConversationSourceArtifactsByGeneration(
+        actor,
+        main.sourceGenerationId
+      )
+    ).resolves.toEqual(finalized.artifacts);
+    await expect(
+      repo.enqueueConversationSourceGenerationRegistration(actor, {
+        artifactId: prefix.id,
+        targetUpstreamId,
+        mode: "hosted_personal"
+      })
+    ).rejects.toMatchObject({
+      code: "conversation_source_transfer_registration_not_ready"
+    });
+    await expect(
+      repo.listConversationSourceArtifactsForUpload(actor)
+    ).resolves.toEqual([]);
   });
 
   it("resumes after partially written history and a Folder change only at or beyond the frozen live boundary", async () => {

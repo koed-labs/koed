@@ -144,6 +144,7 @@ interface Artifact {
   sessionId: string;
   externalSessionId: string;
   sourceFingerprint: string;
+  sourceComponentId?: string;
   journalStartOffset: number;
   journalStartLine: number;
   liveStartOffset: number;
@@ -198,6 +199,11 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
 
   async ensureConversationSourceArtifact(input: Record<string, unknown>) {
     const externalSessionId = String(input.externalSessionId);
+    const sourceComponentId = String(input.sourceComponentId ?? "main");
+    const key =
+      sourceComponentId === "main"
+        ? externalSessionId
+        : `${externalSessionId}:${sourceComponentId}`;
     const sourceSession = input.sourceSession as Record<string, unknown>;
     this.sourceSessions.push(sourceSession);
     this.policyRequests.push({
@@ -211,7 +217,7 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
     ) {
       throw new Error("capture_policy_blocked");
     }
-    const existing = this.artifacts.get(externalSessionId);
+    const existing = this.artifacts.get(key);
     if (existing) {
       existing.currentSourceLength = Math.max(
         existing.currentSourceLength,
@@ -229,6 +235,7 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
       id: `artifact-${this.artifacts.size + 1}`,
       sessionId: `22222222-2222-4222-8222-${externalSessionId.padEnd(12, "0").slice(-12)}`,
       externalSessionId,
+      sourceComponentId,
       sourceFingerprint: String(input.sourceFingerprint),
       journalStartOffset: Number(input.journalStartOffset),
       journalStartLine: Number(input.journalStartLine),
@@ -242,13 +249,20 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
           ? input.sourceModifiedAt
           : null
     };
-    this.artifacts.set(externalSessionId, artifact);
+    this.artifacts.set(key, artifact);
     this.segments.set(artifact.id, []);
     return { artifact };
   }
 
-  async lookupConversationSourceArtifact(input: { externalSessionId: string }) {
-    const artifact = this.artifacts.get(input.externalSessionId);
+  async lookupConversationSourceArtifact(input: {
+    externalSessionId: string;
+    sourceComponentId?: string;
+  }) {
+    const key =
+      !input.sourceComponentId || input.sourceComponentId === "main"
+        ? input.externalSessionId
+        : `${input.externalSessionId}:${input.sourceComponentId}`;
+    const artifact = this.artifacts.get(key);
     if (!artifact) throw new MemoryApiError("not found", { status: 404 });
     return { artifact };
   }
@@ -833,7 +847,7 @@ describe("Codex Transcript Watcher source journal", () => {
     );
   });
 
-  it("rediscovers the original activity of a live-only Conversation after depth expansion", async () => {
+  it("recovers the history of a live-only Conversation after depth expansion", async () => {
     const root = temporaryDirectory();
     const file = transcriptPath(root);
     const id = "expanded-depth";
@@ -844,7 +858,13 @@ describe("Codex Transcript Watcher source journal", () => {
       effectiveCapturePolicy: async () => ({
         policy: { captureState: "enabled", visibility: "personal" }
       }),
-      historicalImportAdmission: async () => ({ admitted: true })
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupHistoricalImportSource: async () => {
+        throw new MemoryApiError("not found", { status: 404 });
+      },
+      createHistoricalImportSource: vi.fn(async () => ({
+        source: { id: "history-source" }
+      }))
     });
     const offered = new Map<string, CodexHistoricalCandidate>();
     const observer: CodexHistoricalCandidateObserver = {
@@ -882,18 +902,32 @@ describe("Codex Transcript Watcher source journal", () => {
       client: client as unknown as MemoryApiClient
     });
     const [selection] = adapter.selectCandidates([entry], new Date());
-    expect(
-      await adapter.processNextBatch({
-        candidate: entry,
-        selection: selection!
-      })
-    ).toMatchObject({
-      state: "skipped",
-      diagnosticCode: "codex_historical_frontier_conflict"
+    const primary = client.artifacts.get(id)!;
+    const savedLiveItems = client.itemBatches.flat().length;
+    const savedLiveCursor = primary.providerCursorOffset;
+    const first = await adapter.processNextBatch({
+      candidate: entry,
+      selection: selection!,
+      runId: "test-run"
     });
-    expect(client.artifacts.get(id)?.journalStartOffset).toBe(
-      Buffer.byteLength(history)
+    const recovered = client.artifacts.get(`${id}:history`)!;
+    expect(first).toMatchObject({
+      state: "progress",
+      selection: { artifactId: recovered.id }
+    });
+    expect(recovered).toMatchObject({
+      sessionId: primary.sessionId,
+      journalStartOffset: 0,
+      liveStartOffset: Buffer.byteLength(history),
+      providerCursorOffset: Buffer.byteLength(history)
+    });
+    expect(client.createHistoricalImportSource).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactId: recovered.id })
     );
+    expect(client.artifacts.get(id)?.id).toBe(primary.id);
+    expect(primary.journalStartOffset).toBe(Buffer.byteLength(history));
+    expect(primary.providerCursorOffset).toBe(savedLiveCursor);
+    expect(client.itemBatches.flat()).toHaveLength(savedLiveItems);
   });
 
   it.each(["parent", "subagent"])(

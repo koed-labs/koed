@@ -1,5 +1,8 @@
 import { latestClaudeTranscriptActivity } from "./claude-transcript-discovery.js";
-import { HISTORICAL_IMPORT_BATCH_MAX_ITEMS } from "@koed-labs/shared";
+import {
+  HISTORICAL_IMPORT_BATCH_MAX_ITEMS,
+  liveOnlyHistoryPrefix
+} from "@koed-labs/shared";
 
 import {
   discoverAllClaudeHistoricalTranscriptSignals,
@@ -449,7 +452,7 @@ export const importSelectedClaudeHistory = async (input: {
       const invalidFrontier =
         registrationFailure === CLAUDE_HISTORICAL_FRONTIER_CONFLICT ||
         registrationFailure === CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED;
-      if (!source && invalidFrontier) {
+      if (invalidFrontier && (!source || liveOnlyHistoryPrefix(artifact))) {
         if (isPrimaryComponent(artifact)) primarySkipped = true;
         skippedComponent = true;
         diagnosticCodes.push(registrationFailure);
@@ -800,6 +803,25 @@ export const createClaudeHistoricalProviderAdapter = (input: {
     resolveAutomaticHistoricalJournalBatchBytes(env);
   return {
     aiClient: "claude",
+    retryLegacyHistoricalPrefix(selection) {
+      if (selection.terminalState === "skipped")
+        return selection.terminalReason === CLAUDE_HISTORICAL_FRONTIER_CONFLICT;
+      if (selection.terminalState !== "completed") return false;
+      const components = selection.adapterState?.componentFrontiers;
+      return (
+        selection.frontierOffset > 0 ||
+        selection.terminalPartial === true ||
+        (Array.isArray(components) &&
+          components.some(
+            (component: unknown) =>
+              component !== null &&
+              typeof component === "object" &&
+              "frontierOffset" in component &&
+              typeof component.frontierOffset === "number" &&
+              component.frontierOffset > 0
+          ))
+      );
+    },
     discoverCandidates: (candidateIds) =>
       discoverClaudeHistoricalCandidates(env, candidateIds),
     candidateId: (candidate) => candidate.sourceSessionId,

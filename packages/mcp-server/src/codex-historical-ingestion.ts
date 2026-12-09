@@ -38,6 +38,7 @@ import {
   type HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
+import { isHistoricalPrefixConflict } from "./historical-source-prefix.js";
 
 export interface CodexHistoricalCandidate {
   sourceSessionId: string;
@@ -964,8 +965,9 @@ export const createCodexHistoricalProviderAdapter = (input: {
         : journal(candidate.transcriptPath));
     } catch (error) {
       if (
-        error instanceof Error &&
-        error.message === CODEX_HISTORICAL_FRONTIER_CONFLICT
+        (error instanceof Error &&
+          error.message === CODEX_HISTORICAL_FRONTIER_CONFLICT) ||
+        isHistoricalPrefixConflict(error)
       ) {
         return null;
       }
@@ -975,6 +977,9 @@ export const createCodexHistoricalProviderAdapter = (input: {
 
   return {
     aiClient: "codex",
+    retryLegacyHistoricalPrefix: (selection) =>
+      selection.terminalState === "skipped" &&
+      selection.terminalReason === CODEX_HISTORICAL_FRONTIER_CONFLICT,
     restoreSelections: restoreCodexFamilyPriority,
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates(candidates, now) {

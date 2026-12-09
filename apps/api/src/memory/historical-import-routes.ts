@@ -8,6 +8,7 @@ import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   findAntigravitySourceAdapter,
+  isHistoricalPrefixComponent,
   safeHistoricalCursorParserState,
   type AntigravitySourceAdapter
 } from "@koed-labs/shared";
@@ -561,7 +562,9 @@ const journalRangeBatch = async (
       bytes: records,
       absoluteStartOffset: input.expectedSourceOffset,
       source,
-      sourceComponentId: artifact.sourceComponentId,
+      sourceComponentId: isHistoricalPrefixComponent(artifact.sourceComponentId)
+        ? (artifact.parentSourceComponentId ?? artifact.sourceComponentId)
+        : artifact.sourceComponentId,
       request: input
     });
     if (

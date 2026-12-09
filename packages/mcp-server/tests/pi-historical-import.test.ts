@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureDeviceIdentity,
@@ -324,59 +324,125 @@ describe("Pi historical transcript registration", () => {
     expect(lookupCount).toBe(2);
   });
 
-  it("uses an earlier live activation frontier discovered after registration", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-history-"));
-    temporaryDirectories.push(root);
-    const sessions = path.join(root, "sessions");
-    fs.mkdirSync(sessions, { recursive: true });
-    const sourceSessionId = randomUUID();
-    const transcriptPath = path.join(sessions, `${sourceSessionId}.jsonl`);
-    const cwd = "/tmp/pi-history";
-    fs.writeFileSync(
-      transcriptPath,
-      line({ type: "session", version: 3, id: sourceSessionId, cwd })
-    );
-    const activationFrontier = fs.statSync(transcriptPath).size;
-    fs.appendFileSync(
-      transcriptPath,
-      line({
+  it.each([false, true])(
+    "uses an earlier live activation frontier discovered after registration (live-only: %s)",
+    async (liveOnly) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-history-"));
+      temporaryDirectories.push(root);
+      const sessions = path.join(root, "sessions");
+      fs.mkdirSync(sessions, { recursive: true });
+      const sourceSessionId = randomUUID();
+      const transcriptPath = path.join(sessions, `${sourceSessionId}.jsonl`);
+      const cwd = "/tmp/pi-history";
+      const prefix = line({
+        type: "session",
+        version: 3,
+        id: sourceSessionId,
+        cwd
+      });
+      fs.writeFileSync(transcriptPath, prefix);
+      const activationFrontier = fs.statSync(transcriptPath).size;
+      const live = line({
         type: "message",
         id: "advanced-before-discovery",
         timestamp: "2026-08-17T00:01:00.000Z",
         message: { role: "user", content: "later" }
-      })
-    );
-    const discoveryFrontier = fs.statSync(transcriptPath).size;
-    const appendConversationSourceSegment = vi.fn();
-    const client = {
-      lookupConversationSourceArtifact: vi.fn(async () => ({
+      });
+      fs.appendFileSync(transcriptPath, live);
+      const discoveryFrontier = fs.statSync(transcriptPath).size;
+      const parent = {
+        id: randomUUID(),
+        sessionId: randomUUID(),
+        providerCursorOffset: discoveryFrontier,
+        providerCursorLine: 2,
+        journalStartOffset: liveOnly ? activationFrontier : 0,
+        journalStartLine: liveOnly ? 1 : 0,
+        liveStartOffset: activationFrontier,
+        liveStartLine: 1,
+        sourceFingerprint: createHash("sha256")
+          .update(
+            JSON.stringify({
+              adapter: "pi-session-v1",
+              sessionId: sourceSessionId,
+              path: fs.realpathSync(transcriptPath)
+            })
+          )
+          .digest("hex")
+      };
+      const historyArtifact = {
+        ...parent,
+        id: randomUUID(),
+        providerCursorOffset: 0,
+        providerCursorLine: 0,
+        journalStartOffset: 0,
+        journalStartLine: 0
+      };
+      const ensureConversationSourceArtifact = vi.fn(async () => ({
+        artifact: historyArtifact
+      }));
+      const appendConversationSourceSegment = vi.fn(async () => ({
         artifact: {
-          id: randomUUID(),
-          sessionId: randomUUID(),
-          providerCursorOffset: discoveryFrontier,
-          providerCursorLine: 2,
-          liveStartOffset: activationFrontier,
-          liveStartLine: 1,
-          sourceFingerprint: "fingerprint"
+          ...historyArtifact,
+          providerCursorOffset: activationFrontier,
+          providerCursorLine: 1
         }
-      })),
-      appendConversationSourceSegment
-    } as unknown as MemoryApiClient;
+      }));
+      const client = {
+        lookupConversationSourceArtifact: vi.fn(async () => ({
+          artifact: parent
+        })),
+        listConversationSourceSegments: vi.fn(async () => ({
+          segments: [
+            {
+              sourceStartOffset: activationFrontier,
+              sourceStartLine: 1,
+              sourceEndOffset: discoveryFrontier,
+              plaintextDigest: createHash("sha256").update(live).digest("hex")
+            }
+          ]
+        })),
+        ensureConversationSourceArtifact,
+        appendConversationSourceSegment
+      } as unknown as MemoryApiClient;
 
-    const registered = await registerPiHistoricalTranscriptSource(
-      client,
-      { sourceSessionId, transcriptPath, cwd },
-      {
-        KOED_HOME: path.join(root, "koed"),
-        PI_CODING_AGENT_SESSION_DIR: sessions
-      },
-      { frontierOffset: discoveryFrontier, frontierLine: 2 }
-    );
+      const registered = await registerPiHistoricalTranscriptSource(
+        client,
+        { sourceSessionId, transcriptPath, cwd },
+        {
+          KOED_HOME: path.join(root, "koed"),
+          PI_CODING_AGENT_SESSION_DIR: sessions
+        },
+        { frontierOffset: discoveryFrontier, frontierLine: 2 }
+      );
 
-    expect(registered.registrationFrontierOffset).toBe(activationFrontier);
-    expect(registered.registrationFrontierLine).toBe(1);
-    expect(appendConversationSourceSegment).not.toHaveBeenCalled();
-  });
+      expect(registered.registrationFrontierOffset).toBe(activationFrontier);
+      expect(registered.registrationFrontierLine).toBe(1);
+      if (liveOnly) {
+        expect(registered.id).toBe(historyArtifact.id);
+        expect(
+          ensureConversationSourceArtifact
+        ).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            sourceComponentId: "history",
+            parentSourceComponentId: "main",
+            journalStartOffset: 0,
+            liveStartOffset: activationFrontier
+          })
+        );
+        expect(appendConversationSourceSegment).toHaveBeenCalledExactlyOnceWith(
+          historyArtifact.id,
+          expect.objectContaining({
+            sourceEndOffset: activationFrontier,
+            bytesBase64: Buffer.from(prefix).toString("base64")
+          })
+        );
+      } else {
+        expect(registered.id).toBe(parent.id);
+        expect(ensureConversationSourceArtifact).not.toHaveBeenCalled();
+        expect(appendConversationSourceSegment).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it.each([false, true])(
     "skips a conflicting live boundary (unterminated: %s)",

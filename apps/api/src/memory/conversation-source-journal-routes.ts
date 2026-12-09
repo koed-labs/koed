@@ -7,7 +7,8 @@ import {
   antigravityWorkspaceMetadataSchema,
   antigravityCaptureScopeSchema,
   antigravityCaptureScopeRewriteDigest,
-  antigravityHistoricalSourceComponent,
+  isHistoricalPrefixComponent,
+  liveOnlyHistoryPrefix,
   antigravityBackfillLimit,
   antigravitySourceIdentity,
   findAntigravitySourceAdapter,
@@ -461,13 +462,20 @@ export const registerConversationSourceJournalRoutes = (
           input.antigravityHistoryConsentId
         );
       const repo = context.requireRepository();
-      const historicalComponent =
-        isAntigravity &&
-        input.sourceComponentId === antigravityHistoricalSourceComponent;
+      const historicalComponent = isHistoricalPrefixComponent(
+        input.sourceComponentId
+      );
+      if (historicalComponent && hosted)
+        throw Object.assign(
+          new Error("Historical prefixes require a local source journal"),
+          {
+            statusCode: 409
+          }
+        );
       const primaryIdentity = {
         sourceKind: input.sourceKind,
         externalSessionId: input.externalSessionId,
-        sourceComponentId: "main"
+        sourceComponentId: input.parentSourceComponentId ?? "main"
       };
       const historyParent = historicalComponent
         ? await repo.getConversationSourceArtifactByProviderIdentity(
@@ -491,7 +499,11 @@ export const registerConversationSourceJournalRoutes = (
             { userId: user.id },
             { ...primaryIdentity, earliestJournalStart: true }
           ));
-        const limit = earliest && antigravityBackfillLimit(earliest);
+        const limit =
+          earliest &&
+          (isAntigravity
+            ? antigravityBackfillLimit(earliest)
+            : liveOnlyHistoryPrefix(earliest));
         if (
           !historyParent ||
           !earliest ||
@@ -504,6 +516,9 @@ export const registerConversationSourceJournalRoutes = (
           input.liveStartLine > limit.line ||
           (input.liveStartOffset === limit.offset) !==
             (input.liveStartLine === limit.line) ||
+          (!isAntigravity &&
+            (input.liveStartOffset !== limit.offset ||
+              input.currentSourceLength !== limit.offset)) ||
           (existing &&
             (existing.sessionId !== historyParent.sessionId ||
               existing.logicalSourceId !== historyParent.logicalSourceId ||
@@ -515,11 +530,13 @@ export const registerConversationSourceJournalRoutes = (
         )
           throw Object.assign(
             new Error(
-              "Antigravity history overlaps or does not match the existing source journal"
+              "Historical prefix overlaps or does not match the existing source journal"
             ),
             {
               statusCode: 409,
-              code: "antigravity_historical_frontier_conflict"
+              code: isAntigravity
+                ? "antigravity_historical_frontier_conflict"
+                : "historical_import_frontier_conflict"
             }
           );
       }
@@ -566,7 +583,7 @@ export const registerConversationSourceJournalRoutes = (
           );
       }
       const guardedPolicy =
-        hosted || isAntigravity
+        hosted || isAntigravity || historicalComponent
           ? await requireJournalCapturePolicy(
               user.id,
               sessionArtifact
@@ -965,12 +982,22 @@ export const registerConversationSourceJournalRoutes = (
       }
       const antigravity = findAntigravitySourceAdapter(artifact.sourceKind);
       const isAntigravity = Boolean(antigravity);
+      const historicalComponent = isHistoricalPrefixComponent(
+        artifact.sourceComponentId
+      );
+      if (historicalComponent && hosted)
+        throw Object.assign(
+          new Error("Historical prefixes require a local source journal"),
+          {
+            statusCode: 409
+          }
+        );
       if (isAntigravity && hosted)
         requireHostedAntigravityLiveJournal(
           artifact,
           input.antigravityHistoryConsentId
         );
-      if (hosted || isAntigravity) {
+      if (hosted || isAntigravity || historicalComponent) {
         const session = await context
           .requireRepository()
           .getCapturedSession({ userId: user.id }, artifact.sessionId);
@@ -999,17 +1026,22 @@ export const registerConversationSourceJournalRoutes = (
         isAntigravity &&
         input.expectedProviderOffset < artifact.liveStartOffset;
       if (
-        isAntigravity &&
-        artifact.sourceComponentId === antigravityHistoricalSourceComponent &&
-        !historicalRange
+        historicalComponent &&
+        (input.expectedProviderOffset >= artifact.liveStartOffset ||
+          input.sourceEndOffset > artifact.liveStartOffset ||
+          input.sourceEndLine > artifact.liveStartLine ||
+          (!isAntigravity &&
+            input.currentSourceLength !== artifact.liveStartOffset) ||
+          (input.sourceEndOffset === artifact.liveStartOffset) !==
+            (input.sourceEndLine === artifact.liveStartLine))
       )
         throw Object.assign(
-          new Error(
-            "Antigravity historical component does not accept live source bytes"
-          ),
+          new Error("Historical component does not accept live source bytes"),
           {
             statusCode: 409,
-            code: "antigravity_historical_frontier_conflict"
+            code: isAntigravity
+              ? "antigravity_historical_frontier_conflict"
+              : "historical_import_frontier_conflict"
           }
         );
       if (historicalRange) {

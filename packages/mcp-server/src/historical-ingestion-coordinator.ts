@@ -32,6 +32,7 @@ export interface HistoricalCandidateSelection {
   terminalReason?: string;
   terminalPartial?: boolean;
   terminalState?: "completed" | "skipped";
+  historicalPrefixChecked?: true;
 }
 
 export interface HistoricalProviderBatchResult {
@@ -61,6 +62,9 @@ export interface HistoricalProviderAdapter<Candidate> {
   ): HistoricalCandidateSelection[];
   rediscoverSkippedSelection?(
     selections: readonly HistoricalCandidateSelection[]
+  ): boolean;
+  retryLegacyHistoricalPrefix?(
+    selection: HistoricalCandidateSelection
   ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
@@ -167,6 +171,7 @@ export interface HistoricalIngestionCoordinatorState {
   version: number;
   selectionScope?: string;
   fullInventory?: true;
+  historicalPrefixesChecked?: true;
   history?: HistoricalWindowState;
   selectionFrozen: boolean;
   runCompleted: boolean;
@@ -267,6 +272,9 @@ const loadState = (
       version: value.version,
       ...(selectionScope === undefined ? {} : { selectionScope }),
       ...(value.fullInventory === true ? { fullInventory: true as const } : {}),
+      ...(value.historicalPrefixesChecked === true
+        ? { historicalPrefixesChecked: true as const }
+        : {}),
       ...(history ? { history } : {}),
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
@@ -367,6 +375,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.selectionScope !== undefined && !state.fullInventory;
   let needsPlan =
     cappedInventory ||
+    (!!input.adapter.retryLegacyHistoricalPrefix &&
+      !state.historicalPrefixesChecked) ||
     !state.selectionFrozen ||
     Boolean(legacyAnchor) ||
     Boolean(
@@ -468,6 +478,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     if (result.state === "source_exhausted") next.rawExhausted = true;
     if (result.state === "completed" || result.state === "skipped") {
       next.terminalState = result.state;
+      if (input.adapter.retryLegacyHistoricalPrefix)
+        next.historicalPrefixChecked = true;
       if (result.diagnosticCode) next.terminalReason = result.diagnosticCode;
       if (result.partial) next.terminalPartial = true;
     }
@@ -628,11 +640,30 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       // A legacy Antigravity selection may include unfinished work outside
       // the newly chosen range. Let the planner filter those entries too.
       const resumeLegacy = !state.history && !cappedInventory;
-      const retained = state.selections.filter(
+      const discovered = new Set(ordered.map((s) => s.candidateId));
+      const previousSelections = state.selections.map((selection) => {
+        if (
+          selection.historicalPrefixChecked ||
+          !discovered.has(selection.candidateId) ||
+          !input.adapter.retryLegacyHistoricalPrefix?.(selection)
+        )
+          return selection;
+        const {
+          artifactId: _artifactId,
+          terminalReason: _reason,
+          terminalState: _terminal,
+          terminalPartial: _partial,
+          rawExhausted: _rawExhausted,
+          ...pending
+        } = selection;
+        return { ...pending, historicalPrefixChecked: true as const };
+      });
+      const retained = previousSelections.filter(
         (s) => s.terminalState || resumeLegacy
       );
-      const previous = new Map(state.selections.map((s) => [s.candidateId, s]));
-      const discovered = new Set(ordered.map((s) => s.candidateId));
+      const previous = new Map(
+        previousSelections.map((s) => [s.candidateId, s])
+      );
       const inventory = ordered.map((s) => previous.get(s.candidateId) ?? s);
       for (const s of state.selections)
         if (!discovered.has(s.candidateId)) inventory.push(s);
@@ -658,6 +689,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       state = {
         ...planned,
         version: STATE_VERSION,
+        ...(input.adapter.retryLegacyHistoricalPrefix
+          ? { historicalPrefixesChecked: true }
+          : {}),
         ...(input.selectionScope === undefined
           ? {}
           : { selectionScope: input.selectionScope, fullInventory: true }),

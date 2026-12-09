@@ -1,3 +1,8 @@
+import { historicalPrefixComponentId } from "@koed-labs/shared";
+import {
+  ensureHistoricalPrefix,
+  isHistoricalPrefixConflict
+} from "./historical-source-prefix.js";
 import { piCaptureRegistrationContext } from "./capture-repository-context.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -45,6 +50,9 @@ type Artifact = {
   sessionId: string;
   providerCursorOffset: number;
   providerCursorLine: number;
+  journalStartOffset?: number;
+  journalStartLine?: number;
+  priorGenerationClosure?: Record<string, unknown> | null;
   liveStartOffset?: number;
   liveStartLine?: number;
   sourceFingerprint: string;
@@ -119,7 +127,8 @@ class PiHistoricalRegistrationBoundaryError extends Error {
     readonly diagnosticCode:
       | typeof PI_HISTORICAL_FRONTIER_CONFLICT
       | typeof PI_HISTORICAL_FRONTIER_UNTERMINATED,
-    readonly artifactId: string
+    readonly artifactId: string,
+    readonly missingHistoricalPrefix = false
   ) {
     super(diagnosticCode);
   }
@@ -182,7 +191,48 @@ export const registerPiHistoricalTranscriptSource = async (
     sessionId: identity.id,
     path: target
   });
+
+  const liveStartLine =
+    boundary === savedBoundary &&
+    options.frontierLine !== undefined &&
+    options.frontierLine >= 0
+      ? options.frontierLine
+      : await countTranscriptLines(target, boundary);
+  const registration = {
+    sourceSession: {
+      externalSessionId: identity.id,
+      ...piCaptureRegistrationContext(identity.id, env),
+      sourceRuntime: "pi",
+      captureMethod: "api",
+      cwd: identity.cwd,
+      idempotencyKey: `pi-session:${identity.id}`,
+      sourceHash: hash({ provider: "pi", sessionId: identity.id }),
+      metadata: {
+        sourceKind: "pi",
+        sourceAdapterVersion: "pi-session-v1",
+        parentSession: identity.parentSession ?? null
+      }
+    },
+    sourceKind: "pi",
+    sourceComponentId: "main",
+    sourceComponentRole: "primary",
+    parentSourceComponentId: null,
+    contentFraming: "jsonl",
+    externalSessionId: identity.id,
+    sourceFingerprint: fingerprint,
+    artifactFormat: "pi_session_jsonl",
+    artifactFormatVersion: 1,
+    journalStartOffset: 0,
+    journalStartLine: 0,
+    liveStartOffset: boundary,
+    liveStartLine,
+    currentSourceLength: file.size,
+    sourceCreatedAt: file.birthtime.toISOString(),
+    sourceModifiedAt: file.mtime.toISOString(),
+    redactedSourceLabel: `${identity.id}.jsonl`
+  };
   let artifact: Artifact;
+  let prefixComponentId: string | undefined;
   try {
     artifact = artifactFrom(
       await client.lookupConversationSourceArtifact({
@@ -192,47 +242,33 @@ export const registerPiHistoricalTranscriptSource = async (
     );
   } catch (error) {
     if (!(error instanceof MemoryApiError) || error.status !== 404) throw error;
-    const liveStartLine =
-      boundary === savedBoundary &&
-      options.frontierLine !== undefined &&
-      options.frontierLine >= 0
-        ? options.frontierLine
-        : await countTranscriptLines(target, boundary);
     artifact = artifactFrom(
-      await client.ensureConversationSourceArtifact({
-        sourceSession: {
-          externalSessionId: identity.id,
-          ...piCaptureRegistrationContext(identity.id, env),
-          sourceRuntime: "pi",
-          captureMethod: "api",
-          cwd: identity.cwd,
-          idempotencyKey: `pi-session:${identity.id}`,
-          sourceHash: hash({ provider: "pi", sessionId: identity.id }),
-          metadata: {
-            sourceKind: "pi",
-            sourceAdapterVersion: "pi-session-v1",
-            parentSession: identity.parentSession ?? null
-          }
-        },
-        sourceKind: "pi",
-        sourceComponentId: "main",
-        sourceComponentRole: "primary",
-        parentSourceComponentId: null,
-        contentFraming: "jsonl",
-        externalSessionId: identity.id,
-        sourceFingerprint: fingerprint,
-        artifactFormat: "pi_session_jsonl",
-        artifactFormatVersion: 1,
-        journalStartOffset: 0,
-        journalStartLine: 0,
-        liveStartOffset: boundary,
-        liveStartLine,
-        currentSourceLength: file.size,
-        sourceCreatedAt: file.birthtime.toISOString(),
-        sourceModifiedAt: file.mtime.toISOString(),
-        redactedSourceLabel: `${identity.id}.jsonl`
-      })
+      await client.ensureConversationSourceArtifact(registration)
     );
+  }
+  try {
+    const prefix =
+      !artifact.priorGenerationClosure &&
+      (await ensureHistoricalPrefix({
+        client,
+        parent: artifact,
+        registration,
+        transcriptPath: target,
+        selectedOffset: boundary
+      }));
+    if (prefix) {
+      artifact = artifactFrom(prefix);
+      prefixComponentId = historicalPrefixComponentId();
+    }
+  } catch (error) {
+    if (isHistoricalPrefixConflict(error)) {
+      throw new PiHistoricalRegistrationBoundaryError(
+        PI_HISTORICAL_FRONTIER_CONFLICT,
+        artifact.id,
+        true
+      );
+    }
+    throw error;
   }
   const registrationFrontierOffset =
     typeof artifact.liveStartOffset === "number"
@@ -294,7 +330,9 @@ export const registerPiHistoricalTranscriptSource = async (
           plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
           plaintextSize: bytes.length,
           bytesBase64: bytes.toString("base64"),
-          currentSourceLength: file.size,
+          currentSourceLength: prefixComponentId
+            ? registrationFrontierOffset
+            : file.size,
           sourceModifiedAt: file.mtime.toISOString()
         })
       );
@@ -305,10 +343,15 @@ export const registerPiHistoricalTranscriptSource = async (
       const converged = artifactFrom(
         await client.lookupConversationSourceArtifact({
           sourceKind: "pi",
-          externalSessionId: identity.id
+          externalSessionId: identity.id,
+          ...(prefixComponentId ? { sourceComponentId: prefixComponentId } : {})
         })
       );
-      if (converged.providerCursorOffset <= expectedOffset) throw error;
+      if (
+        converged.id !== artifact.id ||
+        converged.providerCursorOffset <= expectedOffset
+      )
+        throw error;
       artifact = converged;
     }
     if (options.maxBytesPerPass !== undefined) break;
@@ -727,6 +770,11 @@ export const createPiHistoricalProviderAdapter = (input: {
   };
   return {
     aiClient: "pi",
+    retryLegacyHistoricalPrefix: (selection) =>
+      (selection.terminalState === "completed" &&
+        selection.frontierOffset > 0) ||
+      (selection.terminalState === "skipped" &&
+        selection.terminalReason === PI_HISTORICAL_FRONTIER_CONFLICT),
     discoverCandidates: (candidateIds) =>
       discoverPiHistoricalCandidates(env, candidateIds),
     candidateId: (candidate) => candidate.sourceSessionId,
@@ -787,6 +835,14 @@ export const createPiHistoricalProviderAdapter = (input: {
         } catch (error) {
           if (!(error instanceof PiHistoricalRegistrationBoundaryError))
             throw error;
+          if (error.missingHistoricalPrefix) {
+            return {
+              state: "skipped",
+              selection: currentSelection,
+              ...(runId ? { runId } : {}),
+              diagnosticCode: error.diagnosticCode
+            };
+          }
           // Source creation may have committed before the coordinator saved the artifact ID.
           currentSelection = {
             ...currentSelection,

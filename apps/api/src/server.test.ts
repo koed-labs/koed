@@ -14398,6 +14398,82 @@ describe("account and access flows", () => {
       bytesBase64: journalBytes.toString("base64"),
       currentSourceLength: journalLength
     };
+    const liveFirst = {
+      ...artifactPayload,
+      sourceSession: {
+        ...artifactPayload.sourceSession,
+        externalSessionId: "live-first-history",
+        idempotencyKey: "journal-session:live-first-history"
+      },
+      externalSessionId: "live-first-history",
+      journalStartOffset: journalLength,
+      journalStartLine: 1
+    };
+    const registerArtifact = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        headers: ownerHeaders,
+        payload
+      });
+    const liveFirstResponse = await registerArtifact(liveFirst);
+    expect(liveFirstResponse.statusCode, liveFirstResponse.body).toBe(200);
+    const liveFirstArtifact = jsonBody<{
+      artifact: { id: string; sessionId: string; sourceGenerationId: string };
+    }>(liveFirstResponse).artifact;
+    const prefixPayload = {
+      ...liveFirst,
+      sourceComponentId: "history",
+      sourceComponentRole: "auxiliary",
+      parentSourceComponentId: "main",
+      journalStartOffset: 0,
+      journalStartLine: 0
+    };
+    const wrongPrefix = await registerArtifact({
+      ...prefixPayload,
+      sourceFingerprint: "b".repeat(64)
+    });
+    expect(wrongPrefix.statusCode, wrongPrefix.body).toBe(409);
+    const prefixResponse = await registerArtifact(prefixPayload);
+    expect(prefixResponse.statusCode, prefixResponse.body).toBe(200);
+    const historicalPrefix = jsonBody<{ artifact: { id: string } }>(
+      prefixResponse
+    ).artifact;
+    expect(historicalPrefix).toMatchObject({
+      sessionId: liveFirstArtifact.sessionId,
+      sourceGenerationId: liveFirstArtifact.sourceGenerationId,
+      liveStartOffset: journalLength
+    });
+    expect(historicalPrefix.id).not.toBe(liveFirstArtifact.id);
+    const appendPrefix = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${historicalPrefix.id}/segments`,
+        headers: ownerHeaders,
+        payload
+      });
+    const prefixAppend = await appendPrefix(segmentPayload);
+    expect(prefixAppend.statusCode, prefixAppend.body).toBe(200);
+    const overlap = await appendPrefix({
+      ...segmentPayload,
+      expectedProviderOffset: journalLength,
+      expectedProviderLine: 1,
+      sourceEndOffset: 2 * journalLength,
+      sourceEndLine: 2,
+      currentSourceLength: 2 * journalLength
+    });
+    expect(overlap.statusCode, overlap.body).toBe(409);
+    expect(overlap.json()).toMatchObject({
+      code: "historical_import_frontier_conflict"
+    });
+    const liveFirstReplay = await registerArtifact(liveFirst);
+    expect(liveFirstReplay.statusCode, liveFirstReplay.body).toBe(200);
+    expect(liveFirstReplay.json()).toMatchObject({
+      artifact: {
+        id: liveFirstArtifact.id,
+        providerCursorOffset: journalLength
+      }
+    });
     const malformedBase64 = await app.inject({
       method: "POST",
       url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
