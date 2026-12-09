@@ -25,7 +25,8 @@ export const memoryWorkspacesInputSchema = z
   .strict();
 
 export const memoryAccessCheckInputSchema = z.object({
-  include_notes: z.boolean().optional().default(true)
+  include_notes: z.boolean().optional().default(true),
+  include_lcm_pending_count: z.boolean().optional().default(true)
 });
 
 export const memoryAnswerInputSchema = z

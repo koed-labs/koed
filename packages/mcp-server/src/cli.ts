@@ -9,11 +9,15 @@ const command = process.argv.slice(2).find((value) => !value.startsWith("--"));
 if (command === "doctor") {
   try {
     const client = new LocalAiRuntimeClient();
+    const readinessOnly = process.argv.includes("--readiness");
     const [capabilities, accessCheck] = await Promise.all([
       client.capabilities(),
       client.callTool(
         "memory_access_check",
-        { include_notes: true },
+        {
+          include_notes: !readinessOnly,
+          include_lcm_pending_count: !readinessOnly
+        },
         { cwd: process.cwd() },
         AbortSignal.timeout(10_000)
       )

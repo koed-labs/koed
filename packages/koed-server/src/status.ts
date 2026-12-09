@@ -1575,15 +1575,19 @@ const inspectMcp = async (
   void _memoryApiToken;
   void _codexMemoryApiToken;
   void _memoryApiUrl;
-  const result = deps.spawnSync(process.execPath, [cliPath, "doctor"], {
-    cwd: paths.repoRoot,
-    env: {
-      ...doctorEnvironment,
-      KOED_HOME: paths.koedHome
-    },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  const result = deps.spawnSync(
+    process.execPath,
+    [cliPath, "doctor", "--readiness"],
+    {
+      cwd: paths.repoRoot,
+      env: {
+        ...doctorEnvironment,
+        KOED_HOME: paths.koedHome
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }
+  );
   if (result.status === 0) {
     return healthy("MCP Server doctor passed.", {
       artifactSource: appRuntime.artifactSource,

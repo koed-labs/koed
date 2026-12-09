@@ -3542,6 +3542,7 @@ describe("status and doctor JSON contracts", () => {
         fetch: async () => response(false, 503, {}),
         spawnSync: (_command, args, options) => {
           if (args.includes("doctor")) {
+            expect(args).toContain("--readiness");
             doctorEnvironments.push(options?.env);
             return spawnResult("", 0);
           }

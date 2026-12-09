@@ -875,6 +875,7 @@ describe("MemoryApiClient", () => {
   });
 
   it("validates bearer token access through /v1/access/check", async () => {
+    const graphRequested = vi.fn();
     const apiUrl = await createApi((request, response) => {
       expect(request.headers.authorization).toBe("Bearer cmt_test");
       response.setHeader("content-type", "application/json");
@@ -890,6 +891,7 @@ describe("MemoryApiClient", () => {
         return;
       }
       if (request.url === "/v1/memory/graph/overview") {
+        graphRequested();
         response.end(
           JSON.stringify({
             overview: {
@@ -934,6 +936,15 @@ describe("MemoryApiClient", () => {
       "answer_only"
     );
     expect(result.notes).toEqual([]);
+
+    const readiness = await memoryAccessCheck(
+      new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
+      false,
+      { includeLcmPendingCount: false }
+    );
+    expect(readiness.ok).toBe(true);
+    expect(readiness.localLcmSummaryDiagnostics.pendingCount).toBeNull();
+    expect(graphRequested).toHaveBeenCalledTimes(1);
   });
 
   it("keeps memory_answer scope personal when unsupported scope is configured", async () => {
