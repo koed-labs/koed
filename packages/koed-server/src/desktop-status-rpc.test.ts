@@ -133,6 +133,21 @@ describe("private Desktop AI Client setup", () => {
       readAntigravityHistoricalImportConsent(setup.home, "antigravity")
     ).not.toBeNull();
   });
+  it("allows replacing another Koed installation during repair", async () => {
+    const { send, capability, environment } =
+      await runSetup("repair-antigravity");
+    expect(setup.antigravity).toHaveBeenLastCalledWith(
+      environment,
+      capability,
+      { replaceKoedIntegration: true }
+    );
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      result: { ok: true, koedHome: setup.home }
+    });
+    expect(
+      isAiClientConnected(readAiClientConnections(setup.home), "antigravity")
+    ).toBe(true);
+  });
   it.each([true, false])(
     "connects Antigravity with packaged authority and verified consent only (ok=%s)",
     async (verified) => {

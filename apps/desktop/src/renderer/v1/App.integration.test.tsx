@@ -741,10 +741,17 @@ describe("V1App launch integration", () => {
       expect(document.activeElement).toBe(
         document.querySelector('.client-row[data-client="claude"]')
       );
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-settings-page="memory-model"]'
+          )!
+          .click()
+      );
       const model = document.querySelector('[aria-label="Memory Model"]')!;
       if (saved) {
         expect(model.textContent).toContain(
-          "Saved: Claude Code · haiku · medium"
+          "Claude Code · Haiku 5.5 · Medium reasoning"
         );
         expect(model.querySelector('[role="alert"]')?.textContent).toContain(
           missingRegistration ? "no longer registered" : "claude auth login"

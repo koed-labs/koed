@@ -30,9 +30,11 @@ const providerLabel = (provider: string | null) =>
     : (provider?.toUpperCase() ?? "Unavailable");
 
 export function AccelerationSettings({
-  api
+  api,
+  teamCollaborationEnabled
 }: {
   api?: DesktopAccelerationApi;
+  teamCollaborationEnabled: boolean;
 }) {
   const portal = useRef<HTMLDivElement>(null);
   const acceleration = useAcceleration(api);
@@ -215,14 +217,17 @@ export function AccelerationSettings({
                 )}
               </div>
             )}
-            <div
-              className="acceleration-privacy"
-              title="This preference also applies to an installed Privacy Filter. Its provider is checked separately; changing processing does not install Privacy Filter."
-            >
-              <ShieldCheck size={15} aria-hidden="true" />
-              <span>Privacy Filter</span>
-              <small>{privacyText}</small>
-            </div>
+            {(teamCollaborationEnabled ||
+              snapshot.privacy.state !== "absent") && (
+              <div
+                className="acceleration-privacy"
+                title="This preference also applies to an installed Privacy Filter. Its provider is checked separately; changing processing does not install Privacy Filter."
+              >
+                <ShieldCheck size={15} aria-hidden="true" />
+                <span>Privacy Filter</span>
+                <small>{privacyText}</small>
+              </div>
+            )}
           </>
         )}
         {(snapshot || acceleration.error) && (

@@ -139,7 +139,7 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     }
   );
 
-  it("ranks unsealed owner sessions by source time, excludes approval and historical items, and caps output", async () => {
+  it("ranks recent Conversations and excludes subagents, approval and historical items before applying the limit", async () => {
     const repo = createMemorySourceRepository(pool!);
     const owner = await repo.createUser({
       email: `kin-${randomUUID()}@example.test`
@@ -227,6 +227,22 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     const approval = await capture(owner.id, 58, { approvalReview: true });
     const historical = await capture(owner.id, 57);
     const deleted = await capture(owner.id, 56);
+    const parent = expected[1]!.session;
+    const subagents = [];
+    for (const [index, kindField] of ["threadKind", "thread_kind"].entries()) {
+      const subagent = await capture(owner.id, 55 - index);
+      await pool!.query(
+        "update sessions set metadata=metadata || $1::jsonb where id=$2",
+        [
+          JSON.stringify({
+            [kindField]: "subagent",
+            parentThreadId: parent.externalSessionId
+          }),
+          subagent.session.id
+        ]
+      );
+      subagents.push(subagent);
+    }
     await pool!.query(
       "update conversation_items set projection_work_class='historical_import_backfill' where id=$1",
       [historical.item.id]
@@ -256,7 +272,14 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
       reply: null,
       request: { text: "secret", occurredAt: timestamp(1) }
     });
-    for (const { session } of [foreign, old, approval, historical, deleted]) {
+    for (const { session } of [
+      foreign,
+      old,
+      approval,
+      historical,
+      deleted,
+      ...subagents
+    ]) {
       expect(
         await repo.getFloatingKinPreview(actor, { sessionId: session.id })
       ).toBeNull();

@@ -49,10 +49,12 @@ function healthSummary(components: [string, ComponentStatus][]) {
 export function SettingsServicesOverview({
   status,
   onOpen,
-  embeddingSupported
+  embeddingSupported,
+  teamCollaborationEnabled = false
 }: {
   status: KoedServerStatus | null;
   embeddingSupported?: boolean;
+  teamCollaborationEnabled?: boolean;
   onOpen: (page: Detail) => void;
 }) {
   const components = settingsServiceComponents(status);
@@ -113,7 +115,9 @@ export function SettingsServicesOverview({
         )}
         <PageLink page="performance" onOpen={onOpen} />
       </Group>
-      <AccelerationSettings />
+      <AccelerationSettings
+        teamCollaborationEnabled={teamCollaborationEnabled}
+      />
     </>
   );
 }

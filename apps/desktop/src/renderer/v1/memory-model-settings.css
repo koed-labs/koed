@@ -2,11 +2,6 @@
   display: grid;
   gap: 9px;
 }
-.memory-model-settings h4 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
 .memory-model-settings p {
   margin: 0;
   color: var(--v1-muted);
@@ -25,12 +20,56 @@
 }
 .memory-model-row {
   font-size: 13px;
-  border-bottom: 1px solid var(--border);
 }
 .memory-model-row [data-slot="select-trigger"] {
-  width: min(60%, 220px);
+  width: min(65%, 230px);
   min-width: 0;
 }
 .memory-model-footer {
   justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 7px 0 0;
+}
+.memory-model-footer p {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.memory-model-row strong {
+  font-weight: 550;
+}
+.memory-model-row .memory-model-logo {
+  fill: currentColor;
+  flex: none;
+}
+.memory-model-row .memory-model-logo.claude {
+  color: #c27352;
+}
+.memory-model-row [data-slot="select-value"] {
+  flex: 1;
+  text-align: left;
+}
+.memory-model-usage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 16px 24px;
+  margin: 0 0 16px;
+  padding: 16px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--v1-rail) 30%, var(--v1-field));
+  font-size: 13px;
+}
+.memory-model-usage svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+}
+.memory-model-usage li {
+  display: flex;
+  gap: 9px;
+  overflow-wrap: anywhere;
 }
