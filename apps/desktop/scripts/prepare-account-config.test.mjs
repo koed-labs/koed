@@ -229,16 +229,22 @@ test("inspects ASAR config for disabled and production builds and rejects missin
   mkdirSync(packaged);
   writeFileSync(resolve(packaged, "package.json"), "{}");
   const asar = resolve(f.root, "app.asar");
-  for (const environment of [{ KOED_ACCOUNT_ENABLED: "false" }, production]) {
+  const origin = "https://account.example.test";
+  for (const environment of [
+    { KOED_ACCOUNT_ENABLED: "false" },
+    production,
+    { ...production, KOED_ACCOUNT_PROFILE_API_ORIGIN: origin }
+  ]) {
     const expected = prepareDesktopAccountConfig({
       appDirectory: f.appDirectory,
       environment,
       release: true
     });
-    writeFileSync(
-      resolve(packaged, "account-config.json"),
-      JSON.stringify(expected)
+    assert.equal(
+      expected.profileApiOrigin,
+      environment.KOED_ACCOUNT_PROFILE_API_ORIGIN
     );
+    copyFileSync(f.output, resolve(packaged, "account-config.json"));
     await createPackage(packaged, asar);
     assert.deepEqual(
       verifyPackagedAccountConfig(asar, {
