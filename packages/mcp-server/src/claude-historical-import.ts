@@ -1,8 +1,10 @@
 import { latestClaudeTranscriptActivity } from "./claude-transcript-discovery.js";
 import {
   HISTORICAL_IMPORT_BATCH_MAX_ITEMS,
+  historicalPrefixComponentId,
   liveOnlyHistoryPrefix
 } from "@koed-labs/shared";
+import { readTranscriptPrefixAt } from "./transcript-activity.js";
 
 import {
   discoverAllClaudeHistoricalTranscriptSignals,
@@ -20,11 +22,13 @@ import {
   type ClaudeHistoricalComponentFrontier
 } from "./claude-transcript-source.js";
 import {
+  claudeTranscriptRecordTimestamp,
   parseClaudeHistoricalImportBytes,
   type ClaudeTranscriptParserState
 } from "./claude-transcript-parser.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
 import {
+  HISTORICAL_CAPTURE_POLICY_EXCLUDED,
   historicalBatchGate,
   completeAutomaticHistoricalRun,
   historicalCompletionOutcome,
@@ -35,7 +39,8 @@ import {
 } from "./automatic-historical-provider.js";
 import type {
   HistoricalCandidateSelection,
-  HistoricalProviderAdapter
+  HistoricalProviderAdapter,
+  HistoricalProviderBatchResult
 } from "./historical-ingestion-coordinator.js";
 
 export interface ClaudeHistoricalCandidate {
@@ -620,7 +625,8 @@ export const importSelectedClaudeHistory = async (input: {
 
 export const discoverClaudeHistoricalCandidates = async (
   env: NodeJS.ProcessEnv = process.env,
-  candidateIds?: readonly string[]
+  candidateIds?: readonly string[],
+  historical?: { anchorAt: string; client: MemoryApiClient }
 ): Promise<ClaudeHistoricalCandidate[]> => {
   const signals = candidateIds
     ? await discoverClaudeHistoricalTranscriptSignals(candidateIds, env)
@@ -639,10 +645,33 @@ export const discoverClaudeHistoricalCandidates = async (
     if (!main) throw new Error("claude_source_main_component_missing");
     let latestActivityAt: string | undefined;
     for (const component of candidateIds ? [] : components) {
-      const activity = await latestClaudeTranscriptActivity(
+      let activity = await latestClaudeTranscriptActivity(
         component.transcriptPath,
         component.frontierOffset
       );
+      if (
+        historical &&
+        activity &&
+        Date.parse(activity) > Date.parse(historical.anchorAt)
+      ) {
+        const artifact = await lookupClaudeArtifact(
+          historical.client,
+          signal.sourceSessionId,
+          component.componentId
+        );
+        const prefix = await readTranscriptPrefixAt(
+          component.transcriptPath,
+          Math.min(
+            component.frontierOffset,
+            artifact?.liveStartOffset ?? component.frontierOffset
+          ),
+          historical.anchorAt,
+          claudeTranscriptRecordTimestamp
+        );
+        component.frontierOffset = prefix.frontierOffset;
+        component.frontierLine = prefix.frontierLine;
+        activity = prefix.latestActivityAt;
+      }
       if (activity && (!latestActivityAt || activity > latestActivityAt))
         latestActivityAt = activity;
     }
@@ -661,11 +690,7 @@ export const discoverClaudeHistoricalCandidates = async (
   return candidates;
 };
 
-const componentFrontiersFromSelection = async (
-  client: MemoryApiClient,
-  selection: HistoricalCandidateSelection,
-  candidate: ClaudeHistoricalCandidate
-): Promise<ClaudeHistoricalComponentFrontier[]> => {
+const storedComponentFrontiers = (selection: HistoricalCandidateSelection) => {
   const value = selection.adapterState?.componentFrontiers;
   let components: ClaudeHistoricalComponentFrontier[] | undefined;
   if (Array.isArray(value)) {
@@ -695,6 +720,15 @@ const componentFrontiersFromSelection = async (
       components = storedComponents;
     }
   }
+  return components;
+};
+
+const componentFrontiersFromSelection = async (
+  client: MemoryApiClient,
+  selection: HistoricalCandidateSelection,
+  candidate: ClaudeHistoricalCandidate
+): Promise<ClaudeHistoricalComponentFrontier[]> => {
+  let components = storedComponentFrontiers(selection);
   const artifacts = new Map<
     string,
     Awaited<ReturnType<typeof lookupClaudeArtifact>>
@@ -794,6 +828,57 @@ const componentFrontiersFromSelection = async (
   );
 };
 
+const settleExcludedClaudeHistory = async (
+  client: MemoryApiClient,
+  candidate: ClaudeHistoricalCandidate,
+  outcome: HistoricalProviderBatchResult
+): Promise<HistoricalProviderBatchResult> => {
+  const components = storedComponentFrontiers(outcome.selection) ??
+    candidate.components ?? [{ componentId: "main" }];
+  let runId = outcome.runId;
+  let completed = 0;
+  let primaryCompleted = false;
+  let imported = false;
+  for (const { componentId } of components) {
+    for (const sourceComponentId of [
+      historicalPrefixComponentId(componentId),
+      componentId
+    ]) {
+      const artifact = await lookupClaudeArtifact(
+        client,
+        candidate.sourceSessionId,
+        sourceComponentId
+      );
+      const source = artifact
+        ? await lookupHistoricalSource(client, artifact.id)
+        : null;
+      if (!source) continue;
+      runId = source.runId;
+      if (source.state === "completed") {
+        completed++;
+        primaryCompleted ||= componentId === "main";
+        imported = true;
+      } else {
+        imported ||= (source.rawIngestedRecordCount ?? 0) > 0;
+        await skipAutomaticHistoricalSource(
+          client,
+          source,
+          HISTORICAL_CAPTURE_POLICY_EXCLUDED
+        );
+      }
+      break;
+    }
+  }
+  if (completed === components.length)
+    return { state: "completed", selection: outcome.selection, runId };
+  return {
+    ...outcome,
+    state: primaryCompleted ? "completed" : "skipped",
+    runId,
+    ...(imported ? { partial: true } : {})
+  };
+};
+
 export const createClaudeHistoricalProviderAdapter = (input: {
   client: MemoryApiClient;
   env?: NodeJS.ProcessEnv;
@@ -822,8 +907,12 @@ export const createClaudeHistoricalProviderAdapter = (input: {
           ))
       );
     },
-    discoverCandidates: (candidateIds) =>
-      discoverClaudeHistoricalCandidates(env, candidateIds),
+    discoverCandidates: (candidateIds, _onDiagnostic, anchorAt) =>
+      discoverClaudeHistoricalCandidates(
+        env,
+        candidateIds,
+        anchorAt ? { anchorAt, client: input.client } : undefined
+      ),
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates: (candidates, now) =>
       selectHistoricalCandidates({
@@ -857,6 +946,8 @@ export const createClaudeHistoricalProviderAdapter = (input: {
         return { state: "waiting", selection, ...(runId ? { runId } : {}) };
       }
       const gate = await historicalBatchGate(input.client, selection, runId);
+      if (gate?.state === "skipped")
+        return settleExcludedClaudeHistory(input.client, candidate, gate);
       if (gate) return gate;
       const componentFrontiers = await componentFrontiersFromSelection(
         input.client,

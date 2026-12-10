@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -17,12 +18,75 @@ import {
 } from "../src/claude-historical-import.js";
 import { transcriptIndex } from "../src/claude-transcript-discovery.js";
 import { scheduleHistoricalPages } from "../src/historical-ingestion-windows.js";
-import type { MemoryApiClient } from "../src/index.js";
+import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
   listSubagents: vi.fn()
 }));
+
+it.each([false, true])(
+  "rediscovers older Claude history at the saved anchor after live activity (registered: %s)",
+  async (registered) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "koed-claude-widen-"));
+    try {
+      const project = path.join(home, "projects", "-work-project");
+      await mkdir(project, { recursive: true });
+      const sessionId = randomUUID();
+      const file = path.join(project, sessionId + ".jsonl");
+      const anchor = "2026-08-17T00:00:00.000Z";
+      const before = "2026-08-10T00:00:00.000Z";
+      const record = (timestamp: string) =>
+        JSON.stringify({
+          type: "user",
+          sessionId,
+          cwd: "/work/project",
+          timestamp
+        }) + "\n";
+      const prefix = record(before);
+      await writeFile(file, prefix);
+      vi.mocked(listSubagents).mockResolvedValue([]);
+      const client = {
+        lookupConversationSourceArtifact: async () => {
+          if (!registered)
+            throw new MemoryApiError("not found", { status: 404 });
+          return {
+            artifact: { id: "live", liveStartOffset: Buffer.byteLength(prefix) }
+          };
+        }
+      } as unknown as MemoryApiClient;
+      const adapter = createClaudeHistoricalProviderAdapter({
+        client,
+        env: { CLAUDE_CONFIG_DIR: home, KOED_CLAUDE_SESSION_STORE_DIR: home }
+      });
+      const initial = adapter.selectCandidates(
+        await adapter.discoverCandidates!(),
+        new Date(anchor)
+      );
+      expect(scheduleHistoricalPages(initial, anchor, 2, 7).selections).toEqual(
+        []
+      );
+      await appendFile(file, record("2026-08-18T00:00:00.000Z"));
+      const candidates = await adapter.discoverCandidates!(
+        undefined,
+        undefined,
+        anchor
+      );
+      const widened = adapter.selectCandidates(candidates, new Date(anchor));
+      expect(
+        scheduleHistoricalPages(widened, anchor, "all", 7).selections
+      ).toEqual([
+        expect.objectContaining({
+          candidateId: sessionId,
+          latestActivityAt: before,
+          frontierOffset: Buffer.byteLength(prefix)
+        })
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+);
 
 it.each([
   ["LF", "\n"],

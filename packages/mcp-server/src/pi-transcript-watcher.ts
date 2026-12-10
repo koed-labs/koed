@@ -111,6 +111,9 @@ const loadState = (env: NodeJS.ProcessEnv): PiWatcherState => {
   }
   return { version: 1, activatedAt: new Date().toISOString(), baselines: {} };
 };
+export const readPiTranscriptBaselines = (env: NodeJS.ProcessEnv) =>
+  loadState(env).baselines;
+
 const persistState = (env: NodeJS.ProcessEnv, state: PiWatcherState): void => {
   const target = statePath(env);
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });

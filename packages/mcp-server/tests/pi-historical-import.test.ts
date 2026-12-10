@@ -43,6 +43,135 @@ const appendLargeValidPrefix = (target: string): number => {
 };
 
 describe("Pi historical transcript registration", () => {
+  it.each(["disabled", "ask"] as const)(
+    "settles a partially imported Pi source when Capture Policy changes to %s",
+    async (captureState) => {
+      const sourceSessionId = randomUUID();
+      const historicalImportAdmission = vi.fn();
+      const transitionHistoricalImportSource = vi.fn();
+      const client = {
+        effectiveCapturePolicy: async () => ({
+          policy: { visibility: "personal", captureState }
+        }),
+        historicalImportAdmission,
+        lookupConversationSourceArtifact: async () => ({
+          artifact: { id: "artifact" }
+        }),
+        lookupHistoricalImportSource: async () => ({
+          source: {
+            id: "source",
+            runId: "existing-run",
+            state: "importing",
+            rawIngestedRecordCount: 3
+          }
+        }),
+        transitionHistoricalImportSource
+      } as unknown as MemoryApiClient;
+      const adapter = createPiHistoricalProviderAdapter({ client, env: {} });
+      const candidate = {
+        sourceSessionId,
+        transcriptPath: "/fixtures/pi.jsonl",
+        cwd: "/fixtures",
+        latestActivityAt: "2026-08-15T00:00:00.000Z",
+        frontierOffset: 100,
+        frontierLine: 1
+      };
+      const selection = adapter.selectCandidates(
+        [candidate],
+        new Date("2026-08-16")
+      )[0]!;
+      await expect(
+        adapter.processNextBatch({
+          candidate,
+          selection:
+            captureState === "disabled"
+              ? { ...selection, artifactId: "artifact" }
+              : selection
+        })
+      ).resolves.toMatchObject({
+        state: "skipped",
+        runId: "existing-run",
+        partial: true,
+        diagnosticCode: "historical_capture_policy_excluded"
+      });
+      expect(transitionHistoricalImportSource.mock.calls).toEqual([
+        [
+          "source",
+          {
+            expectedState: "importing",
+            state: "failed",
+            failureReason: "historical_capture_policy_excluded"
+          }
+        ],
+        [
+          "source",
+          {
+            expectedState: "failed",
+            state: "skipped",
+            failureReason: "historical_capture_policy_excluded"
+          }
+        ]
+      ]);
+      expect(historicalImportAdmission).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([false, true])(
+    "rediscovers older Pi history at the saved anchor after live activity (registered: %s)",
+    async (registered) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-widen-"));
+      temporaryDirectories.push(root);
+      const sessions = path.join(root, "sessions");
+      fs.mkdirSync(sessions);
+      const sourceSessionId = randomUUID();
+      const file = path.join(sessions, sourceSessionId + ".jsonl");
+      const historic = "2026-08-10T00:00:00.000Z";
+      const anchor = "2026-08-17T00:00:00.000Z";
+      const prefix =
+        line({ type: "session", version: 3, id: sourceSessionId, cwd: root }) +
+        line({ type: "message", message: { timestamp: historic } });
+      fs.writeFileSync(
+        file,
+        prefix +
+          line({
+            type: "message",
+            message: { timestamp: "2026-08-18T00:00:00.000Z" }
+          })
+      );
+      const client = {
+        lookupConversationSourceArtifact: async () => {
+          if (!registered)
+            throw new MemoryApiError("not found", { status: 404 });
+          return {
+            artifact: { id: "live", liveStartOffset: Buffer.byteLength(prefix) }
+          };
+        }
+      } as unknown as MemoryApiClient;
+      const adapter = createPiHistoricalProviderAdapter({
+        client,
+        env: { KOED_HOME: root, PI_CODING_AGENT_DIR: root }
+      });
+      const candidates = await adapter.discoverCandidates!(
+        undefined,
+        undefined,
+        anchor
+      );
+      const ordered = adapter.selectCandidates(candidates, new Date(anchor));
+      expect(scheduleHistoricalPages(ordered, anchor, 2, 7).selections).toEqual(
+        []
+      );
+      expect(
+        scheduleHistoricalPages(ordered, anchor, "all", 7).selections
+      ).toEqual([
+        expect.objectContaining({
+          candidateId: sourceSessionId,
+          frontierOffset: Buffer.byteLength(prefix),
+          latestActivityAt: historic
+        })
+      ]);
+    }
+  );
+
   it("ranks Pi history by recorded activity even when the file times disagree", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-history-"));
     temporaryDirectories.push(root);

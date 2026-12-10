@@ -75,6 +75,8 @@ const objectValue = <T>(
 };
 
 export const historicalObjectValue = objectValue;
+export const HISTORICAL_CAPTURE_POLICY_EXCLUDED =
+  "historical_capture_policy_excluded";
 
 export const automaticHistoricalPolicyAdmits = async (
   client: MemoryApiClient,
@@ -129,7 +131,7 @@ export const historicalBatchGate = async (
       state: "skipped",
       selection,
       runId,
-      diagnosticCode: "historical_capture_policy_excluded"
+      diagnosticCode: HISTORICAL_CAPTURE_POLICY_EXCLUDED
     };
   }
   if (

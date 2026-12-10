@@ -8,6 +8,7 @@ import { newlineTerminatedTranscriptBoundary } from "./codex-transcript-journal.
 import { claudeTranscriptRecordTimestamp } from "./claude-transcript-parser.js";
 import type { ClaudeTranscriptWatcherSignal } from "./claude-transcript-watcher-signal.js";
 import type { ClaudeWatcherState } from "./claude-transcript-types.js";
+import { readCompleteTranscriptRecords } from "./transcript-activity.js";
 
 const componentCursorKey = (sessionId: string, componentId: string): string =>
   `${sessionId}\u0000${componentId}`;
@@ -41,31 +42,6 @@ const readPendingMessageId = async (
     return null;
   }
 };
-
-async function* readCompleteTranscriptRecords(
-  transcriptPath: string,
-  completeBoundary: number
-): AsyncGenerator<Buffer> {
-  const input = createReadStream(transcriptPath, { end: completeBoundary - 1 });
-  let previousChunks: Buffer[] = [];
-  for await (const data of input) {
-    const chunk = data as Buffer;
-    let start = 0;
-    for (
-      let newline = chunk.indexOf(0x0a);
-      newline !== -1;
-      newline = chunk.indexOf(0x0a, start)
-    ) {
-      const suffix = chunk.subarray(start, newline + 1);
-      yield previousChunks.length > 0
-        ? Buffer.concat([...previousChunks, suffix])
-        : suffix;
-      previousChunks = [];
-      start = newline + 1;
-    }
-    if (start < chunk.length) previousChunks.push(chunk.subarray(start));
-  }
-}
 
 export const transcriptIndex = async (
   transcriptPath: string,

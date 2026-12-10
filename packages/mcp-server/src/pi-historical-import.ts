@@ -22,10 +22,12 @@ import {
 import {
   discoverPiTranscriptSignals,
   piSessionIdentity,
+  readPiTranscriptBaselines,
   verifiedPiSessionPath,
   type PiTranscriptWatcherSignal
 } from "./pi-transcript-watcher.js";
 import {
+  HISTORICAL_CAPTURE_POLICY_EXCLUDED,
   historicalBatchGate,
   completeAutomaticHistoricalRun,
   completeAutomaticHistoricalSource,
@@ -43,7 +45,10 @@ import type {
   HistoricalProviderBatchResult,
   HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
-import { readLastTranscriptTimestamp } from "./transcript-activity.js";
+import {
+  readLastTranscriptTimestamp,
+  readTranscriptPrefixAt
+} from "./transcript-activity.js";
 
 type Artifact = {
   id: string;
@@ -97,6 +102,24 @@ const artifactFrom = (response: Record<string, unknown>): Artifact => {
   if (!response.artifact || typeof response.artifact !== "object")
     throw new Error("pi_historical_artifact_missing");
   return response.artifact as Artifact;
+};
+const lookupPiArtifact = async (
+  client: MemoryApiClient,
+  externalSessionId: string,
+  sourceComponentId?: string
+): Promise<Artifact | null> => {
+  try {
+    return artifactFrom(
+      await client.lookupConversationSourceArtifact({
+        sourceKind: "pi",
+        externalSessionId,
+        ...(sourceComponentId ? { sourceComponentId } : {})
+      })
+    );
+  } catch (error) {
+    if (error instanceof MemoryApiError && error.status === 404) return null;
+    throw error;
+  }
 };
 const objectFrom = <T>(response: Record<string, unknown>, key: string): T => {
   const value = response[key];
@@ -231,21 +254,10 @@ export const registerPiHistoricalTranscriptSource = async (
     sourceModifiedAt: file.mtime.toISOString(),
     redactedSourceLabel: `${identity.id}.jsonl`
   };
-  let artifact: Artifact;
+  let artifact =
+    (await lookupPiArtifact(client, identity.id)) ??
+    artifactFrom(await client.ensureConversationSourceArtifact(registration));
   let prefixComponentId: string | undefined;
-  try {
-    artifact = artifactFrom(
-      await client.lookupConversationSourceArtifact({
-        sourceKind: "pi",
-        externalSessionId: identity.id
-      })
-    );
-  } catch (error) {
-    if (!(error instanceof MemoryApiError) || error.status !== 404) throw error;
-    artifact = artifactFrom(
-      await client.ensureConversationSourceArtifact(registration)
-    );
-  }
   try {
     const prefix =
       !artifact.priorGenerationClosure &&
@@ -695,9 +707,11 @@ const selectionSignal = (
 
 export const discoverPiHistoricalCandidates = async (
   env: NodeJS.ProcessEnv = process.env,
-  candidateIds?: readonly string[]
+  candidateIds?: readonly string[],
+  historical?: { anchorAt: string; client: MemoryApiClient }
 ): Promise<PiHistoricalCandidate[]> => {
   const pending = candidateIds ? new Set(candidateIds) : undefined;
+  const baselines = historical ? readPiTranscriptBaselines(env) : undefined;
   const candidates: PiHistoricalCandidate[] = [];
   for (const signal of await discoverPiTranscriptSignals(env)) {
     if (pending && !pending.has(signal.sourceSessionId)) continue;
@@ -714,12 +728,42 @@ export const discoverPiHistoricalCandidates = async (
           piSessionRecordTimestamp
         );
     if (!latestActivityAt) continue;
+    let prefix: {
+      frontierOffset: number;
+      frontierLine?: number;
+      latestActivityAt?: string;
+    } = { frontierOffset, latestActivityAt };
+    if (
+      historical &&
+      !pending &&
+      Date.parse(latestActivityAt) > Date.parse(historical.anchorAt)
+    ) {
+      const artifact = await lookupPiArtifact(
+        historical.client,
+        signal.sourceSessionId
+      );
+      const savedFrontier =
+        artifact?.liveStartOffset ?? baselines?.[transcriptPath];
+      const boundary =
+        typeof savedFrontier === "number" &&
+        Number.isSafeInteger(savedFrontier) &&
+        savedFrontier >= 0
+          ? Math.min(frontierOffset, savedFrontier)
+          : frontierOffset;
+      prefix = await readTranscriptPrefixAt(
+        transcriptPath,
+        boundary,
+        historical.anchorAt,
+        piSessionRecordTimestamp
+      );
+    }
+    if (!prefix.latestActivityAt) continue;
     candidates.push({
       sourceSessionId: signal.sourceSessionId,
       transcriptPath,
       cwd: signal.cwd,
-      latestActivityAt,
-      frontierOffset
+      ...prefix,
+      latestActivityAt: prefix.latestActivityAt
     });
   }
   return candidates;
@@ -760,7 +804,7 @@ export const createPiHistoricalProviderAdapter = (input: {
     if (source?.state !== "completed") return null;
     return { state: "completed", selection, runId: source.runId };
   };
-  const skipSourceForBoundary = async (
+  const skipSource = async (
     source: HistoricalSource,
     selection: HistoricalCandidateSelection,
     diagnosticCode: string
@@ -775,8 +819,12 @@ export const createPiHistoricalProviderAdapter = (input: {
         selection.frontierOffset > 0) ||
       (selection.terminalState === "skipped" &&
         selection.terminalReason === PI_HISTORICAL_FRONTIER_CONFLICT),
-    discoverCandidates: (candidateIds) =>
-      discoverPiHistoricalCandidates(env, candidateIds),
+    discoverCandidates: (candidateIds, _onDiagnostic, anchorAt) =>
+      discoverPiHistoricalCandidates(
+        env,
+        candidateIds,
+        anchorAt ? { anchorAt, client: input.client } : undefined
+      ),
     candidateId: (candidate) => candidate.sourceSessionId,
     selectCandidates: (candidates, now) =>
       selectHistoricalCandidates({
@@ -816,6 +864,34 @@ export const createPiHistoricalProviderAdapter = (input: {
         runId,
         source?.sessionId
       );
+      if (gate?.state === "skipped") {
+        if (!source && !currentSelection.artifactId) {
+          const artifact =
+            (await lookupPiArtifact(
+              input.client,
+              currentSelection.candidateId,
+              historicalPrefixComponentId()
+            )) ??
+            (await lookupPiArtifact(
+              input.client,
+              currentSelection.candidateId
+            ));
+          if (artifact) {
+            currentSelection = { ...currentSelection, artifactId: artifact.id };
+            source = await lookupHistoricalSource(input.client, artifact.id);
+          }
+        }
+        return (
+          terminalSourceResult(source, currentSelection) ??
+          (source
+            ? await skipSource(
+                source,
+                currentSelection,
+                HISTORICAL_CAPTURE_POLICY_EXCLUDED
+              )
+            : gate)
+        );
+      }
       if (gate) return gate;
       if (!source) {
         let artifact: Awaited<
@@ -859,7 +935,7 @@ export const createPiHistoricalProviderAdapter = (input: {
           );
           if (recovered) return recovered;
           if (existingSource) {
-            return skipSourceForBoundary(
+            return skipSource(
               existingSource,
               currentSelection,
               error.diagnosticCode
@@ -915,11 +991,7 @@ export const createPiHistoricalProviderAdapter = (input: {
         (source.failureReason === PI_HISTORICAL_FRONTIER_UNTERMINATED ||
           source.failureReason === PI_HISTORICAL_FRONTIER_CONFLICT)
       ) {
-        return skipSourceForBoundary(
-          source,
-          currentSelection,
-          source.failureReason
-        );
+        return skipSource(source, currentSelection, source.failureReason);
       }
       if (["paused", "failed"].includes(source.state)) {
         return {
@@ -956,7 +1028,7 @@ export const createPiHistoricalProviderAdapter = (input: {
           error.message !== PI_HISTORICAL_FRONTIER_UNTERMINATED
         )
           throw error;
-        return skipSourceForBoundary(
+        return skipSource(
           source,
           currentSelection,
           PI_HISTORICAL_FRONTIER_UNTERMINATED

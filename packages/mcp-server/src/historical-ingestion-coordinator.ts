@@ -50,7 +50,8 @@ export interface HistoricalProviderAdapter<Candidate> {
   readonly aiClient: string;
   discoverCandidates?(
     candidateIds?: readonly string[],
-    onDiagnostic?: (code: string) => void
+    onDiagnostic?: (code: string) => void,
+    anchorAt?: string
   ): Promise<readonly Candidate[]>;
   candidateId(candidate: Candidate): string;
   selectCandidates(
@@ -764,8 +765,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
             )
             .map((selection) => selection.candidateId)
         : undefined;
-    discovery = input.adapter
-      .discoverCandidates(candidateIds, input.onError)
+    const anchorAt = needsPlan
+      ? (state.history?.anchorAt ?? legacyAnchor)
+      : undefined;
+    const discoveredCandidates = anchorAt
+      ? input.adapter.discoverCandidates(candidateIds, input.onError, anchorAt)
+      : input.adapter.discoverCandidates(candidateIds, input.onError);
+    discovery = discoveredCandidates
       .then(offerCandidates)
       .catch((error) => {
         if (stopped) return;
