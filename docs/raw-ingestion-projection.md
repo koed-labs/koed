@@ -381,16 +381,16 @@ provenance without direct database seeding or pretending normalized records
 were native Codex transcript bytes. Capture Policy and Personal Memory
 ownership remain enforced at the common repository boundary.
 
-The Codex Transcript Watcher, managed transcript ingestion, and historical
-import share `sourceAdapterVersion=codex-transcript-v1`. Exact, complete JSONL
-bytes are first appended to an owner-scoped Conversation Source Journal. Live
-and historical consumers then parse those retained bytes into canonical raw
-items before Projection selects records for display, Memory Events, embedding,
-and LCM. None writes semantic `memory_events` directly.
+Native Codex JSONL uses `codex-transcript-v1`. Paginated Conversation Source
+Journals and their Historical Import records use `codex-transcript-v2`.
+The Transcript Watcher appends exact, complete JSONL bytes to an owner-scoped
+Conversation Source Journal. Live and historical consumers parse the retained
+bytes into canonical raw items. Projection selects records for display,
+Memory Events, embedding, and LCM.
 
-Codex subagent lifecycle items use the raw canonical component in the live
-app-server stream and in persisted transcripts. Both paths keep those items
-separate from messages written by a subagent.
+Native Codex `SubAgentActivity` items use the raw canonical component in the
+live app-server stream and in both transcript versions, including Historical
+Import from paginated journals.
 
 Conversation Source Journal custody does not make source bytes Team-visible.
 Team access requires both an active Captured Session Share Grant and a separate
