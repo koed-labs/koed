@@ -3,6 +3,10 @@ import { startDeviceRequestService } from "./personal-device-request.js";
 import { redeemPairingLink } from "./personal-sync.js";
 import { createPdsApplicationSecretStore } from "@koed-labs/shared";
 import {
+  historicalImportEnabledByEnvironment,
+  parseHistoryPreference
+} from "@koed-labs/shared/historical-ingestion-progress";
+import {
   spawn as nodeSpawn,
   spawnSync as nodeSpawnSync,
   type ChildProcess,
@@ -42,6 +46,7 @@ import {
   runtimeOwnedBy
 } from "./runtime-lifecycle.js";
 import { resolveKoedServerConfig, type KoedServerConfig } from "./config.js";
+import { migrateHistoryRange } from "./history-upgrade.js";
 import {
   resolveActiveIntegrationApiToken,
   resolveLocalApiToken,
@@ -404,6 +409,14 @@ const localServiceEnv = (
       ...environment
     }),
     KOED_HOME: paths.koedHome,
+    ...(!modelEnvironment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS?.trim() &&
+    serverConfig.historicalImportLookbackDays !== undefined
+      ? {
+          MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: String(
+            serverConfig.historicalImportLookbackDays
+          )
+        }
+      : {}),
     KOED_RUNTIME_MODE: serverConfig.runtimeMode,
     KOED_DEPENDENCY_MODE: serverConfig.dependencyMode,
     PDS_RUNTIME_SECRET_REF:
@@ -1053,6 +1066,10 @@ export const startKoedServer = async ({
     };
     const desktopManagedLocal = environment.KOED_AUTO_PORTS === "1";
     const startupConfig = effectiveRuntimeConfig.config;
+    startupPhase = "history range migration";
+    await initializeUnderSupervisorLock(() =>
+      migrateHistoryRange(paths, startupConfig)
+    );
     const bundledPersonal =
       startupConfig.runtimeMode === "local-personal" &&
       startupConfig.dependencyMode === "bundled-local";
@@ -1646,32 +1663,41 @@ export const startKoedServer = async ({
         Object.assign(refreshedEnv, { MEMORY_API_TOKEN: finalApiToken });
       }
       let localAiRuntime: ChildProcess | undefined;
+      let historyPolicy: KoedServerRuntimeState["historyPolicy"] = null;
       if (localAiRuntimeEnabled) {
         if (!finalApiToken) {
           throw new Error(
             "A Personal API Token is required to start the local AI runtime."
           );
         }
+        const localAiEnvironment: NodeJS.ProcessEnv = {
+          ...appProcessEnvironment(refreshedEnv),
+          KOED_HOME: paths.koedHome,
+          MEMORY_API_URL: apiUrl,
+          MEMORY_API_TOKEN: finalApiToken,
+          MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED: String(
+            config.codexTranscriptWatcherEnabled
+          ),
+          MEMORY_CLAUDE_TRANSCRIPT_WATCHER_ENABLED: String(
+            config.claudeTranscriptWatcherEnabled
+          ),
+          MEMORY_PI_TRANSCRIPT_WATCHER_ENABLED: String(
+            config.piTranscriptWatcherEnabled
+          )
+        };
+        historyPolicy = {
+          lookbackDays:
+            parseHistoryPreference(
+              localAiEnvironment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
+            ) ?? null,
+          enabled: historicalImportEnabledByEnvironment(localAiEnvironment)
+        };
         localAiRuntime = spawnManagedProcess(
           paths,
           "Local AI Runtime",
           process.execPath,
           [appRuntime.localAiRuntime],
-          {
-            ...appProcessEnvironment(refreshedEnv),
-            KOED_HOME: paths.koedHome,
-            MEMORY_API_URL: apiUrl,
-            MEMORY_API_TOKEN: finalApiToken,
-            MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED: String(
-              config.codexTranscriptWatcherEnabled
-            ),
-            MEMORY_CLAUDE_TRANSCRIPT_WATCHER_ENABLED: String(
-              config.claudeTranscriptWatcherEnabled
-            ),
-            MEMORY_PI_TRANSCRIPT_WATCHER_ENABLED: String(
-              config.piTranscriptWatcherEnabled
-            )
-          },
+          localAiEnvironment,
           spawn,
           appRuntime.kind === "packaged"
             ? resolve(appRuntime.root, "mcp-server")
@@ -1734,6 +1760,7 @@ export const startKoedServer = async ({
       }
 
       runtime.services = [...runtimeServices, ...appServices];
+      runtime.historyPolicy = historyPolicy;
       runtime.processes = {
         ...runtime.processes,
         ...(localAiRuntime ? { localAiRuntime: localAiRuntime.pid ?? 0 } : {}),

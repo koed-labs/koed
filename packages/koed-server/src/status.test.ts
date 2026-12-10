@@ -60,6 +60,98 @@ const response = (
   }) as Response;
 
 describe("historical activity", () => {
+  it.each(["signed out", "unknown", "expired"] as const)(
+    "reports an actionable LCM wait only for a current signed-out assignment (%s)",
+    async (authentication) => {
+      const root = tempDir();
+      const now = new Date("2026-01-01T00:01:00.000Z");
+      const state = resolve(root, "state");
+      mkdirSync(state);
+      writeFileSync(
+        resolve(state, "codex-historical-ingestion.json"),
+        JSON.stringify({
+          version: 2,
+          selectionFrozen: true,
+          selections: [{ candidateId: "codex", rawExhausted: true }],
+          progress: {
+            updatedAt: now.toISOString(),
+            lastBatchState: "source_exhausted",
+            waitReason: "lcm_summary"
+          }
+        })
+      );
+      const instanceId = "codex.default";
+      const status = await collectKoedServerStatus(
+        {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_RUNTIME_MODE: "external",
+          KOED_DEPENDENCY_MODE: "external",
+          MEMORY_API_TOKEN: "local-token"
+        },
+        {
+          now: () => now,
+          spawnSync: () => spawnResult(""),
+          fetch: async (url) => {
+            if (
+              new URL(String(url)).pathname !==
+              "/v1/memory/local-agent-settings"
+            )
+              return response(true, 200, { checks: [] });
+            return response(true, 200, {
+              settings: [
+                {
+                  flowKey: "lcm_summary",
+                  provider: "codex",
+                  aiClientInstanceId: instanceId,
+                  model: "test-model",
+                  reasoningEffort: "low",
+                  timeoutMs: 30_000,
+                  maxAttempts: 1
+                }
+              ],
+              defaults: {},
+              instances: [
+                {
+                  instanceId,
+                  driverId: "codex",
+                  displayName: "Codex",
+                  configIdentityHash: "identity"
+                }
+              ],
+              capabilitySnapshots: [
+                {
+                  instanceId,
+                  installationIdentityHash: "identity",
+                  authenticationState:
+                    authentication === "unknown"
+                      ? "unknown"
+                      : "unauthenticated",
+                  healthState: "healthy",
+                  observedAt: "2026-01-01T00:00:00.000Z",
+                  expiresAt:
+                    authentication === "expired"
+                      ? "2026-01-01T00:00:30.000Z"
+                      : "2026-01-01T00:10:00.000Z",
+                  models: [],
+                  capabilities: {}
+                }
+              ]
+            });
+          }
+        }
+      );
+      expect(status.historicalIngestion.codex).toMatchObject({
+        phase: "processing",
+        lifecycle: "waiting",
+        waitReason:
+          authentication === "signed out"
+            ? "lcm_summary_sign_in_required"
+            : "lcm_summary"
+      });
+    }
+  );
+
   it("reports Antigravity App-only progress under the enabled product grant", async () => {
     const koedHome = tempDir();
     const now = new Date("2026-08-10T00:00:00.000Z");
@@ -198,6 +290,17 @@ describe("historical activity", () => {
             { candidateId: "two" },
             { candidateId: "three" },
             { candidateId: "four", terminalState: "skipped" },
+            { candidateId: "partial", terminalState: "completed" },
+            {
+              candidateId: "skipped-child",
+              terminalState: "skipped",
+              adapterState: { parentThreadId: "partial" }
+            },
+            {
+              candidateId: "partial-root",
+              terminalState: "skipped",
+              terminalPartial: true
+            },
             { candidateId: "five" },
             {
               candidateId: "unfinished-child",
@@ -217,6 +320,9 @@ describe("historical activity", () => {
                   source("two", true, true),
                   source("three", false, false),
                   source("four", true, false),
+                  source("partial", true, false),
+                  source("skipped-child", true, true),
+                  source("partial-root", true, false),
                   source("five", true, false)
                 ]
               }
@@ -224,6 +330,63 @@ describe("historical activity", () => {
     });
     expect(activity?.codex).toMatchObject({
       indexing: { indexed: 2, pendingSummaries: 1 }
+    });
+  });
+
+  it("waits for each frozen Claude Code component before reporting searchable history", async () => {
+    const source = (
+      sourceComponentId: string,
+      semanticReady = true,
+      lcmComplete = true
+    ) => ({
+      id: sourceComponentId,
+      aiClient: "claude",
+      sourceSessionId: "session",
+      sourceComponentId,
+      rawIngestedRecordCount: 1,
+      embeddedEventCount: Number(semanticReady),
+      embeddingEligibleEventCount: 1,
+      semanticReady,
+      lcmComplete
+    });
+    const sources = [source("main")];
+    const activity = () =>
+      fetchHistoricalActivity({
+        koedHome: "/fixture",
+        apiUrl: "http://localhost:43300",
+        token: "test",
+        readFile: (file) => {
+          if (!file.includes("claude-")) throw new Error("missing");
+          return JSON.stringify({
+            selectionFrozen: true,
+            selections: [
+              {
+                candidateId: "session",
+                adapterState: {
+                  componentFrontiers: [
+                    { componentId: "main" },
+                    { componentId: "subagent.one" }
+                  ]
+                }
+              }
+            ]
+          });
+        },
+        fetcher: (async (url) =>
+          new URL(String(url)).pathname === "/v1/historical-imports"
+            ? response(true, 200, { runs: [{ id: "run" }] })
+            : response(true, 200, { run: { sources } })) as typeof fetch
+      });
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 0, pendingSummaries: 0 } }
+    });
+    sources.push(source("history.subagent.one", false, false));
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 0, pendingSummaries: 0 } }
+    });
+    sources[1] = source("history.subagent.one", true, false);
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 1, pendingSummaries: 1 } }
     });
   });
 
@@ -3513,6 +3676,7 @@ describe("status and doctor JSON contracts", () => {
         fetch: async () => response(false, 503, {}),
         spawnSync: (_command, args, options) => {
           if (args.includes("doctor")) {
+            expect(args).toContain("--readiness");
             doctorEnvironments.push(options?.env);
             return spawnResult("", 0);
           }

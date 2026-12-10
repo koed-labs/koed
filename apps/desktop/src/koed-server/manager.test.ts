@@ -1,3 +1,8 @@
+import * as server from "@koed-labs/server";
+import {
+  grantAiClientConnection,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
@@ -1637,8 +1642,16 @@ describe("Koed server desktop manager", () => {
     expect(statusRequests[0]).toMatchObject({ action: "lifecycle" });
     expect(statusRequests[1]).toMatchObject({ startup: false });
     await manager.handlers.setup_core();
-    await manager.handlers.setup_codex();
+    await manager.handlers.setup_codex({
+      operatorConsented: true,
+      deferHistory: true
+    });
     await manager.handlers.repair_codex();
+    expect(statusRequests[3]).toMatchObject({
+      action: "setup-codex",
+      deferHistory: true
+    });
+    expect(statusRequests[4]).not.toHaveProperty("deferHistory");
     await manager.handlers.doctor();
     expect(statusRequests.map((request) => request.action)).toEqual([
       "lifecycle",
@@ -2429,6 +2442,115 @@ describe("Koed server desktop manager", () => {
     });
   });
 
+  it("releases onboarding holds only for the reviewed running history settings", async () => {
+    const scratch = resolve("../../scratch");
+    mkdirSync(scratch, { recursive: true });
+    const home = mkdtempSync(resolve(scratch, "desktop-history-confirm-"));
+    try {
+      // The real settings reader inspects OS processes. Supply a running test
+      // generation while exercising the real controller and connection file.
+      const create = server.createHistoryManagement;
+      let runtimePolicyMatches = false;
+      vi.spyOn(server, "createHistoryManagement").mockImplementation(
+        (options) => {
+          const source = create(options);
+          return {
+            ...source,
+            inspect: async () => ({
+              ...(await source.inspect()),
+              runtimeState: "running" as const,
+              runtimeEpoch: "test-generation",
+              runtimePolicyMatches
+            })
+          };
+        }
+      );
+      grantAiClientConnection(home, "codex", 0, undefined, {
+        deferHistory: true
+      });
+      const unexpected = vi.fn(() => {
+        throw new Error("Unexpected service invocation");
+      });
+      const manager = createKoedServerManager({
+        repoRoot: home,
+        cliPath: "unused",
+        environment: { KOED_HOME: home, KOED_REPO_ROOT: home },
+        createCliInvocation: unexpected,
+        existsSync,
+        execFile: unexpected,
+        spawn: unexpected,
+        openExternal: unexpected
+      });
+      const { snapshot } = await manager.history.inspect();
+      const choice = {
+        expectedRevision: snapshot!.revision,
+        expectedRuntimeEpoch: snapshot!.runtimeEpoch
+      };
+      for (const invalid of [
+        { ...choice, expectedRevision: "stale" },
+        { ...choice, expectedRuntimeEpoch: "stale" }
+      ])
+        await expect(manager.history.confirm(invalid)).rejects.toThrow(
+          "History settings changed"
+        );
+      expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
+        true
+      );
+      await expect(manager.history.confirm(choice)).rejects.toThrow(
+        "The running service could not verify these History settings"
+      );
+      expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
+        true
+      );
+      runtimePolicyMatches = true;
+      await manager.history.confirm(choice);
+      expect(
+        readAiClientConnections(home)?.clients.codex?.historyPending
+      ).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("saves history through the stopped manager without starting services", async () => {
+    lifecycleControl.current = { ...stoppedManagedLifecycle };
+    const scratch = resolve("../../scratch");
+    mkdirSync(scratch, { recursive: true });
+    const home = mkdtempSync(resolve(scratch, "desktop-history-"));
+    try {
+      const unexpected = vi.fn(() => {
+        throw new Error("Unexpected service invocation");
+      });
+      const manager = createKoedServerManager({
+        repoRoot: home,
+        cliPath: "unused",
+        environment: { KOED_HOME: home, KOED_REPO_ROOT: home },
+        createCliInvocation: unexpected,
+        existsSync,
+        execFile: unexpected,
+        spawn: unexpected,
+        openExternal: unexpected
+      });
+      const { snapshot } = await manager.history.inspect();
+      expect(snapshot?.runtimeState).toBe("stopped");
+      await manager.history.apply({
+        lookbackDays: 45,
+        expectedRevision: snapshot!.revision,
+        expectedRuntimeEpoch: snapshot!.runtimeEpoch
+      });
+      await vi.waitFor(async () =>
+        expect((await manager.history.inspect()).operation?.state).toBe(
+          "complete"
+        )
+      );
+      expect(
+        JSON.parse(readFileSync(resolve(home, "config/server.json"), "utf8"))
+      ).toMatchObject({ historicalImportLookbackDays: 45 });
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   it("persists hardware acceleration without starting a stopped runtime", async () => {
     lifecycleControl.current = { ...stoppedManagedLifecycle };
     mkdirSync("scratch", { recursive: true });

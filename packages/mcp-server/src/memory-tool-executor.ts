@@ -358,6 +358,7 @@ export class MemoryToolExecutor {
       case "memory_access_check": {
         const input = memoryAccessCheckInputSchema.parse(rawInput);
         return (await memoryAccessCheck(this.client, input.include_notes, {
+          includeLcmPendingCount: input.include_lcm_pending_count,
           lcmSummaryService: this.services.lcmSummaryService ?? undefined,
           curatedMemoryReviewService:
             this.services.curatedMemoryReviewService ?? undefined

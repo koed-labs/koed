@@ -776,11 +776,9 @@ export const createManagedClaudeSessionStore = (
   const transcriptFor = (key: SessionKey, create: boolean): string | null => {
     assertSessionId(key.sessionId, "Claude SessionStore session ID");
     if (key.subpath !== undefined) {
-      if (
-        !/^subagents\/agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.jsonl$/.test(
-          key.subpath
-        )
-      ) {
+      // SDK subkeys omit the storage extension. Older Koed callers included it.
+      const subkey = key.subpath.replace(/\.jsonl$/, "");
+      if (!/^subagents\/agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(subkey)) {
         throw new Error("Claude managed SessionStore subpath is invalid");
       }
       const main = transcriptFor({ ...key, subpath: undefined }, create);
@@ -797,7 +795,7 @@ export const createManagedClaudeSessionStore = (
           throw new Error("Claude managed SessionStore directory is invalid");
         }
       }
-      const transcript = path.join(directory, path.basename(key.subpath));
+      const transcript = path.join(directory, path.basename(subkey) + ".jsonl");
       if (!create && !fs.existsSync(transcript)) return null;
       if (fs.existsSync(transcript)) {
         const info = fs.lstatSync(transcript);
@@ -833,7 +831,7 @@ export const createManagedClaudeSessionStore = (
         .filter((name) =>
           /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}\.jsonl$/.test(name)
         )
-        .map((name) => `subagents/${name}`);
+        .map((name) => `subagents/${path.basename(name, ".jsonl")}`);
       for (const subpath of keys) transcriptFor({ ...key, subpath }, false);
       return Promise.resolve(keys);
     },

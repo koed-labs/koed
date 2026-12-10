@@ -84,6 +84,25 @@ describe("raw historical admission", () => {
     await expect(admission()).resolves.toEqual({ admitted: true });
   });
 
+  it("uses the status sample for diagnostics but reads current pressure for each actual batch", async () => {
+    const fixture = dependencies();
+    const admission = createHistoricalRawAdmission(fixture.input);
+    expect(
+      await admission({
+        liveProjectionRows: 3,
+        liveClients: ["pi"],
+        parkedLiveProjectionRows: 0,
+        historicalImportRows: 1,
+        historicalImportBytes: 1
+      })
+    ).toEqual({ admitted: false, reason: "live_projection_pressure" });
+    expect(await admission(null)).toEqual({
+      admitted: false,
+      reason: "api_degraded"
+    });
+    expect(await admission()).toEqual({ admitted: true });
+  });
+
   it("rechecks recalibrated capacity before each batch", async () => {
     const fixture = dependencies();
     const admission = createHistoricalRawAdmission(fixture.input);

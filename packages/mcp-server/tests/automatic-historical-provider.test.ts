@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createHistoricalSourceInOpenRun } from "../src/automatic-historical-provider.js";
+import {
+  createHistoricalSourceInOpenRun,
+  historicalCompletionOutcome
+} from "../src/automatic-historical-provider.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 
 const conflict = (code: string) =>
@@ -16,6 +19,23 @@ const fakeClient = (
       async (input: Record<string, unknown>) => createSource(input)
     )
   }) as unknown as MemoryApiClient;
+
+it("reports a summary wait once a source is semantically ready and still has pending LCM work", () => {
+  const error = conflict("historical_import_completion_pending");
+  expect(
+    historicalCompletionOutcome(error, {
+      semanticReady: true,
+      lcmComplete: false
+    })
+  ).toEqual({ completed: false, waitReason: "lcm_summary" });
+  expect(
+    historicalCompletionOutcome(error, {
+      semanticReady: false,
+      lcmComplete: false
+    })
+  ).toEqual({ completed: false });
+  expect(historicalCompletionOutcome(error)).toEqual({ completed: false });
+});
 
 describe("createHistoricalSourceInOpenRun", () => {
   it("starts a new run when the saved run was closed", async () => {

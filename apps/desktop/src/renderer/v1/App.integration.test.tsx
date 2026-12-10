@@ -1206,7 +1206,8 @@ describe("V1App launch integration", () => {
       onboarding: { selections: {}, completed: true }
     },
     previewSidebarTour = false,
-    writeProfile?: (profile: V1Profile) => Promise<V1Profile>
+    writeProfile?: (profile: V1Profile) => Promise<V1Profile>,
+    refresh = async () => undefined
   ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
@@ -1232,10 +1233,9 @@ describe("V1App launch integration", () => {
     document.body.append(container);
     root = createRoot(container);
     const personalMemoryApi =
-      inventoryLoad.realApi ?? ({} as PersonalDesktopApi);
-    const statusStore = {
-      refresh: async () => undefined
-    } as unknown as DesktopStatusStore;
+      inventoryLoad.realApi ??
+      ({ subscribe: () => () => {} } as unknown as PersonalDesktopApi);
+    const statusStore = { refresh } as unknown as DesktopStatusStore;
     const themeStore = { load: async () => undefined } as never;
     const render = () =>
       act(async () =>
@@ -1251,6 +1251,86 @@ describe("V1App launch integration", () => {
     await render();
     return render;
   };
+
+  it("opens History settings on a visible client via Show more and restores sidebar focus", async () => {
+    const progress = {
+      lifecycle: "running" as const,
+      selected: 10,
+      completed: 3,
+      skipped: 0,
+      updatedAt: null,
+      lastErrorCode: null,
+      failingSince: null
+    };
+    desktopStatus.status = homeStatus({
+      claudeCode: { state: "healthy", configured: true },
+      historicalIngestion: {
+        codex: progress,
+        claude: { ...progress, lifecycle: "failed" }
+      }
+    });
+    await renderOwner();
+    const click = (selector: string) =>
+      act(async () =>
+        document.querySelector<HTMLButtonElement>(selector)!.click()
+      );
+    const trigger = container!.querySelector(".history-trigger");
+    await click(".history-trigger");
+    expect(
+      document.querySelector(".sidebar-history-popup")?.textContent
+    ).not.toContain("Claude Code");
+    await click(".sidebar-history-popup .history-more");
+    expect(
+      document.querySelector(".inspection")?.getAttribute("aria-label")
+    ).toBe("Codex import status");
+    expect(document.querySelector(".sidebar-history-popup")).toBeNull();
+    const claude = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '.history-card [role="group"] button'
+      )
+    ].find((button) => button.textContent?.includes("Claude Code"));
+    expect(claude?.textContent).toContain("Import failed");
+    await click('button[aria-label="Close settings"]');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
+  it("refreshes sidebar status off Home, pauses while hidden and cleans up on unmount", async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const refresh = vi.fn(async () => undefined);
+    await renderOwner(undefined, false, undefined, refresh);
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Recall activity"]')!
+        .click()
+    );
+    expect(container!.querySelector(".v1-home")).toBeNull();
+    expect(container!.querySelector(".history-trigger")).not.toBeNull();
+    // happy-dom lacks the Web Animations API used by the Recall scroll area.
+    for (const viewport of container!.querySelectorAll<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]'
+    ))
+      viewport.getAnimations = () => [];
+    refresh.mockClear();
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    hidden = true;
+    await act(async () => vi.advanceTimersByTime(30000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await act(async () => root!.unmount());
+    root = undefined;
+    await vi.advanceTimersByTimeAsync(15000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
 
   it.each(["dismissed", "pending"] as const)(
     "closes the development tour preview on Skip without changing a %s tour",
@@ -1383,7 +1463,9 @@ describe("V1App launch integration", () => {
         home!.dispatchEvent(new Event("animationend", { bubbles: true }));
       });
       expect(quietStart()).toBeNull();
-      expect(home!.querySelector(".v1-home-history-chip")).not.toBeNull();
+      expect(
+        container!.querySelector(".history-trigger")?.textContent
+      ).toContain("Importing history");
       if (choice === "Start tour") {
         expect(tour()?.textContent).toContain(
           "Koed makes conversations from your connected AI clients searchable."

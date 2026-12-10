@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readLocalEdgeClientCredentialAuthorization,
   repositoryScopeId,
@@ -875,6 +875,7 @@ describe("MemoryApiClient", () => {
   });
 
   it("validates bearer token access through /v1/access/check", async () => {
+    const graphRequested = vi.fn();
     const apiUrl = await createApi((request, response) => {
       expect(request.headers.authorization).toBe("Bearer cmt_test");
       response.setHeader("content-type", "application/json");
@@ -890,6 +891,7 @@ describe("MemoryApiClient", () => {
         return;
       }
       if (request.url === "/v1/memory/graph/overview") {
+        graphRequested();
         response.end(
           JSON.stringify({
             overview: {
@@ -934,6 +936,15 @@ describe("MemoryApiClient", () => {
       "answer_only"
     );
     expect(result.notes).toEqual([]);
+
+    const readiness = await memoryAccessCheck(
+      new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
+      false,
+      { includeLcmPendingCount: false }
+    );
+    expect(readiness.ok).toBe(true);
+    expect(readiness.localLcmSummaryDiagnostics.pendingCount).toBeNull();
+    expect(graphRequested).toHaveBeenCalledTimes(1);
   });
 
   it("keeps memory_answer scope personal when unsupported scope is configured", async () => {
@@ -1056,6 +1067,21 @@ describe("MemoryApiClient", () => {
 });
 
 describe("LCM summary background service", () => {
+  let home: string;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "koed-test-lcm-"));
+    vi.stubEnv("KOED_HOME", home);
+    vi.stubEnv(
+      "MEMORY_LCM_SUMMARY_LOCK_PATH",
+      path.join(home, "lcm-summary.lock")
+    );
+  });
+
+  afterEach(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
   it("resolves a prompt budget above the default leaf token threshold", () => {
     expect(resolveLcmSummaryWorkerConfig({})).toMatchObject({
       model: "gpt-5.6-luna",
@@ -1219,6 +1245,41 @@ describe("LCM summary background service", () => {
     releasePending();
     expect(await firstRun).toMatchObject({ ran: true });
     service!.stop();
+  });
+
+  it("starts after the first idle wake even when more work arrives", async () => {
+    vi.useFakeTimers();
+    const claimLcmSummaries = vi.fn(async () => ({ claims: [] }));
+    const service = startLcmSummaryService(
+      {
+        listLocalMemoryAgentSettings: async () => ({ settings: [] }),
+        listAiClientInstances: async () => ({
+          instances: [],
+          capabilitySnapshots: []
+        }),
+        listPendingSessionTitles: async () => ({ sessions: [] }),
+        claimLcmSummaries
+      } as unknown as MemoryApiClient,
+      {
+        serviceConfig: resolveLcmSummaryServiceConfig({})
+      }
+    )!;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(1);
+      service.nudge("new historical work");
+      await vi.advanceTimersByTimeAsync(9_999);
+      service.nudge("more historical work");
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(2);
+      // A lost signal still recovers on the ordinary idle interval.
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(3);
+    } finally {
+      service.stop();
+      vi.useRealTimers();
+    }
   });
 
   it("preserves a work signal received while summarisation is running", async () => {

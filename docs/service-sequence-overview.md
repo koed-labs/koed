@@ -927,10 +927,23 @@ health or another client's capture path.
    `MEMORY_CODEX_TRANSCRIPT_ROOTS` replaces it. Claude and Pi use their own
    provider-specific source roots. Notifications only reduce latency: missed
    notifications still converge through rescans.
-2. The first successful bounded full discovery cycle establishes activation.
-   The supervised Local AI Runtime freezes at most the newest 50 Conversations
-   whose latest activity is within the inclusive previous 30 days, then works
-   their selected pre-frontier ranges chronologically. The watcher and
+2. Desktop onboarding records `historyPending` with each new connection in
+   `state/ai-client-connections.json`. Live Capture can start immediately.
+   Repair, restarting services and reopening setup preserve the hold. Existing
+   connections continue under their current permissions.
+   After the connection results, the User confirms the shared history range
+   before choosing a Memory Model. Desktop verifies the running settings and
+   runtime generation, then clears the pending flags under the connection lock.
+   This preserves each live Capture boundary and any Antigravity refusal.
+   The Local AI Runtime checks connections every ten seconds. It picks up
+   confirmation even when the range stayed the same and services kept running.
+   With **New conversations only**, live watchers continue without automatic
+   Historical Import. Otherwise the following steps apply.
+   The first successful bounded full discovery cycle establishes activation.
+   The Local AI Runtime anchors each connected client’s lookback at discovery,
+   freezes source frontiers and processes recent activity windows first. Each
+   page admits up to 50 Conversations. Raw catch-up advances to the next page
+   while earlier sources await downstream completion. The watcher and
    provider-neutral coordinator race safely through one artifact registration:
    journal start zero and one immutable complete-record live frontier. A file
    created after activation registers frontier zero and is live from its first

@@ -816,6 +816,16 @@ export const routeIdentityContracts = [
     localEdgeDeploymentModes
   ),
   route(
+    "POST",
+    "/v1/historical-import-sources/settle-excluded",
+    "session_or_api_token",
+    "capture",
+    "Settle owner-scoped historical sources excluded from the lookback range.",
+    "none",
+    "implemented",
+    localEdgeDeploymentModes
+  ),
+  route(
     "PATCH",
     "/v1/historical-import-sources/{sourceId}",
     "session_or_api_token",

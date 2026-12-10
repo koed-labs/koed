@@ -1220,6 +1220,19 @@ const createFakeRepository = () => {
     };
   };
 
+  const getHistoricalImportRun = async (actor: ActorContext, runId: string) => {
+    const run = historicalImportRuns.get(runId);
+    if (!run || run.ownerUserId !== actor.userId) {
+      return null;
+    }
+    return {
+      ...run,
+      sources: [...historicalImportSources.values()]
+        .filter((source) => source.runId === run.id)
+        .map(currentHistoricalSource)
+    };
+  };
+
   const repository = {
     listPersonalProjectRules: async () => [],
     listPersonalProjectMembershipReasons: async () => [],
@@ -3341,18 +3354,54 @@ const createFakeRepository = () => {
         .filter((run) => run.ownerUserId === actor.userId)
         .slice(0, input.limit ?? 20);
     },
-    async getHistoricalImportRun(actor, runId) {
-      const run = historicalImportRuns.get(runId);
-      if (!run || run.ownerUserId !== actor.userId) {
-        return null;
-      }
-      return {
-        ...run,
-        sources: [...historicalImportSources.values()]
-          .filter((source) => source.runId === run.id)
-          .map(currentHistoricalSource)
-      };
+    async getHistoricalImportRecordedProgress(actor, runId) {
+      const detail = await getHistoricalImportRun(actor, runId);
+      return (
+        detail?.sources.map(
+          ({
+            id,
+            artifactId,
+            aiClient,
+            sourceSessionId,
+            state,
+            rawIngestedRecordCount,
+            embeddedEventCount,
+            embeddingEligibleEventCount,
+            semanticReady,
+            lcmComplete
+          }) => ({
+            id,
+            artifactId,
+            aiClient,
+            sourceSessionId,
+            sourceComponentId:
+              conversationSourceArtifacts.get(artifactId)?.sourceComponentId ??
+              "main",
+            state,
+            rawIngestedRecordCount,
+            embeddedEventCount,
+            embeddingEligibleEventCount,
+            semanticReady,
+            lcmComplete
+          })
+        ) ?? null
+      );
     },
+    async settleExcludedHistoricalSources(actor, { aiClient, candidateIds }) {
+      for (const source of historicalImportSources.values()) {
+        if (
+          source.ownerUserId === actor.userId &&
+          source.aiClient === aiClient &&
+          candidateIds.includes(source.sourceSessionId) &&
+          source.state !== "completed" &&
+          source.state !== "skipped"
+        ) {
+          source.state = "skipped";
+          source.failureReason = "historical_range_excluded";
+        }
+      }
+    },
+    getHistoricalImportRun,
     async createHistoricalImportSource(actor, input) {
       const run = historicalImportRuns.get(input.runId);
       const artifact = conversationSourceArtifacts.get(input.artifactId);
@@ -10918,6 +10967,7 @@ describe("account and access flows", () => {
     const repository = createFakeRepository();
     repository.getConversationProjectionBacklog = async () => ({
       liveProjectionRows: 3,
+      liveClients: ["codex", "claude"],
       parkedLiveProjectionRows: 7,
       historicalImportRows: 120,
       historicalImportBytes: 4_096
@@ -10931,10 +10981,13 @@ describe("account and access flows", () => {
     const app = await buildServer({
       repository,
       embeddingCapacityRepository: createFakeEmbeddingCapacityRepository(),
-      historicalImportAdmission: async () => ({
-        admitted: false,
-        reason: "live_projection_pressure"
-      })
+      historicalImportAdmission: async (sample) =>
+        sample?.liveClients?.includes("claude")
+          ? {
+              admitted: false,
+              reason: "live_projection_pressure"
+            }
+          : { admitted: true }
     });
     const owner = await app.inject({
       method: "POST",
@@ -10973,6 +11026,7 @@ describe("account and access flows", () => {
       calibration: { mode: "refined" },
       projection: {
         liveRows: 3,
+        liveClients: ["codex", "claude"],
         waitingForAgentTurnRows: 7,
         historicalRows: 120,
         historicalBytes: 4_096
@@ -14393,6 +14447,82 @@ describe("account and access flows", () => {
       bytesBase64: journalBytes.toString("base64"),
       currentSourceLength: journalLength
     };
+    const liveFirst = {
+      ...artifactPayload,
+      sourceSession: {
+        ...artifactPayload.sourceSession,
+        externalSessionId: "live-first-history",
+        idempotencyKey: "journal-session:live-first-history"
+      },
+      externalSessionId: "live-first-history",
+      journalStartOffset: journalLength,
+      journalStartLine: 1
+    };
+    const registerArtifact = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/conversation-source-artifacts",
+        headers: ownerHeaders,
+        payload
+      });
+    const liveFirstResponse = await registerArtifact(liveFirst);
+    expect(liveFirstResponse.statusCode, liveFirstResponse.body).toBe(200);
+    const liveFirstArtifact = jsonBody<{
+      artifact: { id: string; sessionId: string; sourceGenerationId: string };
+    }>(liveFirstResponse).artifact;
+    const prefixPayload = {
+      ...liveFirst,
+      sourceComponentId: "history",
+      sourceComponentRole: "auxiliary",
+      parentSourceComponentId: "main",
+      journalStartOffset: 0,
+      journalStartLine: 0
+    };
+    const wrongPrefix = await registerArtifact({
+      ...prefixPayload,
+      sourceFingerprint: "b".repeat(64)
+    });
+    expect(wrongPrefix.statusCode, wrongPrefix.body).toBe(409);
+    const prefixResponse = await registerArtifact(prefixPayload);
+    expect(prefixResponse.statusCode, prefixResponse.body).toBe(200);
+    const historicalPrefix = jsonBody<{ artifact: { id: string } }>(
+      prefixResponse
+    ).artifact;
+    expect(historicalPrefix).toMatchObject({
+      sessionId: liveFirstArtifact.sessionId,
+      sourceGenerationId: liveFirstArtifact.sourceGenerationId,
+      liveStartOffset: journalLength
+    });
+    expect(historicalPrefix.id).not.toBe(liveFirstArtifact.id);
+    const appendPrefix = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: `/v1/conversation-source-artifacts/${historicalPrefix.id}/segments`,
+        headers: ownerHeaders,
+        payload
+      });
+    const prefixAppend = await appendPrefix(segmentPayload);
+    expect(prefixAppend.statusCode, prefixAppend.body).toBe(200);
+    const overlap = await appendPrefix({
+      ...segmentPayload,
+      expectedProviderOffset: journalLength,
+      expectedProviderLine: 1,
+      sourceEndOffset: 2 * journalLength,
+      sourceEndLine: 2,
+      currentSourceLength: 2 * journalLength
+    });
+    expect(overlap.statusCode, overlap.body).toBe(409);
+    expect(overlap.json()).toMatchObject({
+      code: "historical_import_frontier_conflict"
+    });
+    const liveFirstReplay = await registerArtifact(liveFirst);
+    expect(liveFirstReplay.statusCode, liveFirstReplay.body).toBe(200);
+    expect(liveFirstReplay.json()).toMatchObject({
+      artifact: {
+        id: liveFirstArtifact.id,
+        providerCursorOffset: journalLength
+      }
+    });
     const malformedBase64 = await app.inject({
       method: "POST",
       url: `/v1/conversation-source-artifacts/${artifactId}/segments`,
@@ -14613,6 +14743,35 @@ describe("account and access flows", () => {
       })
     ]);
 
+    const recordedUrl = `/v1/historical-imports/${runId}?progress=recorded`;
+    const recorded = await app.inject({
+      method: "GET",
+      url: recordedUrl,
+      headers: ownerHeaders
+    });
+    expect(recorded.statusCode).toBe(200);
+    expect(jsonBody(recorded)).toEqual({
+      progressMode: "recorded",
+      run: {
+        id: runId,
+        sources: [
+          {
+            id: sourceId,
+            artifactId,
+            aiClient: "codex",
+            sourceSessionId: "historical-session",
+            sourceComponentId: "main",
+            state: "discovered",
+            rawIngestedRecordCount: 0,
+            embeddedEventCount: 0,
+            embeddingEligibleEventCount: 0,
+            semanticReady: false,
+            lcmComplete: true
+          }
+        ]
+      }
+    });
+
     const outsider = await app.inject({
       method: "POST",
       url: "/auth/register",
@@ -14634,6 +14793,12 @@ describe("account and access flows", () => {
     });
     expect(outsiderRead.statusCode).toBe(404);
     expect(outsiderLookup.statusCode).toBe(404);
+    const outsiderProgress = await app.inject({
+      method: "GET",
+      url: recordedUrl,
+      headers: outsiderHeaders
+    });
+    expect(outsiderProgress.statusCode).toBe(404);
 
     for (const [expectedState, state] of [
       ["discovered", "eligible"],

@@ -35,10 +35,11 @@ import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home, HomeOnboarding } from "./home/Home.js";
-import type {
-  HomeSidebarTourProject,
-  HomeSidebarTourState,
-  HomeSidebarTourStep
+import {
+  tourSteps,
+  type HomeSidebarTourProject,
+  type HomeSidebarTourState,
+  type HomeSidebarTourStep
 } from "./home/HomeSidebarTour.js";
 import {
   useHomeOnboardingHandoff,
@@ -221,18 +222,22 @@ export function V1App({
     : savedHomeTour === "pending" || savedHomeTour === "pending-replay";
   const [settingsTab, setSettingsTab] = useState<V1SettingsTab>("general");
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const [historyTarget, setHistoryTarget] =
+    useState<V1SettingsProps["historyTarget"]>(null);
   const summarySettingsOpener = useRef<HTMLButtonElement>(null);
   const [clientTarget, setClientTarget] =
     useState<V1SettingsProps["clientTarget"]>(null);
   const openSummarySettings = useCallback((opener?: HTMLButtonElement) => {
     summarySettingsOpener.current = opener ?? null;
     setClientTarget(null);
+    setHistoryTarget(null);
     setSettingsTab("summaries");
     setSettingsRevision((revision) => revision + 1);
     setSettingsOpen(true);
   }, []);
   const openAiModels = useCallback(
     (target: V1SettingsProps["clientTarget"]) => {
+      setHistoryTarget(null);
       setClientTarget(target);
       setSettingsTab("ai");
       setSettingsRevision((revision) => revision + 1);
@@ -504,16 +509,24 @@ export function V1App({
     () => window.koedDesktop?.status?.subscribe(() => statusStore.invalidate()),
     [statusStore]
   );
+  // Keep the sidebar current on every route. Lifecycle events still invalidate
+  // immediately, and services becoming ready need the faster startup check.
   useEffect(() => {
-    if (status?.api.state === "healthy") return;
-    // Lifecycle events refresh immediately. Poll at the existing Desktop
-    // cadence as services can become ready without a new supervisor epoch.
+    if (apiHealthy && !onboardingFinished) return;
+    const refresh = () => {
+      if (!apiHealthy || (!document.hidden && !busyCommand))
+        void statusStore.refresh();
+    };
     const interval = window.setInterval(
-      () => void statusStore.refresh(),
-      5_000
+      refresh,
+      !apiHealthy ? 5000 : settingsOpen ? 10000 : 15000
     );
-    return () => window.clearInterval(interval);
-  }, [statusStore, status?.api.state]);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [statusStore, apiHealthy, onboardingFinished, settingsOpen, busyCommand]);
   useEffect(() => {
     if (!personalMemoryApi || !onboardingFinished || !canReadInventory) return;
     let active = true;
@@ -1214,12 +1227,12 @@ export function V1App({
     homeTourPending && onboardingFinished && !settingsOpen;
   const tourStep =
     route.kind === "home"
-      ? homeTourStep > 9
-        ? 9
+      ? homeTourStep > tourSteps.recall
+        ? tourSteps.recall
         : homeTourStep
-      : route.kind === "recall" && homeTourStep >= 9
-        ? homeTourStep === 9
-          ? 10
+      : route.kind === "recall" && homeTourStep >= tourSteps.recall
+        ? homeTourStep === tourSteps.recall
+          ? tourSteps.recallRequests
           : homeTourStep
         : undefined;
   const homeTour: HomeSidebarTourState | undefined =
@@ -1331,7 +1344,7 @@ export function V1App({
   const showHomeTour =
     homeTour &&
     (homeTour.step === 1 ||
-      homeTour.step >= 9 ||
+      homeTour.step >= tourSteps.history ||
       (homeReady && (homeTour.step <= 4 || homeTour.step === 8))) &&
     !projectManagement.dialogOpen;
   const ingestion = "ingestion" in homeView ? homeView.ingestion : undefined;
@@ -1441,6 +1454,16 @@ export function V1App({
         }}
       >
         <NavigationShell
+          history={{
+            status,
+            onOpen: (id, opener) => {
+              setClientTarget(null);
+              setHistoryTarget({ id, opener });
+              setSettingsTab("history");
+              setSettingsRevision((revision) => revision + 1);
+              setSettingsOpen(true);
+            }
+          }}
           projects={showSidebarDrops(
             sidebarProjects,
             projectManagement.sidebarDrops
@@ -1463,7 +1486,7 @@ export function V1App({
                       }
                       projectManagement.openSettings(id, "conversations");
                     }
-                    if (step === 9 && route.kind === "recall")
+                    if (step === tourSteps.recall && route.kind === "recall")
                       setRoute({ kind: "home" });
                     setHomeTourStep(step);
                   }
@@ -1481,6 +1504,7 @@ export function V1App({
           }}
           onSettings={() => {
             setClientTarget(null);
+            setHistoryTarget(null);
             setSettingsTab("general");
             setSettingsOpen(true);
           }}
@@ -1741,6 +1765,7 @@ export function V1App({
               themeStore={themeStore}
               onClose={() => setSettingsOpen(false)}
               initialTab={settingsTab}
+              historyTarget={historyTarget}
               clientTarget={clientTarget}
               returnFocus={
                 settingsTab === "summaries"

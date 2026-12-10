@@ -1,3 +1,7 @@
+import {
+  isHistoryPreference,
+  type HistoryPreference
+} from "@koed-labs/shared/historical-ingestion-progress";
 import { resourceOverridesSchema } from "./performance-schema.js";
 import type {
   PerformancePreference,
@@ -34,6 +38,7 @@ export interface KoedServerConfig {
   hardwareAcceleration: HardwareAccelerationPreference;
   resourceProfile: ResourceProfile;
   resourceOverrides?: ResourceOverrides;
+  historicalImportLookbackDays?: HistoryPreference;
   external?: {
     databaseUrl?: string;
     redisUrl?: string;
@@ -186,6 +191,13 @@ const readConfig = (
         "server.json hardwareAcceleration"
       );
     }
+    if (
+      record.historicalImportLookbackDays !== undefined &&
+      !isHistoryPreference(record.historicalImportLookbackDays)
+    )
+      throw new Error(
+        "historicalImportLookbackDays must be none, all or a positive whole number of days"
+      );
     resourceOverridesSchema.parse(record.resourceOverrides ?? {});
     resourceProfilePreference(
       record.resourceProfile,
@@ -305,6 +317,9 @@ export const resolveKoedServerConfig = (
         "server.json hardwareAcceleration"
       ) ??
       defaultKoedServerConfig.hardwareAcceleration,
+    ...(isHistoryPreference(file.historicalImportLookbackDays)
+      ? { historicalImportLookbackDays: file.historicalImportLookbackDays }
+      : {}),
     resourceOverrides: deps.strict
       ? resourceOverridesSchema.parse(file.resourceOverrides ?? {})
       : lenientResourceOverrides(file.resourceOverrides),
@@ -409,12 +424,29 @@ export const writeCodexGlobalMemoryGuidancePreference = (
   );
 };
 
-// Patch only Desktop-owned performance fields; preserve unrelated Operator data.
-// The caller holds stopped-runtime authority while reading and replacing the file.
+// Preserve unrelated Operator data. Settings holds stopped-runtime authority.
+// The history upgrade holds the supervisor lock before services start.
 export function writePerformancePreference(
   paths: KoedServerPaths,
   preference: PerformancePreference
 ): void {
+  patchPreferences(paths, {
+    resourceProfile: preference.profile,
+    resourceOverrides: resourceOverridesSchema.parse(preference.overrides)
+  });
+}
+export function writeHistoryPreference(
+  paths: KoedServerPaths,
+  lookbackDays: HistoryPreference
+) {
+  if (!isHistoryPreference(lookbackDays))
+    throw new Error("Invalid history lookback.");
+  patchPreferences(paths, { historicalImportLookbackDays: lookbackDays });
+}
+function patchPreferences(
+  paths: KoedServerPaths,
+  patch: Partial<KoedServerConfig>
+) {
   resolveKoedServerConfig(paths, {}, { strict: true });
   const existing = existsSync(paths.serverConfigPath)
     ? (JSON.parse(readFileSync(paths.serverConfigPath, "utf8")) as Record<
@@ -424,7 +456,6 @@ export function writePerformancePreference(
     : {};
   writeServerConfigAtomically(paths, {
     ...existing,
-    resourceProfile: preference.profile,
-    resourceOverrides: resourceOverridesSchema.parse(preference.overrides)
+    ...patch
   });
 }

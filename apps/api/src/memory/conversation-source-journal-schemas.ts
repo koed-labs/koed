@@ -9,6 +9,8 @@ import {
   antigravityObservedTurnSchema,
   antigravitySourceAdapters,
   findAntigravitySourceAdapter,
+  historicalPrefixComponentId,
+  isHistoricalPrefixComponent,
   captureResumeRewriteSourceKind,
   repositoryIdentitySchema,
   personalFolderObservationSchema
@@ -99,6 +101,26 @@ export const conversationSourceArtifactSchema = z
         code: "custom",
         path: ["sourceComponentRole"],
         message: "Conversation source component relationship is invalid"
+      });
+    }
+    if (
+      isHistoricalPrefixComponent(value.sourceComponentId) &&
+      (value.sourceComponentRole !== "auxiliary" ||
+        !value.parentSourceComponentId ||
+        isHistoricalPrefixComponent(value.parentSourceComponentId) ||
+        value.sourceComponentId !==
+          historicalPrefixComponentId(value.parentSourceComponentId) ||
+        value.journalStartOffset !== 0 ||
+        value.journalStartLine !== 0 ||
+        value.liveStartOffset <= 0 ||
+        value.liveStartLine <= 0 ||
+        value.contentFraming !== "jsonl")
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["sourceComponentId"],
+        message:
+          "A historical prefix must be a bounded auxiliary JSONL component"
       });
     }
     const antigravity = findAntigravitySourceAdapter(value.sourceKind);

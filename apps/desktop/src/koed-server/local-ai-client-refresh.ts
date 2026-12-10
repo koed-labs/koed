@@ -19,15 +19,17 @@ const validPublication = (value: unknown): boolean => {
   );
 };
 
-export const refreshLocalAiRuntime = async (input: {
+type RefreshInput = {
   fetch: typeof globalThis.fetch;
   koedHome: string;
   driverId?: "codex" | "claude" | "pi" | "antigravity";
-}): Promise<{ refreshed: boolean; refreshError: string | null }> => {
+};
+
+function requestRefresh(input: RefreshInput, timeoutMs: number) {
   const registration = readLocalRuntimeRegistration(input.koedHome);
   const url = new URL("/v1/capabilities/refresh", registration.url);
   if (input.driverId) url.searchParams.set("driver", input.driverId);
-  const remote = await fetchBoundedJsonObject(
+  return fetchBoundedJsonObject(
     input.fetch,
     url,
     {
@@ -38,8 +40,48 @@ export const refreshLocalAiRuntime = async (input: {
         authorization: registration.authorization
       }
     },
-    { timeoutMs: 30_000, maxBytes: 512 * 1_024, readErrorBody: true }
+    { timeoutMs, maxBytes: 512 * 1_024, readErrorBody: true }
   );
+}
+
+function runtimeStarting(error: unknown) {
+  // Registration reads wrap filesystem errors. Node fetch also wraps socket errors.
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  if (!cause || typeof cause !== "object" || !("code" in cause)) return false;
+  return (
+    cause.code === "ENOENT" ||
+    cause.code === "ECONNREFUSED" ||
+    cause.code === "ECONNRESET"
+  );
+}
+
+async function refreshWhenReady(input: RefreshInput) {
+  // After a history change, startup status can report a running process before
+  // it publishes its loopback address. Read the current registration on each
+  // attempt. Keep the original request budget and targeted connection checks.
+  const started = Date.now();
+  for (;;) {
+    try {
+      return await requestRefresh(
+        input,
+        Math.max(1, 30_000 - (Date.now() - started))
+      );
+    } catch (error) {
+      if (
+        input.driverId ||
+        !runtimeStarting(error) ||
+        Date.now() - started >= 10_000
+      )
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
+export const refreshLocalAiRuntime = async (
+  input: RefreshInput
+): Promise<{ refreshed: boolean; refreshError: string | null }> => {
+  const remote = await refreshWhenReady(input);
   const publications = remote.payload.publications;
   if (!remote.response.ok) {
     const publications = remote.payload.publications;

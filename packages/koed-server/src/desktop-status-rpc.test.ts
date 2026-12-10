@@ -51,7 +51,7 @@ afterEach(() => {
   setup.doctorOk = true;
 });
 
-const runSetup = async (action: string) => {
+const runSetup = async (action: string, deferHistory = false) => {
   setup.home ||= mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
   const capability = {} as never;
   const environment = {
@@ -70,6 +70,7 @@ const runSetup = async (action: string) => {
     nonce: "a".repeat(64),
     requestId: "11111111-1111-4111-8111-111111111111",
     action,
+    ...(deferHistory ? { deferHistory: true } : {}),
     startup: false
   };
   expect(handler({ ...request, nonce: "foreign" })).toBe(false);
@@ -79,6 +80,16 @@ const runSetup = async (action: string) => {
 };
 
 describe("private Desktop AI Client setup", () => {
+  it("holds history when onboarding connects Antigravity, including after a repair", async () => {
+    await runSetup("setup-antigravity", true);
+    expect(
+      readAiClientConnections(setup.home)?.clients.antigravity
+    ).toMatchObject({ connected: true, historyPending: true });
+    await runSetup("repair-antigravity");
+    expect(
+      readAiClientConnections(setup.home)?.clients.antigravity?.historyPending
+    ).toBe(true);
+  });
   it("defaults both Antigravity installations to history and preserves withdrawal during repair", async () => {
     const client = "antigravity";
     const other = "antigravity-app";
@@ -133,9 +144,11 @@ describe("private Desktop AI Client setup", () => {
       readAntigravityHistoricalImportConsent(setup.home, "antigravity")
     ).not.toBeNull();
   });
-  it("allows replacing another Koed installation during repair", async () => {
-    const { send, capability, environment } =
-      await runSetup("repair-antigravity");
+  it("replaces another Koed installation during repair while onboarding holds history", async () => {
+    const { send, capability, environment } = await runSetup(
+      "repair-antigravity",
+      true
+    );
     expect(setup.antigravity).toHaveBeenLastCalledWith(
       environment,
       capability,
@@ -145,8 +158,11 @@ describe("private Desktop AI Client setup", () => {
       result: { ok: true, koedHome: setup.home }
     });
     expect(
-      isAiClientConnected(readAiClientConnections(setup.home), "antigravity")
-    ).toBe(true);
+      readAiClientConnections(setup.home)?.clients.antigravity
+    ).toMatchObject({
+      connected: true,
+      historyPending: true
+    });
   });
   it.each([true, false])(
     "connects Antigravity with packaged authority and verified consent only (ok=%s)",

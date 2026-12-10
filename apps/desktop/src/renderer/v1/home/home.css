@@ -106,8 +106,7 @@
 .v1-home-keycap:hover {
   filter: brightness(1.12);
 }
-.v1-home-keycap:focus-visible,
-.v1-home-history-chip:focus-visible {
+.v1-home-keycap:focus-visible {
   outline: 2px solid var(--v1-fg2);
   outline-offset: 5px;
 }
@@ -125,11 +124,6 @@
   font-size: 12px;
   color: var(--v1-muted);
   background: var(--v1-surface);
-}
-/* Live capture has priority over history: the same green as Connected. */
-.v1-home-history-chip[data-live] {
-  color: var(--v1-heat-2);
-  background: color-mix(in srgb, var(--v1-heat-2) 14%, transparent);
 }
 /* Keep the Connected marker distinct from the Codex keycap's green. */
 .v1-home-keycaps
@@ -437,70 +431,6 @@
   flex: none;
   width: 100%;
   margin-bottom: auto;
-}
-.v1-home-top-progress {
-  position: relative;
-  z-index: 5;
-  width: max-content;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-}
-/* A turning spinner marks the import as live and the chip as something
-   to hover for detail. */
-.v1-home-history-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px 5px 9px;
-  border: 1px solid var(--border);
-  cursor: pointer;
-}
-.v1-home-history-chip svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  animation-duration: 1.35s;
-}
-@media (prefers-reduced-motion: reduce) {
-  .v1-home-history-chip svg {
-    animation: none;
-  }
-}
-.v1-home-history-detail {
-  position: absolute;
-  inset: 100% auto auto 50%;
-  transform: translateX(-50%);
-  width: min(350px, 80vw);
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--v1-surface);
-  box-shadow: 0 8px 20px rgb(0 0 0 / 0.2);
-}
-.v1-home-history-live {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: var(--v1-heat-2);
-}
-.v1-home-history-detail ul {
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 12px;
-  color: var(--v1-muted);
-}
-/* Open downward to keep the AI Client keycaps accessible. */
-.v1-home-top-progress .v1-home-skip-help [role="tooltip"] {
-  top: calc(100% + 8px);
-  bottom: auto;
-}
-.v1-home-top-progress .v1-home-progress {
-  margin-top: 0;
-}
-/* The processed line reads above the bar. */
-.v1-home-top-progress .v1-home-progress-track {
-  order: 1;
 }
 .v1-home-caption[data-wide] {
   width: min(600px, 100%);

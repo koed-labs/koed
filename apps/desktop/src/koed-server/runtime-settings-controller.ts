@@ -1,38 +1,43 @@
 import { randomUUID } from "node:crypto";
 import {
-  isPerformanceChoiceRejection,
-  type DesktopPerformanceState,
-  type PerformanceChoice,
-  type PerformanceSnapshot
+  isSettingsChoiceRejection,
+  type RuntimeSettingsSnapshot,
+  type DesktopSettingsState
 } from "@koed-labs/server";
 import type { createOperationReceipt } from "./operation-receipt.js";
 
 // Main owns the operation, including when Settings closes or its renderer reloads.
-export function createPerformanceController(deps: {
-  inspect: () => Promise<PerformanceSnapshot>;
-  save: (choice: PerformanceChoice) => Promise<PerformanceSnapshot>;
-  exclusive: <T>(action: () => Promise<T>) => Promise<T>;
-  observe: () => { state: string; epoch: string };
-  explicitStopGeneration: () => number;
-  assertAvailable: () => void;
-  stop: () => Promise<void>;
-  start: () => Promise<void>;
-  receipt?: ReturnType<typeof createOperationReceipt>;
-}) {
-  let snapshot: PerformanceSnapshot | null = null;
+export function createRuntimeSettingsController<
+  S extends RuntimeSettingsSnapshot,
+  C extends { expectedRevision: string; expectedRuntimeEpoch?: string }
+>(
+  section: "Performance" | "History",
+  deps: {
+    inspect: () => Promise<S>;
+    save: (choice: C) => Promise<S>;
+    exclusive: <T>(action: () => Promise<T>) => Promise<T>;
+    observe: () => { state: string; epoch: string };
+    explicitStopGeneration: () => number;
+    assertAvailable: () => void;
+    stop: () => Promise<void>;
+    start: () => Promise<void>;
+    receipt?: ReturnType<typeof createOperationReceipt>;
+  }
+) {
+  const name = section.toLowerCase();
+  let snapshot: S | null = null;
   const previous = deps.receipt?.previous;
   let sequence = previous?.sequence ?? 0;
-  let operation: DesktopPerformanceState["operation"] =
+  let operation: DesktopSettingsState<S>["operation"] =
     previous?.state === "running" || previous?.state === "interrupted"
       ? {
           id: previous.id,
           state: "interrupted",
-          message:
-            "The previous performance change was interrupted. Check the saved settings and service status before trying again."
+          message: `The previous ${name} change was interrupted. Check the saved settings and service status before trying again.`
         }
       : null;
   let pending: Promise<void> | null = null;
-  const state = (): DesktopPerformanceState => ({
+  const state = (): DesktopSettingsState<S> => ({
     snapshot,
     operation: operation && { ...operation }
   });
@@ -63,9 +68,8 @@ export function createPerformanceController(deps: {
         });
       return state();
     },
-    apply: async (choice: PerformanceChoice) => {
-      if (running())
-        throw new Error("A performance change is already running.");
+    apply: async (choice: C) => {
+      if (running()) throw new Error(`A ${name} change is already running.`);
       deps.assertAvailable();
       const observed = deps.observe();
       const stopGeneration = deps.explicitStopGeneration();
@@ -73,13 +77,13 @@ export function createPerformanceController(deps: {
       const assertAuthorized = () => {
         if (!authorized())
           throw new Error(
-            "Performance change interrupted by a stop request. Services were left stopped."
+            `${section} change interrupted by a stop request. Services were left stopped.`
           );
       };
       operation = {
         id: randomUUID(),
         state: "running",
-        message: "Checking performance settings…"
+        message: `Checking ${name} settings…`
       };
       sequence += 1;
       try {
@@ -101,14 +105,16 @@ export function createPerformanceController(deps: {
               throw new Error(snapshot.readOnlyReason);
             if (snapshot.revision !== choice.expectedRevision)
               throw new Error(
-                "Performance settings changed. Discard your draft and try again."
+                `${section} settings changed. Discard your draft and try again.`
               );
             if (
+              (choice.expectedRuntimeEpoch !== undefined &&
+                choice.expectedRuntimeEpoch !== observed.epoch) ||
               snapshot.runtimeEpoch !== observed.epoch ||
               !["running", "stopped"].includes(snapshot.runtimeState)
             )
               throw new Error(
-                "Service status changed. Check again before applying performance settings."
+                `Service status changed. Check again before applying ${name} settings.`
               );
             if (observed.state === "running") {
               update("Stopping local services…");
@@ -116,11 +122,11 @@ export function createPerformanceController(deps: {
               stopped = true;
               if (deps.observe().state !== "stopped")
                 throw new Error(
-                  "Local services did not stop. Performance settings were not saved."
+                  `Local services did not stop. ${section} settings were not saved.`
                 );
             }
             assertAuthorized();
-            update("Saving performance settings…");
+            update(`Saving ${name} settings…`);
             attemptedSave = true;
             snapshot = await deps.save(choice);
             saved = true;
@@ -133,8 +139,8 @@ export function createPerformanceController(deps: {
             snapshot = await deps.inspect();
             update(
               stopped
-                ? "Performance settings applied."
-                : "Performance settings saved. They will apply when local services start.",
+                ? `${section} settings applied.`
+                : `${section} settings saved. They will apply when local services start.`,
               "complete"
             );
           } catch (error) {
@@ -144,7 +150,7 @@ export function createPerformanceController(deps: {
             if (
               stopped &&
               !saved &&
-              (!attemptedSave || isPerformanceChoiceRejection(error)) &&
+              (!attemptedSave || isSettingsChoiceRejection(error)) &&
               authorized() &&
               deps.observe().state === "stopped"
             ) {
@@ -162,11 +168,11 @@ export function createPerformanceController(deps: {
             const message =
               error instanceof Error
                 ? error.message
-                : "Performance settings could not be applied.";
+                : `${section} settings could not be applied.`;
             // Restart failures already say the settings were saved.
             const savedPrefix =
-              saved && !message.startsWith("Performance settings were saved")
-                ? "Performance settings were saved. "
+              saved && !message.startsWith(`${section} settings were saved`)
+                ? `${section} settings were saved. `
                 : "";
             update(
               `${savedPrefix}${message}`,
@@ -182,7 +188,7 @@ export function createPerformanceController(deps: {
             message:
               error instanceof Error
                 ? error.message
-                : "Performance change failed."
+                : `${section} change failed.`
           };
         })
         .finally(() => {

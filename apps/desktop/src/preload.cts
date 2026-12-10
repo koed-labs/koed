@@ -1,5 +1,6 @@
 import { createAccountPreloadApi } from "./ipc/account-preload.js";
 import { createDesktopKinPreloadApi } from "./ipc/desktop-kin-preload.js";
+import { historyChannel } from "./ipc/history-channel.js";
 import { performanceChannel } from "./ipc/performance-channel.js";
 import {
   presentationPreferencesGetChannel,
@@ -128,6 +129,13 @@ contextBridge.exposeInMainWorld("koedDesktop", {
   presentationPreferences: Object.freeze<PresentationPreferencesApi>({
     get: () => ipcRenderer.invoke(presentationPreferencesGetChannel),
     set: (value) => ipcRenderer.invoke(presentationPreferencesSetChannel, value)
+  }),
+  history: Object.freeze({
+    confirm: (choice: import("./ipc/history-channel.js").HistoryConfirmation) =>
+      ipcRenderer.invoke(historyChannel, { operation: "confirm", choice }),
+    inspect: () => ipcRenderer.invoke(historyChannel, { operation: "inspect" }),
+    apply: (choice: import("@koed-labs/server").HistoryChoice) =>
+      ipcRenderer.invoke(historyChannel, { operation: "apply", choice })
   }),
   performance: Object.freeze({
     inspect: () =>

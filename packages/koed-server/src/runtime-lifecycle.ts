@@ -2,6 +2,8 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RuntimeOwner } from "./component-contract.js";
 import type { KoedServerPaths } from "./paths.js";
+import { isHistoryPreference } from "@koed-labs/shared/historical-ingestion-progress";
+import type { KoedServerRuntimeState } from "./types.js";
 import { isProcessRunning as defaultIsProcessRunning } from "./process-liveness.js";
 import { isRuntimeGenerationState } from "./runtime-state.js";
 import {
@@ -19,6 +21,7 @@ export interface RuntimeLifecycleObservation {
   // Packaged generation pin or source owner bound to the live supervisor lock.
   owner?: RuntimeOwner | null;
   generationId?: string;
+  historyPolicy?: KoedServerRuntimeState["historyPolicy"];
 }
 
 export interface RuntimeLifecycleDependencies {
@@ -87,7 +90,7 @@ export function observeRuntimeLifecycle(
       ? pin
       : null;
   const runtime = readJson(paths.runtimeStatePath) as
-    | { pid?: unknown }
+    | Partial<KoedServerRuntimeState>
     | undefined;
   // A malformed or foreign generation record must not fall back to source
   // authority. Source ownership is valid only for the identified live process.
@@ -95,6 +98,7 @@ export function observeRuntimeLifecycle(
     pinned?.owner ??
     (!lstatSync(pinPath, { throwIfNoEntry: false }) ? lock.sourceOwner : null);
   const running = !!owner && runtime?.pid === lock.pid;
+  const historyPolicy = running ? runtime?.historyPolicy : undefined;
   return {
     state: running ? "running" : "starting",
     epoch,
@@ -102,6 +106,13 @@ export function observeRuntimeLifecycle(
     pid: lock.pid,
     processIdentity: identity,
     owner: owner ? { ...owner } : null,
+    ...(historyPolicy === null ||
+    (historyPolicy &&
+      typeof historyPolicy.enabled === "boolean" &&
+      (historyPolicy.lookbackDays === null ||
+        isHistoryPreference(historyPolicy.lookbackDays)))
+      ? { historyPolicy }
+      : {}),
     ...(pinned ? { generationId: pinned.generationId } : {})
   };
 }

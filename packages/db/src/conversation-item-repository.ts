@@ -639,7 +639,8 @@ const canonicalConversationKind = (
   ) {
     const nativeType = stringField(itemPayload(item), "type");
     if (
-      (item.sourceAdapterVersion === "codex-transcript-v1" &&
+      ((item.sourceAdapterVersion === "codex-transcript-v1" ||
+        item.sourceAdapterVersion === "codex-transcript-v2") &&
         item.sourceEventType === "item_completed" &&
         nativeType === "SubAgentActivity") ||
       (item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&

@@ -13,10 +13,6 @@ import {
   type RefObject
 } from "react";
 import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
-} from "@koed-labs/shared/historical-ingestion-progress";
-import {
   Badge,
   Button,
   Spinner,
@@ -56,7 +52,6 @@ import {
   MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
-  type HomeIngestionClient,
   type HomeProblem,
   type HomeProjectEntry,
   type HomeView
@@ -844,36 +839,6 @@ function historyIndexingLine(
   const count = total === null ? `${indexed}` : `${indexed} of ${total}`;
   return `${count} indexed${pendingSummaries ? ` · ${pendingSummaries} awaiting summaries` : ""}`;
 }
-
-const ingestionLine = (client: HomeIngestionClient) => {
-  const finished = client.completed + client.skipped;
-  const of =
-    client.selected === null
-      ? `${finished}`
-      : `${finished} of ${client.selected}`;
-  switch (client.lifecycle) {
-    case "running":
-      if (client.indexing)
-        return historyIndexingLine(client.indexing, client.selected);
-      // Nothing read and no selection yet: still finding conversations.
-      return finished === 0 && client.selected === null
-        ? "Starting"
-        : `${of} finished`;
-    case "completed":
-      return "Done";
-    case "waiting":
-      return `Waiting · ${of} finished`;
-    // A failed pass retries on its own; it is not something to act on here.
-    case "failed":
-      return client.stuck
-        ? `Stuck · ${of} finished`
-        : `Retrying · ${of} finished`;
-    case "cancelled":
-      return `Stopped · ${of} finished`;
-    default:
-      return `Waiting · ${of} finished`;
-  }
-};
 
 // Every Home state shares one stage; without Projects the Koed Kin stands
 // alone in the spotlight above the caption.
@@ -1943,19 +1908,13 @@ function useConversationCoins(
   );
 }
 
-function IngestionProgress({
-  ingestion,
-  compact = false
-}: {
-  ingestion: HomeIngestion;
-  // Above the AI Clients on the Projects stage: the bar and the processed
-  // line only.
-  compact?: boolean;
-}) {
+function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const [showSkipped, setShowSkipped] = useState(false);
   const total = ingestion.selected;
-  // Finished already counts completed and skipped Conversations; only the
-  // skipped part is called out, since it needs explaining.
+  const partial = ingestion.clients.reduce(
+    (sum, client) => sum + (client.partial ?? 0),
+    0
+  );
   const skipped = ingestion.clients.reduce(
     (sum, client) => sum + client.skipped,
     0
@@ -1968,7 +1927,7 @@ function IngestionProgress({
   const eligible = activity.reduce((sum, item) => sum + item.eligible, 0);
   const { indexing } = ingestion;
   const progressCount = indexing
-    ? indexing.indexed + skipped
+    ? indexing.indexed + partial + skipped
     : ingestion.finished;
   const progressLabel = indexing
     ? historyIndexingLine(indexing, total)
@@ -1981,7 +1940,7 @@ function IngestionProgress({
       : null;
   return (
     <div className="v1-home-progress">
-      {!compact && activity.length > 0 && (
+      {activity.length > 0 && (
         <>
           <span className="v1-home-progress-label">
             Reading history · {recordsRead.toLocaleString()} records read
@@ -2008,6 +1967,7 @@ function IngestionProgress({
       </div>
       <span className="v1-home-progress-label">
         {progressLabel}
+        {partial > 0 && ` · ${partial} partially imported`}
         {skipped > 0 ? (
           <>
             {" "}
@@ -2046,107 +2006,6 @@ function IngestionProgress({
           </>
         ) : null}
       </span>
-    </div>
-  );
-}
-
-// Live priority starts and stops with each burst of new conversation, so the
-// pill keeps the live state briefly instead of flickering between labels.
-export const LIVE_PRIORITY_HOLD_MS = 10_000;
-
-function useHeldLivePriority(livePriority: boolean): boolean {
-  const [held, setHeld] = useState(livePriority);
-  useEffect(() => {
-    if (livePriority) {
-      setHeld(true);
-      return;
-    }
-    const timer = window.setTimeout(
-      () => setHeld(false),
-      LIVE_PRIORITY_HOLD_MS
-    );
-    return () => window.clearTimeout(timer);
-  }, [livePriority]);
-  return livePriority || held;
-}
-
-function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
-  const live = useHeldLivePriority(ingestion.livePriority);
-  const id = useId();
-  const chip = useRef<HTMLButtonElement>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const open = hovered || focused || pinned;
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (root.current?.contains(document.activeElement)) chip.current?.focus();
-      setHovered(false);
-      setFocused(false);
-      setPinned(false);
-    };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [open]);
-  return (
-    <div
-      ref={root}
-      className="v1-home-top-progress"
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") setHovered(true);
-      }}
-      onPointerLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget))
-          setFocused(false);
-      }}
-    >
-      <button
-        ref={chip}
-        type="button"
-        className="v1-home-pill v1-home-history-chip"
-        data-live={live || undefined}
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => {
-          setPinned(!pinned);
-          if (pinned) {
-            setHovered(false);
-            setFocused(false);
-          }
-        }}
-      >
-        <Spinner aria-hidden="true" role={undefined} strokeWidth={2.25} />
-        {live
-          ? "Capturing live"
-          : historySummariesPending(ingestion)
-            ? "Summaries pending"
-            : "Importing history"}
-      </button>
-      <div id={id} className="v1-home-history-detail" hidden={!open}>
-        {open && (
-          <>
-            <IngestionProgress ingestion={ingestion} compact />
-            {live && (
-              <p className="v1-home-history-live">
-                New conversations are captured first. History continues when
-                they are saved.
-              </p>
-            )}
-            <ul>
-              {ingestion.clients.map((client) => (
-                <li key={client.id}>
-                  {client.name} · {ingestionLine(client)}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </div>
     </div>
   );
 }
@@ -2352,17 +2211,6 @@ function HomeContent({
           onOpen: onOpenConversation
         }
       : undefined;
-  useEffect(() => {
-    const refreshVisible = () => {
-      if (!document.hidden) void statusStore.refresh();
-    };
-    const timer = window.setInterval(refreshVisible, 15_000);
-    document.addEventListener("visibilitychange", refreshVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
-  }, [statusStore]);
   const conversationCoins = useConversationCoins(
     conversations,
     conversationScope
@@ -2393,7 +2241,7 @@ function HomeContent({
           {ingestion ? (
             <div
               className="v1-home-startup-progress"
-              title={`Up to ${AUTOMATIC_HISTORICAL_CONVERSATION_CAP} conversations per AI Client from the last ${AUTOMATIC_HISTORICAL_WINDOW_DAYS} days.`}
+              title="Historical Conversations are imported newest first."
             >
               <IngestionProgress ingestion={ingestion} />
             </div>
@@ -2466,15 +2314,12 @@ function HomeContent({
         <SoloStage
           agent={agent}
           keycaps={
-            <>
-              <Keycaps
-                clients={clients}
-                statusStore={statusStore}
-                onProfile={onProfile}
-                onOpen={onOpenAiClient}
-              />
-              {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
-            </>
+            <Keycaps
+              clients={clients}
+              statusStore={statusStore}
+              onProfile={onProfile}
+              onOpen={onOpenAiClient}
+            />
           }
           expression="neutral"
           label="No Projects yet"
@@ -2518,15 +2363,12 @@ function HomeContent({
       <ProjectsStage
         floorCoins={floorCoins}
         keycaps={
-          <>
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onProfile={onProfile}
-              onOpen={onOpenAiClient}
-            />
-            {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
-          </>
+          <Keycaps
+            clients={clients}
+            statusStore={statusStore}
+            onProfile={onProfile}
+            onOpen={onOpenAiClient}
+          />
         }
         entries={entries}
         onOpenProject={onOpenProject}

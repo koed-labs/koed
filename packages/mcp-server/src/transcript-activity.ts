@@ -1,5 +1,61 @@
+import { createReadStream } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { CONVERSATION_SOURCE_REPLICATION_MAX_SEGMENT_BYTES } from "@koed-labs/shared";
+
+export async function* readCompleteTranscriptRecords(
+  transcriptPath: string,
+  completeBoundary: number
+): AsyncGenerator<Buffer> {
+  if (completeBoundary === 0) return;
+  const input = createReadStream(transcriptPath, { end: completeBoundary - 1 });
+  let previousChunks: Buffer[] = [];
+  for await (const data of input) {
+    const chunk = data as Buffer;
+    let start = 0;
+    for (
+      let newline = chunk.indexOf(0x0a);
+      newline !== -1;
+      newline = chunk.indexOf(0x0a, start)
+    ) {
+      const suffix = chunk.subarray(start, newline + 1);
+      yield previousChunks.length > 0
+        ? Buffer.concat([...previousChunks, suffix])
+        : suffix;
+      previousChunks = [];
+      start = newline + 1;
+    }
+    if (start < chunk.length) previousChunks.push(chunk.subarray(start));
+  }
+}
+
+export async function readTranscriptPrefixAt(
+  transcriptPath: string,
+  completeBoundary: number,
+  anchorAt: string,
+  timestampForRecord: (record: unknown) => string | undefined
+) {
+  const anchor = Date.parse(anchorAt);
+  let frontierOffset = 0;
+  let frontierLine = 0;
+  let latestActivityAt: string | undefined;
+  for await (const bytes of readCompleteTranscriptRecords(
+    transcriptPath,
+    completeBoundary
+  )) {
+    let timestamp: string | undefined;
+    try {
+      timestamp = timestampForRecord(JSON.parse(bytes.toString("utf8")));
+    } catch {
+      // A malformed record cannot establish when the live suffix began.
+    }
+    if (timestamp && Date.parse(timestamp) > anchor) break;
+    if (timestamp && (!latestActivityAt || timestamp > latestActivityAt))
+      latestActivityAt = timestamp;
+    frontierOffset += bytes.length;
+    frontierLine++;
+  }
+  return { frontierOffset, frontierLine, latestActivityAt };
+}
 
 export const readLastTranscriptTimestamp = async (
   transcriptPath: string,

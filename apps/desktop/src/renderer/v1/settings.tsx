@@ -1,3 +1,4 @@
+import { HistorySettings } from "./HistorySettings.js";
 import { PerformanceSettings } from "./PerformanceSettings.js";
 import { GraphicsSettings } from "./GraphicsSettings.js";
 import { usePresentationPreferences } from "./use-presentation-preferences.js";
@@ -59,6 +60,7 @@ export type V1SettingsProps = {
   onClose: () => void;
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
+  historyTarget?: { id?: string; opener: HTMLElement } | null;
   clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
   returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
@@ -77,6 +79,7 @@ export function V1Settings({
   initialTab = "general",
   initialPage,
   clientTarget,
+  historyTarget,
   returnFocus,
   cliInstall = window.koedDesktop?.cliInstall,
   onRestartOnboarding,
@@ -238,7 +241,9 @@ export function V1Settings({
         className="v1-settings-popup v1-app v1-project-ui"
         showCloseButton={false}
         initialFocus={() => aiClientRow.current ?? activeTab.current}
-        finalFocus={() => clientTarget?.opener ?? returnFocus ?? opener}
+        finalFocus={() =>
+          historyTarget?.opener ?? clientTarget?.opener ?? returnFocus ?? opener
+        }
       >
         <DialogTitle className="sr-only">Desktop Settings</DialogTitle>
         <nav className="settings-nav" aria-label="Settings sections">
@@ -313,6 +318,14 @@ export function V1Settings({
           aria-labelledby={"v1-settings-tab-" + tab}
         >
           {!page && <PageHeading page={tab} />}
+          {tab === "history" && (
+            <HistorySettings
+              initialClient={historyTarget?.id}
+              statusStore={statusStore}
+              status={snapshot}
+              disabled={serviceControlsDisabled}
+            />
+          )}
           {tab === "general" &&
             (!page ? (
               <>
