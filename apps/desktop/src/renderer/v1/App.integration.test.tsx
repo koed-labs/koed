@@ -1252,7 +1252,7 @@ describe("V1App launch integration", () => {
     return render;
   };
 
-  it("opens the client needing attention via Show more and restores sidebar focus", async () => {
+  it("opens History settings on a visible client via Show more and restores sidebar focus", async () => {
     const progress = {
       lifecycle: "running" as const,
       selected: 10,
@@ -1276,11 +1276,20 @@ describe("V1App launch integration", () => {
       );
     const trigger = container!.querySelector(".history-trigger");
     await click(".history-trigger");
+    expect(
+      document.querySelector(".sidebar-history-popup")?.textContent
+    ).not.toContain("Claude Code");
     await click(".sidebar-history-popup .history-more");
     expect(
       document.querySelector(".inspection")?.getAttribute("aria-label")
-    ).toBe("Claude Code import status");
+    ).toBe("Codex import status");
     expect(document.querySelector(".sidebar-history-popup")).toBeNull();
+    const claude = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '.history-card [role="group"] button'
+      )
+    ].find((button) => button.textContent?.includes("Claude Code"));
+    expect(claude?.textContent).toContain("Import failed");
     await click('button[aria-label="Close settings"]');
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
