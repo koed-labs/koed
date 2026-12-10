@@ -17,6 +17,9 @@ import type {
   EffectiveCapturePolicy,
   HistoricalImportBatchWriteInput,
   HistoricalImportBatchWriteResult,
+  HistoricalImportProgressResult,
+  HistoricalImportProgressScope,
+  HistoricalImportRecordedProgress,
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
   HistoricalImportSourceIdentity,
@@ -32,6 +35,10 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     input?: { limit?: number }
   ): Promise<HistoricalImportRunRecord[]>;
+  getHistoricalImportRecordedProgress(
+    actor: ActorContext,
+    runId: string
+  ): Promise<HistoricalImportRecordedProgress[] | null>;
   getHistoricalImportRun(
     actor: ActorContext,
     runId: string
@@ -60,6 +67,9 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     identity: HistoricalImportSourceIdentity
   ): Promise<HistoricalImportSourceRecord | null>;
+  reconcileHistoricalImportProgress(
+    input: HistoricalImportProgressScope
+  ): Promise<HistoricalImportProgressResult>;
   listHistoricalImportSourcesNeedingLcmFinalization(): Promise<
     Array<{ sourceId: string; ownerUserId: string; sessionId: string }>
   >;
@@ -937,11 +947,11 @@ const refreshSourceProgress = async (
     lcm_complete: boolean;
     lcm_pending: boolean;
   }>(
-    `with progress as (
+    `with progress as materialized (
        select progress.* ${SOURCE_SCOPE_JOINS}
        ${sourceProgressJoin(embedding)}
        where source.id = $2 and source.owner_user_id = $1
-     )
+     ), updated as (
      update historical_import_sources source set
        projected_record_count = progress.projected_count,
        embedding_eligible_event_count = progress.embedding_eligible_count,
@@ -955,11 +965,37 @@ const refreshSourceProgress = async (
        lcm_eligible_event_count = progress.lcm_eligible_count,
        lcm_completed_event_count = progress.lcm_completed_count
      from progress where source.id = progress.id
-     returning source.state = 'importing' as importing,
+       and ROW(
+         source.projected_record_count,
+         source.embedding_eligible_event_count,
+         source.embedded_event_count,
+         source.embedding_eligible_estimated_token_count,
+         source.embedded_measured_token_count,
+         source.pending_embedding_estimated_token_count,
+         source.oldest_embedded_source_time,
+         source.newest_embedded_source_time,
+         source.lcm_eligible_event_count,
+         source.lcm_completed_event_count
+       ) is distinct from ROW(
+         progress.projected_count,
+         progress.embedding_eligible_count,
+         progress.embedded_count,
+         progress.embedding_eligible_tokens,
+         progress.embedded_tokens,
+         progress.pending_embedding_estimated_tokens,
+         progress.oldest_embedded_source_time,
+         progress.newest_embedded_source_time,
+         progress.lcm_eligible_count,
+         progress.lcm_completed_count
+       )
+     returning source.id
+     )
+     select source.state = 'importing' as importing,
        progress.projection_complete as projected,
        progress.embedded_count = progress.embedding_eligible_count as fully_embedded,
        progress.lcm_completed_count = progress.lcm_eligible_count as lcm_complete,
-       progress.lcm_completed_count < progress.lcm_eligible_count as lcm_pending`,
+       progress.lcm_completed_count < progress.lcm_eligible_count as lcm_pending
+     from progress join historical_import_sources source on source.id = progress.id`,
     [ownerUserId, sourceId, ...progressEmbeddingParameters(embedding)]
   );
   return result.rows[0];
@@ -1270,6 +1306,36 @@ const transitionRunRecord = (
   });
 };
 
+const updateSourceState = async (
+  client: pg.PoolClient,
+  actor: ActorContext,
+  input: TransitionHistoricalImportSourceInput
+) => {
+  const result = await client.query<{ id: string; run_id: string }>(
+    `update historical_import_sources set
+         state = $4::historical_import_state,
+         failure_reason = $5,
+         next_retry_at = $6,
+         retry_count = retry_count +
+           case when state = 'failed' and $4 = 'queued' then 1 else 0 end,
+         ${transitionTimestampSql},
+         updated_at = now()
+       where owner_user_id = $1 and id = $2 and state = $3
+       returning id, run_id`,
+    [
+      actor.userId,
+      input.sourceId,
+      input.expectedState,
+      input.state,
+      input.failureReason ?? null,
+      input.nextRetryAt ?? null
+    ]
+  );
+  const row = result.rows[0];
+  if (row) await refreshRunCounters(client, actor.userId, row.run_id);
+  return row ?? null;
+};
+
 const transitionSourceRecord = (
   pool: pg.Pool,
   actor: ActorContext,
@@ -1294,29 +1360,8 @@ const transitionSourceRecord = (
     ) {
       return null;
     }
-    const result = await client.query<{ id: string; run_id: string }>(
-      `update historical_import_sources set
-         state = $4::historical_import_state,
-         failure_reason = $5,
-         next_retry_at = $6,
-         retry_count = retry_count +
-           case when state = 'failed' and $4 = 'queued' then 1 else 0 end,
-         ${transitionTimestampSql},
-         updated_at = now()
-       where owner_user_id = $1 and id = $2 and state = $3
-       returning id, run_id`,
-      [
-        actor.userId,
-        input.sourceId,
-        input.expectedState,
-        input.state,
-        input.failureReason ?? null,
-        input.nextRetryAt ?? null
-      ]
-    );
-    const row = result.rows[0];
+    const row = await updateSourceState(client, actor, input);
     if (!row) return null;
-    await refreshRunCounters(client, actor.userId, row.run_id);
     return sourceQuery(client, actor.userId, "source.id = $2", [row.id]);
   });
 };
@@ -1427,6 +1472,11 @@ const ingestBatchRecord = (
         range.sourceEventTo
       ]
     );
+    if (source.sessionId) {
+      await wakeHistoricalImportForSessionProgress(client, actor.userId, {
+        sessionId: source.sessionId
+      });
+    }
     await refreshRunCounters(client, actor.userId, source.runId);
     const updated = await sourceQuery(client, actor.userId, "source.id = $2", [
       source.id
@@ -1444,9 +1494,8 @@ export const wakeHistoricalImportForSessionProgress = async (
 ): Promise<void> => {
   // Send only a wakeup, and only after the caller's transaction commits.
   await client.query(
-    `select pg_notify('koed_projection_work', 'historical_import_progress')
-      where exists (
-        select 1 from conversation_source_artifacts artifact
+    `select pg_notify('koed_projection_work', 'history-session:' || artifact.session_id::text)
+      from conversation_source_artifacts artifact
         join historical_import_sources source
           on source.artifact_id = artifact.id
          and source.owner_user_id = artifact.owner_user_id
@@ -1456,7 +1505,7 @@ export const wakeHistoricalImportForSessionProgress = async (
             where event.id = $3::uuid and event.owner_user_id = $1
           ))
           and source.state = 'importing'
-      )`,
+        limit 1`,
     [
       ownerUserId,
       "sessionId" in source ? source.sessionId : null,
@@ -1563,6 +1612,114 @@ const reconcileHistoricalImportCompletion = async (
   return { sourcesCompleted, runsCompleted };
 };
 
+const recoveryPageSize = 16;
+
+const reconcileHistoricalImportProgress = async (
+  pool: pg.Pool,
+  input: HistoricalImportProgressScope
+): Promise<HistoricalImportProgressResult> => {
+  type Candidate = { id: string; owner_user_id: string; session_id: string };
+  const recovery =
+    input.recoveryAfterSourceId === undefined
+      ? []
+      : (
+          await pool.query<Candidate>(
+            `select source.id, source.owner_user_id, artifact.session_id
+       from historical_import_sources source
+       join conversation_source_artifacts artifact on artifact.id = source.artifact_id
+       where source.state = 'importing'
+         and ($1::uuid is null or source.id > $1)
+       order by source.id
+       limit $2`,
+            [input.recoveryAfterSourceId, recoveryPageSize + 1]
+          )
+        ).rows;
+  const touched =
+    input.sessionIds.length === 0
+      ? []
+      : (
+          await pool.query<Candidate>(
+            `select source.id, source.owner_user_id, artifact.session_id
+       from conversation_source_artifacts artifact
+       join historical_import_sources source on source.artifact_id = artifact.id
+         and source.owner_user_id = artifact.owner_user_id
+       where artifact.session_id = any($1::uuid[]) and source.state = 'importing'
+       order by source.id`,
+            [input.sessionIds]
+          )
+        ).rows;
+  const candidates = new Map(
+    [...recovery.slice(0, recoveryPageSize), ...touched].map((row) => [
+      row.id,
+      row
+    ])
+  );
+  let sourcesCompleted = 0;
+  const finalizations: HistoricalImportProgressResult["finalizations"] = [];
+  for (const source of candidates.values()) {
+    const actor = { userId: source.owner_user_id };
+    const outcome = await withTransaction(pool, async (client) => {
+      await lockImportOwner(client, actor.userId);
+      const progress = await refreshSourceProgress(
+        client,
+        actor.userId,
+        source.id
+      );
+      if (
+        !progress?.importing ||
+        !progress.projected ||
+        !progress.fully_embedded
+      )
+        return;
+      if (progress.lcm_pending) return "finalize";
+      const completed = await updateSourceState(client, actor, {
+        sourceId: source.id,
+        expectedState: "importing",
+        state: "completed"
+      });
+      return completed ? "completed" : undefined;
+    });
+    if (outcome === "completed") sourcesCompleted++;
+    if (outcome === "finalize")
+      finalizations.push({
+        sourceId: source.id,
+        ownerUserId: actor.userId,
+        sessionId: source.session_id
+      });
+  }
+  let runsCompleted = 0;
+  if (sourcesCompleted > 0 || input.recoveryAfterSourceId !== undefined) {
+    const runs = await pool.query<{ id: string; owner_user_id: string }>(
+      `select id, owner_user_id
+       from historical_import_runs
+       where state = 'importing' and failed_source_count = 0
+         and source_count = completed_source_count + skipped_source_count
+       order by updated_at, id limit 1000`
+    );
+    for (const run of runs.rows) {
+      const completed = await transitionRunRecord(
+        pool,
+        { userId: run.owner_user_id },
+        {
+          runId: run.id,
+          expectedState: "importing",
+          state: "completed"
+        }
+      );
+      if (completed) runsCompleted++;
+    }
+  }
+  return {
+    sourcesCompleted,
+    runsCompleted,
+    finalizations,
+    nextRecoverySourceId:
+      recovery.length > recoveryPageSize
+        ? recovery[recoveryPageSize - 1]!.id
+        : null
+  };
+};
+
 export const createHistoricalImportRepository = (
   pool: pg.Pool
 ): HistoricalImportRepository => ({
@@ -1577,6 +1734,28 @@ export const createHistoricalImportRepository = (
       [actor.userId, limit]
     );
     return result.rows.map(mapRun);
+  },
+  getHistoricalImportRecordedProgress: async (actor, runId) => {
+    const result = await pool.query<
+      HistoricalImportRecordedProgress | { id: null }
+    >(
+      `select source.id, source.ai_client as "aiClient",
+              artifact.external_session_id as "sourceSessionId",
+              source.raw_ingested_record_count as "rawIngestedRecordCount",
+              source.embedded_event_count as "embeddedEventCount",
+              source.embedding_eligible_event_count as "embeddingEligibleEventCount"
+       from historical_import_runs run
+       left join historical_import_sources source
+         on source.run_id = run.id and source.owner_user_id = run.owner_user_id
+       left join conversation_source_artifacts artifact
+         on artifact.id = source.artifact_id and artifact.owner_user_id = source.owner_user_id
+       where run.owner_user_id = $1 and run.id = $2
+       order by source.discovered_at, source.id`,
+      [actor.userId, runId]
+    );
+    return result.rowCount === 0
+      ? null
+      : result.rows.filter((row) => row.id !== null);
   },
   getHistoricalImportRun: async (actor, runId) => {
     const run = await getRun(pool, actor, runId);
@@ -1610,6 +1789,8 @@ export const createHistoricalImportRepository = (
       [identity.artifactId],
       true
     ),
+  reconcileHistoricalImportProgress: (input) =>
+    reconcileHistoricalImportProgress(pool, input),
   listHistoricalImportSourcesNeedingLcmFinalization: () =>
     listSourcesNeedingLcmFinalization(pool),
   reconcileHistoricalImportCompletion: () =>

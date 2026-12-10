@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readLocalEdgeClientCredentialAuthorization,
   repositoryScopeId,
@@ -1067,6 +1067,21 @@ describe("MemoryApiClient", () => {
 });
 
 describe("LCM summary background service", () => {
+  let home: string;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "koed-test-lcm-"));
+    vi.stubEnv("KOED_HOME", home);
+    vi.stubEnv(
+      "MEMORY_LCM_SUMMARY_LOCK_PATH",
+      path.join(home, "lcm-summary.lock")
+    );
+  });
+
+  afterEach(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
   it("resolves a prompt budget above the default leaf token threshold", () => {
     expect(resolveLcmSummaryWorkerConfig({})).toMatchObject({
       model: "gpt-5.6-luna",
@@ -1230,6 +1245,41 @@ describe("LCM summary background service", () => {
     releasePending();
     expect(await firstRun).toMatchObject({ ran: true });
     service!.stop();
+  });
+
+  it("starts after the first idle wake even when more work arrives", async () => {
+    vi.useFakeTimers();
+    const claimLcmSummaries = vi.fn(async () => ({ claims: [] }));
+    const service = startLcmSummaryService(
+      {
+        listLocalMemoryAgentSettings: async () => ({ settings: [] }),
+        listAiClientInstances: async () => ({
+          instances: [],
+          capabilitySnapshots: []
+        }),
+        listPendingSessionTitles: async () => ({ sessions: [] }),
+        claimLcmSummaries
+      } as unknown as MemoryApiClient,
+      {
+        serviceConfig: resolveLcmSummaryServiceConfig({})
+      }
+    )!;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(1);
+      service.nudge("new historical work");
+      await vi.advanceTimersByTimeAsync(9_999);
+      service.nudge("more historical work");
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(2);
+      // A lost signal still recovers on the ordinary idle interval.
+      await vi.advanceTimersByTimeAsync(1_800_000);
+      expect(claimLcmSummaries).toHaveBeenCalledTimes(3);
+    } finally {
+      service.stop();
+      vi.useRealTimers();
+    }
   });
 
   it("preserves a work signal received while summarisation is running", async () => {

@@ -1004,6 +1004,7 @@ describe("provider-neutral historical batch scheduling", () => {
       startHistoricalIngestionCoordinator({
         koedHome,
         batchScheduler,
+        now: () => new Date("2026-08-16T00:00:00.000Z"),
         retryMs: 60_000,
         adapter: {
           aiClient,

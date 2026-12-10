@@ -2616,6 +2616,20 @@ describeDb("journal-backed historical import repository", () => {
     expect(observations.rows).toEqual([
       { observations: 3, items: 1, unresolved: 1 }
     ]);
+    const checkRecordedProgress = async (expectedRaw: number) => {
+      const recorded = await repo.getHistoricalImportRecordedProgress(
+        actor,
+        run.id
+      );
+      expect(recorded).toContainEqual(
+        expect.objectContaining({
+          id: source!.id,
+          sourceSessionId: fixture.externalSessionId,
+          rawIngestedRecordCount: expectedRaw
+        })
+      );
+    };
+    await checkRecordedProgress(3);
     const lcmCandidates = async () =>
       (await repo.listHistoricalImportSourcesNeedingLcmFinalization()).filter(
         (candidate) => candidate.ownerUserId === owner.id
@@ -2675,6 +2689,19 @@ describeDb("journal-backed historical import repository", () => {
     await expect(repo.reconcileHistoricalImportCompletion()).resolves.toEqual({
       sourcesCompleted: 0,
       runsCompleted: 0
+    });
+    const scoped = await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    expect(
+      scoped.finalizations.some((row) => row.sourceId === source!.id)
+    ).toBe(false);
+    expect(
+      await repo.getHistoricalImportSource(actor, source!.id)
+    ).toMatchObject({
+      state: "importing",
+      rawIngested: true,
+      projected: false
     });
     const sibling = await createJournalFixture(repo, {
       ownerId: owner.id,
@@ -2768,7 +2795,7 @@ describeDb("journal-backed historical import repository", () => {
           expect(notified).toHaveBeenCalledWith(
             expect.objectContaining({
               channel: "koed_projection_work",
-              payload: "historical_import_progress"
+              payload: `history-session:${fixture.sessionId}`
             })
           );
         });

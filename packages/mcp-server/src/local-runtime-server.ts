@@ -500,7 +500,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       ? await dependencies.watchKoedLocalWork(
           koedHome,
           "lcm-summary",
-          () => lcmSummaryService.nudge("share_bound_summary_requested"),
+          () => lcmSummaryService.nudge("local_summary_work_ready"),
           (error) => logger.warn({ err: error }, "local LCM work signal failed")
         )
       : null;

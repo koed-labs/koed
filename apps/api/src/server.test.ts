@@ -3341,6 +3341,28 @@ const createFakeRepository = () => {
         .filter((run) => run.ownerUserId === actor.userId)
         .slice(0, input.limit ?? 20);
     },
+    async getHistoricalImportRecordedProgress(actor, runId) {
+      const detail = await this.getHistoricalImportRun(actor, runId);
+      return (
+        detail?.sources.map(
+          ({
+            id,
+            aiClient,
+            sourceSessionId,
+            rawIngestedRecordCount,
+            embeddedEventCount,
+            embeddingEligibleEventCount
+          }) => ({
+            id,
+            aiClient,
+            sourceSessionId,
+            rawIngestedRecordCount,
+            embeddedEventCount,
+            embeddingEligibleEventCount
+          })
+        ) ?? null
+      );
+    },
     async getHistoricalImportRun(actor, runId) {
       const run = historicalImportRuns.get(runId);
       if (!run || run.ownerUserId !== actor.userId) {
@@ -14694,6 +14716,30 @@ describe("account and access flows", () => {
       })
     ]);
 
+    const recordedUrl = `/v1/historical-imports/${runId}?progress=recorded`;
+    const recorded = await app.inject({
+      method: "GET",
+      url: recordedUrl,
+      headers: ownerHeaders
+    });
+    expect(recorded.statusCode).toBe(200);
+    expect(jsonBody(recorded)).toEqual({
+      progressMode: "recorded",
+      run: {
+        id: runId,
+        sources: [
+          {
+            id: sourceId,
+            aiClient: "codex",
+            sourceSessionId: "historical-session",
+            rawIngestedRecordCount: 0,
+            embeddedEventCount: 0,
+            embeddingEligibleEventCount: 0
+          }
+        ]
+      }
+    });
+
     const outsider = await app.inject({
       method: "POST",
       url: "/auth/register",
@@ -14715,6 +14761,12 @@ describe("account and access flows", () => {
     });
     expect(outsiderRead.statusCode).toBe(404);
     expect(outsiderLookup.statusCode).toBe(404);
+    const outsiderProgress = await app.inject({
+      method: "GET",
+      url: recordedUrl,
+      headers: outsiderHeaders
+    });
+    expect(outsiderProgress.statusCode).toBe(404);
 
     for (const [expectedState, state] of [
       ["discovered", "eligible"],

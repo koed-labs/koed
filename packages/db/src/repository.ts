@@ -6402,6 +6402,19 @@ export const createMemorySourceRepository = (
             }
           );
         }
+        if (
+          input.includeProgressedSessionIds &&
+          !presentationOnly &&
+          result.rawItemsProjected > 0
+        ) {
+          result.progressedSessionIds = uniqueOrderedStrings(
+            rows.rows.flatMap((row) =>
+              row.session_id && projectedStatusSourceIds.has(row.id)
+                ? [row.session_id]
+                : []
+            )
+          );
+        }
         return result;
       } finally {
         if (presentationPolicyLockAcquired) {

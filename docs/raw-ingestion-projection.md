@@ -943,6 +943,25 @@ cannot report it, or leaves it out when the deployment does not offer it. Koed
 Desktop shows it under **Preferences → Services** only when it is offered. It
 is not a health gate, so it never changes the service health count.
 
+Historical progress reconciliation uses the Conversations touched by
+ingestion, Projection, embedding and LCM completion. The Worker also scans
+unfinished sources in bounded pages to recover after startup, reconnects and
+missed notifications. It computes source completion and LCM finalisation
+eligibility from the same verified progress while holding the import owner
+lock. Routine Desktop and CLI activity estimates use recorded counters.
+Exact progress remains available through the historical run detail endpoint.
+A recorded estimate can lag during import and is separate from the run's
+terminal state.
+
+The Projection outbox still dispatches new embedding and compaction work on
+every pass. During active historical draining, the Worker coalesces the
+broader recovery scans over a 30-second interval. It checks again as soon as
+history stops making progress, live Projection advances or queue admission
+fails. When historical compaction commits new LCM placeholders, the Worker
+requests local summary work through the work signal in `KOED_HOME`. The
+Local AI Runtime coalesces signals and keeps its periodic recovery poll. The
+connected AI Client still performs synthesis.
+
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
 PostgreSQL ranks the pending segments using their ordering fields and byte
@@ -1032,11 +1051,12 @@ a basename-style redacted label, stable fingerprint, and path-free detected
 Project fields. Historical routes are available only in `developer` and
 `local_personal` profiles and require owning User authentication.
 
-When a Personal Session has an importing source, committing an Embedding for
-one of its Memory Events or a Session LCM Summary wakes the existing Projection
-Worker to recheck Historical Import progress. The wakeup contains no Session,
-User, or content data. The Worker still uses the committed Projection,
-Embedding and LCM coverage to decide when the source can complete.
+Committing a historical batch, an embedding, or a Session LCM Summary can
+wake the Projection Worker to recheck an importing source. The local database
+notification carries the internal Captured Session ID. The Worker uses that ID
+to find the affected sources and checks committed Projection, embedding, and
+LCM coverage before completing them. If the subscription fails, the Worker
+reconnects and scans unfinished sources in bounded pages.
 
 Every historical-import HTTP 409 carries a machine-readable `code`. A rejected
 run or source transition reports one of three codes:

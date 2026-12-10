@@ -52,6 +52,10 @@ export const historicalImportRunListSchema = z
   })
   .strict();
 
+export const historicalImportRunDetailQuerySchema = z.object({
+  progress: z.literal("recorded").optional()
+});
+
 export const historicalImportRunParamsSchema = z
   .object({ runId: z.string().uuid() })
   .strict();

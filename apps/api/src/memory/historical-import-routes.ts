@@ -41,6 +41,7 @@ import {
   historicalImportJournalRangeSchema,
   historicalImportRunListSchema,
   historicalImportRunParamsSchema,
+  historicalImportRunDetailQuerySchema,
   historicalImportSourceLookupSchema,
   historicalImportSourceParamsSchema,
   historicalImportTransitionSchema
@@ -672,6 +673,18 @@ const registerGetRunRoute = (
       requireLocalImportSurface(context);
       const user = await context.auth.authenticate(request);
       const { runId } = historicalImportRunParamsSchema.parse(request.params);
+      const query = historicalImportRunDetailQuerySchema.parse(request.query);
+      if (query.progress === "recorded") {
+        const sources = await context
+          .requireRepository()
+          .getHistoricalImportRecordedProgress({ userId: user.id }, runId);
+        if (!sources) {
+          throw Object.assign(new Error("Historical import run not found"), {
+            statusCode: 404
+          });
+        }
+        return { run: { id: runId, sources }, progressMode: "recorded" };
+      }
       const run = await context
         .requireRepository()
         .getHistoricalImportRun({ userId: user.id }, runId);

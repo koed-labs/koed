@@ -2152,7 +2152,7 @@ async function lookupHistoricalActivity(
     for (const run of body.runs) {
       const result = await input.fetcher(
         new URL(
-          `/v1/historical-imports/${encodeURIComponent(run.id as string)}`,
+          `/v1/historical-imports/${encodeURIComponent(run.id as string)}?progress=recorded`,
           input.apiUrl
         ),
         { headers, signal }

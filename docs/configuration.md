@@ -1118,6 +1118,8 @@ policy, or full URLs containing customer content.
 - `WORKER_NODE_ENV`: runtime environment for the worker service.
 - `MEMORY_RAW_PROJECTION_BATCH_LIMIT`: maximum raw rows projected per actor on each worker catch-up pass. Default `1000`.
 - `MEMORY_RAW_PROJECTION_ACTOR_LIMIT`: maximum memory owner scopes checked on each worker catch-up pass. Default `10`.
+- `KOED_PROJECTION_PASS_TIMINGS=1` enables an info-level Worker event for each Projection pass. It reports elapsed time, time between passes, stage durations, projected row counts and admission waits. These events exclude source content and identities. Enable it for a bounded investigation and unset it afterwards.
+
 - `MEMORY_HISTORICAL_IMPORT_BATCH_ROWS`: maximum raw rows selected for one historical Projection batch. Segments stay atomic: if the oldest pending segment alone is larger than this cap, Koed projects that segment by itself in its own batch, so it cannot block later segments. The same applies to the first segment after one still waiting for an agent seal. Default `100`; valid range `1`–`1000`.
 - `MEMORY_HISTORICAL_IMPORT_BATCH_BYTES`: maximum raw payload bytes selected for one historical Projection batch. An oldest segment larger than this cap is projected by itself, as for the row cap. Default `1000000`; valid range `1`–`10000000`.
 - `MEMORY_HISTORICAL_IMPORT_BATCH_RUNTIME_MS`: historical Projection runtime budget. Koed yields between segments after this budget expires. If segments waiting for an agent seal use up the budget, Koed still processes the first actionable segment before yielding. Default `15000`; valid range `100`–`60000`.

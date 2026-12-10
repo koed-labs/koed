@@ -354,11 +354,6 @@ children share lineage and must not count as independent corroboration.
 
 ## Project release follow-ups
 
-- [ ] Add explicit controls for larger historical catch-up. Automatic selection
-      remains limited to 50 Conversations per supported AI Client from the last
-      30 days. Keep selection controls separate from fresh-import Project assignment
-      and preserve the migration cutoff for previously captured history.
-      Desktop Home should state these limits when it shows ingestion progress.
 - [ ] Add a Desktop notification when historical ingestion finishes, once
       notification permission and platform support are verified.
 - [ ] Report ingested message counts for historical ingestion. Each importer
