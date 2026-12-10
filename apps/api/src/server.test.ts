@@ -1220,6 +1220,19 @@ const createFakeRepository = () => {
     };
   };
 
+  const getHistoricalImportRun = async (actor: ActorContext, runId: string) => {
+    const run = historicalImportRuns.get(runId);
+    if (!run || run.ownerUserId !== actor.userId) {
+      return null;
+    }
+    return {
+      ...run,
+      sources: [...historicalImportSources.values()]
+        .filter((source) => source.runId === run.id)
+        .map(currentHistoricalSource)
+    };
+  };
+
   const repository = {
     listPersonalProjectRules: async () => [],
     listPersonalProjectMembershipReasons: async () => [],
@@ -3342,7 +3355,7 @@ const createFakeRepository = () => {
         .slice(0, input.limit ?? 20);
     },
     async getHistoricalImportRecordedProgress(actor, runId) {
-      const detail = await this.getHistoricalImportRun(actor, runId);
+      const detail = await getHistoricalImportRun(actor, runId);
       return (
         detail?.sources.map(
           ({
@@ -3371,18 +3384,7 @@ const createFakeRepository = () => {
         ) ?? null
       );
     },
-    async getHistoricalImportRun(actor, runId) {
-      const run = historicalImportRuns.get(runId);
-      if (!run || run.ownerUserId !== actor.userId) {
-        return null;
-      }
-      return {
-        ...run,
-        sources: [...historicalImportSources.values()]
-          .filter((source) => source.runId === run.id)
-          .map(currentHistoricalSource)
-      };
-    },
+    getHistoricalImportRun,
     async createHistoricalImportSource(actor, input) {
       const run = historicalImportRuns.get(input.runId);
       const artifact = conversationSourceArtifacts.get(input.artifactId);
