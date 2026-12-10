@@ -4,6 +4,7 @@ import { ArrowRight, ChevronUp, FileClock, TriangleAlert } from "lucide-react";
 import {
   isActive,
   sharedWindow,
+  showHistoryClient,
   summarize,
   type LiveCapture
 } from "./sidebar-history-model.js";
@@ -131,12 +132,16 @@ export function SidebarHistory({
     status,
     stopped ? snapshot?.stoppedProgress : status?.historicalIngestion,
     liveIds ?? noClients
-  );
+  ).filter((client) => showHistoryClient(client, status, liveIds ?? noClients));
   const importingClients = clients.filter(
     (c) => !runtime.newOnly && isActive(c)
   );
   const importing = available && runtime.enabled && importingClients.length > 0;
-  const live = useLiveCapture(liveIds, importing && priority, importing);
+  const capture = useLiveCapture(liveIds, importing && priority, importing);
+  const live = capture && {
+    ...capture,
+    ids: capture.ids.filter((id) => clients.some((client) => client.id === id))
+  };
   const period =
     importing && !live ? sharedWindow(importingClients) : undefined;
   const model = summarize(
@@ -170,9 +175,6 @@ export function SidebarHistory({
     restoreTriggerFocus.current = false;
     changeOpen(false);
     const target =
-      importingClients.find(
-        (client) => historyState(client, runtime)[0] === "warn"
-      ) ??
       clients.find((client) => historyState(client, runtime)[0] === "warn") ??
       importingClients[0];
     onOpen(target?.id, trigger);

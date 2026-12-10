@@ -146,9 +146,16 @@ describe("Sidebar history", () => {
     expect(onOpen).toHaveBeenCalledWith("codex", button());
     expect(button().getAttribute("aria-expanded")).toBe("false");
   });
-  it("keeps different windows separate, excludes disconnected counts and avoids guessing unknown totals", async () => {
+  it("hides disconnected clients and clients without current progress while keeping different windows separate", async () => {
     const mixed = status(reading, {
       claudeCode: { state: "healthy", configured: true },
+      pi: {
+        state: "healthy",
+        configured: true,
+        details: { captureConnected: false }
+      },
+      antigravity: { state: "healthy", configured: true },
+      antigravityApp: { state: "healthy", configured: true, detected: true },
       historicalIngestion: {
         codex: reading,
         claude: {
@@ -159,7 +166,8 @@ describe("Sidebar history", () => {
             through: "2026-11-17"
           }
         },
-        pi: reading
+        pi: reading,
+        "antigravity-app": { ...reading, lifecycle: "unknown" }
       }
     });
     await render(mixed);
@@ -169,7 +177,9 @@ describe("Sidebar history", () => {
     expect(popup()?.querySelector(".history-breakdown")?.textContent).toBe(
       "Awaiting summaries4Skipped2"
     );
-    expect(popup()?.textContent).toContain("Disconnected");
+    expect(popup()?.textContent).not.toMatch(
+      /Disconnected|No current status|Antigravity|Pi/
+    );
     await render({
       ...mixed,
       historicalIngestion: {
@@ -213,7 +223,7 @@ describe("Sidebar history", () => {
     expect(button().textContent).toContain("Up to date");
     expect(popup()?.querySelector(".history-idle")).not.toBeNull();
   });
-  it("keeps a summary sign-in warning visible even when all history is searchable", async () => {
+  it("omits a client waiting for summary sign-in from the sidebar", async () => {
     await render(
       status({
         ...reading,
@@ -224,12 +234,10 @@ describe("Sidebar history", () => {
         activity: activity(10, 2)
       })
     );
-    expect(button().textContent).toContain("Sign in required");
+    expect(button().textContent).toContain("No active import");
     await click(button());
-    expect(popup()?.querySelector("p")?.classList.contains("sr-only")).toBe(
-      false
-    );
-    expect(popup()?.textContent).toContain("Awaiting summaries2");
+    expect(popup()?.querySelector(".history-rows")).toBeNull();
+    expect(popup()?.querySelector(".history-breakdown")).toBeNull();
   });
   it("counts empty clients without inventing progress for unavailable indexing", async () => {
     const other = (codex: Progress) =>
@@ -272,7 +280,8 @@ describe("Sidebar history", () => {
     expect(button().textContent).toContain("Importing history");
     await render(pressure);
     await render(status({ ...reading, lifecycle: "failed" }));
-    expect(button().textContent).toContain("Needs attention");
+    expect(button().textContent).toContain("No active import");
+    expect(button().textContent).not.toContain("Capturing live");
     await render(pressure);
     await render({
       ...pressure,
@@ -416,28 +425,28 @@ describe("Sidebar history", () => {
       popup()?.querySelector('[aria-label^="Claude Code"] .history-logo')
     ).toBe(claudeIcon);
   });
-  it("never guesses a live client, and keeps warnings visible when history yields", async () => {
+  it("excludes failed and unhealthy clients from the live list and history totals", async () => {
     const base = status(reading, {
       claudeCode: { state: "healthy", configured: true },
+      pi: { state: "needs_attention", configured: true },
       historicalIngestion: {
         codex: reading,
-        claude: { ...reading, lifecycle: "failed" }
+        claude: { ...reading, lifecycle: "failed" },
+        pi: reading
       }
     });
     await render({
       ...base,
       embeddingState: {
         ...admission("live_projection_pressure"),
-        projection: { liveRows: 1, liveClients: ["codex"] }
+        projection: { liveRows: 3, liveClients: ["codex", "claude", "pi"] }
       } as KoedServerStatus["embeddingState"]
     });
     await click(button());
     expect(popup()?.querySelector(".history-live")?.textContent).toBe("Live");
-    expect(
-      popup()
-        ?.querySelector('[aria-label^="Claude Code"]')
-        ?.hasAttribute("aria-hidden")
-    ).toBe(false);
+    expect(popup()?.querySelectorAll(".history-provider")).toHaveLength(1);
+    expect(popup()?.textContent).not.toMatch(/Claude Code|Pi|Import failed/);
+    expect(button().textContent).toContain("5/10 imported");
     await render({
       ...base,
       embeddingState: admission("live_projection_pressure")
@@ -448,6 +457,7 @@ describe("Sidebar history", () => {
       lifecycle: { state: "unavailable", message: "Offline" }
     });
     expect(popup()?.querySelector(".history-live")).toBeNull();
+    expect(popup()?.querySelector(".history-rows")).toBeNull();
   });
   it("identifies live work after import finishes and distinguishes Antigravity App from CLI", async () => {
     const base = status(
@@ -478,7 +488,7 @@ describe("Sidebar history", () => {
     await render(base);
     expect(popup()?.querySelector(".history-live")).toBeNull();
   });
-  it("keeps finished imports with gaps and disconnected clients outside the idle group", async () => {
+  it("keeps finished imports with gaps visible and hides disconnected clients", async () => {
     await render(
       status(reading, {
         historicalIngestion: {
@@ -510,19 +520,16 @@ describe("Sidebar history", () => {
     expect(detail()).toBe(
       "Koed skipped some conversations or imported only part of them."
     );
-    expect(popup()?.textContent).toContain("Disconnected");
+    expect(popup()?.textContent).not.toMatch(/Disconnected|Claude Code/);
     expect(popup()?.querySelector(".history-idle")).toBeNull();
   });
-  it("keeps failures and History settings accessible from the collapsed rail", async () => {
+  it("keeps History settings accessible from the collapsed rail without showing failed clients", async () => {
     await render(status({ ...reading, lifecycle: "failed" }), true);
-    expect(button().getAttribute("aria-label")).toContain("Needs attention");
+    expect(button().getAttribute("aria-label")).toContain("No active import");
     await click(button());
-    expect(popup()?.textContent).toContain("Import failed");
-    expect(detail()).toBe(
-      "Koed could not finish the import. Select Show more for details."
-    );
+    expect(popup()?.querySelector(".history-rows")).toBeNull();
     await click(popup()!.querySelector(".history-more")!);
-    expect(onOpen).toHaveBeenCalledWith("codex", button());
+    expect(onOpen).toHaveBeenCalledWith(undefined, button());
   });
   it("hides stale imports in new-only mode and still identifies live capture", async () => {
     vi.stubGlobal("koedDesktop", {
@@ -549,7 +556,7 @@ describe("Sidebar history", () => {
     expect(popup()?.textContent).toContain("Codex");
     expect(popup()?.textContent).not.toContain("5/10");
   });
-  it("shows saved counts while stopped and discards them on restart", async () => {
+  it("hides saved rows while client health is unknown and resumes showing live progress on restart", async () => {
     const inspect = vi.fn(async () => ({
       snapshot: { enabled: true, stoppedProgress: { claude: reading } }
     }));
@@ -563,7 +570,7 @@ describe("Sidebar history", () => {
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(button().textContent).toContain("Services stopped");
     await click(button());
-    expect(popup()?.textContent).toContain("5/10");
+    expect(popup()?.querySelector(".history-rows")).toBeNull();
     await render(status({ ...reading, phase: "discovering", selected: null }));
     expect(button().textContent).toContain("Finding history");
     expect(popup()?.textContent).not.toContain("Claude Code");
@@ -580,11 +587,6 @@ describe("Sidebar history", () => {
       "Koed is waiting for conversation summaries."
     ],
     ["processing", "downstream_completion", "Koed is finishing the import."],
-    [
-      "processing",
-      "lcm_summary_sign_in_required",
-      "Sign in to the AI client that creates your conversation summaries."
-    ],
     [
       "reading",
       "capture_policy",

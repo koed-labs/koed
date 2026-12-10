@@ -19,13 +19,48 @@ import {
   type Client,
   type Runtime
 } from "./history-clients.js";
+import type { KoedServerStatus } from "../../types.js";
+import { aiClientHealth, clientIntegrationStatus } from "./client-health.js";
+
 const number = (n: number) => n.toLocaleString();
+export function showHistoryClient(
+  client: Client,
+  status: KoedServerStatus | null,
+  liveIds: readonly string[]
+) {
+  const integration =
+    client.id === "antigravity-app"
+      ? status?.antigravityApp
+      : client.logo === "antigravity"
+        ? status?.antigravity
+        : clientIntegrationStatus(client.logo, status);
+  if (
+    !client.configured ||
+    status?.diagnostic ||
+    status?.lifecycle?.state === "starting" ||
+    status?.lifecycle?.state === "unavailable" ||
+    integration?.state !== "healthy" ||
+    integration.details?.captureConnected === false ||
+    integration.details?.needsRepair === true
+  )
+    return false;
+  if (client.logo !== "antigravity") {
+    const health = aiClientHealth(client.logo, status);
+    if (!health.connected || health.unknown) return false;
+  }
+  const progress = client.progress;
+  return (
+    progress?.lifecycle !== "failed" &&
+    progress?.waitReason !== "lcm_summary_sign_in_required" &&
+    ((!!progress && progress.lifecycle !== "unknown") ||
+      liveIds.includes(client.id))
+  );
+}
+
 export function isActive({ configured, progress }: Client) {
   return (
     configured &&
-    (progress?.lifecycle === "running" ||
-      progress?.lifecycle === "waiting" ||
-      progress?.lifecycle === "failed")
+    (progress?.lifecycle === "running" || progress?.lifecycle === "waiting")
   );
 }
 export function sharedWindow(clients: Client[]) {
@@ -110,23 +145,6 @@ export function summarize(
       CloudOff
     );
 
-  const warning = active.find((c) => historyState(c, runtime)[0] === "warn");
-  if (runtime.enabled && warning) {
-    const [, label, detail] = historyState(warning, runtime);
-    return {
-      title: "Needs attention",
-      summary: warning.name + " · " + label,
-      showDetail: true,
-      detail:
-        warning.progress?.lifecycle === "failed"
-          ? historyCopy.failed + " Select Show more for details."
-          : detail,
-      Icon: TriangleAlert,
-      tone: "warn",
-      fraction,
-      counts
-    };
-  }
   if (live) {
     const names = clients
       .filter((c) => live.ids.includes(c.id))
@@ -151,7 +169,7 @@ export function summarize(
   }
   if (!runtime.enabled)
     return plain("History disabled", "History settings", historyCopy.disabled);
-  if (!connected.length && runtime.newOnly && clients.some((c) => c.configured))
+  if (runtime.newOnly)
     return plain(
       "New conversations only",
       "History settings",
@@ -160,8 +178,8 @@ export function summarize(
   if (!connected.length)
     return plain(
       "History",
-      "No connected clients",
-      "Connect an AI client to import your conversations."
+      "No active import",
+      "No history import is running."
     );
 
   const finished = connected.every(
