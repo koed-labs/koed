@@ -51,6 +51,7 @@ import { useHomeClients } from "./home/use-home-clients.js";
 import "./app-layout.css";
 import "./app.css";
 import { ConversationPresentationContext } from "../conversation-presentation.js";
+import { DesktopStarting } from "../desktop-starting.js";
 import { createCollaborationRendererClient } from "../../collaboration/renderer-client.js";
 import { DesktopStatusStore } from "../services/desktop-commands.js";
 import { createRendererPlatform } from "../services/platform.js";
@@ -1427,7 +1428,7 @@ export function V1App({
         </button>
       </main>
     ) : (
-      <p role="status">Loading Koed…</p>
+      <DesktopStarting />
     );
   if (showOnboarding)
     return (

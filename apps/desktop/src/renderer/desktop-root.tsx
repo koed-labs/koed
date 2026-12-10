@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { V1App as App } from "./v1/App.js";
+import { DesktopStarting } from "./desktop-starting.js";
 import { installWindowActivity } from "./window-activity.js";
 import { setKinResolution } from "./state/kin-resolution.js";
 import "./index.css";
@@ -28,13 +29,7 @@ function DesktopRoot() {
     };
   }, []);
 
-  if (onboardingComplete === null) {
-    return (
-      <main aria-live="polite" className="desktop-starting">
-        Opening Koed…
-      </main>
-    );
-  }
+  if (onboardingComplete === null) return <DesktopStarting />;
 
   return (
     <App

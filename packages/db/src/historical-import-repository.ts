@@ -1736,19 +1736,32 @@ export const createHistoricalImportRepository = (
     return result.rows.map(mapRun);
   },
   getHistoricalImportRecordedProgress: async (actor, runId) => {
+    // Estimate readiness from the last reconciled counts and cursor without
+    // scanning observations on each Desktop or CLI status request.
     const result = await pool.query<
       HistoricalImportRecordedProgress | { id: null }
     >(
-      `select source.id, source.ai_client as "aiClient",
+      `select source.id, source.artifact_id as "artifactId",
+              source.ai_client as "aiClient", source.state,
               artifact.external_session_id as "sourceSessionId",
               source.raw_ingested_record_count as "rawIngestedRecordCount",
               source.embedded_event_count as "embeddedEventCount",
-              source.embedding_eligible_event_count as "embeddingEligibleEventCount"
+              source.embedding_eligible_event_count as "embeddingEligibleEventCount",
+              (source.state = 'completed' or (
+                source.state = 'importing'
+                and ${HISTORICAL_CURSOR_OFFSET} >= artifact.live_start_offset
+                and source.projected_record_count >= source.raw_ingested_record_count
+                and source.embedded_event_count = source.embedding_eligible_event_count
+              )) as "semanticReady",
+              (source.lcm_eligible_event_count = source.lcm_completed_event_count) as "lcmComplete"
        from historical_import_runs run
        left join historical_import_sources source
          on source.run_id = run.id and source.owner_user_id = run.owner_user_id
        left join conversation_source_artifacts artifact
          on artifact.id = source.artifact_id and artifact.owner_user_id = source.owner_user_id
+       left join conversation_source_consumer_cursors historical_cursor
+         on historical_cursor.artifact_id = artifact.id
+        and historical_cursor.consumer_kind = 'canonical_historical'
        where run.owner_user_id = $1 and run.id = $2
        order by source.discovered_at, source.id`,
       [actor.userId, runId]

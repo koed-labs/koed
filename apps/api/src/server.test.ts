@@ -3347,18 +3347,26 @@ const createFakeRepository = () => {
         detail?.sources.map(
           ({
             id,
+            artifactId,
             aiClient,
             sourceSessionId,
+            state,
             rawIngestedRecordCount,
             embeddedEventCount,
-            embeddingEligibleEventCount
+            embeddingEligibleEventCount,
+            semanticReady,
+            lcmComplete
           }) => ({
             id,
+            artifactId,
             aiClient,
             sourceSessionId,
+            state,
             rawIngestedRecordCount,
             embeddedEventCount,
-            embeddingEligibleEventCount
+            embeddingEligibleEventCount,
+            semanticReady,
+            lcmComplete
           })
         ) ?? null
       );
@@ -14730,11 +14738,15 @@ describe("account and access flows", () => {
         sources: [
           {
             id: sourceId,
+            artifactId,
             aiClient: "codex",
             sourceSessionId: "historical-session",
+            state: "discovered",
             rawIngestedRecordCount: 0,
             embeddedEventCount: 0,
-            embeddingEligibleEventCount: 0
+            embeddingEligibleEventCount: 0,
+            semanticReady: false,
+            lcmComplete: true
           }
         ]
       }

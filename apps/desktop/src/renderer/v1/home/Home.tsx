@@ -45,6 +45,7 @@ import {
   HOME_STAGE_LIMIT,
   formatHomeAgo,
   holdHomeOrder,
+  historySummariesPending,
   homeHeat,
   rankHomeProjects,
   keycapPill,
@@ -829,6 +830,14 @@ function ProjectsStage({
       </div>
     </section>
   );
+}
+
+function historyIndexingLine(
+  { indexed, pendingSummaries }: NonNullable<HomeIngestion["indexing"]>,
+  total: number | null
+) {
+  const count = total === null ? `${indexed}` : `${indexed} of ${total}`;
+  return `${count} indexed${pendingSummaries ? ` · ${pendingSummaries} awaiting summaries` : ""}`;
 }
 
 // Every Home state shares one stage; without Projects the Koed Kin stands
@@ -1914,9 +1923,18 @@ function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const recordsRead = activity.reduce((sum, item) => sum + item.recordsRead, 0);
   const embedded = activity.reduce((sum, item) => sum + item.embedded, 0);
   const eligible = activity.reduce((sum, item) => sum + item.eligible, 0);
+  const { indexing } = ingestion;
+  const progressCount = indexing
+    ? indexing.indexed + skipped
+    : ingestion.finished;
+  const progressLabel = indexing
+    ? historyIndexingLine(indexing, total)
+    : total === null
+      ? `${ingestion.finished} found conversations processed`
+      : `${ingestion.finished} of ${total} found conversations processed`;
   const percent =
     total && total > 0
-      ? Math.min(100, Math.round((100 * ingestion.finished) / total))
+      ? Math.min(100, Math.round((100 * progressCount) / total))
       : null;
   return (
     <div className="v1-home-progress">
@@ -1933,24 +1951,20 @@ function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
       )}
       <div
         role="progressbar"
-        aria-label="Recent history processed"
+        aria-label={
+          indexing ? "Recent history indexing" : "Recent history processed"
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
-        aria-valuetext={
-          total === null
-            ? `${ingestion.finished} found conversations processed`
-            : `${ingestion.finished} of ${total} found conversations processed`
-        }
+        aria-valuetext={progressLabel}
         className="v1-home-progress-track"
         data-indeterminate={percent === null || undefined}
       >
         <span style={{ width: `${percent ?? 30}%` }} />
       </div>
       <span className="v1-home-progress-label">
-        {total === null
-          ? `${ingestion.finished} found conversations processed`
-          : `${ingestion.finished} of ${total} found conversations processed`}
+        {progressLabel}
         {skipped > 0 ? (
           <>
             {" "}
@@ -2313,7 +2327,9 @@ function HomeContent({
               <h1>A quiet stage, for now</h1>
               <p className="v1-home-sub">
                 {view.ingestion
-                  ? `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
+                  ? historySummariesPending(view.ingestion)
+                    ? "Your imported Conversations are searchable. LCM Summaries are still pending."
+                    : `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
                   : clients.some(({ state }) => state !== "detected")
                     ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
                     : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}

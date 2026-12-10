@@ -1085,7 +1085,11 @@ health or another client's capture path.
     JSON, completed LCM summaries, and structured LCM summary JSON are stored as
     redacted Memory Node fields with encrypted companions.
 18. Pending LCM placeholders remain available as degraded evidence until local
-    LCM summaries are submitted.
+    LCM summaries are submitted. Desktop uses the existing historical source
+    status to report indexed Conversations separately from pending LCM Summaries.
+    Once the selection is indexed or skipped, pending summaries no longer keep
+    Home on the history-preparation screen. This does not change when a
+    historical import run is marked complete.
 
 ## Managed Conversation threads
 

@@ -2616,20 +2616,19 @@ describeDb("journal-backed historical import repository", () => {
     expect(observations.rows).toEqual([
       { observations: 3, items: 1, unresolved: 1 }
     ]);
-    const checkRecordedProgress = async (expectedRaw: number) => {
-      const recorded = await repo.getHistoricalImportRecordedProgress(
-        actor,
-        run.id
-      );
-      expect(recorded).toContainEqual(
-        expect.objectContaining({
-          id: source!.id,
-          sourceSessionId: fixture.externalSessionId,
-          rawIngestedRecordCount: expectedRaw
-        })
-      );
-    };
-    await checkRecordedProgress(3);
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        artifactId: fixture.artifactId,
+        sourceSessionId: fixture.externalSessionId,
+        state: "importing",
+        rawIngestedRecordCount: 3,
+        semanticReady: false,
+        lcmComplete: true
+      })
+    ]);
     const lcmCandidates = async () =>
       (await repo.listHistoricalImportSourcesNeedingLcmFinalization()).filter(
         (candidate) => candidate.ownerUserId === owner.id
@@ -2849,6 +2848,18 @@ describeDb("journal-backed historical import repository", () => {
     expect(
       (await lcmCandidates()).map((candidate) => candidate.sourceId).sort()
     ).toEqual([source!.id, siblingSource!.id].sort());
+    await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        semanticReady: false,
+        lcmComplete: false
+      })
+    ]);
     const missing = await createJournalFixture(repo, { ownerId: owner.id });
     const missingSource = await repo.createHistoricalImportSource(actor, {
       runId: siblingRun.id,
@@ -2953,6 +2964,16 @@ describeDb("journal-backed historical import repository", () => {
     await expect(
       repo.getHistoricalImportRun({ userId: owner.id }, run.id)
     ).resolves.toMatchObject({ state: "completed", completedSourceCount: 1 });
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        state: "completed",
+        semanticReady: true,
+        lcmComplete: true
+      })
+    ]);
     await expect(
       repo.getHistoricalImportSource(actor, siblingSource!.id)
     ).resolves.toMatchObject({
@@ -3062,6 +3083,22 @@ describeDb("journal-backed historical import repository", () => {
       [fixture.sessionId]
     );
     expect(Number(stored.rows[0]?.count)).toBe(1);
+    await pool.query(
+      "update memory_events set include_in_embedding = false where session_id = $1",
+      [fixture.sessionId]
+    );
+    await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    await expect(
+      repo.getHistoricalImportRecordedProgress({ userId: owner.id }, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        state: "importing",
+        semanticReady: true,
+        lcmComplete: false
+      })
+    ]);
   });
 
   it("stores the position in a paginated Codex history with the cursor", async () => {

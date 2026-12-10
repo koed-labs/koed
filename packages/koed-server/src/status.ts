@@ -65,6 +65,10 @@ import {
 } from "./claude-setup.js";
 import { aiClientReadinessUnknown } from "./types.js";
 import {
+  summarizeHistoricalIndexing,
+  type HistoricalIngestionActivity
+} from "@koed-labs/shared/historical-ingestion-progress";
+import {
   codeDefaultAssignmentFor,
   documentDefault,
   environmentDefaultFor,
@@ -298,7 +302,11 @@ export const inspectPi = (
         error instanceof Error
           ? error.message
           : "Pi is not installed or could not be started.",
-        `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`
+        detectedFromConfig
+          ? "Check that Pi can be found from this environment."
+          : `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`,
+        // An environment that cannot resolve Pi has not inspected its profile.
+        { inspectionState: "unknown" }
       ),
       configured: false,
       detected: detectedFromConfig
@@ -2073,10 +2081,7 @@ export async function fetchHistoricalActivity(input: {
   token: string;
   fetcher: typeof globalThis.fetch;
   readFile: (path: string) => string;
-}): Promise<Record<
-  string,
-  { recordsRead: number; embedded: number; eligible: number }
-> | null> {
+}): Promise<Record<string, HistoricalIngestionActivity> | null> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -2099,7 +2104,7 @@ async function lookupHistoricalActivity(
   signal: AbortSignal
 ): ReturnType<typeof fetchHistoricalActivity> {
   try {
-    const selected = new Map<string, Set<string>>();
+    const selected = new Map<string, Map<string, Record<string, unknown>>>();
     for (const client of historicalIngestionClients) {
       try {
         const state = JSON.parse(
@@ -2119,10 +2124,13 @@ async function lookupHistoricalActivity(
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
-            new Set(
-              (state.selections as { candidateId?: unknown }[])
-                .map((selection) => selection.candidateId)
-                .filter((id): id is string => typeof id === "string")
+            new Map(
+              (state.selections as Record<string, unknown>[]).flatMap(
+                (selection) =>
+                  typeof selection?.candidateId === "string"
+                    ? [[selection.candidateId, selection] as const]
+                    : []
+              )
             )
           );
       } catch {
@@ -2142,12 +2150,15 @@ async function lookupHistoricalActivity(
       body.runs.some((run) => typeof run.id !== "string")
     )
       return null;
-    const totals: Record<
+    const totals: Record<string, HistoricalIngestionActivity> = {};
+    const phases = new Map<
       string,
-      { recordsRead: number; embedded: number; eligible: number }
-    > = {};
-    for (const client of selected.keys())
+      Map<string, { semanticReady: boolean; lcmComplete: boolean }>
+    >();
+    for (const client of selected.keys()) {
       totals[client] = { recordsRead: 0, embedded: 0, eligible: 0 };
+      phases.set(client, new Map());
+    }
     const seen = new Set<string>();
     for (const run of body.runs) {
       const result = await input.fetcher(
@@ -2190,7 +2201,31 @@ async function lookupHistoricalActivity(
         totals[aiClient]!.recordsRead += Number(rawIngestedRecordCount);
         totals[aiClient]!.embedded += Number(embeddedEventCount);
         totals[aiClient]!.eligible += Number(embeddingEligibleEventCount);
+        const selection = selected.get(aiClient)!.get(sourceSessionId)!;
+        if (
+          (typeof selection.artifactId !== "string" ||
+            selection.artifactId === source.artifactId) &&
+          typeof source.semanticReady === "boolean" &&
+          typeof source.lcmComplete === "boolean"
+        ) {
+          const clientPhases = phases.get(aiClient)!;
+          const previous = clientPhases.get(sourceSessionId);
+          clientPhases.set(sourceSessionId, {
+            semanticReady:
+              source.state !== "skipped" &&
+              source.semanticReady &&
+              (previous?.semanticReady ?? true),
+            lcmComplete: source.lcmComplete && (previous?.lcmComplete ?? true)
+          });
+        }
       }
+    }
+    for (const [client, sources] of phases) {
+      const indexing = summarizeHistoricalIndexing(
+        [...selected.get(client)!.values()],
+        sources
+      );
+      if (indexing) totals[client]!.indexing = indexing;
     }
     return totals;
   } catch {

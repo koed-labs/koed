@@ -948,7 +948,8 @@ ingestion, Projection, embedding and LCM completion. The Worker also scans
 unfinished sources in bounded pages to recover after startup, reconnects and
 missed notifications. It computes source completion and LCM finalisation
 eligibility from the same verified progress while holding the import owner
-lock. Routine Desktop and CLI activity estimates use recorded counters.
+lock. Routine Desktop and CLI activity estimates use recorded counters and
+the committed historical cursor to estimate which Conversations are searchable.
 Exact progress remains available through the historical run detail endpoint.
 A recorded estimate can lag during import and is separate from the run's
 terminal state.

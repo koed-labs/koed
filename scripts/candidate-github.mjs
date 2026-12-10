@@ -5,7 +5,7 @@ import { pipeline } from "node:stream/promises";
 
 const prefix = "/repos/koed-labs/koed/";
 const endpoint =
-  /^(?:git\/ref\/heads\/main|branches\/main|pulls\/[1-9]\d*|actions\/runs\/[1-9]\d*(?:\/artifacts\?per_page=100&page=[1-9]\d*)?|environments\/desktop-candidate-signing(?:\/deployment-branch-policies)?)$/;
+  /^(?:branches\/main|compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}\?per_page=1&page=2|pulls\/[1-9]\d*|actions\/runs\/[1-9]\d*(?:\/artifacts\?per_page=100&page=[1-9]\d*)?|environments\/desktop-candidate-signing(?:\/deployment-branch-policies)?)$/;
 const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 
 export const candidateGithub = (token, fetcher = fetch) => {

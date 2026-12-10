@@ -151,6 +151,23 @@ export function summarize(
       "Connect an AI client to import your conversations."
     );
   if (active.length) {
+    const indexed = imports.reduce(
+      (n, p) => n + (p.activity?.indexing?.indexed ?? p.completed),
+      0
+    );
+    const pendingSummaries = imports.reduce(
+      (n, p) => n + (p.activity?.indexing?.pendingSummaries ?? 0),
+      0
+    );
+    if (indexed + skipped === total && pendingSummaries > 0)
+      return {
+        title: "Summaries pending",
+        summary: number(pendingSummaries) + " awaiting summaries",
+        detail: "Your imported conversations are searchable." + skip,
+        Icon: History,
+        tone: "active",
+        fraction: 1
+      };
     const finding = active.every(
       (c) =>
         c.progress?.phase === "discovering" ||

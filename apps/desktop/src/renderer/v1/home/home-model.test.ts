@@ -201,6 +201,74 @@ describe("ingestion", () => {
     });
   });
 
+  it.each([0, null])(
+    "keeps a selection of %s distinct when combining indexed history",
+    (selected) => {
+      const status = homeStatus({
+        claudeCode: { state: "healthy", configured: true, detected: true },
+        historicalIngestion: {
+          codex: {
+            ...progress("running", 1),
+            activity: {
+              recordsRead: 5,
+              embedded: 2,
+              eligible: 2,
+              indexing: { indexed: 1, pendingSummaries: 1 }
+            }
+          },
+          claude: progress(selected === 0 ? "completed" : "waiting", selected)
+        }
+      } as Partial<KoedServerStatus>);
+      const view = selectHomeView(status, []);
+      if (selected === null) {
+        expect(view).toMatchObject({
+          kind: "ingesting",
+          ingestion: { selected: null }
+        });
+        expect(view).not.toHaveProperty("ingestion.indexing");
+      } else {
+        expect(view).toMatchObject({
+          kind: "empty",
+          ingestion: {
+            selected: 1,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        });
+      }
+    }
+  );
+
+  it("retains indexing when one of Antigravity's two stores has no history", () => {
+    const status = homeStatus({
+      antigravityApp: {
+        state: "healthy",
+        detected: true,
+        configured: true,
+        details: { captureConnected: true }
+      },
+      historicalIngestion: {
+        antigravity: progress("completed", 0),
+        "antigravity-app": {
+          ...progress("running", 1),
+          activity: {
+            recordsRead: 5,
+            embedded: 2,
+            eligible: 2,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        }
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "empty",
+      ingestion: {
+        clients: [
+          { id: "antigravity", indexing: { indexed: 1, pendingSummaries: 1 } }
+        ]
+      }
+    });
+  });
+
   it("keeps preparing the first Projects only while a run is running or retrying", () => {
     const running = homeStatus({
       claudeCode: { state: "healthy", configured: true, detected: true },

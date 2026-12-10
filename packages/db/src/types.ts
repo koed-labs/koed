@@ -1627,11 +1627,15 @@ export interface WorkflowTokenUsageRollupRecord {
 
 export interface HistoricalImportRecordedProgress {
   id: string;
+  artifactId: string;
   aiClient: string;
   sourceSessionId: string;
+  state: HistoricalImportState;
   rawIngestedRecordCount: number;
   embeddedEventCount: number;
   embeddingEligibleEventCount: number;
+  semanticReady: boolean;
+  lcmComplete: boolean;
 }
 
 export interface HistoricalImportProgressScope {

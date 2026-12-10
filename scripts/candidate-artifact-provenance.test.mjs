@@ -4,8 +4,10 @@ import {
   gatherCandidateObservation,
   validateCandidateTuple,
   validateDispatchContext,
-  validateSigningEnvironment
+  validateSigningEnvironment,
+  workflowIsInProtectedMainHistory
 } from "./candidate-artifact-provenance.mjs";
+import { candidateGithub } from "./candidate-github.mjs";
 
 const makeEvidence = () => ({
   tuple: {
@@ -25,7 +27,7 @@ const makeEvidence = () => ({
     repository: "koed-labs/koed",
     workflowRef: "refs/heads/main",
     workflowSha: "b".repeat(40),
-    mainSha: "b".repeat(40),
+    workflowInProtectedMainHistory: true,
     pr: 537,
     prState: "open",
     prBase: "main",
@@ -103,13 +105,25 @@ test("requires the protected-main workflow and a full same-repository PR SHA bef
   }
 });
 
-test("reads workflow, main, PR and artifacts independently from the API", async () => {
+test("accepts the exact candidate when protected main has advanced since dispatch", async () => {
   const { tuple, observed } = makeEvidence();
   const calls = [];
-  const api = async (path) => {
+  const newerMain = "d".repeat(40);
+  const responseFor = (path) => {
     calls.push(path);
-    if (path === "/repos/koed-labs/koed/git/ref/heads/main")
-      return { object: { sha: tuple.workflowSha } };
+    if (path === "/repos/koed-labs/koed/branches/main")
+      return { name: "main", protected: true, commit: { sha: newerMain } };
+    if (
+      path ===
+      `/repos/koed-labs/koed/compare/${tuple.workflowSha}...${newerMain}?per_page=1&page=2`
+    )
+      return {
+        status: "ahead",
+        ahead_by: 1,
+        behind_by: 0,
+        base_commit: { sha: tuple.workflowSha },
+        merge_base_commit: { sha: tuple.workflowSha }
+      };
     if (path === "/repos/koed-labs/koed/pulls/537")
       return {
         number: 537,
@@ -142,6 +156,10 @@ test("reads workflow, main, PR and artifacts independently from the API", async 
       };
     throw new Error(`Unexpected API call: ${path}`);
   };
+  const { api } = candidateGithub("test-token", async (url) => {
+    const { pathname, search } = new URL(url);
+    return new Response(JSON.stringify(responseFor(pathname + search)));
+  });
   const result = await gatherCandidateObservation(tuple, {
     api,
     workflowRef: "refs/heads/main",
@@ -152,8 +170,58 @@ test("reads workflow, main, PR and artifacts independently from the API", async 
     backgroundAgent: true
   });
   assert.deepEqual(validateCandidateTuple(tuple, result), tuple);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 });
+
+test("accepts the protected main tip without a history lookup", async () => {
+  const { workflowSha } = makeEvidence().tuple;
+  const api = async (path) => {
+    assert.equal(path, "/repos/koed-labs/koed/branches/main");
+    return { name: "main", protected: true, commit: { sha: workflowSha } };
+  };
+  assert.equal(await workflowIsInProtectedMainHistory(api, workflowSha), true);
+});
+
+test("rejects an exact SHA on unprotected main", async () => {
+  const { workflowSha } = makeEvidence().tuple;
+  const api = async (path) => {
+    assert.equal(path, "/repos/koed-labs/koed/branches/main");
+    return { name: "main", protected: false, commit: { sha: workflowSha } };
+  };
+  assert.equal(await workflowIsInProtectedMainHistory(api, workflowSha), false);
+});
+
+for (const [label, comparisonEvidence] of [
+  ["rewound", { status: "behind", behind_by: 1, ahead_by: 0 }],
+  ["diverged", { status: "diverged", behind_by: 1 }],
+  ["unproven", { merge_base_commit: undefined }],
+  ["different merge base", { merge_base_commit: { sha: "e".repeat(40) } }]
+]) {
+  test(`rejects ${label} history for the approved workflow SHA`, async () => {
+    const { workflowSha } = makeEvidence().tuple;
+    const tip = "d".repeat(40);
+    const api = async (path) => {
+      if (path.endsWith("/branches/main"))
+        return { name: "main", protected: true, commit: { sha: tip } };
+      assert.equal(
+        path,
+        `/repos/koed-labs/koed/compare/${workflowSha}...${tip}?per_page=1&page=2`
+      );
+      return {
+        status: "ahead",
+        ahead_by: 1,
+        behind_by: 0,
+        base_commit: { sha: workflowSha },
+        merge_base_commit: { sha: workflowSha },
+        ...comparisonEvidence
+      };
+    };
+    assert.equal(
+      await workflowIsInProtectedMainHistory(api, workflowSha),
+      false
+    );
+  });
+}
 
 test("accepts only a complete exact tuple bound to independently observed evidence", () => {
   const { tuple, observed } = makeEvidence();
@@ -194,9 +262,9 @@ for (const [label, mutate] of [
     }
   ],
   [
-    "moved main",
+    "workflow commit no longer on protected main",
     (x) => {
-      x.observed.mainSha = "d".repeat(40);
+      x.observed.workflowInProtectedMainHistory = false;
     }
   ],
   [

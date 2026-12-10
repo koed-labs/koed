@@ -275,6 +275,44 @@ describe("V1App launch integration", () => {
     vi.useRealTimers();
   });
 
+  it("keeps the styled startup screen visible until the local profile loads", async () => {
+    const profile = deferred<V1Profile>();
+    Object.defineProperty(window, "koedDesktop", {
+      configurable: true,
+      value: {
+        v1State: {
+          readProfile: () => profile.promise,
+          writeProfile: async (value: V1Profile) => value
+        },
+        setup: {
+          inspect: async () => ({
+            state: "ready",
+            runId: null,
+            sequence: 1,
+            activeStage: null,
+            error: null,
+            stages: []
+          }),
+          subscribe: () => () => undefined
+        }
+      }
+    });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<V1App onboardingComplete={false} />));
+
+    expect(
+      container.querySelector('.desktop-starting [role="status"]')?.textContent
+    ).toBe("Opening Koed…");
+
+    await act(async () => {
+      profile.resolve({ onboarding: { selections: {}, completed: false } });
+    });
+    expect(container.querySelector(".desktop-starting")).toBeNull();
+    expect(container.textContent).toContain("Get Started");
+  });
+
   it("opens the Project summary and a Conversation, and resolves the row's exact Memory Question", async () => {
     const scopeKey = "a".repeat(64);
     const now = new Date().toISOString();

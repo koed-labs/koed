@@ -169,6 +169,24 @@ describe("Sidebar history", () => {
     expect(button().querySelector("circle")).toBeNull();
     expect(button().textContent).not.toContain(" of ");
   });
+  it("shows when history is searchable and summaries are pending", async () => {
+    await render(
+      status({
+        ...reading,
+        phase: "processing",
+        activity: {
+          recordsRead: 24,
+          embedded: 12,
+          eligible: 12,
+          indexing: { indexed: 9, pendingSummaries: 6 }
+        }
+      })
+    );
+    expect(button().textContent).toContain("Summaries pending");
+    expect(button().textContent).toContain("6 awaiting summaries");
+    await click(button());
+    expect(detail()).toContain("Your imported conversations are searchable.");
+  });
   it("holds live priority through brief gaps and clears it immediately on completion or stale status", async () => {
     vi.useFakeTimers();
     const pressure = status(reading, {

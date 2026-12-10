@@ -261,6 +261,64 @@ describe("historical activity", () => {
       codex: { recordsRead: 47, embedded: 8, eligible: 20 }
     });
   });
+  it("counts indexed Conversations awaiting summaries, not individual sources", async () => {
+    const source = (
+      sourceSessionId: string,
+      semanticReady: boolean,
+      lcmComplete: boolean
+    ) => ({
+      id: `${sourceSessionId}-source`,
+      aiClient: "codex",
+      sourceSessionId,
+      rawIngestedRecordCount: 1,
+      embeddedEventCount: Number(semanticReady),
+      embeddingEligibleEventCount: 1,
+      semanticReady,
+      lcmComplete
+    });
+    const activity = await fetchHistoricalActivity({
+      koedHome: "/fixture",
+      apiUrl: "http://localhost:43300",
+      token: "test",
+      readFile: (file) => {
+        if (!file.includes("codex-")) throw new Error("missing");
+        return JSON.stringify({
+          selectionFrozen: true,
+          selections: [
+            { candidateId: "one" },
+            { candidateId: "child", adapterState: { parentThreadId: "one" } },
+            { candidateId: "two" },
+            { candidateId: "three" },
+            { candidateId: "four", terminalState: "skipped" },
+            { candidateId: "five" },
+            {
+              candidateId: "unfinished-child",
+              adapterState: { parentThreadId: "five" }
+            }
+          ]
+        });
+      },
+      fetcher: (async (url) =>
+        new URL(String(url)).pathname === "/v1/historical-imports"
+          ? response(true, 200, { runs: [{ id: "run" }] })
+          : response(true, 200, {
+              run: {
+                sources: [
+                  source("one", true, true),
+                  source("child", true, false),
+                  source("two", true, true),
+                  source("three", false, false),
+                  source("four", true, false),
+                  source("five", true, false)
+                ]
+              }
+            })) as typeof fetch
+    });
+    expect(activity?.codex).toMatchObject({
+      indexing: { indexed: 2, pendingSummaries: 1 }
+    });
+  });
+
   it("omits incomplete totals when the run list reaches its bound", async () => {
     const fetcher = vi.fn(async () =>
       response(true, 200, {
@@ -577,6 +635,7 @@ describe("startup status", () => {
   });
 
   it.each([
+    ["pi", "locator failure", true, true],
     ["pi", "version failure", true, true],
     ["pi", "list failure", true, true],
     ["pi", "list failure", false, false],
@@ -658,7 +717,11 @@ describe("startup status", () => {
         },
         {
           fetch: healthyStartupFetcher(),
-          resolvePiExecutable: () => "/opt/pi",
+          resolvePiExecutable: () => {
+            if (scenario === "locator failure")
+              throw new Error("Pi was not found.");
+            return "/opt/pi";
+          },
           resolveClaudeExecutable: () => "/opt/claude",
           spawnSync: (command: string, args: string[]) => {
             const isPi = command === "/opt/pi";
