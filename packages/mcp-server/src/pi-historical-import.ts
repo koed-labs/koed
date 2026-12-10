@@ -23,6 +23,7 @@ import {
   discoverPiTranscriptSignals,
   piSessionIdentity,
   readPiTranscriptBaselines,
+  readPiWatcherActivation,
   verifiedPiSessionPath,
   type PiTranscriptWatcherSignal
 } from "./pi-transcript-watcher.js";
@@ -33,7 +34,9 @@ import {
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
   historicalObjectValue,
+  historicalSourceExcludedByRange,
   resolveAutomaticHistoricalJournalBatchBytes,
+  resumeHistoricalSourceExcludedByRange,
   selectHistoricalCandidates,
   skipAutomaticHistoricalSource,
   skippedHistoricalSourceResult,
@@ -814,6 +817,7 @@ export const createPiHistoricalProviderAdapter = (input: {
   };
   return {
     aiClient: "pi",
+    legacyActivationAt: readPiWatcherActivation,
     retryLegacyHistoricalPrefix: (selection) =>
       (selection.terminalState === "completed" &&
         selection.frontierOffset > 0) ||
@@ -853,7 +857,10 @@ export const createPiHistoricalProviderAdapter = (input: {
             currentSelection.artifactId
           )
         : null;
-      const settled = terminalSourceResult(source, currentSelection);
+      const settled =
+        source && !historicalSourceExcludedByRange(source)
+          ? terminalSourceResult(source, currentSelection)
+          : null;
       if (settled) return settled;
       // The shared scheduler keeps this decision and the resulting producer
       // work under one lease. Check before artifact registration as that step
@@ -984,6 +991,14 @@ export const createPiHistoricalProviderAdapter = (input: {
         };
       }
       const activeRunId = source.runId;
+      if (historicalSourceExcludedByRange(source)) {
+        await resumeHistoricalSourceExcludedByRange(input.client, source);
+        return {
+          state: "progress",
+          selection: currentSelection,
+          runId: activeRunId
+        };
+      }
       const recovered = terminalSourceResult(source, currentSelection);
       if (recovered) return recovered;
       if (

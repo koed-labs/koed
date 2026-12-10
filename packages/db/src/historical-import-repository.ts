@@ -3,6 +3,7 @@ import {
   findAntigravitySourceAdapter,
   safeHistoricalCursorParserState
 } from "@koed-labs/shared";
+import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
 import { createDb } from "./connection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
 import { currentEmbeddingConfig } from "./embedding-coverage.js";
@@ -1362,6 +1363,18 @@ const transitionSourceRecord = (
     }
     const row = await updateSourceState(client, actor, input);
     if (!row) return null;
+    if (
+      input.expectedState === "skipped" &&
+      input.state === "eligible" &&
+      source.failureReason === HISTORICAL_RANGE_EXCLUDED
+    ) {
+      await client.query(
+        `update historical_import_runs
+            set state = 'importing', completed_at = null, updated_at = now()
+          where owner_user_id = $1 and id = $2 and state = 'completed'`,
+        [actor.userId, row.run_id]
+      );
+    }
     return sourceQuery(client, actor.userId, "source.id = $2", [row.id]);
   });
 };
@@ -1736,8 +1749,8 @@ export const createHistoricalImportRepository = (
     return result.rows.map(mapRun);
   },
   getHistoricalImportRecordedProgress: async (actor, runId) => {
-    // Estimate readiness from the last reconciled counts and cursor without
-    // scanning observations on each Desktop or CLI status request.
+    // Use recorded counts for the usual case. An exhausted source with an
+    // observation deficit can still be ready after exact identity replays.
     const result = await pool.query<
       HistoricalImportRecordedProgress | { id: null }
     >(
@@ -1747,12 +1760,16 @@ export const createHistoricalImportRepository = (
               source.raw_ingested_record_count as "rawIngestedRecordCount",
               source.embedded_event_count as "embeddedEventCount",
               source.embedding_eligible_event_count as "embeddingEligibleEventCount",
-              (source.state = 'completed' or (
-                source.state = 'importing'
-                and ${HISTORICAL_CURSOR_OFFSET} >= artifact.live_start_offset
-                and source.projected_record_count >= source.raw_ingested_record_count
-                and source.embedded_event_count = source.embedding_eligible_event_count
-              )) as "semanticReady",
+              (case
+                when source.state = 'completed' then true
+                when source.state <> 'importing'
+                  or ${HISTORICAL_CURSOR_OFFSET} < artifact.live_start_offset
+                  or source.embedded_event_count <> source.embedding_eligible_event_count
+                  then false
+                when source.projected_record_count >= source.raw_ingested_record_count
+                  then true
+                else ${sourceProjectionComplete("source.projected_record_count")}
+              end) as "semanticReady",
               (source.lcm_eligible_event_count = source.lcm_completed_event_count) as "lcmComplete"
        from historical_import_runs run
        left join historical_import_sources source

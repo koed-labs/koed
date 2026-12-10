@@ -16,7 +16,9 @@ import {
   completeAutomaticHistoricalSource,
   createHistoricalSourceInOpenRun,
   historicalObjectValue,
+  historicalSourceExcludedByRange,
   resolveAutomaticHistoricalJournalBatchBytes,
+  resumeHistoricalSourceExcludedByRange,
   selectHistoricalCandidates,
   skippedHistoricalSourceResult,
   transitionAutomaticHistoricalSource
@@ -154,8 +156,11 @@ export const createAntigravityHistoricalProviderAdapter = ({
           !selection.artifactId &&
           Date.parse(selection.latestActivityAt) > liveAfterMs
       ),
-    async discoverCandidates(candidateIds, onDiagnostic) {
+    async discoverCandidates(candidateIds, onDiagnostic, anchorAt) {
       requireConsent();
+      const historicalCutoff = anchorAt
+        ? Math.min(liveAfterMs, Date.parse(anchorAt))
+        : liveAfterMs;
       const folders: Iterable<[string, string | undefined]> =
         surface === "app"
           ? (
@@ -190,7 +195,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
           const stat = await file.stat();
           if (!stat.size || stat.size > antigravityTranscriptMaximumBytes)
             continue;
-          const latestActivityAt = wanted
+          let latestActivityAt = wanted
             ? new Date(0).toISOString()
             : await readLastTranscriptTimestampFromHandle(
                 file,
@@ -200,19 +205,41 @@ export const createAntigravityHistoricalProviderAdapter = ({
                 { allowPartialTail: true, maximumScanBytes: 16 * 1024 * 1024 }
               );
           if (!latestActivityAt) continue;
+          let frontierOffset = stat.size;
           if (!wanted) {
             // History stops at the first ineligible record. Probe that record
             // before scheduling, including when the tail is live.
             try {
-              const first = await readAntigravityHistoricalPrefix({
+              let prefix = await readAntigravityHistoricalPrefix({
                 file,
                 size: stat.size,
                 position: { offset: 0, line: 0 },
-                liveAfterMs,
+                liveAfterMs: historicalCutoff,
                 maxBytes: 4096,
                 maxLines: 1
               });
-              if (!first.end.offset) continue;
+              if (!prefix.end.offset) continue;
+              if (Date.parse(latestActivityAt) > historicalCutoff) {
+                let activity = prefix.latestActivityAt;
+                while (!prefix.complete) {
+                  requireConsent();
+                  prefix = await readAntigravityHistoricalPrefix({
+                    file,
+                    size: stat.size,
+                    position: prefix.end,
+                    liveAfterMs: historicalCutoff,
+                    maxBytes: maximumBatchBytes
+                  });
+                  if (
+                    prefix.latestActivityAt &&
+                    (!activity || prefix.latestActivityAt > activity)
+                  )
+                    activity = prefix.latestActivityAt;
+                }
+                if (!activity) continue;
+                latestActivityAt = activity;
+                frontierOffset = prefix.end.offset;
+              }
             } catch (error) {
               if (!(error instanceof AntigravityRecordError)) throw error;
               // A bad first record leaves no importable prefix. Report it
@@ -226,7 +253,7 @@ export const createAntigravityHistoricalProviderAdapter = ({
             sourceSessionId,
             cwd: folder,
             latestActivityAt,
-            frontierOffset: stat.size,
+            frontierOffset,
             fileId: fileId(stat)
           });
         } finally {
@@ -590,6 +617,10 @@ export const createAntigravityHistoricalProviderAdapter = ({
         return result("progress", progress);
       }
       runId = record.runId;
+      if (historicalSourceExcludedByRange(record)) {
+        await resumeHistoricalSourceExcludedByRange(client, record);
+        return result("progress", progress);
+      }
       if (record.state === "skipped")
         return skippedHistoricalSourceResult(record, progress);
       if (record.state === "completed") return result("completed", progress);

@@ -52,6 +52,7 @@ import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
+import { settleExcludedHistoricalSources } from "./automatic-historical-provider.js";
 import { LocalRecallMemoryApiClient } from "./local-recall-client.js";
 import { PiKinLiveness, piKinSignalSchema } from "./pi-kin-liveness.js";
 import {
@@ -543,6 +544,12 @@ export const startDefaultLocalAiRuntimeServices = async (
           koedHome,
           retryMs: 1_000,
           config: historyConfig,
+          settleExcluded: (runId, candidateIds) =>
+            settleExcludedHistoricalSources(
+              backgroundClient,
+              runId,
+              candidateIds
+            ),
           ...options,
           batchScheduler: historicalBatchScheduler,
           onError: (code) =>

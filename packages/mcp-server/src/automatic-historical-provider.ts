@@ -1,4 +1,5 @@
 import type { HistoricalAdmissionDecision } from "@koed-labs/shared";
+import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
 import type {
   HistoricalCandidateSelection,
   HistoricalProviderBatchResult
@@ -336,6 +337,61 @@ export const skipAutomaticHistoricalSource = async (
     state: "skipped",
     failureReason
   });
+};
+
+export const settleExcludedHistoricalSources = async (
+  client: MemoryApiClient,
+  runId: string,
+  candidateIds: ReadonlySet<string>
+): Promise<void> => {
+  const run = objectValue<{ sources: unknown }>(
+    await client.getHistoricalImportRecordedProgress(runId),
+    "run",
+    "historical_run_response_missing"
+  );
+  if (!Array.isArray(run.sources))
+    throw new Error("historical_sources_response_missing");
+  for (const value of run.sources as unknown[]) {
+    if (!value || typeof value !== "object")
+      throw new Error("historical_source_response_missing");
+    const { id, sourceSessionId, state } = value as Record<string, unknown>;
+    if (
+      typeof id !== "string" ||
+      typeof sourceSessionId !== "string" ||
+      typeof state !== "string"
+    )
+      throw new Error("historical_source_response_missing");
+    if (candidateIds.has(sourceSessionId))
+      await skipAutomaticHistoricalSource(
+        client,
+        { id, state },
+        HISTORICAL_RANGE_EXCLUDED
+      );
+  }
+};
+
+export const historicalSourceExcludedByRange = (source: {
+  state: string;
+  failureReason?: string | null;
+}): boolean =>
+  source.state === "skipped" &&
+  source.failureReason === HISTORICAL_RANGE_EXCLUDED;
+
+export const resumeHistoricalSourceExcludedByRange = async <
+  Source extends { id: string; state: string; failureReason?: string | null }
+>(
+  client: MemoryApiClient,
+  source: Source
+): Promise<Source> => {
+  if (!historicalSourceExcludedByRange(source)) return source;
+  return objectValue<Source>(
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: "skipped",
+      state: "eligible"
+    }),
+    "source",
+    "historical_source_transition_response_missing"
+  );
 };
 
 export const skippedHistoricalSourceResult = (

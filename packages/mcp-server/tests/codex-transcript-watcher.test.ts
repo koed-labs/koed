@@ -3000,6 +3000,60 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
+  it("offers an incomplete history inventory when the saved frontier lookup fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const stateDir = path.join(config.koedHome, "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "codex-transcript-watcher.json"),
+      JSON.stringify({ version: 5, activatedAt: "2026-01-02T00:00:00.000Z" })
+    );
+    const sourceSessionId = "capture-retry";
+    const earlier =
+      line(
+        sessionRecord(
+          sourceSessionId,
+          "/tmp/project",
+          "2026-01-01T00:00:00.000Z"
+        )
+      ) + line(userRecord("Earlier request"));
+    writeFileSync(transcriptPath(root), earlier);
+    const client = new FakeWatcherClient();
+    await client.ensureConversationSourceArtifact({
+      externalSessionId: sourceSessionId,
+      sourceSession: { cwd: "/tmp/project" },
+      sourceFingerprint: "fixture",
+      liveStartOffset: Buffer.byteLength(earlier),
+      liveStartLine: 2,
+      journalStartOffset: Buffer.byteLength(earlier),
+      journalStartLine: 2,
+      currentSourceLength: Buffer.byteLength(earlier)
+    });
+    client.captureState = "disabled";
+    vi.spyOn(client, "lookupConversationSourceArtifact").mockRejectedValueOnce(
+      new MemoryApiError("temporary API failure", { status: 503 })
+    );
+    const offerCandidates =
+      vi.fn<CodexHistoricalCandidateObserver["offerCandidates"]>();
+    const watcher = trackedWatcher(client, config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenLastCalledWith([], false);
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenLastCalledWith(
+      [
+        expect.objectContaining({
+          sourceSessionId,
+          frontierOffset: Buffer.byteLength(earlier)
+        })
+      ],
+      true
+    );
+  });
+
   it("keeps capture pending and bounds metadata retries when app-server is unavailable", async () => {
     const root = temporaryDirectory();
     const readThread = vi

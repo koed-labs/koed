@@ -17,6 +17,7 @@ import {
   discoverClaudeHistoricalCandidates
 } from "../src/claude-historical-import.js";
 import type { MemoryApiClient } from "../src/index.js";
+import { readPiWatcherActivation } from "../src/pi-transcript-watcher.js";
 import {
   startHistoricalIngestionCoordinator,
   type HistoricalProviderAdapter
@@ -265,7 +266,7 @@ describe("windowed historical ingestion", () => {
     mkdirSync(dir);
     writeFileSync(
       path.join(dir, "pi-transcript-watcher.json"),
-      JSON.stringify({ activatedAt: at(0) })
+      JSON.stringify({ version: 1, activatedAt: at(0), baselines: {} })
     );
     const skipped = selection("live-first");
     const stateFile = path.join(dir, "pi-historical-ingestion.json");
@@ -300,6 +301,7 @@ describe("windowed historical ingestion", () => {
     });
     const adapter: HistoricalProviderAdapter<Entry> = {
       aiClient: "pi",
+      legacyActivationAt: readPiWatcherActivation,
       candidateId: (s) => s.candidateId,
       discoverCandidates: async () => [{ ...skipped, frontierOffset: 200 }],
       selectCandidates: (entries) => [...entries],
@@ -343,7 +345,7 @@ describe("windowed historical ingestion", () => {
       mkdirSync(dir);
       writeFileSync(
         path.join(dir, "pi-transcript-watcher.json"),
-        JSON.stringify({ activatedAt: at(0) })
+        JSON.stringify({ version: 1, activatedAt: at(0), baselines: {} })
       );
       const original = Array.from({ length: 50 }, (_, i) =>
         selection("source-" + i)
@@ -372,6 +374,7 @@ describe("windowed historical ingestion", () => {
       const seen: string[] = [];
       const adapter: HistoricalProviderAdapter<Entry> = {
         aiClient: "pi",
+        legacyActivationAt: readPiWatcherActivation,
         candidateId: (s) => s.candidateId,
         discoverCandidates: async () => inventory,
         selectCandidates: (entries) => [...entries],
@@ -422,6 +425,126 @@ describe("windowed historical ingestion", () => {
           Date.now()
         )
       ).toMatchObject({ completed: 52, skipped: 0, lifecycle: "completed" });
+    }
+  );
+
+  it("keeps the old checkpoint until the excluded sources and their run settle", async () => {
+    const koedHome = root();
+    const dir = path.join(koedHome, "state");
+    mkdirSync(dir);
+    const outside = {
+      ...selection("older", at(20)),
+      artifactId: "started-artifact"
+    };
+    const stateFile = path.join(dir, "pi-historical-ingestion.json");
+    const previous = {
+      version: 2,
+      selectionFrozen: true,
+      runCompleted: false,
+      runId: "started-run",
+      history: {
+        anchorAt: at(0),
+        lookbackDays: 30,
+        windowDays: 7,
+        pages: [],
+        pageIndex: 0
+      },
+      selections: [outside]
+    };
+    writeFileSync(stateFile, JSON.stringify(previous));
+    const processNextBatch =
+      vi.fn<HistoricalProviderAdapter<Entry>["processNextBatch"]>();
+    const completeRun = vi
+      .fn<NonNullable<HistoricalProviderAdapter<Entry>["completeRun"]>>()
+      .mockResolvedValue(undefined);
+    const settleExcluded = vi
+      .fn(async (_runId: string, _ids: ReadonlySet<string>) => {
+        expect(JSON.parse(readFileSync(stateFile, "utf8"))).toMatchObject(
+          previous
+        );
+      })
+      .mockRejectedValueOnce(new Error("temporary_api_failure"));
+    const handle = startHistoricalIngestionCoordinator({
+      adapter: {
+        aiClient: "pi",
+        candidateId: (entry: Entry) => entry.candidateId,
+        discoverCandidates: async () => [outside],
+        selectCandidates: (entries) => [...entries],
+        processNextBatch,
+        completeRun
+      },
+      koedHome,
+      config: { lookbackDays: 2, windowDays: 7 },
+      settleExcluded,
+      retryMs: 5
+    });
+    try {
+      await vi.waitFor(() => expect(handle.snapshot().runCompleted).toBe(true));
+      expect(settleExcluded).toHaveBeenCalledTimes(2);
+      expect(settleExcluded).toHaveBeenCalledWith(
+        "started-run",
+        new Set(["older"])
+      );
+      expect(completeRun).toHaveBeenCalledExactlyOnceWith("started-run");
+      expect(processNextBatch).not.toHaveBeenCalled();
+      expect(handle.snapshot().selections).toEqual([]);
+      expect(handle.snapshot().history?.lookbackDays).toBe(2);
+    } finally {
+      await handle.stop();
+    }
+  });
+
+  it.each(["{", JSON.stringify({ activatedAt: at(0) })])(
+    "starts legacy history with unusable Pi watcher state",
+    async (data) => {
+      const koedHome = root();
+      const dir = path.join(koedHome, "state");
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, "pi-transcript-watcher.json"), data);
+      writeFileSync(
+        path.join(dir, "pi-historical-ingestion.json"),
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          runCompleted: true,
+          selections: []
+        })
+      );
+      const anchor = "2026-09-15T00:00:00.000Z";
+      const handle = startHistoricalIngestionCoordinator({
+        adapter: {
+          aiClient: "pi",
+          legacyActivationAt: readPiWatcherActivation,
+          retryLegacyHistoricalPrefix: () => false,
+          candidateId: (entry: Entry) => entry.candidateId,
+          discoverCandidates: async () => [selection("recent", anchor)],
+          selectCandidates: (entries) => [...entries],
+          processNextBatch: async ({ selection }) => ({
+            state: "completed",
+            selection
+          })
+        },
+        koedHome,
+        now: () => new Date(anchor),
+        config: { lookbackDays: 2, windowDays: 7 },
+        retryMs: 5
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(handle.snapshot()).toMatchObject({
+            runCompleted: true,
+            history: { anchorAt: anchor },
+            selections: [
+              expect.objectContaining({
+                candidateId: "recent",
+                terminalState: "completed"
+              })
+            ]
+          })
+        );
+      } finally {
+        await handle.stop();
+      }
     }
   );
 

@@ -544,6 +544,52 @@ describe.skipIf(process.platform === "win32")(
         ]);
       }));
 
+    it.each(["cli", "app"] as const)(
+      "dates an older %s Conversation by its eligible prefix after a live turn",
+      (surface) =>
+        fixture(async ({ home, cwd, file }) => {
+          const consentId = randomUUID();
+          const adapter = createAntigravityHistoricalProviderAdapter({
+            client: {} as MemoryApiClient,
+            home,
+            koedHome: home,
+            executablePath: "/not-executed/agy",
+            env: {},
+            liveAfterMs: Date.parse(consentAt),
+            consentId,
+            readConsentId: () => consentId,
+            signal: new AbortController().signal,
+            surface,
+            discoverFolders: async () => new Map([[externalSessionId, cwd]])
+          });
+          const earlier = line({
+            index: 0,
+            seconds: -14 * 86_400,
+            text: "Earlier request"
+          });
+          await writeFile(
+            file,
+            earlier + line({ index: 1, seconds: 4, text: "Later live request" })
+          );
+          const candidates = await adapter.discoverCandidates!(
+            undefined,
+            undefined,
+            consentAt
+          );
+          expect(
+            adapter.selectCandidates(candidates, new Date(consentAt))
+          ).toEqual([
+            expect.objectContaining({
+              candidateId: externalSessionId,
+              latestActivityAt: new Date(
+                Date.parse(consentAt) - 14 * 86_400_000
+              ).toISOString(),
+              frontierOffset: Buffer.byteLength(earlier)
+            })
+          ]);
+        }, surface)
+    );
+
     it("extends a capped checkpoint across pages, preserves completed work and honours a shorter range", () =>
       fixture(async ({ home, cwd, file }) => {
         const folders = new Map<string, string>();

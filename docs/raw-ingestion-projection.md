@@ -595,16 +595,21 @@ historical journal can recover a prefix after Claude Code closes the live
 source set at SessionEnd. Antigravity uses the same split between live and
 historical components and also requires its explicit history grant.
 
-When the lookback widens, Claude Code and Pi date a transcript that gained new
-activity from the prefix at the saved scan date. The registered live boundary
-limits this prefix when it exists. Later records stay in live Capture.
+When the lookback widens, Claude Code, Pi and Antigravity use activity from the
+prefix at the saved scan date. The live capture boundary also limits this
+prefix. Codex waits for a complete inventory when the API cannot return a
+registered transcript boundary.
+
+When a shorter lookback removes an unfinished source, Koed settles the source
+before saving the new plan. If a later range includes that source again, Koed
+resumes it from the saved cursor.
 
 If Capture Policy excludes a Claude Code or Pi Conversation during Historical
 Import, Koed marks its unfinished sources as skipped. Koed records a partial
 import when it already stored records from that Conversation.
 
 On upgrade, the coordinator revisits eligible saved frontier skips once. It
-also checks older Claude Code and Pi completions that may have exhausted a
+also checks older Codex, Claude Code and Pi completions that may have exhausted a
 live-only journal without importing its prefix. The saved lookback and
 selection boundaries still apply. If the transcript no longer matches the
 saved live boundary, the coordinator records a frontier conflict and

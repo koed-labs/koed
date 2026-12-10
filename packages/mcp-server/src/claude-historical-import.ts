@@ -9,6 +9,7 @@ import { readTranscriptPrefixAt } from "./transcript-activity.js";
 import {
   discoverAllClaudeHistoricalTranscriptSignals,
   discoverClaudeHistoricalTranscriptSignals,
+  readClaudeWatcherActivation,
   registerClaudeHistoricalTranscriptSources
 } from "./claude-transcript-watcher.js";
 import { countTranscriptLines } from "./codex-transcript-journal.js";
@@ -32,8 +33,10 @@ import {
   historicalBatchGate,
   completeAutomaticHistoricalRun,
   historicalCompletionOutcome,
+  historicalSourceExcludedByRange,
   isHistoricalRunClosed,
   resolveAutomaticHistoricalJournalBatchBytes,
+  resumeHistoricalSourceExcludedByRange,
   selectHistoricalCandidates,
   skipAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
@@ -337,7 +340,7 @@ const lookupHistoricalSource = async (
   }
 };
 
-const moveNewSourceToImporting = async (
+const moveSourceToImporting = async (
   client: MemoryApiClient,
   source: HistoricalSource
 ): Promise<HistoricalSource> => {
@@ -489,8 +492,14 @@ export const importSelectedClaudeHistory = async (input: {
           "claude_historical_source_missing"
         );
       }
-      if (!resumed || (registrationFailure && !invalidFrontier))
-        source = await moveNewSourceToImporting(input.client, source);
+      if (!invalidFrontier && historicalSourceExcludedByRange(source))
+        source = await resumeHistoricalSourceExcludedByRange(
+          input.client,
+          source
+        );
+      // Resume any setup transitions that committed before the last process stopped.
+      if (!invalidFrontier)
+        source = await moveSourceToImporting(input.client, source);
       runIds.add(source.runId);
       importedHistory ||= (source.rawIngestedRecordCount ?? 0) > 0;
       if (source.state === "completed") {
@@ -888,6 +897,7 @@ export const createClaudeHistoricalProviderAdapter = (input: {
     resolveAutomaticHistoricalJournalBatchBytes(env);
   return {
     aiClient: "claude",
+    legacyActivationAt: (koedHome) => readClaudeWatcherActivation(koedHome),
     retryLegacyHistoricalPrefix(selection) {
       if (selection.terminalState === "skipped")
         return selection.terminalReason === CLAUDE_HISTORICAL_FRONTIER_CONFLICT;

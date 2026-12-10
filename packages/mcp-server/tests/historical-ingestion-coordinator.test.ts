@@ -203,6 +203,24 @@ describe("automatic historical ingestion selection", () => {
     expect(JSON.stringify(selected)).not.toContain("/local-only/");
   });
 
+  it("revisits a completed legacy Codex selection with an earlier transcript prefix", () => {
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+    const completed = {
+      aiClient: "codex",
+      candidateId: "legacy",
+      latestActivityAt: "2026-08-16T00:00:00.000Z",
+      frontierOffset: 100,
+      frontierLine: 2,
+      terminalState: "completed" as const
+    };
+    expect(adapter.retryLegacyHistoricalPrefix?.(completed)).toBe(true);
+    expect(
+      adapter.retryLegacyHistoricalPrefix?.({ ...completed, frontierOffset: 0 })
+    ).toBe(false);
+  });
+
   it("uses latest activity so a long-running Conversation remains eligible", () => {
     const now = new Date("2026-08-17T12:00:00.000Z");
     const adapter = createCodexHistoricalProviderAdapter({

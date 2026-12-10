@@ -1,6 +1,4 @@
 import { z } from "zod";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import {
   AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
   parseHistoryLookback,
@@ -83,34 +81,6 @@ export function readHistoricalWindowConfig(
     ...(lookbackDays !== undefined ? { lookbackDays } : {}),
     windowDays: width ? days(widthKey, width) : 7
   };
-}
-
-// Legacy coordinator state did not record the selection date. The watcher
-// records activation independently and retains it across runs.
-export function watcherActivation(
-  koedHome: string,
-  client: string
-): string | undefined {
-  try {
-    const watcher: unknown = JSON.parse(
-      readFileSync(
-        path.join(koedHome, "state", `${client}-transcript-watcher.json`),
-        "utf8"
-      )
-    );
-    if (
-      typeof watcher === "object" &&
-      watcher !== null &&
-      "activatedAt" in watcher &&
-      typeof watcher.activatedAt === "string" &&
-      Number.isFinite(Date.parse(watcher.activatedAt))
-    ) {
-      return watcher.activatedAt;
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  return undefined;
 }
 
 export function scheduleHistoricalPages(

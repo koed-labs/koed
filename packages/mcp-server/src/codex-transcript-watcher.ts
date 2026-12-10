@@ -274,7 +274,9 @@ export const resolveCodexTranscriptWatcherConfig = (
 const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
-const watcherStatePath = (config: CodexTranscriptWatcherConfig): string =>
+const watcherStatePath = (
+  config: Pick<CodexTranscriptWatcherConfig, "koedHome">
+): string =>
   path.join(config.koedHome, "state", "codex-transcript-watcher.json");
 
 type ConversationFrontier = { frontier: number; tailDigest: string };
@@ -294,7 +296,7 @@ const emptyActivationState = (): WatcherActivationState => ({
 });
 
 const readActivationState = (
-  config: CodexTranscriptWatcherConfig
+  config: Pick<CodexTranscriptWatcherConfig, "koedHome">
 ): WatcherActivationState => {
   try {
     const parsed = JSON.parse(
@@ -359,6 +361,12 @@ const readActivationState = (
   } catch {
     return emptyActivationState();
   }
+};
+
+export const readCodexWatcherActivation = (koedHome: string) => {
+  const { activatedAt } = readActivationState({ koedHome });
+  if (activatedAt !== null && Number.isFinite(new Date(activatedAt).getTime()))
+    return new Date(activatedAt).toISOString();
 };
 
 const persistActivationState = (
@@ -767,7 +775,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private knownSourcePollCursor = 0;
   private discoverySweepActive = false;
   private discoverySweepPending = false;
-  private historicalMetadataUnavailable = false;
+  private historicalInventoryIncomplete = false;
   private debounceTimer?: NodeJS.Timeout;
   private periodicTimer?: NodeJS.Timeout;
   private turnBoundarySettleTimer?: NodeJS.Timeout;
@@ -930,7 +938,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (
         periodicPoll &&
         !this.discoverySweepActive &&
-        this.historicalMetadataUnavailable
+        this.historicalInventoryIncomplete
       )
         this.discoverySweepPending = true;
       await this.serviceFilesystemHints();
@@ -940,7 +948,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       if (!this.discoverySweepActive && this.discoverySweepPending) {
         this.discoverySweepPending = false;
         this.discoverySweepActive = true;
-        this.historicalMetadataUnavailable = false;
+        this.historicalInventoryIncomplete = false;
         this.historicalCandidates.clear();
       }
       let discovery = { files: [] as string[], cycleComplete: true };
@@ -971,14 +979,14 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
       }
       if (this.discoverySweepActive) {
         if (this.historicalObserver && this.historyMetadataFailures.size > 0)
-          this.historicalMetadataUnavailable = true;
+          this.historicalInventoryIncomplete = true;
         if (discovery.cycleComplete) {
           this.discoverySweepActive = false;
           // An older transcript can belong to a recent Conversation. Offer a
           // cohort only after discovery has had a chance to find those threads.
           this.historicalObserver?.offerCandidates(
             [...this.historicalCandidates.values()],
-            !this.historicalMetadataUnavailable
+            !this.historicalInventoryIncomplete
           );
           if (this.discoverySweepPending) this.scanRequested = true;
         } else {
@@ -1244,10 +1252,18 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
             this.activatedAt !== null &&
             baselineFrontier == null
           ) {
-            registeredArtifact = await lookupArtifact(
-              this.client,
-              identity.sessionId
-            );
+            try {
+              registeredArtifact = await lookupArtifact(
+                this.client,
+                identity.sessionId
+              );
+            } catch (error) {
+              // A missing lookup response leaves this candidate's historical
+              // boundary unknown. Retry the sweep before freezing the plan.
+              if (this.historicalObserver)
+                this.historicalInventoryIncomplete = true;
+              throw error;
+            }
           }
           const frontierOffset = Math.min(
             boundary,

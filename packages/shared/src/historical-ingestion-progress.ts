@@ -53,6 +53,7 @@ export interface HistoricalIngestionOutcomes {
 }
 
 export type HistoryLookback = number | "all";
+export const HISTORICAL_RANGE_EXCLUDED = "historical_range_excluded";
 // "none" controls automatic capture. It is never a date range in a saved import.
 export type HistoryPreference = HistoryLookback | "none";
 export function isHistoryPreference(

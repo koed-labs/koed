@@ -781,6 +781,15 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/historical-imports", {});
   }
 
+  async getHistoricalImportRecordedProgress(
+    runId: string
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      "GET",
+      `/v1/historical-imports/${encodeURIComponent(runId)}?progress=recorded`
+    );
+  }
+
   async lookupHistoricalImportSource(
     artifactId: string
   ): Promise<Record<string, unknown>> {

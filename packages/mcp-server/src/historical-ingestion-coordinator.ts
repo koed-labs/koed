@@ -12,7 +12,6 @@ import {
   historicalWindowStateSchema,
   readHistoricalWindowConfig,
   scheduleHistoricalPages,
-  watcherActivation,
   type HistoricalWindowConfig,
   type HistoricalWindowState
 } from "./historical-ingestion-windows.js";
@@ -48,6 +47,7 @@ export interface HistoricalProviderBatchResult {
 
 export interface HistoricalProviderAdapter<Candidate> {
   readonly aiClient: string;
+  legacyActivationAt?(koedHome: string): string | undefined;
   discoverCandidates?(
     candidateIds?: readonly string[],
     onDiagnostic?: (code: string) => void,
@@ -334,6 +334,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   selectionScope?: string;
   now?: () => Date;
   onError?: (code: string) => void;
+  settleExcluded?(
+    runId: string,
+    candidateIds: ReadonlySet<string>
+  ): Promise<void>;
 }): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
@@ -361,7 +365,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.selectionScope === undefined &&
     state.selectionFrozen &&
     !state.history
-      ? watcherActivation(input.koedHome, input.adapter.aiClient)
+      ? input.adapter.legacyActivationAt?.(input.koedHome)
       : undefined;
   const depth =
     config.lookbackDays ??
@@ -403,6 +407,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       ? input.batchScheduler?.waitForDiscovery?.()
       : undefined;
   let completionPending: HistoricalIngestionCoordinatorState | undefined;
+  let rangePlan: (() => Promise<void>) | undefined;
   let selectionById = new Map(state.selections.map((s) => [s.candidateId, s]));
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
@@ -526,6 +531,11 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     return false;
   };
   const pass = async (): Promise<boolean> => {
+    if (rangePlan) {
+      await rangePlan();
+      rangePlan = undefined;
+      return !state.runCompleted && !needsPlan;
+    }
     if (completionPending) {
       persistState(statePath, completionPending);
       state = completionPending;
@@ -624,7 +634,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     if (stopped) return;
     // A provider can rehydrate a frozen selection from a partial scan. Only
     // a complete inventory can establish or extend its historical window.
-    if (needsPlan && !inventoryComplete) return;
+    if (needsPlan && (!inventoryComplete || rangePlan)) return;
     const previousCandidates = needsPlan ? new Map(candidates) : undefined;
     for (const candidate of offered) {
       candidates.set(input.adapter.candidateId(candidate), candidate);
@@ -687,7 +697,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           through: anchorAt
         });
       }
-      state = {
+      const nextState: HistoricalIngestionCoordinatorState = {
         ...planned,
         version: STATE_VERSION,
         ...(input.adapter.retryLegacyHistoricalPrefix
@@ -705,21 +715,59 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           : {}),
         ...(previousState.progress ? { progress: previousState.progress } : {})
       };
-      record({ lastBatchState: undefined, waitReason: undefined });
-      try {
-        save();
-        needsPlan = false;
-        selectionById = new Map(
-          state.selections.map((s) => [s.candidateId, s])
-        );
-      } catch (error) {
-        state = previousState;
-        candidates.clear();
-        for (const [id, candidate] of previousCandidates ?? []) {
-          candidates.set(id, candidate);
+      const commitPlan = () => {
+        state = nextState;
+        record({ lastBatchState: undefined, waitReason: undefined });
+        try {
+          save();
+          needsPlan = false;
+          selectionById = new Map(
+            state.selections.map((s) => [s.candidateId, s])
+          );
+        } catch (error) {
+          state = previousState;
+          candidates.clear();
+          for (const [id, candidate] of previousCandidates ?? []) {
+            candidates.set(id, candidate);
+          }
+          throw error;
         }
-        throw error;
+      };
+      const { settleExcluded } = input;
+      const previousRun = previousState.runCompleted
+        ? undefined
+        : previousState.runId;
+      if (
+        settleExcluded &&
+        previousRun &&
+        previousState.history?.lookbackDays !== depth
+      ) {
+        const plannedIds = new Set(
+          planned.selections.map((item) => item.candidateId)
+        );
+        const excludedIds = new Set(
+          previousState.selections.flatMap((item) =>
+            !item.terminalState && !plannedIds.has(item.candidateId)
+              ? [item.candidateId]
+              : []
+          )
+        );
+        if (excludedIds.size || nextState.runCompleted) {
+          // Keep the old checkpoint until the API settles the excluded sources.
+          // If the runtime stops first, retry the same plan from that checkpoint.
+          rangePlan = async () => {
+            if (excludedIds.size)
+              await settleExcluded(previousRun, excludedIds);
+            if (nextState.runCompleted)
+              await input.adapter.completeRun?.(previousRun);
+            if (!stopped) commitPlan();
+          };
+          releaseDiscoveryWait?.();
+          schedule();
+          return;
+        }
       }
+      commitPlan();
     }
     discoverySettled = true;
     if (
@@ -732,13 +780,14 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   };
 
   const needsCandidateDiscovery = (): boolean =>
-    needsPlan ||
-    (!state.runCompleted &&
-      (!state.selectionFrozen ||
-        state.selections.some(
-          (selection) =>
-            !selection.terminalState && !candidates.has(selection.candidateId)
-        )));
+    !rangePlan &&
+    (needsPlan ||
+      (!state.runCompleted &&
+        (!state.selectionFrozen ||
+          state.selections.some(
+            (selection) =>
+              !selection.terminalState && !candidates.has(selection.candidateId)
+          ))));
   const scheduleDiscovery = (delayMs: number): void => {
     if (stopped || discoveryTimer || !needsCandidateDiscovery()) return;
     discoveryTimer = setTimeout(() => {
