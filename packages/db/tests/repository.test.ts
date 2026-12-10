@@ -1496,7 +1496,7 @@ describeDb("memory repository visibility", () => {
               finalized_at = now(),
               source_set_closure_hash = case when id = $2 then $6 else null end,
               source_set_closure_manifest =
-                case when id = $2 then '{"version":1}'::jsonb else null end,
+                case when id = $2 then $7::jsonb else null end,
               source_set_closure_signature =
                 case when id = $2 then repeat('b', 86) else null end,
               source_set_finalized_at =
@@ -1508,7 +1508,13 @@ describeDb("memory repository visibility", () => {
         auxiliary.id,
         "a".repeat(64),
         "b".repeat(64),
-        "c".repeat(64)
+        "c".repeat(64),
+        JSON.stringify({
+          version: 1,
+          components: [main, auxiliary].map(({ sourceComponentId }) => ({
+            sourceComponentId
+          }))
+        })
       ]
     );
     await pool.query(
