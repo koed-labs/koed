@@ -40,6 +40,10 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     runId: string
   ): Promise<HistoricalImportRecordedProgress[] | null>;
+  settleExcludedHistoricalSources(
+    actor: ActorContext,
+    input: { aiClient: string; candidateIds: string[] }
+  ): Promise<void>;
   getHistoricalImportRun(
     actor: ActorContext,
     runId: string
@@ -1737,6 +1741,31 @@ export const createHistoricalImportRepository = (
   pool: pg.Pool
 ): HistoricalImportRepository => ({
   createHistoricalImportRun: (actor) => createRunRecord(pool, actor),
+  settleExcludedHistoricalSources: (actor, input) =>
+    withTransaction(pool, async (client) => {
+      await lockImportOwner(client, actor.userId);
+      // Settle all components across runs while leaving their cursors intact.
+      const result = await client.query<{ run_id: string }>(
+        `update historical_import_sources source
+         set state = 'skipped', failure_reason = $4, next_retry_at = null,
+             skipped_at = now(), updated_at = now()
+         from conversation_source_artifacts artifact
+         where source.owner_user_id = $1 and source.ai_client = $2
+           and artifact.id = source.artifact_id
+           and artifact.owner_user_id = source.owner_user_id
+           and artifact.external_session_id = any($3::text[])
+           and source.state not in ('completed', 'skipped')
+         returning source.run_id`,
+        [
+          actor.userId,
+          input.aiClient,
+          input.candidateIds,
+          HISTORICAL_RANGE_EXCLUDED
+        ]
+      );
+      for (const runId of new Set(result.rows.map((row) => row.run_id)))
+        await refreshRunCounters(client, actor.userId, runId);
+    }),
   listHistoricalImportRuns: async (actor, input = {}) => {
     const limit = Math.max(1, Math.min(input.limit ?? 20, 100));
     const result = await pool.query<RunRow>(
@@ -1757,6 +1786,7 @@ export const createHistoricalImportRepository = (
       `select source.id, source.artifact_id as "artifactId",
               source.ai_client as "aiClient", source.state,
               artifact.external_session_id as "sourceSessionId",
+              artifact.source_component_id as "sourceComponentId",
               source.raw_ingested_record_count as "rawIngestedRecordCount",
               source.embedded_event_count as "embeddedEventCount",
               source.embedding_eligible_event_count as "embeddingEligibleEventCount",

@@ -17,11 +17,48 @@ import {
   createHistoryManagement
 } from "./history-management.js";
 import { resolveKoedServerPaths } from "./paths.js";
+import * as runtimeLifecycle from "./runtime-lifecycle.js";
+import { resolveKoedRuntimeOwner } from "./app-runtime.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
+});
+
+it("requires the running policy to agree with a changed source environment file", async () => {
+  const { manager, environment, root } = fixture();
+  const envPath = resolve(root, "koed.env");
+  environment.KOED_ENV_PATH = envPath;
+  const current: runtimeLifecycle.RuntimeLifecycleObservation = {
+    state: "running",
+    epoch: "first",
+    message: "Koed is running.",
+    owner: resolveKoedRuntimeOwner(),
+    historyPolicy: { lookbackDays: 14, enabled: true }
+  };
+  vi.spyOn(runtimeLifecycle, "observeRuntimeLifecycle").mockImplementation(
+    () => current
+  );
+  writeFileSync(envPath, "MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=14\n");
+  await expect(manager.inspect()).resolves.toMatchObject({
+    lookbackDays: 14,
+    runtimePolicyMatches: true
+  });
+  writeFileSync(envPath, "MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=none\n");
+  await expect(manager.inspect()).resolves.toMatchObject({
+    lookbackDays: "none",
+    runtimeEpoch: "first",
+    runtimePolicyMatches: false
+  });
+  current.historyPolicy = { lookbackDays: "none", enabled: true };
+  current.epoch = "restarted";
+  await expect(manager.inspect()).resolves.toMatchObject({
+    lookbackDays: "none",
+    runtimeEpoch: "restarted",
+    runtimePolicyMatches: true
+  });
 });
 function fixture() {
   const scratch = resolve("../../scratch");

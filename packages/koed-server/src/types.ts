@@ -6,6 +6,7 @@ import type {
   LocalAiClientRuntimeAssignment,
   SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
+import type { HistoryPreference } from "@koed-labs/shared/historical-ingestion-progress";
 
 export type KoedServerComponentState =
   | "not_configured"
@@ -180,6 +181,10 @@ export interface KoedServerRuntimeState {
   codexTranscriptWatcherEnabled?: boolean;
   claudeTranscriptWatcherEnabled?: boolean;
   piTranscriptWatcherEnabled?: boolean;
+  historyPolicy?: {
+    lookbackDays: HistoryPreference | null;
+    enabled: boolean;
+  } | null;
   repoRoot: string;
   apiUrl: string;
   services: string[];

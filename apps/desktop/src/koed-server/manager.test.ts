@@ -2450,6 +2450,7 @@ describe("Koed server desktop manager", () => {
       // The real settings reader inspects OS processes. Supply a running test
       // generation while exercising the real controller and connection file.
       const create = server.createHistoryManagement;
+      let runtimePolicyMatches = false;
       vi.spyOn(server, "createHistoryManagement").mockImplementation(
         (options) => {
           const source = create(options);
@@ -2458,7 +2459,8 @@ describe("Koed server desktop manager", () => {
             inspect: async () => ({
               ...(await source.inspect()),
               runtimeState: "running" as const,
-              runtimeEpoch: "test-generation"
+              runtimeEpoch: "test-generation",
+              runtimePolicyMatches
             })
           };
         }
@@ -2494,6 +2496,13 @@ describe("Koed server desktop manager", () => {
       expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
         true
       );
+      await expect(manager.history.confirm(choice)).rejects.toThrow(
+        "The running service could not verify these History settings"
+      );
+      expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
+        true
+      );
+      runtimePolicyMatches = true;
       await manager.history.confirm(choice);
       expect(
         readAiClientConnections(home)?.clients.codex?.historyPending

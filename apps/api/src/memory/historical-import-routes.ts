@@ -23,7 +23,7 @@ import {
   type PiSessionParserState
 } from "@koed-labs/mcp-server/pi-session-parser";
 import type { FastifyInstance } from "fastify";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
 import {
   readConversationSourceSegmentBytes,
@@ -806,6 +806,33 @@ const registerSourceLookupRoute = (
   );
 };
 
+const registerSettleExcludedSourcesRoute = (
+  app: FastifyInstance,
+  context: ApiRouteContext
+): void => {
+  const schema = z
+    .object({
+      aiClient: createHistoricalImportSourceSchema.shape.aiClient,
+      candidateIds: z.array(z.string().min(1).max(1024)).min(1).max(100)
+    })
+    .strict();
+  app.post(
+    "/v1/historical-import-sources/settle-excluded",
+    { preHandler: context.rateLimit.memoryWrite },
+    async (request) => {
+      requireLocalImportSurface(context);
+      const user = await context.auth.authenticate(request);
+      await context
+        .requireRepository()
+        .settleExcludedHistoricalSources(
+          { userId: user.id },
+          schema.parse(request.body)
+        );
+      return { ok: true };
+    }
+  );
+};
+
 const registerRunTransitionRoute = (
   app: FastifyInstance,
   context: ApiRouteContext
@@ -988,6 +1015,7 @@ export const registerHistoricalImportRoutes = (
   registerGetRunRoute(app, context);
   registerCreateSourceRoute(app, context);
   registerSourceLookupRoute(app, context);
+  registerSettleExcludedSourcesRoute(app, context);
   registerRunTransitionRoute(app, context);
   registerSourceTransitionRoute(app, context);
   registerBatchRoute(app, context);

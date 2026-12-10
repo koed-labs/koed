@@ -3054,6 +3054,46 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
+  it("retries the historical sweep after one eligible thread's metadata lookup fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const client = new FakeWatcherClient();
+    const id = "metadata-retry";
+    const file = transcriptPath(root);
+    const record = sessionRecord(
+      id,
+      "/tmp/project",
+      "2026-01-01T00:00:00.000Z"
+    );
+    writeFileSync(
+      file,
+      line({
+        ...record,
+        ordinal: 0,
+        payload: { ...record.payload, history_mode: "paginated" }
+      }) + line({ ...userRecord("Earlier request"), ordinal: 1 })
+    );
+    const reader: CodexHistoryMetadataReader = {
+      readThread: vi
+        .fn<CodexHistoryMetadataReader["readThread"]>()
+        .mockRejectedValueOnce(new Error("codex_history_thread_unavailable"))
+        .mockResolvedValue({ id, path: file, raw: { id, turns: [] } }),
+      close: vi.fn().mockResolvedValue(undefined)
+    };
+    const observer = {
+      offerCandidates: vi.fn(),
+      selectionFor: () => undefined
+    };
+    const watcher = trackedWatcher(client, config, observer, reader);
+    await watcher.scanNow();
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith([], false);
+    await watcher.scanNow();
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ sourceSessionId: id })],
+      true
+    );
+  });
+
   it("keeps capture pending and bounds metadata retries when app-server is unavailable", async () => {
     const root = temporaryDirectory();
     const readThread = vi

@@ -739,7 +739,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private readonly processing = new Set<string>();
   private readonly sourceFailures = new Map<
     string,
-    { attempts: number; retryAt: number }
+    { attempts: number; retryAt: number; code: string }
   >();
   private readonly openTurnPolls = new Map<
     string,
@@ -1077,7 +1077,14 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   ): Promise<void> {
     if (this.processing.has(transcriptPath)) return;
     const previousFailure = this.sourceFailures.get(transcriptPath);
-    if (previousFailure && Date.now() < previousFailure.retryAt) return;
+    if (previousFailure && Date.now() < previousFailure.retryAt) {
+      if (
+        observeHistorical &&
+        previousFailure.code === "codex_history_response_oversized"
+      )
+        this.historicalInventoryIncomplete = true;
+      return;
+    }
     this.processing.add(transcriptPath);
     try {
       await this.processTranscript(transcriptPath, observeHistorical);
@@ -1096,6 +1103,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         this.sourceFailures.delete(transcriptPath);
         this.sourceFailures.set(transcriptPath, {
           attempts,
+          code,
           retryAt: Date.now() + Math.min(1_000 * 2 ** (attempts - 1), 60_000)
         });
         const maximum = Math.max(this.config.maxFilesPerScan * 10, 100);
@@ -1174,6 +1182,8 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           const current = await pending.catch((error: unknown) => {
             // A thread failure stays cached under its own lookup for this scan;
             // only a connection failure suppresses every thread in the home.
+            if (observeHistorical && this.historicalObserver)
+              this.historicalInventoryIncomplete = true;
             if (!isCodexHistoryThreadFailure(error))
               this.historyMetadataFailures.set(home, error);
             throw error;
@@ -1182,8 +1192,11 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           const currentResolved = await realpath(currentPath).catch(
             () => undefined
           );
-          if (!currentResolved)
+          if (!currentResolved) {
+            if (observeHistorical && this.historicalObserver)
+              this.historicalInventoryIncomplete = true;
             throw new Error("codex_history_current_source_missing");
+          }
           if (currentResolved !== resolvedSource) return;
         }
         if (this.activatedAt === null) {

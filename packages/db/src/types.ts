@@ -1630,6 +1630,7 @@ export interface HistoricalImportRecordedProgress {
   artifactId: string;
   aiClient: string;
   sourceSessionId: string;
+  sourceComponentId: string;
   state: HistoricalImportState;
   rawIngestedRecordCount: number;
   embeddedEventCount: number;
@@ -2649,6 +2650,10 @@ export interface MemorySourceRepository
     actor: ActorContext,
     runId: string
   ): Promise<HistoricalImportRecordedProgress[] | null>;
+  settleExcludedHistoricalSources(
+    actor: ActorContext,
+    input: { aiClient: string; candidateIds: string[] }
+  ): Promise<void>;
   getHistoricalImportRun(
     actor: ActorContext,
     runId: string

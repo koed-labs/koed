@@ -1,3 +1,5 @@
+import { historicalPrefixComponentId } from "./ai-client-source-adapters.js";
+
 // Original automatic cohort limits, used when upgrading an existing profile.
 export const AUTOMATIC_HISTORICAL_WINDOW_DAYS = 30;
 export const AUTOMATIC_HISTORICAL_CONVERSATION_CAP = 50;
@@ -56,6 +58,13 @@ export type HistoryLookback = number | "all";
 export const HISTORICAL_RANGE_EXCLUDED = "historical_range_excluded";
 // "none" controls automatic capture. It is never a date range in a saved import.
 export type HistoryPreference = HistoryLookback | "none";
+export function historicalImportEnabledByEnvironment(env: NodeJS.ProcessEnv) {
+  return (
+    env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
+    env.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !== "false"
+  );
+}
+
 export function isHistoryPreference(
   value: unknown
 ): value is HistoryPreference {
@@ -286,7 +295,7 @@ function historicalPhase(
 
 export function summarizeHistoricalIndexing(
   selections: Record<string, unknown>[],
-  sources: ReadonlyMap<string, { semanticReady: boolean; lcmComplete: boolean }>
+  sources: ReadonlyMap<string, HistoricalSourceReadiness>
 ): HistoricalIngestionIndexing | undefined {
   if (!sources.size) return undefined;
   let indexed = 0;
@@ -304,12 +313,39 @@ export function summarizeHistoricalIndexing(
     const phases = members.map((member) =>
       sources.get(String(member.candidateId))
     );
-    if (!phases.every((phase) => phase?.semanticReady)) continue;
+    if (
+      !phases.every((phase, index) => {
+        if (!phase?.semanticReady) return false;
+        const adapterState = members[index]!.adapterState;
+        const components =
+          record(adapterState) && adapterState.componentFrontiers;
+        return (
+          !Array.isArray(components) ||
+          components.every((component) => {
+            if (!record(component) || typeof component.componentId !== "string")
+              return false;
+            return (
+              phase.componentIds.has(component.componentId) ||
+              phase.componentIds.has(
+                historicalPrefixComponentId(component.componentId)
+              )
+            );
+          })
+        );
+      })
+    )
+      continue;
     indexed += 1;
     if (phases.some((phase) => phase?.lcmComplete === false))
       pendingSummaries += 1;
   }
   return { indexed, pendingSummaries };
+}
+
+export interface HistoricalSourceReadiness {
+  semanticReady: boolean;
+  lcmComplete: boolean;
+  componentIds: Set<string>;
 }
 
 /** Summarises one AI Client's coordinator state file for presentation. */

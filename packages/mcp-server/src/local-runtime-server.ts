@@ -2,6 +2,7 @@ import {
   newConversationsOnly,
   readHistoricalWindowConfig
 } from "./historical-ingestion-windows.js";
+import { historicalImportEnabledByEnvironment } from "@koed-labs/shared/historical-ingestion-progress";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   discoverConnectedAntigravityInstallations,
@@ -513,9 +514,7 @@ export const startDefaultLocalAiRuntimeServices = async (
     );
     const historicalEnabled =
       !newConversationsOnly(environment) &&
-      environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
-      environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
-        "false";
+      historicalImportEnabledByEnvironment(environment);
     const codexWatcherEnabled =
       environment.MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED?.trim().toLowerCase() !==
       "false";
@@ -544,10 +543,10 @@ export const startDefaultLocalAiRuntimeServices = async (
           koedHome,
           retryMs: 1_000,
           config: historyConfig,
-          settleExcluded: (runId, candidateIds) =>
+          settleExcluded: (candidateIds) =>
             settleExcludedHistoricalSources(
               backgroundClient,
-              runId,
+              aiClient,
               candidateIds
             ),
           ...options,

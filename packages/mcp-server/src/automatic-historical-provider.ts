@@ -341,32 +341,17 @@ export const skipAutomaticHistoricalSource = async (
 
 export const settleExcludedHistoricalSources = async (
   client: MemoryApiClient,
-  runId: string,
+  aiClient: string,
   candidateIds: ReadonlySet<string>
 ): Promise<void> => {
-  const run = objectValue<{ sources: unknown }>(
-    await client.getHistoricalImportRecordedProgress(runId),
-    "run",
-    "historical_run_response_missing"
-  );
-  if (!Array.isArray(run.sources))
-    throw new Error("historical_sources_response_missing");
-  for (const value of run.sources as unknown[]) {
-    if (!value || typeof value !== "object")
-      throw new Error("historical_source_response_missing");
-    const { id, sourceSessionId, state } = value as Record<string, unknown>;
-    if (
-      typeof id !== "string" ||
-      typeof sourceSessionId !== "string" ||
-      typeof state !== "string"
-    )
-      throw new Error("historical_source_response_missing");
-    if (candidateIds.has(sourceSessionId))
-      await skipAutomaticHistoricalSource(
-        client,
-        { id, state },
-        HISTORICAL_RANGE_EXCLUDED
-      );
+  const ids = [...candidateIds];
+  for (let start = 0; start < ids.length; start += 100) {
+    const response = await client.settleExcludedHistoricalSources(
+      aiClient,
+      ids.slice(start, start + 100)
+    );
+    if (response.ok !== true)
+      throw new Error("historical_range_settlement_failed");
   }
 };
 
@@ -374,7 +359,7 @@ export const historicalSourceExcludedByRange = (source: {
   state: string;
   failureReason?: string | null;
 }): boolean =>
-  source.state === "skipped" &&
+  (source.state === "skipped" || source.state === "failed") &&
   source.failureReason === HISTORICAL_RANGE_EXCLUDED;
 
 export const resumeHistoricalSourceExcludedByRange = async <
@@ -386,8 +371,8 @@ export const resumeHistoricalSourceExcludedByRange = async <
   if (!historicalSourceExcludedByRange(source)) return source;
   return objectValue<Source>(
     await client.transitionHistoricalImportSource(source.id, {
-      expectedState: "skipped",
-      state: "eligible"
+      expectedState: source.state,
+      state: source.state === "failed" ? "queued" : "eligible"
     }),
     "source",
     "historical_source_transition_response_missing"

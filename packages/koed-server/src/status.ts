@@ -66,7 +66,8 @@ import {
 import { aiClientReadinessUnknown } from "./types.js";
 import {
   summarizeHistoricalIndexing,
-  type HistoricalIngestionActivity
+  type HistoricalIngestionActivity,
+  type HistoricalSourceReadiness
 } from "@koed-labs/shared/historical-ingestion-progress";
 import {
   codeDefaultAssignmentFor,
@@ -2151,10 +2152,7 @@ async function lookupHistoricalActivity(
     )
       return null;
     const totals: Record<string, HistoricalIngestionActivity> = {};
-    const phases = new Map<
-      string,
-      Map<string, { semanticReady: boolean; lcmComplete: boolean }>
-    >();
+    const phases = new Map<string, Map<string, HistoricalSourceReadiness>>();
     for (const client of selected.keys()) {
       totals[client] = { recordsRead: 0, embedded: 0, eligible: 0 };
       phases.set(client, new Map());
@@ -2177,6 +2175,7 @@ async function lookupHistoricalActivity(
         const {
           aiClient,
           sourceSessionId,
+          sourceComponentId,
           id,
           rawIngestedRecordCount,
           embeddedEventCount,
@@ -2210,12 +2209,16 @@ async function lookupHistoricalActivity(
         ) {
           const clientPhases = phases.get(aiClient)!;
           const previous = clientPhases.get(sourceSessionId);
+          const componentIds = previous?.componentIds ?? new Set<string>();
+          if (typeof sourceComponentId === "string")
+            componentIds.add(sourceComponentId);
           clientPhases.set(sourceSessionId, {
             semanticReady:
               source.state !== "skipped" &&
               source.semanticReady &&
               (previous?.semanticReady ?? true),
-            lcmComplete: source.lcmComplete && (previous?.lcmComplete ?? true)
+            lcmComplete: source.lcmComplete && (previous?.lcmComplete ?? true),
+            componentIds
           });
         }
       }

@@ -6962,6 +6962,10 @@ export const createKoedServerManager = ({
           throw new Error(
             "History settings changed. Review your choice and try again."
           );
+        if (snapshot.runtimePolicyMatches !== true)
+          throw new Error(
+            "The running service could not verify these History settings. Restart local services and try again."
+          );
         confirmPendingHistory(resolveKoedHome(environment));
       }
     },

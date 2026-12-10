@@ -668,6 +668,10 @@ The lookback control sets the overall depth independently of the window width.
 The same range applies to Antigravity CLI and App. Their consent IDs still
 isolate checkpoints. Koed rescans older capped inventories once, keeping the
 original scan date where recorded, completed selections and saved frontiers.
+If a legacy selection was skipped without a reason, Koed rechecks it when it
+falls within the chosen range. The AI Client adapter applies the current
+Capture Policy before importing it. A temporary Codex thread metadata failure
+keeps the discovery sweep open so Koed can retry before freezing the plan.
 
 While a new Desktop connection waits for the User to confirm the range, or
 with **New conversations only**, the Local AI Runtime starts live watchers
@@ -675,6 +679,10 @@ without historical coordinators. New Claude Code and Pi journals start at
 activation so earlier transcript bytes stay out of the new journal. Existing
 journals keep their original boundaries. Widening the range later can only
 import history still available to the source adapter.
+Desktop keeps the confirmation hold until the chosen settings match the
+running service's startup policy. Narrowing a range settles unfinished sources
+for the excluded Conversations across runs, retaining their cursors. A later
+widening can resume them from those cursors.
 See [configuration](configuration.md) for precedence and restart behaviour.
 
 `outcomes` counts fully processed, partially imported, and skipped
@@ -690,6 +698,8 @@ pending. Koed omits activity when it cannot obtain complete counts.
 `activity.indexing.indexed` counts a Conversation only when every selected
 source, including each subagent, is ready for semantic Recall. A skipped or
 partially imported source excludes the whole Conversation from this count.
+For Claude Code, readiness includes every component in the saved selection,
+including components whose source rows have yet to be created.
 `pendingSummaries` counts the subset with unfinished LCM work. Both counts
 use recorded progress and can lag behind processing.
 

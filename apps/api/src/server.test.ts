@@ -3374,6 +3374,9 @@ const createFakeRepository = () => {
             artifactId,
             aiClient,
             sourceSessionId,
+            sourceComponentId:
+              conversationSourceArtifacts.get(artifactId)?.sourceComponentId ??
+              "main",
             state,
             rawIngestedRecordCount,
             embeddedEventCount,
@@ -3383,6 +3386,20 @@ const createFakeRepository = () => {
           })
         ) ?? null
       );
+    },
+    async settleExcludedHistoricalSources(actor, { aiClient, candidateIds }) {
+      for (const source of historicalImportSources.values()) {
+        if (
+          source.ownerUserId === actor.userId &&
+          source.aiClient === aiClient &&
+          candidateIds.includes(source.sourceSessionId) &&
+          source.state !== "completed" &&
+          source.state !== "skipped"
+        ) {
+          source.state = "skipped";
+          source.failureReason = "historical_range_excluded";
+        }
+      }
     },
     getHistoricalImportRun,
     async createHistoricalImportSource(actor, input) {
@@ -14743,6 +14760,7 @@ describe("account and access flows", () => {
             artifactId,
             aiClient: "codex",
             sourceSessionId: "historical-session",
+            sourceComponentId: "main",
             state: "discovered",
             rawIngestedRecordCount: 0,
             embeddedEventCount: 0,

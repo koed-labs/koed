@@ -333,6 +333,63 @@ describe("historical activity", () => {
     });
   });
 
+  it("waits for each frozen Claude Code component before reporting searchable history", async () => {
+    const source = (
+      sourceComponentId: string,
+      semanticReady = true,
+      lcmComplete = true
+    ) => ({
+      id: sourceComponentId,
+      aiClient: "claude",
+      sourceSessionId: "session",
+      sourceComponentId,
+      rawIngestedRecordCount: 1,
+      embeddedEventCount: Number(semanticReady),
+      embeddingEligibleEventCount: 1,
+      semanticReady,
+      lcmComplete
+    });
+    const sources = [source("main")];
+    const activity = () =>
+      fetchHistoricalActivity({
+        koedHome: "/fixture",
+        apiUrl: "http://localhost:43300",
+        token: "test",
+        readFile: (file) => {
+          if (!file.includes("claude-")) throw new Error("missing");
+          return JSON.stringify({
+            selectionFrozen: true,
+            selections: [
+              {
+                candidateId: "session",
+                adapterState: {
+                  componentFrontiers: [
+                    { componentId: "main" },
+                    { componentId: "subagent.one" }
+                  ]
+                }
+              }
+            ]
+          });
+        },
+        fetcher: (async (url) =>
+          new URL(String(url)).pathname === "/v1/historical-imports"
+            ? response(true, 200, { runs: [{ id: "run" }] })
+            : response(true, 200, { run: { sources } })) as typeof fetch
+      });
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 0, pendingSummaries: 0 } }
+    });
+    sources.push(source("history.subagent.one", false, false));
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 0, pendingSummaries: 0 } }
+    });
+    sources[1] = source("history.subagent.one", true, false);
+    await expect(activity()).resolves.toMatchObject({
+      claude: { indexing: { indexed: 1, pendingSummaries: 1 } }
+    });
+  });
+
   it("omits incomplete totals when the run list reaches its bound", async () => {
     const fetcher = vi.fn(async () =>
       response(true, 200, {

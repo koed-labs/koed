@@ -781,12 +781,14 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/historical-imports", {});
   }
 
-  async getHistoricalImportRecordedProgress(
-    runId: string
+  async settleExcludedHistoricalSources(
+    aiClient: string,
+    candidateIds: string[]
   ): Promise<Record<string, unknown>> {
     return this.request(
-      "GET",
-      `/v1/historical-imports/${encodeURIComponent(runId)}?progress=recorded`
+      "POST",
+      "/v1/historical-import-sources/settle-excluded",
+      { aiClient, candidateIds }
     );
   }
 

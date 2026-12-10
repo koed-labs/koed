@@ -29,6 +29,7 @@ export interface HistoricalCandidateSelection {
   adapterState?: Record<string, unknown>;
   rawExhausted?: boolean;
   terminalReason?: string;
+  legacySkipped?: true;
   terminalPartial?: boolean;
   terminalState?: "completed" | "skipped";
   historicalPrefixChecked?: true;
@@ -280,7 +281,14 @@ const loadState = (
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
       ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
-      selections: value.selections,
+      selections:
+        value.version === 1
+          ? value.selections.map((selection: HistoricalCandidateSelection) =>
+              selection.terminalState === "skipped" && !selection.terminalReason
+                ? { ...selection, legacySkipped: true as const }
+                : selection
+            )
+          : value.selections,
       ...(progress ? { progress } : {})
     };
   } catch (error) {
@@ -334,10 +342,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   selectionScope?: string;
   now?: () => Date;
   onError?: (code: string) => void;
-  settleExcluded?(
-    runId: string,
-    candidateIds: ReadonlySet<string>
-  ): Promise<void>;
+  settleExcluded?(candidateIds: ReadonlySet<string>): Promise<void>;
 }): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
@@ -652,11 +657,30 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       // the newly chosen range. Let the planner filter those entries too.
       const resumeLegacy = !state.history && !cappedInventory;
       const discovered = new Set(ordered.map((s) => s.candidateId));
+      const savedById = new Map(
+        state.selections.map((s) => [s.candidateId, s])
+      );
+      const legacySkipsInRange =
+        input.adapter.retryLegacyHistoricalPrefix &&
+        state.selections.some((selection) => selection.legacySkipped === true)
+          ? new Set(
+              scheduleHistoricalPages(
+                ordered.map((s) => savedById.get(s.candidateId) ?? s),
+                anchorAt,
+                depth,
+                config.windowDays
+              ).selections.map((s) => s.candidateId)
+            )
+          : undefined;
       const previousSelections = state.selections.map((selection) => {
         if (
           selection.historicalPrefixChecked ||
           !discovered.has(selection.candidateId) ||
-          !input.adapter.retryLegacyHistoricalPrefix?.(selection)
+          !(
+            input.adapter.retryLegacyHistoricalPrefix?.(selection) ||
+            (selection.legacySkipped === true &&
+              legacySkipsInRange?.has(selection.candidateId))
+          )
         )
           return selection;
         const {
@@ -665,6 +689,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           terminalState: _terminal,
           terminalPartial: _partial,
           rawExhausted: _rawExhausted,
+          legacySkipped: _legacySkipped,
           ...pending
         } = selection;
         return { ...pending, historicalPrefixChecked: true as const };
@@ -737,11 +762,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       const previousRun = previousState.runCompleted
         ? undefined
         : previousState.runId;
-      if (
-        settleExcluded &&
-        previousRun &&
-        previousState.history?.lookbackDays !== depth
-      ) {
+      if (settleExcluded && previousState.history?.lookbackDays !== depth) {
         const plannedIds = new Set(
           planned.selections.map((item) => item.candidateId)
         );
@@ -752,13 +773,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
               : []
           )
         );
-        if (excludedIds.size || nextState.runCompleted) {
+        if (excludedIds.size || (previousRun && nextState.runCompleted)) {
           // Keep the old checkpoint until the API settles the excluded sources.
           // If the runtime stops first, retry the same plan from that checkpoint.
           rangePlan = async () => {
-            if (excludedIds.size)
-              await settleExcluded(previousRun, excludedIds);
-            if (nextState.runCompleted)
+            if (excludedIds.size) await settleExcluded(excludedIds);
+            if (previousRun && nextState.runCompleted)
               await input.adapter.completeRun?.(previousRun);
             if (!stopped) commitPlan();
           };

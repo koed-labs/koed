@@ -1580,6 +1580,7 @@ describe("start supervisor", () => {
           "KOED_RUNTIME_MODE=local-personal",
           "KOED_DEPENDENCY_MODE=bundled-local",
           `KOED_MODELS_DIR=${modelsDir}`,
+          "MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=none",
           "API_HOST_PORT=23300",
           "POSTGRES_HOST_PORT=25432",
           "EMBEDDING_SERVICE_HOST_PORT=23800",
@@ -1643,7 +1644,8 @@ describe("start supervisor", () => {
       expect(runtime).toMatchObject({
         runtimeMode: "local-personal",
         dependencyMode: "bundled-local",
-        automaticPorts: true
+        automaticPorts: true,
+        historyPolicy: { lookbackDays: "none", enabled: true }
       });
       expect(spawned[0]).toMatchObject({
         command: process.execPath,

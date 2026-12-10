@@ -260,82 +260,86 @@ describe("windowed historical ingestion", () => {
     }
   });
 
-  it("reopens a saved live-then-history skip once without changing the range", async () => {
-    const koedHome = root();
-    const dir = path.join(koedHome, "state");
-    mkdirSync(dir);
-    writeFileSync(
-      path.join(dir, "pi-transcript-watcher.json"),
-      JSON.stringify({ version: 1, activatedAt: at(0), baselines: {} })
-    );
-    const skipped = selection("live-first");
-    const stateFile = path.join(dir, "pi-historical-ingestion.json");
-    writeFileSync(
-      stateFile,
-      JSON.stringify({
-        version: 1,
-        selectionFrozen: true,
-        runCompleted: true,
-        selections: [
-          {
-            ...skipped,
-            artifactId: "live-artifact",
-            terminalState: "skipped",
-            terminalReason: "pi_historical_frontier_conflict",
-            rawExhausted: true
-          }
-        ]
-      })
-    );
-    const processNextBatch = vi.fn<
-      HistoricalProviderAdapter<Entry>["processNextBatch"]
-    >(async ({ selection: saved }) => {
-      expect(saved).toMatchObject(skipped);
-      expect(saved.artifactId).toBeUndefined();
-      expect(saved.rawExhausted).toBeUndefined();
-      expect(saved.terminalState).toBeUndefined();
-      return {
-        state: "completed" as const,
-        selection: { ...saved, artifactId: "prefix-artifact" }
-      };
-    });
-    const adapter: HistoricalProviderAdapter<Entry> = {
-      aiClient: "pi",
-      legacyActivationAt: readPiWatcherActivation,
-      candidateId: (s) => s.candidateId,
-      discoverCandidates: async () => [{ ...skipped, frontierOffset: 200 }],
-      selectCandidates: (entries) => [...entries],
-      retryLegacyHistoricalPrefix: (s) =>
-        s.terminalReason === "pi_historical_frontier_conflict",
-      processNextBatch,
-      completeRun: async () => {}
-    };
-    for (let start = 0; start < 2; start++) {
-      const handle = startHistoricalIngestionCoordinator({
-        adapter,
-        koedHome,
-        retryMs: 5
+  it.each([undefined, "pi_historical_frontier_conflict"])(
+    "reopens a saved live-then-history skip once (reason %s)",
+    async (terminalReason) => {
+      const koedHome = root();
+      const dir = path.join(koedHome, "state");
+      mkdirSync(dir);
+      writeFileSync(
+        path.join(dir, "pi-transcript-watcher.json"),
+        JSON.stringify({ version: 1, activatedAt: at(0), baselines: {} })
+      );
+      const skipped = selection("live-first");
+      const stateFile = path.join(dir, "pi-historical-ingestion.json");
+      writeFileSync(
+        stateFile,
+        JSON.stringify({
+          version: 1,
+          selectionFrozen: true,
+          runCompleted: true,
+          selections: [
+            {
+              ...skipped,
+              artifactId: "live-artifact",
+              terminalState: "skipped",
+              terminalReason,
+              rawExhausted: true
+            }
+          ]
+        })
+      );
+      const processNextBatch = vi.fn<
+        HistoricalProviderAdapter<Entry>["processNextBatch"]
+      >(async ({ selection: saved }) => {
+        expect(saved).toMatchObject(skipped);
+        expect(saved.artifactId).toBeUndefined();
+        expect(saved.rawExhausted).toBeUndefined();
+        expect(saved.terminalState).toBeUndefined();
+        expect(saved.legacySkipped).toBeUndefined();
+        return {
+          state: "completed" as const,
+          selection: { ...saved, artifactId: "prefix-artifact" }
+        };
       });
-      try {
-        await vi.waitFor(() =>
-          expect(handle.snapshot()).toMatchObject({
-            runCompleted: true,
-            history: { anchorAt: at(0), lookbackDays: 30 },
-            selections: [
-              {
-                candidateId: skipped.candidateId,
-                terminalState: "completed",
-                artifactId: "prefix-artifact"
-              }
-            ]
-          })
-        );
-      } finally {
-        await handle.stop();
+      const adapter: HistoricalProviderAdapter<Entry> = {
+        aiClient: "pi",
+        legacyActivationAt: readPiWatcherActivation,
+        candidateId: (s) => s.candidateId,
+        discoverCandidates: async () => [{ ...skipped, frontierOffset: 200 }],
+        selectCandidates: (entries) => [...entries],
+        retryLegacyHistoricalPrefix: (s) =>
+          s.terminalReason === "pi_historical_frontier_conflict",
+        processNextBatch,
+        completeRun: async () => {}
+      };
+      for (let start = 0; start < 2; start++) {
+        const handle = startHistoricalIngestionCoordinator({
+          adapter,
+          koedHome,
+          retryMs: 5
+        });
+        try {
+          await vi.waitFor(() =>
+            expect(handle.snapshot()).toMatchObject({
+              runCompleted: true,
+              history: { anchorAt: at(0), lookbackDays: 30 },
+              selections: [
+                {
+                  candidateId: skipped.candidateId,
+                  terminalState: "completed",
+                  artifactId: "prefix-artifact"
+                }
+              ]
+            })
+          );
+        } finally {
+          await handle.stop();
+        }
       }
+      expect(processNextBatch).toHaveBeenCalledTimes(1);
     }
-    expect(processNextBatch).toHaveBeenCalledTimes(1);
-  });
+  );
 
   it.each([false, true])(
     "upgrades saved legacy selections (complete=%s) and explicitly extends them",
@@ -458,7 +462,7 @@ describe("windowed historical ingestion", () => {
       .fn<NonNullable<HistoricalProviderAdapter<Entry>["completeRun"]>>()
       .mockResolvedValue(undefined);
     const settleExcluded = vi
-      .fn(async (_runId: string, _ids: ReadonlySet<string>) => {
+      .fn(async (_ids: ReadonlySet<string>) => {
         expect(JSON.parse(readFileSync(stateFile, "utf8"))).toMatchObject(
           previous
         );
@@ -481,10 +485,7 @@ describe("windowed historical ingestion", () => {
     try {
       await vi.waitFor(() => expect(handle.snapshot().runCompleted).toBe(true));
       expect(settleExcluded).toHaveBeenCalledTimes(2);
-      expect(settleExcluded).toHaveBeenCalledWith(
-        "started-run",
-        new Set(["older"])
-      );
+      expect(settleExcluded).toHaveBeenCalledWith(new Set(["older"]));
       expect(completeRun).toHaveBeenCalledExactlyOnceWith("started-run");
       expect(processNextBatch).not.toHaveBeenCalled();
       expect(handle.snapshot().selections).toEqual([]);

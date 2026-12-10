@@ -3,6 +3,7 @@ import { inspectHistoricalIngestion } from "./status.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  historicalImportEnabledByEnvironment,
   MAX_HISTORY_DAYS,
   parseHistoryPreference,
   type HistoryPreference
@@ -27,6 +28,7 @@ export interface HistorySnapshot extends RuntimeSettingsSnapshot {
   // Global operator switch, independent of the user’s saved range.
   enabled: boolean;
   managedBy?: "environment" | "external" | null;
+  runtimePolicyMatches?: boolean;
   // Desktop deliberately skips the full service probe for verified stopped installs.
   stoppedProgress?: ReturnType<typeof inspectHistoricalIngestion>;
 }
@@ -64,9 +66,7 @@ export function createHistoryManagement(options: SettingsOptions) {
     const override = parseHistoryPreference(
       environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
     );
-    const enabled =
-      environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
-        "false" && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1";
+    const enabled = historicalImportEnabledByEnvironment(environment);
     const lookbackDays =
       override ??
       config.historicalImportLookbackDays ??
@@ -103,6 +103,10 @@ export function createHistoryManagement(options: SettingsOptions) {
           : null,
       runtimeEpoch: lifecycle.epoch,
       runtimeState: lifecycle.state,
+      runtimePolicyMatches: externallyManaged
+        ? lifecycle.historyPolicy === null
+        : lifecycle.historyPolicy?.lookbackDays === lookbackDays &&
+          lifecycle.historyPolicy?.enabled === enabled,
       ...(lifecycle.state === "stopped"
         ? {
             stoppedProgress: inspectHistoricalIngestion(options.paths, {

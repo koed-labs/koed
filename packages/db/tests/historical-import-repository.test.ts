@@ -1961,86 +1961,119 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
-  it("resumes the recorded cursor when a source excluded by a shorter range becomes eligible", async () => {
-    const repo = createMemorySourceRepository(pool);
-    const owner = await repo.createUser({
-      email: `range-shrink-${randomUUID()}@example.com`
-    });
-    const actor = { userId: owner.id };
-    const fixture = await createJournalFixture(repo, { ownerId: owner.id });
-    const run = await repo.createHistoricalImportRun(actor);
-    const source = (await repo.createHistoricalImportSource(actor, {
-      runId: run.id,
-      artifactId: fixture.artifactId,
-      aiClient: "codex"
-    }))!;
-    for (const [expectedState, state] of [
-      ["discovered", "eligible"],
-      ["eligible", "queued"],
-      ["queued", "importing"]
-    ] as const) {
-      await repo.transitionHistoricalImportRun(actor, {
+  it.each([false, true])(
+    "resumes recorded progress after narrowing (legacy interruption=%s)",
+    async (interrupted) => {
+      const repo = createMemorySourceRepository(pool);
+      const owner = await repo.createUser({
+        email: `range-shrink-${randomUUID()}@example.com`
+      });
+      const actor = { userId: owner.id };
+      const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+      const run = await repo.createHistoricalImportRun(actor);
+      const source = (await repo.createHistoricalImportSource(actor, {
         runId: run.id,
-        expectedState,
-        state
-      });
-      await repo.transitionHistoricalImportSource(actor, {
+        artifactId: fixture.artifactId,
+        aiClient: "codex"
+      }))!;
+      for (const [expectedState, state] of [
+        ["discovered", "eligible"],
+        ["eligible", "queued"],
+        ["queued", "importing"]
+      ] as const) {
+        await repo.transitionHistoricalImportRun(actor, {
+          runId: run.id,
+          expectedState,
+          state
+        });
+        await repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState,
+          state
+        });
+      }
+      await repo.ingestHistoricalImportBatch(actor, {
         sourceId: source.id,
-        expectedState,
-        state
+        expectedSourceOffset: 0,
+        sourceOffset: 96,
+        sourceLine: 1,
+        segmentIndex: fixture.segmentIndex,
+        lastVerifiedDigest: fixture.segmentDigest,
+        items: [
+          sourceItem({
+            externalSessionId: fixture.externalSessionId,
+            byteOffset: 64
+          })
+        ]
       });
-    }
-    await repo.ingestHistoricalImportBatch(actor, {
-      sourceId: source.id,
-      expectedSourceOffset: 0,
-      sourceOffset: 96,
-      sourceLine: 1,
-      segmentIndex: fixture.segmentIndex,
-      lastVerifiedDigest: fixture.segmentDigest,
-      items: [
-        sourceItem({
-          externalSessionId: fixture.externalSessionId,
-          byteOffset: 64
+      if (interrupted) {
+        await repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState: "importing",
+          state: "failed",
+          failureReason: HISTORICAL_RANGE_EXCLUDED
+        });
+      } else {
+        const otherFixture = await createJournalFixture(repo, {
+          ownerId: owner.id
+        });
+        const otherRun = await repo.createHistoricalImportRun(actor);
+        const otherSource = (await repo.createHistoricalImportSource(actor, {
+          runId: otherRun.id,
+          artifactId: otherFixture.artifactId,
+          aiClient: "codex"
+        }))!;
+        const excluded = {
+          aiClient: "codex",
+          candidateIds: [
+            fixture.externalSessionId,
+            otherFixture.externalSessionId
+          ]
+        };
+        await repo.settleExcludedHistoricalSources(
+          { userId: randomUUID() },
+          excluded
+        );
+        await expect(
+          repo.getHistoricalImportSource(actor, source.id)
+        ).resolves.toMatchObject({ state: "importing" });
+        await repo.settleExcludedHistoricalSources(actor, excluded);
+        await repo.settleExcludedHistoricalSources(actor, excluded);
+        await expect(
+          repo.getHistoricalImportSource(actor, otherSource.id)
+        ).resolves.toMatchObject({
+          state: "skipped",
+          failureReason: HISTORICAL_RANGE_EXCLUDED
+        });
+        await expect(
+          repo.transitionHistoricalImportRun(actor, {
+            runId: run.id,
+            expectedState: "importing",
+            state: "completed"
+          })
+        ).resolves.toMatchObject({ state: "completed", skippedSourceCount: 1 });
+      }
+      const resumedState = interrupted ? "queued" : "eligible";
+      await expect(
+        repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState: interrupted ? "failed" : "skipped",
+          state: resumedState
         })
-      ]
-    });
-    for (const [expectedState, state] of [
-      ["importing", "failed"],
-      ["failed", "skipped"]
-    ] as const) {
-      await repo.transitionHistoricalImportSource(actor, {
-        sourceId: source.id,
-        expectedState,
-        state,
-        failureReason: HISTORICAL_RANGE_EXCLUDED
+      ).resolves.toMatchObject({
+        state: resumedState,
+        historicalCursorOffset: 96,
+        rawIngestedRecordCount: 1
+      });
+      await expect(
+        repo.getHistoricalImportRun(actor, run.id)
+      ).resolves.toMatchObject({
+        state: "importing",
+        completedAt: null,
+        skippedSourceCount: 0
       });
     }
-    await expect(
-      repo.transitionHistoricalImportRun(actor, {
-        runId: run.id,
-        expectedState: "importing",
-        state: "completed"
-      })
-    ).resolves.toMatchObject({ state: "completed", skippedSourceCount: 1 });
-    await expect(
-      repo.transitionHistoricalImportSource(actor, {
-        sourceId: source.id,
-        expectedState: "skipped",
-        state: "eligible"
-      })
-    ).resolves.toMatchObject({
-      state: "eligible",
-      historicalCursorOffset: 96,
-      rawIngestedRecordCount: 1
-    });
-    await expect(
-      repo.getHistoricalImportRun(actor, run.id)
-    ).resolves.toMatchObject({
-      state: "importing",
-      completedAt: null,
-      skippedSourceCount: 0
-    });
-  });
+  );
 
   it("stores an item larger than an uploaded batch may carry", async () => {
     // A journal range batch is built by the API from the stored journal, so
