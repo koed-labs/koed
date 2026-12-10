@@ -355,7 +355,7 @@ const cleanShutdownAfterReady = () => {
   return { signal: controller.signal, onReady: () => controller.abort() };
 };
 
-const controlledChild = (pid: number) => {
+const controlledChild = (pid: number, handledTermExitCode?: number) => {
   const signals: NodeJS.Signals[] = [];
   const value = new EventEmitter() as EventEmitter & {
     pid: number;
@@ -369,8 +369,10 @@ const controlledChild = (pid: number) => {
   value.kill = (signal = "SIGTERM") => {
     signals.push(signal);
     setImmediate(() => {
-      value.signalCode = signal;
-      value.emit("exit", null, signal);
+      const code = signal === "SIGTERM" ? (handledTermExitCode ?? null) : null;
+      value.exitCode = code;
+      value.signalCode = code === null ? signal : null;
+      value.emit("exit", value.exitCode, value.signalCode);
     });
     return true;
   };
@@ -1079,6 +1081,50 @@ describe("start supervisor", () => {
     expect(localAiRuntime.signals).toEqual(["SIGTERM"]);
     expect(api.signals).toEqual([]);
   });
+
+  it.each([true, false])(
+    "distinguishes a Local AI Runtime exit of 143 after requested Stop (%s) from an independent exit",
+    async (requestedStop) => {
+      const root = tempDir();
+      const controller = new AbortController();
+      const api = controlledChild(1);
+      const localAiRuntime = controlledChild(2, 143);
+      const worker = controlledChild(3);
+      const spawned = [api, localAiRuntime, worker];
+
+      const session = startKoedServer({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_DEPENDENCY_MODE: "external",
+          DATABASE_URL: "postgres://operator/db",
+          REDIS_URL: "redis://operator:6379",
+          EMBEDDING_SERVICE_URL: "http://operator:8000",
+          MEMORY_API_TOKEN: "test-runtime-token"
+        },
+        signal: controller.signal,
+        onReady: () => {
+          if (requestedStop) controller.abort();
+          else localAiRuntime.exit(143);
+        },
+        spawnSync: () => spawnResult(),
+        spawn: () => spawned.shift()!.process,
+        collectStatus: async () => healthyStatus(root)
+      });
+
+      if (requestedStop) {
+        await expect(session).resolves.toBeUndefined();
+        expect(localAiRuntime.signals).toEqual(["SIGTERM"]);
+      } else {
+        await expect(session).rejects.toThrow(
+          "Essential managed child localAiRuntime exited unexpectedly with code 143"
+        );
+        expect(localAiRuntime.signals).toEqual([]);
+      }
+      expect(existsSync(resolve(root, "run/koed-server.json"))).toBe(false);
+      expect(existsSync(resolve(root, "run/koed-server.lock"))).toBe(false);
+    }
+  );
 
   it("propagates a managed child error after stopping live siblings", async () => {
     const root = tempDir();
