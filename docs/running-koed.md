@@ -545,6 +545,10 @@ Use `identity rotate --json` only for explicit repair/replacement: it preserves 
 
 `stop` is idempotent. Missing/stale process IDs are reported in JSON but do not fail the command. After managed services stop, the CLI verifies the runtime PID against the supervisor lock and writes an identity-bound stop request containing the PID and supervisor start time. The matching supervisor consumes that request and exits itself; the stop path never sends signals to a supervisor based only on a recorded PID. Runtime state is removed only when its identity is unchanged, and a terminating supervisor removes the shared lock only while it still owns that lock. Standalone CLI `restart --json` runs the same stop lifecycle, starts a detached `koed start` supervisor, and returns machine-readable JSON without streaming startup logs. Packaged Desktop restarts its manager-owned inherited-IPC child instead. Stop order is Transcript Watcher, Worker, API, then native Embedding Service and native Postgres via `pg_ctl stop -D <dataDir> -m fast` in bundled-local mode. It does not stop Docker Compose. External dependency mode does not stop Operator-managed Postgres, Redis, or Embedding Service.
 
+On macOS, Desktop and its command-line launcher check the supervisor's start
+time with the system `ps`, using a fixed locale and the system time zone.
+Terminal `PATH`, locale, and `TZ` overrides do not change the owner identity.
+
 API, Worker, and the bundled-local native Embedding Service are
 essential managed children. After startup, an unexpected exit or process error
 from any one of them makes the supervisor stop the remaining managed children,
@@ -553,6 +557,9 @@ exit nonzero. The supervisor does not restart individual children in-process;
 the deployment supervisor restarts the complete service set. SIGINT, SIGTERM,
 and an identity-bound `koed stop` request use the same idempotent cleanup
 path and exit cleanly.
+
+The Local AI Runtime can exit with code `143` after a supervisor-requested
+shutdown. An exit with that code while services are running is still a failure.
 
 In a source checkout, the supervisor verifies and leases the prepared runtime.
 It then launches the built API and Worker Node entry points directly. Recorded
