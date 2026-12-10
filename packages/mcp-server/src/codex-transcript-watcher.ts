@@ -115,7 +115,8 @@ export interface CodexTranscriptWatcherHandle {
 export interface CodexHistoricalCandidateObserver {
   offerCandidates(
     candidates: readonly CodexHistoricalCandidate[],
-    inventoryComplete?: boolean
+    inventoryComplete?: boolean,
+    unresolvedCandidateIds?: readonly string[]
   ): void;
   selectionFor(
     sourceSessionId: string
@@ -734,12 +735,13 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     string,
     CodexHistoricalCandidate
   >();
+  private readonly unresolvedHistoricalPaths = new Map<string, string>();
   private readonly watchers: FSWatcher[] = [];
   private readonly hintedTranscriptPaths = new Set<string>();
   private readonly processing = new Set<string>();
   private readonly sourceFailures = new Map<
     string,
-    { attempts: number; retryAt: number; code: string }
+    { attempts: number; retryAt: number }
   >();
   private readonly openTurnPolls = new Map<
     string,
@@ -984,14 +986,13 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           this.discoverySweepActive = false;
           // An older transcript can belong to a recent Conversation. Offer a
           // cohort only after discovery has had a chance to find those threads.
-          this.historicalObserver?.offerCandidates(
-            [...this.historicalCandidates.values()],
-            !this.historicalInventoryIncomplete
-          );
+          this.offerHistoricalCandidates();
           if (this.discoverySweepPending) this.scanRequested = true;
         } else {
           this.scanRequested = true;
         }
+      } else if (periodicPoll) {
+        await this.retryUnresolvedHistoricalPaths();
       }
       if (
         this.failureCount === failuresBefore &&
@@ -1005,6 +1006,42 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     } finally {
       this.writeStatus();
     }
+  }
+
+  private offerHistoricalCandidates(): void {
+    this.historicalObserver?.offerCandidates(
+      [...this.historicalCandidates.values()],
+      !this.historicalInventoryIncomplete,
+      [...new Set(this.unresolvedHistoricalPaths.values())].filter(
+        (id) => !this.historicalCandidates.has(id)
+      )
+    );
+  }
+
+  private async retryUnresolvedHistoricalPaths(): Promise<void> {
+    const pending = [...this.unresolvedHistoricalPaths].slice(
+      0,
+      this.config.maxFilesPerScan
+    );
+    let changed = false;
+    for (const [transcriptPath, previousId] of pending) {
+      if (this.stopped) return;
+      if (!existsSync(transcriptPath)) {
+        this.unresolvedHistoricalPaths.delete(transcriptPath);
+        this.discoverySweepPending = true;
+        continue;
+      }
+      await this.processPathOnce(transcriptPath, true);
+      // Rotate pending paths so a bounded scan will also reach later entries.
+      const id = this.unresolvedHistoricalPaths.get(transcriptPath);
+      changed ||= id !== previousId;
+      if (id !== undefined) {
+        this.unresolvedHistoricalPaths.delete(transcriptPath);
+        this.unresolvedHistoricalPaths.set(transcriptPath, id);
+      }
+    }
+    if (this.discoverySweepPending) this.scanRequested = true;
+    else if (changed) this.offerHistoricalCandidates();
   }
 
   private rememberFilesystemHint(
@@ -1077,14 +1114,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   ): Promise<void> {
     if (this.processing.has(transcriptPath)) return;
     const previousFailure = this.sourceFailures.get(transcriptPath);
-    if (previousFailure && Date.now() < previousFailure.retryAt) {
-      if (
-        observeHistorical &&
-        previousFailure.code === "codex_history_response_oversized"
-      )
-        this.historicalInventoryIncomplete = true;
-      return;
-    }
+    if (previousFailure && Date.now() < previousFailure.retryAt) return;
     this.processing.add(transcriptPath);
     try {
       await this.processTranscript(transcriptPath, observeHistorical);
@@ -1103,7 +1133,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
         this.sourceFailures.delete(transcriptPath);
         this.sourceFailures.set(transcriptPath, {
           attempts,
-          code,
           retryAt: Date.now() + Math.min(1_000 * 2 ** (attempts - 1), 60_000)
         });
         const maximum = Math.max(this.config.maxFilesPerScan * 10, 100);
@@ -1164,6 +1193,12 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           sessionId: parsedIdentity.sessionId,
           context: parsedIdentity.context
         };
+        const transcriptStartedAt =
+          identity.context.transcriptMetadata.timestamp;
+        const sourceStartedBeforeActivation =
+          this.activatedAt === null ||
+          (typeof transcriptStartedAt === "string" &&
+            Date.parse(transcriptStartedAt) <= this.activatedAt);
         if (
           identity.context.transcriptMetadata.history_mode === "paginated" &&
           (this.historyMetadataReader || this.config.historyMetadata)
@@ -1182,10 +1217,17 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           const current = await pending.catch((error: unknown) => {
             // A thread failure stays cached under its own lookup for this scan;
             // only a connection failure suppresses every thread in the home.
-            if (observeHistorical && this.historicalObserver)
-              this.historicalInventoryIncomplete = true;
-            if (!isCodexHistoryThreadFailure(error))
+            if (!isCodexHistoryThreadFailure(error)) {
               this.historyMetadataFailures.set(home, error);
+            } else if (
+              sourceStartedBeforeActivation &&
+              this.historicalObserver
+            ) {
+              this.unresolvedHistoricalPaths.set(
+                transcriptPath,
+                identity.sessionId
+              );
+            }
             throw error;
           });
           const currentPath = currentStorageSibling(current.path!);
@@ -1193,11 +1235,18 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
             () => undefined
           );
           if (!currentResolved) {
-            if (observeHistorical && this.historicalObserver)
-              this.historicalInventoryIncomplete = true;
+            if (sourceStartedBeforeActivation && this.historicalObserver)
+              this.unresolvedHistoricalPaths.set(
+                transcriptPath,
+                identity.sessionId
+              );
             throw new Error("codex_history_current_source_missing");
           }
-          if (currentResolved !== resolvedSource) return;
+          if (currentResolved !== resolvedSource) {
+            if (this.unresolvedHistoricalPaths.delete(transcriptPath))
+              this.discoverySweepPending = true;
+            return;
+          }
         }
         if (this.activatedAt === null) {
           this.rememberConversationFrontier(
@@ -1252,12 +1301,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
             : null;
         let registeredArtifact: ConversationSourceArtifact | null | undefined;
         if (observeHistorical) {
-          const sourceStartedAt = identity.context.transcriptMetadata.timestamp;
-          const sourceStartedBeforeActivation =
-            this.activatedAt === null ||
-            (typeof sourceStartedAt === "string" &&
-              Number.isFinite(Date.parse(sourceStartedAt)) &&
-              Date.parse(sourceStartedAt) <= this.activatedAt);
           // Live registration removes the local baseline. Its durable frontier
           // still dates the historical prefix if the Operator extends the depth.
           if (
@@ -1338,6 +1381,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
                 : { projectName: "Unassigned" })
             });
           }
+          this.unresolvedHistoricalPaths.delete(transcriptPath);
         }
         if (
           this.activatedAt !== null &&

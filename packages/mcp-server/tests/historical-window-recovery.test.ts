@@ -142,6 +142,77 @@ describe("windowed historical ingestion", () => {
     }
   });
 
+  it.each([false, true])(
+    "resumes a saved unreadable selection after healthy history (legacy skip=%s)",
+    async (legacySkip) => {
+      const koedHome = root();
+      const first = { ...selection("unreadable", at(2)), aiClient: "codex" };
+      const later = { ...selection("healthy", at(9)), aiClient: "codex" };
+      const imported: string[] = [];
+      let metadataAvailable = false;
+      const adapter: HistoricalProviderAdapter<Entry> = {
+        aiClient: "codex",
+        candidateId: (entry) => entry.candidateId,
+        selectCandidates: (entries) => [...entries],
+        retryLegacyHistoricalPrefix: () => false,
+        async processNextBatch({ selection }) {
+          if (selection.candidateId === first.candidateId && !metadataAvailable)
+            return { state: "waiting", selection };
+          imported.push(selection.candidateId);
+          return { state: "completed", selection };
+        }
+      };
+      const start = () =>
+        startHistoricalIngestionCoordinator({
+          koedHome,
+          adapter,
+          config: { lookbackDays: 14, windowDays: 7 },
+          now: () => anchor,
+          retryMs: 5
+        });
+      let handle = start();
+      try {
+        handle.offerCandidates([first, later]);
+        await vi.waitFor(() =>
+          expect(handle.snapshot().progress?.lastBatchState).toBe("waiting")
+        );
+        await handle.stop();
+        if (legacySkip) {
+          const stateFile = path.join(
+            koedHome,
+            "state/codex-historical-ingestion.json"
+          );
+          const previous = handle.snapshot();
+          writeFileSync(
+            stateFile,
+            JSON.stringify({
+              version: 1,
+              selectionFrozen: true,
+              selections: previous.selections.map((selection) =>
+                selection.candidateId === first.candidateId
+                  ? { ...selection, terminalState: "skipped" }
+                  : selection
+              )
+            })
+          );
+        }
+        handle = start();
+        handle.offerCandidates([later], true, [first.candidateId]);
+        await vi.waitFor(() => expect(imported).toEqual([later.candidateId]));
+        if (!legacySkip) expect(handle.snapshot().history?.pageIndex).toBe(1);
+
+        metadataAvailable = true;
+        handle.offerCandidates([first, later], true, []);
+        await vi.waitFor(() =>
+          expect(handle.snapshot().runCompleted).toBe(true)
+        );
+        expect(imported).toEqual([later.candidateId, first.candidateId]);
+      } finally {
+        await handle.stop();
+      }
+    }
+  );
+
   it("pages a busy week, preserves exact boundaries and crosses an empty week", () => {
     const busy = Array.from({ length: 120 }, (_, i) => selection(String(i)));
     const result = scheduleHistoricalPages(

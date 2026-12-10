@@ -670,8 +670,13 @@ isolate checkpoints. Koed rescans older capped inventories once, keeping the
 original scan date where recorded, completed selections and saved frontiers.
 If a legacy selection was skipped without a reason, Koed rechecks it when it
 falls within the chosen range. The AI Client adapter applies the current
-Capture Policy before importing it. A temporary Codex thread metadata failure
-keeps the discovery sweep open so Koed can retry before freezing the plan.
+Capture Policy before importing it. A Codex thread with unreadable metadata
+stays unresolved while other threads import. Koed retries the affected source
+and checks the recovered Conversation against the original scan date and
+lookback. It keeps completed selections and their saved cursors. If the
+metadata connection for a Codex home is unavailable, Koed retries the inventory
+before planning that range. `koed status --json` reports the count of unresolved
+threads separately from skipped and completed Conversations.
 
 While a new Desktop connection waits for the User to confirm the range, or
 with **New conversations only**, the Local AI Runtime starts live watchers

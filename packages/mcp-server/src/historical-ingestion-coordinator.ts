@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AUTOMATIC_HISTORICAL_WINDOW_DAYS,
+  historicalConversationFamilies,
   inheritedHistoryLookback,
   HISTORICAL_INVENTORY_DISCOVERY,
   readHistoricalIngestionProgressRecord,
@@ -179,6 +180,7 @@ export interface HistoricalIngestionCoordinatorState {
   runCompleted: boolean;
   runId?: string;
   selections: HistoricalCandidateSelection[];
+  unresolvedCandidateIds?: string[];
   // Read by Koed status for Desktop; never used to decide what to process.
   progress?: HistoricalIngestionProgressRecord;
 }
@@ -186,7 +188,8 @@ export interface HistoricalIngestionCoordinatorState {
 export interface HistoricalIngestionCoordinatorHandle<Candidate> {
   offerCandidates(
     candidates: readonly Candidate[],
-    inventoryComplete?: boolean
+    inventoryComplete?: boolean,
+    unresolvedCandidateIds?: readonly string[]
   ): void;
   selectionFor(candidateId: string): HistoricalCandidateSelection | undefined;
   snapshot(): HistoricalIngestionCoordinatorState;
@@ -250,6 +253,11 @@ const loadState = (
         typeof value.runCompleted !== "boolean") ||
       !Array.isArray(value.selections) ||
       !value.selections.every(validSelection) ||
+      (value.unresolvedCandidateIds !== undefined &&
+        (!Array.isArray(value.unresolvedCandidateIds) ||
+          !value.unresolvedCandidateIds.every(
+            (id) => typeof id === "string"
+          ))) ||
       (value.runId !== undefined && typeof value.runId !== "string")
     ) {
       throw new Error("historical_ingestion_state_invalid");
@@ -281,6 +289,10 @@ const loadState = (
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
       ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
+      ...(Array.isArray(value.unresolvedCandidateIds) &&
+      value.unresolvedCandidateIds.length
+        ? { unresolvedCandidateIds: value.unresolvedCandidateIds }
+        : {}),
       selections:
         value.version === 1
           ? value.selections.map((selection: HistoricalCandidateSelection) =>
@@ -414,6 +426,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   let completionPending: HistoricalIngestionCoordinatorState | undefined;
   let rangePlan: (() => Promise<void>) | undefined;
   let selectionById = new Map(state.selections.map((s) => [s.candidateId, s]));
+  let unresolved = new Set(state.unresolvedCandidateIds);
+  let pendingUnresolved: string[] | undefined;
+  const isUnresolvedLegacySkip = (selection: HistoricalCandidateSelection) =>
+    selection.terminalState === "skipped" &&
+    !selection.historicalPrefixChecked &&
+    (selection.legacySkipped === true ||
+      input.adapter.retryLegacyHistoricalPrefix?.(selection));
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
   const save = (): void => persistState(statePath, state);
@@ -447,7 +466,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
-    if (stopped || (state.runCompleted && !needsPlan)) return;
+    if (stopped || (state.runCompleted && !needsPlan && !pendingUnresolved))
+      return;
     requested = true;
     if (running) return;
     if (timer) {
@@ -535,6 +555,69 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }
     return false;
   };
+
+  // Add newly readable families after the frozen pages, between import passes.
+  // The existing selections own their cursors and may be mid-batch when the
+  // watcher reports a recovery.
+  const resolveDeferredCandidates = (unresolvedIds: string[]) => {
+    const history = state.history!;
+    const remaining = new Set(unresolvedIds);
+    const recovered = new Set(
+      [...unresolved].filter((id) => !remaining.has(id) && candidates.has(id))
+    );
+    const next = {
+      ...state,
+      unresolvedCandidateIds: unresolvedIds.length ? unresolvedIds : undefined
+    };
+    if (recovered.size) {
+      const ordered = input.adapter.selectCandidates(
+        [...candidates.values()],
+        new Date(history.anchorAt)
+      );
+      const families = historicalConversationFamilies(ordered).filter(
+        (family) => family.some(({ candidateId }) => recovered.has(candidateId))
+      );
+      const added = scheduleHistoricalPages(
+        families.flat(),
+        history.anchorAt,
+        history.lookbackDays,
+        history.windowDays,
+        state.selections
+      );
+      // A saved selection can itself have been unreadable after restarting.
+      // Revisit its page if raw import had progressed past it.
+      const resumeIndex = state.selections.findIndex(
+        (selection) =>
+          recovered.has(selection.candidateId) &&
+          !selection.terminalState &&
+          !selection.rawExhausted
+      );
+      const resumePage = history.pages.findIndex(
+        ({ start, end }) => start <= resumeIndex && resumeIndex < end
+      );
+      if (added.history.pages.length || resumePage >= 0) {
+        const nextPage =
+          history.rawFinished || state.runCompleted || !history.pages.length
+            ? history.pages.length
+            : history.pageIndex;
+        next.selections = added.selections;
+        next.history = {
+          ...history,
+          pages: [...history.pages, ...added.history.pages],
+          pageIndex: resumePage < 0 ? nextPage : Math.min(resumePage, nextPage),
+          rawFinished: undefined
+        };
+        if (state.runCompleted) delete next.runId;
+        next.runCompleted = false;
+      }
+    }
+    next.progress = { ...state.progress, updatedAt: nowIso() };
+    persistState(statePath, next);
+    state = next;
+    selectionById = new Map(state.selections.map((s) => [s.candidateId, s]));
+    unresolved = remaining;
+  };
+
   const pass = async (): Promise<boolean> => {
     if (rangePlan) {
       await rangePlan();
@@ -546,6 +629,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       state = completionPending;
       completionPending = undefined;
       return !state.runCompleted;
+    }
+    if (pendingUnresolved) {
+      resolveDeferredCandidates(pendingUnresolved);
+      pendingUnresolved = undefined;
     }
     if (needsPlan || state.runCompleted || state.selections.length === 0)
       return false;
@@ -567,7 +654,13 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       ) {
         if (stopped) return false;
         const current = state.selections[index]!;
-        if (current.terminalState || current.rawExhausted) continue;
+        if (
+          current.terminalState ||
+          current.rawExhausted ||
+          (unresolved.has(current.candidateId) &&
+            !candidates.has(current.candidateId))
+        )
+          continue;
         const result = await processSelection(index);
         if (result === "progress") {
           // A ready provider queues its next batch before the shared scheduler
@@ -625,7 +718,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     })().finally(() => {
       running = null;
       if (requested) schedule();
-      else if (!stopped && !state.runCompleted && state.selectionFrozen) {
+      else if (
+        !stopped &&
+        (pendingUnresolved || (!state.runCompleted && state.selectionFrozen))
+      ) {
         schedule(input.retryMs);
       }
     });
@@ -634,7 +730,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
 
   const offerCandidates = (
     offered: readonly Candidate[],
-    inventoryComplete = true
+    inventoryComplete = true,
+    unresolvedCandidateIds?: readonly string[]
   ): void => {
     if (stopped) return;
     // A provider can rehydrate a frozen selection from a partial scan. Only
@@ -644,6 +741,16 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     for (const candidate of offered) {
       candidates.set(input.adapter.candidateId(candidate), candidate);
     }
+    const unresolvedIds =
+      unresolvedCandidateIds && inventoryComplete
+        ? [...new Set(unresolvedCandidateIds)].filter((id) => {
+            const selection = selectionById.get(id);
+            return (
+              !selection?.terminalState ||
+              (needsPlan && isUnresolvedLegacySkip(selection))
+            );
+          })
+        : undefined;
     if (needsPlan) {
       const previousState = state;
       const anchorAt = state.history?.anchorAt ?? legacyAnchor ?? nowIso();
@@ -660,12 +767,28 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       const savedById = new Map(
         state.selections.map((s) => [s.candidateId, s])
       );
+      const unresolvedLegacySkips = new Set(
+        unresolvedIds?.filter((id) => {
+          const selection = savedById.get(id);
+          return (
+            selection &&
+            !discovered.has(id) &&
+            isUnresolvedLegacySkip(selection)
+          );
+        })
+      );
       const legacySkipsInRange =
         input.adapter.retryLegacyHistoricalPrefix &&
-        state.selections.some((selection) => selection.legacySkipped === true)
+        (unresolvedLegacySkips.size ||
+          state.selections.some(
+            (selection) => selection.legacySkipped === true
+          ))
           ? new Set(
               scheduleHistoricalPages(
-                ordered.map((s) => savedById.get(s.candidateId) ?? s),
+                [
+                  ...ordered.map((s) => savedById.get(s.candidateId) ?? s),
+                  ...[...unresolvedLegacySkips].map((id) => savedById.get(id)!)
+                ],
                 anchorAt,
                 depth,
                 config.windowDays
@@ -673,14 +796,18 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
             )
           : undefined;
       const previousSelections = state.selections.map((selection) => {
+        const { candidateId } = selection;
+        const retryUnreadable =
+          unresolvedLegacySkips.has(candidateId) &&
+          legacySkipsInRange?.has(candidateId);
+        const retryDiscovered =
+          discovered.has(candidateId) &&
+          (input.adapter.retryLegacyHistoricalPrefix?.(selection) ||
+            (selection.legacySkipped === true &&
+              legacySkipsInRange?.has(candidateId)));
         if (
           selection.historicalPrefixChecked ||
-          !discovered.has(selection.candidateId) ||
-          !(
-            input.adapter.retryLegacyHistoricalPrefix?.(selection) ||
-            (selection.legacySkipped === true &&
-              legacySkipsInRange?.has(selection.candidateId))
-          )
+          !(retryUnreadable || retryDiscovered)
         )
           return selection;
         const {
@@ -701,7 +828,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         previousSelections.map((s) => [s.candidateId, s])
       );
       const inventory = ordered.map((s) => previous.get(s.candidateId) ?? s);
-      for (const s of state.selections)
+      for (const s of previousSelections)
         if (!discovered.has(s.candidateId)) inventory.push(s);
       const planned = scheduleHistoricalPages(
         inventory,
@@ -732,6 +859,9 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           ? {}
           : { selectionScope: input.selectionScope, fullInventory: true }),
         selectionFrozen: true,
+        ...(unresolvedIds?.length
+          ? { unresolvedCandidateIds: unresolvedIds }
+          : {}),
         runCompleted: planned.history.pages.length === 0,
         ...(!previousState.runCompleted &&
         previousState.runId &&
@@ -749,6 +879,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           selectionById = new Map(
             state.selections.map((s) => [s.candidateId, s])
           );
+          unresolved = new Set(state.unresolvedCandidateIds);
         } catch (error) {
           state = previousState;
           candidates.clear();
@@ -788,6 +919,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
         }
       }
       commitPlan();
+    } else if (unresolvedIds && state.history) {
+      pendingUnresolved =
+        unresolvedIds.length !== unresolved.size ||
+        unresolvedIds.some((id) => !unresolved.has(id))
+          ? unresolvedIds
+          : undefined;
     }
     discoverySettled = true;
     if (

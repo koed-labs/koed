@@ -139,6 +139,8 @@ export interface HistoricalIngestionProgress {
   activity?: HistoricalIngestionActivity;
   /** Conversations explicitly skipped; reported apart from completions. */
   skipped: number;
+  /** Threads waiting for source metadata before Koed can check their eligibility. */
+  unresolved?: number;
   outcomes?: HistoricalIngestionOutcomes;
   updatedAt: string | null;
   lastProgressAt?: string | null;
@@ -361,8 +363,9 @@ export function summarizeHistoricalIngestionState(
   )
     return unknownProgress;
   const progress = readHistoricalIngestionProgressRecord(value.progress);
-  const discovering = progress?.waitReason === HISTORICAL_INVENTORY_DISCOVERY;
-  if (!value.selectionFrozen && !discovering) return unknownProgress;
+  const findingInventory =
+    progress?.waitReason === HISTORICAL_INVENTORY_DISCOVERY;
+  if (!value.selectionFrozen && !findingInventory) return unknownProgress;
   const selections = value.selectionFrozen
     ? value.selections.filter(record)
     : [];
@@ -376,22 +379,39 @@ export function summarizeHistoricalIngestionState(
     (members) => members[0]!.terminalState === "skipped"
   ).length;
   const history = record(value.history) ? value.history : null;
+  const unresolved = new Set<string>(
+    Array.isArray(value.unresolvedCandidateIds)
+      ? value.unresolvedCandidateIds.filter(
+          (id): id is string => typeof id === "string"
+        )
+      : []
+  );
+  const waitingForSources =
+    unresolved.size > 0 &&
+    selections.every(
+      (selection) =>
+        selection.terminalState ||
+        (!selection.rawExhausted &&
+          typeof selection.candidateId === "string" &&
+          unresolved.has(selection.candidateId))
+    );
   const phase = historicalPhase(
-    discovering,
+    findingInventory || waitingForSources,
     value.runCompleted === true,
     history?.rawFinished === true,
     selections
   );
   const window = phase === "reading" ? activeWindow(history) : undefined;
-  const waitReason =
-    ((progress?.lastBatchState === "waiting" ||
+  const waitReason = waitingForSources
+    ? "source_discovery"
+    : ((progress?.lastBatchState === "waiting" ||
+        (phase === "processing" &&
+          progress?.lastBatchState === "source_exhausted")) &&
+        progress?.waitReason) ||
       (phase === "processing" &&
-        progress?.lastBatchState === "source_exhausted")) &&
-      progress?.waitReason) ||
-    (phase === "processing" &&
-    selections.some((selection) => !selection.terminalState)
-      ? "downstream_completion"
-      : undefined);
+      selections.some((selection) => !selection.terminalState)
+        ? "downstream_completion"
+        : undefined);
   const base = {
     lookbackDays: inheritedHistoryLookback(
       history?.lookbackDays,
@@ -403,6 +423,7 @@ export function summarizeHistoricalIngestionState(
     selected: value.selectionFrozen ? conversations.length : null,
     completed,
     skipped,
+    ...(unresolved.size ? { unresolved: unresolved.size } : {}),
     ...(value.selectionFrozen
       ? { outcomes: historicalOutcomes(conversations) }
       : {}),
@@ -431,6 +452,7 @@ export function summarizeHistoricalIngestionState(
       failingSince: progress.failingSince ?? progress.lastErrorAt ?? null
     };
   if (
+    waitingForSources ||
     progress.lastBatchState === "waiting" ||
     (phase === "processing" && waitReason)
   )
