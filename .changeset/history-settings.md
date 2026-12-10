@@ -2,4 +2,4 @@
 "@koed-labs/koed": minor
 ---
 
-During setup, connect your AI Clients and choose all history, a number of days, or new conversations only. Imports wait for your choice even if you quit setup. Upgrades keep 30 days for all clients unless you saved another range. Antigravity CLI and App use the same range without the 50-conversation cap. Existing permissions still apply. The welcome tour shows progress in the sidebar. Change the range in Settings → History. Earlier imports stay saved.
+Choose all history, a number of days, or new Conversations only in setup or in Settings → History. Historical Import waits for your choice during setup. Upgrades keep 30 days unless you saved another range. Antigravity CLI and App use the same range. Koed removes their 50-Conversation cap. The sidebar and History settings show searchable Conversations and pending summaries. Shorter ranges keep earlier imports. Existing permissions still apply.
