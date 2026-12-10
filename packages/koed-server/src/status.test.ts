@@ -290,6 +290,17 @@ describe("historical activity", () => {
             { candidateId: "two" },
             { candidateId: "three" },
             { candidateId: "four", terminalState: "skipped" },
+            { candidateId: "partial", terminalState: "completed" },
+            {
+              candidateId: "skipped-child",
+              terminalState: "skipped",
+              adapterState: { parentThreadId: "partial" }
+            },
+            {
+              candidateId: "partial-root",
+              terminalState: "skipped",
+              terminalPartial: true
+            },
             { candidateId: "five" },
             {
               candidateId: "unfinished-child",
@@ -309,6 +320,9 @@ describe("historical activity", () => {
                   source("two", true, true),
                   source("three", false, false),
                   source("four", true, false),
+                  source("partial", true, false),
+                  source("skipped-child", true, true),
+                  source("partial-root", true, false),
                   source("five", true, false)
                 ]
               }

@@ -1,5 +1,6 @@
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
 import type { KoedServerStatus } from "../../types.js";
+import { historyCounts } from "./history-counts.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import { clientIntegrationStatus } from "./client-health.js";
 
@@ -152,21 +153,6 @@ export function historyState(client: Client, runtime: Runtime): State {
       "New only",
       "Koed saves new conversations and skips earlier ones."
     ];
-  if (s?.lifecycle === "completed") {
-    if (s.outcomes?.partiallyImported || s.outcomes?.skipped || s.skipped)
-      return [
-        "warn",
-        "Finished with gaps",
-        "Koed skipped some conversations or imported only part of them."
-      ];
-    return [
-      "done",
-      "Finished",
-      s.selected === 0
-        ? "No conversations matched this range."
-        : historyCopy.finished
-    ];
-  }
   if (!s || s.lifecycle === "unknown")
     return [
       "quiet",
@@ -191,6 +177,19 @@ export function historyState(client: Client, runtime: Runtime): State {
     return ["warn", "Sign in required", describeHistoryReason(s.waitReason)];
   if (s.phase === "discovering")
     return ["active", "Discovering", historyCopy.finding];
+  const { progress, partial, skipped } = historyCounts([s]);
+  if (s.lifecycle === "completed" && (partial || skipped))
+    return [
+      "warn",
+      "Finished with gaps",
+      "Koed skipped some conversations or imported only part of them."
+    ];
+  if (s.lifecycle === "completed" && s.selected === 0)
+    return ["idle", "No matches", "No conversations matched this range."];
+  if (progress?.selected && progress.searchable === progress.selected)
+    return ["done", "Searchable", "All conversations are searchable."];
+  if (s.lifecycle === "completed")
+    return ["done", "Finished", historyCopy.finished];
   if (s.lifecycle === "waiting" || s.phase === "processing") {
     const processing = s.phase === "processing";
     const reason = s.waitReason ?? (processing ? "downstream_completion" : "");

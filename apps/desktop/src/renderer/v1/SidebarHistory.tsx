@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Popover } from "@koed-labs/ui";
-import { ArrowRight, ChevronUp, TriangleAlert } from "lucide-react";
+import { ArrowRight, ChevronUp, FileClock, TriangleAlert } from "lucide-react";
 import {
   isActive,
   sharedWindow,
@@ -23,6 +23,9 @@ import {
   tourSteps,
   type HomeSidebarTourState
 } from "./home/HomeSidebarTour.js";
+import { rangeName } from "./HistoryLookbackControl.js";
+import { HistoryBreakdown } from "./HistoryBreakdown.js";
+import { historyCounts, importRatio } from "./history-counts.js";
 import "./sidebar-history.css";
 
 export type SidebarHistoryProps = {
@@ -136,13 +139,14 @@ export function SidebarHistory({
   const live = useLiveCapture(liveIds, importing && priority, importing);
   const period =
     importing && !live ? sharedWindow(importingClients) : undefined;
-  const { title, summary, detail, Icon, tone, fraction } = summarize(
+  const model = summarize(
     clients,
     runtime,
     live,
     starting,
-    period
+    snapshot?.lookbackDays ? rangeName(snapshot.lookbackDays) : undefined
   );
+  const { title, summary, detail, Icon, tone, fraction, counts } = model;
   const [manualOpen, setManualOpen] = useState(false);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
@@ -166,6 +170,9 @@ export function SidebarHistory({
     restoreTriggerFocus.current = false;
     changeOpen(false);
     const target =
+      importingClients.find(
+        (client) => historyState(client, runtime)[0] === "warn"
+      ) ??
       clients.find((client) => historyState(client, runtime)[0] === "warn") ??
       importingClients[0];
     onOpen(target?.id, trigger);
@@ -190,7 +197,11 @@ export function SidebarHistory({
           title={compact ? title + " · " + summary : undefined}
         >
           <span className="history-ring" aria-hidden="true">
-            <Icon size={compact ? 13 : 15} />
+            <Icon
+              size={
+                Icon === FileClock ? (compact ? 16 : 19) : compact ? 13 : 15
+              }
+            />
             {fraction !== null && (
               <svg viewBox="0 0 32 32">
                 <circle cx="16" cy="16" r="14" />
@@ -234,18 +245,21 @@ export function SidebarHistory({
             >
               <Popover.Title>
                 <Icon size={17} />
-                {title}
+                {compact ? title : (period ?? "History")}
               </Popover.Title>
-              <Popover.Description>{detail}</Popover.Description>
-              {period && (
-                <div className="history-period">Current window · {period}</div>
-              )}
+              <Popover.Description
+                className={model.showDetail ? undefined : "sr-only"}
+              >
+                {detail}
+              </Popover.Description>
+              {compact && <p>{summary}</p>}
               <HistoryRows
                 clients={clients}
                 runtime={runtime}
-                period={period}
+                period={compact ? undefined : period}
                 live={live}
               />
+              {counts && <HistoryBreakdown counts={counts} />}
               <button
                 type="button"
                 className="history-more"
@@ -318,9 +332,10 @@ function HistoryRows({
   const rows = clients.map((client) => {
     const state = historyState(client, runtime);
     const capturing = !!live?.ids.includes(client.id);
+    const awaiting = !!client.progress?.activity?.indexing?.pendingSummaries;
     const idle =
       !capturing &&
-      (state[0] === "done" ||
+      ((state[0] === "done" && !awaiting) ||
         state[0] === "idle" ||
         (!!live?.ids.length && isActive(client) && state[0] !== "warn"));
     return { client, state, capturing, idle };
@@ -344,10 +359,8 @@ function HistoryRows({
           capturing
         } = row;
         const p = client.progress;
-        const counts =
-          p?.selected != null
-            ? number(p.completed + p.skipped) + " / " + number(p.selected)
-            : null;
+        const progress = p ? historyCounts([p]).progress : null;
+        const counts = importRatio(progress);
         const active =
           runtime.enabled &&
           !runtime.newOnly &&
@@ -358,7 +371,8 @@ function HistoryRows({
           counts &&
           (runtime.stopped ||
             runtime.unavailable ||
-            (active && kind !== "warn"));
+            (active && kind !== "warn") ||
+            (kind === "done" && progress?.pending));
         const window = active ? p?.window : undefined;
         const sub = capturing
           ? kind === "warn"
@@ -387,7 +401,14 @@ function HistoryRows({
               " · " +
               (capturing
                 ? "Capturing live" + (kind === "warn" ? " · " + label : "")
-                : label + (counts ? " · " + counts + " finished" : ""))
+                : label +
+                  (showCounts && progress
+                    ? " · " +
+                      number(progress.searchable) +
+                      " of " +
+                      number(progress.selected) +
+                      " conversations imported"
+                    : ""))
             }
           >
             <ClientLogo client={client} />

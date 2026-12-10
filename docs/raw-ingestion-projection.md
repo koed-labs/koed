@@ -674,6 +674,12 @@ completed embeddings out of eligible events for the selected history. This
 measures progress toward semantic Recall while LCM summaries can still be
 pending. Koed omits activity when it cannot obtain complete counts.
 
+`activity.indexing.indexed` counts a Conversation only when every selected
+source, including each subagent, is ready for semantic Recall. A skipped or
+partially imported source excludes the whole Conversation from this count.
+`pendingSummaries` counts the subset with unfinished LCM work. Both counts
+use recorded progress and can lag behind processing.
+
 The lifecycle and wait reason describe the latest operational state. Koed can
 report `lcm_summary` when the latest source is ready for semantic Recall and
 still needs LCM work. During downstream processing, a current capability snapshot

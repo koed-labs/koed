@@ -31,7 +31,12 @@ const progress: HistoricalIngestionProgress = {
     skipReasons: { historical_capture_policy_excluded: 1 }
   },
   window: { from: "2026-10-01", through: "2026-10-07", page: 2, pages: 3 },
-  activity: { recordsRead: 25, embedded: 7, eligible: 8 },
+  activity: {
+    recordsRead: 25,
+    embedded: 7,
+    eligible: 8,
+    indexing: { indexed: 7, pendingSummaries: 2 }
+  },
   updatedAt: null,
   lastErrorCode: null,
   failingSince: null
@@ -123,15 +128,24 @@ describe("History settings", () => {
   it("shows coordinator outcomes, updates without losing the selection and explains skipped history", async () => {
     await render();
     expect(field().value).toBe("30");
-    expect(mount.textContent).toContain(
-      "5 of 10 conversations fully processed"
-    );
-    expect(mount.textContent).toContain("Page 2 of 3");
+    expect(mount.textContent).toContain("7 searchable");
+    expect(mount.textContent).toContain("1 remaining");
+    expect(mount.textContent).toContain("Awaiting summaries2");
+    expect(mount.textContent).toContain("Partially imported1Skipped1");
+    expect(
+      mount.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")
+    ).toBe("7");
     expect(mount.textContent).toContain("7 of 8 eligible");
     await click("View reasons");
     expect(mount.textContent).toContain(
       "Your capture rules excluded these conversations."
     );
+    await act(async () =>
+      mount
+        .querySelector<HTMLButtonElement>('[aria-label="Next details"]')!
+        .click()
+    );
+    expect(mount.textContent).toContain("Page 2 of 3");
     await click("Claude Code");
     expect(mount.textContent).toContain("Sign in to the AI client");
     expect(mount.textContent).not.toContain("Records read");
@@ -143,6 +157,40 @@ describe("History settings", () => {
     await render();
     expect(mount.textContent).toContain("Finished with gaps");
     expect(button("Claude Code").getAttribute("aria-pressed")).toBe("true");
+  });
+  it("marks the client searchable while summaries are outstanding and keeps the panel concise", async () => {
+    status.status!.historicalIngestion!.codex = {
+      ...progress,
+      lifecycle: "waiting",
+      phase: "processing",
+      waitReason: "lcm_summary",
+      completed: 8,
+      skipped: 0,
+      outcomes: undefined,
+      activity: {
+        ...progress.activity!,
+        indexing: { indexed: 10, pendingSummaries: 2 }
+      }
+    };
+    await render();
+    expect(button("Codex").textContent).toContain("Searchable");
+    const panel = mount.querySelector(".inspection")!;
+    expect(panel.textContent).toContain("10 searchable");
+    expect(panel.textContent).toContain("Awaiting summaries2");
+    expect(panel.textContent).not.toMatch(
+      /remaining|Partially imported|Skipped|Codex/
+    );
+    expect(panel.querySelector(".meter .green")).not.toBeNull();
+  });
+  it("shows the saved outcome separately when searchable progress cannot be determined", async () => {
+    status.status!.historicalIngestion!.codex = {
+      ...progress,
+      activity: undefined
+    };
+    await render();
+    expect(mount.textContent).toContain("Searchable count unavailable");
+    expect(mount.textContent).toContain("Fully processed5");
+    expect(mount.querySelector(".meter")).toBeNull();
   });
   it("explains the sidebar counts when the import status help receives keyboard focus", async () => {
     await render();
@@ -160,10 +208,8 @@ describe("History settings", () => {
     );
     expect(tooltip?.getAttribute("role")).toBe("tooltip");
     const text = tooltip?.textContent;
-    expect(text).toContain("It can grow as Koed finds older conversations.");
-    expect(text).toContain(
-      "skipped and partially imported conversations as finished"
-    );
+    expect(text).toContain("fully searchable");
+    expect(text).toContain("Summaries can finish later");
   });
   it("can stop history while keeping live capture and later widen the range", async () => {
     await render();

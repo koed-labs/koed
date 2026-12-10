@@ -139,7 +139,7 @@
   h2 svg {
     color: var(--history-ink);
   }
-  p {
+  p:not(.sr-only) {
     margin: 7px 7px 6px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--v1-border);
@@ -147,10 +147,20 @@
     line-height: 1.5;
     color: var(--v1-muted);
   }
-  .history-period {
-    margin: 10px 8px 4px;
+  .history-breakdown {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    margin: 6px 7px 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--v1-border);
     color: var(--v1-muted);
     font-size: 12px;
+  }
+  .history-breakdown dd {
+    margin: 0;
+    text-align: right;
+    color: var(--v1-fg);
   }
   /* Anchor at the footer. A provider keeps the same icon and moves between
      its full row and a place in the Idle stack, even on rapid reversals. */

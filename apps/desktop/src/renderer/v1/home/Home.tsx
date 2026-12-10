@@ -1911,8 +1911,10 @@ function useConversationCoins(
 function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const [showSkipped, setShowSkipped] = useState(false);
   const total = ingestion.selected;
-  // Finished already counts completed and skipped Conversations; only the
-  // skipped part is called out, since it needs explaining.
+  const partial = ingestion.clients.reduce(
+    (sum, client) => sum + (client.partial ?? 0),
+    0
+  );
   const skipped = ingestion.clients.reduce(
     (sum, client) => sum + client.skipped,
     0
@@ -1925,7 +1927,7 @@ function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const eligible = activity.reduce((sum, item) => sum + item.eligible, 0);
   const { indexing } = ingestion;
   const progressCount = indexing
-    ? indexing.indexed + skipped
+    ? indexing.indexed + partial + skipped
     : ingestion.finished;
   const progressLabel = indexing
     ? historyIndexingLine(indexing, total)
@@ -1965,6 +1967,7 @@ function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
       </div>
       <span className="v1-home-progress-label">
         {progressLabel}
+        {partial > 0 && ` · ${partial} partially imported`}
         {skipped > 0 ? (
           <>
             {" "}

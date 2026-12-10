@@ -23,11 +23,13 @@ errors remain visible individually. Select **Show more** to open
 **Settings → History** for per-client details. When the sidebar is closed,
 the same progress control appears above Recall activity in the navigation rail.
 
-The ring counts finished Conversations, including skipped ones, out of those
-found so far. The total can grow as Koed finds older history. In **Settings → History**,
-hover over the information icon beside **Import status** or focus it with the
-keyboard to see how Koed counts conversations. The date in the sidebar shows
-the current import window when active clients share one.
+The ring counts fully searchable Conversations out of those found so far.
+For example, **19/58 imported** means you can search all the imported history
+of 19 Conversations, including their subagents. The total can grow as Koed
+finds older history. Open the panel to see each active client's count and
+the current date range. Koed lists partially imported and skipped Conversations
+separately. When only summaries remain, a document with a clock replaces the
+ring. The check mark indicates completion without gaps.
 
 During **Capturing live**, a green **Live** label identifies each AI Client
 with new Conversations waiting for Projection. While a named client is live,

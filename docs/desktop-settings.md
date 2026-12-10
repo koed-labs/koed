@@ -86,9 +86,12 @@ execution timeout and retry limit when you save.
 ## History
 
 Select the progress ring in the sidebar, then **Show more** to open
-**History**. Select an AI
-Client to see its current import window, outcomes, and reasons for skipped
-Conversations. When services are stopped, Koed shows saved progress.
+**History**. Select an AI Client to see how many Conversations are searchable
+and how many remain. **Awaiting summaries** counts searchable Conversations
+that still need at least one summary. Partially imported and skipped
+Conversations appear separately and do not count toward either progress
+figure. Open **View details** or **View reasons** for the import window and
+any recorded reasons. When services are stopped, Koed shows saved progress.
 
 If you upgrade from the 30-day version, Koed keeps **30 days** for all clients,
 including any you connect later. If you already saved a range, Koed keeps it.

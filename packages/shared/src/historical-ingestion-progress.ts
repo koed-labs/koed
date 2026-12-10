@@ -103,7 +103,7 @@ export function inheritedHistoryLookback(
 }
 
 export interface HistoricalIngestionIndexing {
-  /** Selected Conversations that have finished Projection and embedding. */
+  /** Whole Conversations, including all selected subagents, ready for semantic Recall. */
   indexed: number;
   /** Indexed Conversations with at least one unfinished LCM Summary. */
   pendingSummaries: number;
@@ -291,10 +291,18 @@ export function summarizeHistoricalIndexing(
   let indexed = 0;
   let pendingSummaries = 0;
   for (const members of historicalConversationFamilies(selections)) {
-    if (members[0]!.terminalState === "skipped") continue;
-    const phases = members
-      .filter((member) => member.terminalState !== "skipped")
-      .map((member) => sources.get(String(member.candidateId)));
+    // A skipped subagent makes the whole Conversation partial, even when all
+    // retained sources are searchable. Keep indexing disjoint from gaps.
+    if (
+      members.some(
+        (member) =>
+          member.terminalState === "skipped" || member.terminalPartial === true
+      )
+    )
+      continue;
+    const phases = members.map((member) =>
+      sources.get(String(member.candidateId))
+    );
     if (!phases.every((phase) => phase?.semanticReady)) continue;
     indexed += 1;
     if (phases.some((phase) => phase?.lcmComplete === false))

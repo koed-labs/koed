@@ -37,8 +37,7 @@ export const sections = {
   history: {
     label: "History",
     icon: History,
-    description:
-      "Choose how far back Koed imports conversations and follow progress for each AI client."
+    description: null
   },
   summaries: {
     label: "Summaries",
@@ -217,7 +216,7 @@ export function PageHeading({
         />
       )}
       <h2 tabIndex={-1}>{pages[page].label}</h2>
-      <p>{pages[page].description}</p>
+      {pages[page].description && <p>{pages[page].description}</p>}
     </header>
   );
 }

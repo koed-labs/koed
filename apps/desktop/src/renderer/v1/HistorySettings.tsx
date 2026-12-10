@@ -184,10 +184,9 @@ export function HistorySettings({
               className="max-w-72"
               align="start"
             >
-              The total includes conversations from every date range that Koed
-              searches. It can grow as Koed finds older conversations. The
-              sidebar counts skipped and partially imported conversations as
-              finished.
+              Imported conversations are fully searchable, including their
+              subagents. Summaries can finish later. The total can grow as Koed
+              finds older conversations.
             </TooltipPopup>
           </Tooltip>
         </h3>

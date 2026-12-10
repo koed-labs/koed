@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
-import { antigravityRepairNotice } from "../../views/preferences/integration-consent.js";
 import {
   antigravityInstalledVersion,
   authenticationGuidance,
@@ -358,12 +357,6 @@ export function ClientSetup({
                   </span>
                 )}
               </label>
-              {client.id === "antigravity" &&
-                selected.includes(client.id) &&
-                (choosing || failed) &&
-                clientCommand(client.id, status) === "repair_antigravity" && (
-                  <p className="lp-client-details">{antigravityRepairNotice}</p>
-                )}
               {detail && (
                 <details className="lp-client-details" key={detail}>
                   <summary aria-label={`${label} connection details`}>

@@ -8,11 +8,18 @@ import type { KoedServerStatus } from "../../types.js";
 import { homeStatus } from "./home/home-status.fixture.js";
 import { SidebarHistory } from "./SidebarHistory.js";
 
+const activity = (indexed: number, pendingSummaries = 0) => ({
+  recordsRead: 24,
+  embedded: 12,
+  eligible: 12,
+  indexing: { indexed, pendingSummaries }
+});
 const reading: Progress = {
   lifecycle: "running",
   phase: "reading",
   selected: 10,
   completed: 3,
+  activity: activity(5, 2),
   skipped: 1,
   updatedAt: null,
   lastErrorCode: null,
@@ -119,16 +126,18 @@ describe("Sidebar history", () => {
 
   it("shows cumulative progress and opens the active client through Show more", async () => {
     await render(status());
-    expect(button().textContent).toContain("4 of 10");
-    expect(button().textContent).toContain("Nov");
+    expect(button().textContent).toContain("5/10 imported");
+    expect(button().textContent).not.toContain("Nov");
     expect(
       button()
         .querySelector("[stroke-dasharray]")
         ?.getAttribute("stroke-dasharray")
-    ).toBe("40 100");
+    ).toBe("50 100");
     await click(button());
-    expect(detail()).toBe(
-      "Koed is importing your earlier conversations. Koed skipped 1 conversation."
+    expect(popup()?.querySelector("h2")?.textContent).toContain("Nov");
+    expect(popup()?.querySelector(".history-result")?.textContent).toBe("5/10");
+    expect(popup()?.querySelector(".history-breakdown")?.textContent).toBe(
+      "Awaiting summaries2Skipped1"
     );
     const actions = popup()!.querySelectorAll("button");
     expect(actions).toHaveLength(1);
@@ -154,10 +163,12 @@ describe("Sidebar history", () => {
       }
     });
     await render(mixed);
-    expect(button().textContent).toContain("8 of 20");
+    expect(button().textContent).toContain("10/20 imported");
     expect(button().textContent).not.toContain("Nov");
     await click(button());
-    expect(detail()).toContain("Koed skipped 2 conversations.");
+    expect(popup()?.querySelector(".history-breakdown")?.textContent).toBe(
+      "Awaiting summaries4Skipped2"
+    );
     expect(popup()?.textContent).toContain("Disconnected");
     await render({
       ...mixed,
@@ -167,25 +178,80 @@ describe("Sidebar history", () => {
       }
     });
     expect(button().querySelector("circle")).toBeNull();
-    expect(button().textContent).not.toContain(" of ");
+    expect(button().textContent).not.toContain("/");
   });
   it("shows when history is searchable and summaries are pending", async () => {
     await render(
       status({
         ...reading,
         phase: "processing",
-        activity: {
-          recordsRead: 24,
-          embedded: 12,
-          eligible: 12,
-          indexing: { indexed: 9, pendingSummaries: 6 }
-        }
+        skipped: 0,
+        activity: activity(10, 6)
       })
     );
-    expect(button().textContent).toContain("Summaries pending");
+    expect(button().textContent).toContain("10/10 imported");
     expect(button().textContent).toContain("6 awaiting summaries");
+    expect(button().querySelector(".lucide-file-clock")).not.toBeNull();
+    expect(button().querySelector(".lucide-check")).toBeNull();
     await click(button());
-    expect(detail()).toContain("Your imported conversations are searchable.");
+    expect(popup()?.querySelector(".lucide-file-clock")).not.toBeNull();
+    expect(popup()?.querySelector(".history-result")?.textContent).toBe(
+      "10/10"
+    );
+    expect(popup()?.querySelector(".history-idle")).toBeNull();
+    expect(popup()?.querySelector(".history-breakdown")).toBeNull();
+    await render(
+      status({
+        ...reading,
+        lifecycle: "completed",
+        completed: 10,
+        skipped: 0,
+        activity: activity(10)
+      })
+    );
+    expect(button().querySelector(".lucide-check")).not.toBeNull();
+    expect(button().textContent).toContain("Up to date");
+    expect(popup()?.querySelector(".history-idle")).not.toBeNull();
+  });
+  it("keeps a summary sign-in warning visible even when all history is searchable", async () => {
+    await render(
+      status({
+        ...reading,
+        skipped: 0,
+        phase: "processing",
+        lifecycle: "waiting",
+        waitReason: "lcm_summary_sign_in_required",
+        activity: activity(10, 2)
+      })
+    );
+    expect(button().textContent).toContain("Sign in required");
+    await click(button());
+    expect(popup()?.querySelector("p")?.classList.contains("sr-only")).toBe(
+      false
+    );
+    expect(popup()?.textContent).toContain("Awaiting summaries2");
+  });
+  it("counts empty clients without inventing progress for unavailable indexing", async () => {
+    const other = (codex: Progress) =>
+      status(codex, {
+        claudeCode: { state: "healthy", configured: true },
+        historicalIngestion: {
+          codex,
+          claude: {
+            ...reading,
+            selected: 0,
+            completed: 0,
+            skipped: 0,
+            lifecycle: "completed",
+            activity: undefined
+          }
+        }
+      });
+    await render(other(reading));
+    expect(button().textContent).toContain("5/10 imported");
+    await render(other({ ...reading, activity: undefined }));
+    expect(button().textContent).not.toContain("imported");
+    expect(button().querySelector("circle")).toBeNull();
   });
   it("holds live priority through brief gaps and clears it immediately on completion or stale status", async () => {
     vi.useFakeTimers();
@@ -199,7 +265,7 @@ describe("Sidebar history", () => {
     expect(button().textContent).toContain("Importing history");
     await render(pressure);
     expect(button().textContent).toContain("Capturing live");
-    expect(button().textContent).toContain("4 of 10");
+    expect(button().textContent).toContain("5/10 imported");
     await render(other);
     expect(button().textContent).toContain("Capturing live");
     await act(async () => vi.advanceTimersByTime(10000));
@@ -221,6 +287,7 @@ describe("Sidebar history", () => {
           lifecycle: "completed",
           phase: "finished",
           skipped: 0,
+          activity: activity(10),
           completed: 10
         },
         { embeddingState: pressure.embeddingState }
@@ -233,6 +300,7 @@ describe("Sidebar history", () => {
       ...reading,
       lifecycle: "completed",
       phase: "finished",
+      activity: activity(10),
       completed: 10,
       skipped: 0,
       window: undefined
@@ -287,6 +355,7 @@ describe("Sidebar history", () => {
       lifecycle: "completed",
       phase: "finished",
       skipped: 0,
+      activity: activity(10),
       completed: 10
     };
     const base = status(reading, {
@@ -314,7 +383,7 @@ describe("Sidebar history", () => {
     await render(live("claude"));
     expect(ids()).toEqual(["Claude Code"]);
     expect(detail()).toBe(
-      "Koed will resume the import after it saves your new conversations. Koed skipped 2 conversations."
+      "Koed will resume the import after it saves your new conversations."
     );
     expect(popup()?.querySelector(".history-idle")?.getAttribute("title")).toBe(
       "Codex, Pi"
@@ -322,7 +391,7 @@ describe("Sidebar history", () => {
     expect(popup()?.querySelector('[data-live="true"] .history-logo')).toBe(
       claudeIcon
     );
-    expect(popup()?.querySelector(".history-period")).toBeNull();
+    expect(popup()?.querySelector("h2")?.textContent).toBe("History");
     // A nonzero live threshold can allow history to continue in the background.
     await render({
       ...base,
@@ -331,9 +400,7 @@ describe("Sidebar history", () => {
       } as KoedServerStatus["embeddingState"]
     });
     expect(button().textContent).not.toContain("History waiting");
-    expect(detail()).toBe(
-      "Koed is saving new conversations. Koed skipped 2 conversations."
-    );
+    expect(detail()).toBe("Koed is saving new conversations.");
     expect(popup()?.querySelector(".history-idle")?.textContent).toBe("2 Idle");
     await render(live("pi", "codex"));
     expect(ids()).toEqual(["Codex", "Pi"]);
@@ -344,7 +411,7 @@ describe("Sidebar history", () => {
     expect(ids()).toEqual(["Codex", "Pi"]);
     await act(async () => vi.advanceTimersByTime(10000));
     expect(ids()).toEqual([]);
-    expect(popup()?.querySelector(".history-period")).not.toBeNull();
+    expect(popup()?.querySelector("h2")?.textContent).toContain("Nov");
     expect(
       popup()?.querySelector('[aria-label^="Claude Code"] .history-logo')
     ).toBe(claudeIcon);
@@ -384,7 +451,13 @@ describe("Sidebar history", () => {
   });
   it("identifies live work after import finishes and distinguishes Antigravity App from CLI", async () => {
     const base = status(
-      { ...reading, lifecycle: "completed", completed: 10, skipped: 0 },
+      {
+        ...reading,
+        lifecycle: "completed",
+        activity: activity(10),
+        completed: 10,
+        skipped: 0
+      },
       {
         antigravity: { state: "healthy", configured: true },
         antigravityApp: { state: "healthy", configured: true, detected: true }
@@ -409,12 +482,30 @@ describe("Sidebar history", () => {
     await render(
       status(reading, {
         historicalIngestion: {
-          codex: { ...reading, lifecycle: "completed", phase: "finished" },
+          codex: {
+            ...reading,
+            lifecycle: "completed",
+            phase: "finished",
+            activity: undefined,
+            completed: 8,
+            skipped: 2,
+            outcomes: {
+              fullyProcessed: 7,
+              partiallyImported: 2,
+              skipped: 1,
+              skipReasons: {}
+            }
+          },
           claude: { ...reading, lifecycle: "idle" }
         }
       })
     );
     await click(button());
+    expect(button().textContent).toContain("7/10 imported");
+    expect(button().querySelector(".lucide-triangle-alert")).not.toBeNull();
+    expect(popup()?.querySelector(".history-breakdown")?.textContent).toBe(
+      "Partially imported2Skipped1"
+    );
     expect(popup()?.textContent).toContain("Finished with gaps");
     expect(detail()).toBe(
       "Koed skipped some conversations or imported only part of them."
@@ -445,7 +536,7 @@ describe("Sidebar history", () => {
     expect(button().getAttribute("aria-label")).toContain(
       "New conversations only"
     );
-    expect(button().textContent).not.toContain("4 of 10");
+    expect(button().textContent).not.toContain("5/10 imported");
     await render(
       status(reading, {
         embeddingState: {
@@ -454,9 +545,9 @@ describe("Sidebar history", () => {
       })
     );
     await click(button());
-    expect(popup()?.textContent).toContain("Capturing live");
+    expect(button().textContent).toContain("Capturing live");
     expect(popup()?.textContent).toContain("Codex");
-    expect(popup()?.textContent).not.toContain("4 / 10");
+    expect(popup()?.textContent).not.toContain("5/10");
   });
   it("shows saved counts while stopped and discards them on restart", async () => {
     const inspect = vi.fn(async () => ({
@@ -472,7 +563,7 @@ describe("Sidebar history", () => {
     expect(inspect).toHaveBeenCalledTimes(1);
     expect(button().textContent).toContain("Services stopped");
     await click(button());
-    expect(popup()?.textContent).toContain("4 / 10");
+    expect(popup()?.textContent).toContain("5/10");
     await render(status({ ...reading, phase: "discovering", selected: null }));
     expect(button().textContent).toContain("Finding history");
     expect(popup()?.textContent).not.toContain("Claude Code");
@@ -523,6 +614,7 @@ describe("Sidebar history", () => {
       ...reading,
       lifecycle: "completed" as const,
       skipped: 0,
+      activity: activity(10),
       completed: 10
     };
     await render(status(done));

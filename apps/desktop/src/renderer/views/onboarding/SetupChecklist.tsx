@@ -30,7 +30,6 @@ import {
 } from "../ai-client-card.js";
 import { compactHealthSummary } from "./setup-model.js";
 import { CliInstallSettingsSection } from "../preferences/CliInstallSettingsSection.js";
-import { antigravityRepairNotice } from "../preferences/integration-consent.js";
 import { TrustBoundaryGuide } from "./TrustBoundaryGuide.js";
 import "../ai-client-card.css";
 import "./onboarding.css";
@@ -619,7 +618,6 @@ function AiClientSetup({
           <div>
             <h1 id="koed-client-setup-title">Connect AI Clients</h1>
             <p>Core setup is complete. Choose which AI clients to connect.</p>
-            {selected.has("antigravity") && <p>{antigravityRepairNotice}</p>}
           </div>
         </header>
         <fieldset

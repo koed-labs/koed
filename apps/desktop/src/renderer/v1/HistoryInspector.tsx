@@ -6,8 +6,9 @@ import {
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
-import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
+import { HistoryBreakdown } from "./HistoryBreakdown.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
+import { historyCounts } from "./history-counts.js";
 import { rangeName } from "./HistoryLookbackControl.js";
 import {
   knownHistoryReason,
@@ -25,31 +26,6 @@ function Badge({ value: [tone, label] }: { value: State }) {
       {tone === "done" ? <Check /> : tone === "warn" ? <AlertCircle /> : <i />}
       {label}
     </span>
-  );
-}
-function Counts({ s }: { s: Progress }) {
-  const { activity, outcomes } = s;
-  return (
-    <dl>
-      {outcomes && (
-        <>
-          <dt>Partially imported</dt>
-          <dd>{format(outcomes.partiallyImported)}</dd>
-        </>
-      )}
-      <dt>Skipped</dt>
-      <dd>{format(outcomes?.skipped ?? s.skipped)}</dd>
-      {activity && (
-        <>
-          <dt>Records read</dt>
-          <dd>{format(activity.recordsRead)}</dd>
-          <dt>Events embedded for Recall</dt>
-          <dd>
-            {format(activity.embedded)} of {format(activity.eligible)} eligible
-          </dd>
-        </>
-      )}
-    </dl>
   );
 }
 function notes(client: Client) {
@@ -88,51 +64,68 @@ function notes(client: Client) {
 function Inspection({ client, value }: { client: Client; value: State }) {
   const [page, setPage] = useState<number | null>(null);
   const s = client.progress;
-  const entries = notes(client);
+  const entries = s?.selected === 0 && !s.lastErrorCode ? [] : notes(client);
   const pages = Math.ceil(entries.length / 2);
   const current = page === null || !pages ? null : Math.min(page, pages - 1);
-  const total = s?.selected;
-  const done = s?.outcomes?.fullyProcessed ?? s?.completed ?? 0;
+  const counts = historyCounts(s ? [s] : []);
+  const { progress, partial, skipped } = counts;
+  const [tone, , detail] = value;
+  const explain =
+    s?.selected == null ||
+    s.selected === 0 ||
+    tone === "quiet" ||
+    (tone === "warn" && s.lifecycle !== "completed") ||
+    (tone === "busy" &&
+      s.waitReason !== "downstream_completion" &&
+      s.waitReason !== "lcm_summary");
   return (
     <section className="inspection" aria-label={client.name + " import status"}>
       <div className="line">
-        <strong>{client.name}</strong>
-        <Badge value={value} />
+        <strong>Conversations</strong>
       </div>
-      <p>{value[2]}</p>
-      {total != null && (
+      {explain && <p>{detail}</p>}
+      {progress && progress.selected > 0 && (
         <div className="inspection-progress">
-          <span>
-            <b>{format(done)}</b> of {format(total)} conversations{" "}
-            {s?.outcomes ? "fully processed" : "completed"}
-          </span>
-          {total > 0 && (
-            <span className="meter" aria-hidden="true">
-              <i
-                className={done === total ? "green" : ""}
-                style={{ width: (100 * done) / total + "%" }}
-              />
-              <i
-                className="mixed"
-                style={{
-                  width:
-                    (100 * (s?.outcomes?.partiallyImported ?? 0)) / total + "%"
-                }}
-              />
-              <i
-                className="skipped"
-                style={{
-                  width:
-                    (100 * (s?.outcomes?.skipped ?? s?.skipped ?? 0)) / total +
-                    "%"
-                }}
-              />
+          <div className="line">
+            <span>
+              <b>{format(progress.searchable)}</b> searchable
             </span>
-          )}
+            {progress.remaining > 0 && (
+              <span>{format(progress.remaining)} remaining</span>
+            )}
+          </div>
+          <span
+            className="meter"
+            role="progressbar"
+            aria-label="Searchable conversations"
+            aria-valuenow={progress.searchable}
+            aria-valuemax={progress.selected}
+          >
+            <i
+              className={
+                progress.searchable === progress.selected ? "green" : ""
+              }
+              style={{
+                width: (100 * progress.searchable) / progress.selected + "%"
+              }}
+            />
+            <i
+              className="mixed"
+              style={{ width: (100 * partial) / progress.selected + "%" }}
+            />
+            <i
+              className="skipped"
+              style={{ width: (100 * skipped) / progress.selected + "%" }}
+            />
+          </span>
         </div>
       )}
+      {s?.selected != null && s.selected > 0 && !progress && (
+        <p>{format(s.selected)} selected · Searchable count unavailable</p>
+      )}
       {current === null ? (
-        s && total != null && <Counts s={s} />
+        s?.selected != null &&
+        s.selected > 0 && <HistoryBreakdown counts={counts} inspection={s} />
       ) : (
         <div className="notes" aria-live="polite">
           {entries.slice(current * 2, current * 2 + 2).map((entry, i) => (

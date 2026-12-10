@@ -1277,9 +1277,9 @@ describe("V1App launch integration", () => {
     const trigger = container!.querySelector(".history-trigger");
     await click(".history-trigger");
     await click(".sidebar-history-popup .history-more");
-    expect(document.querySelector(".inspection")?.textContent).toContain(
-      "Claude Code"
-    );
+    expect(
+      document.querySelector(".inspection")?.getAttribute("aria-label")
+    ).toBe("Claude Code import status");
     expect(document.querySelector(".sidebar-history-popup")).toBeNull();
     await click('button[aria-label="Close settings"]');
     await act(async () => {

@@ -238,6 +238,32 @@ describe("ingestion", () => {
     }
   );
 
+  it("accounts for partial families when only summaries are outstanding", () => {
+    const status = homeStatus({
+      historicalIngestion: {
+        codex: {
+          ...progress("waiting", 3, 1, 1),
+          outcomes: {
+            fullyProcessed: 0,
+            partiallyImported: 2,
+            skipped: 0,
+            skipReasons: {}
+          },
+          activity: {
+            recordsRead: 5,
+            embedded: 2,
+            eligible: 2,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        }
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "empty",
+      ingestion: { finished: 2, clients: [{ partial: 2, skipped: 0 }] }
+    });
+  });
+
   it("retains indexing when one of Antigravity's two stores has no history", () => {
     const status = homeStatus({
       antigravityApp: {

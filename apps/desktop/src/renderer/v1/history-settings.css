@@ -278,6 +278,7 @@
       color: var(--good);
     }
     .inspection {
+      overflow: auto;
       display: flex;
       flex-direction: column;
       min-width: 0;
@@ -381,11 +382,6 @@
     .history-settings .notes {
       gap: 5px 10px;
       padding-top: 10px;
-    }
-  }
-  @media (max-height: 690px), (max-width: 870px) {
-    .settings-scroll:has(.history-settings) .page-heading p {
-      display: none;
     }
   }
   @media (max-width: 870px) {

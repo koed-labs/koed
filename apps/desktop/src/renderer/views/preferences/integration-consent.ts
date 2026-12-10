@@ -14,7 +14,7 @@ export type IntegrationMutationCommand =
   | "repair_claude"
   | "remove_claude";
 
-export const antigravityRepairNotice =
+const antigravityRepairNotice =
   "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation.";
 
 export const integrationConsentCopy: Record<

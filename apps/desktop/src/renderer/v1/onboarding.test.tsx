@@ -676,7 +676,7 @@ describe("desktop onboarding", () => {
     };
     const { click, invoke } = await render({ status });
     await click("Next");
-    expect(text()).toContain(
+    expect(text()).not.toContain(
       "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation."
     );
     await click("Connect");

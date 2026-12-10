@@ -1,11 +1,17 @@
 import {
   Check,
   CloudOff,
+  FileClock,
   History,
   Radio,
   ScanSearch,
   TriangleAlert
 } from "lucide-react";
+import {
+  historyCounts,
+  importRatio,
+  type HistoryCounts
+} from "./history-counts.js";
 import {
   historyCopy,
   historyState,
@@ -37,48 +43,52 @@ export function sharedWindow(clients: Client[]) {
   return shortHistoryWindow(first);
 }
 export type LiveCapture = { ids: readonly string[]; paused: boolean };
+type SidebarSummary = {
+  title: string;
+  summary: string;
+  detail: string;
+  showDetail?: boolean;
+  Icon: typeof History;
+  tone: "quiet" | "warn" | "live" | "active";
+  fraction: number | null;
+  counts: HistoryCounts | null;
+};
 export function summarize(
   clients: Client[],
   runtime: Runtime,
   live: LiveCapture | null,
   starting: boolean,
-  period: string | undefined
-) {
+  range?: string
+): SidebarSummary {
   const connected = clients.filter((c) => c.configured && !runtime.newOnly);
   const active = connected.filter(isActive);
-  const warning = (active.length ? active : connected).find(
-    (c) => historyState(c, runtime)[0] === "warn"
-  );
-  // Selections accumulate across windows. Only show a fraction when every
-  // contributing client has a known denominator.
   const imports = connected.flatMap((c) =>
-    c.progress &&
-    c.progress.lifecycle !== "unknown" &&
-    c.progress.lifecycle !== "idle" &&
-    c.progress.lifecycle !== "cancelled"
+    c.progress && (c.progress.lifecycle === "completed" || isActive(c))
       ? [c.progress]
       : []
   );
-  const finished = imports.reduce((n, p) => n + p.completed + p.skipped, 0);
-  const skipped = imports.reduce((n, p) => n + p.skipped, 0);
-  const total = imports.some((p) => p.selected == null)
-    ? null
-    : imports.reduce((n, p) => n + (p.selected ?? 0), 0);
-  const fraction = total ? Math.min(1, finished / total) : null;
-  const count = total
-    ? number(finished) + " of " + number(total)
-    : number(finished) + " finished";
-  const skip = skipped
-    ? " Koed skipped " +
-      number(skipped) +
-      (skipped === 1 ? " conversation." : " conversations.")
-    : "";
+  const counts = historyCounts(imports);
+  const { progress, partial, skipped } = counts;
+  const ratio = importRatio(progress);
+  const count = ratio && ratio + " imported";
+  const fraction =
+    progress?.selected && progress.remaining > 0
+      ? progress.searchable / progress.selected
+      : null;
   const plain = (
     title: string,
     summary: string,
     detail: string,
     Icon = History
-  ) => ({ title, summary, detail, Icon, tone: "quiet", fraction: null });
+  ): SidebarSummary => ({
+    title,
+    summary,
+    detail,
+    Icon,
+    tone: "quiet",
+    fraction: null,
+    counts: null
+  });
   if (starting)
     return plain(
       "Starting services",
@@ -99,18 +109,22 @@ export function summarize(
       historyCopy.unavailable,
       CloudOff
     );
-  if (warning) {
+
+  const warning = active.find((c) => historyState(c, runtime)[0] === "warn");
+  if (runtime.enabled && warning) {
     const [, label, detail] = historyState(warning, runtime);
     return {
       title: "Needs attention",
       summary: warning.name + " · " + label,
+      showDetail: true,
       detail:
         warning.progress?.lifecycle === "failed"
           ? historyCopy.failed + " Select Show more for details."
           : detail,
       Icon: TriangleAlert,
       tone: "warn",
-      fraction: active.length ? fraction : null
+      fraction,
+      counts
     };
   }
   if (live) {
@@ -122,18 +136,17 @@ export function summarize(
       : null;
     return {
       title: "Capturing live",
-      summary: live.paused
-        ? total
-          ? "History waiting · " + count
-          : "History waiting"
-        : (source ?? "Saving conversations"),
-      detail:
-        (live.paused
-          ? historyCopy.pausedForLive
-          : "Koed is saving new conversations.") + skip,
+      summary:
+        (runtime.enabled && count) ||
+        (live.paused ? "History waiting" : (source ?? "Saving conversations")),
+      showDetail: live.paused,
+      detail: live.paused
+        ? historyCopy.pausedForLive
+        : "Koed is saving new conversations.",
       Icon: Radio,
       tone: "live",
-      fraction: live.paused ? fraction : null
+      fraction: runtime.enabled ? fraction : null,
+      counts: runtime.enabled ? counts : null
     };
   }
   if (!runtime.enabled)
@@ -150,64 +163,75 @@ export function summarize(
       "No connected clients",
       "Connect an AI client to import your conversations."
     );
+
+  const finished = connected.every(
+    (c) => c.progress?.lifecycle === "completed"
+  );
+  const settled =
+    progress?.remaining === 0 &&
+    !active.some((c) => c.progress?.phase === "discovering");
+  if ((finished || settled) && (partial || skipped))
+    return {
+      title: progress?.pending ? "Imported with gaps" : "Finished with gaps",
+      summary: count ?? "Review history",
+      detail: "Koed skipped some conversations or imported only part of them.",
+      Icon: TriangleAlert,
+      tone: "warn",
+      fraction: null,
+      counts
+    };
+  if (settled && count && progress.pending)
+    return {
+      title: count,
+      summary: number(progress.pending) + " awaiting summaries",
+      detail: "Your imported conversations are searchable.",
+      Icon: FileClock,
+      tone: "active",
+      fraction: null,
+      counts: null
+    };
+  if (finished && settled)
+    return plain(
+      "Up to date",
+      count ?? "No matches",
+      count ? historyCopy.finished : "No conversations matched this range.",
+      Check
+    );
+  if (finished)
+    return plain("History", "Import finished", historyCopy.finished);
   if (active.length) {
-    const indexed = imports.reduce(
-      (n, p) => n + (p.activity?.indexing?.indexed ?? p.completed),
-      0
-    );
-    const pendingSummaries = imports.reduce(
-      (n, p) => n + (p.activity?.indexing?.pendingSummaries ?? 0),
-      0
-    );
-    if (indexed + skipped === total && pendingSummaries > 0)
-      return {
-        title: "Summaries pending",
-        summary: number(pendingSummaries) + " awaiting summaries",
-        detail: "Your imported conversations are searchable." + skip,
-        Icon: History,
-        tone: "active",
-        fraction: 1
-      };
     const finding = active.every(
       (c) =>
         c.progress?.phase === "discovering" ||
         (c.progress?.selected == null && c.progress?.lifecycle !== "waiting")
     );
-    const processing = active.every((c) => c.progress?.phase === "processing");
     const waiting =
-      !finding && active.every((c) => c.progress?.lifecycle === "waiting");
-    let detail = finding ? historyCopy.finding : historyCopy.importing;
-    if (waiting || processing) {
-      const reasons = active.map((c) => historyState(c, runtime)[2]);
-      detail = reasons.every((reason) => reason === reasons[0])
-        ? reasons[0]!
-        : historyCopy.waiting;
-    }
+      !finding &&
+      active.every(
+        (c) =>
+          c.progress?.lifecycle === "waiting" &&
+          c.progress.phase !== "processing"
+      );
+    const reasons = active.map((c) => historyState(c, runtime)[2]);
+    const detail = reasons.every((reason) => reason === reasons[0])
+      ? reasons[0]!
+      : historyCopy.importing;
     return {
+      showDetail: waiting,
       title: finding
         ? "Finding history"
-        : waiting && !processing
+        : waiting
           ? "History waiting"
           : "Importing history",
-      summary: total
-        ? count + (period ? " · " + period : " found")
-        : finding
-          ? "Looking for conversations"
-          : count,
-      detail: detail + skip,
+      summary: finding
+        ? (range ?? "Looking for conversations")
+        : (count ?? "Checking progress"),
+      detail,
       Icon: finding ? ScanSearch : History,
       tone: "active",
-      fraction
+      fraction,
+      counts
     };
   }
-  if (connected.every((c) => c.progress?.lifecycle === "completed"))
-    return plain(
-      "Up to date",
-      "History imported",
-      connected.every((c) => c.progress?.selected === 0)
-        ? "No conversations matched this range."
-        : historyCopy.finished,
-      Check
-    );
   return plain("History", "No active import", "No history import is running.");
 }
