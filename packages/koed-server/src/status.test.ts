@@ -2466,6 +2466,10 @@ describe("Claude collision diagnostic", () => {
       "replace the user-scoped MCP entry named koed"
     );
     expect(status.action).not.toContain("Rename or remove");
+    expect(status.details).toMatchObject({
+      mcpEntryConflict: true,
+      mcpName: "koed"
+    });
   });
 });
 

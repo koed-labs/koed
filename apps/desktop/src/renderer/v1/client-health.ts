@@ -12,20 +12,37 @@ import {
   type ClientId
 } from "./onboarding/model.js";
 
-// One reading of an AI Client's health, shared by Settings and Home so they
-// never disagree. It combines the client's integration check
-// with its automatic_capture readiness.
+export const clientConnectionLabels = {
+  connected: "Connected",
+  not_connected: "Not connected",
+  needs_attention: "Needs attention",
+  unavailable: "Status unavailable",
+  not_installed: "Not installed"
+} as const;
+
+export const clientConnectionReasons = {
+  capture_permission: "Koed needs permission to capture Conversations.",
+  mcp_conflict: "MCP configuration conflict",
+  hook_fault: "Capture Hook needs repair",
+  integration_fault: "Integration needs repair",
+  update_required: "AI Client update required",
+  settings_unreadable: "AI Client settings need attention",
+  koed_repair_required: "Koed installation needs repair",
+  capture_fault: "Capture is unavailable."
+} as const;
+
+// Settings and Home share the connection state. Memory Model readiness comes
+// from the selected instance's capabilities and authentication.
 export type AiClientHealth = {
+  state: keyof typeof clientConnectionLabels;
   installed: boolean;
   configured: boolean;
-  needsAttention: boolean;
   repairable: boolean;
-  connected: boolean;
-  unknown: boolean;
-  signedOut: boolean;
   captureReady: boolean;
-  mcpInstalled: boolean;
-  description: string;
+  reason: keyof typeof clientConnectionReasons | null;
+  diagnostic: string | null;
+  diagnosticAction: string | null;
+  conflictingMcpName: string | null;
   version: string | null;
 };
 
@@ -51,36 +68,15 @@ export function antigravityProfileReady(status: KoedServerStatus | null) {
   );
 }
 
-const captureHookFault = (hook: KoedServerStatus["captureHook"] | undefined) =>
-  hook?.state === "needs_attention" &&
-  Array.isArray(hook.details?.missingEvents);
-
-const captureProblem = (
-  id: ClientId,
-  status: KoedServerStatus
-): string | null => {
+const captureCapability = (id: ClientId, status: KoedServerStatus | null) => {
   if (
     id === "antigravity" &&
-    status.antigravityApp?.configured &&
+    status?.antigravityApp?.configured &&
     status.antigravityApp.details?.captureConnected
   )
-    return null;
-  const capture = status.aiClients?.[id]?.capabilities?.find(
+    return undefined;
+  return status?.aiClients?.[id]?.capabilities?.find(
     ({ id: capability }) => capability === "automatic_capture"
-  );
-  if (!capture || capture.support === "unsupported") return null;
-  // Unknown or stale readiness is uncertainty, not a fault.
-  if (
-    capture.readiness === "ready" ||
-    capture.readiness === "unknown" ||
-    capture.readiness === "stale" ||
-    capture.readiness === "unauthenticated"
-  )
-    return null;
-  return (
-    capture.diagnostics.find(({ severity }) => severity !== "info")?.message ??
-    capture.diagnostics[0]?.message ??
-    "Automatic capture isn’t ready."
   );
 };
 
@@ -92,77 +88,136 @@ export function aiClientHealth(
   const readiness = status?.aiClients?.[id];
   const configured = integration?.configured === true;
   const installed =
-    readiness?.installed.state === "healthy" || integration?.detected === true;
+    readiness?.installed?.state === "healthy" || integration?.detected === true;
   const details = integration?.details;
-  const signedOut =
-    details?.authenticated === false ||
-    details?.authenticationState === "unauthenticated" ||
-    (readiness?.snapshotState !== "stale" &&
-      readiness?.authentication === "unauthenticated");
   const hook = id === "codex" ? status?.captureHook : undefined;
-  const hookFault = configured && captureHookFault(hook);
+  const hookFault =
+    configured &&
+    hook?.state === "needs_attention" &&
+    Array.isArray(hook.details?.missingEvents);
   const missingConsent = configured && details?.captureConnected === false;
-  const capture = missingConsent
-    ? "Koed is not reading conversations from this AI Client until you connect it."
-    : hookFault
-      ? (hook?.message ?? "Supported Capture Hook configuration is incomplete.")
-      : status && configured
-        ? captureProblem(id, status)
-        : null;
+  const capture = captureCapability(id, status);
+  const captureFault =
+    configured &&
+    capture?.support !== "unsupported" &&
+    (capture?.readiness === "not_ready" ||
+      capture?.readiness === "unavailable");
+  const captureUnverified =
+    capture?.support !== "unsupported" &&
+    (capture?.readiness === "unknown" || capture?.readiness === "stale");
   const profileReady =
     integration?.state === "healthy" ||
     (details?.captureConfigured === true && details?.mcpConfigured === true) ||
     (id === "pi" && details?.packageRegistered === true);
-  const detectionUnknown =
-    !installed &&
-    (readiness?.snapshotState === "stale" ||
-      readiness?.snapshotState === "unknown");
   const unknown =
     !status ||
     // Desktop's stand-in status reports every client as needing attention
     // while Koed is stopped or restarting. A repair cannot fix that.
     status.diagnostic === true ||
+    status.lifecycle?.state === "unavailable" ||
+    status.lifecycle?.state === "stopped" ||
     details?.inspectionState === "unknown" ||
     details?.kind === "inspection_error" ||
-    integration?.state === "starting";
+    (!profileReady && integration?.state === "starting") ||
+    (!installed &&
+      (!integration ||
+        readiness?.snapshotState === "stale" ||
+        (readiness?.snapshotState === "unknown" &&
+          integration.detected !== false)));
   const partialProfile =
     id === "claude" &&
     ((details?.mcpConfigured === true &&
       details?.captureConfigured === false) ||
       (details?.mcpConfigured === false &&
         details?.captureConfigured === true));
-  const repairable =
-    (id === "antigravity" && details?.needsRepair === true && !unknown) ||
-    missingConsent ||
-    hookFault ||
-    (!unknown &&
-      !profileReady &&
+  const conflictingMcpName =
+    details?.mcpEntryConflict === true && typeof details.mcpName === "string"
+      ? details.mcpName
+      : null;
+  const integrationFault =
+    details?.needsRepair === true ||
+    (!profileReady &&
+      !missingConsent &&
       (integration?.state === "needs_attention" ||
-        ((configured || partialProfile) &&
-          integration?.state === "not_configured")));
-  const needsAttention = repairable || capture !== null;
-  const connected =
-    configured && !needsAttention && profileReady && !detectionUnknown;
+        (integration?.state === "not_configured" &&
+          (configured || partialProfile))));
+  const repairBlocker = details?.repairBlocker;
+  const requiresManualRepair =
+    repairBlocker === "update_required" ||
+    repairBlocker === "settings_unreadable" ||
+    repairBlocker === "koed_repair_required";
+  const repairable =
+    !unknown && (hookFault || (integrationFault && !requiresManualRepair));
+  let state: AiClientHealth["state"];
+  let reason: AiClientHealth["reason"] = null;
+  let diagnostic: string | null = null;
+  if (unknown) {
+    state = "unavailable";
+    diagnostic =
+      status?.lifecycle?.state === "unavailable"
+        ? (status.lifecycle.message ?? null)
+        : (integration?.message ?? null);
+  } else if (repairable || integrationFault) {
+    state = "needs_attention";
+    reason =
+      details?.mcpEntryConflict === true
+        ? "mcp_conflict"
+        : hookFault
+          ? "hook_fault"
+          : requiresManualRepair
+            ? repairBlocker
+            : "integration_fault";
+    diagnostic = (hookFault ? hook?.message : integration?.message) ?? null;
+  } else if (missingConsent) {
+    state = "not_connected";
+    reason = "capture_permission";
+  } else if (captureFault) {
+    state = "needs_attention";
+    reason = "capture_fault";
+    diagnostic =
+      capture.diagnostics.find(({ severity }) => severity !== "info")
+        ?.message ??
+      capture.diagnostics[0]?.message ??
+      null;
+  } else if (configured) {
+    state =
+      profileReady && (!hook || hook.state === "healthy") && !captureUnverified
+        ? "connected"
+        : "unavailable";
+    if (state === "unavailable")
+      diagnostic = hook?.message ?? integration?.message ?? null;
+  } else {
+    state = installed ? "not_connected" : "not_installed";
+  }
+  const version =
+    id === "antigravity"
+      ? antigravityInstalledVersion(status)
+      : (readiness?.version ??
+        (typeof details?.version === "string" ? details.version : null));
   return {
+    state,
     installed,
     configured,
-    needsAttention,
     repairable,
-    connected,
-    unknown: unknown || (configured && !connected && !needsAttention),
-    signedOut,
     captureReady:
-      !capture &&
-      (!hook || hook.state === "healthy") &&
-      (details?.captureConfigured === true || profileReady),
-    mcpInstalled: details?.mcpConfigured === true || profileReady,
-    description:
-      capture ??
-      (needsAttention ? (integration?.message ?? "Needs attention") : ""),
-    version:
-      id === "antigravity"
-        ? antigravityInstalledVersion(status)
-        : (readiness?.version ?? null)
+      state === "connected" ||
+      (!unknown &&
+        !missingConsent &&
+        !captureFault &&
+        !captureUnverified &&
+        details?.captureConfigured === true &&
+        (!hook || hook.state === "healthy")),
+    reason,
+    diagnostic,
+    diagnosticAction:
+      state === "needs_attention" &&
+      !repairable &&
+      requiresManualRepair &&
+      diagnostic
+        ? (integration?.action ?? null)
+        : null,
+    conflictingMcpName,
+    version: version?.replace(/\s*\(.*\)$/, "") ?? null
   };
 }
 
@@ -189,7 +244,14 @@ export function clientSignedOut(
   const profile = status?.aiClients?.[provider];
   const integration = clientIntegrationStatus(provider, status);
   const sameProfile = !instanceId || instanceId === profile?.instanceId;
-  if (sameProfile && aiClientHealth(provider, status).signedOut) return true;
+  if (
+    sameProfile &&
+    (integration?.details?.authenticated === false ||
+      integration?.details?.authenticationState === "unauthenticated" ||
+      (profile?.snapshotState !== "stale" &&
+        profile?.authentication === "unauthenticated"))
+  )
+    return true;
   if (
     sameProfile &&
     (integration?.details?.authenticated === true ||
@@ -355,7 +417,19 @@ export function savedMemoryModelProblems(
           ? "The saved model or reasoning level is no longer offered. Choose a different model or reasoning level."
           : null);
     return reason
-      ? [{ provider, model, reasoningEffort, reason, registration }]
+      ? [
+          {
+            provider,
+            model,
+            reasoningEffort,
+            reason,
+            registration,
+            claudeSignIn:
+              provider === "claude" &&
+              !registration &&
+              clientSignedOut(provider, read, status, aiClientInstanceId)
+          }
+        ]
       : [];
   });
 }

@@ -16,6 +16,8 @@ import {
 } from "../../views/onboarding/setup-model.js";
 import {
   aiClientHealth,
+  clientConnectionLabels,
+  clientConnectionReasons,
   type savedMemoryModelProblems
 } from "../client-health.js";
 import { clients, type ClientId } from "../onboarding/model.js";
@@ -64,11 +66,13 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
     .map(problemFromStep);
   for (const { id, label } of clients) {
     const health = aiClientHealth(id, status);
-    if (!health.needsAttention) continue;
+    if (health.state !== "needs_attention") continue;
+    const reason = health.reason && clientConnectionReasons[health.reason];
     problems.push({
       id: `client-${id}`,
       title: label,
-      message: health.description,
+      message:
+        health.diagnostic ?? reason ?? clientConnectionLabels.needs_attention,
       action: health.repairable
         ? {
             command: `repair_${id}`,
@@ -361,10 +365,10 @@ export type HomeClient = {
 };
 
 const clientLabels: Record<HomeClient["state"], string> = {
-  connected: "Connected",
-  detected: "Detected · not connected",
-  unsure: "Status unsure",
-  attention: "Needs attention"
+  connected: clientConnectionLabels.connected,
+  detected: clientConnectionLabels.not_connected,
+  unsure: clientConnectionLabels.unavailable,
+  attention: clientConnectionLabels.needs_attention
 };
 
 export const MODEL_UNAVAILABLE = "Memory Model unavailable";
@@ -398,21 +402,23 @@ export function homeClients(
   if (!status || status.diagnostic) return [];
   return clients.flatMap(({ id, label: name }) => {
     const health = aiClientHealth(id, status);
+    const reason = health.reason && clientConnectionReasons[health.reason];
     const modelProblem = modelProblems.some(({ provider }) => provider === id);
     if (
       !health.installed &&
       !health.configured &&
-      !health.needsAttention &&
+      health.state !== "needs_attention" &&
       !modelProblem
     )
       return [];
-    const state: HomeClient["state"] = health.needsAttention
-      ? "attention"
-      : health.connected
-        ? "connected"
-        : health.unknown || !health.installed
-          ? "unsure"
-          : "detected";
+    const state: HomeClient["state"] =
+      health.state === "needs_attention"
+        ? "attention"
+        : health.state === "connected"
+          ? "connected"
+          : health.state === "not_connected"
+            ? "detected"
+            : "unsure";
     return [
       {
         id,
@@ -420,12 +426,11 @@ export function homeClients(
         state,
         modelProblem,
         repairable: health.repairable,
-        label: state === "attention" ? health.description : clientLabels[state],
-        // "2.1.312 (Claude Code)" repeats the name beside it.
-        version:
-          state === "detected"
-            ? (health.version?.replace(/\s*\(.*\)$/, "") ?? null)
-            : null
+        label:
+          state === "attention"
+            ? (health.diagnostic ?? reason ?? clientLabels[state])
+            : clientLabels[state],
+        version: state === "detected" ? health.version : null
       }
     ];
   });

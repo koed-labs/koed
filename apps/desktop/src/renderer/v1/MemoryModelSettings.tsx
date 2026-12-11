@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@koed-labs/ui";
 import { ProjectChoice } from "./project-management/controls.js";
 import {
@@ -22,8 +22,17 @@ import {
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { Group, PageLink } from "./settings-controls.js";
 import { clients, type ClientId } from "./onboarding/model.js";
-import type { savedMemoryModelProblems } from "./client-health.js";
 import "./memory-model-settings.css";
+
+export type MemoryModelIssue = {
+  provider: ClientId;
+  model?: string;
+  reason: string;
+  claudeSignIn?: boolean;
+  repairable?: boolean;
+};
+
+const claudeLoginCommand = "claude auth login";
 
 function describeAssignment(read: ReadModel, assignment: Draft) {
   const {
@@ -58,11 +67,13 @@ export function MemoryModelLink({
   read,
   assignment,
   mixed,
+  needsAttention,
   onOpen
 }: {
   read: ReadModel | null;
   assignment: Draft | null;
   mixed?: boolean;
+  needsAttention?: boolean;
   onOpen: () => void;
 }) {
   const provider = assignment?.provider;
@@ -79,11 +90,15 @@ export function MemoryModelLink({
         )
       }
       note={
-        read && assignment
-          ? describeAssignment(read, assignment)
-          : mixed
-            ? "Different models by task"
-            : "Choose an AI Client, model and reasoning level."
+        needsAttention
+          ? read && assignment
+            ? `${describeAssignment(read, assignment)} · Needs attention`
+            : "A saved model needs attention"
+          : read && assignment
+            ? describeAssignment(read, assignment)
+            : mixed
+              ? "Different models by task"
+              : "Choose an AI Client, model and reasoning level."
       }
     />
   );
@@ -120,20 +135,26 @@ export function MemoryModelSettings({
   onSaved,
   picker,
   writable,
-  problems,
+  issues,
   onCheck,
+  onCopyCommand,
+  onRepair,
   onPrivateProfileRequired,
   profileOpen,
-  busy
+  busy,
+  children
 }: {
   onSaved: () => void;
   picker: ReturnType<typeof useMemoryModel>;
   writable: boolean;
-  problems: ReturnType<typeof savedMemoryModelProblems>;
+  issues: readonly MemoryModelIssue[];
   onCheck: (id: ClientId) => void;
+  onCopyCommand: (command: string) => void;
+  onRepair: (id: ClientId, label: string) => void;
   onPrivateProfileRequired: () => void;
   profileOpen: boolean;
   busy: boolean;
+  children?: ReactNode;
 }) {
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   const currentModelNote =
@@ -244,34 +265,87 @@ export function MemoryModelSettings({
           <p role="status">
             {picker.refreshing
               ? "Loading AI Clients…"
-              : "Connect an authenticated AI Client that supports local synthesis to choose a Memory Model."}
+              : "No AI Clients are ready to run a Memory Model."}
           </p>
         </>
       )}
-      {problems.length > 0 && (
-        <div>
-          <p role="alert">
-            {Array.from(
-              new Set(
-                problems.map(({ model, reason }) => `${model}: ${reason}`)
+      {issues.length > 0 && (
+        <Group title="Model availability">
+          {clients.map(({ id, label }) => {
+            const clientIssues = issues.filter(
+              ({ provider }) => provider === id
+            );
+            if (!clientIssues.length) return null;
+            const signIn = clientIssues.some(
+              ({ claudeSignIn }) => claudeSignIn
+            );
+            const repair = clientIssues.some(({ repairable }) => repairable);
+            const check = clientIssues.some(({ repairable }) => !repairable);
+            const reasons = new Set(
+              clientIssues.flatMap(({ claudeSignIn, model, reason }) =>
+                claudeSignIn ? [] : [model ? `${model} · ${reason}` : reason]
               )
-            ).join(" ")}
-          </p>
-          {Array.from(new Set(problems.map(({ provider }) => provider))).map(
-            (id) => (
-              <Button
-                key={id}
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => onCheck(id)}
-              >
-                Check {clients.find((client) => client.id === id)?.label} again
-              </Button>
-            )
-          )}
-        </div>
+            );
+            return (
+              <div className="memory-model-issue" key={id}>
+                <strong>{label}</strong>
+                <div
+                  role={
+                    clientIssues.some(({ model }) => model)
+                      ? "alert"
+                      : undefined
+                  }
+                >
+                  {signIn && (
+                    <p>
+                      Run this command in your terminal to sign in to Claude
+                      Code.
+                    </p>
+                  )}
+                  {[...reasons].map((reason) => (
+                    <p key={reason}>{reason}</p>
+                  ))}
+                </div>
+                {signIn && (
+                  <div className="memory-model-actions">
+                    <code>{claudeLoginCommand}</code>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onCopyCommand(claudeLoginCommand)}
+                    >
+                      Copy command
+                    </Button>
+                  </div>
+                )}
+                <div className="memory-model-actions">
+                  {repair && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => onRepair(id, label)}
+                    >
+                      Repair {label}
+                    </Button>
+                  )}
+                  {check && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => onCheck(id)}
+                    >
+                      Check {label} again
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </Group>
       )}
+      {children}
       {picker.loadError && (
         <p role="status">
           Couldn’t check model availability.{" "}

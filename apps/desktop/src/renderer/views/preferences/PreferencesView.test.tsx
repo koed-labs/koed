@@ -174,7 +174,7 @@ const integrationConsentCases = [
     button: "Set up",
     title: "Set up the Claude Code integration?",
     description:
-      "Koed will add its MCP Server and Supported Capture Hook to Claude Code settings. It preserves unrelated settings, hooks, and provider credentials.",
+      "Koed will add its MCP Server and Supported Capture Hook to Claude Code. If the MCP Server name is already in use, Koed will replace that entry.",
     confirmLabel: "Set up Claude Code"
   },
   {
@@ -183,7 +183,7 @@ const integrationConsentCases = [
     button: "Repair",
     title: "Repair the Claude Code integration?",
     description:
-      "Koed will replace only its MCP Server and Supported Capture Hook entries in Claude Code. Unrelated settings, hooks, and provider credentials remain untouched.",
+      "Koed will repair its MCP Server and Supported Capture Hook in Claude Code. If the MCP Server name is already in use, Koed will replace that entry.",
     confirmLabel: "Repair Claude Code"
   },
   {

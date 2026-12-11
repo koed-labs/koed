@@ -470,11 +470,11 @@ describe("homeClients", () => {
     });
     expect(aiClientHealth("codex", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(aiClientHealth("claude", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(homeClients(notRunning(true))).toEqual([]);
   });
@@ -533,7 +533,7 @@ describe("homeClients", () => {
         id: "claude",
         state: "detected",
         version: "1.2.3",
-        label: "Detected · not connected"
+        label: "Not connected"
       })
     ]);
   });

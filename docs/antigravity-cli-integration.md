@@ -190,8 +190,9 @@ needs a private profile or sign-in, Koed opens the same setup dialog. You can
 cancel and keep capturing Conversations. Signing in from Home leaves your
 current Memory Model unchanged.
 
-To sign in later, open **Settings → AI models** and choose **Sign in** from
-the Antigravity actions menu. You can also set up the profile from the CLI.
+To sign in later, open **Settings → AI models → Memory Model**. Under **Private
+Antigravity profile**, choose **Sign in to Antigravity**. You can also set up
+the profile from the CLI.
 
 ```bash
 pnpm koed setup antigravity --memory-model-profile
@@ -214,7 +215,7 @@ the ordinary profile. The picker can also show these models before you set up
 the private profile. Koed confirms your choice against the private profile's
 own catalog before saving it.
 
-Choose **Deselect profile** or use
+In **Memory Model**, choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
 the private profile. This command leaves Capture and Historical Import
 unchanged. Run it separately from `--import-history`. Disconnecting
@@ -227,10 +228,11 @@ Memory Models send admitted context to their provider.
 
 ## Repair or Disconnect
 
-In Desktop, open the actions menu on the Antigravity row. **Check again**
-checks readiness without authorizing Capture. **Repair integration** and
-**Disconnect** require confirmation. Koed keeps the saved Memory Model choice
-but marks it unavailable after disconnect; reconnect or choose another model.
+In Desktop, find the Antigravity row in **Settings → AI models**. **Check again**
+refreshes the Capture connection status. If the row offers **Repair**, choose it
+and confirm. To disconnect, choose **Disconnect** from the actions menu and
+confirm. Koed marks the saved Memory Model unavailable after disconnect.
+Reconnect Antigravity or choose another model.
 
 ```bash
 pnpm koed repair antigravity --json

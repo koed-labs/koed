@@ -31,7 +31,7 @@ export const sections = {
   ai: {
     label: "AI models",
     icon: Cpu,
-    description: "Connect your AI Clients and choose a Memory Model."
+    description: "Connect AI Clients for Capture and choose a Memory Model."
   },
   summaries: {
     label: "Summaries",
