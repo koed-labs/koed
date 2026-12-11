@@ -1190,7 +1190,7 @@ describe("V1Settings", () => {
       confirmation?.querySelector('[data-slot="dialog-description"]')
         ?.textContent
     ).toBe(
-      "Koed can replace another Koed installation’s hooks and MCP Server entry."
+      "Koed can replace another Koed installation’s hooks and MCP Server entry. A new connection allows Historical Import by default. Koed can import earlier Conversations right away using your History range."
     );
     expect(run).not.toHaveBeenCalled();
     await act(async () =>
@@ -1335,7 +1335,7 @@ describe("V1Settings", () => {
               '.v1-settings-confirm [data-slot="dialog-description"]'
             )?.textContent
           ).toBe(
-            "Koed will capture new Conversations from your regular profile."
+            "Koed will capture Conversations from your regular profile. A new connection allows Historical Import by default. Koed can import earlier Conversations right away using your History range."
           );
         }
         expect(run).not.toHaveBeenCalled();
