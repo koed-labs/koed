@@ -1,0 +1,19 @@
+rules:
+  - id: koed-review-dynamic-execution
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Review whether this dynamic execution can receive untrusted input.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: $PROCESS.exec(...)
+      - pattern: $PROCESS.execSync(...)
+  - id: koed-review-literal-outbound-request
+    languages: [javascript, typescript]
+    severity: INFO
+    message: Review this hard-coded outbound destination and what data is sent to it.
+    patterns:
+      - pattern: fetch($URL, ...)
+      - metavariable-regex:
+          metavariable: $URL
+          regex: '["''`]https?://'
