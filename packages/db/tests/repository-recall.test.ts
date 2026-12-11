@@ -1295,9 +1295,15 @@ describe.skipIf(!databaseUrl)(
           retrievalStage: "raw_fallback_search",
           limit
         });
-      expect((await search(null)).results[0]?.sourceId).not.toBe(
-        current.event.id
+      const globalHit = (await search(null)).results[0];
+      const source = foreign.find(
+        (candidate) => candidate.event.id === globalHit?.sourceId
       );
+      expect(source).toBeDefined();
+      expect(globalHit?.citation.provenance).toMatchObject({
+        project: { label: b.anchorDisplay, branch: "main" },
+        lineageSessionIds: [source?.session.id]
+      });
       fetchMock.mockClear();
       const recovered = await search(a);
       expect(recovered.results[0]?.sourceId, JSON.stringify(recovered)).toBe(

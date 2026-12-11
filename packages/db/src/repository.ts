@@ -11634,6 +11634,8 @@ export const createMemorySourceRepository = (
         source_chunk_index: number;
         source_chunk_count: number;
         repository_contexts?: unknown[];
+        selected_repository_contexts?: unknown[];
+        source_link_count?: number;
         candidate_pool?: "global" | "current";
         observed_references?: MemorySearchResult["citation"][];
         summary_representation?: "complete_summary" | "filtered_sources";
@@ -12011,15 +12013,65 @@ export const createMemorySourceRepository = (
                 maxSearchPasses: input.maxSearchPasses
               });
               if (pools.current > 0) searchPasses = 2;
-              databaseReads += 1;
               // Admit summary generations, then retain their chunks as citations.
               const candidates = personalSearchCandidatesSql(
                 searchDomain,
                 stage
               );
-              const vectorResult = await pool.query<VectorRow>(
-                `
-              with ${candidates.ctes} candidates as (
+              const useRawFallbackPlan =
+                stage === "raw_fallback_search" &&
+                (searchDomain === "project" ||
+                  (searchDomain === "global" && pools.current === 0));
+              const queryCandidates = (optimizeRawFallback: boolean) => {
+                databaseReads += 1;
+                // The same Project membership check applies to every chunk of
+                // every source in a Captured Session.
+                // A current-repository pool uses provenance to admit candidates.
+                // Otherwise resolve provenance only for the selected Global rows.
+                const deferRepositoryContext =
+                  optimizeRawFallback && searchDomain === "global";
+                const selectedSessions = optimizeRawFallback
+                  ? `selected_raw_sessions as materialized (
+                    select scoped_session.id from sessions scoped_session
+                    where ${personalSourceSelectionSql("scoped_session", "$14")}
+                  ),`
+                  : "";
+                const selectedSourceSession = (
+                  alias: "ev_session" | "msg_session"
+                ) =>
+                  optimizeRawFallback
+                    ? `coalesce(${alias}.id in (select id from selected_raw_sessions), ${searchDomain === "global" ? `${alias}.id is null` : "false"})`
+                    : personalSourceSelectionSql(alias, "$14");
+                const eligibleEvents = deferRepositoryContext
+                  ? `eligible_raw_events as materialized (
+                      select ev.id from memory_events ev
+                      where ev.owner_user_id = $1 and ev.visibility = 'personal'
+                        and ev.invalidated_at is null and ev.personal_deleted_at is null
+                        and ev.include_in_embedding = true
+                        and (${semanticMemoryEventEligibleSql("ev")})
+                    ),`
+                  : "";
+                const eligibleEvent = deferRepositoryContext
+                  ? "ev.id in (select id from eligible_raw_events)"
+                  : semanticMemoryEventEligibleSql("ev");
+                // Each embedding references exactly one source. Separate the
+                // lookups so the event arm can use its source-link index.
+                const sourceLinksJoin = optimizeRawFallback
+                  ? `left join lateral (
+                    select memory_node_id, (count(*) over ())::integer as source_link_count
+                    from (
+                      select link.memory_node_id from memory_node_sources link
+                      where me.memory_event_id is not null and link.memory_event_id = me.memory_event_id
+                      union all
+                      select link.memory_node_id from memory_node_sources link
+                      where me.message_id is not null and link.message_id = me.message_id
+                    ) links
+                    offset 0
+                  ) mns on true`
+                  : "left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id";
+                return pool.query<VectorRow>(
+                  `
+              with ${selectedSessions}${eligibleEvents}${candidates.ctes} candidates as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12097,7 +12149,8 @@ export const createMemorySourceRepository = (
                     case when me.memory_node_id is not null then 1 else coalesce(me.source_chunk_count, 1) end,
                     case when me.memory_node_id is not null then mn.summary_embedding_revision else null end
                   ) as candidate_key,
-                  ${candidates.repositoryContexts} as repository_contexts
+                  ${optimizeRawFallback ? "mns.source_link_count," : ""}
+                  ${deferRepositoryContext ? "null::jsonb" : candidates.repositoryContexts} as repository_contexts
                 from ${candidates.from}
                 join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
@@ -12108,17 +12161,17 @@ export const createMemorySourceRepository = (
                  and cma.status = 'current'
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
-                ${candidates.contextJoin}
+                ${deferRepositoryContext ? "" : candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id
-                left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id
+                ${sourceLinksJoin}
                 left join memory_nodes linked_mn on linked_mn.id = mns.memory_node_id and linked_mn.invalidated_at is null and linked_mn.personal_deleted_at is null
                 where me.invalidated_at is null
-                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${personalSourceSelectionSql("ev_session", "$14")}))
-                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${personalSourceSelectionSql("msg_session", "$14")}))
+                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${selectedSourceSession("ev_session")}))
+                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${selectedSourceSession("msg_session")}))
                   and not (
                     me.memory_event_id is not null
-                    and not (${semanticMemoryEventEligibleSql("ev")})
+                    and not (${eligibleEvent})
                   )
                   and not (
                     me.message_id is not null
@@ -12207,6 +12260,7 @@ export const createMemorySourceRepository = (
                     )
                   )
               )
+              ${deferRepositoryContext ? ", selected_global_candidates as materialized (" : ""}
               select * from (
                 ${
                   searchDomain === "global" || candidates.summaryStage
@@ -12236,28 +12290,63 @@ export const createMemorySourceRepository = (
                       where not coalesce(repository_scope_matches(context->'identity',$12::text),false))
                   order by score desc, created_at desc, source_id limit $13)`
                 }
-              ) pooled order by score desc, created_at desc, source_id
+              ) pooled
+              ${
+                deferRepositoryContext
+                  ? `)
+                     select pooled.*, resolved.contexts as selected_repository_contexts
+                     from selected_global_candidates pooled
+                     join lateral (
+                       select repo_context.contexts from memory_embeddings me
+                       left join memory_events ev on ev.id = me.memory_event_id
+                       left join messages msg on msg.id = me.message_id
+                       left join curated_memory_assertions cma on cma.id = me.curated_memory_assertion_id
+                       ${candidates.contextJoin}
+                       where me.id = pooled.embedding_id::uuid
+                       offset 0
+                     ) resolved on true`
+                  : ""
+              }
+              order by score desc, created_at desc, source_id
             `,
-                [
-                  actor.userId,
-                  visibility,
-                  vectorLiteral(queryVector),
-                  // Over-fetch Global by the current pool so overlap can be backfilled.
-                  pools.global + pools.current,
-                  embedded.model,
-                  embedded.dimensions,
-                  localEmbeddingVersion(),
-                  stage,
-                  sourceAfter,
-                  sourceBefore,
-                  parentNodeIds,
-                  currentRepositoryScope,
-                  pools.current,
-                  JSON.stringify(personalSourceSelection)
-                ]
-              );
+                  [
+                    actor.userId,
+                    visibility,
+                    vectorLiteral(queryVector),
+                    // Over-fetch Global by the current pool so overlap can be backfilled.
+                    pools.global + pools.current,
+                    embedded.model,
+                    embedded.dimensions,
+                    localEmbeddingVersion(),
+                    stage,
+                    sourceAfter,
+                    sourceBefore,
+                    parentNodeIds,
+                    currentRepositoryScope,
+                    pools.current,
+                    JSON.stringify(personalSourceSelection)
+                  ]
+                );
+              };
+              let vectorResult = await queryCandidates(useRawFallbackPlan);
+              // Multiple links for a raw source can tie on all ranking keys.
+              // Use the original plan to preserve which link becomes the
+              // primary citation when a selected source has that ambiguity.
+              if (
+                vectorResult.rows.some(
+                  (row) => (row.source_link_count ?? 0) > 1
+                )
+              )
+                vectorResult = await queryCandidates(false);
               const uniqueRows = new Map<string, VectorRow>();
-              for (const row of vectorResult.rows) {
+              for (const candidate of vectorResult.rows) {
+                const row = candidate.selected_repository_contexts
+                  ? {
+                      ...candidate,
+                      repository_contexts:
+                        candidate.selected_repository_contexts
+                    }
+                  : candidate;
                 const key = canonicalGlobalCandidateKey(row);
                 const previous = uniqueRows.get(key);
                 const reference: MemorySearchResult["citation"] = {
