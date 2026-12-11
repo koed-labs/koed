@@ -383,7 +383,10 @@ describe("MCP memory_answer schema wording", () => {
     expect(memoryServerInstructions).toContain(
       "Before project work or a new topic"
     );
-    expect(memoryServerInstructions).toContain("For Team Memory");
+    expect(memoryServerInstructions).toContain(
+      "Personal Memory is the default"
+    );
+    expect(memoryServerInstructions).not.toContain("memory_workspaces");
     expect(memoryServerInstructions).toContain(
       "Skip only simple tasks that need no history"
     );
@@ -396,6 +399,7 @@ describe("MCP memory_answer schema wording", () => {
   });
 
   it("keeps the memory_answer tool description concise and scope-explicit", () => {
+    expect(memoryAnswerToolDescription).not.toContain("memory_workspaces");
     expect(memoryAnswerToolDescription).toContain(
       "prior decisions, preferences and facts"
     );
@@ -414,9 +418,6 @@ describe("MCP memory_answer schema wording", () => {
     );
     expect(memoryAnswerToolDescription).toContain(
       "Before project work or a new topic"
-    );
-    expect(memoryAnswerToolDescription).toContain(
-      "authorized Workspace/backend IDs"
     );
     expect(memoryAnswerToolDescription).toContain(
       "Set delivery_mode=non_blocking"
@@ -921,7 +922,8 @@ describe("MemoryApiClient", () => {
 
     const result = await memoryAccessCheck(
       new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
-      false
+      false,
+      { teamRecallAvailable: false }
     );
 
     expect(result.ok).toBe(true);
@@ -929,6 +931,7 @@ describe("MemoryApiClient", () => {
     expect(result.defaultAutomaticCaptureScope).toBe("personal");
     expect(result.defaultAnswerScope).toBe("personal");
     expect(result.exposedTools).toContain("memory_intake_propose");
+    expect(result.exposedTools).not.toContain("memory_workspaces");
     expect(result.localLcmSummaryDiagnostics.pendingCount).toBe(3);
     expect(result.localCuratedMemoryReviewWorker.model).toBe("gpt-5.6-luna");
     expect(result.localCuratedMemoryReviewDiagnostics.running).toBe(false);
@@ -940,10 +943,11 @@ describe("MemoryApiClient", () => {
     const readiness = await memoryAccessCheck(
       new MemoryApiClient({ apiUrl, apiToken: "cmt_test" }),
       false,
-      { includeLcmPendingCount: false }
+      { includeLcmPendingCount: false, teamRecallAvailable: true }
     );
     expect(readiness.ok).toBe(true);
     expect(readiness.localLcmSummaryDiagnostics.pendingCount).toBeNull();
+    expect(readiness.exposedTools).toContain("memory_workspaces");
     expect(graphRequested).toHaveBeenCalledTimes(1);
   });
 

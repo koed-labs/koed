@@ -11,6 +11,7 @@ import {
   recordCaptureFolderContext,
   recordPiLiveness,
   createRuntimeTaskPort,
+  readRuntimeCapabilities,
   piSessionStartIsNewConversation
 } from "../runtime-client.mjs";
 import {
@@ -250,7 +251,13 @@ const intakeParameters = Type.Object(
   { additionalProperties: false }
 );
 
-export default function koedExtension(pi) {
+export default async function koedExtension(pi) {
+  const capabilities = await readRuntimeCapabilities(
+    koedHome,
+    AbortSignal.timeout(1000)
+  ).catch(() => undefined);
+  const teamRecallAvailable =
+    capabilities?.memoryAnswerTeamBackendAvailable === true;
   let sessionController;
   const liveness = createLivenessPublisher();
   const port = createRuntimeTaskPort(koedHome);
@@ -347,6 +354,14 @@ export default function koedExtension(pi) {
             details: result
           };
         } catch (error) {
+          if (error?.code === "runtime_team_unavailable") {
+            throw new Error(
+              "Team recall is unavailable in the running Koed Local AI Runtime.",
+              {
+                cause: error
+              }
+            );
+          }
           if (error?.code === "runtime_feature_unavailable") {
             throw new Error(
               "The running Koed Local AI Runtime does not support this Team recall feature. Restart the runtime through koed-server or Koed Desktop and retry.",
@@ -396,8 +411,12 @@ export default function koedExtension(pi) {
   register(
     "memory_answer",
     "Memory Answer",
-    "Use non-blocking by default. Set delivery_mode=non_blocking for those memory_answer calls. Blocking is an option only when you absolutely cannot start any work until you have checked for relevant memory. Recall Koed memory evidence for answer synthesis. Keep task_id; continue independent work, then collect with memory_answer_result(wait=true) when needed. No automatic follow-up is delivered. Do not repeat a pending question, poll rapidly, invent prior constraints or claim dependent work is complete before collection. Cancel unnecessary recall with memory_answer_cancel. Personal Memory is the default; global without team_workspace_id searches Personal Memory only. For Team, use memory_workspaces, then pass team_workspace_id and team_backend_id. The open Desktop Workspace does not select scope.",
-    answerParameters
+    "Use non-blocking by default. Set delivery_mode=non_blocking for those memory_answer calls. Blocking is an option only when you absolutely cannot start any work until you have checked for relevant memory. Recall Koed memory evidence for answer synthesis. Keep task_id; continue independent work, then collect with memory_answer_result(wait=true) when needed. No automatic follow-up is delivered. Do not repeat a pending question, poll rapidly, invent prior constraints or claim dependent work is complete before collection. Cancel unnecessary recall with memory_answer_cancel. Personal Memory is the default.",
+    teamRecallAvailable
+      ? answerParameters
+      : Type.Omit(answerParameters, ["team_workspace_id", "team_backend_id"], {
+          additionalProperties: false
+        })
   );
   register(
     "memory_answer_result",
@@ -411,12 +430,17 @@ export default function koedExtension(pi) {
     "Cancel an accepted Memory Answer by task_id when it is no longer needed. Returns promptly; cancellation may still be in progress.",
     taskParameters
   );
-  register(
-    "memory_workspaces",
-    "Discover Team Workspaces",
-    "Discover authorized Team Workspaces from existing Desktop or headless Koed enrollment. Select the relevant Workspace and pass its team_workspace_id and team_backend_id to memory_answer with search_domain=global to search all shared memory in that Workspace. Query multiple relevant Workspaces separately. Unavailable backends do not mean Team Memory is empty. Returns IDs and names, never credentials.",
-    workspaceParameters
-  );
+  if (
+    Array.isArray(capabilities?.supportedTools) &&
+    capabilities.supportedTools.includes("memory_workspaces")
+  ) {
+    register(
+      "memory_workspaces",
+      "Discover Team Workspaces",
+      "Discover authorized Team Workspaces from existing Desktop or headless Koed enrollment. Select the relevant Workspace and pass its team_workspace_id and team_backend_id to memory_answer with search_domain=global to search all shared memory in that Workspace. The Workspace open in Desktop does not select Pi recall scope. Query multiple relevant Workspaces separately. Unavailable backends do not mean Team Memory is empty. Returns IDs and names, never credentials.",
+      workspaceParameters
+    );
+  }
   register(
     "memory_intake_propose",
     "Memory Intake Propose",
