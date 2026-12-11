@@ -165,3 +165,49 @@ pair went from four API calls to one and from eight candidate queries to five.
 Each live recall reused three stages and cited the same source as the earlier
 Project run. These are live samples of the time to answer. The fixed-snapshot
 replays measured the search gain directly.
+
+## Codex answer attempt variance
+
+The replays used the same GDPR Stage 2 question in Personal Global and Project
+scope with Codex GPT-6 Luna at Medium, the active dev setting. The test ran the
+same Koed answer worker in fresh Codex app-server sessions, one at a time. It
+recorded the first retrieval response for each scope and reused it in later
+runs. Repeated follow-up tool requests used the recorded response. New tool
+requests still used the local API, and their time is included in the attempt.
+
+Five runs per scope used the normal prompt. All ten returned a cited answer on
+the first attempt. Global attempts took 10.1–16.1 s and Project attempts took
+7.8–14.0 s. These were answer attempt times, after initial retrieval. Koed
+includes elapsed search times in the prompt, so the exact prompt text still
+varied across those runs. The earlier 18.2 s and 10.2 s live Stage 2 Global
+attempts also used Luna Medium. The local tool time differed by 1.9 s across
+those two attempts.
+
+Another five runs per scope held those timing annotations at zero. The initial
+prompt was byte-for-byte identical within each scope. The test replayed the
+same initial Evidence Bundle through the production worker. Both output times
+start at turn submission. The table covers successful first attempts.
+
+| Scope   | Cited on first attempt | Answer attempt range (median) | First tool call or text | First final text | Final text streaming |
+| ------- | ---------------------- | ----------------------------- | ----------------------- | ---------------- | -------------------- |
+| Global  | 4 of 5                 | 9.8–17.9 s (13.8 s)           | 3.7–6.6 s               | 3.9–11.4 s       | 4.6–5.6 s            |
+| Project | 5 of 5                 | 8.5–22.8 s (9.5 s)            | 2.4–5.2 s               | 2.4–17.0 s       | 4.9–5.8 s            |
+
+- The three Project runs that answered directly took 8.5–9.5 s. A Project run
+  that expanded a source took 14.0 s even though the local tool returned in
+  0.07 s. The 22.8 s Project run spent 10.5 s on a follow-up search.
+- Two Global runs answered without tools in 9.8 s and 12.9 s. The slower run
+  spent 2.7 s more before the first final text. Codex reported 223 reasoning
+  tokens in that run and zero in the faster run. Two other Global runs used
+  follow-up searches that added 4.8 s and 5.8 s in local tool time.
+- One Global run failed citation validation. A retry returned an insufficient
+  answer without a citation. The two attempts took 30.2 s combined. The nine
+  cited answers covered the core Stage 2 tasks, using different references
+  from the planning material. Some answers included additional planning items.
+
+Setup, prompt preparation, and validation outside the Codex turn took about
+0.7–1.5 s in the cited runs. Most of the spread arose before the final answer
+started streaming. The app-server events show time spent waiting for its
+output and for local tools. They provide no separate provider queue or prompt
+processing time. This is one question in two scopes, with no runtime setting
+or product code change.
