@@ -211,3 +211,75 @@ started streaming. The app-server events show time spent waiting for its
 output and for local tools. They provide no separate provider queue or prompt
 processing time. This is one question in two scopes, with no runtime setting
 or product code change.
+
+## Broad follow-up search investigation
+
+The answer worker checks whether a follow-up is likely to fit the remaining
+prompt budget. It can suggest expanding an exact source or reduce the result
+limit when space is tight. When a search fits, the worker still sends it to the
+chosen retrieval stage. That stage ranks eligible candidates in the accepted
+scope. The number of candidates it considers can be larger than the number of
+results it returns.
+
+Earlier traces included an 18.8 s Project raw follow-up, a 56.7 s Global raw
+follow-up in a run with no citation, and a Global score scan that timed out at
+60 s with a limit of one. These were historical cases, recorded before later
+retrieval improvements.
+
+### Targeted lookup first
+
+A prompt experiment asked Codex to use supporting evidence it already had,
+expand a promising summary when a detail was missing, and start with a
+one-result search when it needed a new source. The test ran three pairs each
+for Project Stage 2, Global Stage 2, and Global Phase 1 with GPT-6 Luna Medium.
+Each case used the same initial model-visible evidence. The order alternated
+and follow-up API calls ran live.
+
+| Prompt                | Cited on first attempt | Runs with follow-up database searches | Median answer attempt | Answer attempt range |
+| --------------------- | ---------------------- | ------------------------------------- | --------------------- | -------------------- |
+| Current               | 9 of 9                 | 2 of 9                                | 14.3 s                | 10.6–23.7 s          |
+| Targeted lookup first | 9 of 9                 | 0 of 9                                | 15.3 s                | 10.5–21.4 s          |
+
+The targeted prompt was 1.0 s slower at the median within pairs. It avoided two
+database searches that took 2.5 s and 2.7 s. The answers covered the core points
+in both arms. Two of nine pairs selected the same complete set of citations.
+The other pairs selected different references from the planning material. This
+sample did not show a time saving from changing the prompt.
+
+Two of the three scan calls used a different query from the initial question
+and received its cached first-pass counts. The response labeled those counts
+with the new query. One of these calls preceded a follow-up search. This is a
+diagnostic mismatch. The samples do not establish that it caused the search.
+
+### Replay of the search requests
+
+Two passes in reversed order compared the original result limit with a limit
+of one. The Global requests also tested one shared candidate pool while
+keeping the original result limit.
+
+| Search request        | Original median | One result | Original limit with one pool |
+| --------------------- | --------------- | ---------- | ---------------------------- |
+| Project raw, limit 10 | 9.15 s          | 9.28 s     | Already one pool             |
+| Global raw, limit 20  | 19.67 s         | 4.17 s     | 4.00 s                       |
+| Global fresh, limit 5 | 2.16 s          | 2.66 s     | 2.12 s                       |
+
+All three searches still considered 20 candidates when limited to one result.
+The Global raw speed difference followed the change in candidate pools. The
+extra pool reserves some candidates for the current repository. When Global
+raw search does not need that pool, it can check repository provenance after
+ranking, for the selected candidates only. The two-pool query needs provenance
+earlier to choose candidates for the current repository.
+
+Both Global replays kept the original result count and source order when
+using one pool at the original limit. A separate comparison also matched the
+primary citations. Scores and observed references differed in both queries.
+The older Global raw attempt ended without a citation, so those matches only
+verify the current retrieval responses. Reducing the Project raw request to
+one result kept a source from the ten-result response, but neither response
+included the original answer's selected citations.
+
+The measured Global raw saving was 15.67 s on this query. The experiment
+points to the cost of selecting current-repository candidates during raw
+retrieval. A production optimization would need to preserve that pool's
+eligibility, ranking, and observed references. The prompt and search policy
+used by the app stayed unchanged during the investigation.
