@@ -86,3 +86,58 @@ Projection added about 1.7 s, or 10%. The evidence and citations matched within
 each comparison. Two earlier live runs took 10.8 s and 32.2 s for the leaf
 search. The test measured capture and Projection. It left the work of preparing
 search data and building summaries for a separate measurement.
+
+## `cbd29c34` Index approval lookups
+
+The new index lists only Conversation items with approval metadata. PostgreSQL
+used it for more than 54,000 approval lookups in the Global leaf plan. Those
+lookups made zero reads from the table rows.
+
+| Replayed search      |  Before |  After |  Difference |
+| -------------------- | ------: | -----: | ----------: |
+| Global leaf search   | 12.87 s | 8.83 s | 4.04 s less |
+| Global all stages    | 14.50 s | 9.11 s | 5.39 s less |
+| Project leaf search  |  8.27 s | 7.59 s | 0.68 s less |
+| Project score scan   |  9.26 s | 8.21 s | 1.05 s less |
+| Project raw fallback |  7.51 s | 7.73 s | 0.21 s more |
+
+Each value is the median of two runs on the same database copy. The second
+pair reversed the test order. All evidence and citations matched. The Project
+score scan also returned the same stage counts.
+
+Capture took 0.94 s without the index and 1.01 s with it per 100 synthetic
+items. Each value is the median of three runs. The ranges overlapped.
+
+## Project session readiness experiment
+
+Koed checks if a synced Conversation is ready before Recall can use it.
+Moving that check from each raw result to each Conversation saved about
+0.22 s in the SQL test. The median went from 7.12 s to 6.90 s. All 20
+candidate rows matched. The timing ranges overlapped, so the experiment ended
+without a code change.
+
+## `0e7b2fa6` Record search and answer times
+
+Koed records the time of the first retrieval pass and each answer attempt.
+An answer attempt includes prompt preparation, tool calls, and answer
+validation. The tool time in the table is part of the attempt time.
+[Timing details](docs/durable-memory-answer.md#queue-and-failure-ownership).
+
+| Live recall                 | First pass | Answer attempt | Tools in attempt | Time to answer |
+| --------------------------- | ---------: | -------------: | ---------------: | -------------: |
+| Stage 2 Global, first run   |      7.6 s |         18.2 s |            1.9 s |         28.4 s |
+| Stage 2 Global, second run  |     10.7 s |         10.2 s |           <0.1 s |         23.1 s |
+| Stage 2 Project, first run  |     15.1 s |         14.0 s |            1.1 s |         33.2 s |
+| Stage 2 Project, second run |     13.2 s |         14.9 s |            1.5 s |         33.0 s |
+| Phase 1 Global              |     10.8 s |         17.8 s |            2.0 s |         33.8 s |
+| Phase 1 Project             |     20.4 s |         18.6 s |            1.8 s |         41.7 s |
+
+All six answers included citations and used one attempt. Each queued recall
+started within 20 ms. The earlier live Phase 1 runs after raw fallback
+cancellation took 47.5 s for Global and 41.9 s for Project.
+
+Project recall still runs a score scan and then searches the selected stages.
+A score scan counts candidates before Koed chooses what to search. In the
+slowest Project run, each step took about 10 s. Saving that repeated work
+requires a change to how the scan and searches share results. Such a change
+needs evidence and citation tests across more questions and scopes.
