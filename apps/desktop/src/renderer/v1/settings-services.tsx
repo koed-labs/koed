@@ -182,16 +182,19 @@ export function SettingsServicePage({
 export type ServiceAction =
   | "start"
   | "restart"
+  | "enable_daemon"
   | "open_logs"
   | "diagnostics"
   | "doctor";
 export function ServiceActions({
   running,
+  desktopDaemon,
   busy,
   disabled,
   run
 }: {
   running: boolean;
+  desktopDaemon?: boolean;
   busy: ServiceAction | null;
   disabled: boolean;
   run: (action: ServiceAction) => void;
@@ -221,6 +224,31 @@ export function ServiceActions({
                 : "Start Koed"}
         </Button>
       </Row>
+      {desktopDaemon !== undefined && (
+        <Row
+          title="Daemon mode"
+          description={
+            desktopDaemon
+              ? "Local services stay running when you quit Desktop."
+              : "Keep local services running when you quit Desktop. Services briefly restart if they are already running."
+          }
+        >
+          {desktopDaemon ? (
+            <Badge>Running</Badge>
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => run("enable_daemon")}
+            >
+              {busy === "enable_daemon"
+                ? "Enabling daemon mode…"
+                : "Enable daemon mode"}
+            </Button>
+          )}
+        </Row>
+      )}
       <div className="actions pad">
         <Button
           size="sm"

@@ -7,24 +7,21 @@ unsupported. Linux launcher installation is disabled, including unpacked builds,
 until Desktop can verify durable executable and CLI paths. AppImage mount paths
 are temporary and must not be embedded in a launcher.
 
-The default destination is `~/.local/bin/koed`. A custom destination selected
-through Desktop is saved after successful installation and restored when Desktop
-restarts. Removing the launcher keeps that selection for inspection and later
+The default destination is `~/.local/bin/koed`. Desktop keeps using any
+previously saved custom destination instead of switching to the default. Removing
+the launcher keeps that destination for inspection and later
 reinstallation. Desktop records a pending destination before writing a launcher,
 so a settings-write failure after installation can be inspected and retried after
 restart. An unchanged installed launcher can also be removed. Resolve a pending
 installation before choosing another destination. If the pending destination is
 absent, Preferences offers **Cancel pending setup**; this clears only pending
 settings and does not remove files or change PATH. If a file exists, retry the
-installation or inspect and resolve the conflict manually. Retry finalizes pending
-settings even if the launcher already matches. The location picker starts at the
-active recorded or pending destination; canceling it makes no PATH changes.
-Remove the existing recorded launcher before installing at a different destination;
-Desktop will not leave an existing launcher untracked. If Desktop has moved and
-removal does not recognize the old launcher, retry installation and choose its
-existing location to recover it first. Then use **Remove command line** and install
-at the new location. Recovery requires an exact recorded template; if the file is
-edited or unrecorded, inspect and resolve it manually instead. Launcher inspection,
+installation or inspect and resolve the conflict manually. Retry uses the pending
+destination and finalizes settings even if the launcher already matches. If
+Desktop has moved and removal does not recognize the old launcher, retry
+installation at its recorded location before removing it. Recovery requires an
+exact recorded template; if the file is edited or unrecorded, inspect and resolve
+it manually instead. Launcher inspection,
 installation, removal, PATH changes, and pending cancellation are serialized
 within one Desktop CLI install manager. This does not coordinate separate Desktop
 processes or external writers; do not run concurrent setup operations from them.
@@ -32,10 +29,13 @@ processes or external writers; do not run concurrent setup operations from them.
 The launcher runs Desktop's verified packaged CLI entrypoint and binds
 `KOED_HOME` to Desktop's own instance, so `koed status`, `doctor`, `setup`,
 client repair, `start`, `stop`, and `restart` manage that same instance whether
-Desktop is open or closed. `koed start --daemon` leaves a detached supervisor
-that Desktop reconnects to when it opens, without starting a second one. An
-independently installed npm CLI keeps its own instance and cannot manage
-Desktop's. Packaged `stop` and `restart` require a matching owner pin and
+Desktop is open or closed. When no supervisor is active, `koed start --daemon`
+requests a CLI-managed detached supervisor that Desktop can reconnect to. It
+cannot convert a running Desktop-linked supervisor: use **Settings → Services →
+Enable daemon mode** for that. If CLI `stop` or `restart` overlaps that switch,
+it reports the conflict instead of interrupting the handoff. An independently
+installed npm CLI keeps its own instance and cannot manage Desktop's.
+Packaged `stop` and `restart` require a matching owner pin and
 supervisor process identity; missing or foreign proof fails closed without
 signaling the runtime or clearing its state. Set `KOED_HOME` to use a different
 instance only with a standalone installation: the Desktop launcher always
@@ -55,7 +55,7 @@ match. Interrupted replacements retain previous records for retry. Settings are
 local state, not protection against another process with access to the same user
 account. Launchers installed before these records existed cannot be recovered
 automatically after a move: inspect the conflicting file, back it up or remove it
-manually if appropriate, then install again, or choose another destination.
+manually if appropriate, then install again.
 Markers alone never authorize replacement. A validated semantic version in the
 current template may differ from the current Desktop version, so upgrading
 Desktop does not turn an otherwise unchanged launcher into a conflict. Edited
@@ -66,9 +66,14 @@ against concurrent replacement by another writer in the destination directory;
 use directories whose writers you trust.
 
 In Preferences → General → Optional tools, Command line automatically inspects
-its launcher. **Install command line** installs the launcher and adds its
-directory to PATH in one explicit action. The dialog explains the shell startup
-file change before installation. Desktop manages an exact marked block in
+its launcher. **Install command line** opens one confirmation, not a file picker.
+It shows the absolute launcher destination, the directory to append to PATH, and
+the shell startup files Desktop can edit. It also names the previous directory
+and startup files if old managed PATH blocks need cleanup. **Cancel** leaves
+launcher files, shell files, and settings unchanged. **Install** authorizes both
+the launcher and the managed shell edits. Desktop appends the directory, so an
+npm-installed `koed` already earlier in PATH still takes precedence. Desktop
+manages an exact marked block in
 `.zshrc` for zsh. For Bash it manages the block in `.bashrc` and in the login
 startup file that Bash reads: the first of `.bash_profile`, `.bash_login`, and
 `.profile` that exists, or a new `.bash_profile` when none exists. Login shells,
@@ -84,9 +89,9 @@ When adding PATH after changing destinations, Desktop removes the exact old bloc
 before adding the new one. Retry after a partial failure; edited blocks are not
 removed.
 
-Setup shows launcher installation and PATH setup as separate progress steps.
-If PATH setup fails after installation, the dialog reports that the launcher
-exists and provides a retry. **Remove command line** removes the managed PATH
+If PATH setup fails after installation, Preferences reports that the launcher
+exists and offers a retry. Retry asks for confirmation again and does not rewrite
+an already verified current launcher. **Remove command line** removes the managed PATH
 entry before removing the unchanged Koed-owned launcher. Partial failures are
 reported with the underlying error. Open a new terminal after successful setup.
 

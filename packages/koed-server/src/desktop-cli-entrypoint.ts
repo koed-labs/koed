@@ -3,7 +3,9 @@ import {
   resolveInstalledDesktopResources
 } from "./desktop-cli-authority.js";
 import { verifyDesktopRuntimeBundle } from "./desktop-runtime-capability.js";
-import { resolveKoedHome } from "./paths.js";
+import { resolveKoedHome, resolveKoedServerPaths } from "./paths.js";
+import { withDesktopDaemonActivationLock } from "./desktop-daemon.js";
+import { getMacDesktopRuntimeUpdateGate } from "./desktop-runtime-update.js";
 import type { KoedServerCliDependencies } from "./cli-contract.js";
 
 export interface InstalledDesktopCliDependencies {
@@ -58,6 +60,10 @@ export async function runInstalledDesktopCli(
       environment,
       createInstalledDesktopEnvironment(environment)
     );
+    if (platform === "darwin")
+      getMacDesktopRuntimeUpdateGate().assertAvailable(
+        desktopRuntimeCapability
+      );
     dependencies = {
       desktopRuntimeCapability,
       supervisorInvocation: {
@@ -72,7 +78,24 @@ export async function runInstalledDesktopCli(
     return 1;
   }
   const run = runCli ?? (await import("./cli.js")).runKoedServerCli;
-  return run(args, dependencies);
+  if (platform !== "darwin" || (args[0] !== "stop" && args[0] !== "restart"))
+    return run(args, dependencies);
+  try {
+    return await withDesktopDaemonActivationLock(
+      resolveKoedServerPaths(environment),
+      async () => {
+        getMacDesktopRuntimeUpdateGate().assertAvailable(
+          dependencies.desktopRuntimeCapability!
+        );
+        return run(args, dependencies);
+      }
+    );
+  } catch (error) {
+    stderr.write(
+      `Koed Desktop CLI could not ${args[0]} local services: ${error instanceof Error ? error.message : String(error)}\n`
+    );
+    return 1;
+  }
 }
 
 if (process.argv[1]?.endsWith("desktop-cli-entrypoint.js")) {

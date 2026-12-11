@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DesktopUpdateNotice, DesktopUpdatePanel } from "./DesktopUpdate.js";
 import {
@@ -27,8 +27,15 @@ const update = (
   error: null,
   busy: false,
   check: async () => undefined,
-  open: async () => undefined
+  open: async () => undefined,
+  download: async () => undefined,
+  install: async () => undefined
 });
+
+const transferApi = {
+  downloadUpdate: async () => currentState,
+  installUpdate: async () => currentState
+};
 
 describe("Desktop update notice", () => {
   let root: Root;
@@ -43,6 +50,7 @@ describe("Desktop update notice", () => {
     let resolveSnapshot!: (state: DesktopUpdateState) => void;
     let publish!: (state: DesktopUpdateState) => void;
     const api: DesktopUpdateApi = {
+      ...transferApi,
       getState: () =>
         new Promise((resolve) => {
           resolveSnapshot = resolve;
@@ -82,6 +90,7 @@ describe("Desktop update notice", () => {
     let resolveSnapshot!: (state: DesktopUpdateState) => void;
     let publish!: (state: DesktopUpdateState) => void;
     const api: DesktopUpdateApi = {
+      ...transferApi,
       getState: () =>
         new Promise((resolve) => {
           resolveSnapshot = resolve;
@@ -120,6 +129,7 @@ describe("Desktop update notice", () => {
     let rejectSnapshot!: (error: Error) => void;
     let publish!: (state: DesktopUpdateState) => void;
     const api: DesktopUpdateApi = {
+      ...transferApi,
       getState: () =>
         new Promise((_resolve, reject) => {
           rejectSnapshot = reject;
@@ -147,6 +157,7 @@ describe("Desktop update notice", () => {
     let rejectSnapshot!: (error: Error) => void;
     let publish!: (state: DesktopUpdateState) => void;
     const api: DesktopUpdateApi = {
+      ...transferApi,
       getState: () =>
         new Promise((_resolve, reject) => {
           rejectSnapshot = reject;
@@ -181,6 +192,7 @@ describe("Desktop update notice", () => {
     let resolveOpen!: (state: DesktopUpdateState) => void;
     let openCount = 0;
     const api: DesktopUpdateApi = {
+      ...transferApi,
       getState: async () => available,
       checkForUpdates: async () => available,
       openReleasePage: () => {
@@ -276,6 +288,75 @@ describe("Desktop update notice", () => {
     expect(html).toContain("Up to date");
   });
 
+  it("keeps a manual fallback and distinguishes a failed download from a blocked restart", async () => {
+    const available: DesktopUpdateState = {
+      ...currentState,
+      status: "available",
+      release: { version: "0.11.0", summary: "", inApp: true }
+    };
+    const download = vi.fn(),
+      install = vi.fn(),
+      open = vi.fn();
+    const show = (transfer: NonNullable<DesktopUpdateState["transfer"]>) =>
+      act(async () =>
+        root.render(
+          <DesktopUpdatePanel
+            update={{
+              ...update({ ...available, transfer }),
+              download,
+              install,
+              open
+            }}
+          />
+        )
+      );
+    const button = (text: string) =>
+      [...container.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === text
+      )!;
+    await show({
+      phase: "failed",
+      percent: 0,
+      message: "The update could not be verified."
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "The update could not be verified."
+    );
+    await act(async () => button("Retry download").click());
+    expect(download).toHaveBeenCalledTimes(1);
+    await show({
+      phase: "blocked",
+      percent: 100,
+      message: "Finish the active operation and try again."
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Finish the active operation and try again."
+    );
+    expect(install).not.toHaveBeenCalled();
+    await act(async () => button("Restart to update").click());
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    await act(async () => button("Download installer manually").click());
+    expect(open).toHaveBeenCalledTimes(1);
+    await show({
+      phase: "installing",
+      percent: 100,
+      message: "Waiting for macOS to restart Koed."
+    });
+    expect(container.textContent).toContain(
+      "Waiting for macOS to restart Koed."
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(button("Restarting…").disabled).toBe(true);
+    await show({ phase: "restart_required", percent: 100 });
+    expect(container.textContent).toContain(
+      "The update is staged. Quit Koed, then open it again from Applications."
+    );
+    expect(button("Restart required").disabled).toBe(true);
+    expect(button("Download installer manually")).toBeUndefined();
+  });
+
   it("shows a dismissible app-wide notice that stays dismissed for that version", async () => {
     const store = new Map<string, string>();
     Object.defineProperty(window, "localStorage", {
@@ -289,17 +370,17 @@ describe("Desktop update notice", () => {
       update({
         installedVersion: "0.10.0",
         status: "available",
-        release: { version, summary: "Notes" },
+        release: { version, summary: "Notes", inApp: true },
         checkedAt: null
       });
-    let opened = 0;
+    let downloads = 0;
     await act(async () =>
       root.render(
         <DesktopUpdateNotice
           update={{
             ...available("0.11.0"),
-            open: async () => {
-              opened += 1;
+            download: async () => {
+              downloads += 1;
             }
           }}
         />
@@ -312,7 +393,7 @@ describe("Desktop update notice", () => {
         .find((button) => button.textContent?.trim() === "Download")
         ?.click()
     );
-    expect(opened).toBe(1);
+    expect(downloads).toBe(1);
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>(".desktop-update-notice-close")

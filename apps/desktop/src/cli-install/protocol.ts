@@ -65,12 +65,12 @@ export type CliInstallCommand =
   | { operation: "cancel" }
   | { operation: "select-offline" }
   | { operation: "launcher-inspect" }
-  | { operation: "launcher-install"; consent: boolean; destination?: string }
+  | { operation: "launcher-install"; consent: true }
   | { operation: "launcher-remove" }
   | { operation: "launcher-cancel-pending" }
   | {
       operation: "path-update";
-      operationKind: "add" | "remove";
+      operationKind: "remove";
       consent: boolean;
     };
 
@@ -92,9 +92,9 @@ export interface CliInstallApi {
   selectOffline(): Promise<PrivacyOfflineSource | null>;
   launcher(
     operation: "inspect" | "install" | "remove" | "cancel-pending",
-    options?: { consent?: boolean; destination?: string }
+    options?: { consent?: boolean }
   ): Promise<LauncherStatus>;
-  updatePath(operation: "add" | "remove", consent: boolean): Promise<void>;
+  updatePath(operation: "remove", consent: boolean): Promise<void>;
   subscribe(
     listener: (progress: CliInstallProgressEnvelope) => void
   ): () => void;
