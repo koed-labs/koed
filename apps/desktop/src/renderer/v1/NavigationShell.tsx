@@ -33,6 +33,7 @@ import {
 import { AccountMenu } from "./account-menu.js";
 import {
   HomeSidebarTour,
+  tourSteps,
   type HomeSidebarTourState
 } from "./home/HomeSidebarTour.js";
 import type { AccountDesktopApi } from "@koed-labs/shared/account";
@@ -49,11 +50,13 @@ import {
 } from "./project-sidebar-model.js";
 import { SidebarPinsContext, useSidebarPins } from "./use-sidebar-pins.js";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle.js";
+import { SidebarHistory, type SidebarHistoryProps } from "./SidebarHistory.js";
 import "./navigation.css";
 
 type Props = {
   children: ReactNode;
   projects: readonly SidebarProject[];
+  history?: SidebarHistoryProps;
   homeTour?: HomeSidebarTourState;
   route: NavigationRoute;
   scopeKey: string | null;
@@ -109,7 +112,11 @@ function ShellContent(
   const [tourRecall, setTourRecall] = useState<HTMLButtonElement | null>(null);
   const tour = props.homeTour;
   const projectStep = tour && tour.step >= 2 && tour.step <= 8;
-  const recallStep = tour?.step === 9;
+  const historyTour =
+    tour?.step === tourSteps.history || tour?.step === tourSteps.historyDetails
+      ? tour
+      : undefined;
+  const recallStep = tour?.step === tourSteps.recall;
   const tourInMobileSidebar = isMobile && projectsVisible && !recallStep;
   const tourTarget = recallStep
     ? tourRecall
@@ -118,11 +125,15 @@ function ShellContent(
         ? tourAnchor
         : tourNavigation
       : null;
-  const tourCard = tour && (
+  const tourCard = tour && !historyTour && (
     <HomeSidebarTour
       tour={tour}
       anchor={tourTarget ?? undefined}
-      focusFallback={tourRecall && tour.step >= 9 ? tourRecall : tourNavigation}
+      focusFallback={
+        tourRecall && tour.step >= tourSteps.recall
+          ? tourRecall
+          : tourNavigation
+      }
       sidebarVisible={projectsVisible || recallStep}
       sidebarWidth={props.sidebarWidth.width}
       inline={tourInMobileSidebar}
@@ -153,8 +164,10 @@ function ShellContent(
     mainRef.current?.focus({ preventScroll: true });
   }, [routeKey, setOpenMobile]);
   useEffect(() => {
-    if (recallStep) setOpenMobile(false);
-  }, [recallStep, setOpenMobile]);
+    if (!recallStep) return;
+    setOpenMobile(false);
+    tourRecall?.focus({ preventScroll: true });
+  }, [recallStep, setOpenMobile, tourRecall]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -183,6 +196,22 @@ function ShellContent(
     props.onBack,
     props.onForward
   ]);
+  const history = props.history && (
+    <SidebarHistory
+      {...props.history}
+      compact={!projectsVisible}
+      tour={historyTour}
+      sidebarWidth={props.sidebarWidth.width}
+      inlineTour={tourInMobileSidebar}
+      onOpen={(id, opener) => {
+        if (isMobile && openMobile) {
+          setOpenMobile(false);
+          opener = tourNavigation ?? opener;
+        }
+        props.history?.onOpen(id, opener);
+      }}
+    />
+  );
   const railButton = (
     label: string,
     icon: ReactNode,
@@ -277,6 +306,7 @@ function ShellContent(
           <div className="fk-rail-activity">{props.kinChips}</div>
         )}
         <SidebarFooter>
+          {!projectsVisible && history}
           <SidebarMenu>
             {railButton(
               "Recall activity",
@@ -326,6 +356,7 @@ function ShellContent(
           tourProjectId={tour?.project?.id}
           onTourAnchor={setTourAnchor}
         />
+        {projectsVisible && history}
         {tourInMobileSidebar && tourCard}
         {props.update ? <DesktopUpdateNotice update={props.update} /> : null}
       </Sidebar>

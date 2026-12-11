@@ -17,6 +17,35 @@ export type RetrievalStageName =
   | "fresh_pending_search"
   | "raw_fallback_search";
 
+// Any eligible summary must reach a source or an authored leaf in the selected
+// session. Include ancestors so rollups and placeholders can still be tested by
+// the full lineage and source-visibility checks below.
+const sessionSummaryNodesSql = `session_summary_nodes as materialized (
+    with recursive matching_nodes(id) as (
+      (
+        select node.id from memory_nodes node
+        where node.session_id = ($14::jsonb->>'sessionId')::uuid
+          and node.owner_user_id = $1 and node.visibility = 'personal'
+          and node.invalidated_at is null and node.personal_deleted_at is null
+        union
+        select ref.memory_node_id from memory_events event
+        join memory_node_sources ref on ref.memory_event_id = event.id
+        where event.session_id = ($14::jsonb->>'sessionId')::uuid
+        union
+        select ref.memory_node_id from messages message
+        join memory_node_sources ref on ref.message_id = message.id
+        where message.session_id = ($14::jsonb->>'sessionId')::uuid
+      )
+      union
+      select parent.id from matching_nodes child
+      join memory_node_children edge on edge.child_memory_node_id = child.id
+      join memory_nodes parent on parent.id = edge.parent_memory_node_id
+      where parent.owner_user_id = $1 and parent.visibility = 'personal'
+        and parent.invalidated_at is null and parent.personal_deleted_at is null
+    )
+    select id from matching_nodes
+  ),`;
+
 // Materialization keeps recursive lineage, parent selection and Global repository
 // provenance at one evaluation per node when a summary spans many chunks.
 const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
@@ -41,7 +70,11 @@ const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
           )
         order by edge.parent_memory_node_id::text
       ) as parent_node_ids
-    from memory_nodes node
+    ${
+      domain === "session"
+        ? "from session_summary_nodes candidate join memory_nodes node on node.id = candidate.id"
+        : "from memory_nodes node"
+    }
     ${domain === "global" ? globalRepositoryContextJoinSql("summary", "$9", "$10") : ""}
     where node.owner_user_id = $1
       and node.visibility = 'personal'
@@ -72,6 +105,7 @@ const eligibleSummaryNodesSql = (domain: MemorySearchDomain) => {
                 ${options.correlatedApprovalLookup ? "offset 0" : ""}
             ) else false end
           )
+        ${options.correlatedApprovalLookup ? "offset 0" : ""}
       )
       and not exists (
         select 1 from memory_node_sources ready_mns
@@ -124,7 +158,10 @@ export function personalSearchCandidatesSql(
   ) {
     return {
       summaryStage: true,
-      ctes: requestedChildrenSql + eligibleSummaryNodesSql(domain),
+      ctes:
+        requestedChildrenSql +
+        (domain === "session" ? sessionSummaryNodesSql : "") +
+        eligibleSummaryNodesSql(domain),
       // Keep the embedding lookup correlated so PostgreSQL starts with eligible nodes.
       from: `eligible_summary_nodes eligible_node
         join lateral (

@@ -2,8 +2,10 @@ import { createHash, randomUUID, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import { LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION } from "@koed-labs/core";
+import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
 import {
   calculateConversationSourceReplicationContentDigest,
+  calculateConversationSourceComponentSetDigest,
   calculateConversationSourceReplicationManifestDigest,
   calculateConversationSourceRootDigest,
   codexCanonicalConversationItemKey,
@@ -18,6 +20,7 @@ import {
   CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
   generateConversationSourceReplicationOriginKeyPair,
   signConversationSourceClosureManifest,
+  signConversationSourceSetClosureManifest,
   signStoredConversationSourceClosure,
   signConversationSourceReplicationManifest,
   type ConversationSourceOriginKeyPair,
@@ -341,6 +344,152 @@ describeDb("journal-backed historical import repository", () => {
 
   afterAll(async () => {
     await pool?.end();
+  });
+
+  it("opens a local historical prefix after sealing the live source set", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `live-first-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const externalSessionId = randomUUID();
+    const liveKeys = generateConversationSourceReplicationOriginKeyPair();
+    const registration = {
+      ...sourceIdentity(liveKeys),
+      sourceKind: "claude-code",
+      sourceRuntime: "claude-code" as const,
+      sourceAdapterVersion: "claude-code-transcript-v1",
+      externalSessionId,
+      sourceFingerprint: digest(externalSessionId),
+      artifactFormat: "claude_session_jsonl",
+      artifactFormatVersion: 1,
+      journalStartOffset: 200,
+      journalStartLine: 2,
+      liveStartOffset: 200,
+      liveStartLine: 2,
+      currentSourceLength: 200,
+      storageProvider: "test",
+      storagePrefix: `live-first-${externalSessionId}`,
+      redactedSourceLabel: "conversation.jsonl"
+    };
+    const { artifact: main, session } =
+      await repo.ensureConversationSourceArtifactForCapturedSession(actor, {
+        session: {
+          externalSessionId,
+          sourceRuntime: "claude-code",
+          captureMethod: "api",
+          idempotencyKey: `journal-session:${externalSessionId}`
+        },
+        artifact: registration
+      });
+    const closedAt = new Date().toISOString();
+    const liveClosure = await repo.finalizeConversationSourceArtifact(actor, {
+      artifactId: main.id,
+      signedClosure: signStoredConversationSourceClosure({
+        source: main,
+        contentDigests: [],
+        closedAt,
+        sign: (payload) =>
+          sign(null, payload, liveKeys.privateKey).toString("base64url")
+      })
+    });
+    const components = [
+      {
+        sourceComponentId: "main",
+        sourceComponentRole: "primary" as const,
+        parentSourceComponentId: null,
+        contentFraming: "jsonl" as const,
+        artifactClosureDigest: liveClosure.artifact.closureHash!
+      }
+    ];
+    const signedClosure = signConversationSourceSetClosureManifest(
+      {
+        protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+        sourceSetClosureVersion: 1,
+        sourceComponentSchemaVersion: 1,
+        logicalSourceId: main.logicalSourceId,
+        sourceGenerationId: main.sourceGenerationId,
+        signingComponentId: "main",
+        originKeyId: main.originKeyId,
+        components,
+        componentSetDigest:
+          calculateConversationSourceComponentSetDigest(components),
+        closedAt
+      },
+      liveKeys.privateKey
+    );
+    const sourceSet = {
+      sourceGenerationId: main.sourceGenerationId,
+      signedClosure
+    };
+    const finalized = await repo.finalizeConversationSourceSet(
+      actor,
+      sourceSet
+    );
+    const targetUpstreamId = `up_${randomUUID().replaceAll("-", "")}`;
+    await repo.upsertPersonalSourceReplicationPolicy(actor, {
+      enabled: true,
+      targetUpstreamId,
+      mode: "hosted_personal",
+      effectiveFrom: "2026-06-01T00:00:00.000Z"
+    });
+    const prefixKeys = generateConversationSourceReplicationOriginKeyPair();
+    const prefixInput = {
+      ...registration,
+      sessionId: session.id,
+      sourceComponentId: "history",
+      sourceComponentRole: "auxiliary" as const,
+      parentSourceComponentId: "main",
+      originKeyId: prefixKeys.originKeyId,
+      originPublicKey: prefixKeys.publicKeyBase64url,
+      storagePrefix: `${registration.storagePrefix}-prefix`,
+      journalStartOffset: 0,
+      journalStartLine: 0
+    };
+    const prefix = await repo.ensureConversationSourceArtifact(
+      actor,
+      prefixInput
+    );
+    expect(prefix).toMatchObject({
+      sessionId: session.id,
+      providerCursorOffset: 0,
+      liveStartOffset: 200
+    });
+    await expect(
+      repo.ensureConversationSourceArtifact(actor, prefixInput)
+    ).resolves.toMatchObject({ id: prefix.id });
+    await expect(
+      repo.ensureConversationSourceArtifact(actor, {
+        ...prefixInput,
+        sourceComponentId: "subagent.late"
+      })
+    ).rejects.toMatchObject({
+      code: "conversation_source_set_membership_finalized"
+    });
+    await expect(
+      repo.finalizeConversationSourceSet(actor, sourceSet)
+    ).resolves.toMatchObject({
+      artifacts: finalized.artifacts,
+      replayed: true
+    });
+    await expect(
+      repo.listConversationSourceArtifactsByGeneration(
+        actor,
+        main.sourceGenerationId
+      )
+    ).resolves.toEqual(finalized.artifacts);
+    await expect(
+      repo.enqueueConversationSourceGenerationRegistration(actor, {
+        artifactId: prefix.id,
+        targetUpstreamId,
+        mode: "hosted_personal"
+      })
+    ).rejects.toMatchObject({
+      code: "conversation_source_transfer_registration_not_ready"
+    });
+    await expect(
+      repo.listConversationSourceArtifactsForUpload(actor)
+    ).resolves.toEqual([]);
   });
 
   it("resumes after partially written history and a Folder change only at or beyond the frozen live boundary", async () => {
@@ -1812,6 +1961,120 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
+  it.each([false, true])(
+    "resumes recorded progress after narrowing (legacy interruption=%s)",
+    async (interrupted) => {
+      const repo = createMemorySourceRepository(pool);
+      const owner = await repo.createUser({
+        email: `range-shrink-${randomUUID()}@example.com`
+      });
+      const actor = { userId: owner.id };
+      const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+      const run = await repo.createHistoricalImportRun(actor);
+      const source = (await repo.createHistoricalImportSource(actor, {
+        runId: run.id,
+        artifactId: fixture.artifactId,
+        aiClient: "codex"
+      }))!;
+      for (const [expectedState, state] of [
+        ["discovered", "eligible"],
+        ["eligible", "queued"],
+        ["queued", "importing"]
+      ] as const) {
+        await repo.transitionHistoricalImportRun(actor, {
+          runId: run.id,
+          expectedState,
+          state
+        });
+        await repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState,
+          state
+        });
+      }
+      await repo.ingestHistoricalImportBatch(actor, {
+        sourceId: source.id,
+        expectedSourceOffset: 0,
+        sourceOffset: 96,
+        sourceLine: 1,
+        segmentIndex: fixture.segmentIndex,
+        lastVerifiedDigest: fixture.segmentDigest,
+        items: [
+          sourceItem({
+            externalSessionId: fixture.externalSessionId,
+            byteOffset: 64
+          })
+        ]
+      });
+      if (interrupted) {
+        await repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState: "importing",
+          state: "failed",
+          failureReason: HISTORICAL_RANGE_EXCLUDED
+        });
+      } else {
+        const otherFixture = await createJournalFixture(repo, {
+          ownerId: owner.id
+        });
+        const otherRun = await repo.createHistoricalImportRun(actor);
+        const otherSource = (await repo.createHistoricalImportSource(actor, {
+          runId: otherRun.id,
+          artifactId: otherFixture.artifactId,
+          aiClient: "codex"
+        }))!;
+        const excluded = {
+          aiClient: "codex",
+          candidateIds: [
+            fixture.externalSessionId,
+            otherFixture.externalSessionId
+          ]
+        };
+        await repo.settleExcludedHistoricalSources(
+          { userId: randomUUID() },
+          excluded
+        );
+        await expect(
+          repo.getHistoricalImportSource(actor, source.id)
+        ).resolves.toMatchObject({ state: "importing" });
+        await repo.settleExcludedHistoricalSources(actor, excluded);
+        await repo.settleExcludedHistoricalSources(actor, excluded);
+        await expect(
+          repo.getHistoricalImportSource(actor, otherSource.id)
+        ).resolves.toMatchObject({
+          state: "skipped",
+          failureReason: HISTORICAL_RANGE_EXCLUDED
+        });
+        await expect(
+          repo.transitionHistoricalImportRun(actor, {
+            runId: run.id,
+            expectedState: "importing",
+            state: "completed"
+          })
+        ).resolves.toMatchObject({ state: "completed", skippedSourceCount: 1 });
+      }
+      const resumedState = interrupted ? "queued" : "eligible";
+      await expect(
+        repo.transitionHistoricalImportSource(actor, {
+          sourceId: source.id,
+          expectedState: interrupted ? "failed" : "skipped",
+          state: resumedState
+        })
+      ).resolves.toMatchObject({
+        state: resumedState,
+        historicalCursorOffset: 96,
+        rawIngestedRecordCount: 1
+      });
+      await expect(
+        repo.getHistoricalImportRun(actor, run.id)
+      ).resolves.toMatchObject({
+        state: "importing",
+        completedAt: null,
+        skippedSourceCount: 0
+      });
+    }
+  );
+
   it("stores an item larger than an uploaded batch may carry", async () => {
     // A journal range batch is built by the API from the stored journal, so
     // its items are bounded by the journal segment and not by the upload
@@ -2468,6 +2731,19 @@ describeDb("journal-backed historical import repository", () => {
     expect(observations.rows).toEqual([
       { observations: 3, items: 1, unresolved: 1 }
     ]);
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        artifactId: fixture.artifactId,
+        sourceSessionId: fixture.externalSessionId,
+        state: "importing",
+        rawIngestedRecordCount: 3,
+        semanticReady: false,
+        lcmComplete: true
+      })
+    ]);
     const lcmCandidates = async () =>
       (await repo.listHistoricalImportSourcesNeedingLcmFinalization()).filter(
         (candidate) => candidate.ownerUserId === owner.id
@@ -2527,6 +2803,19 @@ describeDb("journal-backed historical import repository", () => {
     await expect(repo.reconcileHistoricalImportCompletion()).resolves.toEqual({
       sourcesCompleted: 0,
       runsCompleted: 0
+    });
+    const scoped = await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    expect(
+      scoped.finalizations.some((row) => row.sourceId === source!.id)
+    ).toBe(false);
+    expect(
+      await repo.getHistoricalImportSource(actor, source!.id)
+    ).toMatchObject({
+      state: "importing",
+      rawIngested: true,
+      projected: false
     });
     const sibling = await createJournalFixture(repo, {
       ownerId: owner.id,
@@ -2620,7 +2909,7 @@ describeDb("journal-backed historical import repository", () => {
           expect(notified).toHaveBeenCalledWith(
             expect.objectContaining({
               channel: "koed_projection_work",
-              payload: "historical_import_progress"
+              payload: `history-session:${fixture.sessionId}`
             })
           );
         });
@@ -2674,6 +2963,18 @@ describeDb("journal-backed historical import repository", () => {
     expect(
       (await lcmCandidates()).map((candidate) => candidate.sourceId).sort()
     ).toEqual([source!.id, siblingSource!.id].sort());
+    await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        semanticReady: true,
+        lcmComplete: false
+      })
+    ]);
     const missing = await createJournalFixture(repo, { ownerId: owner.id });
     const missingSource = await repo.createHistoricalImportSource(actor, {
       runId: siblingRun.id,
@@ -2778,6 +3079,16 @@ describeDb("journal-backed historical import repository", () => {
     await expect(
       repo.getHistoricalImportRun({ userId: owner.id }, run.id)
     ).resolves.toMatchObject({ state: "completed", completedSourceCount: 1 });
+    await expect(
+      repo.getHistoricalImportRecordedProgress(actor, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        id: source!.id,
+        state: "completed",
+        semanticReady: true,
+        lcmComplete: true
+      })
+    ]);
     await expect(
       repo.getHistoricalImportSource(actor, siblingSource!.id)
     ).resolves.toMatchObject({
@@ -2887,6 +3198,22 @@ describeDb("journal-backed historical import repository", () => {
       [fixture.sessionId]
     );
     expect(Number(stored.rows[0]?.count)).toBe(1);
+    await pool.query(
+      "update memory_events set include_in_embedding = false where session_id = $1",
+      [fixture.sessionId]
+    );
+    await repo.reconcileHistoricalImportProgress({
+      sessionIds: [fixture.sessionId]
+    });
+    await expect(
+      repo.getHistoricalImportRecordedProgress({ userId: owner.id }, run.id)
+    ).resolves.toEqual([
+      expect.objectContaining({
+        state: "importing",
+        semanticReady: true,
+        lcmComplete: false
+      })
+    ]);
   });
 
   it("stores the position in a paginated Codex history with the cursor", async () => {

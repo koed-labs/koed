@@ -46,9 +46,13 @@ Conversation in a new signed journal generation.
 App and Koed running on different operating systems, and the standalone
 Antigravity IDE, are not supported by this setup.
 
-New local connections include Historical Import from your regular profile.
-Koed can import eligible earlier App Conversations from the documented public
-transcript store. The same permission applies to both installations. Koed does not reconstruct mounts from a current App
+New local connections allow Historical Import from your regular profile by
+default. In Desktop setup, Historical Import waits for you to confirm the range.
+The range you choose during setup or in **Settings → History** applies
+to both installations. **New conversations only** skips earlier Conversations.
+With a wider range, Koed can import eligible App Conversations from the
+documented public transcript store across as many pages as needed.
+The same permission applies to both installations. Koed does not reconstruct mounts from a current App
 Project. When the original Folder is unknown, an imported Conversation has
 no inferred Folder assignment. Historical Import waits while Personal Capture
 is disabled or a restrictive Folder policy could apply to an unknown mount.

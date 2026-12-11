@@ -381,12 +381,16 @@ provenance without direct database seeding or pretending normalized records
 were native Codex transcript bytes. Capture Policy and Personal Memory
 ownership remain enforced at the common repository boundary.
 
-The Codex Transcript Watcher, managed transcript ingestion, and historical
-import share `sourceAdapterVersion=codex-transcript-v1`. Exact, complete JSONL
-bytes are first appended to an owner-scoped Conversation Source Journal. Live
-and historical consumers then parse those retained bytes into canonical raw
-items before Projection selects records for display, Memory Events, embedding,
-and LCM. None writes semantic `memory_events` directly.
+Native Codex JSONL uses `codex-transcript-v1`. Paginated Conversation Source
+Journals and their Historical Import records use `codex-transcript-v2`.
+The Transcript Watcher appends exact, complete JSONL bytes to an owner-scoped
+Conversation Source Journal. Live and historical consumers parse the retained
+bytes into canonical raw items. Projection selects records for display,
+Memory Events, embedding, and LCM.
+
+Native Codex `SubAgentActivity` items use the raw canonical component in the
+live app-server stream and in both transcript versions, including Historical
+Import from paginated journals.
 
 Conversation Source Journal custody does not make source bytes Team-visible.
 Team access requires both an active Captured Session Share Grant and a separate
@@ -509,34 +513,48 @@ progress. A headless remote runtime never connects a client when it starts;
 its descriptor alone does not restart capture after a removal. Stopping keeps the coordinator's
 state, so a client that is connected again resumes its frozen cohort.
 
-On first activation, Koed selects up to 50 Conversations for each connected AI
-Client. The selection covers Conversations active in the previous 30 days. It
-includes Conversations active exactly 30 days earlier. For Claude Code and Pi,
-Koed reads the main transcript from the end to find the last complete record
-with a valid timestamp. A record must end with a newline to count toward
-activity or enter the saved import range. Koed skips Claude Code
-`api-request-blob` records when it looks for that timestamp.
+Before launching the Local AI Runtime on upgrade, the supervisor saves the
+original 30-day range for previously used profiles that lack a shared preference.
+This includes clients with no checkpoint and clients connected after the upgrade.
+The migration leaves checkpoints, permissions and imported Conversations intact.
+An environment override still takes precedence. New Desktop installations wait
+for the User to choose a range.
 
-Koed retries temporary discovery failures before it saves the selection for
-each AI Client. On restart, Koed keeps the same Conversation IDs and import
-limits. On shutdown, Koed waits for the active import pass to finish. It
-discards any discovery results that arrive after shutdown starts. Each AI
-Client keeps its import progress under `KOED_HOME`.
+For Codex, Claude Code, and Pi, the first successful full discovery establishes
+a fixed window anchor per connected AI Client. Without a configured range or
+saved selection, the importer selects all eligible history. Each seven-day window can
+fill several pages of 50 Conversations. Latest source
+activity places a Conversation in a window. A shared boundary timestamp belongs
+to the newer window, and the oldest finite cutoff is inclusive. Codex subagents
+travel with their root Conversation. The coordinator skips empty windows and
+checkpoints the active page and per-source frontiers before processing.
 
-At startup, when one AI Client is ready to import, Koed gives the others up to
-one second to finish discovery. This includes saved imports that need to find
-their transcripts after a restart. After each batch, Koed picks the most recent
-Conversation that is ready across all AI Clients. Codex subagents use their
-parent Conversation's activity time for this order. An AI Client that needs to
-retry leaves the other clients free to import.
+At startup, the first ready AI Client gives the others up to one second to
+finish discovery. This also applies when a saved import needs to find its
+transcripts again. At each batch boundary, Koed picks the most recent ready
+Conversation across clients. Codex subagents use their root Conversation's
+activity time. Projection uses a Conversation's first import time for its
+priority across batches and orders turns by timestamp, with recorded sequence
+breaking ties.
 
-Koed appends up to one page of records to the Conversation Source Journal
-before it picks the next batch. A single record can exceed the page size up to
-the limit for one source record. For pending historical work, Projection
-uses the first import time for each Conversation. That time still sets the
-order after Projection processes the first page. Within a Conversation,
-Projection orders turns by timestamp. When turns share a timestamp,
-Projection uses their recorded sequence.
+Restart rehydrates the selected source descriptors. A configured depth or width
+change rebuilds the schedule at its original anchor and preserves completed outcomes
+and previously selected frontiers. When upgrading a legacy cohort, finish its
+saved selections first, then recover omitted Conversations from the original
+30 days. The retained watcher activation supplies the legacy anchor. If it is
+unavailable, the legacy selection remains authoritative. A later explicit depth
+increase extends a profile with a known anchor. On shutdown,
+the coordinator waits for an active ingestion pass but not outstanding
+discovery; late discovery results and errors are ignored and no retry is
+scheduled. If a live watcher registered the artifact before automatic discovery, its earlier
+immutable activation frontier narrows the frozen selection and remains
+authoritative. Provider-local
+cursor state and run completion are isolated under `KOED_HOME`, so one
+unavailable AI Client does not block another. Raw producer operations share one
+runtime lease across providers even though their discovery and durable retry
+state remain independent. Each lease may append only one configured complete
+Conversation Source Journal page before yielding; a single complete source
+record may exceed the target page size up to the source-record ceiling. The lease and byte limits apply to each batch across all windows.
 
 For every selected source component, the watcher and the Local AI Runtime
 coordinator converge on one complete-record boundary. Claude Code persists a
@@ -558,8 +576,48 @@ registered Claude Code source with an invalid boundary, Koed saves the skip
 before it moves to the next source. Koed uses local paths
 to find the transcripts. It saves the selection and the source identity without
 those paths. Unselected baseline sources retain the
-normal deferred behavior and register only if they later grow. The Codex
-watcher also keeps each deferred frontier per Conversation, so growth still
+normal deferred behavior and register only if they later grow.
+
+Claude Code Historical Import can find a matching session ID and recorded
+Folder beyond the initial scan budget for live Capture. A resumed transcript
+can contain a prefix from an earlier session. The first complete record that
+matches the transcript filename supplies the Folder for historical registration.
+
+An earlier transcript can register for live Capture before its history is
+selected. When a later Historical Import selection includes that Conversation,
+Codex, Claude Code, and Pi can recover the missing prefix in a separate
+auxiliary source component. Each component covers only complete records up to
+its parent's saved live boundary. Koed matches the source identity and checks
+the first signed live segment against the transcript when that segment exists.
+Live journal records and cursors keep their original identities. These
+auxiliary journals stay local and outside the signed live source set. A
+historical journal can recover a prefix after Claude Code closes the live
+source set at SessionEnd. Antigravity uses the same split between live and
+historical components and also requires its explicit history grant.
+
+When the lookback widens, Claude Code, Pi and Antigravity use activity from the
+prefix at the saved scan date. The live capture boundary also limits this
+prefix. Codex waits for a complete inventory when the API cannot return a
+registered transcript boundary.
+
+When a shorter lookback removes an unfinished source, Koed settles the source
+before saving the new plan. If a later range includes that source again, Koed
+resumes it from the saved cursor.
+
+If Capture Policy excludes a Claude Code or Pi Conversation during Historical
+Import, Koed marks its unfinished sources as skipped. Koed records a partial
+import when it already stored records from that Conversation.
+
+On upgrade, the coordinator revisits eligible saved frontier skips once. It
+also checks older Codex, Claude Code and Pi completions that may have exhausted a
+live-only journal without importing its prefix. The saved lookback and
+selection boundaries still apply. If the transcript no longer matches the
+saved live boundary, the coordinator records a frontier conflict and
+continues with the next source.
+
+The Codex watcher uses a registered artifact's live cutoff to date its original
+history when the Operator extends the lookback. It also keeps each deferred
+frontier per Conversation, so growth still
 registers from that frontier after Codex replaces a plain transcript with its
 compressed sibling or the reverse. It adopts the frontier only when a bounded
 digest of the decoded bytes before it still matches; otherwise the replacement
@@ -576,6 +634,10 @@ If the final record ends mid-write or lacks a newline, the watcher keeps any
 turn or session end signal until that record is complete.
 When capture starts within a transcript, Koed counts every byte in each line
 ending so that the boundary falls between records.
+The coordinator advances after all raw ranges in a page have been read or skipped.
+It revisits exhausted sources for downstream completion without holding the next
+page behind an outstanding LCM Summary. Terminal completion still requires
+Projection, embedding and LCM completion.
 
 The automatic historical coordinator for each AI Client keeps its selection in
 `KOED_HOME/state/<client>-historical-ingestion.json`, with a `progress` record
@@ -592,11 +654,66 @@ itself cannot be persisted, the coordinator reports
 selection save rolls back the cohort and candidate map for fresh discovery.
 After run completion succeeds, a failed completion-state save is retried without
 repeating completion within that process; this pending state is not durable
-across restart. Koed status summarises that file without starting or changing
-ingestion: Conversations count as finished only at a completed or skipped
-outcome, skipped is reported separately, and an unfinished run with no write
-for 15 minutes is reported as idle, never as resumed. Desktop Home uses this
-summary for its ingestion screen and raises a warning once a run has failed
+across restart. `koed status --json` reports `historicalIngestion` per AI Client
+without starting or changing ingestion. The phase is `discovering` while Koed
+plans the selection, `reading` while it reads selected sources, `processing`
+while it settles the run after raw reading, and `finished` once it records
+every outcome and closes the run. `window` is present during windowed reading.
+Its one-based `page` and `pages` are relative to that date range.
+When the coordinator has recorded a range, `lookbackDays` reports that range.
+Legacy frozen selections use 30 days. Desktop **Settings → History** refreshes
+this status while open. The inspector shows the selected client's recorded
+progress, which can lag a newly saved range until the next discovery pass.
+The lookback control sets the overall depth independently of the window width.
+The same range applies to Antigravity CLI and App. Their consent IDs still
+isolate checkpoints. Koed rescans older capped inventories once, keeping the
+original scan date where recorded, completed selections and saved frontiers.
+If a legacy selection was skipped without a reason, Koed rechecks it when it
+falls within the chosen range. The AI Client adapter applies the current
+Capture Policy before importing it. A Codex thread with unreadable metadata
+stays unresolved while other threads import. Koed retries the affected source
+and checks the recovered Conversation against the original scan date and
+lookback. It keeps completed selections and their saved cursors. If the
+metadata connection for a Codex home is unavailable, Koed retries the inventory
+before planning that range. `koed status --json` reports the count of unresolved
+threads separately from skipped and completed Conversations.
+
+While a new Desktop connection waits for the User to confirm the range, or
+with **New conversations only**, the Local AI Runtime starts live watchers
+without historical coordinators. New Claude Code and Pi journals start at
+activation so earlier transcript bytes stay out of the new journal. Existing
+journals keep their original boundaries. Widening the range later can only
+import history still available to the source adapter.
+Desktop keeps the confirmation hold until the chosen settings match the
+running service's startup policy. Narrowing a range settles unfinished sources
+for the excluded Conversations across runs, retaining their cursors. A later
+widening can resume them from those cursors.
+See [configuration](configuration.md) for precedence and restart behaviour.
+
+`outcomes` counts fully processed, partially imported, and skipped
+Conversations. A partially imported Conversation has retained history or a
+completed component and at least one skipped range or component. `skipReasons`
+counts each affected Conversation once per reason and uses `unknown` for
+checkpoints that did not record a reason. The original `completed` and `skipped`
+counts remain available. When available, `activity` reports records read and
+completed embeddings out of eligible events for the selected history. This
+measures progress toward semantic Recall while LCM summaries can still be
+pending. Koed omits activity when it cannot obtain complete counts.
+
+`activity.indexing.indexed` counts a Conversation only when every selected
+source, including each subagent, is ready for semantic Recall. A skipped or
+partially imported source excludes the whole Conversation from this count.
+For Claude Code, readiness includes every component in the saved selection,
+including components whose source rows have yet to be created.
+`pendingSummaries` counts the subset with unfinished LCM work. Both counts
+use recorded progress and can lag behind processing.
+
+The lifecycle and wait reason describe the latest operational state. Koed can
+report `lcm_summary` when the latest source is ready for semantic Recall and
+still needs LCM work. During downstream processing, a current capability snapshot
+that confirms the assigned summary AI Client is signed out changes that reason
+to `lcm_summary_sign_in_required`. An unfinished run with no write for 15
+minutes is reported as idle. Desktop Home raises a warning once a run has failed
 without progress for 10 minutes.
 
 The coordinator adds a source to its import run only when it reaches that
@@ -847,7 +964,11 @@ same signals as content-free Diagnostic Status. It returns Embedding Service
 health, pending embedding counts and estimated tokens, the 15-minute
 throughput, the calibrated capacity, a drain estimate, embedding queue counts,
 the live and historical Projection backlog, and the current historical
-admission decision. Live rows waiting for an open agent turn are reported as
+admission decision. The decision and `projection.liveClients` use the same
+backlog sample. This list contains the known AI Client IDs with runnable
+live rows. It excludes historical rows, parked rows and unknown source kinds.
+It identifies the source of queued work and cannot tell whether a User is
+currently typing. Live rows waiting for an open agent turn are reported as
 `waitingForAgentTurnRows`. The counts are deployment-wide, so the route
 returns 403 when the deployment has more than one User. `activity` is
 `unknown` when backlog telemetry is missing and no queue shows work.
@@ -856,8 +977,30 @@ cannot report it, or leaves it out when the deployment does not offer it. Koed
 Desktop shows it under **Preferences → Services** only when it is offered. It
 is not a health gate, so it never changes the service health count.
 
+Historical progress reconciliation uses the Conversations touched by
+ingestion, Projection, embedding and LCM completion. The Worker also scans
+unfinished sources in bounded pages to recover after startup, reconnects and
+missed notifications. It computes source completion and LCM finalisation
+eligibility from the same verified progress while holding the import owner
+lock. Routine Desktop and CLI activity estimates use recorded counters and
+the committed historical cursor to estimate which Conversations are searchable.
+Exact progress remains available through the historical run detail endpoint.
+A recorded estimate can lag during import and is separate from the run's
+terminal state.
+
+The Projection outbox still dispatches new embedding and compaction work on
+every pass. During active historical draining, the Worker coalesces the
+broader recovery scans over a 30-second interval. It checks again as soon as
+history stops making progress, live Projection advances or queue admission
+fails. When historical compaction commits new LCM placeholders, the Worker
+requests local summary work through the work signal in `KOED_HOME`. The
+Local AI Runtime coalesces signals and keeps its periodic recovery poll. The
+connected AI Client still performs synthesis.
+
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
+PostgreSQL ranks the pending segments using their ordering fields and byte
+counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and
 bytes fit the configured caps. When the oldest pending segment alone exceeds a
 cap, Koed admits that segment by itself as the whole batch. Otherwise one large
@@ -880,6 +1023,10 @@ deleted Captured Sessions.
 Concurrency is one database-leased Worker slot across processes; a crashed
 Worker releases its session-scoped lease when Postgres closes the connection.
 
+Historical Import status calculates the pending embedding queue once per read
+and uses it to estimate each source's position. Source readiness still checks
+the current Projection, Embedding, and LCM state.
+
 Projection writes durable processing-outbox rows before marking raw rows
 projected. Policy-eligible embedding and compaction jobs use deterministic ids
 and acknowledge that outbox only after every required job is admitted. Worker startup and each catch-up
@@ -896,7 +1043,9 @@ reuse the triggering class across queue retries and process restarts. Normal
 LCM compaction retains its fresh-event tail until leaf thresholds are reached.
 After a historical source reaches its immutable registration frontier and all
 raw, Projection, and embedding work is complete, Worker submits one
-source-scoped deterministic finalization job. It flushes only residual,
+source-scoped deterministic finalization job. Committing a historical event's
+embedding wakes the Worker to check that source even after the final upload.
+The job flushes only residual,
 same-class events for that source session, including spans below normal tail or
 leaf thresholds; live-tail behavior remains unchanged.
 
@@ -937,11 +1086,12 @@ a basename-style redacted label, stable fingerprint, and path-free detected
 Project fields. Historical routes are available only in `developer` and
 `local_personal` profiles and require owning User authentication.
 
-When a Personal Session has an importing source, committing an Embedding for
-one of its Memory Events or a Session LCM Summary wakes the existing Projection
-Worker to recheck Historical Import progress. The wakeup contains no Session,
-User, or content data. The Worker still uses the committed Projection,
-Embedding and LCM coverage to decide when the source can complete.
+Committing a historical batch, an embedding, or a Session LCM Summary can
+wake the Projection Worker to recheck an importing source. The local database
+notification carries the internal Captured Session ID. The Worker uses that ID
+to find the affected sources and checks committed Projection, embedding, and
+LCM coverage before completing them. If the subscription fails, the Worker
+reconnects and scans unfinished sources in bounded pages.
 
 Every historical-import HTTP 409 carries a machine-readable `code`. A rejected
 run or source transition reports one of three codes:

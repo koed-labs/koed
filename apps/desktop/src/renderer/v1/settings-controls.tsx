@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cpu,
   Gauge,
+  History,
   Info,
   Layers3,
   Settings2,
@@ -32,6 +33,11 @@ export const sections = {
     label: "AI models",
     icon: Cpu,
     description: "Connect AI Clients for Capture and choose a Memory Model."
+  },
+  history: {
+    label: "History",
+    icon: History,
+    description: null
   },
   summaries: {
     label: "Summaries",
@@ -210,7 +216,7 @@ export function PageHeading({
         />
       )}
       <h2 tabIndex={-1}>{pages[page].label}</h2>
-      <p>{pages[page].description}</p>
+      {pages[page].description && <p>{pages[page].description}</p>}
     </header>
   );
 }

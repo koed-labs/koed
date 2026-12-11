@@ -1,3 +1,4 @@
+import type { AiClientConnectionId } from "./ai-client-connections.js";
 import type { HistoricalAdmissionDecision } from "./historical-admission.js";
 
 export type EmbeddingActivity = "unavailable" | "working" | "idle" | "unknown";
@@ -53,6 +54,8 @@ export interface EmbeddingStateSnapshot {
   };
   projection: {
     liveRows: number;
+    /** Known clients contributing runnable live rows. Older servers omit this. */
+    liveClients?: AiClientConnectionId[];
     waitingForAgentTurnRows: number;
     historicalRows: number;
     historicalBytes: number;

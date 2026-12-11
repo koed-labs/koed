@@ -16,6 +16,32 @@ rerunning the final local verification refreshes that record.
 
 The sidebar shows the current User's Project inventory, including Conversations
 captured from supported AI Clients, including previously managed Conversations.
+The bottom of the sidebar shows history import progress on Home, in Conversations,
+and in Recall activity. Select the progress ring to see a read-only summary.
+The **Idle** row groups finished and idle AI Clients. Imports with gaps or
+errors remain visible individually. Select **Show more** to open
+**Settings → History** for per-client details. When the sidebar is closed,
+the same progress control appears above Recall activity in the navigation rail.
+
+The ring counts fully searchable Conversations out of those found so far.
+For example, **19/58 imported** means you can search all the imported history
+of 19 Conversations, including their subagents. The total can grow as Koed
+finds older history. Open the panel to see each active client's count and
+the current date range. Koed lists partially imported and skipped Conversations
+separately. When only summaries remain, a document with a clock replaces the
+ring. The check mark indicates completion without gaps.
+
+During **Capturing live**, a green **Live** label identifies each AI Client
+with new Conversations waiting for Projection. While a named client is live,
+the panel groups other importing clients under **Idle**. This only changes
+the display. Warnings remain visible. Koed
+keeps the live indicator briefly between batches and restores the import rows
+when history resumes. Older servers can report live priority without naming a
+client. The rows move without animation when reduced motion is enabled.
+
+Stopping local services
+leaves saved progress available for inspection.
+
 The sidebar provides search, expandable Projects, and navigation history. On
 narrow windows, it opens as a drawer. While services or inventory are loading,
 the sidebar shows that state rather than an empty Conversation list.
@@ -36,7 +62,13 @@ create and customize a Project. Projects keep related Conversations together.
 An Anchor adds existing and future Conversations from a folder or Git
 repository. After choosing an Anchor, select **Save and continue** to save it
 and reach the drag step. The tour then shows how to drag a Conversation into
-a Project. Open **Recall activity** to review requests from
+a Project.
+
+Open the highlighted **Capture and history** panel in the sidebar to continue.
+It shows which AI Clients are active and which are idle. **Show more** opens
+History settings. Choose **Next** to close the panel and continue the tour.
+
+Open **Recall activity** to review requests from
 your connected AI Clients. By default, Koed searches the Projects that contain
 your current Conversation. You can ask it to search a specific Project or
 search across Projects. Try a question in a connected AI Client. Choose
@@ -217,14 +249,13 @@ appear above Home.
   a detected client that is not connected. A detected client's keycap offers
   Connect (`setup_<client>`) and one needing attention offers Repair
   (`repair_<client>`), each after the same consent step and wording as
-  Settings; while history is being read the action moves under the progress
-  pill. Keycaps offer no actions while Attention is shown, since Koed must be
+  Settings. Keycaps offer no actions while Attention is shown, since Koed must be
   running again first.
 
 - While connected AI Clients read recent Conversations, Home keeps the spinner
   until a Project appears. Progress shows finished and skipped Conversations.
   If work stalls, Home shows a warning and a "Run diagnostics" button.
-  Once a Project appears, Home shows Projects and keeps the progress below them.
+  Once a Project appears, Home shows Projects and progress remains in the sidebar.
   If processing ends without a Project, Home shows the quiet stage.
 - **Coins**: while history is processed, a rise in a client's finished
   Conversations, records read or items indexed drops golden pixel coins from

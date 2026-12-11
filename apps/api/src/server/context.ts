@@ -1,5 +1,9 @@
 import type { Visibility } from "@koed-labs/core";
-import type { MemorySourceRepository, PersonalNoteRecord } from "@koed-labs/db";
+import type {
+  ConversationProjectionBacklog,
+  MemorySourceRepository,
+  PersonalNoteRecord
+} from "@koed-labs/db";
 import type {
   DeviceIdentityInspection,
   EnvelopeEncryptionProvider,
@@ -57,7 +61,9 @@ export interface ApiRouteContext {
     ): Promise<MemoryJobStatus>;
   };
   historicalImport: {
-    admission(): Promise<HistoricalAdmissionDecision>;
+    admission(
+      backlog?: ConversationProjectionBacklog | null
+    ): Promise<HistoricalAdmissionDecision>;
   };
   graph: {
     cacheProvider: CacheProvider;

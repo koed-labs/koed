@@ -252,6 +252,7 @@ export interface DesktopApi {
   presentationPreferences?: PresentationPreferencesApi;
   acceleration?: DesktopAccelerationApi;
   performance?: DesktopPerformanceApi;
+  history?: import("./ipc/history-channel.js").DesktopHistoryBridge;
   hardwareAcceleration?: {
     get: () => Promise<{
       enabled: boolean;

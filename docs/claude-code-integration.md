@@ -213,17 +213,21 @@ On first activation the watcher records an activation time and does not import
 older messages as live capture. Historical import is a separate concern.
 Capture creates Personal Memory only and grants no Team or Workspace authority.
 
-On first activation, Koed selects up to 50 Claude Code Conversations active in
-the previous 30 days. The cutoff includes Conversations active exactly 30 days
-earlier. Koed uses the last complete record with a valid timestamp in each main
-transcript to determine which Conversations are most recent. Automatic import
-requires a source timestamp and starts with the most recent Conversation.
-Koed can find and import transcripts while Claude Code is signed out.
-
-Koed imports the main transcript and any related transcript files it finds.
-You can also select Conversations to import. Koed registers the signed journal
-before it imports records from before live capture started. Historical import
-writes to Personal Memory only.
+On first activation, the Local AI Runtime considers Claude Conversations within
+the configured lookback, newest first in pages of 50. Activity is the latest
+valid timestamp in a complete record of the main transcript or a discovered
+component. A copied transcript keeps its source time. A Conversation without
+a usable timestamp is omitted from automatic selection and can still be selected
+explicitly. Transcript discovery and historical import do
+not require Claude Code execution authentication and continue while Claude Code
+is signed out. The import includes the main transcript and
+its discovered source components. The managed SessionStore exposes each
+subagent to the SDK by its extensionless key and reads its existing JSONL file.
+Explicit User-selected import continues to
+use the same historical-import orchestration boundary. Import registers the
+complete signed source journal, then processes only the range before the live
+activation frontier. It never treats pre-activation history as live capture and
+cannot write Team Memory.
 
 A transcript record can be too large to send as an import batch, for example a
 message with pasted screenshots. The Local AI Runtime then names the record's

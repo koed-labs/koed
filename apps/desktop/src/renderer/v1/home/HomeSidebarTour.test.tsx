@@ -85,7 +85,7 @@ it("steps through the tour, moves keyboard focus and supports Escape", async () 
   expect(host.textContent).toContain(
     "Use Projects to keep related conversations together."
   );
-  expect(host.textContent).toContain("Step 3 of 11");
+  expect(host.textContent).toContain("Step 3 of 13");
   await click("Next");
   expect(host.textContent).toContain(
     "Koed creates Projects when it finds past conversations."
@@ -98,11 +98,11 @@ it("steps through the tour, moves keyboard focus and supports Escape", async () 
   );
   expect(button("Next")).toBeUndefined();
   await click("Back");
-  expect(host.textContent).toContain("Step 3 of 11");
+  expect(host.textContent).toContain("Step 3 of 13");
   await click("Back");
-  expect(host.textContent).toContain("Step 2 of 11");
+  expect(host.textContent).toContain("Step 2 of 13");
   await click("Back");
-  expect(host.textContent).toContain("Step 1 of 11");
+  expect(host.textContent).toContain("Step 1 of 13");
   await act(async () => {
     document.activeElement?.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
@@ -134,7 +134,7 @@ it("explains empty and closed states and lets the user retry a failed dismissal"
   expect(host.querySelector("[data-home-tour]")).toBeNull();
 });
 
-it.each([4, 5, 6] as const)(
+it.each([4, 5, 6, 9, 11] as const)(
   "leaves step %i to its app control and shows only Back and Skip",
   async (step) => {
     await renderTour(async () => {}, true, true, step);
@@ -144,7 +144,7 @@ it.each([4, 5, 6] as const)(
   }
 );
 
-it("moves from Add Anchor to individual membership and then points to Recall activity", async () => {
+it("moves from Add Anchor to individual membership and then points to capture and history", async () => {
   const dismiss = vi.fn(async () => {});
   await renderTour(dismiss, true, true, 7);
   expect(host.textContent).toContain("existing and future conversations");
@@ -157,16 +157,14 @@ it("moves from Add Anchor to individual membership and then points to Recall act
   expect(button("Skip tour")).toBeUndefined();
   expect(button("Back")).toBeDefined();
   await click("Next");
-  expect(host.textContent).toContain(
-    "Click here to access the recall metrics page."
-  );
+  expect(host.textContent).toContain("Open the highlighted panel to continue.");
   expect(button("Next")).toBeUndefined();
   expect(dismiss).not.toHaveBeenCalled();
 });
 
 it("uses corner cards for the recall walkthrough and shows Finish on the final step", async () => {
   const dismiss = vi.fn(async () => {});
-  await renderTour(dismiss, false, false, 10);
+  await renderTour(dismiss, false, false, 12);
   const corner = () => host.querySelector(".v1-home-tour-corner");
   expect(corner()?.textContent).toContain("Review recall requests");
   expect(corner()?.textContent).toContain(

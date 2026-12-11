@@ -54,10 +54,11 @@ describe("Pi transcript watcher", () => {
     { checkout: "non-git", futureOnly: false },
     { checkout: "unavailable", futureOnly: false },
     { checkout: "root", futureOnly: true },
+    { checkout: "root", futureOnly: false, newOnly: true },
     { checkout: "root", futureOnly: false, pendingFork: true }
   ])(
     "preserves shared assignments and durable replay (%j)",
-    async ({ checkout, futureOnly, pendingFork }) => {
+    async ({ checkout, futureOnly, pendingFork, newOnly }) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-watch-"));
       temporaryDirectories.push(root);
       const sessions = path.join(root, "sessions");
@@ -262,14 +263,18 @@ describe("Pi transcript watcher", () => {
         PI_CODING_AGENT_DIR: path.join(root, "pi"),
         PI_CODING_AGENT_SESSION_DIR: sessions,
         MEMORY_PI_TRANSCRIPT_MAX_BYTES_PER_BATCH: "1024",
-        KOED_HEADLESS_FUTURE_CAPTURE_ONLY: futureOnly ? "1" : "0"
+        KOED_HEADLESS_FUTURE_CAPTURE_ONLY: futureOnly ? "1" : "0",
+        MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: newOnly ? "none" : "all"
       };
       const state = {
         version: 1 as const,
         activatedAt: "1970-01-01T00:00:00.000Z",
-        baselines: futureOnly
-          ? { [fs.realpathSync(transcriptPath)]: Buffer.byteLength(preconsent) }
-          : {}
+        baselines:
+          futureOnly || newOnly
+            ? {
+                [fs.realpathSync(transcriptPath)]: Buffer.byteLength(preconsent)
+              }
+            : {}
       };
       const signal = { sourceSessionId, transcriptPath, cwd };
       const paths = resolveKoedServerPaths(env);
@@ -399,10 +404,14 @@ describe("Pi transcript watcher", () => {
         firstBoundary
       );
       expect(createdExternalItemIds).toEqual([
-        ...(futureOnly ? [] : [`${sourceSessionId}:0`]),
+        ...(futureOnly || newOnly ? [] : [`${sourceSessionId}:0`]),
         "user-1:0"
       ]);
 
+      if (newOnly)
+        expect(Buffer.concat(uploaded).toString()).not.toContain(
+          '"type":"session"'
+        );
       const firstArtifact = structuredClone(artifact);
       if (checkout === "root") {
         await processPiTranscriptSignal(client, state, signal, env);
@@ -418,7 +427,7 @@ describe("Pi transcript watcher", () => {
         expect(artifact).toEqual(firstArtifact);
         expect(registrations).toHaveLength(2);
         expect(createdExternalItemIds).toEqual([
-          ...(futureOnly ? [] : [`${sourceSessionId}:0`]),
+          ...(futureOnly || newOnly ? [] : [`${sourceSessionId}:0`]),
           "user-1:0"
         ]);
       }
@@ -455,7 +464,7 @@ describe("Pi transcript watcher", () => {
       )
         await processPiTranscriptSignal(client, state, signal, env);
       expect(createdExternalItemIds).toEqual([
-        ...(futureOnly ? [] : [`${sourceSessionId}:0`]),
+        ...(futureOnly || newOnly ? [] : [`${sourceSessionId}:0`]),
         "user-1:0",
         "user-after-pause:0"
       ]);
@@ -501,7 +510,7 @@ describe("Pi transcript watcher", () => {
       )
         await processPiTranscriptSignal(client, restartedState, signal, env);
       expect(createdExternalItemIds).toEqual([
-        ...(futureOnly ? [] : [`${sourceSessionId}:0`]),
+        ...(futureOnly || newOnly ? [] : [`${sourceSessionId}:0`]),
         "user-1:0",
         "user-after-pause:0",
         ...Array.from({ length: 8 }, (_, index) => `assistant-${index + 1}:0`)

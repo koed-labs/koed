@@ -23,6 +23,7 @@ import path from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  createCodexHistoricalProviderAdapter,
   selectCodexConversationFamilies,
   type CodexHistoricalCandidate
 } from "../src/codex-historical-ingestion.js";
@@ -32,7 +33,9 @@ import {
   journalCodexHistoricalPrefix
 } from "../src/codex-transcript-journal.js";
 
-import { MemoryApiError } from "../src/index.js";
+import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
+import { startHistoricalIngestionCoordinator } from "../src/historical-ingestion-coordinator.js";
+import { summarizeHistoricalIngestionState } from "@koed-labs/shared";
 import {
   completeTranscriptBoundary,
   discoverCodexTranscripts,
@@ -143,6 +146,7 @@ interface Artifact {
   sessionId: string;
   externalSessionId: string;
   sourceFingerprint: string;
+  sourceComponentId?: string;
   journalStartOffset: number;
   journalStartLine: number;
   liveStartOffset: number;
@@ -197,6 +201,11 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
 
   async ensureConversationSourceArtifact(input: Record<string, unknown>) {
     const externalSessionId = String(input.externalSessionId);
+    const sourceComponentId = String(input.sourceComponentId ?? "main");
+    const key =
+      sourceComponentId === "main"
+        ? externalSessionId
+        : `${externalSessionId}:${sourceComponentId}`;
     const sourceSession = input.sourceSession as Record<string, unknown>;
     this.sourceSessions.push(sourceSession);
     this.policyRequests.push({
@@ -210,7 +219,7 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
     ) {
       throw new Error("capture_policy_blocked");
     }
-    const existing = this.artifacts.get(externalSessionId);
+    const existing = this.artifacts.get(key);
     if (existing) {
       existing.currentSourceLength = Math.max(
         existing.currentSourceLength,
@@ -228,6 +237,7 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
       id: `artifact-${this.artifacts.size + 1}`,
       sessionId: `22222222-2222-4222-8222-${externalSessionId.padEnd(12, "0").slice(-12)}`,
       externalSessionId,
+      sourceComponentId,
       sourceFingerprint: String(input.sourceFingerprint),
       journalStartOffset: Number(input.journalStartOffset),
       journalStartLine: Number(input.journalStartLine),
@@ -241,13 +251,20 @@ class FakeWatcherClient implements CodexTranscriptWatcherClient {
           ? input.sourceModifiedAt
           : null
     };
-    this.artifacts.set(externalSessionId, artifact);
+    this.artifacts.set(key, artifact);
     this.segments.set(artifact.id, []);
     return { artifact };
   }
 
-  async lookupConversationSourceArtifact(input: { externalSessionId: string }) {
-    const artifact = this.artifacts.get(input.externalSessionId);
+  async lookupConversationSourceArtifact(input: {
+    externalSessionId: string;
+    sourceComponentId?: string;
+  }) {
+    const key =
+      !input.sourceComponentId || input.sourceComponentId === "main"
+        ? input.externalSessionId
+        : `${input.externalSessionId}:${input.sourceComponentId}`;
+    const artifact = this.artifacts.get(key);
     if (!artifact) throw new MemoryApiError("not found", { status: 404 });
     return { artifact };
   }
@@ -830,6 +847,89 @@ describe("Codex Transcript Watcher source journal", () => {
         redactedSourceLabel: path.basename(compressed)
       })
     );
+  });
+
+  it("recovers the history of a live-only Conversation after depth expansion", async () => {
+    const root = temporaryDirectory();
+    const file = transcriptPath(root);
+    const id = "expanded-depth";
+    const historicTime = "2025-01-01T00:00:00.000Z";
+    const history = line(sessionRecord(id, "/fixture/project", historicTime));
+    writeFileSync(file, history);
+    const client = Object.assign(new FakeWatcherClient(), {
+      effectiveCapturePolicy: async () => ({
+        policy: { captureState: "enabled", visibility: "personal" }
+      }),
+      historicalImportAdmission: async () => ({ admitted: true }),
+      lookupHistoricalImportSource: async () => {
+        throw new MemoryApiError("not found", { status: 404 });
+      },
+      createHistoricalImportSource: vi.fn(async () => ({
+        source: { id: "history-source" }
+      }))
+    });
+    const offered = new Map<string, CodexHistoricalCandidate>();
+    const observer: CodexHistoricalCandidateObserver = {
+      offerCandidates(candidates) {
+        for (const entry of candidates)
+          offered.set(entry.sourceSessionId, entry);
+      },
+      selectionFor: () => undefined
+    };
+    const config = watcherConfig(root);
+    const initial = trackedWatcher(client, config, observer);
+    await initial.scanNow();
+    await waitFor(() => offered.has(id));
+    appendFileSync(
+      file,
+      line({
+        ...userRecord("live update"),
+        timestamp: new Date().toISOString()
+      })
+    );
+    await initial.scanNow();
+    await waitFor(() => client.artifacts.has(id));
+    await initial.stop();
+    offered.clear();
+
+    const restarted = trackedWatcher(client, config, observer);
+    await restarted.scanNow();
+    await waitFor(() => offered.has(id));
+    const entry = offered.get(id)!;
+    expect(entry).toMatchObject({
+      latestActivityAt: historicTime,
+      frontierOffset: Buffer.byteLength(history)
+    });
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: client as unknown as MemoryApiClient
+    });
+    const [selection] = adapter.selectCandidates([entry], new Date());
+    const primary = client.artifacts.get(id)!;
+    const savedLiveItems = client.itemBatches.flat().length;
+    const savedLiveCursor = primary.providerCursorOffset;
+    const first = await adapter.processNextBatch({
+      candidate: entry,
+      selection: selection!,
+      runId: "test-run"
+    });
+    const recovered = client.artifacts.get(`${id}:history`)!;
+    expect(first).toMatchObject({
+      state: "progress",
+      selection: { artifactId: recovered.id }
+    });
+    expect(recovered).toMatchObject({
+      sessionId: primary.sessionId,
+      journalStartOffset: 0,
+      liveStartOffset: Buffer.byteLength(history),
+      providerCursorOffset: Buffer.byteLength(history)
+    });
+    expect(client.createHistoricalImportSource).toHaveBeenCalledWith(
+      expect.objectContaining({ artifactId: recovered.id })
+    );
+    expect(client.artifacts.get(id)?.id).toBe(primary.id);
+    expect(primary.journalStartOffset).toBe(Buffer.byteLength(history));
+    expect(primary.providerCursorOffset).toBe(savedLiveCursor);
+    expect(client.itemBatches.flat()).toHaveLength(savedLiveItems);
   });
 
   it.each(["parent", "subagent"])(
@@ -2902,6 +3002,102 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
+  it("offers an incomplete history inventory when the saved frontier lookup fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const stateDir = path.join(config.koedHome, "state");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      path.join(stateDir, "codex-transcript-watcher.json"),
+      JSON.stringify({ version: 5, activatedAt: "2026-01-02T00:00:00.000Z" })
+    );
+    const sourceSessionId = "capture-retry";
+    const earlier =
+      line(
+        sessionRecord(
+          sourceSessionId,
+          "/tmp/project",
+          "2026-01-01T00:00:00.000Z"
+        )
+      ) + line(userRecord("Earlier request"));
+    writeFileSync(transcriptPath(root), earlier);
+    const client = new FakeWatcherClient();
+    await client.ensureConversationSourceArtifact({
+      externalSessionId: sourceSessionId,
+      sourceSession: { cwd: "/tmp/project" },
+      sourceFingerprint: "fixture",
+      liveStartOffset: Buffer.byteLength(earlier),
+      liveStartLine: 2,
+      journalStartOffset: Buffer.byteLength(earlier),
+      journalStartLine: 2,
+      currentSourceLength: Buffer.byteLength(earlier)
+    });
+    client.captureState = "disabled";
+    vi.spyOn(client, "lookupConversationSourceArtifact").mockRejectedValueOnce(
+      new MemoryApiError("temporary API failure", { status: 503 })
+    );
+    const offerCandidates =
+      vi.fn<CodexHistoricalCandidateObserver["offerCandidates"]>();
+    const watcher = trackedWatcher(client, config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenLastCalledWith([], false, []);
+    await watcher.scanNow();
+    expect(offerCandidates).toHaveBeenLastCalledWith(
+      [
+        expect.objectContaining({
+          sourceSessionId,
+          frontierOffset: Buffer.byteLength(earlier)
+        })
+      ],
+      true,
+      []
+    );
+  });
+
+  it("retries the historical sweep after one eligible thread's metadata lookup fails", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const client = new FakeWatcherClient();
+    const id = "metadata-retry";
+    const file = transcriptPath(root);
+    const record = sessionRecord(
+      id,
+      "/tmp/project",
+      "2026-01-01T00:00:00.000Z"
+    );
+    writeFileSync(
+      file,
+      line({
+        ...record,
+        ordinal: 0,
+        payload: { ...record.payload, history_mode: "paginated" }
+      }) + line({ ...userRecord("Earlier request"), ordinal: 1 })
+    );
+    const reader: CodexHistoryMetadataReader = {
+      readThread: vi
+        .fn<CodexHistoryMetadataReader["readThread"]>()
+        .mockRejectedValueOnce(new Error("codex_history_thread_unavailable"))
+        .mockResolvedValue({ id, path: file, raw: { id, turns: [] } }),
+      close: vi.fn().mockResolvedValue(undefined)
+    };
+    const observer = {
+      offerCandidates: vi.fn(),
+      selectionFor: () => undefined
+    };
+    const watcher = trackedWatcher(client, config, observer, reader);
+    await watcher.scanNow();
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith([], true, [id]);
+    await watcher.scanNow();
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ sourceSessionId: id })],
+      true,
+      []
+    );
+  });
+
   it("keeps capture pending and bounds metadata retries when app-server is unavailable", async () => {
     const root = temporaryDirectory();
     const readThread = vi
@@ -2912,10 +3108,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       close: vi.fn().mockResolvedValue(undefined)
     };
     const client = new FakeWatcherClient();
+    const observer = {
+      offerCandidates: vi.fn(),
+      selectionFor: () => undefined
+    };
     const watcher = trackedWatcher(
       client,
       watcherConfig(root),
-      undefined,
+      observer,
       reader
     );
     await watcher.scanNow();
@@ -2937,6 +3137,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       "codex_history_metadata_unavailable"
     );
     expect(readThread).toHaveBeenCalledTimes(1);
+    expect(observer.offerCandidates).toHaveBeenLastCalledWith([], false, []);
   });
 
   it.each([
@@ -2995,6 +3196,220 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       ).toHaveLength(failure === "codex_history_response_oversized" ? 1 : 2);
     }
   );
+
+  it("imports healthy Codex history and retries unreadable threads against the saved cutoff", async () => {
+    const root = temporaryDirectory();
+    const anchor = "2026-01-15T00:00:00.000Z";
+    const cutoff = "2026-01-01T00:00:00.000Z";
+    const paths = new Map<string, string>();
+    for (const [id, timestamp] of [
+      ["healthy", "2026-01-14T00:00:00.000Z"],
+      ["at-cutoff", cutoff],
+      ["too-old", "2025-12-31T23:59:59.999Z"]
+    ] as const) {
+      const file = transcriptPath(root, `rollout-${id}.jsonl`);
+      const header = sessionRecord(id, root, timestamp);
+      writeFileSync(
+        file,
+        line({
+          ...header,
+          ordinal: 0,
+          payload: { ...header.payload, history_mode: "paginated" }
+        }) + line({ ...userRecord(id), timestamp, ordinal: 1 })
+      );
+      paths.set(id, file);
+    }
+    const sources = new Map<
+      string,
+      {
+        id: string;
+        state: string;
+        sourceSessionId: string;
+        historicalCursorOffset: number;
+        historicalCursorLine: number;
+      }
+    >();
+    const imported: Array<{
+      conversation: string;
+      rangeStart: number;
+      rangeEnd: number;
+    }> = [];
+    let runs = 0;
+    const watcherClient = new FakeWatcherClient();
+    const client = Object.assign(watcherClient, {
+      async effectiveCapturePolicy() {
+        return { policy: { visibility: "personal", captureState: "enabled" } };
+      },
+      async historicalImportAdmission() {
+        return { admitted: true };
+      },
+      async createHistoricalImportRun() {
+        return { run: { id: `run-${++runs}` } };
+      },
+      async transitionHistoricalImportRun() {},
+      async lookupHistoricalImportSource(id: string) {
+        const source = sources.get(id);
+        if (!source) throw new MemoryApiError("not found", { status: 404 });
+        return { source };
+      },
+      async createHistoricalImportSource(input: {
+        runId: string;
+        artifactId: string;
+      }) {
+        const artifact = [...watcherClient.artifacts.values()].find(
+          ({ id }) => id === input.artifactId
+        )!;
+        expect(sources.has(input.artifactId)).toBe(false);
+        const source = {
+          ...input,
+          id: artifact.id,
+          state: "discovered",
+          sessionId: artifact.sessionId,
+          sourceSessionId: artifact.externalSessionId,
+          sourceFingerprint: artifact.sourceFingerprint,
+          historicalCursorOffset: 0,
+          historicalCursorLine: 0,
+          registrationFrontierOffset: artifact.liveStartOffset
+        };
+        sources.set(source.id, source);
+        return { source };
+      },
+      async transitionHistoricalImportSource(
+        id: string,
+        input: { expectedState: string; state: string }
+      ) {
+        const source = sources.get(id)!;
+        expect(source.state).toBe(input.expectedState);
+        source.state = input.state;
+        return { source };
+      },
+      async ingestHistoricalImportBatch(
+        id: string,
+        input: {
+          expectedSourceOffset: number;
+          sourceOffset: number;
+          sourceLine?: number;
+        }
+      ) {
+        const source = sources.get(id)!;
+        expect(source.historicalCursorOffset).toBe(input.expectedSourceOffset);
+        imported.push({
+          conversation: source.sourceSessionId,
+          rangeStart: input.expectedSourceOffset,
+          rangeEnd: input.sourceOffset
+        });
+        source.historicalCursorOffset = input.sourceOffset;
+        source.historicalCursorLine = input.sourceLine ?? 0;
+      }
+    });
+    let metadataAvailable = false;
+    const readThread = vi.fn(async (id: string) => {
+      if (id !== "healthy" && !metadataAvailable)
+        throw new Error("codex_history_response_oversized");
+      return { id, path: paths.get(id)!, raw: { id, turns: [] } };
+    });
+    const config = watcherConfig(root, { pollMs: 25, debounceMs: 5 });
+    const start = () => {
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter: createCodexHistoricalProviderAdapter({
+          client: client as unknown as MemoryApiClient
+        }),
+        koedHome: config.koedHome,
+        config: { lookbackDays: 14, windowDays: 7 },
+        retryMs: 5
+      });
+      const watcher = trackedWatcher(client, config, coordinator, {
+        readThread,
+        close: async () => {}
+      });
+      return { coordinator, watcher };
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(anchor);
+    let handles = start();
+    try {
+      await handles.watcher.scanNow();
+      await vi.waitFor(() =>
+        expect(handles.coordinator.snapshot().runCompleted).toBe(true)
+      );
+      let state = handles.coordinator.snapshot();
+      expect(state.selections.map(({ candidateId }) => candidateId)).toEqual([
+        "healthy"
+      ]);
+      expect(
+        summarizeHistoricalIngestionState(state, Date.now())
+      ).toMatchObject({
+        completed: 1,
+        unresolved: 2,
+        lifecycle: "waiting",
+        waitReason: "source_discovery"
+      });
+      const healthyBatches = [...imported];
+      expect(healthyBatches).toHaveLength(1);
+      expect(healthyBatches[0]).toMatchObject({
+        conversation: "healthy",
+        rangeStart: 0
+      });
+
+      await handles.watcher.stop();
+      await handles.coordinator.stop();
+      const cutoffFrontier = statSync(paths.get("at-cutoff")!).size;
+      for (const id of ["at-cutoff", "too-old"]) {
+        appendFileSync(
+          paths.get(id)!,
+          line({
+            ...userRecord("Live activity after the historical anchor"),
+            timestamp: "2026-01-15T12:00:00.000Z",
+            ordinal: 2
+          })
+        );
+      }
+      vi.setSystemTime("2026-01-16T00:00:00.000Z");
+      handles = start();
+      await handles.watcher.scanNow();
+      expect(
+        handles.coordinator.snapshot().unresolvedCandidateIds
+      ).toHaveLength(2);
+      expect(
+        readThread.mock.calls.filter(([id]) => id === "at-cutoff")
+      ).toHaveLength(2);
+      expect(imported).toEqual(healthyBatches);
+
+      metadataAvailable = true;
+      vi.setSystemTime("2026-01-16T00:00:10.000Z");
+      await vi.waitFor(() =>
+        expect(handles.coordinator.snapshot()).toMatchObject({
+          runCompleted: true,
+          history: { anchorAt: anchor, lookbackDays: 14 },
+          selections: [
+            { candidateId: "healthy", terminalState: "completed" },
+            {
+              candidateId: "at-cutoff",
+              latestActivityAt: cutoff,
+              terminalState: "completed"
+            }
+          ]
+        })
+      );
+      state = handles.coordinator.snapshot();
+      expect(state.unresolvedCandidateIds).toBeUndefined();
+      expect(imported).toEqual([
+        ...healthyBatches,
+        {
+          conversation: "at-cutoff",
+          rangeStart: 0,
+          rangeEnd: cutoffFrontier
+        }
+      ]);
+      expect(
+        summarizeHistoricalIngestionState(state, Date.now())
+      ).toMatchObject({ completed: 2, lifecycle: "completed" });
+    } finally {
+      await handles.watcher.stop();
+      await handles.coordinator.stop();
+      vi.useRealTimers();
+    }
+  });
 
   it("does not capture a directory symlink pointing outside the configured source root", async () => {
     const root = temporaryDirectory();

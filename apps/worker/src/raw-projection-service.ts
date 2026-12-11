@@ -78,6 +78,7 @@ export interface RawProjectionServiceConfig {
   recoverProjectedMemoryEventProcessing(): Promise<number>;
   historicalImport: HistoricalImportBatchConfig;
   logger: Logger;
+  logPassTimings?: boolean;
   repository: MemorySourceRepository;
   wakePool?: { connect(): Promise<ProjectionWakeClient> };
 }
@@ -123,7 +124,8 @@ const projectActors = async (
   config: RawProjectionServiceConfig,
   workClass: "live_capture_projection" | "historical_import_backfill",
   input: { limit: number; maxBytes?: number; maxRuntimeMs?: number },
-  actorLimit: number
+  actorLimit: number,
+  pendingProgress: Set<string>
 ): Promise<ProjectionReport> => {
   const report = emptyProjectionReport();
   const actors = await config.repository.listConversationProjectionActors({
@@ -133,8 +135,9 @@ const projectActors = async (
   for (const actor of actors) {
     const result = await config.repository.projectPendingConversationItems(
       actor,
-      { ...input, workClass }
+      { ...input, workClass, includeProgressedSessionIds: true }
     );
+    for (const id of result.progressedSessionIds ?? []) pendingProgress.add(id);
     await config.enqueueProjectedMemoryEventProcessing(
       actor,
       result.memoryEventScopes
@@ -196,16 +199,12 @@ const logHistoricalDecision = (
   );
 };
 
-const reconcileTerminalHistoricalLcmJobs = async (
-  config: RawProjectionServiceConfig
+const enqueueHistoricalFinalizations = async (
+  config: RawProjectionServiceConfig,
+  sources: Awaited<
+    ReturnType<MemorySourceRepository["reconcileHistoricalImportProgress"]>
+  >["finalizations"]
 ): Promise<void> => {
-  if (
-    !("listHistoricalImportSourcesNeedingLcmFinalization" in config.repository)
-  ) {
-    return;
-  }
-  const sources =
-    await config.repository.listHistoricalImportSourcesNeedingLcmFinalization();
   await Promise.all(
     sources.map((source) =>
       config.enqueueLcmCompaction(
@@ -308,7 +307,8 @@ const runHistoricalBatch = async (
   config: RawProjectionServiceConfig,
   decision: HistoricalAdmissionDecision,
   start: () => void,
-  finish: () => void
+  finish: () => void,
+  pendingProgress: Set<string>
 ): Promise<HistoricalBatchResult> => {
   if (!decision.admitted) {
     return { decision, report: emptyProjectionReport() };
@@ -330,7 +330,8 @@ const runHistoricalBatch = async (
         maxBytes: config.historicalImport.maxBytes,
         maxRuntimeMs: config.historicalImport.maxRuntimeMs
       },
-      config.historicalImport.maxConcurrency
+      config.historicalImport.maxConcurrency,
+      pendingProgress
     );
     return { decision, report };
   } finally {
@@ -387,6 +388,7 @@ export const createRawProjectionService = (
   let currentRun: Promise<void> | null = null;
   let activeHistoricalBatches = 0;
   let processingRequested = false;
+  let recoveryOnlyRequested = false;
   let runAgain = false;
   let stopped = false;
   let wakeClient: ProjectionWakeClient | null = null;
@@ -400,38 +402,117 @@ export const createRawProjectionService = (
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let recoveryAttempt = 0;
 
-  const runOnce = async () => {
+  const historySessions = new Set<string>();
+  let historicalRecoveryCursor: string | null = null;
+  let nextHistoricalRecoveryAt = 0;
+  let lastDownstreamRecoveryAt: number | undefined;
+  let historicalRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const reconcileHistoricalProgress = async () => {
+    const sessionIds = [...historySessions].slice(0, 32);
+    for (const session of sessionIds) historySessions.delete(session);
+    const recover = Date.now() >= nextHistoricalRecoveryAt;
     try {
-      const live = await projectActors(
-        config,
-        "live_capture_projection",
-        { limit: config.batchLimit },
-        config.actorLimit
+      const progress =
+        await config.repository.reconcileHistoricalImportProgress({
+          sessionIds,
+          recoveryAfterSourceId: recover ? historicalRecoveryCursor : undefined
+        });
+      await enqueueHistoricalFinalizations(config, progress.finalizations);
+      if (recover) {
+        historicalRecoveryCursor = progress.nextRecoverySourceId;
+        nextHistoricalRecoveryAt =
+          Date.now() + (historicalRecoveryCursor ? 5_000 : 30_000);
+      }
+      return progress;
+    } catch (error) {
+      for (const session of sessionIds) historySessions.add(session);
+      throw error;
+    }
+  };
+
+  let lastPassFinishedAt: number | undefined;
+
+  const runOnce = async (recoveryOnly = false) => {
+    const startedAt = config.logPassTimings ? performance.now() : undefined;
+    const stages: Record<string, number> = {};
+    const timed = <T>(name: string, work: () => Promise<T>): Promise<T> => {
+      if (startedAt === undefined) return work();
+      const start = performance.now();
+      return Promise.resolve()
+        .then(work)
+        .finally(() => {
+          stages[name] = Math.round(performance.now() - start);
+        });
+    };
+    let outcome: "completed" | "failed" = "failed";
+    let live: ProjectionReport | undefined;
+    let historical: HistoricalBatchResult | undefined;
+    try {
+      live = await timed("liveProjection", () =>
+        projectActors(
+          config,
+          "live_capture_projection",
+          { limit: config.batchLimit },
+          config.actorLimit,
+          historySessions
+        )
       );
-      await config.recoverProjectedMemoryEventProcessing();
-      const backlog =
-        await config.repository.getConversationProjectionBacklog();
-      const health = await config.getHistoricalAdmissionHealth();
+      await timed("projectedEventRecovery", () =>
+        config.recoverProjectedMemoryEventProcessing()
+      );
+      const backlog = await timed("backlog", () =>
+        config.repository.getConversationProjectionBacklog()
+      );
+      const health = await timed("admissionHealth", () =>
+        config.getHistoricalAdmissionHealth()
+      );
       const decision = decideHistoricalAdmission(
         { ...backlog, ...health, activeHistoricalBatches },
         config.historicalImport
       );
-      const historical = await runHistoricalBatch(
-        config,
-        decision,
-        () => {
-          activeHistoricalBatches += 1;
-        },
-        () => {
-          activeHistoricalBatches -= 1;
-        }
+      historical = await timed("historicalProjection", () =>
+        runHistoricalBatch(
+          config,
+          decision,
+          () => {
+            activeHistoricalBatches += 1;
+          },
+          () => {
+            activeHistoricalBatches -= 1;
+          },
+          historySessions
+        )
       );
-      const rebuild = await processRebuildActors(config);
-      const embeddingAdmissionFailed = await reconcileEmbeddingJobs(config);
-      await reconcileTerminalHistoricalLcmJobs(config);
-      const historicalCompletion =
-        await config.repository.reconcileHistoricalImportCompletion();
-      const lcmAdmissionFailed = await reconcileLcmCompactionJobs(config);
+      const rebuild = await timed("semanticRebuild", () =>
+        processRebuildActors(config)
+      );
+      // The outbox above dispatches newly projected events on every pass.
+      // Coalesce the broader recovery scans during active historical draining.
+      const now = Date.now();
+      const recoverDownstream =
+        live.projected > 0 ||
+        ((!recoveryOnly || backlog.historicalImportRows > 0) &&
+          (historical.report.projected === 0 ||
+            lastDownstreamRecoveryAt === undefined ||
+            now - lastDownstreamRecoveryAt >= 30_000));
+      const embeddingAdmissionFailed =
+        recoverDownstream &&
+        (await timed("embeddingReconciliation", () =>
+          reconcileEmbeddingJobs(config)
+        ));
+      const historicalCompletion = await timed("historicalCompletion", () =>
+        reconcileHistoricalProgress()
+      );
+      const lcmAdmissionFailed =
+        recoverDownstream &&
+        (await timed("lcmReconciliation", () =>
+          reconcileLcmCompactionJobs(config)
+        ));
+      if (recoverDownstream) {
+        lastDownstreamRecoveryAt =
+          embeddingAdmissionFailed || lcmAdmissionFailed ? undefined : now;
+      }
       logHistoricalDecision(
         config.logger,
         historical.decision,
@@ -440,10 +521,13 @@ export const createRawProjectionService = (
       );
       logProjectionReport(config.logger, live, historical.report);
       logRebuildReport(config.logger, rebuild);
-      const nextRebuildDueAt =
-        await config.repository.getNextSemanticMemoryRebuildDueAt();
+      const nextRebuildDueAt = await timed("nextRebuild", () =>
+        config.repository.getNextSemanticMemoryRebuildDueAt()
+      );
+      outcome = "completed";
       return {
         continueImmediately:
+          historySessions.size > 0 ||
           live.projected > 0 ||
           historical.report.projected > 0 ||
           historical.report.newlyWaitingForAgentSeal > 0 ||
@@ -472,6 +556,40 @@ export const createRawProjectionService = (
         "raw conversation projection catch-up failed"
       );
       throw error;
+    } finally {
+      if (startedAt !== undefined) {
+        const finishedAt = performance.now();
+        config.logger.info(
+          {
+            event: {
+              name: "worker.raw_projection.pass_timing",
+              category: "projection"
+            },
+            timing: {
+              elapsedMs: Math.round(finishedAt - startedAt),
+              idleMs:
+                lastPassFinishedAt === undefined
+                  ? null
+                  : Math.round(startedAt - lastPassFinishedAt),
+              stages,
+              outcome,
+              live: live && {
+                scanned: live.scanned,
+                projected: live.projected
+              },
+              historical: historical && {
+                scanned: historical.report.scanned,
+                projected: historical.report.projected,
+                waitReason: historical.decision.admitted
+                  ? null
+                  : historical.decision.reason
+              }
+            }
+          },
+          "raw Projection pass timing"
+        );
+        lastPassFinishedAt = finishedAt;
+      }
     }
   };
 
@@ -486,21 +604,27 @@ export const createRawProjectionService = (
     return currentRun;
   };
 
-  const requestProcessing = (): void => {
+  const requestProcessing = (recoveryOnly = false): void => {
     if (stopped) return;
     if (currentRun) {
       runAgain = true;
       return;
     }
-    if (processingRequested) return;
+    if (processingRequested) {
+      recoveryOnlyRequested &&= recoveryOnly;
+      return;
+    }
     processingRequested = true;
+    recoveryOnlyRequested = recoveryOnly;
     queueMicrotask(() => {
+      const recoveryPass = recoveryOnlyRequested;
       processingRequested = false;
+      recoveryOnlyRequested = false;
       if (stopped || currentRun) {
         if (currentRun) runAgain = true;
         return;
       }
-      currentRun = runOnce()
+      currentRun = runOnce(recoveryPass)
         .then((result) => {
           if (stopped) return;
           recoveryAttempt = 0;
@@ -539,6 +663,15 @@ export const createRawProjectionService = (
             }, 1_000);
             recoveryTimer.unref?.();
           }
+          if (historicalRecoveryTimer) clearTimeout(historicalRecoveryTimer);
+          historicalRecoveryTimer = setTimeout(
+            () => {
+              historicalRecoveryTimer = null;
+              requestProcessing(true);
+            },
+            Math.max(0, nextHistoricalRecoveryAt - Date.now())
+          );
+          historicalRecoveryTimer.unref?.();
           if (result.continueImmediately) runAgain = true;
         })
         .catch(() => {
@@ -576,21 +709,36 @@ export const createRawProjectionService = (
     if (stopped || wakeClient || !config.wakePool) return;
     try {
       const client = await config.wakePool.connect();
-      if (stopped) {
+      if (stopped || wakeClient) {
         client.release();
         return;
       }
       wakeClient = client;
-      await client.query("listen koed_projection_work");
-      wakeReconnectAttempt = 0;
-      client.on("notification", (message) => {
-        if (message.channel === "koed_projection_work") requestProcessing();
-      });
-      client.on("error", () => {
-        if (wakeClient === client) wakeClient = null;
+      const disconnect = () => {
+        if (wakeClient !== client) return;
+        wakeClient = null;
         client.removeAllListeners();
         client.release();
         scheduleWakeReconnect();
+      };
+      client.on("error", disconnect);
+      try {
+        await client.query("listen koed_projection_work");
+      } catch {
+        disconnect();
+        return;
+      }
+      if (wakeClient !== client) return;
+      wakeReconnectAttempt = 0;
+      nextHistoricalRecoveryAt = 0;
+      historicalRecoveryCursor = null;
+      client.on("notification", (message) => {
+        if (message.channel !== "koed_projection_work") return;
+        const session = message.payload?.match(
+          /^history-session:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
+        )?.[1];
+        if (session) historySessions.add(session);
+        requestProcessing();
       });
       requestProcessing();
     } catch {
@@ -602,6 +750,8 @@ export const createRawProjectionService = (
     run,
     start() {
       stopped = false;
+      nextHistoricalRecoveryAt = 0;
+      historicalRecoveryCursor = null;
       void connectWakeClient();
       requestProcessing();
     },
@@ -617,6 +767,8 @@ export const createRawProjectionService = (
       agentSealWake = null;
       if (recoveryTimer) clearTimeout(recoveryTimer);
       recoveryTimer = null;
+      if (historicalRecoveryTimer) clearTimeout(historicalRecoveryTimer);
+      historicalRecoveryTimer = null;
       if (wakeClient) {
         const client = wakeClient;
         wakeClient = null;

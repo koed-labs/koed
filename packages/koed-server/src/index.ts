@@ -267,6 +267,8 @@ export {
   acknowledgeRepositoryChange
 } from "./project-metadata.js";
 
+export * from "./runtime-settings-contract.js";
 export * from "./performance-contract.js";
+export * from "./history-management.js";
 export { performanceChoiceSchema } from "./performance-schema.js";
 export { createPerformanceManagement } from "./performance-management.js";

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
-import { antigravityRepairNotice } from "../../views/preferences/integration-consent.js";
 import {
   antigravityInstalledVersion,
   authenticationGuidance,
@@ -145,7 +144,6 @@ export function ClientSetup({
   }
   useEffect(() => {
     mounted.current = true;
-    heading.current?.focus();
     void scan();
     return () => {
       mounted.current = false;
@@ -160,7 +158,7 @@ export function ClientSetup({
     });
   }, [detected.length, scanned, hasFailure, scanError, onFeedback]);
   useEffect(() => {
-    if (phase === "results") heading.current?.focus();
+    heading.current?.focus();
   }, [phase]);
 
   async function connect(ids: ClientId[]) {
@@ -189,7 +187,7 @@ export function ClientSetup({
             command,
             command.startsWith("check_")
               ? undefined
-              : { operatorConsented: true }
+              : { operatorConsented: true, deferHistory: true }
           );
         const failure = operationError(result);
         if (failure) throw new Error(failure);
@@ -226,7 +224,7 @@ export function ClientSetup({
           ? successful.length
             ? "Some introductions need another try. You can continue with the rest."
             : "We couldn’t connect just yet. Connect at least one AI Client to continue."
-          : "Everyone’s connected. You’re ready to go."
+          : "Everyone’s connected. Next, choose how much history to import."
         : scanning
           ? "Kin’s finding your AI Clients. We’ll tick each one as it appears."
           : scanError
@@ -241,15 +239,15 @@ export function ClientSetup({
                 ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
-                ? selected.includes("antigravity") &&
-                  !clientReady("antigravity", status)
-                  ? "Choose which AI Clients to connect. New Antigravity connections import eligible earlier Conversations as Personal Memory."
-                  : "Found your familiar faces. Keep the ones you want to connect."
+                ? "Koed will save new conversations from the clients you connect. You can choose how much history to import next."
                 : "Choose at least one AI Client to continue.";
+  const chosen = selected.filter((id) => detected.some((c) => c.id === id));
   return (
     <div className="lp-client-panel">
       <h1 ref={heading} tabIndex={-1}>
-        Connect your AI Clients.
+        {phase === "choose"
+          ? "Choose your AI Clients."
+          : "Connect your AI Clients."}
       </h1>
       <p className="lp-client-intro">{intro}</p>
       {scanError && (
@@ -359,12 +357,6 @@ export function ClientSetup({
                   </span>
                 )}
               </label>
-              {client.id === "antigravity" &&
-                selected.includes(client.id) &&
-                (choosing || failed) &&
-                clientCommand(client.id, status) === "repair_antigravity" && (
-                  <p className="lp-client-details">{antigravityRepairNotice}</p>
-                )}
               {detail && (
                 <details className="lp-client-details" key={detail}>
                   <summary aria-label={`${label} connection details`}>
@@ -391,17 +383,11 @@ export function ClientSetup({
             <button
               type="button"
               className="lp-primary-button lp-connect-button"
-              disabled={
-                busy ||
-                !scanned ||
-                !!scanError ||
-                !selected.some((id) => detected.some((c) => c.id === id))
-              }
-              onClick={() =>
-                void connect(
-                  selected.filter((id) => detected.some((c) => c.id === id))
-                )
-              }
+              disabled={busy || !scanned || !!scanError || !chosen.length}
+              onClick={() => {
+                setResults({});
+                void connect(chosen);
+              }}
             >
               Connect <Arrow />
             </button>

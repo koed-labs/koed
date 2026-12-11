@@ -56,7 +56,7 @@ const antigravityPreferences = {
     title: "Allow Antigravity Historical Import?",
     label: "Allow import",
     description:
-      "Koed can read eligible earlier Antigravity Conversations from both supported installations as Personal Memory. This is separate from live Capture."
+      "Koed can import eligible Antigravity CLI and App conversations into Personal Memory. The range in Settings → History applies. Live capture stays on."
   },
   disable_antigravity_history: {
     title: "Withdraw Antigravity Historical Import access?",

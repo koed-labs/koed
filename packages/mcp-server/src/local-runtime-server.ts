@@ -1,3 +1,8 @@
+import {
+  newConversationsOnly,
+  readHistoricalWindowConfig
+} from "./historical-ingestion-windows.js";
+import { historicalImportEnabledByEnvironment } from "@koed-labs/shared/historical-ingestion-progress";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   discoverConnectedAntigravityInstallations,
@@ -38,6 +43,7 @@ import {
 } from "./codex-historical-ingestion.js";
 import {
   createHistoricalBatchScheduler,
+  historicalPassErrorCode,
   startHistoricalIngestionCoordinator,
   type HistoricalProviderAdapter
 } from "./historical-ingestion-coordinator.js";
@@ -47,6 +53,7 @@ import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
+import { settleExcludedHistoricalSources } from "./automatic-historical-provider.js";
 import { LocalRecallMemoryApiClient } from "./local-recall-client.js";
 import { PiKinLiveness, piKinSignalSchema } from "./pi-kin-liveness.js";
 import {
@@ -78,6 +85,7 @@ import {
 import {
   AI_CLIENT_CONNECTION_IDS,
   isAiClientConnected,
+  connectionForAiClient,
   readAiClientConnections,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
@@ -475,7 +483,10 @@ export const startDefaultLocalAiRuntimeServices = async (
     stop(): Promise<void>;
     refreshHistory?(): Promise<void>;
   };
-  const captures = new Map<AiClientConnectionId, CaptureHandle>();
+  const captures = new Map<
+    AiClientConnectionId,
+    CaptureHandle & { historyPending: boolean }
+  >();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
@@ -491,7 +502,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       ? await dependencies.watchKoedLocalWork(
           koedHome,
           "lcm-summary",
-          () => lcmSummaryService.nudge("share_bound_summary_requested"),
+          () => lcmSummaryService.nudge("local_summary_work_ready"),
           (error) => logger.warn({ err: error }, "local LCM work signal failed")
         )
       : null;
@@ -502,9 +513,8 @@ export const startDefaultLocalAiRuntimeServices = async (
       }
     );
     const historicalEnabled =
-      environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1" &&
-      environment.MEMORY_HISTORICAL_IMPORT_ENABLED?.trim().toLowerCase() !==
-        "false";
+      !newConversationsOnly(environment) &&
+      historicalImportEnabledByEnvironment(environment);
     const codexWatcherEnabled =
       environment.MEMORY_CODEX_TRANSCRIPT_WATCHER_ENABLED?.trim().toLowerCase() !==
       "false";
@@ -519,27 +529,43 @@ export const startDefaultLocalAiRuntimeServices = async (
     // so independently resumed AI Clients cannot produce historical batches
     // concurrently.
     const historicalBatchScheduler = createHistoricalBatchScheduler();
+    const historyConfig = historicalEnabled
+      ? readHistoricalWindowConfig(environment)
+      : undefined;
     const startHistory = <Candidate>(
       aiClient: AiClientConnectionId,
       adapter: HistoricalProviderAdapter<Candidate>,
-      options?: Pick<
-        Parameters<typeof startHistoricalIngestionCoordinator>[0],
-        "selectionScope" | "discoveryRetryMs"
-      >
-    ) =>
-      startHistoricalIngestionCoordinator({
-        adapter,
-        koedHome,
-        retryMs: 1_000,
-        batchScheduler: historicalBatchScheduler,
-        ...options,
-        onError: (code) =>
-          logger.warn(
-            { aiClient, code },
-            // A failed pass or a skipped Conversation.
-            "automatic historical ingestion reported a problem"
-          )
-      });
+      options?: { selectionScope: string; discoveryRetryMs: number }
+    ) => {
+      try {
+        return startHistoricalIngestionCoordinator({
+          adapter,
+          koedHome,
+          retryMs: 1_000,
+          config: historyConfig,
+          settleExcluded: (candidateIds) =>
+            settleExcludedHistoricalSources(
+              backgroundClient,
+              aiClient,
+              candidateIds
+            ),
+          ...options,
+          batchScheduler: historicalBatchScheduler,
+          onError: (code) =>
+            logger.warn(
+              { aiClient, code },
+              // A failed pass or a skipped Conversation.
+              "automatic historical ingestion reported a problem"
+            )
+        });
+      } catch (error) {
+        logger.warn(
+          { aiClient, code: historicalPassErrorCode(error) },
+          "historical ingestion could not resume"
+        );
+        return null;
+      }
+    };
     const watcherEnabled: Record<AiClientConnectionId, boolean> = {
       codex: codexWatcherEnabled,
       claude: claudeWatcherEnabled,
@@ -556,8 +582,14 @@ export const startDefaultLocalAiRuntimeServices = async (
         Boolean(dependencies.startAntigravityTranscriptWatcher)
     };
     const startCapture = async (
-      aiClient: AiClientConnectionId
+      aiClient: AiClientConnectionId,
+      historyPending: boolean
     ): Promise<CaptureHandle | null> => {
+      const importHistory = historicalEnabled && !historyPending;
+      // While waiting, use the live-only journal boundary for Claude and Pi.
+      const liveEnvironment = historyPending
+        ? { ...environment, MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "none" }
+        : environment;
       if (aiClient === "antigravity" || aiClient === "antigravity-app") {
         const surface = aiClient === "antigravity-app" ? "app" : "cli";
         let history:
@@ -581,7 +613,7 @@ export const startDefaultLocalAiRuntimeServices = async (
             surface
           );
           if (!registration) return null;
-          const createAdapter = historicalEnabled
+          const createAdapter = importHistory
             ? dependencies.createAntigravityHistoricalProviderAdapter
             : undefined;
           const refreshHistory = async () => {
@@ -607,6 +639,10 @@ export const startDefaultLocalAiRuntimeServices = async (
               }),
               { selectionScope: consentId, discoveryRetryMs: 20_000 }
             );
+            if (!handle) {
+              controller.abort();
+              return;
+            }
             history = {
               consentId,
               stop: async () => {
@@ -645,7 +681,7 @@ export const startDefaultLocalAiRuntimeServices = async (
         }
       }
       if (aiClient === "codex") {
-        const history = historicalEnabled
+        const history = importHistory
           ? startHistory(
               "codex",
               createCodexHistoricalProviderAdapter({
@@ -680,7 +716,7 @@ export const startDefaultLocalAiRuntimeServices = async (
           ? dependencies.createClaudeHistoricalProviderAdapter
           : dependencies.createPiHistoricalProviderAdapter;
       const history =
-        historicalEnabled && createAdapter
+        importHistory && createAdapter
           ? startHistory(
               aiClient,
               createAdapter({ client: backgroundClient, env: environment })
@@ -691,11 +727,11 @@ export const startDefaultLocalAiRuntimeServices = async (
           aiClient === "claude"
             ? dependencies.startClaudeTranscriptWatcher(
                 backgroundClient,
-                environment
+                liveEnvironment
               )
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
-                environment
+                liveEnvironment
               );
         return {
           stop: async () => {
@@ -764,11 +800,22 @@ export const startDefaultLocalAiRuntimeServices = async (
         const wanted =
           watcherEnabled[aiClient] &&
           isAiClientConnected(connections, aiClient);
-        const running = captures.get(aiClient);
+        // With a live-only range, confirmation changes no watcher behaviour.
+        const historyPending =
+          !newConversationsOnly(environment) &&
+          connectionForAiClient(connections, aiClient)?.historyPending === true;
+        let running = captures.get(aiClient);
+        // A confirmation can leave the range unchanged and the runtime running.
+        // Reattach only the affected watchers with their history coordinators.
+        if (wanted && running && running.historyPending !== historyPending) {
+          await running.stop();
+          captures.delete(aiClient);
+          running = undefined;
+        }
         if (wanted && !running) {
-          const capture = await startCapture(aiClient);
+          const capture = await startCapture(aiClient, historyPending);
           if (capture) {
-            captures.set(aiClient, capture);
+            captures.set(aiClient, { ...capture, historyPending });
             logger.info({ aiClient }, "AI Client capture started");
           }
         } else if (!wanted && running) {

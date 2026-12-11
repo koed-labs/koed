@@ -20,6 +20,7 @@ import {
   clientConnectionReasons,
   type savedMemoryModelProblems
 } from "../client-health.js";
+import { historyCounts } from "../history-counts.js";
 import { clients, type ClientId } from "../onboarding/model.js";
 
 export type HomeProblem = {
@@ -197,6 +198,7 @@ export type HomeIngestionClient = {
   lifecycle: HistoricalIngestionLifecycle;
   selected: number | null;
   completed: number;
+  partial?: number;
   skipped: number;
   lastErrorCode: string | null;
   lastProgressAt?: string | null;
@@ -211,10 +213,8 @@ export const HOME_STUCK_MS = 10 * 60 * 1_000;
 export type HomeIngestion = {
   // Running, waiting, or retrying; stale and unknown runs do not hold Home here.
   active: boolean;
-  // History is paused because new live conversations are captured first.
-  livePriority: boolean;
   clients: HomeIngestionClient[];
-  // Finished Conversations (completed or skipped) out of the selection; the
+  // Finished Conversations (complete, partial or skipped) out of the selection; the
   // total is null until every listed client knows its selection.
   finished: number;
   selected: number | null;
@@ -239,7 +239,10 @@ export function historySummariesPending(ingestion: HomeIngestion): boolean {
     !!indexing &&
     indexing.pendingSummaries > 0 &&
     indexing.indexed +
-      clients.reduce((total, client) => total + client.skipped, 0) ===
+      clients.reduce(
+        (total, client) => total + client.skipped + (client.partial ?? 0),
+        0
+      ) ===
       selected
   );
 }
@@ -276,13 +279,10 @@ export function homeIngestion(
     const activities = samples.flatMap(({ activity }) =>
       activity ? [activity] : []
     );
-    const indexing = combineIndexing(
-      samples.map((sample) =>
-        sample.selected === 0
-          ? { indexed: 0, pendingSummaries: 0 }
-          : sample.activity?.indexing
-      )
-    );
+    const { progress: counts, partial, skipped } = historyCounts(samples);
+    const indexing = counts
+      ? { indexed: counts.searchable, pendingSummaries: counts.pending }
+      : undefined;
     const activity =
       activities.length === samples.length
         ? activities.reduce(
@@ -306,10 +306,12 @@ export function homeIngestion(
               0
             ),
         completed: samples.reduce(
-          (total, sample) => total + sample.completed,
+          (total, sample) =>
+            total + (sample.outcomes?.fullyProcessed ?? sample.completed),
           0
         ),
-        skipped: samples.reduce((total, sample) => total + sample.skipped, 0),
+        ...(partial > 0 && { partial }),
+        skipped,
         lastErrorCode: progress.lastErrorCode,
         lastProgressAt:
           samples
@@ -333,19 +335,14 @@ export function homeIngestion(
       lifecycle === "waiting" ||
       lifecycle === "failed"
   );
-  // The same admission decision the importer receives before each batch.
-  const admission = status.embeddingState?.historicalAdmission;
   const indexing = combineIndexing(listed.map((client) => client.indexing));
   return {
     ...(indexing && { indexing }),
     active,
-    livePriority:
-      active &&
-      admission?.admitted === false &&
-      admission.reason === "live_projection_pressure",
     clients: listed,
     finished: listed.reduce(
-      (sum, client) => sum + client.completed + client.skipped,
+      (sum, client) =>
+        sum + client.completed + (client.partial ?? 0) + client.skipped,
       0
     ),
     selected: listed.every(({ selected }) => selected !== null)

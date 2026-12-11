@@ -23,6 +23,19 @@ describe("Codex subagent activity canonical admission", () => {
       }
     },
     {
+      sourceAdapterVersion: "codex-transcript-v2",
+      sourceTransport: "historical_import",
+      sourceRecordType: "event_msg",
+      sourceEventType: "item_completed",
+      rawJson: {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: { id: canonicalStableItemId, type: "SubAgentActivity" }
+        }
+      }
+    },
+    {
       sourceAdapterVersion: "codex-app-server-conversation-v1",
       sourceTransport: "app_server",
       sourceRecordType: "app_server_notification",

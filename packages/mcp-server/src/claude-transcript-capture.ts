@@ -1,3 +1,4 @@
+import { newConversationsOnly } from "./historical-ingestion-windows.js";
 import { resolveHistoricalCaptureRepositoryIdentity } from "./historical-repository-context.js";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 
@@ -117,6 +118,7 @@ export const processClaudeTranscriptSignal = async (
       componentRole: component.role,
       parentComponentId: component.parentComponentId,
       futureCaptureOnly: env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1",
+      startAtActivation: newConversationsOnly(env),
       artifact: artifactsByComponent.get(component.componentId) ?? null
     });
     if (!artifact.sessionId) {

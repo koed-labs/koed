@@ -87,13 +87,18 @@ current filesystem.
 
 ## Historical Import
 
-New local connections start Historical Import from your regular Antigravity
-profile. Koed imports eligible earlier CLI and App Conversations as Personal
-Memory. Live Capture also reads your regular profile.
-Koed checks for earlier records before it selects up to 50 recent Conversations.
-Conversations that started after connection do not use up those places.
-If Koed cannot read the first complete record, it reports the error and leaves
-the place open for another Conversation.
+New local connections allow Historical Import from your regular Antigravity
+profile by default. In Desktop setup, live Capture can start when you connect.
+Historical Import waits for you to confirm the range. The range you choose
+during setup or in **Settings → History** applies to both CLI and App. **New
+conversations only** skips earlier records. A wider range still requires permission
+to import Antigravity history.
+
+Koed imports eligible earlier Conversations as Personal Memory, newest first.
+It processes up to 50 Conversations per page and continues through the chosen
+range. On upgrade, Koed checks for Conversations missed by the old limit and
+keeps completed work. If it cannot read the first complete record, it reports
+the error and continues checking other Conversations.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.

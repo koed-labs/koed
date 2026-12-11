@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../services/desktop-commands.js";
 import { useDesktopStatus } from "../state/use-status.js";
 import { Arrow, ClientSetup } from "./onboarding/ClientSetup.js";
+import { HistoryStep } from "./onboarding/HistoryStep.js";
 import { MemoryModelStep } from "./onboarding/MemoryModelStep.js";
 import {
   HardwareStep,
@@ -110,9 +111,11 @@ export function V1Onboarding({
     !running && (!!setup.error || setup.snapshot?.state === "failed");
   // A restored draft cannot bypass current prerequisite inspection.
   const showingClients = screen === "clients" && state.ready && !setup.busy;
+  const showingHistory = screen === "history" && state.ready && !setup.busy;
   const showingMemory = screen === "memory-model" && state.ready && !setup.busy;
   const showingHardware = screen === "hardware" && !running;
-  const showingPanel = showingClients || showingMemory || showingHardware;
+  const showingPanel =
+    showingClients || showingHistory || showingMemory || showingHardware;
   const complete = screen === "complete" && state.ready;
   const welcome =
     !setupStarted &&
@@ -207,9 +210,11 @@ export function V1Onboarding({
               ? "Choose local processing"
               : showingMemory
                 ? "Choose a Memory Model"
-                : showingClients
-                  ? "Connect AI Clients"
-                  : "Setting up Koed"
+                : showingHistory
+                  ? "Choose conversation history"
+                  : showingClients
+                    ? "Connect AI Clients"
+                    : "Setting up Koed"
         }
       >
         <div className="lp-kin-area">
@@ -218,7 +223,7 @@ export function V1Onboarding({
               initialized={!!setup.snapshot}
               complete={complete || (!showingPanel && state.ready)}
               stage={
-                showingMemory
+                showingMemory || showingHistory
                   ? 1
                   : showingClients
                     ? feedback.scanned
@@ -239,13 +244,15 @@ export function V1Onboarding({
                   ? "How shall we remember things?"
                   : showingHardware
                     ? "Let’s make ourselves at home."
-                    : feedback.failed
-                      ? "A little hiccup. We can try again."
-                      : !feedback.scanned
-                        ? "Let’s make some introductions."
-                        : feedback.found
-                          ? "Looks like we’re in good company."
-                          : "A few new faces to meet."}
+                    : showingHistory
+                      ? "Where shall we start?"
+                      : feedback.failed
+                        ? "A little hiccup. We can try again."
+                        : !feedback.scanned
+                          ? "Let’s make some introductions."
+                          : feedback.found
+                            ? "Looks like we’re in good company."
+                            : "A few new faces to meet."}
               </p>
             </div>
           )}
@@ -277,6 +284,16 @@ export function V1Onboarding({
             onFinished={(connected) => {
               setCompleteError(null);
               setSelected(connected);
+              setScreen("history");
+            }}
+          />
+        ) : showingHistory ? (
+          <HistoryStep
+            disabled={!!busyCommand}
+            onBack={() => setScreen("clients")}
+            onContinue={() => {
+              statusStore.invalidate();
+              void statusStore.refresh();
               setScreen("memory-model");
             }}
           />
@@ -285,7 +302,7 @@ export function V1Onboarding({
             portalContainer={workspace}
             connected={selected}
             statusStore={statusStore}
-            onBack={() => setScreen("clients")}
+            onBack={() => setScreen("history")}
             onContinue={() => setScreen("complete")}
           />
         ) : welcome ? (

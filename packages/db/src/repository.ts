@@ -1,3 +1,4 @@
+import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
   hydrateConversationProjectionRow,
@@ -4670,28 +4671,16 @@ export const createMemorySourceRepository = (
       >(
         `
         with pending_items as (
+          -- Rank units with only their ordering and budget fields. Load the
+          -- payloads from the same statement snapshot after admission.
           select
-            'conversation_items'::text as projection_source_table,
-            ci.id, ci.owner_user_id, ci.visibility, ci.session_id,
-            ci.turn_id, ci.source_kind, ci.source_adapter_version,
-            ci.source_transport, ci.external_session_id, ci.external_thread_id,
-            ci.external_turn_id, ci.external_item_id, ci.source_record_type,
-            ci.source_event_type, ci.source_sequence,
-            ci.event_time, ci.raw_json, ci.raw_text, ci.logical_source_id,
-            ci.transport_chunk_index, ci.transport_chunk_count,
-            ci.transport_chunk_text, ci.transport_chunk_encoding,
-            ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
-            ci.projection_work_class, ci.metadata,
-            ci.canonical_source_priority, ci.projection_policy_revision,
-            ci.observed_at, ci.agent_seal_waiting_at,
-            coalesce(
-              s.project_override_id,
-              s.automatic_project_id,
-              s.metadata ->> 'projectId',
-              s.cwd
-            ) as session_project_id,
-            s.cwd as session_cwd,
-            s.metadata as session_metadata,
+            ci.id, ci.visibility, ci.session_id, ci.source_sequence,
+            ci.projection_work_class, ci.agent_seal_waiting_at,
+            case when $6::bigint is not null then
+              octet_length(ci.raw_json::text)
+              + octet_length(coalesce(ci.raw_text, ''))
+              + octet_length(coalesce(ci.transport_chunk_text, ''))
+            else 0 end as payload_bytes,
             coalesce(ci.session_id::text, ci.external_session_id, 'sessionless') as boundary_session,
             coalesce(ci.turn_id::text, ci.external_turn_id, 'turnless') as boundary_turn,
             coalesce(ci.external_thread_id, 'threadless') as boundary_thread,
@@ -4705,8 +4694,7 @@ export const createMemorySourceRepository = (
             ) as boundary_project,
             coalesce(ci.event_time, ci.observed_at) as boundary_order_at,
             ci.import_observed_at,
-            ${turnCompleteSignalSql("ci")} as is_turn_complete_signal,
-            ${turnCompleteSignalSql("ci")} as is_semantic_turn_complete_signal
+            ${turnCompleteSignalSql("ci")} as is_turn_complete_signal
           from conversation_items ci
           left join sessions s on s.id = ci.session_id
           where (
@@ -4848,11 +4836,7 @@ export const createMemorySourceRepository = (
             -- An earlier pass left every row waiting for an agent seal, and
             -- nothing has arrived since.
             bool_and(agent_seal_waiting_at is not null) as seal_parked,
-            sum(
-              octet_length(raw_json::text)
-              + octet_length(coalesce(raw_text, ''))
-              + octet_length(coalesce(transport_chunk_text, ''))
-            ) as byte_count
+            sum(payload_bytes) as byte_count
           from unit_items
           group by
             boundary_session,
@@ -4922,19 +4906,26 @@ export const createMemorySourceRepository = (
             )
         )
         select
-          pi.projection_source_table,
-          pi.id, pi.owner_user_id, pi.visibility, pi.session_id,
-          pi.turn_id, pi.source_kind, pi.source_adapter_version,
-          pi.source_transport, pi.external_session_id, pi.external_thread_id,
-          pi.external_turn_id, pi.external_item_id, pi.source_record_type,
-          pi.source_event_type, pi.source_sequence,
-          pi.event_time, pi.raw_json, pi.raw_text, pi.logical_source_id,
-          pi.transport_chunk_index, pi.transport_chunk_count,
-          pi.transport_chunk_text, pi.transport_chunk_encoding,
-          pi.source_hash, pi.idempotency_key, pi.canonical_item_key,
-          pi.projection_work_class, pi.metadata, pi.observed_at,
-          pi.canonical_source_priority, pi.projection_policy_revision,
-          pi.session_project_id, pi.session_cwd, pi.session_metadata,
+          'conversation_items'::text as projection_source_table,
+          ci.id, ci.owner_user_id, ci.visibility, ci.session_id,
+          ci.turn_id, ci.source_kind, ci.source_adapter_version,
+          ci.source_transport, ci.external_session_id, ci.external_thread_id,
+          ci.external_turn_id, ci.external_item_id, ci.source_record_type,
+          ci.source_event_type, ci.source_sequence,
+          ci.event_time, ci.raw_json, ci.raw_text, ci.logical_source_id,
+          ci.transport_chunk_index, ci.transport_chunk_count,
+          ci.transport_chunk_text, ci.transport_chunk_encoding,
+          ci.source_hash, ci.idempotency_key, ci.canonical_item_key,
+          ci.projection_work_class, ci.metadata, ci.observed_at,
+          ci.canonical_source_priority, ci.projection_policy_revision,
+          coalesce(
+            s.project_override_id,
+            s.automatic_project_id,
+            s.metadata ->> 'projectId',
+            s.cwd
+          ) as session_project_id,
+          s.cwd as session_cwd,
+          s.metadata as session_metadata,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -4946,14 +4937,16 @@ export const createMemorySourceRepository = (
           and au.boundary_thread = pi.boundary_thread
           and au.boundary_project = pi.boundary_project
           and au.projection_work_class = pi.projection_work_class
-        where pi.transport_chunk_count = 1
-          or pi.transport_chunk_index = 0
+        join conversation_items ci on ci.id = pi.id
+        left join sessions s on s.id = ci.session_id
+        where ci.transport_chunk_count = 1
+          or ci.transport_chunk_index = 0
         order by
           au.unit_number asc,
-          pi.is_semantic_turn_complete_signal asc,
+          pi.is_turn_complete_signal asc,
           pi.source_sequence asc nulls last,
           pi.boundary_order_at asc,
-          case pi.metadata ->> 'canonicalConversationItemKind'
+          case ci.metadata ->> 'canonicalConversationItemKind'
             when 'tool_call' then 0
             when 'tool_result' then 1
             else 0
@@ -6409,6 +6402,19 @@ export const createMemorySourceRepository = (
             }
           );
         }
+        if (
+          input.includeProgressedSessionIds &&
+          !presentationOnly &&
+          result.rawItemsProjected > 0
+        ) {
+          result.progressedSessionIds = uniqueOrderedStrings(
+            rows.rows.flatMap((row) =>
+              row.session_id && projectedStatusSourceIds.has(row.id)
+                ? [row.session_id]
+                : []
+            )
+          );
+        }
         return result;
       } finally {
         if (presentationPolicyLockAcquired) {
@@ -6594,6 +6600,7 @@ export const createMemorySourceRepository = (
     async getConversationProjectionBacklog() {
       const result = await pool.query<{
         live_projection_rows: string;
+        live_sources: string[] | null;
         parked_live_projection_rows: string;
         historical_import_rows: string;
         historical_import_bytes: string;
@@ -6603,6 +6610,7 @@ export const createMemorySourceRepository = (
           select
             ci.owner_user_id,
             ci.visibility,
+            ci.source_kind,
             -- Same turn boundary as Projection selection.
             coalesce(ci.session_id::text, ci.external_session_id)
               as boundary_session,
@@ -6670,6 +6678,10 @@ export const createMemorySourceRepository = (
             where bi.projection_work_class = 'live_capture_projection'
               and t.boundary_session is null
           )::text as live_projection_rows,
+          array_agg(distinct bi.source_kind) filter (
+            where bi.projection_work_class = 'live_capture_projection'
+              and t.boundary_session is null
+          ) as live_sources,
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
@@ -6692,6 +6704,10 @@ export const createMemorySourceRepository = (
       const row = result.rows[0];
       return {
         liveProjectionRows: Number(row?.live_projection_rows ?? 0),
+        // Never expose arbitrary source strings in local diagnostics.
+        liveClients: AI_CLIENT_CONNECTION_IDS.filter((id) =>
+          row?.live_sources?.includes(id === "claude" ? "claude-code" : id)
+        ),
         parkedLiveProjectionRows: Number(row?.parked_live_projection_rows ?? 0),
         historicalImportRows: Number(row?.historical_import_rows ?? 0),
         historicalImportBytes: Number(row?.historical_import_bytes ?? 0)
@@ -11794,7 +11810,8 @@ export const createMemorySourceRepository = (
           sourceAfter,
           sourceBefore,
           false,
-          true
+          true,
+          { correlatedApprovalLookup: searchDomain === "session" }
         );
         if (
           rows.some(

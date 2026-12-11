@@ -23,7 +23,38 @@ export const antigravitySourceAdapters = [
 export type AntigravitySourceAdapter =
   (typeof antigravitySourceAdapters)[number];
 
-export const antigravityHistoricalSourceComponent = "history";
+export const historicalPrefixComponentId = (parent = "main"): string =>
+  parent === "main" ? "history" : `history.${parent}`;
+
+export const isHistoricalPrefixComponent = (id: string): boolean =>
+  id === "history" || id.startsWith("history.");
+
+export const isLocalHistoricalPrefixComponent = (
+  sourceKind: string,
+  componentId: string
+): boolean =>
+  (sourceKind === "codex" ||
+    sourceKind === "claude-code" ||
+    sourceKind === "pi") &&
+  isHistoricalPrefixComponent(componentId);
+
+export const antigravityHistoricalSourceComponent =
+  historicalPrefixComponentId();
+
+export const liveOnlyHistoryPrefix = (source: {
+  journalStartOffset?: number;
+  journalStartLine?: number;
+  liveStartOffset?: number;
+  liveStartLine?: number;
+}) =>
+  typeof source.journalStartOffset === "number" &&
+  typeof source.journalStartLine === "number" &&
+  source.journalStartOffset > 0 &&
+  source.journalStartLine > 0 &&
+  source.journalStartOffset === source.liveStartOffset &&
+  source.journalStartLine === source.liveStartLine
+    ? { offset: source.liveStartOffset, line: source.liveStartLine }
+    : null;
 // Historical Import only consumes a prefix after it has been fully journaled.
 // If live Capture closed it early, the whole prefix can be recovered separately.
 export const antigravityBackfillLimit = (source: {

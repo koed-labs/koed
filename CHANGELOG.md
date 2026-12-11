@@ -1,5 +1,25 @@
 # Koed
 
+## 1.7.0
+
+### Minor Changes
+
+- de9f93b: Choose all history, a number of days, or new Conversations only in setup or in Settings → History. Historical Import waits for your choice during setup. Upgrades keep 30 days unless you saved another range. Antigravity CLI and App use the same range. Koed removes their 50-Conversation cap. The sidebar and History settings show searchable Conversations and pending summaries. Shorter ranges keep earlier imports. Existing permissions still apply.
+
+- 05ff37a: AI models and Summaries now share one Memory Model page. Screen readers can announce the saved model and reasoning level. Koed saves your Antigravity reasoning level. If you need a private profile, Koed asks you to sign in when you save. Repair can replace old Koed entries in Antigravity. If a custom hook blocks repair, Koed keeps the existing connection. Desktop no longer focuses the main pane at startup. If Team is off and Privacy Filter is absent, Hardware Acceleration hides its row.
+
+### Patch Changes
+
+- 8512ce8: Keep Koed Desktop’s startup screen centered while the local profile loads. Find Pi in `~/.pi/agent/bin` during macOS setup and show providers in the Memory Model picker. Preserve Pi Capture when status cannot verify its executable. On Home, show indexed history separately from pending LCM Summaries.
+
+- 7fcda40: Keep integration-supplied Conversation context out of the Memory Answer tool schema. A partial context hint no longer blocks recall when the integration already identifies the Conversation; conflicting identities still fail.
+
+- 8c9983f: Give the Codex app-server more time to start and retry a timed-out handshake once before submitting any model work. This helps local workers recover from slow startup without retrying model turns.
+
+- 7592128: Preserve Git Anchor assignment when the Codex Capture Hook finishes after the Transcript Watcher first sees a new Conversation. Keep subagent Captured Sessions out of the Chief of Staff Conversation chips. Resume Codex history import past copied parent headers and keep live capture moving when Codex records subagent activity.
+
+- 9e5dd11: Fix macOS supervisor ownership checks so the Desktop command-line launcher recognizes the same running Koed instance across different terminal locales, time zones, and `PATH` settings.
+
 ## 1.6.0
 
 ### Minor Changes

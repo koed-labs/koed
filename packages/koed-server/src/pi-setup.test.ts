@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { platformExecutableSearchDirectories } from "./ai-client-registry.js";
 import {
   parsePiModelListOutput,
   piPackageIsListed,
@@ -20,6 +21,8 @@ import {
   resolvePiSetupLauncher,
   setupPi
 } from "./pi-setup.js";
+
+vi.mock("./ai-client-registry.js", { spy: true });
 
 const temporaryDirectories: string[] = [];
 const spawnResult = (stdout = "", status = 0) =>
@@ -168,6 +171,13 @@ describe("Pi setup", () => {
       writeFileSync(executable, "#!/bin/sh\nexit 0\n");
       chmodSync(executable, 0o700);
       vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const homeDirectories = platformExecutableSearchDirectories({
+        HOME: root
+      }).filter((path) => path.startsWith(root + "/"));
+      // Ignore any Pi installed in Homebrew or another system directory.
+      vi.mocked(platformExecutableSearchDirectories)
+        .mockReturnValueOnce(homeDirectories)
+        .mockReturnValueOnce(homeDirectories);
 
       const result = await setupPi(
         {
