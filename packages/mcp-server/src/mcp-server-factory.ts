@@ -106,7 +106,7 @@ const backendToolCapabilities = async (
   runtimeClient.capabilities().then((capabilities) => ({
     supportedTools: capabilities.supportedTools,
     memoryAnswerTeamBackendAvailable:
-      capabilities.memoryAnswerTeamBackendAvailable === true,
+      capabilities.memoryAnswerTeamBackendAvailable,
     curatedMemoryIntakeAvailable:
       capabilities.curatedMemoryIntakeAvailable === true
   }));
@@ -330,7 +330,7 @@ export const createKoedMcpServer = async (
     if (!capabilitiesNeedRefresh || discoveryInFlight) return;
     try {
       runtimeCapabilities = await backendToolCapabilities(runtimeClient);
-      registerExposedTools(runtimeCapabilities);
+      syncExposedTools(runtimeCapabilities);
       capabilitiesNeedRefresh = false;
     } catch {
       // A successful tool call can still return while capability refresh
@@ -402,15 +402,28 @@ export const createKoedMcpServer = async (
           }
           // Runtime processes can outlive adapter upgrades or be replaced while
           // this MCP connection remains open. Recheck new contract features.
+          const explicitTeamBackend =
+            toolName === "memory_answer" &&
+            executionInput.team_backend_id !== undefined;
           if (
             toolName === "memory_workspaces" ||
             (toolName === "memory_answer" &&
-              (input as Record<string, unknown>).team_backend_id !== undefined)
+              executionInput.team_workspace_id !== undefined)
           ) {
             runtimeCapabilities = await backendToolCapabilities(runtimeClient);
+            syncExposedTools(runtimeCapabilities);
+            if (
+              runtimeCapabilities.memoryAnswerTeamBackendAvailable === false &&
+              (toolName === "memory_answer" ||
+                !supportsRuntimeTool(runtimeCapabilities, toolName))
+            ) {
+              return toolErrorResponse(
+                "Team recall is unavailable in the running Koed Local AI Runtime."
+              );
+            }
             if (
               !supportsRuntimeTool(runtimeCapabilities, toolName) ||
-              (toolName === "memory_answer" &&
+              (explicitTeamBackend &&
                 !runtimeCapabilities.memoryAnswerTeamBackendAvailable)
             ) {
               return toolErrorResponse(
@@ -606,9 +619,11 @@ export const createKoedMcpServer = async (
     taskToolsRegistered = true;
   };
 
-  const registerExposedTools = (
-    capabilities: RuntimeToolCapabilities
-  ): void => {
+  const syncExposedTools = (capabilities: RuntimeToolCapabilities): void => {
+    if (!supportsRuntimeTool(capabilities, "memory_workspaces")) {
+      registeredTools.get("memory_workspaces")?.remove();
+      registeredTools.delete("memory_workspaces");
+    }
     const advertiseTeamRecall =
       capabilities.memoryAnswerTeamBackendAvailable === true;
     if (advertisedTeamRecall !== advertiseTeamRecall) {
@@ -632,7 +647,7 @@ export const createKoedMcpServer = async (
       runtimeCapabilities = discovery.capabilities;
       capabilitiesNeedRefresh = false;
       // After connect, each new registration sends tools/list_changed.
-      registerExposedTools(runtimeCapabilities);
+      syncExposedTools(runtimeCapabilities);
     } else if (!runtimeConfirmed) {
       runtimeAvailable = false;
     }
@@ -644,7 +659,7 @@ export const createKoedMcpServer = async (
   );
   if (openingDiscovery) applyCapabilityDiscovery(openingDiscovery);
   else void capabilityDiscovery.then(applyCapabilityDiscovery);
-  registerExposedTools(runtimeCapabilities);
+  syncExposedTools(runtimeCapabilities);
 
   return server;
 };

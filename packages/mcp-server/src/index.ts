@@ -27,6 +27,7 @@ import {
   type HeartbeatMemoryAnswerTaskInput,
   type MemoryAnswerTask,
   isLoopbackHostname,
+  resolveTeamCollaborationEnabled,
   floatingKinActivitySchema,
   floatingKinEvidenceSchema,
   floatingKinPreviewSchema,
@@ -1687,6 +1688,7 @@ export const memoryAccessCheck = async (
   includeNotes = true,
   options: {
     includeLcmPendingCount?: boolean;
+    teamRecallAvailable?: boolean;
     lcmSummaryService?: LcmSummaryServiceHandle | null;
     curatedMemoryReviewService?: {
       snapshot(): Record<string, unknown>;
@@ -1699,6 +1701,8 @@ export const memoryAccessCheck = async (
   const lcmSummaryService = resolveLcmSummaryServiceConfig();
   const curatedMemoryReviewWorker = resolveCuratedMemoryReviewConfig();
   const toolExposure = resolveToolExposureConfig();
+  const teamRecallAvailable =
+    options.teamRecallAvailable ?? resolveTeamCollaborationEnabled();
   const backendToolCapabilities = await client
     .capabilities()
     .then(backendToolCapabilitiesFrom)
@@ -1733,7 +1737,9 @@ export const memoryAccessCheck = async (
     codexCanCallTools: true,
     automaticDiscussionCapture: "not_via_mcp",
     capturePath: "journaled_codex_transcript",
-    exposedTools: exposedTools(toolExposure, backendToolCapabilities),
+    exposedTools: exposedTools(toolExposure, backendToolCapabilities).filter(
+      (name) => teamRecallAvailable || name !== "memory_workspaces"
+    ),
     diagnosticMemoryToolsExposed: toolExposure.exposeDiagnosticMemoryTools,
     lowLevelMemoryToolsExposed: toolExposure.exposeLowLevelMemoryTools,
     localMemoryAnswerWorker: {

@@ -403,6 +403,7 @@ export type LocalAiRuntimeServiceFactory = (options: {
   apiClient: MemoryApiClient;
   environment: NodeJS.ProcessEnv;
   koedHome: string;
+  teamRecallAvailable?: boolean;
 }) => Promise<LocalAiRuntimeServices>;
 
 export interface LocalAiRuntimeServiceDependencies {
@@ -425,6 +426,7 @@ export interface LocalAiRuntimeServiceDependencies {
     apiClient: MemoryApiClient,
     environment: NodeJS.ProcessEnv,
     services: {
+      teamRecallAvailable?: boolean;
       lcmSummaryService: ReturnType<typeof startLcmSummaryService>;
       curatedMemoryReviewService: ReturnType<
         typeof startCuratedMemoryReviewService
@@ -456,7 +458,8 @@ export const startDefaultLocalAiRuntimeServices = async (
   {
     apiClient,
     environment,
-    koedHome
+    koedHome,
+    teamRecallAvailable
   }: Parameters<LocalAiRuntimeServiceFactory>[0],
   dependencies: LocalAiRuntimeServiceDependencies = defaultServiceDependencies
 ): Promise<LocalAiRuntimeServices> => {
@@ -848,6 +851,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       });
     }
     const executor = dependencies.createExecutor(apiClient, environment, {
+      teamRecallAvailable,
       lcmSummaryService,
       curatedMemoryReviewService
     });
@@ -947,7 +951,12 @@ export const startLocalAiRuntime = async ({
     koedHome,
     environment
   );
-  const services = await serviceFactory({ apiClient, environment, koedHome });
+  const services = await serviceFactory({
+    apiClient,
+    environment,
+    koedHome,
+    teamRecallAvailable
+  });
   const executor = services.executor;
   const maxActiveAnswers = positiveInteger(
     environment.KOED_LOCAL_AI_RUNTIME_MAX_ACTIVE_ANSWERS,

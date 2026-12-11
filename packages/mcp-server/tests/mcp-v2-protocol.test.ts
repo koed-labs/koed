@@ -46,6 +46,7 @@ const connect = async ({
   environment = {},
   clientName = "koed-mcp-v2-test",
   callerContextResolver,
+  onToolsChanged,
   capabilities = async () => ({
     protocolVersion: 1 as const,
     curatedMemoryIntakeAvailable,
@@ -62,6 +63,7 @@ const connect = async ({
   environment?: NodeJS.ProcessEnv;
   clientName?: string;
   callerContextResolver?: McpCallerContextResolver;
+  onToolsChanged?: (names: string[]) => void;
   capabilities?: LocalAiRuntimeClient["capabilities"];
   callTool?: (
     name: LocalRuntimeToolName,
@@ -89,6 +91,17 @@ const connect = async ({
     { name: clientName, version: "1.0.0" },
     {
       capabilities: {},
+      ...(onToolsChanged
+        ? {
+            listChanged: {
+              tools: {
+                onChanged: (_error, tools) => {
+                  if (tools) onToolsChanged(tools.map((tool) => tool.name));
+                }
+              }
+            }
+          }
+        : {}),
       versionNegotiation: { mode: { pin: "2026-07-28" } }
     }
   );
@@ -618,38 +631,73 @@ describe("Koed MCP 2026-07-28 protocol", () => {
     expect(callTool).not.toHaveBeenCalled();
   });
 
-  it("rechecks the contract when a newer runtime is replaced by an older runtime", async () => {
-    const callTool = vi.fn(async () => ({}));
-    const capabilities = vi
-      .fn<LocalAiRuntimeClient["capabilities"]>()
-      .mockResolvedValueOnce({
-        protocolVersion: 1,
-        curatedMemoryIntakeAvailable: false,
-        supportedTools: localRuntimeToolNames,
-        memoryAnswerTeamBackendAvailable: true
-      })
-      .mockResolvedValue({
-        protocolVersion: 1,
-        curatedMemoryIntakeAvailable: false
+  it.each([
+    { runtime: "older", message: "does not support this Team recall feature" },
+    { runtime: "Personal-only", message: "Team recall is unavailable" }
+  ])(
+    "refreshes the tool list when a $runtime runtime replaces the Team runtime",
+    async ({ runtime, message }) => {
+      const callTool = vi.fn(async () => ({}));
+      const capabilities = vi
+        .fn<LocalAiRuntimeClient["capabilities"]>()
+        .mockResolvedValueOnce({
+          protocolVersion: 1,
+          curatedMemoryIntakeAvailable: false,
+          supportedTools: localRuntimeToolNames,
+          memoryAnswerTeamBackendAvailable: true
+        })
+        .mockResolvedValue({
+          protocolVersion: 1,
+          curatedMemoryIntakeAvailable: false,
+          ...(runtime === "Personal-only"
+            ? {
+                supportedTools: localRuntimeToolNames.filter(
+                  (name) => name !== "memory_workspaces"
+                ),
+                memoryAnswerTeamBackendAvailable: false
+              }
+            : {})
+        });
+      const onToolsChanged = vi.fn();
+      const { client } = await connect({
+        capabilities,
+        callTool,
+        onToolsChanged
       });
-    const { client } = await connect({ capabilities, callTool });
-    expect((await client.listTools()).tools.map((tool) => tool.name)).toContain(
-      "memory_workspaces"
-    );
-    await expect(
-      client.callTool({ name: "memory_workspaces", arguments: {} })
-    ).resolves.toMatchObject({
-      isError: true,
-      content: [
-        {
-          text: expect.stringContaining(
-            "does not support this Team recall feature"
-          ) as unknown
-        }
-      ]
-    });
-    expect(callTool).not.toHaveBeenCalled();
-  });
+      expect(
+        (await client.listTools()).tools.map((tool) => tool.name)
+      ).toContain("memory_workspaces");
+      await expect(
+        client.callTool({ name: "memory_workspaces", arguments: {} })
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [
+          {
+            text: expect.stringContaining(message) as unknown
+          }
+        ]
+      });
+      expect(callTool).not.toHaveBeenCalled();
+      await vi.waitFor(() =>
+        expect(onToolsChanged).toHaveBeenCalledWith([
+          "memory_answer",
+          "memory_answer_result",
+          "memory_answer_cancel"
+        ])
+      );
+      const { tools } = await client.listTools(undefined, {
+        cacheMode: "refresh"
+      });
+      expect(tools.map((tool) => tool.name)).not.toContain("memory_workspaces");
+      const answer = tools.find((tool) => tool.name === "memory_answer");
+      expect(answer?.inputSchema.properties).not.toHaveProperty(
+        "team_workspace_id"
+      );
+      expect(answer?.inputSchema.properties).not.toHaveProperty(
+        "team_backend_id"
+      );
+    }
+  );
 
   it("forwards per-request caller metadata without injecting it into recall text", async () => {
     const callTool = vi.fn(

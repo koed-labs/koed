@@ -31,6 +31,8 @@ afterEach(() => {
 });
 
 type Tool = {
+  description: string;
+  parameters: { args: [Record<string, unknown>] };
   execute: (
     id: string,
     params: Record<string, unknown>,
@@ -53,7 +55,7 @@ type LifecycleContext = {
 };
 type Handler = (event: { reason?: string }, ctx: LifecycleContext) => unknown;
 
-const setup = async () => {
+const setup = async (capabilities: Record<string, unknown> | null = {}) => {
   const home = mkdtempSync(join(tmpdir(), "koed-pi-tasks-"));
   roots.push(home);
   process.env.KOED_HOME = home;
@@ -78,7 +80,11 @@ const setup = async () => {
   const source = readFileSync(extensionUrl, "utf8")
     .replace(
       'import { Type } from "typebox";',
-      "const Type = new Proxy({}, { get: (_, type) => (...args) => ({ type, args }) });"
+      `const Type = new Proxy({
+        Omit: (schema, fields) => ({ args: [Object.fromEntries(
+          Object.entries(schema.args[0]).filter(([name]) => !fields.includes(name))
+        )] })
+      }, { get: (target, type) => target[type] ?? ((...args) => ({ type, args })) });`
     )
     .replace(
       /from "(\.\.\/[^"]+)"/g,
@@ -92,14 +98,21 @@ const setup = async () => {
     default: (pi: {
       registerTool: (tool: Tool & { name: string }) => unknown;
       on: (name: string, handler: Handler) => unknown;
-    }) => void;
+    }) => Promise<void>;
   };
   const tools = new Map<string, Tool>();
   const handlers = new Map<string, Handler>();
-  extension.default({
-    registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
-    on: (name, handler) => handlers.set(name, handler)
-  });
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json(capabilities);
+  try {
+    await extension.default({
+      registerTool: (tool: Tool & { name: string }) =>
+        tools.set(tool.name, tool),
+      on: (name, handler) => handlers.set(name, handler)
+    });
+  } finally {
+    globalThis.fetch = fetch;
+  }
   const invoke = (
     name: string,
     params: Record<string, unknown>,
@@ -113,6 +126,35 @@ const setup = async () => {
     });
   return { invoke, tools, handlers, home };
 };
+
+describe("Pi tool advertisement", () => {
+  it.each([false, true, null])(
+    "lists Team options when the runtime supports Team recall (%s)",
+    async (enabled) => {
+      const { tools } = await setup(
+        enabled === null
+          ? null
+          : {
+              supportedTools: enabled
+                ? ["memory_answer", "memory_workspaces"]
+                : ["memory_answer"],
+              memoryAnswerTeamBackendAvailable: enabled
+            }
+      );
+      expect(tools.has("memory_workspaces")).toBe(enabled === true);
+      const memoryAnswer = tools.get("memory_answer");
+      expect(memoryAnswer?.description).not.toContain("memory_workspaces");
+      const parameters = memoryAnswer?.parameters.args[0] ?? {};
+      expect(parameters).toHaveProperty("query");
+      expect(Object.hasOwn(parameters, "team_workspace_id")).toBe(
+        enabled === true
+      );
+      expect(Object.hasOwn(parameters, "team_backend_id")).toBe(
+        enabled === true
+      );
+    }
+  );
+});
 
 const livenessSetup = async () => {
   vi.useFakeTimers();

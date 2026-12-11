@@ -40,6 +40,7 @@ import {
   type LocalAiRuntimeToolExecutor
 } from "../src/local-runtime-server.js";
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
+import { MemoryToolExecutor } from "../src/memory-tool-executor.js";
 
 const roots: string[] = [];
 const tempHome = (): string => {
@@ -1139,11 +1140,27 @@ describe("Local AI Runtime", () => {
         KOED_HOME: tempHome(),
         KOED_TEAM_COLLABORATION_ENABLED: teamFlag
       };
-      const execute = vi.fn(defaultExecutor().execute);
       const runtime = await startLocalAiRuntime({
         environment,
-        serviceFactory: fixture({ ...defaultExecutor(), execute })
-          .serviceFactory
+        serviceFactory: async ({ apiClient, teamRecallAvailable }) => {
+          vi.spyOn(apiClient, "capabilities").mockResolvedValue({});
+          vi.spyOn(apiClient, "accessCheck").mockResolvedValue({
+            ok: true,
+            auth: "bearer_api_token",
+            user: {
+              id: "user-1",
+              email: "solo@example.com",
+              displayName: null
+            },
+            canWritePersonal: true
+          });
+          return {
+            executor: new MemoryToolExecutor(apiClient, environment, {
+              teamRecallAvailable
+            }),
+            close: async () => {}
+          };
+        }
       });
       try {
         const client = new LocalAiRuntimeClient(environment);
@@ -1154,7 +1171,13 @@ describe("Local AI Runtime", () => {
         await expect(
           client.callTool("memory_workspaces", {}, { cwd: "/work" })
         ).rejects.toMatchObject({ statusCode: 403 });
-        expect(execute).not.toHaveBeenCalled();
+        const diagnostics = await client.callTool(
+          "memory_access_check",
+          { include_lcm_pending_count: false },
+          { cwd: "/work" }
+        );
+        expect(diagnostics.exposedTools).toContain("memory_answer");
+        expect(diagnostics.exposedTools).not.toContain("memory_workspaces");
       } finally {
         await runtime.close();
       }

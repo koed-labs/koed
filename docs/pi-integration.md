@@ -110,21 +110,22 @@ Extension exposes:
 - `memory_answer`
 - `memory_answer_result`
 - `memory_answer_cancel`
-- `memory_workspaces`
+- `memory_workspaces` when the Local AI Runtime supports Team discovery
 - `memory_intake_propose`
 
 Tools call authenticated Local AI Runtime through local runtime registration. Pi configuration receives only `KOED_HOME`; it receives no Koed API Token, backend URL, or provider credential. Missing Koed runtime causes tool-local error and does not terminate Pi session.
 
-Personal Memory remains the default. For Team recall, call `memory_workspaces`
+Personal Memory remains the default. Pi reads Team capabilities when it loads
+the extension. If Team recall is unavailable, Pi omits the Team fields on
+`memory_answer`. Reload Pi after changing Team collaboration or starting the
+Local AI Runtime. For Team recall, call `memory_workspaces`
 using the existing enrollment, select the relevant authorized Workspace, and
 pass both `team_workspace_id` and `team_backend_id` to `memory_answer`. Use
 `search_domain=global` for all shared Memory in that Workspace; global without
 Team IDs searches Personal Memory. The Workspace open in Desktop does not
 select Pi recall scope. Query multiple relevant Workspaces separately, and treat
-unavailable backends as routing failures rather than empty Memory. Discovery and
-explicit backend selection check runtime capabilities on each call; an older
-runtime reports a restart instruction instead of accepting unsupported routing.
-Restart Pi after updating the installed Koed integration to load the new tool.
+unavailable backends as routing failures rather than empty Memory. The
+extension checks runtime capabilities on each Team discovery or recall call.
 
 Memory Answer delivery is selected per call. Omitted, `auto`, and `blocking`
 `delivery_mode` values return the completed answer directly. Explicit

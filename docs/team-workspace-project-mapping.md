@@ -126,6 +126,9 @@ unset, MCP lists Personal Memory recall and omits `memory_workspaces` and the
 Team selectors on `memory_answer`. Headless Remote MCP enrollment uses its
 granted Team and execution scopes. Restart the Local AI Runtime and reconnect
 the AI Client after changing the local flag or upgrading an older runtime.
+An open MCP connection also refreshes its Team tools after a Team call detects
+a change in the Local AI Runtime's capabilities. `koed-mcp doctor` uses the
+same capability to report whether Workspace discovery is available.
 Workspace UUID matching ignores hexadecimal letter case.
 
 Explicit Project-scoped Team recall remains supported:
