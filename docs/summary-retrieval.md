@@ -31,15 +31,6 @@ at this point. PostgreSQL materializes these results for the query and reuses
 them across the node's embedding chunks. The next search evaluates current
 source eligibility and repository assignments again.
 
-For Global leaf search, PostgreSQL checks approval activity against each
-referenced Memory Event when resolving repository provenance. Global raw
-fallback resolves provenance after selecting candidates when there is no
-current-repository pool. That path and Project raw fallback look up Memory
-Event and message links separately. Project raw fallback also checks which
-Captured Sessions belong to the selected scope once per query.
-When a selected raw source links to several Memory Nodes, Recall uses the
-original candidate query to keep the existing primary citation.
-
 For fresh and fallback Recall within a Conversation, PostgreSQL starts with
 that session's event and message embeddings. Curated Memory candidates still
 pass their source selection checks.

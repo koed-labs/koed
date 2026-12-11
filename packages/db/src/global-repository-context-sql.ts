@@ -4,7 +4,7 @@ import { semanticMemoryEventEligibleSql } from "./approval-activity-sql.js";
 // Only metadata is read here. All fields are owner-bound; source text remains behind
 // the existing candidate authorization and decrypt path. Branch observations cannot
 // be copied from a reassignment target or inferred across conflicting captures.
-const summaryReferences = (correlatedApprovalLookup: boolean) => `
+const summaryReferences = `
   with recursive repo_nodes(id,seen) as (
    select n.id,array[n.id] from memory_nodes n
     where n.id=node.id and n.owner_user_id=$1 and n.visibility='personal' and n.invalidated_at is null and n.personal_deleted_at is null
@@ -16,7 +16,7 @@ const summaryReferences = (correlatedApprovalLookup: boolean) => `
   )
    select coalesce(source_ev.session_id,m.session_id),coalesce(source_ev.captured_at,m.captured_at) from repo_nodes lineage
     join memory_node_sources source on source.memory_node_id=lineage.id
-    left join memory_events source_ev on source_ev.id=source.memory_event_id and source_ev.owner_user_id=$1 and source_ev.visibility='personal' and source_ev.invalidated_at is null and source_ev.personal_deleted_at is null and (${semanticMemoryEventEligibleSql("source_ev", correlatedApprovalLookup)})
+    left join memory_events source_ev on source_ev.id=source.memory_event_id and source_ev.owner_user_id=$1 and source_ev.visibility='personal' and source_ev.invalidated_at is null and source_ev.personal_deleted_at is null and (${semanticMemoryEventEligibleSql("source_ev")})
     left join messages m on m.id=source.message_id and m.owner_user_id=$1 and m.visibility='personal' and m.invalidated_at is null and m.recall_eligible=true
    union all
    select n.session_id,n.created_at from repo_nodes lineage join memory_nodes n on n.id=lineage.id where n.session_id is not null and not exists(select 1 from memory_node_sources source where source.memory_node_id=n.id)`;
@@ -31,12 +31,11 @@ const directReferences = `
 export const globalRepositoryContextJoinSql = (
   source: "summary" | "direct",
   sourceAfter: string,
-  sourceBefore: string,
-  correlatedApprovalLookup = false
+  sourceBefore: string
 ): string => `
  left join lateral (
   with repo_refs(session_id,source_time) as (
-    ${source === "summary" ? summaryReferences(correlatedApprovalLookup) : directReferences}
+    ${source === "summary" ? summaryReferences : directReferences}
   )
   select coalesce(jsonb_agg(distinct jsonb_build_object(
    'sessionId',s.id,
