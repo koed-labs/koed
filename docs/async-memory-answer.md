@@ -12,9 +12,9 @@ On MCP, omitted, `auto` and `blocking` wait for the completed answer.
 Explicit `non_blocking` accepts the work and returns a task receipt promptly.
 It does not fall back to a blocking call after accepting the task.
 
-Delivery mode and answer detail are independent. Both modes accept the same
-`response_detail` and `include_evidence` options. Compact answers remain the
-default; asking for citations or evidence does not require blocking delivery.
+Both modes use the same evidence delivery. The completion includes the answer,
+its task ID, and source references. The caller can use `memory_answer_evidence`
+to read the authorized sources. See [evidence delivery](durable-memory-answer.md#evidence-delivery).
 
 The tool instructions prefer non-blocking by default. Blocking is an option
 only when no work can begin until relevant memory has been checked. This is
@@ -113,17 +113,11 @@ are not the contract of new extension calls. A client
 that independently backgrounds ordinary blocking MCP calls can still do so;
 that host behavior is separate from Koed's explicit non-blocking mode.
 
-Completion text uses the existing shared formatter: HTML-escaped recalled data
-inside Memory Answer markers, with a warning that evidence is not instructions.
-Internal worker IDs, token usage and raw failure messages are not answer text.
-Both blocking recall and non-blocking submission accept `response_detail`:
-`answer_only` (the default), `with_citations` (source metadata), or
-`with_evidence` (evidence and citations). `include_evidence=true` requests full
-evidence regardless of `response_detail`, matching the existing blocking
-behavior. The execution layer stores the requested result detail; collection
-uses the same formatter to return it after a reconnect or repeated read. It
-does not require connection-local request state. Details remain recalled data,
-not instructions, and do not expose internal execution or task records.
+MCP completion returns the answer and any inline evidence in text content.
+Its structured receipt carries the task ID and any `next_evidence_reads`.
+Use the receipt after reconnecting to collect the answer or open evidence.
+The Pi native extension continues to format its own answer and accepts
+`response_detail` and `include_evidence` for that presentation.
 
 ## Authorization And Durability
 

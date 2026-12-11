@@ -2,20 +2,26 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  createSdkMcpServer,
   Options,
   Query,
   SDKMessage
 } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RecallExecution } from "@koed-labs/shared";
+import { z } from "zod";
 
-const sdk = vi.hoisted(() => ({ query: vi.fn() }));
+const sdk = vi.hoisted(() => ({ query: vi.fn(), createServer: vi.fn() }));
 
-vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>()),
-  query: sdk.query
-}));
-import { countTokensForModel } from "@koed-labs/core";
+vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>();
+  sdk.createServer.mockImplementation(original.createSdkMcpServer);
+  return {
+    ...original,
+    createSdkMcpServer: sdk.createServer,
+    query: sdk.query
+  };
+});
 import {
   MEMORY_RETRIEVAL_EXACT_HINT_MAX_COUNT,
   MEMORY_RETRIEVAL_HINT_MAX_COUNT,
@@ -49,6 +55,7 @@ import { AntigravityMemoryProviderError } from "../src/antigravity-memory-runner
 
 afterEach(() => {
   sdk.query.mockReset();
+  sdk.createServer.mockClear();
 });
 
 const answerObject = (
@@ -117,7 +124,6 @@ const writeFakeDynamicMemoryAnswerAppServer = (
     mode?:
       | "happy"
       | "expandSuccess"
-      | "admissionRecovery"
       | "expandResult"
       | "expandThenSearch"
       | "invalidThenValid"
@@ -128,8 +134,7 @@ const writeFakeDynamicMemoryAnswerAppServer = (
       | "refineSearch"
       | "scanLoop"
       | "scanOnlyNotFound"
-      | "eventWindowBudget"
-      | "repeatSummary"
+      | "readInitialSource"
       | "timeoutThenValid";
     answer?: Record<string, unknown>;
     capturePromptsPath?: string;
@@ -197,6 +202,12 @@ const sendFinal = (body) => {
   send({ method: "turn/completed", params: { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1000 } } });
 };
 
+const readSource = (offset) => send({
+  id: 9005,
+  method: "item/tool/call",
+  params: { threadId, turnId, callId: "read-" + offset, namespace: "koed_memory", tool: "read_evidence", arguments: { source: 1, offset } }
+});
+
 lineReader.on("line", (line) => {
   if (!line.trim()) return;
   const message = JSON.parse(line);
@@ -208,7 +219,12 @@ lineReader.on("line", (line) => {
   if (message.method === "thread/start") {
     nextAttempt();
     const toolNames = (message.params.dynamicTools ?? []).map((tool) => tool.namespace + "." + tool.name).sort();
-    if (JSON.stringify(toolNames) !== JSON.stringify(["koed_memory.expand", "koed_memory.scan", "koed_memory.search"])) {
+    if (JSON.stringify(toolNames) !== JSON.stringify(${JSON.stringify([
+      "koed_memory.expand",
+      "koed_memory.read_evidence",
+      "koed_memory.scan",
+      "koed_memory.search"
+    ])})) {
       console.error("expected Koed memory dynamic tools, got " + JSON.stringify(toolNames));
       process.exit(61);
     }
@@ -232,6 +248,10 @@ lineReader.on("line", (line) => {
     if (mode === "timeoutThenValid" && attempt === 1) {
       return;
     }
+    if (mode === "readInitialSource") {
+      readSource(0);
+      return;
+    }
     if (!useTools) {
       sendFinal(mode === "invalidThenValid" && attempt === 1 ? { ...answer, relevant_memory_found: false } : answer);
       return;
@@ -253,7 +273,7 @@ lineReader.on("line", (line) => {
       send({ id: 9002, method: "item/tool/call", params: { threadId, turnId, callId: "call-scan-again", namespace: "koed_memory", tool: "scan", arguments: { query: "koed docker again", search_domain: "project", project_id: "workspace-1" } } });
       return;
     }
-    if (["expandBudget", "expandSuccess", "expandThenSearch", "admissionRecovery", "expandResult"].includes(mode)) {
+    if (["expandBudget", "expandSuccess", "expandThenSearch", "expandResult"].includes(mode)) {
       send({ id: 9003, method: "item/tool/call", params: { threadId, turnId, callId: "call-expand", namespace: "koed_memory", tool: "expand", arguments: { node_id: "node-1", ...${JSON.stringify(options.expandArguments ?? {})} } } });
       return;
     }
@@ -267,12 +287,6 @@ lineReader.on("line", (line) => {
   if (message.id === 9002) {
     const text = message.result?.contentItems?.[0]?.text ?? "";
     if (captureToolResponsesPath) fs.appendFileSync(captureToolResponsesPath, text + "\\n");
-    if (mode === "eventWindowBudget") {
-      const observation = JSON.parse(text);
-      if (!text.includes("budget_exhausted") && !(observation.hits?.length === 0 && observation.state?.omittedSources?.length > 0)) process.exit(73);
-      sendFinal(notFoundAnswer);
-      return;
-    }
     if (mode === "scanLoop") {
       if (!text.includes("validation_error")) {
         console.error("expected scan budget validation error, got " + text.slice(0, 200));
@@ -305,10 +319,6 @@ lineReader.on("line", (line) => {
       sendFinal(notFoundAnswer);
       return;
     }
-    if (mode === "repeatSummary") {
-      send({ id: 9004, method: "item/tool/call", params: { threadId, turnId, callId: "repeat-summary", namespace: "koed_memory", tool: "search", arguments: { query: "summary followup", stage: "leaf_search", limit: 1, summaryRepresentation: "complete_summary" } } });
-      return;
-    }
     if (!text.includes("KOE144_DYNAMIC_TOOL_EVIDENCE")) {
       console.error("expected search evidence in tool response, got " + text.slice(0, 200));
       process.exit(64);
@@ -323,13 +333,6 @@ lineReader.on("line", (line) => {
   if (message.id === 9003) {
     const text = message.result?.contentItems?.[0]?.text ?? "";
     if (captureToolResponsesPath) fs.appendFileSync(captureToolResponsesPath, text + "\\n");
-    if (mode === "admissionRecovery") {
-      const observation = JSON.parse(text);
-      const omitted = observation.state?.omittedSources?.find(entry => entry.source.source_id === "head-event");
-      if (!omitted || observation.expandedEvidence?.some(entry => entry.item.sourceId === "head-event")) process.exit(75);
-      send({ id: 9005, method: "item/tool/call", params: { threadId, turnId, callId: "recover-source", namespace: "koed_memory", tool: "expand", arguments: { nodeId: omitted.nodeId, sources: [omitted.source] } } });
-      return;
-    }
     if (mode === "expandResult") { sendFinal(answer); return; }
     if (mode === "expandThenSearch") {
       if (!text.includes("GROUNDED_CHILD_EVIDENCE")) process.exit(70);
@@ -354,23 +357,18 @@ lineReader.on("line", (line) => {
   if (message.id === 9005) {
     const text = message.result?.contentItems?.[0]?.text ?? "";
     if (captureToolResponsesPath) fs.appendFileSync(captureToolResponsesPath, text + "\\n");
-    const observation = JSON.parse(text);
-    const entry = observation.expandedEvidence?.find(entry => entry.item.sourceId === "head-event");
-    if (!entry || entry.item.sourcePosition !== 2 || !entry.item.summaryText.endsWith("HEAD_END")) process.exit(76);
-    sendFinal({ ...answer, evidence: [...answer.evidence, { evidence_index: entry.evidence_index, source_type: "memory_event", source_id: "head-event", source_chunk_index: 0, visibility: "personal", relevance: "requested source", support: "HEAD_END" }] });
+    const page = JSON.parse(text);
+    if (typeof page.next_offset === "number") {
+      readSource(page.next_offset);
+      return;
+    }
+    if (page.evidence_index !== 0) process.exit(74);
+    sendFinal(answer);
     return;
   }
   if (message.id === 9004) {
-    if (mode === "repeatSummary") {
-      const text = message.result?.contentItems?.[0]?.text ?? "";
-      if (captureToolResponsesPath) fs.appendFileSync(captureToolResponsesPath, text + "\\n");
-      const observation = JSON.parse(text);
-      if (observation.hits?.[0]?.evidence_index !== 0) process.exit(74);
-      sendFinal(answer);
-      return;
-    }
     const observation = JSON.parse(message.result?.contentItems?.[0]?.text ?? "{}");
-    if (observation.hits?.[0]?.evidence_index !== 1 || observation.hits?.[0]?.item?.sourceId !== "later-event") process.exit(72);
+    if (observation.inline_evidence?.[0]?.evidence_index !== 1 || observation.inline_evidence?.[0]?.item?.sourceId !== "later-event") process.exit(72);
     sendFinal(answer);
     return;
   }
@@ -391,107 +389,141 @@ const resolveMemoryAnswerWorkerTestConfig = (
     CODEX_HOME: path.join(directory, "codex-home")
   });
 
-const promptBudgetRegressionModel = "gpt-5.6-luna";
-
-interface AdmissionTestObservation {
-  kind: string;
-  expandedEvidence: Array<{
-    evidence_index: number;
-    item: Record<string, unknown>;
-  }>;
-  reservedPromptTokens: number;
-  state: {
-    evidenceCount: number;
-    omittedSources: unknown[];
-    remainingBudgets: { promptTokens: number };
+it("lets the worker cite a complete initial source without opening it again", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-inline-"));
+  const exact = "Apply kestrel guard --fingerprint opal-59 before restarting.";
+  const small = {
+    sourceType: "memory_event",
+    sourceId: "short-runbook",
+    sourceChunkIndex: 0,
+    visibility: "personal",
+    summaryText: "Prior rollout steps. ".repeat(25) + exact
   };
-}
-
-const parseAdmissionTestObservation = (
-  text: string
-): AdmissionTestObservation => JSON.parse(text) as AdmissionTestObservation;
-
-const createPromptBudgetRegressionClient = (): MemoryAnswerRetrievalClient => ({
-  async search(input) {
-    if (input.retrieval_stage === "score_scan") {
-      return {
-        retrieval: {
-          stages: [
-            { name: "leaf_search", countAboveThreshold: 2, maxAllowed: 2 }
-          ]
+  try {
+    const response = await answerWithMemoryWorker(
+      {
+        evidenceBundle: {
+          query: "What is the prior rollout recipe?",
+          evidence: [small]
         }
-      };
-    }
-    return {
-      hits: ["A", "B"].map((id) => ({
-        nodeId: `node-${id}`,
-        sourceId: `event-${id}`,
-        visibility: "personal",
-        summaryText: `KOE144_DYNAMIC_TOOL_EVIDENCE PROMPT_BUDGET_EVIDENCE_${id} ${"deployment evidence ".repeat(100)}`,
-        citation: { nodeId: `node-${id}`, visibility: "personal" }
-      })),
-      retrieval: { stage: input.retrieval_stage }
-    };
-  },
-  async expand() {
-    throw new Error("expand should not be required for direct evidence");
+      },
+      {
+        client: {
+          async search() {
+            return {};
+          },
+          async expand() {
+            return {};
+          }
+        },
+        responseDetail: "with_evidence",
+        evaluationController: { scriptedFirstPass: false },
+        config: resolveMemoryAnswerWorkerTestConfig(directory, {
+          MEMORY_ANSWER_PROVIDER: "codex",
+          MEMORY_CODEX_APP_SERVER_BINARY: writeFakeDynamicMemoryAnswerAppServer(
+            directory,
+            {
+              useTools: false,
+              requiredPromptSnippets: [exact],
+              answer: {
+                ...answerObject("Apply the prior rollout recipe."),
+                evidence: [{ evidence_index: 0, required_to_act: "true" }]
+              }
+            }
+          )
+        })
+      }
+    );
+    expect(
+      response.localMemoryWorker.usedFallback,
+      response.localMemoryWorker.errorMessage
+    ).toBe(false);
+    expect(response.evidence).toEqual([expect.objectContaining(small)]);
+    expect(response.structuredAnswer).toMatchObject({
+      required_source_numbers: [1]
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
-const runPromptBudgetRegression = (
-  directory: string,
-  maxPromptTokens: number,
-  capturePromptsPath: string,
-  useTools = true
-) =>
-  answerWithMemoryWorker(
-    {
-      evidenceBundle: {
-        query: "What deployment did we choose?",
-        evidence: [],
-        retrieval: { mode: "app_server_dynamic_tools" }
-      }
-    },
-    {
-      client: createPromptBudgetRegressionClient(),
-      retrievalScope: "personal",
-      searchDomain: "project",
-      projectId: "workspace-1",
-      responseDetail: "internal",
-      config: resolveMemoryAnswerWorkerTestConfig(directory, {
-        MEMORY_ANSWER_PROVIDER: "codex",
-        MEMORY_ANSWER_MODEL: promptBudgetRegressionModel,
-        MEMORY_ANSWER_MAX_ATTEMPTS: "2",
-        MEMORY_ANSWER_MAX_PROMPT_TOKENS: String(maxPromptTokens),
-        MEMORY_CODEX_APP_SERVER_BINARY: writeFakeDynamicMemoryAnswerAppServer(
-          directory,
-          {
-            mode: "invalidThenValid",
-            useTools,
-            answer: {
-              ...answerObject(
-                "Available evidence suggests Docker, but does not confirm the final deployment choice.",
-                "insufficient"
-              ),
-              relevant_memory_found: true,
-              evidence: [
-                {
-                  evidence_index: useTools ? 0 : 1,
-                  relevance: "partial deployment evidence",
-                  support: "KOE144_DYNAMIC_TOOL_EVIDENCE"
-                }
-              ],
-              missing_evidence: ["confirmation of the final deployment choice"]
-            },
-            capturePromptsPath,
-            retryPromptSnippets: [
-              "The previous answer failed validation. Correct this before finishing:"
-            ]
-          }
-        )
-      })
-    }
+it("reads a large initial source to completion before citing it", async () => {
+  const directory = fs.mkdtempSync(
+    path.join(os.tmpdir(), "koed-paged-evidence-")
   );
+  const observationPath = path.join(directory, "observations.jsonl");
+  const summaryText =
+    "Previous rollout steps. ".repeat(1600) + "EXACT_ROLLOUT_END";
+  const source = {
+    sourceId: "canonical-runbook",
+    sourceType: "memory_event",
+    sourceChunkIndex: 0,
+    fullCanonicalEvent: true,
+    summaryText
+  };
+  try {
+    const response = await answerWithMemoryWorker(
+      {
+        evidenceBundle: {
+          query: "What does the rollout end with?",
+          evidence: [source]
+        }
+      },
+      {
+        evaluationController: { scriptedFirstPass: false },
+        responseDetail: "with_evidence",
+        client: { search: async () => ({}), expand: async () => ({}) },
+        config: resolveMemoryAnswerWorkerTestConfig(directory, {
+          MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+          MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "256",
+          MEMORY_CODEX_APP_SERVER_BINARY: writeFakeDynamicMemoryAnswerAppServer(
+            directory,
+            {
+              mode: "readInitialSource",
+              captureToolResponsesPath: observationPath,
+              answer: answerObject("The rollout ends with EXACT_ROLLOUT_END.")
+            }
+          )
+        })
+      }
+    );
+    expect(
+      response.localMemoryWorker.usedFallback,
+      response.localMemoryWorker.errorMessage
+    ).toBe(false);
+    const pages = fs
+      .readFileSync(observationPath, "utf8")
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            text: string;
+            next_offset?: number;
+            evidence_index?: number;
+          }
+      );
+    expect(pages.length).toBeGreaterThan(1);
+    expect(
+      pages.slice(0, -1).every((page) => page.evidence_index === undefined)
+    ).toBe(true);
+    expect(pages.at(-1)).toMatchObject({ evidence_index: 0 });
+    expect(
+      JSON.parse(pages.map((page) => page.text).join("")) as unknown
+    ).toMatchObject(source);
+    expect(response.evidence).toEqual([expect.objectContaining(source)]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+interface ExpansionObservation {
+  kind: string;
+  inline_evidence: Array<{
+    evidence_index: number;
+    item: Record<string, unknown>;
+  }>;
+}
 
 describe("memory answer worker", () => {
   it("returns a sanitized Antigravity provider failure without publishing a citation", async () => {
@@ -551,7 +583,8 @@ describe("memory answer worker", () => {
           expect(config.dynamicTools?.map(({ name }) => name)).toEqual([
             "scan",
             "search",
-            "expand"
+            "expand",
+            "read_evidence"
           ]);
           const observed = await config.dynamicToolHandler!({
             threadId: "antigravity-fixture",
@@ -742,229 +775,6 @@ describe("memory answer worker", () => {
     ).toHaveLength(2);
   });
 
-  it("delivers full summaries once per observation and output, charging complete prompt tokens across searches", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-complete-summary-")
-    );
-    try {
-      const promptCapture = path.join(directory, "prompts.jsonl");
-      const toolCapture = path.join(directory, "observations.jsonl");
-      let searches = 1;
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [completeSummary(0), completeSummary(1)]
-          }
-        },
-        {
-          evaluationController: { scriptedFirstPass: false },
-          responseDetail: "internal",
-          client: {
-            async search(input) {
-              return input.retrieval_stage === "score_scan"
-                ? {
-                    retrieval: {
-                      stages: [
-                        {
-                          name: "leaf_search",
-                          countAboveThreshold: 1,
-                          maxAllowed: 1
-                        }
-                      ]
-                    }
-                  }
-                : { hits: [completeSummary(++searches)] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MODEL: promptBudgetRegressionModel,
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_CANDIDATES: "1",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: "60000",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "repeatSummary",
-                capturePromptsPath: promptCapture,
-                captureToolResponsesPath: toolCapture,
-                requiredPromptSnippets: [completeSummary().summaryText],
-                answer: answerObject("Full summary supports the decision.")
-              })
-          })
-        }
-      );
-      expect(
-        response.localMemoryWorker.usedFallback,
-        response.localMemoryWorker.errorMessage
-      ).toBe(false);
-      expect(response.localMemoryWorker.candidateCount).toBe(1);
-      const prompt = JSON.parse(
-        fs.readFileSync(promptCapture, "utf8").trim()
-      ) as string;
-      expect(prompt.split("EXACT_SUMMARY_END")).toHaveLength(2);
-      const observations = fs
-        .readFileSync(toolCapture, "utf8")
-        .trim()
-        .split("\n");
-      expect(observations).toHaveLength(2);
-      for (const observation of observations) {
-        const parsed = JSON.parse(observation) as {
-          hits: Array<{
-            evidence_index: number;
-            item: { summaryText: string };
-          }>;
-        };
-        expect(parsed.hits).toHaveLength(1);
-        expect(parsed.hits[0]?.evidence_index).toBe(0);
-        expect(parsed.hits[0]?.item.summaryText).toBe(
-          completeSummary().summaryText
-        );
-        expect(observation.split("EXACT_SUMMARY_END")).toHaveLength(2);
-      }
-      const evidence = response.evidenceBundle?.evidence;
-      expect(evidence).toHaveLength(1);
-      expect(evidence?.[0]).toMatchObject({
-        summaryText: completeSummary().summaryText
-      });
-      const refs = (
-        evidence?.[0] as
-          | {
-              observedReferences?: Array<{ sourceChunkIndex: number }>;
-            }
-          | undefined
-      )?.observedReferences;
-      expect(new Set(refs?.map((ref) => ref.sourceChunkIndex))).toEqual(
-        new Set([0, 1, 2, 3])
-      );
-      const consumed = (
-        response.evidenceBundle?.retrieval as
-          | {
-              trace?: {
-                budgets?: {
-                  consumed?: { promptTokens: number; evidenceTokens: number };
-                };
-              };
-            }
-          | undefined
-      )?.trace?.budgets?.consumed;
-      expect(consumed?.promptTokens).toBe(
-        [prompt, ...observations].reduce(
-          (sum, text) =>
-            sum +
-            countTokensForModel(text, { model: promptBudgetRegressionModel })
-              .tokens,
-          0
-        )
-      );
-      expect(consumed?.evidenceTokens).toBe(
-        countTokensForModel(JSON.stringify(evidence?.[0]), {
-          model: promptBudgetRegressionModel
-        }).tokens
-      );
-      expect(toolAnswerResponse(response, "with_evidence").evidence).toEqual(
-        evidence
-      );
-      const tightDirectory = path.join(directory, "tight-prompt");
-      fs.mkdirSync(tightDirectory);
-      const tight = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [completeSummary(0), completeSummary(1)]
-          }
-        },
-        {
-          evaluationController: { scriptedFirstPass: false },
-          responseDetail: "internal",
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          config: resolveMemoryAnswerWorkerTestConfig(tightDirectory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MODEL: promptBudgetRegressionModel,
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_CANDIDATES: "1",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: String(
-              countTokensForModel(prompt, {
-                model: promptBudgetRegressionModel
-              }).tokens - 1
-            ),
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(tightDirectory, {
-                useTools: false
-              })
-          })
-        }
-      );
-      expect(tight.localMemoryWorker.usedFallback).toBe(true);
-      expect(tight.localMemoryWorker.errorMessage).toContain("LCM Summary");
-      expect(tight.evidenceBundle?.evidence).toEqual([]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.each([
-    { MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "1000" },
-    { MEMORY_ANSWER_MAX_PROMPT_TOKENS: "512" }
-  ])(
-    "explicitly rejects complete summaries that cannot fit: %j",
-    async (budget) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-complete-summary-budget-")
-      );
-      try {
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: {
-              query: "What was decided?",
-              evidence: [completeSummary()]
-            }
-          },
-          {
-            evaluationController: { scriptedFirstPass: false },
-            responseDetail: "internal",
-            client: {
-              async search() {
-                return { hits: [] };
-              },
-              async expand() {
-                return {};
-              }
-            },
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_PROVIDER: "codex",
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              ...budget,
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  useTools: false
-                })
-            })
-          }
-        );
-        expect(response.localMemoryWorker.usedFallback).toBe(true);
-        expect(response.localMemoryWorker.errorMessage).toContain(
-          "LCM Summary"
-        );
-        expect(response.evidenceBundle?.evidence).toEqual([]);
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
-
   it("does not let model arguments promote filtered source evidence to a complete summary", async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "koed-filtered-summary-")
@@ -972,7 +782,8 @@ describe("memory answer worker", () => {
     try {
       const filtered = {
         ...completeSummary(),
-        summaryRepresentation: "filtered_sources"
+        summaryRepresentation: "filtered_sources",
+        summaryText: "KOE144_DYNAMIC_TOOL_EVIDENCE filtered summary."
       };
       const capture = path.join(directory, "observations.jsonl");
       const search = vi.fn(async (input: Record<string, unknown>) =>
@@ -1035,14 +846,14 @@ describe("memory answer worker", () => {
       const observation = JSON.parse(
         fs.readFileSync(capture, "utf8").trim()
       ) as {
-        hits: Array<{
+        inline_evidence: Array<{
           item: { summaryRepresentation: string; summaryText: string };
         }>;
       };
-      expect(observation.hits[0]?.item.summaryRepresentation).toBe(
+      expect(observation.inline_evidence[0]?.item.summaryRepresentation).toBe(
         "filtered_sources"
       );
-      expect(observation.hits[0]?.item.summaryText).toBe(
+      expect(observation.inline_evidence[0]?.item.summaryText).toBe(
         filtered.summaryText.slice(0, 4096)
       );
       expect(response.evidenceBundle?.evidence).toEqual([
@@ -1051,77 +862,6 @@ describe("memory answer worker", () => {
           summaryText: filtered.summaryText.slice(0, 4096)
         })
       ]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("reports a complete follow-up summary that cannot fit the remaining prompt budget", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-summary-followup-budget-")
-    );
-    try {
-      const capture = path.join(directory, "observations.jsonl");
-      const response = await answerWithMemoryWorker(
-        { evidenceBundle: { query: "What was decided?", evidence: [] } },
-        {
-          evaluationController: { scriptedFirstPass: false },
-          responseDetail: "internal",
-          client: {
-            async search(input) {
-              return input.retrieval_stage === "score_scan"
-                ? {
-                    retrieval: {
-                      stages: [
-                        {
-                          name: "leaf_search",
-                          countAboveThreshold: 1,
-                          maxAllowed: 1
-                        }
-                      ]
-                    }
-                  }
-                : { hits: [completeSummary()] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: "3500",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "eventWindowBudget",
-                captureToolResponsesPath: capture
-              })
-          })
-        }
-      );
-      const observation = JSON.parse(
-        fs.readFileSync(capture, "utf8").trim()
-      ) as {
-        kind: string;
-        hits: unknown[];
-        state: { omittedSources: unknown[] };
-      };
-      expect(observation.kind).toBe("search_result");
-      expect(observation.hits).toEqual([]);
-      expect(observation.state.omittedSources).toContainEqual(
-        expect.objectContaining({
-          reason: "prompt_tokens",
-          source: expect.objectContaining({
-            source_id: "complete-summary"
-          }) as unknown
-        })
-      );
-      expect(response.localMemoryWorker.usedFallback).toBe(true);
-      expect(response.evidenceBundle?.evidence).toEqual([]);
-      const retrieval = response.evidenceBundle?.retrieval as
-        | { trace?: { budgets?: { exhausted?: string[] } } }
-        | undefined;
-      expect(retrieval?.trace?.budgets?.exhausted).toContain("prompt_tokens");
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -1208,60 +948,6 @@ describe("memory answer worker", () => {
     }
   );
 
-  it("reports count admission limits when an oversized event window is skipped beside useful summary evidence", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-window-cap-diagnostic-")
-    );
-    try {
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [
-              {
-                sourceType: "memory_node",
-                sourceId: "summary",
-                sourceChunkIndex: 0,
-                summaryText: "Useful retained summary."
-              },
-              eventWindow()
-            ]
-          }
-        },
-        {
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_CANDIDATES: "3",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "2",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                useTools: false
-              })
-          })
-        }
-      );
-      expect(response.localMemoryWorker.usedFallback).toBe(false);
-      const retrieval = response.evidenceBundle?.retrieval as {
-        trace?: { budgets?: { exhausted?: string[] } };
-      };
-      expect(retrieval.trace?.budgets?.exhausted).toEqual(
-        expect.arrayContaining(["candidates", "evidence_items"])
-      );
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
   it("deduplicates complete overlapping event windows with canonical neighbor citations and stable handles", async () => {
     const search = vi.fn(async () => ({
       hits: [eventWindow(), eventWindow("event-a")]
@@ -1329,450 +1015,14 @@ describe("memory answer worker", () => {
     ]);
   });
 
-  it("presents whole initial canonical events beyond both legacy string limits", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-whole-events-")
-    );
-    try {
-      const window = eventWindow();
-      const response = await answerWithMemoryWorker(
-        { evidenceBundle: { query: "What was decided?", evidence: [window] } },
-        {
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                useTools: false,
-                requiredPromptSnippets: window.sourceItems.map(
-                  (item) => item.text
-                ),
-                answer: answerObject("The preceding event supplies the answer.")
-              })
-          })
-        }
-      );
-      expect(response.localMemoryWorker.usedFallback).toBe(false);
-      expect(response.evidenceBundle?.evidence).toEqual([
-        expect.objectContaining({
-          sourceId: "event-a",
-          summaryText: window.sourceItems[0]!.text
-        })
-      ]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("admits the first complete overlapping window when the event budget cannot fit their union", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-overlapping-window-budget-")
-    );
-    try {
-      const first = eventWindow();
-      const second = {
-        ...eventWindow("event-d"),
-        sourceItems: [
-          first.sourceItems[2]!,
-          ...eventWindow("event-d")
-            .sourceItems.slice(1)
-            .map((item, index) => ({
-              ...item,
-              sourceId: `event-${index === 0 ? "d" : "e"}`,
-              text: `SECOND_WINDOW_ONLY_${index}`
-            }))
-        ]
-      };
-      const capture = path.join(directory, "prompts.jsonl");
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [first, second]
-          }
-        },
-        {
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "3",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                useTools: false,
-                capturePromptsPath: capture,
-                requiredPromptSnippets: first.sourceItems.map(
-                  (item) => item.text
-                ),
-                answer: {
-                  ...answerObject("The shared neighbor supplies support."),
-                  evidence: [{ evidence_index: 2, support: "event-c" }]
-                }
-              })
-          })
-        }
-      );
-      expect(response.localMemoryWorker.usedFallback).toBe(false);
-      const prompt = JSON.parse(
-        fs.readFileSync(capture, "utf8").trim()
-      ) as string;
-      expect(prompt).not.toContain("SECOND_WINDOW_ONLY");
-      expect(response.evidenceBundle?.evidence).toEqual([
-        expect.objectContaining({
-          sourceId: "event-c",
-          sourceChunkIndex: 0,
-          eventContextWindowIds: [expect.any(String)],
-          citation: {
-            sourceType: "memory_event",
-            sourceId: "event-c",
-            sourceChunkIndex: 0,
-            visibility: "personal",
-            provenance: {
-              contextRole: "following",
-              matchedSourceIds: ["event-b"]
-            }
-          }
-        })
-      ]);
-      const promptDirectory = path.join(directory, "prompt-trimming");
-      fs.mkdirSync(promptDirectory);
-      const promptCapture = path.join(promptDirectory, "prompts.jsonl");
-      const trimmedResponse = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [first, second]
-          }
-        },
-        {
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(promptDirectory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: String(
-              countTokensForModel(prompt, { model: "gpt-5.6-luna" }).tokens +
-                100
-            ),
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(promptDirectory, {
-                useTools: false,
-                capturePromptsPath: promptCapture,
-                requiredPromptSnippets: first.sourceItems.map(
-                  (item) => item.text
-                ),
-                answer: {
-                  ...answerObject("The shared neighbor remains available."),
-                  evidence: [{ evidence_index: 2, support: "event-c" }]
-                }
-              })
-          })
-        }
-      );
-      expect(
-        trimmedResponse.localMemoryWorker.usedFallback,
-        trimmedResponse.localMemoryWorker.errorMessage
-      ).toBe(false);
-      expect(
-        JSON.parse(fs.readFileSync(promptCapture, "utf8").trim()) as string
-      ).not.toContain("SECOND_WINDOW_ONLY");
-      expect(trimmedResponse.evidenceBundle?.evidence).toEqual([
-        expect.objectContaining({
-          sourceId: "event-c",
-          eventContextWindowIds: [expect.any(String)]
-        })
-      ]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.each([
-    { MEMORY_ANSWER_MAX_CANDIDATES: "2" },
-    { MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "2" },
-    { MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "256" },
-    { MEMORY_ANSWER_MAX_PROMPT_TOKENS: "512" }
-  ])(
-    "explicitly rejects a window that cannot fit atomically: %j",
-    async (budget) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-whole-event-budget-")
-      );
-      try {
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: {
-              query: "What was decided?",
-              evidence: [eventWindow()]
-            }
-          },
-          {
-            client: {
-              async search() {
-                return { hits: [] };
-              },
-              async expand() {
-                return {};
-              }
-            },
-            responseDetail: "internal",
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_PROVIDER: "codex",
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  useTools: false
-                }),
-              ...budget
-            })
-          }
-        );
-        expect(response.localMemoryWorker.usedFallback).toBe(true);
-        expect(response.localMemoryWorker.errorMessage).toContain(
-          "complete event context window"
-        );
-        expect(response.evidenceBundle?.evidence).toEqual([]);
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
-
-  it.each([
-    {
-      limit: "evidence_tokens",
-      evidence: "5000",
-      prompt: "32000",
-      items: "10"
-    },
-    { limit: "evidence_items", evidence: "16000", prompt: "32000", items: "3" },
-    { limit: "prompt_tokens", evidence: "16000", prompt: "11000", items: "10" },
-    { limit: "none", evidence: "16000", prompt: "32000", items: "10" }
-  ])(
-    "keeps complete support across overlapping searches (limit: $limit)",
-    async ({ limit, evidence, prompt, items }) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-overlap-followup-")
-      );
-      try {
-        const capture = path.join(directory, "search.jsonl");
-        const earlier = eventWindow();
-        const next = {
-          ...eventWindow("event-d"),
-          sourceItems: [
-            earlier.sourceItems[2]!,
-            ...["event-d", "event-e", "event-f"].map((sourceId, index) => ({
-              ...earlier.sourceItems[1]!,
-              sourceId,
-              position: index + 3,
-              text: sourceId + " more context".repeat(1100)
-            }))
-          ]
-        };
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
-          },
-          {
-            evaluationController: { scriptedFirstPass: false },
-            responseDetail: "internal",
-            client: {
-              async search(input) {
-                return input.retrieval_stage === "score_scan"
-                  ? {
-                      retrieval: {
-                        stages: [
-                          {
-                            name: "leaf_search",
-                            countAboveThreshold: 1,
-                            maxAllowed: 1
-                          }
-                        ]
-                      }
-                    }
-                  : { hits: [next] };
-              },
-              async expand() {
-                return {};
-              }
-            },
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_PROVIDER: "codex",
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: items,
-              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
-              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  mode: "answerAfterSearch",
-                  requiredPromptSnippets: ["EXACT_EVENT_END_event-a"],
-                  captureToolResponsesPath: capture,
-                  answer: {
-                    ...answerObject("The earlier event supports the answer."),
-                    evidence: [{ evidence_index: 0, support: "event-a" }]
-                  }
-                })
-            })
-          }
-        );
-        expect(
-          response.localMemoryWorker.usedFallback,
-          response.localMemoryWorker.errorMessage
-        ).toBe(false);
-        expect(response.localMemoryWorker.memoryStatus).toBe("found");
-        expect(response.evidenceBundle?.evidence).toEqual([
-          expect.objectContaining({ sourceId: "event-a" })
-        ]);
-        const observation = JSON.parse(
-          fs.readFileSync(capture, "utf8").trim()
-        ) as {
-          hits: Array<{ item: { summaryText: string } }>;
-          state: { evidenceCount: number; omittedSources: unknown[] };
-        };
-        expect(observation.state.evidenceCount).toBe(limit === "none" ? 4 : 3);
-        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
-          limit === "none" ? next.sourceItems.map((item) => item.text) : []
-        );
-        if (limit !== "none")
-          expect(observation.state.omittedSources).toContainEqual(
-            expect.objectContaining({ reason: limit })
-          );
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
-
-  it.each([
-    { budget: "evidence_tokens", evidence: "5000", prompt: "24000", extra: 0 },
-    { budget: "prompt_tokens", evidence: "12000", prompt: "9000", extra: 0 },
-    { budget: "evidence_tokens", evidence: "5000", prompt: "9000", extra: 42 }
-  ])(
-    "keeps the top follow-up window ahead of repeated evidence under $budget with $extra additional hits",
-    async ({ budget, evidence, prompt, extra }) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-search-priority-")
-      );
-      try {
-        const capture = path.join(directory, "observations.jsonl");
-        const earlier = completeSummary();
-        const window = eventWindow();
-        // These independent windows have no expansion target. Their omission
-        // details alone would crowd the best match out of the prompt.
-        const additional = Array.from({ length: extra }, (_, index) => ({
-          ...window,
-          sourceItems: [
-            {
-              ...window.sourceItems[1]!,
-              sourceId: `other-${index}`,
-              text: "Lower ranked full event. ".repeat(450)
-            }
-          ]
-        }));
-        await answerWithMemoryWorker(
-          {
-            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
-          },
-          {
-            evaluationController: { scriptedFirstPass: false },
-            responseDetail: "internal",
-            client: {
-              async search(input) {
-                return input.retrieval_stage === "score_scan"
-                  ? {
-                      retrieval: {
-                        stages: [
-                          {
-                            name: "leaf_search",
-                            countAboveThreshold: 2,
-                            maxAllowed: 2
-                          }
-                        ]
-                      }
-                    }
-                  : { hits: [window, earlier, ...additional] };
-              },
-              async expand() {
-                return {};
-              }
-            },
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_PROVIDER: "codex",
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
-              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  mode: "partialStageNotFound",
-                  searchArguments: { limit: 2 + extra },
-                  requiredPromptSnippets: ["EXACT_SUMMARY_END"],
-                  captureToolResponsesPath: capture
-                })
-            })
-          }
-        );
-        const observation = JSON.parse(
-          fs.readFileSync(capture, "utf8").trim()
-        ) as {
-          hits: Array<{ item: { summaryText: string } }>;
-          state: { omittedSources: unknown[] };
-        };
-        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
-          window.sourceItems.map((item) => item.text)
-        );
-        if (extra) {
-          expect(observation.state).toMatchObject({
-            omittedSourceCount: extra + 1,
-            omittedSourcesTruncated: true
-          });
-          expect(observation.state.omittedSources).toHaveLength(2);
-        }
-        expect(observation.state.omittedSources).toContainEqual(
-          expect.objectContaining({
-            reason: budget,
-            source: expect.objectContaining({
-              source_id: earlier.sourceId
-            }) as unknown
-          })
-        );
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
-
-  it("presents complete follow-up event windows without truncating the tool observation", async () => {
+  it("lists follow-up event windows without sending partial bodies as inline evidence", async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "koed-event-tool-")
     );
     try {
       const capture = path.join(directory, "observations.jsonl");
       const window = eventWindow();
-      window.sourceItems[0]!.text += " KOE144_DYNAMIC_TOOL_EVIDENCE";
+      for (const item of window.sourceItems) item.text = item.text.repeat(3);
       const search = vi.fn(async (input: Record<string, unknown>) =>
         input.retrieval_stage === "score_scan"
           ? { retrieval: { stages: [{ stage: "leaf_search", count: 1 }] } }
@@ -1793,7 +1043,12 @@ describe("memory answer worker", () => {
             MEMORY_ANSWER_MAX_ATTEMPTS: "1",
             MEMORY_CODEX_APP_SERVER_BINARY:
               writeFakeDynamicMemoryAnswerAppServer(directory, {
-                captureToolResponsesPath: capture
+                mode: "answerAfterSearch",
+                captureToolResponsesPath: capture,
+                answer: answerObject(
+                  "The listed events have not been read yet.",
+                  "insufficient"
+                )
               })
           })
         }
@@ -1801,15 +1056,19 @@ describe("memory answer worker", () => {
       expect(response.localMemoryWorker.usedFallback).toBe(false);
       const observation = JSON.parse(
         fs.readFileSync(capture, "utf8").trim()
-      ) as { hits: Array<{ item: { summaryText: string } }> };
-      expect(observation.hits).toHaveLength(3);
-      for (const [index, item] of window.sourceItems.entries())
-        expect(observation.hits[index]!.item.summaryText).toBe(item.text);
-      expect(
-        search.mock.calls.every(
-          ([input]) => input.include_event_context === true
-        )
-      ).toBe(true);
+      ) as {
+        inline_evidence?: unknown;
+        sources: Array<{ source: number; size: { bytes: number } }>;
+      };
+      expect(observation).toMatchObject({
+        kind: "search_result",
+        source_count: 3
+      });
+      expect(observation.sources).toHaveLength(3);
+      expect(observation.sources.every(({ size }) => size.bytes > 12_000)).toBe(
+        true
+      );
+      expect(observation.inline_evidence).toBeUndefined();
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
@@ -1837,57 +1096,6 @@ describe("memory answer worker", () => {
       actor: "user",
       fullCanonicalEvent: true
     });
-  });
-
-  it("rejects a whole follow-up observation when the remaining prompt budget cannot admit it", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-event-tool-budget-")
-    );
-    try {
-      const capture = path.join(directory, "observations.jsonl");
-      const window = eventWindow();
-      const response = await answerWithMemoryWorker(
-        { evidenceBundle: { query: "What was decided?", evidence: [] } },
-        {
-          client: {
-            async search(input) {
-              return input.retrieval_stage === "score_scan"
-                ? {
-                    retrieval: { stages: [{ stage: "leaf_search", count: 1 }] }
-                  }
-                : { hits: [window] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_PROMPT_TOKENS: "3700",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "eventWindowBudget",
-                captureToolResponsesPath: capture
-              })
-          })
-        }
-      );
-      const observation = JSON.parse(
-        fs.readFileSync(capture, "utf8").trim()
-      ) as {
-        kind: string;
-        hits: unknown[];
-        state: { omittedSources: unknown[] };
-      };
-      expect(observation.kind).toBe("search_result");
-      expect(observation.hits).toEqual([]);
-      expect(observation.state.omittedSources).toHaveLength(3);
-      expect(response.evidenceBundle?.evidence).toEqual([]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
   });
 
   it.each([
@@ -2017,6 +1225,130 @@ process.stdin.once("data", () => {
       transport: "agent_sdk",
       skippedReason: "missing_retrieval_client"
     });
+  });
+
+  it("forwards a bounded exact artifact hint from Claude's progressive search tool", async () => {
+    const artifact = "build-check.log";
+    const marker = "PREFLIGHT-PASSED-17";
+    const overview = {
+      sourceType: "memory_node",
+      nodeId: "saved-overview",
+      sourceId: "saved-overview",
+      sourceChunkIndex: 0,
+      summaryText: `The original validation output is in ${artifact}.`
+    };
+    const original = {
+      sourceType: "memory_event",
+      sourceId: "saved-validation",
+      sourceChunkIndex: 0,
+      summaryText: marker
+    };
+    const search = vi.fn<MemoryAnswerRetrievalClient["search"]>(
+      async (input) => ({
+        hits:
+          input.retrieval_stage === "leaf_search"
+            ? [overview]
+            : input.retrieval_stage === "raw_fallback_search" &&
+                Array.isArray(input.exact_hints) &&
+                input.exact_hints.some((hint: unknown) => hint === artifact)
+              ? [original]
+              : []
+      })
+    );
+
+    sdk.query.mockImplementation(() => {
+      async function* resultStream(): AsyncGenerator<SDKMessage, void> {
+        const registration = sdk.createServer.mock.lastCall?.[0] as
+          | Parameters<typeof createSdkMcpServer>[0]
+          | undefined;
+        const tool = registration?.tools?.find(({ name }) => name === "search");
+        if (!tool) throw new Error("Expected Claude's registered search tool.");
+        const inputSchema = z.object(tool.inputSchema as z.ZodRawShape);
+        const invoke = (args: Record<string, unknown>) =>
+          tool.handler(inputSchema.parse(args), {});
+        const leaf = await invoke({ stage: "leaf_search" });
+        const summary = leaf.content[0];
+        if (summary?.type !== "text" || leaf.isError)
+          throw new Error("Expected the saved summary.");
+        expect(summary.text).toContain(artifact);
+        for (const exact_hints of [
+          ["a".repeat(MEMORY_RETRIEVAL_HINT_MAX_LENGTH + 1)],
+          Array<string>(MEMORY_RETRIEVAL_EXACT_HINT_MAX_COUNT + 1).fill(
+            artifact
+          )
+        ]) {
+          expect(
+            inputSchema.safeParse({
+              stage: "raw_fallback_search",
+              exact_hints
+            }).success
+          ).toBe(false);
+        }
+        const raw = await invoke({
+          stage: "raw_fallback_search",
+          exact_hints: [artifact]
+        });
+        const content = raw.content[0];
+        if (content?.type !== "text" || raw.isError)
+          throw new Error("Expected the exact saved validation output.");
+        expect(content.text).toContain(marker);
+        const observation = JSON.parse(content.text) as {
+          inline_evidence: [{ evidence_index: number }];
+        };
+        const structuredOutput = {
+          ...answerObject(marker),
+          evidence: [
+            {
+              evidence_index: observation.inline_evidence[0].evidence_index,
+              relevance: "direct answer",
+              support: marker
+            }
+          ]
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          structured_output: structuredOutput,
+          result: JSON.stringify(structuredOutput),
+          modelUsage: {},
+          usage: {}
+        } as SDKMessage;
+      }
+      return Object.assign(resultStream(), { close: vi.fn() });
+    });
+
+    const response = await answerWithMemoryWorker(
+      {
+        evidenceBundle: {
+          query: "What did the saved validation print?",
+          evidence: []
+        }
+      },
+      {
+        client: { search, expand: async () => ({ sourceItems: [] }) },
+        searchDomain: "global",
+        responseDetail: "internal",
+        config: {
+          ...resolveMemoryAnswerWorkerConfig({}),
+          provider: "claude",
+          executablePath: process.execPath,
+          maxAttempts: 1
+        }
+      }
+    );
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        retrieval_stage: "raw_fallback_search",
+        retrieval_scope: "personal",
+        search_domain: "global",
+        exact_hints: [artifact]
+      })
+    );
+    expect(response.localMemoryWorker).toMatchObject({
+      memoryStatus: "found",
+      usedFallback: false
+    });
+    expect(response.markdown).toContain(marker);
   });
 
   it.each([
@@ -2498,8 +1830,8 @@ process.stdin.once("data", () => {
       reasoningEffort: "low",
       maxEvidenceTokens: 24_000,
       maxPromptTokens: 48_000,
-      maxSearches: 6,
-      maxExpansions: 5,
+      maxSearches: 12,
+      maxExpansions: 10,
       maxCandidates: 50,
       maxEvidenceItems: 50
     });
@@ -2656,7 +1988,7 @@ process.stdin.once("data", () => {
 
       expect(response.markdown).toContain("Koed is running on Docker");
       expect(response.localMemoryWorker.usedFallback).toBe(false);
-      expect(response.localMemoryWorker.searchCount).toBe(6);
+      expect(response.localMemoryWorker.searchCount).toBe(7);
       expect(response.localMemoryWorker.appServerThreadId).toBe(
         "thread-dynamic-answer-1"
       );
@@ -2697,6 +2029,7 @@ process.stdin.once("data", () => {
         "score_scan",
         "score_scan",
         "score_scan",
+        "leaf_search",
         "leaf_search",
         "leaf_search",
         "leaf_search"
@@ -2778,218 +2111,6 @@ process.stdin.once("data", () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
-
-  it.each([false, true])(
-    "recovers an omitted complete source and preserves observed parent support (crowded configured-budget working set: %s)",
-    async (crowded) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-admission-recovery-")
-      );
-      try {
-        const capture = path.join(directory, "tools.jsonl");
-        const parent = {
-          sourceType: "memory_node",
-          sourceId: "node-1",
-          nodeId: "node-1",
-          sourceChunkIndex: 0,
-          visibility: "personal",
-          summaryRepresentation: "complete_summary",
-          sourceGeneration: "one",
-          summaryText: `Parent explains the decision. ${crowded ? "Initial summarized decision. ".repeat(180) : ""}`
-        };
-        const initialEvidence = crowded
-          ? Array.from({ length: 10 }, (_, index) => ({
-              ...parent,
-              sourceId: index === 0 ? "node-1" : `parent-${index}`,
-              nodeId: index === 0 ? "node-1" : `parent-${index}`
-            }))
-          : [parent];
-        const sourceItems = [
-          "tail-event",
-          "middle-event",
-          "head-event",
-          ...(crowded
-            ? Array.from({ length: 5 }, (_, index) => `other-${index}`)
-            : [])
-        ].map((sourceId) => ({
-          kind: "memory_event",
-          sourceId,
-          text: `${"Complete implementation statement. ".repeat(crowded ? 1100 : 160)}${sourceId === "head-event" ? "HEAD_END" : "SOURCE_END"}`,
-          actor: "assistant",
-          createdAt: "2026-01-01T00:00:00Z",
-          supportingContext: [{ boundary: "complete turn" }]
-        }));
-        const expand = vi.fn(async (nodeId: string) => ({
-          expanded: { nodeId, visibility: "personal", sourceItems }
-        }));
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: {
-              query: "What is the implementation?",
-              evidence: initialEvidence
-            }
-          },
-          {
-            evaluationController: { scriptedFirstPass: false },
-            responseDetail: "internal",
-            client: {
-              async search() {
-                return { hits: [] };
-              },
-              expand
-            },
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: crowded ? "12000" : "1600",
-              MEMORY_ANSWER_MAX_PROMPT_TOKENS: "24000",
-              MEMORY_ANSWER_MODEL: promptBudgetRegressionModel,
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  mode: "admissionRecovery",
-                  capturePromptsPath: path.join(directory, "prompts.jsonl"),
-                  captureToolResponsesPath: capture,
-                  answer: {
-                    ...answerObject(
-                      "Parent and implementation. [1 personal] [2 personal]"
-                    ),
-                    evidence: [
-                      {
-                        evidence_index: 0,
-                        source_type: "memory_node",
-                        source_id: "node-1",
-                        source_chunk_index: 0,
-                        visibility: "personal",
-                        support: "Parent explains"
-                      }
-                    ]
-                  }
-                })
-            })
-          }
-        );
-        expect(
-          response.localMemoryWorker.usedFallback,
-          response.localMemoryWorker.errorMessage
-        ).toBe(false);
-        expect(expand).toHaveBeenCalledTimes(2);
-        const observations = fs
-          .readFileSync(capture, "utf8")
-          .trim()
-          .split("\n")
-          .map(parseAdmissionTestObservation);
-        const [firstObservation, secondObservation] = observations;
-        if (!firstObservation || !secondObservation)
-          throw new Error("Expected both expansion observations");
-        const firstCount = firstObservation.expandedEvidence.length;
-        if (!crowded) expect(firstCount).toBe(2);
-        else {
-          expect(firstCount).toBeLessThan(2);
-          expect(firstObservation.reservedPromptTokens).toBeGreaterThan(4000);
-          expect(firstObservation.state.omittedSources).toContainEqual(
-            expect.objectContaining({ reason: "recovery_reserve" })
-          );
-          const prompt = JSON.parse(
-            fs
-              .readFileSync(path.join(directory, "prompts.jsonl"), "utf8")
-              .trim()
-          ) as string;
-          const initialTokens = countTokensForModel(prompt, {
-            model: promptBudgetRegressionModel
-          }).tokens;
-          expect(initialTokens).toBeGreaterThan(9000);
-          const emittedTokens = observations.reduce<number>(
-            (total, observation) =>
-              total +
-              countTokensForModel(JSON.stringify(observation), {
-                model: promptBudgetRegressionModel
-              }).tokens,
-            initialTokens
-          );
-          expect(emittedTokens).toBeLessThanOrEqual(24000);
-          expect(firstObservation.reservedPromptTokens).toBeLessThanOrEqual(
-            firstObservation.state.remainingBudgets.promptTokens
-          );
-        }
-        expect(firstObservation.state.omittedSources).toContainEqual(
-          expect.objectContaining({
-            source: {
-              source_type: "memory_event",
-              source_id: "head-event",
-              source_chunk_index: 0
-            },
-            nodeId: "node-1",
-            reason: "evidence_tokens",
-            requiredTokens: expect.any(Number) as unknown
-          })
-        );
-        expect(secondObservation.expandedEvidence).toEqual([
-          expect.objectContaining({
-            evidence_index: initialEvidence.length + firstCount,
-            item: expect.objectContaining({
-              sourcePosition: 2,
-              expandedFromNodeId: "node-1",
-              parentNodeIds: ["node-1"],
-              actor: "assistant",
-              summaryText: sourceItems[2]!.text,
-              supportingContext: [{ boundary: "complete turn" }]
-            }) as unknown
-          })
-        ]);
-        expect(response.evidenceBundle?.evidence).toHaveLength(2);
-        expect(response.evidenceBundle?.retrieval).toMatchObject({
-          activityExecution: {
-            version: 1,
-            budgets: {
-              evidenceWorkingSet: {
-                limit: crowded ? 12000 : 1600,
-                consumed: expect.any(Number) as unknown
-              },
-              finalEvidenceBundle: {
-                limit: crowded ? 12000 : 1600,
-                consumed: expect.any(Number) as unknown
-              },
-              cumulativePrompt: {
-                limit: 24000,
-                consumed: expect.any(Number) as unknown
-              },
-              attempts: { limit: 1, consumed: 1 }
-            },
-            delivery: {
-              finalSelected: 2,
-              truncated: false,
-              operations: [
-                { kind: "scan", delivered: 0, omitted: 0 },
-                {
-                  kind: "expand",
-                  delivered: firstCount,
-                  omitted: sourceItems.length - firstCount,
-                  recovered: false
-                },
-                {
-                  kind: "targeted_expand",
-                  delivered: 1,
-                  omitted: 0,
-                  recovered: true
-                }
-              ]
-            }
-          },
-          expansions: [
-            {
-              sourceItemCount: firstCount,
-              omittedSourceCount: sourceItems.length - firstCount
-            },
-            { sourceItemCount: 1, omittedSourceCount: 0 }
-          ]
-        });
-        expect(
-          secondObservation.state.remainingBudgets.promptTokens
-        ).toBeGreaterThan(0);
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
 
   it.each(
     [
@@ -3082,70 +2203,8 @@ process.stdin.once("data", () => {
     }
   );
 
-  it("starts with navigation-only omissions when a complete initial summary cannot fit and reports honest insufficiency", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-admission-navigation-")
-    );
-    try {
-      const capture = path.join(directory, "prompts.jsonl");
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What was decided?",
-            evidence: [completeSummary()]
-          }
-        },
-        {
-          evaluationController: { scriptedFirstPass: false },
-          responseDetail: "internal",
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand() {
-              return {};
-            }
-          },
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "1000",
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                useTools: false,
-                capturePromptsPath: capture,
-                answer: {
-                  ...answerObject(
-                    "The complete source cannot fit; more focused source evidence is required.",
-                    "insufficient"
-                  ),
-                  evidence: [],
-                  missing_evidence: [
-                    "A complete source within the configured evidence budget"
-                  ]
-                }
-              })
-          })
-        }
-      );
-      expect(
-        response.localMemoryWorker.usedFallback,
-        response.localMemoryWorker.errorMessage
-      ).toBe(false);
-      const prompt = JSON.parse(
-        fs.readFileSync(capture, "utf8").trim()
-      ) as string;
-      expect(prompt).toMatch(/"source_id":\s*"complete-summary"/);
-      expect(prompt).toMatch(/"reason":\s*"evidence_tokens"/);
-      expect(prompt).not.toContain("EXACT_SUMMARY_END");
-      expect(response.evidenceBundle?.evidence).toEqual([]);
-      expect(response.localMemoryWorker.memoryStatus).toBe("insufficient");
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.each(["unobserved", "rich_final_cap"])(
-    "rejects unsupported final evidence selection despite a navigation or compact view: %s",
+  it.each(["unobserved", "persisted_size_limit"])(
+    "rejects unread sources and sources too large to persist: %s",
     async (mode) => {
       const directory = fs.mkdtempSync(
         path.join(os.tmpdir(), "koed-admission-final-")
@@ -3155,13 +2214,13 @@ process.stdin.once("data", () => {
         const summary = completeSummary();
         const evidence =
           mode === "unobserved"
-            ? summary
+            ? { ...summary, summaryText: summary.summaryText.repeat(3) }
             : {
                 ...summary,
                 summaryText: "Short complete summary.",
                 citation: {
                   ...summary.citation,
-                  duplicatedMetadata: "Rich provenance detail. ".repeat(1000)
+                  duplicatedMetadata: "Rich provenance detail. ".repeat(12_000)
                 }
               };
         const response = await answerWithMemoryWorker(
@@ -3213,10 +2272,9 @@ process.stdin.once("data", () => {
         if (mode === "unobserved")
           expect(prompt).not.toContain("EXACT_SUMMARY_END");
         else {
-          expect(prompt).toContain('"finalEvidenceTokens":');
           expect(prompt).toContain("Short complete summary.");
           expect(response.localMemoryWorker.errorMessage).toContain(
-            "evidence_tokens"
+            "Selected evidence is too large to save"
           );
         }
       } finally {
@@ -3224,169 +2282,6 @@ process.stdin.once("data", () => {
       }
     }
   );
-
-  it.each([24000, 6500])(
-    "reports total omitted expansion sources and only feasible recovery reserves with bounded navigation (prompt limit: %s)",
-    async (promptLimit) => {
-      const directory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-admission-many-")
-      );
-      try {
-        const capture = path.join(directory, "tools.jsonl");
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: { query: "Which source is relevant?", evidence: [] }
-          },
-          {
-            evaluationController: { scriptedFirstPass: false },
-            responseDetail: "internal",
-            client: {
-              async search() {
-                return { hits: [] };
-              },
-              async expand() {
-                return {
-                  expanded: {
-                    nodeId: "node-1",
-                    visibility: "personal",
-                    sourceItems: Array.from({ length: 60 }, (_, index) => ({
-                      kind: "memory_event",
-                      sourceId: `event-${index}`,
-                      text: `Complete source ${index}.`
-                    }))
-                  }
-                };
-              }
-            },
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_MAX_PROMPT_TOKENS: String(promptLimit),
-              MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1",
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  mode: "expandResult",
-                  captureToolResponsesPath: capture,
-                  answer: {
-                    ...answerObject(
-                      "Additional complete sources require inspection.",
-                      "insufficient"
-                    ),
-                    evidence: [],
-                    missing_evidence: ["Relevant complete source"]
-                  }
-                })
-            })
-          }
-        );
-        expect(
-          response.localMemoryWorker.usedFallback,
-          response.localMemoryWorker.errorMessage
-        ).toBe(false);
-        const observation = parseAdmissionTestObservation(
-          fs.readFileSync(capture, "utf8").trim()
-        );
-        expect(observation.state.omittedSources).toHaveLength(50);
-        expect(observation.state).toMatchObject({
-          omittedSourceCount: 59,
-          omittedSourcesTruncated: true
-        });
-        expect(observation.reservedPromptTokens).toBeLessThanOrEqual(
-          observation.state.remainingBudgets.promptTokens
-        );
-        if (promptLimit === 6500)
-          expect(observation.reservedPromptTokens).toBe(0);
-        expect(response.evidenceBundle?.retrieval).toMatchObject({
-          expansions: [{ sourceItemCount: 1, omittedSourceCount: 59 }]
-        });
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  );
-
-  it("retires an intersected raw context window when an independent complete source is expanded", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-admission-window-")
-    );
-    try {
-      const capture = path.join(directory, "tools.jsonl");
-      const text =
-        "GROUNDED_CHILD_EVIDENCE: independently authorized complete source.";
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "What is the complete source?",
-            evidence: [eventWindow()]
-          }
-        },
-        {
-          evaluationController: { scriptedFirstPass: false },
-          responseDetail: "internal",
-          client: {
-            async search() {
-              return { hits: [] };
-            },
-            async expand(nodeId) {
-              return {
-                expanded: {
-                  nodeId,
-                  visibility: "personal",
-                  sourceItems: [
-                    { kind: "memory_event", sourceId: "event-b", text }
-                  ]
-                }
-              };
-            }
-          },
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "expandSuccess",
-                captureToolResponsesPath: capture,
-                answer: {
-                  ...answerObject(
-                    "The complete independently observed source. [1 personal]"
-                  ),
-                  evidence: [
-                    {
-                      evidence_index: 3,
-                      source_type: "memory_event",
-                      source_id: "event-b",
-                      source_chunk_index: 0,
-                      visibility: "personal",
-                      support: "GROUNDED_CHILD_EVIDENCE"
-                    }
-                  ]
-                }
-              })
-          })
-        }
-      );
-      expect(
-        response.localMemoryWorker.usedFallback,
-        response.localMemoryWorker.errorMessage
-      ).toBe(false);
-      const observation = parseAdmissionTestObservation(
-        fs.readFileSync(capture, "utf8").trim()
-      );
-      expect(observation.state.evidenceCount).toBe(1);
-      expect(observation.expandedEvidence).toEqual([
-        expect.objectContaining({
-          evidence_index: 3,
-          item: expect.objectContaining({
-            sourceId: "event-b",
-            summaryText: text
-          }) as unknown
-        })
-      ]);
-      expect(response.evidenceBundle?.evidence).toEqual([
-        expect.objectContaining({ sourceId: "event-b", summaryText: text })
-      ]);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
 
   it.each(["pseudonymous-team-source", "owner-private-source"])(
     "matches expansion selectors against authorized Team identities only: %s",
@@ -3459,11 +2354,11 @@ process.stdin.once("data", () => {
           "node-1",
           expect.objectContaining({ teamWorkspaceId: "workspace-1" })
         );
-        const observation = parseAdmissionTestObservation(
+        const observation = JSON.parse(
           fs.readFileSync(capture, "utf8").trim()
-        );
+        ) as ExpansionObservation;
         if (sourceId === "pseudonymous-team-source")
-          expect(observation.expandedEvidence).toEqual([
+          expect(observation.inline_evidence).toEqual([
             expect.objectContaining({
               item: expect.objectContaining({
                 sourceId,
@@ -3776,7 +2671,8 @@ process.stdin.once("data", () => {
           expect.objectContaining({
             sourceId: "event-child-1",
             sourceChunkIndex: 4,
-            nodeId: "searched-event-child-1"
+            nodeId: "node-1:source:event-child-1:4",
+            expandedFromNodeId: "node-1"
           })
         ])
       );
@@ -3809,7 +2705,8 @@ process.stdin.once("data", () => {
             MEMORY_CODEX_APP_SERVER_BINARY: appServerBinary,
             MEMORY_ANSWER_MAX_ATTEMPTS: "1",
             MEMORY_ANSWER_MAX_SEARCHES: "3",
-            MEMORY_ANSWER_MAX_EXPANSIONS: "1"
+            MEMORY_ANSWER_MAX_EXPANSIONS: "1",
+            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1"
           })
         }
       );
@@ -4243,99 +3140,6 @@ process.stdin.once("data", () => {
     }
   });
 
-  it.each([true, false])(
-    "preserves support while shrinking retry context (follow-up retrieval: %s)",
-    async (useTools) => {
-      const calibrationDirectory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-answer-budget-calibration-")
-      );
-      const constrainedDirectory = fs.mkdtempSync(
-        path.join(os.tmpdir(), "koed-answer-budget-constrained-")
-      );
-      try {
-        const calibrationPath = path.join(
-          calibrationDirectory,
-          "prompts.jsonl"
-        );
-        const calibration = await runPromptBudgetRegression(
-          calibrationDirectory,
-          24_000,
-          calibrationPath,
-          useTools
-        );
-        expect(calibration.localMemoryWorker.usedFallback).toBe(false);
-        const calibrationPrompts = fs
-          .readFileSync(calibrationPath, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as string);
-        expect(calibrationPrompts).toHaveLength(2);
-
-        const retryPrompt = calibrationPrompts[1] ?? "";
-        const feedbackMarker =
-          "\nThe previous answer failed validation. Correct this before finishing:\n";
-        const feedbackOffset = retryPrompt.indexOf(feedbackMarker);
-        expect(feedbackOffset).toBeGreaterThan(0);
-        const baseRetryPrompt = retryPrompt.slice(0, feedbackOffset);
-        const firstPromptTokens = countTokensForModel(
-          calibrationPrompts[0] ?? "",
-          { model: promptBudgetRegressionModel }
-        ).tokens;
-        const retryTokens = countTokensForModel(retryPrompt, {
-          model: promptBudgetRegressionModel
-        }).tokens;
-        const constrainedBudget = firstPromptTokens + retryTokens - 5;
-        const constrainedPath = path.join(
-          constrainedDirectory,
-          "prompts.jsonl"
-        );
-        const constrained = await runPromptBudgetRegression(
-          constrainedDirectory,
-          constrainedBudget,
-          constrainedPath,
-          useTools
-        );
-
-        const constrainedPrompts = fs
-          .readFileSync(constrainedPath, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as string);
-        const constrainedPromptTokenCounts = constrainedPrompts.map(
-          (prompt) =>
-            countTokensForModel(prompt, { model: promptBudgetRegressionModel })
-              .tokens
-        );
-        expect(
-          constrained.localMemoryWorker.usedFallback,
-          `Worker failure: ${constrained.localMemoryWorker.errorMessage}; prompt token counts: ${constrainedPromptTokenCounts.join(", ")}`
-        ).toBe(false);
-        expect(constrainedPrompts).toHaveLength(2);
-        const remainingPromptTokens =
-          constrainedBudget - (constrainedPromptTokenCounts[0] ?? 0);
-        expect(remainingPromptTokens).toBeLessThan(retryTokens);
-        expect(constrainedPromptTokenCounts[1] ?? 0).toBeLessThanOrEqual(
-          remainingPromptTokens
-        );
-        const constrainedRetry = constrainedPrompts[1] ?? "";
-        const retainedA = constrainedRetry.includes("PROMPT_BUDGET_EVIDENCE_A");
-        const retainedB = constrainedRetry.includes("PROMPT_BUDGET_EVIDENCE_B");
-        expect(retainedA).not.toBe(retainedB);
-        expect(constrainedRetry).toContain(feedbackMarker.trim());
-        expect(baseRetryPrompt).toContain("PROMPT_BUDGET_EVIDENCE_A");
-        expect(baseRetryPrompt).toContain("PROMPT_BUDGET_EVIDENCE_B");
-        if (!useTools) {
-          expect(constrained.evidence).toEqual([
-            expect.objectContaining({ sourceId: "event-B" })
-          ]);
-        }
-      } finally {
-        fs.rmSync(calibrationDirectory, { recursive: true, force: true });
-        fs.rmSync(constrainedDirectory, { recursive: true, force: true });
-      }
-    }
-  );
-
   it("retries semantically invalid Claude output with shared validation feedback", async () => {
     const prompts: string[] = [];
     let attempt = 0;
@@ -4491,7 +3295,7 @@ process.stdin.once("data", () => {
       expected: null
     }
   ])(
-    "validates $reference after a later search fills the candidate budget",
+    "validates $reference after a later search adds a source",
     async ({ selection, expected }) => {
       const directory = fs.mkdtempSync(
         path.join(os.tmpdir(), "koed-answer-stable-reference-")
@@ -4568,7 +3372,7 @@ process.stdin.once("data", () => {
           expect(response.evidence).toEqual([
             expect.objectContaining({ sourceId: expected })
           ]);
-          expect(response.localMemoryWorker.candidateCount).toBe(1);
+          expect(response.localMemoryWorker.candidateCount).toBe(2);
         } else {
           expect(response.localMemoryWorker.usedFallback).toBe(true);
           expect(response.localMemoryWorker.errorMessage).toContain(
@@ -4581,186 +3385,7 @@ process.stdin.once("data", () => {
     }
   );
 
-  it("records later-search delivery against normalized hits without inventing omissions or recoveries", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-answer-delivery-")
-    );
-    try {
-      const laterHit = {
-        source_type: "memory_event",
-        source_id: "later-event",
-        source_chunk_index: 0,
-        visibility: "personal",
-        summary_text: "Later candidate"
-      };
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "Which saved decision applies?",
-            evidence: []
-          }
-        },
-        {
-          client: {
-            async search(input) {
-              // Both the delivered and omitted source have duplicate hits.
-              return input.query === "later search"
-                ? {
-                    hits: [
-                      laterHit,
-                      laterHit,
-                      { ...laterHit, source_id: "other-later-event" },
-                      { ...laterHit, source_id: "other-later-event" }
-                    ]
-                  }
-                : { retrieval: { stages: [] } };
-            },
-            async expand(nodeId) {
-              return {
-                expanded: {
-                  nodeId,
-                  visibility: "personal",
-                  sourceItems: [
-                    {
-                      sourceId: "original-event",
-                      sourceChunkIndex: 0,
-                      text: "GROUNDED_CHILD_EVIDENCE: the saved decision."
-                    }
-                  ]
-                }
-              };
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "expandThenSearch",
-                answer: {
-                  ...answerObject("The saved decision applies."),
-                  evidence: [
-                    {
-                      evidence_index: 0,
-                      relevance: "saved decision",
-                      support: "the saved decision"
-                    }
-                  ]
-                }
-              }),
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_CANDIDATES: "1",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1"
-          })
-        }
-      );
-      expect(
-        response.localMemoryWorker.usedFallback,
-        response.localMemoryWorker.errorMessage
-      ).toBe(false);
-      const execution = (
-        response.evidenceBundle?.retrieval as
-          | { activityExecution?: RecallExecution }
-          | undefined
-      )?.activityExecution;
-      if (!execution) throw new Error("Missing execution snapshot");
-      const operations = execution.delivery?.operations ?? [];
-      const search = operations.find(
-        (operation) => operation.kind === "search"
-      );
-      expect(operations.some((operation) => operation.recovered)).toBe(false);
-      expect(search).toBeDefined();
-      expect(search).toMatchObject({
-        delivered: 1,
-        omitted: 1,
-        reasons: ["candidates"]
-      });
-      expect(execution.budgets?.finalEvidenceBundle.consumed).toBeGreaterThan(
-        0
-      );
-      expect(execution.delivery?.finalSelected).toBe(1);
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("enforces the final evidence-token budget across earlier observations", async () => {
-    const directory = fs.mkdtempSync(
-      path.join(os.tmpdir(), "koed-answer-observed-budget-")
-    );
-    try {
-      const response = await answerWithMemoryWorker(
-        {
-          evidenceBundle: {
-            query: "Which saved decisions apply?",
-            evidence: []
-          }
-        },
-        {
-          client: {
-            async search(input) {
-              return input.query === "later search"
-                ? {
-                    hits: [
-                      {
-                        sourceType: "memory_event",
-                        sourceId: "later-event",
-                        sourceChunkIndex: 0,
-                        visibility: "personal",
-                        summaryText: "beta ".repeat(160)
-                      }
-                    ]
-                  }
-                : { retrieval: { stages: [] } };
-            },
-            async expand(nodeId) {
-              return {
-                expanded: {
-                  nodeId,
-                  visibility: "personal",
-                  sourceItems: [
-                    {
-                      sourceId: "original-event",
-                      sourceChunkIndex: 0,
-                      text: `GROUNDED_CHILD_EVIDENCE ${"alpha ".repeat(160)}`
-                    }
-                  ]
-                }
-              };
-            }
-          },
-          responseDetail: "internal",
-          config: resolveMemoryAnswerWorkerTestConfig(directory, {
-            MEMORY_ANSWER_PROVIDER: "codex",
-            MEMORY_CODEX_APP_SERVER_BINARY:
-              writeFakeDynamicMemoryAnswerAppServer(directory, {
-                mode: "expandThenSearch",
-                answer: {
-                  ...answerObject("Both decisions apply."),
-                  evidence: [0, 1].map((evidence_index) => ({
-                    evidence_index,
-                    relevance: "saved decision",
-                    support: "the saved decision"
-                  }))
-                }
-              }),
-            MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-            MEMORY_ANSWER_MAX_CANDIDATES: "2",
-            MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "2",
-            MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "256"
-          })
-        }
-      );
-      expect(response.localMemoryWorker.usedFallback).toBe(true);
-      expect(response.localMemoryWorker.errorMessage).toContain(
-        "budget exhausted: evidence_tokens"
-      );
-    } finally {
-      fs.rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it("allows a grounded positive answer from candidates admitted within the request budget", async () => {
+  it("allows a grounded positive answer from inline evidence", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-answer-"));
     try {
       const response = await answerWithMemoryWorker(
@@ -4813,96 +3438,13 @@ process.stdin.once("data", () => {
           trace?: { budgets?: { exhausted?: unknown[] } };
         }
       )?.trace?.budgets?.exhausted;
-      expect(exhausted).toContain("candidates");
+      expect(exhausted).toEqual([]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it("distinguishes bounded evidence truncation from an empty admitted set", async () => {
-    const cases = [
-      {
-        name: "evidence_items",
-        env: { MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: "1" },
-        evidence: [
-          {
-            sourceType: "memory_event",
-            sourceId: "event-1",
-            sourceChunkIndex: 0,
-            summaryText: "First candidate"
-          },
-          {
-            sourceType: "memory_event",
-            sourceId: "event-2",
-            sourceChunkIndex: 0,
-            summaryText: "Second candidate"
-          }
-        ]
-      },
-      {
-        name: "evidence_tokens",
-        env: { MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: "256" },
-        evidence: [
-          {
-            sourceType: "memory_event",
-            sourceId: "event-large",
-            sourceChunkIndex: 0,
-            summaryText: "large-evidence ".repeat(2_000)
-          }
-        ]
-      }
-    ] as const;
-
-    for (const testCase of cases) {
-      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-answer-"));
-      try {
-        const response = await answerWithMemoryWorker(
-          {
-            evidenceBundle: {
-              query: `Exercise ${testCase.name}`,
-              evidence: [...testCase.evidence],
-              retrieval: { mode: "app_server_dynamic_tools" }
-            }
-          },
-          {
-            client: {
-              async search() {
-                return { retrieval: { stages: [] } };
-              },
-              async expand() {
-                throw new Error("expand should not run");
-              }
-            },
-            responseDetail: "internal",
-            config: resolveMemoryAnswerWorkerTestConfig(directory, {
-              MEMORY_ANSWER_PROVIDER: "codex",
-              MEMORY_CODEX_APP_SERVER_BINARY:
-                writeFakeDynamicMemoryAnswerAppServer(directory, {
-                  useTools: false
-                }),
-              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
-              MEMORY_ANSWER_MAX_CANDIDATES: "10",
-              ...testCase.env
-            })
-          }
-        );
-
-        expect(response.localMemoryWorker.memoryStatus).toBe(
-          testCase.name === "evidence_items" ? "found" : "insufficient"
-        );
-        const exhausted = (
-          response.evidenceBundle?.retrieval as {
-            trace?: { budgets?: { exhausted?: unknown[] } };
-          }
-        )?.trace?.budgets?.exhausted;
-        expect(exhausted).toContain(testCase.name);
-      } finally {
-        fs.rmSync(directory, { recursive: true, force: true });
-      }
-    }
-  });
-
-  it("rejects a not-found claim when evidence admission was truncated", async () => {
+  it("rejects a not-found claim before opening a listed source", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-answer-"));
     try {
       const response = await answerWithMemoryWorker(
@@ -4914,13 +3456,13 @@ process.stdin.once("data", () => {
                 sourceType: "memory_event",
                 sourceId: "event-1",
                 sourceChunkIndex: 0,
-                summaryText: "First candidate"
+                summaryText: "First candidate ".repeat(2_000)
               },
               {
                 sourceType: "memory_event",
                 sourceId: "event-2",
                 sourceChunkIndex: 0,
-                summaryText: "Second candidate"
+                summaryText: "Second candidate ".repeat(2_000)
               }
             ],
             retrieval: { mode: "app_server_dynamic_tools" }
@@ -4954,7 +3496,7 @@ process.stdin.once("data", () => {
 
       expect(response.localMemoryWorker.memoryStatus).toBe("insufficient");
       expect(response.localMemoryWorker.errorMessage).toContain(
-        "Memory answer budget exhausted: evidence_items"
+        "Read the promising sources"
       );
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -5590,7 +4132,7 @@ process.stdin.once("data", () => {
           ],
           budgets: {
             consumed: { attempts: 1, searches: 1 },
-            remaining: { attempts: 0, searches: 5 }
+            remaining: { attempts: 0, searches: 11 }
           },
           modelMetadata: {}
         }

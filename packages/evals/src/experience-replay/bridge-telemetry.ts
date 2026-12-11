@@ -137,15 +137,18 @@ export class BridgeTelemetryCollector {
               ? result.content
               : [];
             const answers: unknown[] = [];
-            // Compact recall omits structuredContent; its retrieval summary
-            // stays in _meta, out of the model's context.
+            // Completed recall keeps retrieval metrics in _meta and task
+            // identity in the structured receipt.
             const retrievalMeta = record(result?._meta)?.[
               MEMORY_ANSWER_RETRIEVAL_META
             ];
-            if (result?.structuredContent !== undefined)
+            if (retrievalMeta !== undefined)
+              answers.push({
+                ...record(result?.structuredContent),
+                retrieval: retrievalMeta
+              });
+            else if (result?.structuredContent !== undefined)
               answers.push(result.structuredContent);
-            else if (retrievalMeta !== undefined)
-              answers.push({ retrieval: retrievalMeta });
             else {
               for (const item of content) {
                 const text = record(item)?.text;

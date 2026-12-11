@@ -13,7 +13,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   createLocalTestKeyEnvelopeEncryptionProvider,
-  personalSourceContextStateSchema
+  personalSourceContextStateSchema,
+  type MemoryAnswerTask
 } from "@koed-labs/shared";
 import {
   createDbPool,
@@ -667,6 +668,7 @@ describe.skipIf(!databaseUrl)(
           { answerWithMemoryWorker: synthesize }
         );
         let activeSession = caller.session;
+        const tasks = new Map<string, MemoryAnswerTask>();
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
         const mcpServer = serveStdio(
@@ -689,11 +691,33 @@ describe.skipIf(!databaseUrl)(
                 }),
                 callTool: (name, input, context, signal) =>
                   executor.execute(name, input, context, signal),
-                startMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected asynchronous submission");
+                startMemoryAnswerTask: async (
+                  input,
+                  callerContext,
+                  invocationKey,
+                  signal
+                ) => {
+                  const result = await executor.execute(
+                    "memory_answer",
+                    input,
+                    callerContext,
+                    signal
+                  );
+                  const task = {
+                    id: randomUUID(),
+                    status: "completed",
+                    version: 1,
+                    invocationKey: invocationKey ?? null,
+                    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                    result
+                  } as MemoryAnswerTask;
+                  tasks.set(task.id, task);
+                  return task;
                 },
-                getMemoryAnswerTask: async () => {
-                  throw new Error("Unexpected task polling");
+                getMemoryAnswerTask: async (id) => {
+                  const task = tasks.get(id);
+                  if (!task) throw new Error("Unknown fixture task.");
+                  return task;
                 },
                 cancelMemoryAnswerTask: async () => {
                   throw new Error("Unexpected task cancellation");
