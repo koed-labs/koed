@@ -124,6 +124,10 @@ export function V1Onboarding({
     !failed &&
     !state.ready &&
     setup.snapshot?.state !== "running";
+  const checking = welcome && setup.busy;
+  // Mount the live region empty before its first announcement.
+  const [announcementsReady, setAnnouncementsReady] = useState(false);
+  useEffect(() => setAnnouncementsReady(true), []);
   useEffect(() => {
     setMessageIndex(0);
     if (!running || state.ready) return;
@@ -257,6 +261,26 @@ export function V1Onboarding({
             </div>
           )}
         </div>
+        <p
+          className={checking ? "lp-inspection-status" : "lp-sr-only"}
+          role="status"
+        >
+          {announcementsReady &&
+            !showingPanel &&
+            (checking
+              ? navigator.platform.startsWith("Mac")
+                ? "Checking this Mac…"
+                : "Checking this device…"
+              : complete
+                ? "Setup complete. Your AI Clients are connected."
+                : failed
+                  ? `Setup paused at ${state.copy.name}. Retry to continue.`
+                  : state.ready
+                    ? "Setup complete. Choose Next to connect your AI Clients."
+                    : running
+                      ? `Step ${state.index + 1} of 6: ${state.copy.label}. ${state.copy.description}`
+                      : "Choose Get Started to prepare this device.")}
+        </p>
         {showingHardware ? (
           <HardwareStep
             draft={processing}
@@ -306,16 +330,17 @@ export function V1Onboarding({
             onContinue={() => setScreen("complete")}
           />
         ) : welcome ? (
-          <button
-            type="button"
-            className="lp-primary-button lp-next-button"
-            disabled={setup.busy}
-            onClick={() => {
-              setScreen("hardware");
-            }}
-          >
-            Get Started
-          </button>
+          !checking && (
+            <button
+              type="button"
+              className="lp-primary-button lp-next-button"
+              onClick={() => {
+                setScreen("hardware");
+              }}
+            >
+              Get Started
+            </button>
+          )
         ) : (
           <>
             <h1 ref={heading} tabIndex={-1} className="lp-message-window">
@@ -446,19 +471,6 @@ export function V1Onboarding({
           </p>
         )}
       </section>
-      {!showingPanel && !welcome && (
-        <p className="lp-sr-only" role="status" aria-live="polite">
-          {complete
-            ? "Setup complete. Your AI Clients are connected."
-            : failed
-              ? `Setup paused at ${state.copy.name}. Retry to continue.`
-              : state.ready
-                ? "Setup complete. Choose Next to connect your AI Clients."
-                : running
-                  ? `Step ${state.index + 1} of 6: ${state.copy.label}. ${state.copy.description}`
-                  : "Choose Get Started to prepare this device."}
-        </p>
-      )}
     </main>
   );
 }
