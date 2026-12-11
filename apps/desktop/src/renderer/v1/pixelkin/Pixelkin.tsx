@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject
+} from "react";
+import { kinReactionTiming } from "@koed-labs/kin-engine";
 import { DEFAULT_AGENT_LOOK, type AgentLook } from "./agent-kin.js";
 import {
   addPixelkin,
@@ -7,7 +14,10 @@ import {
   pixelkinEngineAvailable,
   setPixelkinExpression,
   setPixelkinKin,
+  setPixelkinTransition,
+  type RecallTransition,
   wakePixelkins,
+  type RecallCue,
   type PixelkinActor,
   type PixelkinCuriosity
 } from "./stage.js";
@@ -15,22 +25,7 @@ import type { KinSpin } from "../onboarding/kin-spin.js";
 import type { KinResolution } from "../../../ipc/presentation-preferences-protocol.js";
 import "./pixelkin.css";
 
-export function Pixelkin({
-  look = DEFAULT_AGENT_LOOK,
-  gradientTop,
-  size = 28,
-  className = "",
-  hopOnChange = false,
-  expression = null,
-  hopKey,
-  spin = null,
-  presentation = "avatar",
-  motion = "focused",
-  resolution,
-  gaze = null,
-  curiosity = null,
-  fit = 1
-}: {
+type PixelkinProps = {
   presentation?: "avatar" | "stage";
   motion?: "focused" | "unfocused" | "still";
   resolution?: KinResolution;
@@ -52,6 +47,9 @@ export function Pixelkin({
   // Holds the gaze on a direction (x right, y up, each -1..1) instead of
   // following the pointer.
   gaze?: readonly [number, number] | null;
+  // Pass null between cues to keep the same canvas and actor mounted.
+  reaction?: RecallCue | null;
+  transition?: RecallTransition | null;
   // Watches a lure (a thrown coin) and glances at the screen's interests now
   // and then, instead of only following the pointer. Keep it stable.
   curiosity?: PixelkinCuriosity | null;
@@ -62,7 +60,40 @@ export function Pixelkin({
   hopKey?: number;
   // Turned by dragging; the caller feeds it pointer events.
   spin?: KinSpin | null;
-}) {
+};
+
+export function Pixelkin(props: PixelkinProps) {
+  const layer = useRef<HTMLCanvasElement>(null);
+  // Only reaction-enabled Kins need room for props outside their stage.
+  if (props.reaction === undefined && !props.transition)
+    return <PixelkinCanvas {...props} />;
+  return (
+    <span className="v1-kin-reaction">
+      <PixelkinCanvas {...props} layer={layer} />
+      <canvas ref={layer} width={160} height={160} aria-hidden="true" hidden />
+    </span>
+  );
+}
+
+function PixelkinCanvas({
+  look = DEFAULT_AGENT_LOOK,
+  gradientTop,
+  size = 28,
+  className = "",
+  hopOnChange = false,
+  expression = null,
+  hopKey,
+  spin = null,
+  presentation = "avatar",
+  motion = "focused",
+  resolution,
+  gaze = null,
+  reaction,
+  transition,
+  layer,
+  curiosity = null,
+  fit = 1
+}: PixelkinProps & { layer?: RefObject<HTMLCanvasElement | null> }) {
   const [engine] = useState(pixelkinEngineAvailable);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const actorRef = useRef<PixelkinActor | null>(null);
@@ -131,6 +162,58 @@ export function Pixelkin({
     actor.curiosity = curiosity;
     if (!curiosity) delete actor.glance;
   }, [curiosity, engine, motion]);
+  const transitionKey = JSON.stringify(transition);
+  useEffect(() => {
+    const actor = actorRef.current;
+    const canvas = layer?.current;
+    if (!actor || !canvas || !transition) return;
+    actor.canvas.dataset.recalling = "true";
+    setPixelkinTransition(actor, transition, canvas);
+    return () => {
+      delete actor.transition;
+      delete actor.canvas.dataset.recalling;
+      canvas.hidden = true;
+      wakePixelkins();
+    };
+    // A fresh object for an unchanged look must not restart the spin.
+  }, [transitionKey, layer, engine, motion]);
+  const { kind, outcome, key, fromMs = 0 } = reaction ?? {};
+  useEffect(() => {
+    const actor = actorRef.current;
+    const canvas = layer?.current;
+    if (!actor || !canvas || !kind || outcome === undefined) return;
+    actor.canvas.dataset.recalling = "true";
+    const started = performance.now() - fromMs;
+    actor.reaction = {
+      kind,
+      outcome,
+      layer: canvas,
+      started
+    };
+    wakePixelkins();
+    // A still or reduced-motion stage sleeps between changes. Wake it for
+    // the result and again to restore the normal face and clear the prop.
+    const clear = () => {
+      delete actor.reaction;
+      delete actor.canvas.dataset.recalling;
+      canvas.hidden = true;
+      wakePixelkins();
+    };
+    if (outcome === null) return clear;
+    const resultTimer =
+      fromMs < kinReactionTiming.outcomeMs
+        ? window.setTimeout(wakePixelkins, kinReactionTiming.outcomeMs - fromMs)
+        : undefined;
+    const timer = window.setTimeout(
+      clear,
+      kinReactionTiming.durationMs - fromMs
+    );
+    return () => {
+      window.clearTimeout(resultTimer);
+      window.clearTimeout(timer);
+      clear();
+    };
+  }, [kind, outcome, key, fromMs, layer, engine, motion]);
   const firstHop = useRef(hopKey);
   useEffect(() => {
     const actor = actorRef.current;

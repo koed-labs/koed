@@ -5,12 +5,19 @@ import {
   kinMember,
   kinRestFrame,
   kinScene,
-  setKinPose,
+  kinReactionPose,
+  kinSpinTransition,
+  drawKinSpin,
+  drawKinReactionProp,
+  kinStageObject,
+  kinStageSize,
+  kinStageSurface,
+  type KinReaction,
+  type KinReactionOutcome,
   type Kin,
   type KinMember
 } from "@koed-labs/kin-engine";
 import { KIN_SPIN_FRONT, type KinSpin } from "../onboarding/kin-spin.js";
-import { kinStageSize, kinStageSurface } from "./presentation.js";
 import type { KinResolution } from "../../../ipc/presentation-preferences-protocol.js";
 import {
   currentKinResolution,
@@ -32,6 +39,21 @@ export type PixelkinCuriosity = {
   interests: (kin: HTMLCanvasElement) => readonly ScreenPoint[];
 };
 
+export type RecallCue = {
+  kind: KinReaction;
+  outcome: KinReactionOutcome | null;
+  key: number | string;
+  fromMs?: number;
+};
+
+export type RecallTransition = {
+  direction: "enter" | "leave";
+  started: number;
+  durationMs: number;
+  // A vacant Home spot has no other character.
+  other: { look: Kin; gradientTop?: string } | null;
+};
+
 export type PixelkinActor = {
   canvas: HTMLCanvasElement;
   size: number;
@@ -42,6 +64,17 @@ export type PixelkinActor = {
   still?: boolean;
   gradientTop?: string;
   hopAt: number | null;
+  transition?: Pick<
+    RecallTransition,
+    "direction" | "started" | "durationMs"
+  > & {
+    other: ReturnType<typeof prepareKin> | null;
+    layer: HTMLCanvasElement;
+  };
+  reaction?: Pick<RecallCue, "kind" | "outcome"> & {
+    started: number;
+    layer: HTMLCanvasElement;
+  };
   gaze: [number, number];
   // A screen-chosen gaze direction that overrides following the pointer.
   fixedGaze?: [number, number] | null;
@@ -70,8 +103,6 @@ const TAU = Math.PI * 2;
 const HOP = 1.1;
 // The generator's pixel resolution; smaller Kin render with fewer pixels.
 const MAX_PIXELS = 96;
-// The lab's idle-motion strength.
-const IDLE = 0.75;
 // A curious Kin glances away every GLANCE_EVERY seconds or so, plus up to
 // GLANCE_JITTER more, for GLANCE_FOR seconds plus up to GLANCE_LINGER more.
 // It looks at up to GLANCE_STOPS things in that time, each after the first
@@ -144,12 +175,10 @@ export function createPixelkinActor(
   return actor;
 }
 
-export function setPixelkinKin(actor: PixelkinActor, kin: Kin) {
-  actor.kin = kin;
+function prepareKin(kin: Kin) {
   // A random phase keeps several Kin on one screen from blinking in unison.
   const member = kinMember(kin, { seed: kin.seed, phase: Math.random() * 3.6 });
-  actor.member = member;
-  actor.rest = kinRestFrame(kin, { items });
+  const rest = kinRestFrame(kin, { items });
   const equipped = member.items ?? [];
   const pending = equipped.filter((id) => items.needsBundledMesh(id));
   if (pending.length) {
@@ -158,12 +187,30 @@ export function setPixelkinKin(actor: PixelkinActor, kin: Kin) {
     member.items = equipped.filter((id) => !items.needsBundledMesh(id));
     void Promise.allSettled(pending.map((id) => items.loadBundled(id))).then(
       () => {
-        if (actor.member !== member) return;
         member.items = equipped.filter((id) => !items.needsBundledMesh(id));
         wakePixelkins();
       }
     );
   }
+  return { member, rest };
+}
+
+export function setPixelkinTransition(
+  actor: PixelkinActor,
+  transition: RecallTransition,
+  layer: HTMLCanvasElement
+) {
+  const { other, ...timing } = transition;
+  const prepared = other ? prepareKin(other.look) : null;
+  if (prepared) prepared.member.gradientComplement = other?.gradientTop;
+  actor.transition = { ...timing, other: prepared, layer };
+  actor.hopAt = null;
+  wakePixelkins();
+}
+
+export function setPixelkinKin(actor: PixelkinActor, kin: Kin) {
+  actor.kin = kin;
+  Object.assign(actor, prepareKin(kin));
   actor.personality ??= new PixelkinPersonalities.Controller();
   actor.personality.select(kin.face.personality);
   actor.expression = actor.personality.update(0) ?? "neutral";
@@ -270,6 +317,11 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
   }
   const turned = spin?.active ? spin.angle - KIN_SPIN_FRONT : 0;
   const startled = (spin?.startled ?? 0) > 0.1;
+  const spinning = spin?.active || startled;
+  const cue = actor.reaction;
+  // A manual spin overrides recall. Both cancel any capture hop, including
+  // one already in flight, so it cannot resume halfway through a turn.
+  if (spinning || cue || actor.transition) actor.hopAt = null;
   const hop =
     actor.hopAt === null || !motion ? -1 : (clock - actor.hopAt) / HOP;
   if (hop >= 1) actor.hopAt = null;
@@ -278,24 +330,26 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
   const [gx, gy] = actor.fixedGaze ?? (canMove ? aim(actor) : actor.gaze);
   actor.gaze[0] += (gx - actor.gaze[0]) * 0.25;
   actor.gaze[1] += (gy - actor.gaze[1]) * 0.25;
-  const [lookX, lookY] = actor.gaze;
-  // Breathing, sway and turn towards the pointer follow the lab's solo motion.
-  const phase = t * 2.05 + actor.member.phase;
-  const breathing = motion ? Math.sin(phase) * 0.025 * IDLE : 0;
+  const pose =
+    cue && !spinning
+      ? kinReactionPose(cue.kind, now - cue.started, cue.outcome, !motion)
+      : null;
   const fit = actor.fit ?? 1;
-  const scale = actor.rest.visualScale * fit;
   actor.member.gradientComplement = actor.gradientTop;
-  setKinPose(actor.member, {
+  const object = kinStageObject(actor.member, actor.rest, {
+    reaction: pose,
+    time: motion ? t : undefined,
+    gaze: actor.gaze,
+    fit,
     expression:
       air > 0
         ? "joy"
         : startled
           ? "startled"
-          : (actor.pinnedExpression ?? actor.expression),
-    armSwing: motion ? Math.sin(phase) * 0.035 * IDLE : 0
+          : (actor.pinnedExpression ?? actor.expression)
   });
-  // Without a fixed value the renderer blinks on its own.
-  delete actor.member.gazeBlink;
+  object.y += jump * 0.22 * actor.rest.visualScale * fit;
+  object.yaw += TAU * air + turned;
 
   const ratio = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
   const device = Math.round(actor.size * ratio);
@@ -309,32 +363,7 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
     width: pixels,
     height: pixels,
     time: t,
-    objects: [
-      {
-        member: actor.member,
-        x: 0,
-        y:
-          actor.rest.bodyY * fit +
-          ((motion ? Math.sin(phase) * 0.026 * IDLE : 0) + jump * 0.22) * scale,
-        z: 0,
-        yaw:
-          lookX * 0.31 * 1.5 +
-          (motion ? Math.sin(t * 0.66) * 0.025 * IDLE : 0) +
-          TAU * air +
-          turned,
-        pitch:
-          -lookY * 0.19 * 1.5 +
-          (motion ? Math.sin(t * 0.81 + 1.4) * 0.014 * IDLE : 0),
-        roll:
-          -lookX * 0.038 * 1.5 +
-          (motion ? Math.sin(t * 1.13 + 0.6) * 0.012 * IDLE : 0),
-        scaleX: scale * (1 + breathing * 0.52),
-        scaleY: scale * (1 - breathing),
-        scaleZ: scale * (1 + breathing * 0.34),
-        glossy: actor.kin.body.shininess,
-        gaze: [lookX, lookY]
-      }
-    ]
+    objects: [object]
   });
   if (stage) {
     actor.canvas.dataset.kinResolution = resolution;
@@ -342,6 +371,36 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
       paletteMode: undefined,
       outlineViewport: { width: actor.size, height: actor.size }
     });
+  }
+  const swap = actor.transition;
+  if (swap) {
+    swap.layer.hidden = true;
+    if (!spinning) {
+      const elapsed = now - swap.started;
+      const entering = swap.direction === "enter";
+      const other = swap.other
+        ? kinStageObject(swap.other.member, swap.other.rest, {
+            expression: "happy",
+            fit
+          })
+        : object;
+      const frame = kinSpinTransition(
+        entering ? other : object,
+        entering ? object : other,
+        elapsed,
+        {
+          durationMs: swap.durationMs,
+          reducedMotion: !motion
+        }
+      );
+      // A spin into an empty spot grows out of the whirlwind itself.
+      const vacant = !swap.other && elapsed < swap.durationMs / 2 === entering;
+      scene.objects = vacant ? [] : frame.objects;
+      if (frame.whirl) {
+        drawKinSpin(swap.layer, frame.whirl, pixels);
+        swap.layer.hidden = false;
+      }
+    }
   }
   gl.render(scene);
   // Mask artwork can complete after the first draw, including on still Kin.
@@ -358,12 +417,19 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
   } else context.clearRect(0, 0, size, size);
   context.imageSmoothingEnabled = false;
   context.drawImage(gl.canvas, 0, 0, pixels, pixels, 0, 0, size, size);
+  if (cue) {
+    cue.layer.hidden = !pose?.prop;
+    if (pose?.prop) drawKinReactionProp(cue.layer, pose.prop, actor.kin, scene);
+  }
 }
 
 // Regular Desktop Kin idle only while Koed has focus. A visible overlay Kin
 // can opt in without changing focus tracking for other actors.
 const windowInactive = () =>
   typeof document.hasFocus === "function" && !document.hasFocus();
+
+const movesUnfocused = (actor: PixelkinActor) =>
+  actor.animateUnfocused || !!actor.reaction || !!actor.transition;
 
 function tick(now: number) {
   frame = 0;
@@ -376,7 +442,7 @@ function tick(now: number) {
   previous = now;
   const visible = [...actors].filter((actor) => actor.visible);
   const canMove = (actor: PixelkinActor) =>
-    !actor.still && (!inactive || actor.animateUnfocused === true);
+    !actor.still && (!inactive || movesUnfocused(actor));
   const moving = visible.filter(canMove);
   const turning = moving.some(({ spin }) => spin?.active);
   // Paint a still on wake, then redraw only actors allowed to move.
@@ -416,7 +482,7 @@ const onVisibility = () => {
 const onWindowBlur = () => {
   if (
     [...actors].some(
-      (actor) => actor.visible && actor.animateUnfocused && !actor.still
+      (actor) => actor.visible && !actor.still && movesUnfocused(actor)
     )
   )
     return;
@@ -479,6 +545,7 @@ export function addPixelkin(
 }
 
 export function hopPixelkin(actor: PixelkinActor) {
+  if (actor.transition || actor.reaction || actor.spin?.active) return;
   if (!reduced()) actor.hopAt = clock;
   wakePixelkins();
 }

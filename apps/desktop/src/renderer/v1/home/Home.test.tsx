@@ -147,6 +147,323 @@ describe("Home", () => {
     )!;
   const front = (name: string) => kin(name).hasAttribute("data-lead");
 
+  it("polls less often while idle and honors the server's retry interval", async () => {
+    const idle = { ownerUserId: "owner", tasks: [] };
+    const read = vi
+      .fn<NonNullable<Parameters<typeof Home>[0]["recall"]>["read"]>()
+      .mockResolvedValue(idle)
+      .mockResolvedValueOnce(idle)
+      .mockResolvedValueOnce({ retryAfterMs: 20_000 });
+    await render({
+      entries: [entry("One", "")],
+      recall: { scope: "test", read }
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2999));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(19_999));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("opens the exact task for an animated Project or Chief of Staff", async () => {
+    const active = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+      projectIds: ["One"],
+      outcome: null
+    };
+    const global = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87503",
+      projectIds: null,
+      outcome: null
+    };
+    const read = vi.fn(async () => ({
+      ownerUserId: "672daf6d-6141-47f3-98fc-a3ae9db87501",
+      tasks: [active, global]
+    }));
+    const onOpenProject = vi.fn();
+    const onOpenRecall = vi.fn();
+    await render({
+      entries: [entry("One", ""), entry("Two", "")],
+      recall: { scope: "test", read },
+      onOpenProject,
+      onOpenRecall
+    });
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open recall for One"]'
+      )!
+      .click();
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open global recall for Chief of Staff"]'
+      )!
+      .click();
+    kin("Two").click();
+    expect(onOpenRecall.mock.calls).toEqual([[active.id], [global.id]]);
+    expect(onOpenProject.mock.calls).toEqual([["Two"]]);
+    read.mockResolvedValue({
+      ownerUserId: "672daf6d-6141-47f3-98fc-a3ae9db87501",
+      tasks: []
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    kin("One").click();
+    expect(onOpenProject).toHaveBeenLastCalledWith("One");
+  });
+
+  it("loops only the recalled Project, resolves once, then restores its normal Kin", async () => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    const actors = vi
+      .spyOn(stage, "addPixelkin")
+      .mockImplementation(() => () => {});
+    const task = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+      projectIds: ["One"]
+    };
+    let outcome: "success" | null = null;
+    const read = vi.fn(async () => ({
+      ownerUserId: "owner",
+      tasks: [{ ...task, outcome }]
+    }));
+    await render({
+      entries: [entry("One", "2026-11-02"), entry("Two", "2026-11-01")],
+      recall: { scope: "verified", read }
+    });
+    const actor = (name: string) =>
+      actors.mock.calls.find(([a]) => kin(name).contains(a.canvas))![0];
+    expect(read).toHaveBeenCalledWith("verified");
+    const loop = actor("One").reaction;
+    expect(loop).toMatchObject({ kind: "concentrating", outcome: null });
+    expect(actor("Two").reaction).toBeUndefined();
+    await render({
+      entries: [entry("One", "2026-11-02", 14), entry("Two", "2026-11-01")],
+      recall: { scope: "verified", read }
+    });
+    expect(kin("One").querySelector(".v1-home-feed b")?.textContent).toBe("+4");
+    expect(actor("One").canvas.dataset.recalling).toBe("true");
+    expect(actor("One").hopAt).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(actor("One").reaction).toBe(loop);
+    outcome = "success";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(actor("One").reaction).toMatchObject({
+      kind: "concentrating",
+      outcome
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(actor("One").reaction).toBeUndefined();
+    expect(actor("One").canvas.dataset.recalling).toBeUndefined();
+  });
+
+  it.each([0, 2, 7])(
+    "brings the Chief into a stage with %i Projects and restores it after the ending",
+    async (count) => {
+      vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+      const actors = vi
+        .spyOn(stage, "addPixelkin")
+        .mockImplementation(() => () => {});
+      let outcome: "failure" | null = null;
+      const read = async () => ({
+        ownerUserId: "owner",
+        tasks: [
+          {
+            id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+            projectIds: null,
+            outcome
+          }
+        ]
+      });
+      const entries = Array.from({ length: count }, (_, i) =>
+        entry(String(i), "2026-11-02")
+      );
+      await render({
+        entries,
+        showStageHost: false,
+        view: count ? projectsView : { kind: "empty", warnings: [] },
+        recall: { scope: "verified", read }
+      });
+      const visitor = actors.mock.calls.find(
+        ([actor]) => actor.transition
+      )?.[0];
+      expect(visitor?.transition?.direction).toBe("enter");
+      expect(!!visitor?.transition?.other).toBe(count === 7);
+      expect(container.querySelectorAll(".v1-home-kin[hidden]").length).toBe(
+        count === 7 ? 1 : 0
+      );
+      expect(container.querySelectorAll("[data-coin-project]").length).toBe(
+        Math.min(count, 6)
+      );
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await advance(900);
+      expect(visitor?.reaction).toMatchObject({
+        kind: "concentrating",
+        outcome: null
+      });
+      outcome = "failure";
+      await advance(100);
+      expect(visitor?.reaction?.outcome).toBe("failure");
+      await advance(2799);
+      expect(visitor?.transition).toBeUndefined();
+      await advance(1);
+      expect(visitor?.transition?.direction).toBe("leave");
+      await advance(700);
+      expect(container.contains(visitor!.canvas)).toBe(false);
+      expect(container.querySelectorAll("[data-coin-project]").length).toBe(
+        count
+      );
+      expect(container.querySelectorAll(".v1-home-kin[hidden]").length).toBe(0);
+      await advance(3000);
+      expect(container.querySelector(".v1-home-chief")).toBeNull();
+    }
+  );
+
+  it("restores a borrowed spot when the feed stalls and ignores the late running snapshot", async () => {
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    const running = {
+      ownerUserId: "owner",
+      tasks: [
+        {
+          id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+          projectIds: null,
+          outcome: null
+        }
+      ]
+    };
+    const read = vi.fn(async () => running);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await render({ entries, recall: { scope: "verified", read } });
+    // A long task stays visible while the feed keeps confirming it.
+    await advance(180_000);
+    expect(container.querySelector(".v1-home-kin[hidden]")).not.toBeNull();
+    let release!: (value: typeof running) => void;
+    read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    read.mockResolvedValue({ ownerUserId: "owner", tasks: [] });
+    await advance(11_000);
+    expect(container.querySelector(".v1-home-chief")).toBeNull();
+    expect(container.querySelector(".v1-home-kin[hidden]")).toBeNull();
+    const attempts = read.mock.calls.length;
+    await advance(2_000);
+    expect(read).toHaveBeenCalledTimes(attempts + 1);
+    await act(async () => release(running));
+    expect(container.querySelector(".v1-home-chief")).toBeNull();
+    read.mockResolvedValue(running);
+    await advance(3_000);
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+  });
+
+  it("keeps an active Project visible when borrowing a full spot and skips spins for reduced motion", async () => {
+    reducedMotion = true;
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    const read = async () => ({
+      ownerUserId: "owner",
+      tasks: [
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87501",
+          projectIds: null,
+          outcome: null
+        },
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87502",
+          projectIds: entries.slice(0, 6).map((e) => e.id),
+          outcome: null
+        }
+      ]
+    });
+    await render({ entries, recall: { scope: "verified", read } });
+    expect(kin("6").hidden).toBe(true);
+    expect(kin("6").disabled).toBe(true);
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+  });
+
+  it("uses the newly vacant spot if the borrowed Project disappears during a global search", async () => {
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    const recall = {
+      scope: "verified",
+      read: async () => ({
+        ownerUserId: "owner",
+        tasks: [
+          {
+            id: "00000000-6141-47f3-98fc-a3ae9db87501",
+            projectIds: null,
+            outcome: null
+          }
+        ]
+      })
+    };
+    await render({ entries, recall });
+    const removed = entries.find((entry) => kin(entry.name).hidden)!;
+    await render({
+      entries: entries.filter((entry) => entry !== removed),
+      recall
+    });
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+    expect(container.querySelectorAll("[data-coin-project]").length).toBe(6);
+    expect(container.querySelector(".v1-home-kin[hidden]")).toBeNull();
+  });
+
+  it("pauses hidden Home reads and discards pending responses on scope change", async () => {
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const read = vi.fn(async () => ({ ownerUserId: "owner", tasks: [] }));
+    const entries = [entry("One", "2026-11-02")];
+    let finish!: (value: Awaited<ReturnType<typeof read>>) => void;
+    const pending = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<typeof read>>>((resolve) => {
+          finish = resolve;
+        })
+    );
+    await render({ entries, recall: { scope: "old", read: pending } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(pending).toHaveBeenCalledTimes(1);
+    await render({ entries, recall: { scope: "current", read } });
+    expect(read).toHaveBeenCalledWith("current");
+    await act(async () => {
+      finish({ ownerUserId: "old", tasks: [] });
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(pending).toHaveBeenCalledTimes(1);
+    hidden = true;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it.each<HomeView>([
     { kind: "attention", problems: [], primary: null },
     { kind: "empty", warnings: [] }

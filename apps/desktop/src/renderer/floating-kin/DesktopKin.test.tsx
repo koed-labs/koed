@@ -10,6 +10,49 @@ import { NavigationShell } from "../v1/NavigationShell.js";
 import type { SidebarProject } from "../v1/project-sidebar-model.js";
 import { fitPanelTop, useDesktopKin } from "./DesktopKin.js";
 
+it("waits for the matching scope before opening a widget recall in a new window", async () => {
+  const mount = document.createElement("div");
+  document.body.append(mount);
+  const root = createRoot(mount);
+  const openRecall = vi.fn();
+  const acknowledge = vi.fn();
+  const onOpenRecall = vi.fn<NonNullable<DesktopKinBridge["onOpenRecall"]>>(
+    () => () => {}
+  );
+  const bridge = {
+    onOpenRecall,
+    onPresentation: () => () => {},
+    setShellVisible: vi.fn()
+  } as unknown as DesktopKinBridge;
+  const route = { kind: "home" };
+  function Harness({ scope }: { scope: string | null }) {
+    useDesktopKin(bridge, scope, true, undefined, undefined, {
+      route,
+      rowsLoaded: false,
+      openRecall
+    });
+    return null;
+  }
+  const render = (scope: string | null) =>
+    act(async () => root.render(<Harness scope={scope} />));
+  try {
+    await render(null);
+    const receive = onOpenRecall.mock.lastCall![0];
+    await act(async () => receive("task", "owner-scope", acknowledge));
+    expect(openRecall).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+    await render("owner-scope");
+    expect(openRecall).toHaveBeenCalledExactlyOnceWith("task", "owner-scope");
+    expect(acknowledge).toHaveBeenCalledOnce();
+    await act(async () => receive("other-task", "another-owner", acknowledge));
+    expect(openRecall).toHaveBeenCalledOnce();
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    mount.remove();
+  }
+});
+
 it("puts the live Kin on the Home button and opens summaries from Conversation rows", async () => {
   const mount = document.createElement("div");
   document.body.append(mount);

@@ -15,6 +15,7 @@ import {
 import { Check, Copy, FileText, Layers } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type {
+  LiveRecall,
   PersonalDesktopApi,
   RecallActivityDetail as Detail
 } from "@koed-labs/shared/personal-desktop";
@@ -30,26 +31,84 @@ import {
   recallQuestionPreview
 } from "./recall-activity-model.js";
 import { RecallActivityUsage } from "./RecallActivityUsage.js";
+import { LiveRecallStatus } from "./LiveRecallStatus.js";
 import type { DesktopProject } from "../../project-memory-ui.js";
+import { retryAfterMillis } from "../../local-api-errors.js";
 import "./recall-detail.css";
+
+export type RecallTaskLink = { id: string; scope: string };
+
+const recallReadRetryDelaysMs = [1000, 2000, 4000, 8000, 15_000] as const;
+
+function canRetryRecallRead(error: unknown, hasRecord: boolean) {
+  if (!error || typeof error !== "object" || !("code" in error)) return true;
+  // The live task links the exact recorded question. Allow a short retry
+  // window if the detail read cannot see that question yet.
+  if (error.code === "not_found") return hasRecord;
+  return "retryable" in error && error.retryable === true;
+}
+
+function RecallDetailHeader({
+  callerName,
+  date,
+  query
+}: {
+  callerName?: string | null;
+  date: string;
+  query: string | null;
+}) {
+  const caller = recallCallerPresentation(callerName);
+  return (
+    <>
+      <div className="recall-detail-eyebrow">
+        <span className={`recall-client ${caller.icon ?? ""}`}>
+          {caller.icon && (
+            <span className="recall-client-logo">
+              <AiClientLogo id={caller.icon} />
+            </span>
+          )}
+          <span className="recall-client-name">{caller.label}</span>
+        </span>
+        <time dateTime={date}>
+          {new Date(date).toLocaleString(undefined, {
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23"
+          })}
+        </time>
+      </div>
+      <h2 className="recall-question-title">{recallQuestionPreview(query)}</h2>
+    </>
+  );
+}
 
 export function RecallActivityDetail({
   api,
   projects,
   questionId,
+  liveTask,
   revision,
   onClose,
   adapters
 }: {
   api: PersonalDesktopApi;
   projects: readonly DesktopProject[];
-  questionId: string;
   revision: string;
   onClose: () => void;
   adapters: MarkdownPlatformAdapters;
-}) {
+} & (
+  | { questionId: string; liveTask?: never }
+  | { questionId?: never; liveTask: RecallTaskLink }
+)) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState(false);
+  const [loadingAnswer, setLoadingAnswer] = useState(false);
+  const [live, setLive] = useState<LiveRecall["tasks"][number] | null>(null);
+  const [unrecorded, setUnrecorded] = useState(false);
+  const { id: taskId, scope } = liveTask ?? {};
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
     "idle"
   );
@@ -59,28 +118,74 @@ export function RecallActivityDetail({
     : detail?.memoryStatus;
   useEffect(() => {
     let active = true;
+    let timer: number | undefined;
+    let id = questionId;
+    let failures = 0;
     setDetail(null);
     setError(false);
+    setLoadingAnswer(false);
+    setLive(null);
+    setUnrecorded(false);
     setCopyState("idle");
-    if (!api.loadRecallActivity) {
-      setError(true);
-      return;
-    }
-    void api.loadRecallActivity({ questionId }).then(
-      (value) => {
+    const load = async () => {
+      try {
+        if (!id && taskId && scope && api.liveRecall) {
+          const result = await api.liveRecall(scope, taskId);
+          if (!active) return;
+          if ("retryAfterMs" in result) throw result;
+          const task = result.tasks.find(({ id }) => id === taskId);
+          failures = 0;
+          if (task?.outcome === null) {
+            setLive(task);
+            timer = window.setTimeout(() => void load(), 1000);
+            return;
+          }
+          id = task?.questionId;
+          if (!id) {
+            if (!task) setLive(null);
+            setUnrecorded(true);
+            return;
+          }
+        }
+        if (!id || !api.loadRecallActivity) {
+          setError(true);
+          return;
+        }
+        setLoadingAnswer(true);
+        const value = await api.loadRecallActivity({ questionId: id });
         if (active) setDetail(value);
-      },
-      () => {
-        if (active) setError(true);
+      } catch (cause) {
+        if (!active) return;
+        const retryDelay = recallReadRetryDelaysMs[failures];
+        if (taskId && retryDelay && canRetryRecallRead(cause, !!id)) {
+          failures++;
+          timer = window.setTimeout(
+            () => void load(),
+            Math.max(retryDelay, retryAfterMillis(cause))
+          );
+          return;
+        }
+        setError(true);
       }
-    );
+    };
+    void load();
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [api, questionId, revision]);
-  const caller = recallCallerPresentation(
-    detail?.question.metadata?.caller?.name
-  );
+  }, [api, questionId, revision, scope, taskId]);
+  const summary = live?.summary;
+  const header = detail
+    ? {
+        callerName: detail.question.metadata?.caller?.name,
+        date: detail.question.recordedAt,
+        query: detail.question.query
+      }
+    : summary && {
+        callerName: summary.callerName,
+        date: summary.acceptedAt,
+        query: summary.query
+      };
   const answer = detail?.answer ?? detail?.failure ?? null;
   const copyAnswer = async () => {
     if (!answer) return;
@@ -115,42 +220,31 @@ export function RecallActivityDetail({
             Recorded question, answer, recall details, caller details and
             provider usage
           </DialogDescription>
+          {!error && header && <RecallDetailHeader {...header} />}
           {error ? (
             <p role="alert" className="recall-detail-state">
               This Memory Answer is unavailable or your access has changed.
             </p>
+          ) : unrecorded ? (
+            <p role="status" className="recall-detail-state">
+              This recall has no recorded Memory Answer.
+            </p>
+          ) : !detail && live && summary ? (
+            <LiveRecallStatus
+              summary={summary}
+              projectIds={live.projectIds}
+              projects={projects}
+              adapters={adapters}
+              loadingAnswer={loadingAnswer}
+            />
           ) : !detail ? (
             <p role="status" className="recall-detail-state">
-              Loading answer…
+              {taskId && !loadingAnswer
+                ? "Recall in progress…"
+                : "Loading answer…"}
             </p>
           ) : (
             <>
-              <div className="recall-detail-eyebrow">
-                <span className={`recall-client ${caller.icon ?? ""}`}>
-                  {caller.icon && (
-                    <span className="recall-client-logo">
-                      <AiClientLogo id={caller.icon} />
-                    </span>
-                  )}
-                  <span className="recall-client-name">{caller.label}</span>
-                </span>
-                <time dateTime={detail.question.recordedAt}>
-                  {new Date(detail.question.recordedAt).toLocaleString(
-                    undefined,
-                    {
-                      day: "numeric",
-                      month: "long",
-                      year: "numeric",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      hourCycle: "h23"
-                    }
-                  )}
-                </time>
-              </div>
-              <h2 className="recall-question-title">
-                {recallQuestionPreview(detail.question.query)}
-              </h2>
               <div className="recall-detail-meta">
                 <RecallActivityOutcome
                   status={detail.question.status}

@@ -1,4 +1,5 @@
 import {
+  liveRecallSchema,
   recallActivityOverviewInputSchema,
   recallActivityOverviewSchema
 } from "@koed-labs/shared";
@@ -7,6 +8,7 @@ import {
   recallActivityDetailSchema
 } from "@koed-labs/shared";
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import {
   recallActivityCursorSchema,
   recallActivityListInputSchema,
@@ -18,6 +20,26 @@ export const registerRecallActivityRoutes = (
   app: FastifyInstance,
   context: ApiRouteContext
 ) => {
+  app.get(
+    "/v1/memory/recall-activity/live",
+    { preHandler: context.rateLimit.liveRecall },
+    async (request, reply) => {
+      const user = await context.auth.authenticateApiToken(request);
+      if (context.auth.authenticatedCredentialKind(request) !== "api_token")
+        return reply.code(403).send({ error: "Personal API Token required" });
+      reply.header("cache-control", "no-store");
+      const { taskId } = z
+        .strictObject({ taskId: z.uuid().optional() })
+        .parse(request.query);
+      const repository = context.requireRepository();
+      const actor = { userId: user.id };
+      return liveRecallSchema.parse(
+        taskId
+          ? await repository.liveRecall(actor, taskId)
+          : await repository.liveRecall(actor)
+      );
+    }
+  );
   app.get(
     "/v1/memory/recall-activity/overview",
     { preHandler: context.rateLimit.memoryRead },

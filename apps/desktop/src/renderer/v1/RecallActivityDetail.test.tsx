@@ -266,3 +266,190 @@ it("replaces the full question and copy state when a different record is loaded"
   await act(async () => copyButton().click());
   expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(next.question.query);
 });
+
+it.each(["Global search", "Design Project"])(
+  "shows progress for %s and opens the recorded answer in the same dialog",
+  async (scopeLabel) => {
+    const acceptedAt = "2026-11-16T09:42:10Z";
+    vi.useFakeTimers({
+      now: Date.parse(acceptedAt) + 2000,
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval"
+      ]
+    });
+    try {
+      const detail = fixture();
+      const sessionId =
+        scopeLabel === "Design Project"
+          ? detail.question.sessionId!
+          : undefined;
+      const task = {
+        id: "00000000-0000-4000-8000-000000000003",
+        projectIds: scopeLabel === "Global search" ? null : ["design"],
+        outcome: null,
+        summary: {
+          query: detail.question.query,
+          callerName: "codex-mcp-client",
+          callerVersion: "0.71.0",
+          sessionId,
+          acceptedAt,
+          status: "queued" as const
+        }
+      };
+      const other = {
+        id: "00000000-0000-4000-8000-000000000004",
+        projectIds: null,
+        outcome: "success" as const,
+        questionId: "00000000-0000-4000-8000-000000000005"
+      };
+      const ownerUserId = "00000000-0000-4000-8000-000000000002";
+      const liveRecall = vi
+        .fn<NonNullable<PersonalDesktopApi["liveRecall"]>>()
+        .mockResolvedValueOnce({ ownerUserId, tasks: [other, task] })
+        .mockRejectedValueOnce(
+          new Error("The live snapshot is temporarily unavailable.")
+        )
+        .mockResolvedValueOnce({
+          ownerUserId,
+          tasks: [{ ...task, summary: { ...task.summary, status: "running" } }]
+        })
+        .mockResolvedValueOnce({
+          ownerUserId,
+          tasks: [
+            other,
+            {
+              id: task.id,
+              projectIds: task.projectIds,
+              outcome: "success",
+              questionId: detail.question.id
+            }
+          ]
+        });
+      const loadRecallActivity = vi
+        .fn(async () => detail)
+        .mockRejectedValueOnce(
+          Object.assign(new Error("The answer is not readable yet."), {
+            code:
+              scopeLabel === "Global search" ? "not_found" : "request_failed",
+            retryable: scopeLabel !== "Global search"
+          })
+        );
+      const writeClipboard = vi.fn(async () => {});
+      await act(async () =>
+        root.render(
+          <RecallActivityDetail
+            api={
+              {
+                liveRecall,
+                loadRecallActivity
+              } as unknown as PersonalDesktopApi
+            }
+            projects={[
+              {
+                id: "design",
+                name: "Design Project",
+                threads: [],
+                path: null,
+                eventCount: 0,
+                catalogued: true,
+                discoveredAt: null,
+                lastSeenAt: null,
+                localProjectId: null,
+                branch: null,
+                remoteDisplay: null,
+                isWorktree: false
+              }
+            ]}
+            liveTask={{ id: task.id, scope: "verified-scope" }}
+            revision=""
+            onClose={vi.fn()}
+            adapters={{ openExternal: vi.fn(), writeClipboard }}
+          />
+        )
+      );
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.querySelector(".recall-question-title")?.textContent).toBe(
+        detail.question.query
+      );
+      expect(dialog.querySelector(".recall-client-name")?.textContent).toBe(
+        "Codex"
+      );
+      expect(
+        dialog.querySelector('[aria-label="Accepted scope"]')?.textContent
+      ).toBe(scopeLabel);
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Queued"
+      );
+      expect(dialog.textContent).toContain("2 s elapsed");
+      expect(
+        [...dialog.querySelectorAll('[role="tab"]')].map(
+          (item) => item.textContent
+        )
+      ).toEqual(["Caller details"]);
+      expect(tab("Caller details").getAttribute("aria-selected")).toBe("true");
+      expect(
+        panel().querySelector(".recall-caller-question-text")?.textContent
+      ).toBe(detail.question.query);
+      const callerFields = [...panel().querySelectorAll("dt")].map(
+        (item) => item.textContent
+      );
+      expect(callerFields).toEqual([
+        "Calling AI Client",
+        "Conversation",
+        "Accepted at"
+      ]);
+      expect(panel().textContent).toContain("codex-mcp-client · 0.71.0");
+      expect(panel().textContent).toContain(sessionId ?? "Unavailable");
+      await act(async () => copyButton().click());
+      expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(
+        detail.question.query
+      );
+      expect(loadRecallActivity).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Queued"
+      );
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Running"
+      );
+      expect(dialog.textContent).toContain("4 s elapsed");
+      expect(loadRecallActivity).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(liveRecall.mock.calls).toEqual([
+        ["verified-scope", task.id],
+        ["verified-scope", task.id],
+        ["verified-scope", task.id],
+        ["verified-scope", task.id]
+      ]);
+      expect(loadRecallActivity).toHaveBeenCalledExactlyOnceWith({
+        questionId: detail.question.id
+      });
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Loading answer…"
+      );
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      expect(tab("Caller details").getAttribute("aria-selected")).toBe("true");
+      expect(
+        panel().querySelector(".recall-caller-question-text")?.textContent
+      ).toBe(detail.question.query);
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(liveRecall).toHaveBeenCalledTimes(4);
+      expect(loadRecallActivity.mock.calls).toEqual([
+        [{ questionId: detail.question.id }],
+        [{ questionId: detail.question.id }]
+      ]);
+      expect(panel().textContent).toContain(detail.answer);
+      expect(tab("Answer").getAttribute("aria-selected")).toBe("true");
+      expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(dialog.textContent).not.toContain("elapsed");
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);

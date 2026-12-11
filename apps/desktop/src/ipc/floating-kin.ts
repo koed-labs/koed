@@ -1,4 +1,7 @@
+import { z } from "zod";
+import { personalProjectKinSchema } from "@koed-labs/shared/personal-desktop";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
+import { LocalApiRateLimitError } from "../local-api-errors.js";
 import {
   conversationSummaryRequestSchema,
   floatingKinPreviewRequestSchema,
@@ -16,6 +19,8 @@ import {
 } from "@koed-labs/shared";
 import {
   floatingKinChannels as channels,
+  type FloatingRecall,
+  type RecallProject,
   type FloatingKinActivityState,
   type FloatingKinDrag,
   type FloatingKinSize,
@@ -203,11 +208,13 @@ export const registerFloatingKinIpc = ({
   getWebContents,
   url,
   runtime,
+  readRecall,
   mainWindowFocused,
   overlayVisible,
   presentation,
   completeExit,
   openDesktop,
+  openRecall,
   openAiModels,
   openSummarySettings,
   openConversation,
@@ -220,11 +227,13 @@ export const registerFloatingKinIpc = ({
   getWebContents: () => WebContents | null;
   url: string;
   runtime: FloatingKinRuntime;
+  readRecall?: () => Promise<{ scope: string; data: FloatingRecall }>;
   mainWindowFocused: () => boolean;
   overlayVisible: () => boolean;
   presentation: () => KinPresentation;
   completeExit: (revision: number) => void;
   openDesktop: () => void;
+  openRecall?: (taskId: string, scope: string) => void;
   openAiModels: () => void;
   openSummarySettings?: () => void;
   openConversation: (sessionId: string) => void;
@@ -234,6 +243,7 @@ export const registerFloatingKinIpc = ({
   desktop?: {
     getWebContents: () => WebContents | null;
     url: string;
+    isWindowHidden: () => boolean;
     isShellVisible: () => boolean;
     setShellVisible: (visible: boolean) => void;
     acknowledgeNavigation: (id: number) => void;
@@ -361,6 +371,92 @@ export const registerFloatingKinIpc = ({
           Boolean(desktop?.isShellVisible())
       : state.placement === "desktop" && overlayVisible();
   };
+  // The isolated widget cannot read the editor's local item preferences.
+  // Desktop supplies these looks. The authenticated feed supplies its own scope.
+  const catalogSchema = z
+    .object({
+      scope: z.string().regex(/^[0-9a-f]{64}$/u),
+      projects: z.array(
+        z
+          .object({
+            id: z.string().min(1),
+            kin: personalProjectKinSchema.optional(),
+            kinItems: z.array(z.string().max(128)).optional()
+          })
+          .strict()
+      )
+    })
+    .strict();
+  let catalog:
+    | {
+        sender: WebContents;
+        scope: string;
+        projects: Map<string, RecallProject>;
+      }
+    | undefined;
+  let recallSequence = 0;
+  const recallVisible = (revision: unknown) =>
+    visibleOn(overlayRequests, revision) && desktop?.isWindowHidden();
+  let recallTargets:
+    | { scope: string; revision: unknown; ids: Set<string> }
+    | undefined;
+  ipcMain.on(channels.setRecallCatalog, (event, value: unknown) => {
+    if (!desktopTrusted(event)) return;
+    const parsed = catalogSchema.safeParse(value);
+    catalog = parsed.success
+      ? {
+          sender: event.sender,
+          scope: parsed.data.scope,
+          projects: new Map(
+            parsed.data.projects.map((project) => [project.id, project])
+          )
+        }
+      : undefined;
+  });
+  ipcMain.handle(channels.liveRecall, (event, revision: unknown) => {
+    assertTrusted(event);
+    if (!readRecall || !recallVisible(revision)) return null;
+    const sequence = ++recallSequence;
+    const allowed = () =>
+      trusted(event) && sequence === recallSequence && recallVisible(revision);
+    return readRecall()
+      .then(({ scope, data: snapshot }) => {
+        if (!allowed()) return null;
+        recallTargets = {
+          scope,
+          revision,
+          ids: new Set(snapshot.tasks.map(({ id }) => id))
+        };
+        const contents = desktop?.getWebContents();
+        const looks =
+          catalog?.scope === scope && (!contents || contents === catalog.sender)
+            ? catalog.projects
+            : undefined;
+        return {
+          ownerUserId: snapshot.ownerUserId,
+          tasks: snapshot.tasks.map(({ id, projectIds, outcome }) => {
+            // One widget can represent one Project. Keep the first accepted target
+            // stable throughout a multi-Project search.
+            const first = projectIds?.[0];
+            return first
+              ? {
+                  id,
+                  projectIds: [first],
+                  outcome,
+                  widgetProject: looks?.get(first) ?? { id: first }
+                }
+              : { id, projectIds: null, outcome };
+          })
+        };
+      })
+      .catch((cause: unknown) => {
+        if (!allowed()) return null;
+        recallTargets = undefined;
+        if (cause instanceof LocalApiRateLimitError)
+          return { retryAfterMs: cause.retryAfterSeconds * 1000 };
+        throw new Error("Live recall unavailable");
+      });
+  });
   ipcMain.handle(channels.mainWindowFocused, (event) => {
     assertTrusted(event);
     return mainWindowFocused();
@@ -493,6 +589,20 @@ export const registerFloatingKinIpc = ({
     const { placement, revision } = presentation();
     if (placement === "desktop" && value === revision) openDesktop();
   });
+  ipcMain.on(
+    channels.openRecall,
+    (event, revision: unknown, taskId: unknown) => {
+      if (
+        trusted(event) &&
+        recallVisible(revision) &&
+        recallTargets?.revision === revision &&
+        typeof taskId === "string" &&
+        recallTargets?.ids.has(taskId)
+      ) {
+        openRecall?.(taskId, recallTargets.scope);
+      }
+    }
+  );
   ipcMain.on(channels.openAiModels, (event, value: unknown) => {
     if (!trusted(event)) return;
     const { placement, revision } = presentation();
@@ -534,6 +644,8 @@ export const registerFloatingKinIpc = ({
   });
   return (surface = "overlay") => {
     if (surface !== "desktop") {
+      ++recallSequence;
+      recallTargets = undefined;
       overlayRequests.activity.cancel();
       overlayRequests.summaries.cancel();
       overlayRequests.preview.cancel();

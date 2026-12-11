@@ -5,16 +5,31 @@ import {
 } from "./floating-kin-placement.js";
 
 describe("Chief of Staff placement", () => {
+  const windowState = (visible: boolean, minimized: boolean) => ({
+    isVisible: () => visible,
+    isMinimized: () => minimized
+  });
+
+  it("keeps the Kin in the rail when another app takes focus", () => {
+    const mainWindow = { ...windowState(true, false), isFocused: () => false };
+    expect(resolveKinPlacement({ floatingEnabled: true, mainWindow })).toBe(
+      "sidebar"
+    );
+  });
+
   it.each([
-    [true, true, "sidebar"],
-    [true, false, "desktop"],
-    [false, true, "sidebar"],
-    [false, false, "sidebar"]
+    ["shown", windowState(true, false), "sidebar"],
+    ["minimised", windowState(true, true), "desktop"],
+    ["hidden", windowState(false, false), "desktop"],
+    ["closed", null, "desktop"]
   ] as const)(
-    "floating %s, focused %s → %s",
-    (floatingEnabled, mainFocused, placement) => {
-      expect(resolveKinPlacement({ floatingEnabled, mainFocused })).toBe(
+    "uses the correct placement with the window %s",
+    (_, mainWindow, placement) => {
+      expect(resolveKinPlacement({ floatingEnabled: true, mainWindow })).toBe(
         placement
+      );
+      expect(resolveKinPlacement({ floatingEnabled: false, mainWindow })).toBe(
+        "sidebar"
       );
     }
   );

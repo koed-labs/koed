@@ -1,7 +1,8 @@
 export type FloatingKinDestination =
   | { kind: "ai-models" }
   | { kind: "summary-settings" }
-  | { kind: "conversation"; sessionId: string };
+  | { kind: "conversation"; sessionId: string }
+  | { kind: "recall"; taskId: string; scope: string };
 
 export function createFloatingKinNavigation() {
   const pending = new Map<

@@ -27,6 +27,38 @@ describe("Personal Memory preload bridge", () => {
     removeListener: vi.fn()
   });
 
+  it("bounds live recall to a verified scope and rejects unexpected content", async () => {
+    const data = {
+      ownerUserId: "00000000-0000-4000-8000-000000000081",
+      tasks: []
+    };
+    const invoke = vi.fn(async (): Promise<unknown> =>
+      success("personal.recall.live", data)
+    );
+    const bridge = createPersonalMemoryPreloadApi(invoke, events());
+    await expect(bridge.liveRecall!("invalid")).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(bridge.liveRecall!("a".repeat(64))).resolves.toEqual(data);
+    invoke.mockResolvedValueOnce({
+      contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+      operation: "personal.recall.live",
+      ok: false,
+      error: {
+        code: "request_failed",
+        message: "Rate limited",
+        retryable: true,
+        retryAfterMs: 17_000
+      }
+    });
+    await expect(bridge.liveRecall!("a".repeat(64))).resolves.toEqual({
+      retryAfterMs: 17_000
+    });
+    invoke.mockResolvedValueOnce(
+      success("personal.recall.live", { ...data, query: "private" })
+    );
+    await expect(bridge.liveRecall!("a".repeat(64))).rejects.toThrow();
+  });
+
   it("prepares only a validated opaque native identity and rejects renderer paths", async () => {
     const folder = createProjectSourceFixture().localFolders[0]!;
     const invoke = vi.fn(async () =>
@@ -272,6 +304,7 @@ describe("Personal Memory preload bridge", () => {
       "listProjects",
       "listRecallActivity",
       "listRecentConversations",
+      "liveRecall",
       "loadAskThread",
       "loadConversationRecall",
       "loadEventPage",

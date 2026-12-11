@@ -14,6 +14,11 @@ import type {
   KinActivityBridge,
   KinPlacement
 } from "../../ipc/floating-kin-protocol.js";
+import { useLiveRecall, type LiveCue } from "../v1/home/use-live-recall.js";
+import {
+  useRecallVisit,
+  useReducedMotion
+} from "../v1/home/use-recall-visit.js";
 import { KoedLogo } from "../KoedLogo.js";
 import { useConversationSummaryCards } from "../v1/conversation/use-conversation-summary.js";
 import { Pixelkin } from "../v1/pixelkin/Pixelkin.js";
@@ -211,12 +216,15 @@ const restAfterHoverMs = 3_000;
  * Hovering wakes it again.
  */
 export function StandaloneKin({
+  recall,
   visible = true,
   placement = "desktop",
   size = 88,
   wake = false,
+  onOpenRecall,
   onOpenDesktop
 }: {
+  recall?: LiveCue;
   // While it leaves, the Kin holds its current look instead of changing.
   visible?: boolean;
   // Hovering something that belongs to the Kin, such as its chips.
@@ -224,6 +232,7 @@ export function StandaloneKin({
   placement?: "desktop" | "sidebar";
   size?: number;
   onOpenDesktop?: () => void;
+  onOpenRecall?: (taskId: string) => void;
 }) {
   const Avatar = onOpenDesktop ? "button" : "div";
   const [hovered, setHovered] = useState(false);
@@ -237,10 +246,6 @@ export function StandaloneKin({
       restAfterHoverMs
     );
   }, []);
-  useEffect(() => {
-    if (visible) restSoon();
-    return () => window.clearTimeout(linger.current);
-  }, [restSoon, visible]);
   // Leaving a chip rests the Kin three seconds later, as leaving the Kin does.
   const woken = useRef(wake);
   useEffect(() => {
@@ -248,12 +253,30 @@ export function StandaloneKin({
     else if (woken.current && visible) restSoon();
     woken.current = wake;
   }, [restSoon, visible, wake]);
-  const awake = hovered || wake || lingering;
-  const phase = useRestPhase(awake);
+  const reduced = useReducedMotion();
+  const project = recall?.widgetProject;
+  const visit = useRecallVisit(recall, !!project && !reduced);
+  const visiting = !!visit;
+  const openRecall =
+    visit && recall && onOpenRecall
+      ? () => onOpenRecall(recall.key)
+      : undefined;
+  useEffect(() => {
+    if (visible && !visiting) restSoon();
+    return () => window.clearTimeout(linger.current);
+  }, [restSoon, visiting, visible]);
+  const awake = hovered || wake || lingering || visiting;
+  const restPhase = useRestPhase(awake);
+  const phase = visiting ? "live" : restPhase;
+  const appearance =
+    visiting && project
+      ? { look: projectKinLook(project.id, project.kin, project.kinItems) }
+      : chiefOfStaffBrand;
   return (
     <Avatar
       className="fk-kin-avatar fk-resting"
       data-phase={phase}
+      data-recall={visiting ? (project ? "project" : "global") : undefined}
       data-fk-hit
       data-fk-handle
       // The element stays a button while it leaves, so its look carries on.
@@ -261,17 +284,27 @@ export function StandaloneKin({
         ? {
             type: "button" as const,
             disabled: !visible,
-            onClick: visible ? onOpenDesktop : undefined
+            onClick: visible ? (openRecall ?? onOpenDesktop) : undefined
           }
         : { role: "img" })}
       aria-label={
         onOpenDesktop && visible
-          ? "Open Koed Desktop"
+          ? openRecall
+            ? "Open recall in Koed Desktop"
+            : "Open Koed Desktop"
           : placement === "desktop"
             ? "Floating Kin avatar"
             : "Chief of Staff"
       }
-      aria-description={awake ? "Awake" : "Resting"}
+      aria-description={
+        visiting
+          ? project
+            ? "Project recall"
+            : "Global recall"
+          : awake
+            ? "Awake"
+            : "Resting"
+      }
       onMouseEnter={() => {
         window.clearTimeout(linger.current);
         setHovered(true);
@@ -283,7 +316,14 @@ export function StandaloneKin({
     >
       {phase !== "logo" && (
         <Pixelkin
-          {...chiefOfStaffBrand}
+          {...appearance}
+          reaction={visit?.reaction ?? null}
+          transition={
+            visit?.transition && {
+              ...visit.transition,
+              other: chiefOfStaffBrand
+            }
+          }
           size={size}
           motion="unfocused"
           expression={phase === "live" ? "happy" : "joy"}
@@ -857,6 +897,18 @@ export function FloatingKin({ bridge }: { bridge?: FloatingKinBridge }) {
   const visible =
     !bridge?.onPresentation || presentation?.placement === "desktop";
   const revision = presentation?.revision;
+  const readRecall = useCallback(
+    () =>
+      bridge?.liveRecall && revision !== undefined
+        ? bridge.liveRecall(revision)
+        : Promise.resolve(null),
+    [bridge, revision]
+  );
+  const recall = useLiveRecall(
+    visible && bridge?.liveRecall && revision !== undefined
+      ? { scope: String(revision), read: readRecall, widget: true }
+      : undefined
+  ).get(null);
   const openDesktop =
     bridge && revision !== undefined
       ? () => bridge.openDesktop(revision)
@@ -918,9 +970,15 @@ export function FloatingKin({ bridge }: { bridge?: FloatingKinBridge }) {
       ) : null}
       {/* One Kin across appearances, so leaving never restarts its look. */}
       <StandaloneKin
+        recall={recall}
         visible={visible}
         wake={chipHovered}
         onOpenDesktop={openDesktop}
+        onOpenRecall={
+          bridge?.openRecall && revision !== undefined
+            ? (taskId) => bridge.openRecall?.(revision, taskId)
+            : undefined
+        }
       />
     </main>
   );

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FloatingKinSummary } from "@koed-labs/shared";
 import type { KinPresentation } from "../../ipc/floating-kin-protocol.js";
+import * as stage from "../v1/pixelkin/stage.js";
 import * as pixelkin from "../v1/pixelkin/Pixelkin.js";
 import { FloatingKin, type FloatingKinBridge } from "./FloatingKin.js";
 
@@ -93,6 +94,19 @@ const click = (name: string) =>
     expect(button).toBeDefined();
     button?.click();
   });
+
+it("does not request widget recalls while the Chief is in the Desktop rail", async () => {
+  bridge.onPresentation = (listener) => {
+    listener({ placement: "sidebar", revision: 3 });
+    return () => {};
+  };
+  bridge.liveRecall = vi.fn(async () => null);
+  await render();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4000);
+  });
+  expect(bridge.liveRecall).not.toHaveBeenCalled();
+});
 
 it("drops captured chips and summary state even when a handoff reverses in one render", async () => {
   let publish: (state: KinPresentation) => void = () => {};
@@ -1215,3 +1229,81 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 });
+
+it.each([true, false])(
+  "wakes for recall, completes the result and returns to the Chief (Project: %s)",
+  async (project) => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    const actors = vi
+      .spyOn(stage, "addPixelkin")
+      .mockImplementation(() => () => {});
+    bridge.onPresentation = (listener) => {
+      listener({ placement: "desktop", revision: 4 });
+      return () => {};
+    };
+    let active = false;
+    let outcome: "success" | null = null;
+    const read = vi.fn(async () => ({
+      ownerUserId: "owner",
+      tasks: active
+        ? [
+            {
+              id: "00000000-6141-47f3-98fc-a3ae9db87502",
+              projectIds: project ? ["p"] : null,
+              outcome,
+              ...(project && {
+                widgetProject: {
+                  id: "p",
+                  kin: {
+                    shape: "cube" as const,
+                    colour: "#123456",
+                    personality: "neutral" as const
+                  },
+                  kinItems: ["bowler"]
+                }
+              })
+            }
+          ]
+        : []
+    }));
+    bridge.liveRecall = read;
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await render();
+    await advance(4000);
+    await advance(1500);
+    const avatar = () => mount.querySelector<HTMLElement>(".fk-kin-avatar")!;
+    expect(avatar().dataset.phase).toBe("logo");
+    active = true;
+    await advance(500);
+    expect(read).toHaveBeenCalledWith(4);
+    expect(avatar().dataset.phase).toBe("live");
+    const actor = actors.mock.calls.find(([a]) =>
+      avatar().contains(a.canvas)
+    )![0];
+    expect(actor.kin.palette.base).toBe(project ? "#123456" : "#3083ff");
+    if (project) {
+      expect(actor.kin.face.items).toContain("bowler");
+      expect(actor.transition?.direction).toBe("enter");
+    } else expect(actor.transition).toBeUndefined();
+    await advance(900);
+    expect(actor.reaction).toMatchObject({
+      kind: "concentrating",
+      outcome: null
+    });
+    outcome = "success";
+    await advance(100);
+    expect(actor.reaction?.outcome).toBe("success");
+    await advance(2800);
+    if (project) expect(actor.transition?.direction).toBe("leave");
+    await advance(700);
+    expect(avatar().dataset.recall).toBeUndefined();
+    expect(
+      avatar().querySelector(".v1-pixelkin")?.getAttribute("data-kin-colour")
+    ).toBe("#3083ff");
+    await click("Open Koed Desktop");
+    expect(bridge.openDesktop).toHaveBeenCalledWith(4);
+  }
+);

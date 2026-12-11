@@ -62,7 +62,10 @@ import { useDesktopStatus } from "../state/use-status.js";
 import { StoreConversation } from "../views/personal/PersonalMemoryViews.js";
 import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
-import { RecallActivityDetail } from "./RecallActivityDetail.js";
+import {
+  RecallActivityDetail,
+  type RecallTaskLink
+} from "./RecallActivityDetail.js";
 import { ProjectPage } from "./project-page/ProjectPage.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
@@ -194,6 +197,7 @@ export function V1App({
   const navigation = useNavigationHistory(scopeKey);
   const { route, navigate: setRoute } = navigation;
   const [recallRefresh, setRecallRefresh] = useState(0);
+  const [recallTask, setRecallTask] = useState<RecallTaskLink | null>(null);
   const [question, setQuestion] = useState<{
     scopeKey: string;
     projectId: string;
@@ -332,6 +336,21 @@ export function V1App({
   const verifiedPhase =
     verifiedInventory?.store === store ? verifiedInventory.phase : null;
   const inventoryScope = verifiedPhase ? scopeKey : null;
+  useEffect(() => {
+    if (
+      recallTask &&
+      (route.kind !== "recall" || recallTask.scope !== inventoryScope)
+    )
+      setRecallTask(null);
+  }, [recallTask, route.kind, inventoryScope]);
+  const openRecallTask = useCallback(
+    (id: string, scope: string) => {
+      if (scopeKeyRef.current !== scope) return;
+      setRecallTask({ id, scope });
+      setRoute({ kind: "recall" });
+    },
+    [setRoute]
+  );
   const inventoryReady = Boolean(inventoryScope);
   const summaryRefresh = useSummaryRefresh(scopeKey);
   const summaryCards = useConversationSummaryCards(
@@ -911,6 +930,26 @@ export function V1App({
     () => homeProjectEntries(visibleProjects),
     [visibleProjects]
   );
+  // Keep the widget independent of Home and its visibility-throttled renderer.
+  // Send only the appearance fields it needs, including local accessories.
+  useEffect(() => {
+    const publish = window.koedDesktop?.kin?.setRecallCatalog;
+    if (!publish) return;
+    publish(
+      inventoryScope
+        ? {
+            scope: inventoryScope,
+            projects: visibleProjects
+              .filter((project) => project.namedProject)
+              .map((project) => ({
+                id: project.id,
+                kin: project.namedProject?.kin,
+                kinItems: project.kinItems
+              }))
+          }
+        : null
+    );
+  }, [inventoryScope, visibleProjects]);
   const hasCapturedConversation =
     verifiedPhase === "full" && hasCapturedSidebarConversation(sidebarProjects);
   const homeEntriesLoaded = Boolean(
@@ -1392,6 +1431,7 @@ export function V1App({
     openKinConversation,
     {
       route,
+      openRecall: openRecallTask,
       openSummarySettings,
       summarySettingsOpen: settingsOpen,
       // Rows count as loaded only once the latest read, including silent
@@ -1669,6 +1709,10 @@ export function V1App({
             <RecallActivityPage
               key={scopeKey}
               api={personalMemoryApi ?? null}
+              liveTask={
+                recallTask?.scope === inventoryScope ? recallTask : undefined
+              }
+              onCloseLiveTask={() => setRecallTask(null)}
               agent={agent}
               projects={projects}
               adapters={{
@@ -1704,6 +1748,14 @@ export function V1App({
               >
                 <Home
                   view={homeView}
+                  recall={
+                    inventoryScope && personalMemoryApi?.liveRecall
+                      ? {
+                          scope: inventoryScope,
+                          read: personalMemoryApi.liveRecall
+                        }
+                      : undefined
+                  }
                   showStageHost={!window.koedDesktop?.kin}
                   statusError={statusError}
                   clients={homeClientList}
@@ -1712,6 +1764,11 @@ export function V1App({
                   agent={agent}
                   statusStore={statusStore}
                   onOpenProject={openProject}
+                  onOpenRecall={
+                    inventoryScope
+                      ? (id) => openRecallTask(id, inventoryScope)
+                      : undefined
+                  }
                   looseConversations={looseConversations}
                   conversations={homeConversations}
                   conversationScope={
