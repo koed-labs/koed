@@ -1231,6 +1231,7 @@ const workerRetrievalDiagnostic = (value: unknown): unknown => {
             select(recordFromUnknown(stage), [
               "name",
               "ran",
+              "cancelled",
               "used",
               "candidateCount",
               "selectedCount",

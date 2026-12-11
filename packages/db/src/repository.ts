@@ -66,6 +66,7 @@ import { createRepositoryReviewRepository } from "./repository-review-repository
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
+import { cancellableRead, type DatabaseRead } from "./cancellable-read.js";
 import {
   createAuditRepository,
   recordAuditEventWithClient
@@ -11645,6 +11646,7 @@ export const createMemorySourceRepository = (
         rows: VectorRow[];
         durationMs: number;
         parentNodeIds?: string[];
+        cancelled?: true;
       };
       const stageDiagnostics: NonNullable<RetrievalMetadata["stages"]> = [];
       const stagePriority: Record<RetrievalStageName, number> = {
@@ -11786,12 +11788,40 @@ export const createMemorySourceRepository = (
         }
         return rows;
       };
+      const primaryEvidenceRows = (
+        rowsByStage: (stage: RetrievalStageName) => VectorRow[]
+      ) => [
+        ...selectStageRowsForEvidence(
+          "rollup_search",
+          rowsByStage("rollup_search")
+        ),
+        ...rowsByStage("scoped_leaf_search"),
+        ...rowsByStage("leaf_search"),
+        ...rowsByStage("curated_memory_search"),
+        ...rowsByStage("fresh_pending_search")
+      ];
+      const aboveThreshold = (stage: StageResult) =>
+        stage.rows.filter(
+          (row) => Number(row.score) >= scoreThresholds[stage.name]
+        );
+      const searchResultText = (row: VectorRow) =>
+        (row.source_type === "memory_node"
+          ? row.summary_text
+          : codexIdePromptUserText(row.summary_text)
+        ).trim();
+      const searchResultKey = (row: VectorRow, text: string) =>
+        searchDomain === "global" || row.source_type === "memory_node"
+          ? canonicalGlobalCandidateKey(row)
+          : input.includeEventContext || !text
+            ? `${row.source_type}:${row.source_id}`
+            : `${row.visibility}:${text.toLowerCase()}`;
       const hydrateSearchRows = async (
-        rows: VectorRow[]
+        rows: VectorRow[],
+        read: DatabaseRead
       ): Promise<VectorRow[]> => {
         hydrationCount += rows.length;
         const authorizedRaw = await authorizedPersonalRawEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11806,7 +11836,7 @@ export const createMemorySourceRepository = (
         )
           databaseReads += 1;
         const authorizedDerived = await authorizedPersonalDerivedEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11892,7 +11922,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const sourceText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: row.owner_user_id,
@@ -11920,7 +11950,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const summaryText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -11953,7 +11983,7 @@ export const createMemorySourceRepository = (
                 );
               }
               structuredSummary = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -11999,9 +12029,11 @@ export const createMemorySourceRepository = (
             const runStage = async (
               stage: RetrievalStageName,
               limit: number,
-              parentNodeIds: string[] = []
+              parentNodeIds: string[] = [],
+              signal?: AbortSignal
             ): Promise<StageResult> => {
               const started = Date.now();
+              const read = signal ? cancellableRead(pool, signal) : pool;
               // Cost follows the requested operation, not stage over-fetching.
               const pools = planRepositorySearch({
                 retrievalScope: "personal",
@@ -12069,7 +12101,7 @@ export const createMemorySourceRepository = (
                     offset 0
                   ) mns on true`
                   : "left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id";
-                return pool.query<VectorRow>(
+                return read.query<VectorRow>(
                   `
               with ${selectedSessions}${eligibleEvents}${candidates.ctes} candidates as (
                 select
@@ -12421,8 +12453,10 @@ export const createMemorySourceRepository = (
                         summary_representation: "filtered_sources" as const
                       }
                     : row;
-                })
+                }),
+                read
               );
+              signal?.throwIfAborted();
               return {
                 name: stage,
                 rows,
@@ -12497,46 +12531,93 @@ export const createMemorySourceRepository = (
             const runDefaultSemanticStages = async (): Promise<
               StageResult[]
             > => {
-              const [rollups, leaves, curated, fresh, rawFallback] =
-                await Promise.all([
-                  runStage("rollup_search", rollupCandidateLimit),
-                  runStage("leaf_search", leafCandidateLimit),
-                  runStage(
-                    "curated_memory_search",
-                    curatedMemoryCandidateLimit
-                  ),
-                  runStage("fresh_pending_search", freshCandidateLimit),
+              const primary = Promise.all([
+                runStage("rollup_search", rollupCandidateLimit),
+                runStage("leaf_search", leafCandidateLimit),
+                runStage("curated_memory_search", curatedMemoryCandidateLimit),
+                runStage("fresh_pending_search", freshCandidateLimit)
+              ] as const);
+              const scopedLeavesFor = (rollups: StageResult) =>
+                runScopedLeaves(
+                  requestedParentNodeIds.length > 0
+                    ? visibleParentNodeIds
+                    : rollups.rows
+                        .slice(0, rollupResultLimit)
+                        .map((row) => row.source_id)
+                );
+              if (scanOnly || !rawFallbackEnabled) {
+                const [stages, raw] = await Promise.all([
+                  primary,
                   rawFallbackEnabled
                     ? runStage("raw_fallback_search", rawCandidateLimit)
-                    : Promise.resolve(skippedRawFallback)
+                    : skippedRawFallback
                 ]);
-              const selectedRollupIds =
-                requestedParentNodeIds.length > 0
-                  ? visibleParentNodeIds
-                  : rollups.rows
-                      .slice(0, rollupResultLimit)
-                      .map((row) => row.source_id);
-              const scopedLeaves = await runScopedLeaves(selectedRollupIds);
-              return [
-                rollups,
-                leaves,
-                curated,
-                fresh,
-                rawFallback,
-                scopedLeaves
-              ];
+                return [...stages, raw, await scopedLeavesFor(stages[0])];
+              }
+
+              const controller = new AbortController();
+              const rawStarted = Date.now();
+              let rawFinished = false;
+              const raw = runStage(
+                "raw_fallback_search",
+                rawCandidateLimit,
+                [],
+                controller.signal
+              )
+                .then(
+                  (result) => ({ result }),
+                  (error: unknown) => ({ error })
+                )
+                .finally(() => {
+                  rawFinished = true;
+                });
+              try {
+                const stages = await primary;
+                const scoped = await scopedLeavesFor(stages[0]);
+                if (!rawFinished) {
+                  const available = [...stages, scoped];
+                  const rows = primaryEvidenceRows((name) => {
+                    const stage = available.find(
+                      (entry) => entry.name === name
+                    );
+                    return stage ? aboveThreshold(stage) : [];
+                  });
+                  const distinct = new Set(
+                    rows.map((row) =>
+                      searchResultKey(row, searchResultText(row))
+                    )
+                  );
+                  if (distinct.size >= requestedLimit) controller.abort();
+                }
+                const outcome = await raw;
+                if ("result" in outcome)
+                  return [...stages, outcome.result, scoped];
+                if (
+                  !controller.signal.aborted ||
+                  outcome.error !== controller.signal.reason
+                )
+                  throw outcome.error;
+                return [
+                  ...stages,
+                  {
+                    ...skippedRawFallback,
+                    durationMs: Date.now() - rawStarted,
+                    cancelled: true
+                  },
+                  scoped
+                ];
+              } finally {
+                if (!rawFinished) {
+                  controller.abort();
+                  await raw;
+                }
+              }
             };
             const stages = requestedStage
               ? await runRequestedSemanticStage()
               : await runDefaultSemanticStages();
             if (stages.length > 0) {
-              vectorRows.push(
-                ...stages.flatMap((stage) =>
-                  stage.rows.filter(
-                    (row) => Number(row.score) >= scoreThresholds[stage.name]
-                  )
-                )
-              );
+              vectorRows.push(...stages.flatMap(aboveThreshold));
               embeddingMetadata = defaultRetrievalMetadata({
                 retrievalMode: "semantic_vector",
                 vectorHitsCount: vectorRows.length,
@@ -12556,10 +12637,8 @@ export const createMemorySourceRepository = (
               stageDiagnostics.push(
                 ...stages.map((stage) => ({
                   name: stage.name,
-                  ran:
-                    stage.name !== "raw_fallback_search" || rawFallbackEnabled
-                      ? true
-                      : false,
+                  ran: stage !== skippedRawFallback,
+                  ...(stage.cancelled ? { cancelled: true } : {}),
                   used: false,
                   candidateCount: stage.rows.length,
                   selectedCount: 0,
@@ -12630,52 +12709,14 @@ export const createMemorySourceRepository = (
           selectedEmbeddingId: string | null;
         }
       >();
-      const addRow = (
-        row: {
-          id: string;
-          embedding_id: string | null;
-          source_type:
-            | "memory_node"
-            | "memory_event"
-            | "message"
-            | "curated_memory";
-          source_id: string;
-          retrieval_stage: RetrievalStageName;
-          parent_node_ids?: string[] | null;
-          visibility: Visibility;
-          summary_text: string;
-          lexical_anchors?: string[] | null;
-          lcm_summary_model?: string | null;
-          lcm_summary_pending?: boolean;
-          source_generation?: string | number | null;
-          occurred_at?: Date | null;
-          source_chunk_index?: number | null;
-          source_chunk_count?: number | null;
-          score: number;
-          created_at: Date;
-          repository_contexts?: unknown[];
-          observed_references?: MemorySearchResult["citation"][];
-          summary_representation?: "complete_summary" | "filtered_sources";
-        },
-        weight: number
-      ) => {
-        const summaryText = (
-          row.source_type === "memory_node"
-            ? row.summary_text
-            : codexIdePromptUserText(row.summary_text)
-        ).trim();
+      const addRow = (row: VectorRow, weight: number) => {
+        const summaryText = searchResultText(row);
         const exactAnchorMatches = (input.exactHints ?? []).filter((hint) =>
           [summaryText, ...(row.lexical_anchors ?? [])].some((text) =>
             text.includes(hint)
           )
         );
-        const normalizedText = summaryText.toLowerCase();
-        const key =
-          searchDomain === "global" || row.source_type === "memory_node"
-            ? canonicalGlobalCandidateKey(row)
-            : input.includeEventContext || !normalizedText
-              ? `${row.source_type}:${row.source_id}`
-              : `${row.visibility}:${normalizedText}`;
+        const key = searchResultKey(row, summaryText);
         const baseScore =
           Number(row.score) * weight +
           Math.min(exactAnchorMatches.length, 4) * 0.25;
@@ -12915,16 +12956,7 @@ export const createMemorySourceRepository = (
           }
         };
       }
-      for (const row of [
-        ...selectStageRowsForEvidence(
-          "rollup_search",
-          rowsByStage("rollup_search")
-        ),
-        ...rowsByStage("scoped_leaf_search"),
-        ...rowsByStage("leaf_search"),
-        ...rowsByStage("curated_memory_search"),
-        ...rowsByStage("fresh_pending_search")
-      ]) {
+      for (const row of primaryEvidenceRows(rowsByStage)) {
         if (!requestedStage || row.retrieval_stage === requestedStage) {
           addRow(row, stageWeight[row.retrieval_stage]);
         }

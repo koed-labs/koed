@@ -395,6 +395,7 @@ export interface RetrievalMetadata {
   stages?: Array<{
     name: string;
     ran: boolean;
+    cancelled?: boolean;
     used: boolean;
     candidateCount: number;
     selectedCount: number;

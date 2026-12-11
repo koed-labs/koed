@@ -40,6 +40,12 @@ Captured Sessions belong to the selected scope once per query.
 When a selected raw source links to several Memory Nodes, Recall uses the
 original candidate query to keep the existing primary citation.
 
+Personal searches across all stages run raw fallback alongside the primary
+searches. Once the primary stages fill the requested limit after filtering
+and deduplication, Recall cancels raw fallback if it is still running. The
+stage diagnostics record the cancellation. Score scans collect raw fallback
+counts for routing, and a request for raw fallback runs that stage directly.
+
 For fresh and fallback Recall within a Conversation, PostgreSQL starts with
 that session's event and message embeddings. Curated Memory candidates still
 pass their source selection checks.
