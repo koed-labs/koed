@@ -748,11 +748,56 @@ describe("V1Settings", () => {
     await chooseModelField("AI Client", "Codex");
     await clickButton("Save");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Could not write settings"
+      "Could not save the Memory Model."
     );
+    expect(container.textContent).not.toContain("Could not write settings");
+    await clickButton("View details");
+    expect(container.textContent).toContain("Could not write settings");
     expect(container.querySelector("[data-toast]")).toBeNull();
     await clickButton("Revert");
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("only shows a status refresh error from View details on either AI settings page", async () => {
+    const diagnostic = "Status RPC failed with ECONNRESET.";
+    snapshot = { ...snapshot, error: diagnostic };
+    await render("ai");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Could not refresh Koed status."
+    );
+    expect(container.textContent).not.toContain(diagnostic);
+    await clickButton("View details");
+    expect(container.textContent).toContain(diagnostic);
+
+    await openModel();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Could not refresh Koed status."
+    );
+    expect(container.textContent).not.toContain(diagnostic);
+    await clickButton("View details");
+    expect(container.textContent).toContain(diagnostic);
+    await clickButton("Hide details");
+    expect(container.textContent).not.toContain(diagnostic);
+  });
+
+  it("keeps model discovery errors behind View details", async () => {
+    const diagnostic = "Model catalog request timed out.";
+    const fixture = memoryModelFixture(() => ["codex"]);
+    await render("ai", {
+      localAiClients: {
+        ...fixture,
+        set: vi.fn(),
+        reset: vi.fn(),
+        refresh: vi.fn().mockRejectedValue(new Error(diagnostic))
+      }
+    });
+    await openModel();
+    expect(container.textContent).toContain(
+      "Couldn’t check model availability."
+    );
+    expect(container.textContent).not.toContain(diagnostic);
+    await clickButton("View details");
+    expect(container.textContent).toContain(diagnostic);
   });
 
   it("keeps signed-out Claude connected without offering Repair for sign-in", async () => {
@@ -1019,6 +1064,8 @@ describe("V1Settings", () => {
     "starts private profile setup only when saving an Antigravity model (%s)",
     async (profileRequirement) => {
       let authenticated = false;
+      const writeText = vi.fn(async () => {});
+      window.koedDesktop = { clipboard: { writeText } } as never;
       const fixture = memoryModelFixture(
         () => ["codex", "antigravity"],
         () => !authenticated && profileRequirement
@@ -1064,6 +1111,20 @@ describe("V1Settings", () => {
         "enable_antigravity_memory_profile",
         { operatorConsented: true }
       );
+      await clickButton("Copy sign-in command");
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
+      check.mockRejectedValueOnce(new Error("Antigravity transport failed"));
+      await clickButton("Check Antigravity");
+      expect(
+        container.querySelector(".lp-profile-dialog")?.textContent
+      ).toContain("Could not check Antigravity sign-in.");
+      expect(container.textContent).not.toContain(
+        "Antigravity transport failed"
+      );
+      await clickButton("View details");
+      expect(
+        container.querySelector(".lp-profile-dialog")?.textContent
+      ).toContain("Antigravity transport failed");
       await clickButton("Check Antigravity");
       expect(save).not.toHaveBeenCalled();
       expect(
@@ -1125,8 +1186,11 @@ describe("V1Settings", () => {
     ).toBeNull();
     await clickButton("Repair Antigravity");
     const confirmation = container.querySelector(".v1-settings-confirm");
-    expect(confirmation?.textContent).toContain(
-      "Repair can replace Antigravity hooks and the MCP Server entry set up by another Koed installation."
+    expect(
+      confirmation?.querySelector('[data-slot="dialog-description"]')
+        ?.textContent
+    ).toBe(
+      "Koed can replace another Koed installation’s hooks and MCP Server entry."
     );
     expect(run).not.toHaveBeenCalled();
     await act(async () =>
@@ -1140,13 +1204,8 @@ describe("V1Settings", () => {
   });
 
   it.each([undefined, "selected"])(
-    "provides Antigravity sign-in from Memory Model settings (private profile=%s)",
+    "only shows Antigravity profile management for an existing profile (%s)",
     async (privateMemoryProfile) => {
-      const writeText = vi.fn(async () => {});
-      window.koedDesktop = {
-        invoke: vi.fn(),
-        clipboard: { writeText }
-      } as never;
       snapshot = {
         ...snapshot,
         status: {
@@ -1165,29 +1224,31 @@ describe("V1Settings", () => {
           }
         } as never
       };
-      run.mockResolvedValueOnce({ ok: true, loginCommand: "agy acp --login" });
       await render("ai");
       expect(
         container.querySelector('[data-client="antigravity"] .row-copy small')
           ?.textContent
       ).toBe("1.5.23");
       await openModel();
+      expect(container.textContent).not.toContain("Sign in to Antigravity");
+      expect(
+        container.textContent?.includes("Private Antigravity profile")
+      ).toBe(!!privateMemoryProfile);
       expect(
         [...container.querySelectorAll("button")].some(
           (item) => item.textContent === "Deselect profile"
         )
       ).toBe(!!privateMemoryProfile);
-      await clickButton("Sign in to Antigravity");
-      expect(run).not.toHaveBeenCalled();
-      await clickButton("Set up private profile");
-      expect(run).toHaveBeenCalledExactlyOnceWith(
-        "enable_antigravity_memory_profile",
-        { operatorConsented: true }
-      );
-      await clickButton("Copy sign-in command");
-      expect(writeText).toHaveBeenCalledExactlyOnceWith("agy acp --login");
-      await clickButton("Cancel");
       expect(container.querySelector(".lp-profile-dialog")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      if (privateMemoryProfile) {
+        await clickButton("Deselect profile");
+        await confirmClientChange("Deselect profile");
+        expect(run).toHaveBeenCalledExactlyOnceWith(
+          "disable_antigravity_memory_profile",
+          { operatorConsented: true }
+        );
+      }
     }
   );
 
@@ -1251,17 +1312,32 @@ describe("V1Settings", () => {
         "signed out": "Connected"
       };
       const row = container.querySelector(`[data-client="${id}"]`)!;
-      expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
-        badges[fault]
+      const badge = row.querySelector('[data-slot="badge"]');
+      const nextControl = {
+        consent: `Connect ${label}`,
+        hook: `Repair ${label}`,
+        unknown: `Check ${label} connection again`,
+        "signed out": `${label} actions`
+      };
+      expect(badge?.textContent).toBe(badges[fault]);
+      expect(badge?.nextElementSibling?.getAttribute("aria-label")).toBe(
+        nextControl[fault]
       );
       if (fault === "hook") await confirmRepair(id, label);
       else
         expect(row.querySelector(`[aria-label="Repair ${label}"]`)).toBeNull();
       if (fault === "consent") {
-        expect(row.textContent).toContain(
-          "Koed needs permission to capture Conversations."
-        );
+        expect(row.textContent).toContain("Capture permission needed");
         await clickButton(`Connect ${label}`);
+        if (id === "antigravity") {
+          expect(
+            container.querySelector(
+              '.v1-settings-confirm [data-slot="dialog-description"]'
+            )?.textContent
+          ).toBe(
+            "Koed will capture new Conversations from your regular profile."
+          );
+        }
         expect(run).not.toHaveBeenCalled();
         await confirmClientChange("Connect");
         expect(run).toHaveBeenCalledWith(`setup_${id}`, {
@@ -1300,9 +1376,12 @@ describe("V1Settings", () => {
       if (refreshed !== true) {
         expect(
           container.querySelector('[role="status"]')?.textContent
-        ).toContain("mcp_recall");
-      } else {
-        expect(container.textContent).not.toContain("mcp_recall");
+        ).toContain("Couldn’t check model availability.");
+      }
+      expect(container.textContent).not.toContain("mcp_recall");
+      if (refreshed !== true) {
+        await clickButton("View details");
+        expect(container.textContent).toContain("mcp_recall");
       }
       expect(list).toHaveBeenCalledTimes(reads + (refreshed === false ? 0 : 1));
       await clickButton("Check Claude Code again");
@@ -1492,7 +1571,7 @@ describe("V1Settings", () => {
     expect(row.querySelector('[data-slot="badge"]')?.textContent).toBe(
       "Needs attention"
     );
-    expect(row.textContent).toContain("Integration needs repair");
+    expect(row.textContent).toContain("Integration issue");
     await clickButton("Claude Code actions");
     const details = [
       ...container.querySelectorAll<HTMLElement>('[role="menuitem"]')
@@ -1519,12 +1598,12 @@ describe("V1Settings", () => {
     };
     await render("ai");
     const row = container.querySelector('[data-client="claude"]')!;
-    expect(row.textContent).toContain("MCP configuration conflict");
+    expect(row.textContent).toContain("MCP name in use");
     expect(row.textContent).not.toContain("custom-koed");
     await clickButton("Repair Claude Code");
     expect(
       container.querySelector(".v1-settings-confirm")?.textContent
-    ).toContain("replace the Claude Code MCP Server entry named “custom-koed”");
+    ).toContain("replace the MCP Server entry named “custom-koed”");
     expect(run).not.toHaveBeenCalled();
     await confirmClientChange("Repair");
     expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
@@ -1554,7 +1633,29 @@ describe("V1Settings", () => {
     );
   });
 
+  it("keeps a failed Connect command behind View details", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        codex: { configured: false, detected: true, state: "not_configured" }
+      } as never
+    };
+    const diagnostic = "Could not open the local Codex configuration.";
+    run.mockResolvedValueOnce({ ok: false, message: diagnostic });
+    await render("ai");
+    await clickButton("Connect Codex");
+    await confirmClientChange("Connect");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "Could not connect Codex."
+    );
+    expect(container.textContent).not.toContain(diagnostic);
+    await clickButton("View details");
+    expect(container.textContent).toContain(diagnostic);
+  });
+
   it("shows a required client update as a manual fix", async () => {
+    const diagnostic =
+      "Pi 1.0.0 is unsupported.\nThe installed version is too old.";
     snapshot = {
       ...snapshot,
       status: {
@@ -1562,7 +1663,7 @@ describe("V1Settings", () => {
           configured: false,
           detected: true,
           state: "needs_attention",
-          message: "Pi 1.0.0 is unsupported.",
+          message: diagnostic,
           action: "Install a supported version of Pi, then connect again.",
           details: { repairBlocker: "update_required", version: "1.0.0" }
         }
@@ -1570,12 +1671,19 @@ describe("V1Settings", () => {
     };
     await render("ai");
     const row = container.querySelector('[data-client="pi"]')!;
-    expect(row.textContent).toContain("AI Client update required");
+    expect(row.textContent).toContain("Update required");
     expect(row.querySelector('[aria-label="Repair Pi"]')).toBeNull();
     await clickButton("View Pi connection details");
+    const dialog = container.querySelector(".v1-settings-confirm");
+    expect(dialog?.querySelector("pre > code")?.textContent).toBe(diagnostic);
+    expect(dialog?.querySelector("p")?.textContent).toBe(
+      "Install a supported version of Pi, then connect again."
+    );
     expect(
-      container.querySelector(".v1-settings-confirm")?.textContent
-    ).toContain("Install a supported version of Pi");
+      dialog?.querySelector('header button[aria-label="Close"]')
+    ).not.toBeNull();
+    await clickButton("Close");
+    expect(container.querySelector(".v1-settings-confirm")).toBeNull();
     expect(run).not.toHaveBeenCalled();
   });
 

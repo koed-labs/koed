@@ -8,12 +8,13 @@ import {
   DropdownMenuPopup,
   DropdownMenuItem,
   Dialog,
+  DialogClose,
   DialogDescription,
   DialogHeader,
   DialogPopup,
   DialogTitle
 } from "@koed-labs/ui";
-import { CircleCheck, Ellipsis } from "lucide-react";
+import { CircleCheck, Ellipsis, X } from "lucide-react";
 import {
   antigravityIntegrationStatus,
   clients,
@@ -33,7 +34,13 @@ import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
-import { ConfirmAction, Group } from "./settings-controls.js";
+import {
+  ConfirmAction,
+  DiagnosticBlock,
+  Group,
+  SettingsErrorNotice,
+  type SettingsError
+} from "./settings-controls.js";
 import {
   MemoryModelLink,
   MemoryModelSettings,
@@ -72,6 +79,7 @@ const antigravityPreferences = {
   }
 } as const;
 type AntigravityPreference = keyof typeof antigravityPreferences;
+type ActionResult = { ok?: boolean; message?: string; error?: string };
 const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
 
@@ -94,17 +102,18 @@ export function SettingsModels({
   focusClient: ClientId | null | undefined;
   focusRef: Ref<HTMLDivElement>;
 }) {
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<
+    (SettingsError & { page: string; role?: "status" }) | null
+  >(null);
   const [notice, setPageNotice] = useState<{
     page: string;
     text: string;
   } | null>(null);
   const [pendingPreference, setPendingPreference] =
     useState<AntigravityPreference | null>(null);
-  const [profileDialog, setProfileDialog] = useState<{
-    source: "profile" | "model";
-    open: boolean;
-  } | null>(null);
+  const [profileDialog, setProfileDialog] = useState<"open" | "closed" | null>(
+    null
+  );
   const [checkingConnection, setCheckingConnection] = useState<ClientId | null>(
     null
   );
@@ -133,20 +142,14 @@ export function SettingsModels({
   }
   const setNotice = (text: string | null) =>
     setPageNotice(text ? { page, text } : null);
+  const showActionError = (message: string, detail?: string, role?: "status") =>
+    setActionError({ page, message, detail, role });
   const showSaved = () => {
     toast({
       tone: "success",
       icon: <CircleCheck />,
       title: "Saved for all memory tasks."
     });
-  };
-  const savingModel = profileDialog?.source === "model";
-  const closeProfile = () => {
-    if (savingModel) setProfileDialog({ source: "model", open: false });
-    else {
-      setProfileDialog(null);
-      picker.reread();
-    }
   };
   const status = snapshot.status;
   const rows = clients.map((client) => ({
@@ -191,9 +194,6 @@ export function SettingsModels({
         })
       : [];
   const privateProfile = status?.antigravity?.details?.privateMemoryProfile;
-  const canSignInToAntigravity =
-    status?.antigravity?.configured &&
-    rows.some(({ id, health }) => id === "antigravity" && health.captureReady);
   const canDeselectProfile =
     privateProfile === "selected" || privateProfile === "invalid";
   const busy = !!snapshot.busyCommand || checkingConnection !== null;
@@ -209,7 +209,7 @@ export function SettingsModels({
         setNotice(`${label} · ${clientConnectionLabels[state]}`);
       }
     } catch (cause) {
-      setActionError(errorText(cause));
+      showActionError(`Could not check ${label}.`, errorText(cause));
     } finally {
       setCheckingConnection(null);
     }
@@ -218,74 +218,80 @@ export function SettingsModels({
     setActionError(null);
     setNotice(null);
     try {
-      const result = await statusStore.run<{
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        capabilityRefresh?: { refreshed?: boolean };
-      }>(`check_${id}`);
+      const result = await statusStore.run<
+        ActionResult & {
+          capabilityRefresh?: { refreshed?: boolean; refreshError?: string };
+        }
+      >(`check_${id}`);
       const discovery = result?.capabilityRefresh?.refreshed;
       if (
         discovery === false ||
         (discovery === undefined && result?.ok === false)
       ) {
-        setNotice(
-          result?.message ??
-            result?.error ??
-            "Couldn’t check AI Client capabilities. Try again."
+        showActionError(
+          "Couldn’t check model availability.",
+          result?.capabilityRefresh?.refreshError ??
+            result?.message ??
+            result?.error,
+          "status"
         );
       }
       if (discovery !== false) picker.reread();
     } catch (cause) {
-      setActionError(errorText(cause));
+      showActionError("Couldn’t check model availability.", errorText(cause));
     }
   };
   const runMutation = async () => {
     if (!pending) return;
+    const message = `Could not ${pending.action.toLowerCase()} ${pending.label}.`;
     setActionError(null);
+    setNotice(null);
     try {
-      const result = await statusStore.run<{ ok?: boolean; message?: string }>(
+      const result = await statusStore.run<ActionResult>(
         `${mutationCommands[pending.action]}_${pending.id}`,
         { operatorConsented: true }
       );
-      if (result?.ok === false)
-        throw new Error(
-          result.message ??
-            "AI Client integration did not complete successfully."
-        );
+      if (result?.ok === false) {
+        showActionError(message, result.message ?? result.error);
+        return;
+      }
       if (pending.id === "antigravity" && pending.action === "Disconnect")
         setProfileDialog(null);
       picker.reread();
     } catch (cause) {
-      setActionError(errorText(cause));
+      showActionError(message, errorText(cause));
     }
   };
   const runAntigravityPreference = async (command: AntigravityPreference) => {
+    const message = "Could not update Antigravity settings.";
     setActionError(null);
     setNotice(null);
     try {
-      const result = await statusStore.run<{ ok?: boolean }>(command, {
+      const result = await statusStore.run<ActionResult>(command, {
         operatorConsented: true
       });
-      if (result?.ok !== true)
-        throw new Error("The Antigravity setting could not be updated.");
+      if (result?.ok !== true) {
+        showActionError(message, result?.message ?? result?.error);
+        return;
+      }
       if (command === "disable_antigravity_memory_profile") {
         setProfileDialog(null);
         picker.reread();
       }
     } catch (cause) {
-      setActionError(errorText(cause));
+      showActionError(message, errorText(cause));
     }
   };
   const copyLogin = async (command: string) => {
     setActionError(null);
+    setNotice(null);
     try {
       const clipboard = window.koedDesktop?.clipboard;
       if (!clipboard) throw new Error("Clipboard is unavailable.");
       await clipboard.writeText(command);
       setNotice("Login command copied.");
     } catch (cause) {
-      setActionError(errorText(cause));
+      showActionError("Could not copy the sign-in command.", errorText(cause));
     }
   };
   const renderClients = () => (
@@ -360,6 +366,7 @@ export function SettingsModels({
                 </Badge>
                 {primaryAction && (
                   <Button
+                    className="client-action"
                     size="sm"
                     variant="outline"
                     aria-label={`${primaryAction} ${label}`}
@@ -371,6 +378,7 @@ export function SettingsModels({
                 )}
                 {showCheck && (
                   <Button
+                    className="client-action"
                     size="sm"
                     variant="outline"
                     aria-label={`Check ${label} connection again`}
@@ -382,6 +390,7 @@ export function SettingsModels({
                 )}
                 {health.diagnosticAction && (
                   <Button
+                    className="client-action"
                     size="sm"
                     variant="outline"
                     aria-label={`View ${label} connection details`}
@@ -390,10 +399,10 @@ export function SettingsModels({
                     View details
                   </Button>
                 )}
-                {(!showCheck ||
-                  diagnostic ||
-                  canChangeHistory ||
-                  canDisconnect) && (
+                {!showCheck ||
+                diagnostic ||
+                canChangeHistory ||
+                canDisconnect ? (
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       render={
@@ -442,6 +451,8 @@ export function SettingsModels({
                       )}
                     </DropdownMenuPopup>
                   </DropdownMenu>
+                ) : (
+                  <span aria-hidden="true" className="size-8 sm:size-7" />
                 )}
               </div>
             </div>
@@ -462,10 +473,14 @@ export function SettingsModels({
   return (
     <>
       {notice?.page === page && <p role="status">{notice.text}</p>}
-      {snapshot.error && snapshot.error !== actionError && (
-        <p role="alert">{snapshot.error}</p>
+      {snapshot.error && snapshot.error !== actionError?.detail && (
+        <SettingsErrorNotice
+          key={page}
+          message="Could not refresh Koed status."
+          detail={snapshot.error}
+        />
       )}
-      {actionError && <p role="alert">{actionError}</p>}
+      {actionError?.page === page && <SettingsErrorNotice {...actionError} />}
       {page === "memory-model" ? (
         <MemoryModelSettings
           picker={picker}
@@ -476,38 +491,22 @@ export function SettingsModels({
           onCheck={(id) => void runCheck(id)}
           onCopyCommand={(command) => void copyLogin(command)}
           onRepair={(id, label) => setPending({ action: "Repair", id, label })}
-          onPrivateProfileRequired={() =>
-            setProfileDialog({ source: "model", open: true })
-          }
-          profileOpen={profileDialog?.open === true}
+          onPrivateProfileRequired={() => setProfileDialog("open")}
+          profileOpen={profileDialog === "open"}
         >
-          {(canSignInToAntigravity || canDeselectProfile) && (
+          {canDeselectProfile && (
             <Group title="Private Antigravity profile">
               <div className="memory-model-row memory-model-actions">
-                {canSignInToAntigravity && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() =>
-                      setProfileDialog({ source: "profile", open: true })
-                    }
-                  >
-                    Sign in to Antigravity
-                  </Button>
-                )}
-                {canDeselectProfile && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                    onClick={() =>
-                      setPendingPreference("disable_antigravity_memory_profile")
-                    }
-                  >
-                    Deselect profile
-                  </Button>
-                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() =>
+                    setPendingPreference("disable_antigravity_memory_profile")
+                  }
+                >
+                  Deselect profile
+                </Button>
               </div>
             </Group>
           )}
@@ -523,37 +522,41 @@ export function SettingsModels({
             if (!open) setConnectionDetails(null);
           }}
         >
-          <DialogPopup className="v1-settings-confirm v1-app v1-project-ui">
-            <DialogHeader>
+          <DialogPopup
+            className="v1-settings-confirm v1-app v1-project-ui"
+            showCloseButton={false}
+          >
+            <DialogHeader className="flex-row items-start justify-between gap-3 pr-0">
               <DialogTitle>
                 {connectionDetails.label} connection details
               </DialogTitle>
-              <DialogDescription>
-                {connectionDetails.diagnostic}
-              </DialogDescription>
-              {connectionDetails.action && <p>{connectionDetails.action}</p>}
+              <DialogClose
+                aria-label="Close"
+                render={<Button size="icon-sm" variant="ghost" />}
+              >
+                <X />
+              </DialogClose>
             </DialogHeader>
+            <DialogDescription render={<div />}>
+              <DiagnosticBlock>{connectionDetails.diagnostic}</DiagnosticBlock>
+            </DialogDescription>
+            {connectionDetails.action && (
+              <p className="mt-3">{connectionDetails.action}</p>
+            )}
           </DialogPopup>
         </Dialog>
       )}
       {profileDialog && (
         <AntigravityProfileDialog
-          key={profileDialog.source}
-          open={profileDialog.open}
+          open={profileDialog === "open"}
           statusStore={statusStore}
-          error={savingModel ? picker.settingsError : undefined}
-          finishSelection={
-            savingModel ? picker.finishPrivateProfile : undefined
-          }
-          onClose={closeProfile}
-          onComplete={
-            savingModel
-              ? () => {
-                  setProfileDialog(null);
-                  showSaved();
-                }
-              : closeProfile
-          }
+          error={picker.settingsError}
+          finishSelection={picker.finishPrivateProfile}
+          onClose={() => setProfileDialog("closed")}
+          onComplete={() => {
+            setProfileDialog(null);
+            showSaved();
+          }}
         />
       )}
       {pending && (
@@ -563,7 +566,7 @@ export function SettingsModels({
           destructive={pending.action === "Disconnect"}
           description={
             pending.action === "Repair" && pending.conflictingMcpName
-              ? `Koed will replace the Claude Code MCP Server entry named “${pending.conflictingMcpName}” with this installation’s entry.`
+              ? `Koed will replace the MCP Server entry named “${pending.conflictingMcpName}” and update its Supported Capture Hook.`
               : integrationConsentCopy[
                   `${mutationCommands[pending.action]}_${pending.id}`
                 ].description

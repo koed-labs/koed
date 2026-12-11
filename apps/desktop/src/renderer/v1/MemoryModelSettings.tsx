@@ -20,7 +20,7 @@ import {
   type Draft
 } from "../views/preferences/local-ai-client-settings-helpers.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
-import { Group, PageLink } from "./settings-controls.js";
+import { Group, PageLink, SettingsErrorNotice } from "./settings-controls.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import "./memory-model-settings.css";
 
@@ -347,15 +347,18 @@ export function MemoryModelSettings({
       )}
       {children}
       {picker.loadError && (
-        <p role="status">
-          Couldn’t check model availability.{" "}
+        <SettingsErrorNotice
+          message="Couldn’t check model availability."
+          detail={picker.loadError}
+          role="status"
+        >
           <Button size="sm" variant="outline" onClick={() => picker.retry()}>
             Check models again
           </Button>
-        </p>
+        </SettingsErrorNotice>
       )}
       {!profileOpen && picker.settingsError && (
-        <p role="alert">{picker.settingsError}</p>
+        <SettingsErrorNotice {...picker.settingsError} />
       )}
     </section>
   );

@@ -46,7 +46,7 @@ export function showHistoryClient(
     return false;
   if (client.logo !== "antigravity") {
     const health = aiClientHealth(client.logo, status);
-    if (!health.connected || health.unknown) return false;
+    if (health.state !== "connected") return false;
   }
   const progress = client.progress;
   return (

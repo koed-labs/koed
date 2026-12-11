@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -266,5 +266,68 @@ export function ConfirmAction({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+export type SettingsError = {
+  message: string;
+  detail?: string;
+};
+
+export function SettingsErrorNotice({
+  message,
+  detail,
+  role = "alert",
+  children
+}: SettingsError & { role?: "alert" | "status"; children?: ReactNode }) {
+  return (
+    <div className="grid min-w-0 gap-2">
+      <p role={role}>{message}</p>
+      {detail ? (
+        <ErrorDetails key={detail} detail={detail}>
+          {children}
+        </ErrorDetails>
+      ) : (
+        children
+      )}
+    </div>
+  );
+}
+
+function ErrorDetails({
+  detail,
+  children
+}: {
+  detail: string;
+  children?: ReactNode;
+}) {
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {children}
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Hide details" : "View details"}
+        </Button>
+      </div>
+      <div id={detailsId} hidden={!expanded}>
+        {expanded && <DiagnosticBlock>{detail}</DiagnosticBlock>}
+      </div>
+    </>
+  );
+}
+
+export function DiagnosticBlock({ children }: { children: string }) {
+  return (
+    <pre className="m-0 max-h-40 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
+      <code>{children}</code>
+    </pre>
   );
 }

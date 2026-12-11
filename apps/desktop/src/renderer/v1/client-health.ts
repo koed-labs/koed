@@ -21,14 +21,14 @@ export const clientConnectionLabels = {
 } as const;
 
 export const clientConnectionReasons = {
-  capture_permission: "Koed needs permission to capture Conversations.",
-  mcp_conflict: "MCP configuration conflict",
-  hook_fault: "Capture Hook needs repair",
-  integration_fault: "Integration needs repair",
-  update_required: "AI Client update required",
-  settings_unreadable: "AI Client settings need attention",
-  koed_repair_required: "Koed installation needs repair",
-  capture_fault: "Capture is unavailable."
+  capture_permission: "Capture permission needed",
+  mcp_conflict: "MCP name in use",
+  hook_fault: "Capture Hook issue",
+  integration_fault: "Integration issue",
+  update_required: "Update required",
+  settings_unreadable: "Settings unreadable",
+  koed_repair_required: "Koed needs repair",
+  capture_fault: "Capture unavailable"
 } as const;
 
 // Settings and Home share the connection state. Memory Model readiness comes

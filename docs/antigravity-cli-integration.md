@@ -195,9 +195,7 @@ needs a private profile or sign-in, Koed opens the same setup dialog. You can
 cancel and keep capturing Conversations. Signing in from Home leaves your
 current Memory Model unchanged.
 
-To sign in later, open **Settings → AI models → Memory Model**. Under **Private
-Antigravity profile**, choose **Sign in to Antigravity**. You can also set up
-the profile from the CLI.
+You can also set up the private profile from the CLI.
 
 ```bash
 pnpm koed setup antigravity --memory-model-profile

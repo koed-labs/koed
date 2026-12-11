@@ -409,6 +409,10 @@
     align-items: center;
     gap: 10px;
   }
+  .client-action {
+    inline-size: 6.25em;
+    padding-inline: 0.25em;
+  }
   @container (width < 410px) {
     .client-row .row-copy,
     .client-actions {
@@ -416,6 +420,7 @@
     }
     .client-actions {
       flex-wrap: wrap;
+      justify-content: flex-end;
     }
   }
   .client-icon svg {
