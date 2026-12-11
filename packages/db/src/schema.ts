@@ -6032,6 +6032,9 @@ export const conversationItems = pgTable(
     index("conversation_items_approval_message_key_idx")
       .on(table.ownerUserId, sql.raw(approvalMessageKeyHashSql()))
       .where(sql.raw(approvalConversationItemSql())),
+    index("conversation_items_approval_id_idx")
+      .on(table.id)
+      .where(sql.raw(approvalConversationItemSql())),
     index("conversation_items_session_turn_observed_idx").on(
       table.sessionId,
       table.turnId,

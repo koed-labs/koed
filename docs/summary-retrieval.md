@@ -39,6 +39,8 @@ Event and message links separately. Project raw fallback also checks which
 Captured Sessions belong to the selected scope once per query.
 When a selected raw source links to several Memory Nodes, Recall uses the
 original candidate query to keep the existing primary citation.
+PostgreSQL uses an index of Conversation items that carry approval metadata
+when it checks whether a source links to approval activity.
 
 Personal searches across all stages run raw fallback alongside the primary
 searches. Once the primary stages fill the requested limit after filtering
