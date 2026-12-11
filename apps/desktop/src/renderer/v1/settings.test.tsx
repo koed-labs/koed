@@ -95,6 +95,40 @@ describe("V1Settings", () => {
       )
     );
   };
+  it("describes the update dot on the About tab only while an update is available", async () => {
+    const update = {
+      state: {
+        installedVersion: "0.10.0",
+        status: "available" as const,
+        release: { version: "0.11.0", summary: "New" },
+        checkedAt: "2026-11-06T00:00:00.000Z"
+      },
+      error: null,
+      busy: false,
+      check: async () => undefined,
+      open: async () => undefined
+    };
+    await render("general", { update });
+    const about = container.querySelector<HTMLButtonElement>(
+      "#v1-settings-tab-about"
+    )!;
+    expect(about.textContent?.trim()).toBe("About");
+    expect(about.getAttribute("aria-description")).toBe(
+      "Koed 0.11.0 update available"
+    );
+    expect(about.querySelector(".desktop-update-dot")).not.toBeNull();
+    await act(async () => about.click());
+    expect(about.getAttribute("aria-selected")).toBe("true");
+    expect(container.textContent).toContain("Koed 0.11.0 is available");
+    await render("general", {
+      update: {
+        ...update,
+        state: { ...update.state, status: "current", release: null }
+      }
+    });
+    expect(about.hasAttribute("aria-description")).toBe(false);
+    expect(about.querySelector(".desktop-update-dot")).toBeNull();
+  });
   it("keeps account access outside Settings when sign-in is available", async () => {
     const state: AccountState = {
       status: "signed_out",

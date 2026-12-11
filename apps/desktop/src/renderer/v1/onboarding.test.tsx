@@ -571,7 +571,9 @@ describe("desktop onboarding", () => {
       snapshot: setupSnapshot("ready"),
       strict: true
     });
-    expect(text()).toBe("Get Started");
+    const start = container.querySelector<HTMLButtonElement>(".lp-next-button");
+    expect(start?.textContent).toBe("Get Started");
+    expect(start?.disabled).toBe(false);
     expect(container.querySelector("h1, [role=progressbar]")).toBeNull();
     expect(container.querySelector("textarea")).toBeNull();
     expect(setup.run).not.toHaveBeenCalled();
@@ -791,6 +793,31 @@ describe("desktop onboarding", () => {
     expect(progress()).not.toBe("100");
     expect(text()).not.toContain("Your Koed is ready.");
   });
+  it("announces the initial check until Get Started is actionable", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const inspection = deferred<DesktopSetupSnapshot>();
+    const { click, setup, saveDraft } = await render({
+      inspect: () => inspection.promise,
+      draft: { version: 2, step: "clients", selected: ["codex"] }
+    });
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Checking this Mac…");
+    expect(text()).not.toContain("Get Started");
+    expect(
+      container.querySelector('[aria-label="Connect AI Clients"]')
+    ).toBeNull();
+    expect(saveDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ step: "clients", selected: ["codex"] })
+    );
+    await act(async () => inspection.resolve(setupSnapshot("ready")));
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    expect(status?.textContent).toBe(
+      "Choose Get Started to prepare this device."
+    );
+    await click("Get Started");
+    expect(text()).toContain("Choose how Koed processes memories");
+    expect(setup.run).not.toHaveBeenCalled();
+  });
   it("does not let a late inspection overwrite live run progress", async () => {
     const inspection = deferred<DesktopSetupSnapshot>();
     const { emit } = await render({ inspect: () => inspection.promise });
@@ -861,15 +888,29 @@ describe("desktop onboarding", () => {
     expect(setup.inspect).toHaveBeenCalledTimes(3);
   });
   it("recovers inspection failure without treating clients as absent", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const inspection = deferred<DesktopSetupSnapshot>();
     const { setup, click } = await render({
-      inspect: async () => {
-        throw new Error("Transient inspection failure");
-      }
+      inspect: () => inspection.promise
     });
-    expect(text()).toContain("Transient inspection failure");
-    setup.inspect.mockResolvedValueOnce(setupSnapshot());
+    await act(async () =>
+      inspection.reject(new Error("Transient inspection failure"))
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Transient inspection failure"
+    );
+    const status = container.querySelector('[role="status"]');
+    expect(text()).not.toContain("Get Started");
+    const retry = deferred<DesktopSetupSnapshot>();
+    setup.inspect.mockImplementationOnce(() => retry.promise);
     await click("Check again");
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    expect(status?.textContent).toBe("Checking this device…");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => retry.resolve(setupSnapshot()));
     expect(text()).toContain("Your Koed is ready.");
+    expect(text()).not.toContain("Checking this device…");
+    expect(setup.run).not.toHaveBeenCalled();
   });
   it("shows real setup failure and suppresses it while retry is pending", async () => {
     const failed = setupSnapshot("failed");
