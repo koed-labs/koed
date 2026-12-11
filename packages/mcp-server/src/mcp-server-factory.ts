@@ -25,6 +25,7 @@ import {
   McpServer,
   PROTOCOL_VERSION_META_KEY,
   type McpRequestContext,
+  type RegisteredTool,
   type StandardSchemaWithJSON
 } from "@modelcontextprotocol/server";
 import releaseManifest from "@koed-labs/koed/package.json" with { type: "json" };
@@ -156,7 +157,7 @@ const toolDescription = (name: LocalRuntimeToolName): string => {
     case "memory_answer":
       return memoryAnswerToolDescription;
     case "memory_workspaces":
-      return "Discover authorized Team Workspaces using the existing Koed enrollment shared with Desktop or headless koed-server. Call before Team recall when Workspace/backend IDs are unknown. Returns IDs and names, never credentials. Select the relevant Workspace and pass its team_workspace_id and team_backend_id to memory_answer. Discovery does not change the Personal Memory default.";
+      return "Use the existing Koed enrollment to discover authorized Team Workspaces before Team recall when Workspace or backend IDs are unknown. Returns IDs and names, never credentials. Pass the selected Workspace's team_workspace_id and team_backend_id to memory_answer. The Workspace open in Desktop does not select MCP scope. An unavailable backend is not evidence that its Team Memory is empty.";
     case "memory_intake_propose":
       return memoryIntakeProposeToolDescription;
     case "memory_access_check":
@@ -185,10 +186,13 @@ const toolTitle = (name: LocalRuntimeToolName): string => {
   }
 };
 
-const toolSchema = (name: LocalRuntimeToolName): StandardSchemaWithJSON => {
+const toolSchema = (
+  name: LocalRuntimeToolName,
+  advertiseTeamRecall: boolean
+): StandardSchemaWithJSON => {
   switch (name) {
     case "memory_answer":
-      return memoryAnswerMcpSchema();
+      return memoryAnswerMcpSchema(advertiseTeamRecall);
     case "memory_workspaces":
       return memoryWorkspacesInputSchema;
     case "memory_intake_propose":
@@ -298,7 +302,8 @@ export const createKoedMcpServer = async (
       () => ({ ok: false })
     );
   const toolExposure = resolveToolExposureConfig(environment);
-  const registeredTools = new Set<LocalRuntimeToolName>();
+  const registeredTools = new Map<LocalRuntimeToolName, RegisteredTool>();
+  let advertisedTeamRecall = false;
   const server = new McpServer(
     {
       name: "koed-mcp",
@@ -335,7 +340,7 @@ export const createKoedMcpServer = async (
 
   const registerTool = (toolName: LocalRuntimeToolName): void => {
     if (registeredTools.has(toolName)) return;
-    server.registerTool(
+    const tool = server.registerTool(
       toolName,
       {
         title: toolTitle(toolName),
@@ -343,7 +348,7 @@ export const createKoedMcpServer = async (
         ...(toolName === "memory_answer"
           ? { annotations: { readOnlyHint: true, destructiveHint: false } }
           : {}),
-        inputSchema: toolSchema(toolName)
+        inputSchema: toolSchema(toolName, advertisedTeamRecall)
       },
       async (input, context) => {
         try {
@@ -498,7 +503,7 @@ export const createKoedMcpServer = async (
         }
       }
     );
-    registeredTools.add(toolName);
+    registeredTools.set(toolName, tool);
   };
 
   let taskToolsRegistered = false;
@@ -604,6 +609,14 @@ export const createKoedMcpServer = async (
   const registerExposedTools = (
     capabilities: RuntimeToolCapabilities
   ): void => {
+    const advertiseTeamRecall =
+      capabilities.memoryAnswerTeamBackendAvailable === true;
+    if (advertisedTeamRecall !== advertiseTeamRecall) {
+      advertisedTeamRecall = advertiseTeamRecall;
+      registeredTools.get("memory_answer")?.update({
+        paramsSchema: memoryAnswerMcpSchema(advertisedTeamRecall)
+      });
+    }
     for (const name of exposedTools(toolExposure, capabilities)) {
       if (!allTools.includes(name)) continue;
       if (!supportsRuntimeTool(capabilities, name)) continue;

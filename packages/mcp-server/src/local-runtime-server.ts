@@ -30,6 +30,7 @@ import {
   personalDesktopAskSubmitInputSchema,
   pageSummaryBatchRequestSchema,
   projectPageSummaryRequestSchema,
+  resolveTeamCollaborationEnabled,
   watchKoedLocalWork
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -936,8 +937,10 @@ export const startLocalAiRuntime = async ({
   allowTeamRuntime = false
 }: StartLocalAiRuntimeOptions = {}): Promise<LocalAiRuntimeHandle> => {
   const koedHome = resolveKoedHome(environment);
-  const headlessTeamUnavailable =
-    environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" && !allowTeamRuntime;
+  const teamRecallAvailable =
+    environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1"
+      ? allowTeamRuntime
+      : resolveTeamCollaborationEnabled(environment);
   const registrationPath = localRuntimeRegistrationPath(koedHome);
   const apiClient = new LocalRecallMemoryApiClient(
     config,
@@ -1094,12 +1097,12 @@ export const startLocalAiRuntime = async ({
             protocolVersion: LOCAL_AI_RUNTIME_PROTOCOL_VERSION,
             curatedMemoryIntakeAvailable:
               capabilities.curatedMemoryIntakeAvailable,
-            supportedTools: headlessTeamUnavailable
-              ? localRuntimeToolNames.filter(
+            supportedTools: teamRecallAvailable
+              ? localRuntimeToolNames
+              : localRuntimeToolNames.filter(
                   (name) => name !== "memory_workspaces"
-                )
-              : localRuntimeToolNames,
-            memoryAnswerTeamBackendAvailable: !headlessTeamUnavailable
+                ),
+            memoryAnswerTeamBackendAvailable: teamRecallAvailable
           });
           return;
         }
@@ -1376,7 +1379,7 @@ export const startLocalAiRuntime = async ({
           json(response, 404, { error: "Unknown Koed memory tool" });
           return;
         }
-        if (toolName === "memory_workspaces" && headlessTeamUnavailable) {
+        if (toolName === "memory_workspaces" && !teamRecallAvailable) {
           json(response, 403, {
             error: "Team Workspace access is not granted"
           });

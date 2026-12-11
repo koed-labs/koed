@@ -120,12 +120,13 @@ Electron does not need to be running. Headless `koed-server` enrollment,
 existing MCP configuration, and explicit Project mappings remain supported.
 Opening a Workspace in Electron does not select MCP scope.
 
-The Local AI Runtime advertises its supported tools and Team backend selection
-capability. An upgraded MCP adapter omits `memory_workspaces` when an older
-running runtime lacks support. Existing recall remains available. New Team
-backend input returns a restart message instead of reaching an unsupported
-runtime contract. Restart the Local AI Runtime and reconnect MCP to enable the
-new features. Workspace UUID matching ignores hexadecimal letter case.
+For Desktop and local server installations, the Local AI Runtime advertises
+Team recall when `KOED_TEAM_COLLABORATION_ENABLED=true`. With the flag off or
+unset, MCP lists Personal Memory recall and omits `memory_workspaces` and the
+Team selectors on `memory_answer`. Headless Remote MCP enrollment uses its
+granted Team and execution scopes. Restart the Local AI Runtime and reconnect
+the AI Client after changing the local flag or upgrading an older runtime.
+Workspace UUID matching ignores hexadecimal letter case.
 
 Explicit Project-scoped Team recall remains supported:
 
