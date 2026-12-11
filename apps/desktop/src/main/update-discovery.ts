@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  maxMacUpdateBytes,
+  type MacUpdateAsset
+} from "./mac-update-transport.js";
+import {
   desktopStableVersionPattern,
   desktopUpdateStateSchema,
   type DesktopUpdateState
@@ -7,6 +11,7 @@ import {
 
 export interface DiscoveryOptions {
   eligible: boolean;
+  allowInApp?: boolean | (() => Promise<boolean>);
   installedVersion: string;
   platform: string;
   arch: string;
@@ -16,6 +21,7 @@ export interface DiscoveryOptions {
 
 export interface DesktopUpdateDiscovery {
   current(): DesktopUpdateState;
+  asset(): MacUpdateAsset | null;
   subscribe(listener: (state: DesktopUpdateState) => void): () => void;
   check(): Promise<DesktopUpdateState>;
   start(): void;
@@ -114,6 +120,33 @@ const verifyAssets = (
     if (parsed.browser_download_url !== releaseDownload(version, name))
       throw new Error("Invalid release artifact destination.");
   }
+};
+
+// Keep the trusted download descriptor in Electron main. Nothing in the
+// renderer selects a version, URL, size, local destination or checksum.
+const macZip = (assets: unknown[], version: string): MacUpdateAsset | null => {
+  const name = `Koed-${version}-arm64.zip`;
+  const matches = assets.filter(
+    (asset) =>
+      typeof asset === "object" &&
+      asset !== null &&
+      "name" in asset &&
+      asset.name === name
+  );
+  if (matches.length !== 1) return null;
+  const result = assetSchema.safeParse(matches[0]);
+  if (
+    !result.success ||
+    result.data.size > maxMacUpdateBytes ||
+    result.data.browser_download_url !== releaseDownload(version, name)
+  )
+    return null;
+  return {
+    version,
+    url: result.data.browser_download_url,
+    size: result.data.size,
+    sha256: result.data.digest.slice("sha256:".length)
+  };
 };
 
 const cancelResponseBody = (response: Response): void => {
@@ -289,6 +322,7 @@ export const createUpdateDiscovery = (
     checkedAt: null
   });
   let state = initial;
+  let asset: MacUpdateAsset | null = null;
   let pending: Promise<DesktopUpdateState> | undefined;
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -325,6 +359,7 @@ export const createUpdateDiscovery = (
           activeController.signal
         );
         let release: DesktopUpdateState["release"] = null;
+        let nextAsset: MacUpdateAsset | null = null;
         if (releaseData !== null) {
           const result = releaseSchema.parse(releaseData);
           const version = versionSchema.parse(
@@ -337,10 +372,25 @@ export const createUpdateDiscovery = (
               platformAssetNames!.installer(version),
               platformAssetNames!.checksum
             ]);
-            release = { version, summary: result.body?.slice(0, 4_000) ?? "" };
+            if (options.platform === "darwin" && options.arch === "arm64") {
+              nextAsset = macZip(result.assets, version);
+              if (
+                nextAsset &&
+                !(typeof options.allowInApp === "function"
+                  ? await options.allowInApp().catch(() => false)
+                  : options.allowInApp === true)
+              )
+                nextAsset = null;
+            }
+            release = {
+              version,
+              summary: result.body?.slice(0, 4_000) ?? "",
+              ...(nextAsset && { inApp: true as const })
+            };
           }
         }
         failures = 0;
+        asset = nextAsset;
         publish({
           ...state,
           release,
@@ -349,6 +399,7 @@ export const createUpdateDiscovery = (
         });
       } catch {
         failures += 1;
+        asset = null;
         publish({
           ...state,
           release: null,
@@ -401,6 +452,7 @@ export const createUpdateDiscovery = (
   };
   return {
     current,
+    asset: () => asset && { ...asset },
     subscribe(listener) {
       listeners.add(listener);
       return () => {

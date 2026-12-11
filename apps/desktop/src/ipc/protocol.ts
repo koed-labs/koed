@@ -62,6 +62,7 @@ export const desktopCommandNames = [
   "collaboration",
   "start",
   "start_daemon",
+  "enable_daemon",
   "open_external",
   "reveal_local_project",
   "open_logs",

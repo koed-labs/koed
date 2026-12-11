@@ -9,6 +9,12 @@ import {
 import { pinDesktopBundleGenerationForStart } from "./generation-lifecycle.js";
 import { realpathSync } from "node:fs";
 import { startKoedServer } from "./start.js";
+import {
+  publishDesktopDaemon,
+  readDesktopRunIntent,
+  saveDesktopRunIntent
+} from "./desktop-daemon.js";
+import { getMacDesktopRuntimeUpdateGate } from "./desktop-runtime-update.js";
 import { createDesktopStatusRpcHandler } from "./desktop-status-rpc.js";
 import {
   createAccelerationManagement,
@@ -34,8 +40,10 @@ interface InitMessage {
   nonce: string;
   managerPid: number;
   resourcesPath: string;
+  updateId?: string;
   mode?:
     | "runtime"
+    | "daemon"
     | "privacy-activation"
     | "privacy-management"
     | "acceleration-management";
@@ -45,10 +53,27 @@ const isInitMessage = (value: unknown): value is InitMessage => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const item = value as Record<string, unknown>;
   return (
-    (Object.keys(item).length === 4 || Object.keys(item).length === 5) &&
+    Object.keys(item).every((key) =>
+      [
+        "type",
+        "nonce",
+        "managerPid",
+        "resourcesPath",
+        "mode",
+        "updateId"
+      ].includes(key)
+    ) &&
+    (item.updateId === undefined ||
+      (process.platform === "darwin" &&
+        (item.mode === undefined ||
+          item.mode === "daemon" ||
+          item.mode === "runtime") &&
+        typeof item.updateId === "string" &&
+        /^[a-f0-9-]{36}$/.test(item.updateId))) &&
     item.type === "koed.desktop.supervisor.init" &&
     (item.mode === undefined ||
       item.mode === "runtime" ||
+      (process.platform === "darwin" && item.mode === "daemon") ||
       item.mode === "privacy-activation" ||
       item.mode === "acceleration-management" ||
       item.mode === "privacy-management") &&
@@ -107,11 +132,13 @@ const assertParentExecutable = (managerPid: number): void => {
 export const sendDesktopSupervisorStartupFailure = async ({
   nonce,
   bundleDigest,
-  error
+  error,
+  mode = "runtime"
 }: {
   nonce: string;
   bundleDigest: string;
   error: unknown;
+  mode?: "runtime" | "daemon";
 }): Promise<void> => {
   if (!process.connected || typeof process.send !== "function") return;
   const message = error instanceof Error ? error.message : String(error);
@@ -122,7 +149,7 @@ export const sendDesktopSupervisorStartupFailure = async ({
         nonce,
         childPid: process.pid,
         bundleDigest,
-        mode: "runtime",
+        mode,
         error: message.slice(0, 4_000)
       },
       () => resolve()
@@ -177,6 +204,7 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     isRunning:
       handshake.mode === undefined ||
       handshake.mode === "runtime" ||
+      handshake.mode === "daemon" ||
       (live !== null && live.state !== "stopped"),
     target: capability.target,
     controlPlaneVersion: capability.productVersion
@@ -332,31 +360,85 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     )
       process.kill(process.pid, "SIGTERM");
   });
-  process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
+  let daemonReady = false;
+  process.once("disconnect", () => {
+    if (!daemonReady) process.kill(process.pid, "SIGTERM");
+  });
+  const maintenance = new AbortController();
+  const gate =
+    handshake.mode === "daemon" && process.platform === "darwin"
+      ? getMacDesktopRuntimeUpdateGate()
+      : null;
+  let maintenanceId: string | undefined;
+  let explicitStop = false;
+  let maintenanceMonitor: NodeJS.Timeout | undefined;
   traceEntrypoint("starting-server");
   try {
     await startKoedServer({
       environment: createDesktopSupervisorEnvironment(process.env),
       desktopRuntimeCapability: capability,
+      desktopUpdateId: handshake.updateId,
+      onExplicitStopRequest: () => {
+        explicitStop = true;
+      },
+      signal: maintenance.signal,
       onReady: (serviceEnvironment) => {
         accelerationEnvironment = serviceEnvironment;
+        if (handshake.mode === "daemon") {
+          if (!process.connected)
+            throw new Error("Desktop daemon launch was interrupted.");
+          const live = observeRuntimeLifecycle(paths);
+          publishDesktopDaemon(paths, live);
+          daemonReady = true;
+          if (gate) {
+            maintenanceMonitor = setInterval(() => {
+              try {
+                if (explicitStop) return;
+                maintenanceId = gate.acceptMaintenanceRequest(
+                  paths,
+                  capability,
+                  live.epoch
+                );
+              } catch {
+                // A malformed or mismatched request is not permission to stop.
+                return;
+              }
+              if (maintenanceId) {
+                clearInterval(maintenanceMonitor);
+                maintenance.abort();
+              }
+            }, 200);
+            maintenanceMonitor.unref();
+          }
+        }
         process.send?.({
           type: "koed.desktop.supervisor.ready",
           nonce: handshake.nonce,
           childPid: process.pid,
-          bundleDigest: capability.bundleDigest
+          bundleDigest: capability.bundleDigest,
+          ...(handshake.mode === "daemon" ? { mode: "daemon" } : {})
         });
       }
     });
+    if (explicitStop && process.platform === "darwin") {
+      const intent = readDesktopRunIntent(paths, capability.resourcesPath);
+      saveDesktopRunIntent(paths, capability.resourcesPath, {
+        ...intent,
+        stopped: true
+      });
+    }
+    if (maintenanceId) gate?.noteCleanExit(paths, maintenanceId);
   } catch (error) {
     await sendDesktopSupervisorStartupFailure({
       nonce: handshake.nonce,
       bundleDigest: capability.bundleDigest,
-      error
+      error,
+      mode: handshake.mode === "daemon" ? "daemon" : "runtime"
     });
     throw error;
   } finally {
-    process.disconnect?.();
+    clearInterval(maintenanceMonitor);
+    if (process.connected) process.disconnect?.();
   }
 }
 

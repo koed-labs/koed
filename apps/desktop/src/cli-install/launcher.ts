@@ -39,7 +39,8 @@ export interface LauncherStatus {
   pendingCancellationAvailable?: boolean;
   pendingInstallation?: boolean;
   destination?: string;
-  selectionCancelled?: boolean;
+  installationCancelled?: boolean;
+  pathSetupError?: string;
   // A managed shell PATH block exists for the active launcher directory.
   pathConfigured?: boolean;
   fingerprint: string | null;

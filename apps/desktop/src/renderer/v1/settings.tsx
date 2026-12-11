@@ -173,6 +173,14 @@ export function V1Settings({
           throw new Error(
             started.message ?? started.error ?? "Koed could not start."
           );
+      } else if (action === "enable_daemon") {
+        const result = await window.koedDesktop?.invoke<{
+          ok?: boolean;
+          mode?: string;
+        }>("enable_daemon");
+        if (!result?.ok || result.mode !== "daemon")
+          throw new Error("Koed could not verify daemon mode.");
+        setServiceNotice("Local services are running in daemon mode.");
       } else if (action === "open_logs") {
         const opened = await statusStore.run<{ ok?: boolean; error?: string }>(
           "open_logs"
@@ -405,6 +413,7 @@ export function V1Settings({
                   {serviceError && <p role="alert">{serviceError}</p>}
                   <ServiceActions
                     running={status?.api?.state === "healthy"}
+                    desktopDaemon={status?.lifecycle?.desktopDaemon}
                     busy={serviceBusy}
                     disabled={serviceControlsDisabled}
                     run={(action) => void runService(action)}

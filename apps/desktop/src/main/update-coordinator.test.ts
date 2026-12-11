@@ -1,0 +1,255 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DesktopUpdateState } from "@koed-labs/shared/desktop-update-contract";
+import { createUpdateCoordinator } from "./update-coordinator.js";
+import {
+  MacUpdatePendingError,
+  MacUpdateStagedError
+} from "./mac-update-transport.js";
+import { UpdatePreparationError } from "../koed-server/update-preparation.js";
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+function fixture() {
+  const downloaded = deferred();
+  const prepared = deferred();
+  let asset = {
+    version: "2.0.0",
+    url: "https://example.invalid/fixture.zip",
+    sha256: "a".repeat(64),
+    size: 42
+  };
+  const state = (): DesktopUpdateState => ({
+    status: "available",
+    release: { version: asset.version, summary: "", inApp: true },
+    installedVersion: "1.0.0",
+    checkedAt: null
+  });
+  let broadcast = (_s: DesktopUpdateState) => {};
+  const discovery = {
+    current: state,
+    asset: () => asset,
+    check: vi.fn(async () => state()),
+    start: vi.fn(),
+    dispose: vi.fn(),
+    subscribe: (fn: typeof broadcast) => {
+      broadcast = fn;
+      return vi.fn();
+    }
+  };
+  const download = vi.fn(
+    (
+      _asset: typeof asset,
+      _notify: (n: number) => void,
+      _signal: AbortSignal
+    ) => downloaded.promise
+  );
+  const transport = {
+    download,
+    install: vi.fn(async () => {}),
+    dispose: vi.fn(async () => {})
+  };
+  const prepare = vi.fn(() => prepared.promise);
+  const release = vi.fn();
+  const api = createUpdateCoordinator({
+    discovery,
+    transport,
+    prepare,
+    release,
+    preparationMessage: () => "Stop the CLI and retry."
+  });
+  return {
+    api,
+    transport,
+    downloaded,
+    prepared,
+    prepare,
+    release,
+    replace: () => {
+      asset = { ...asset, sha256: "b".repeat(64) };
+      broadcast(state());
+    }
+  };
+}
+
+describe("user-controlled Desktop update", () => {
+  it("requires two separate clicks; progress is monotonic and readiness requires verification", async () => {
+    const f = fixture();
+    f.api.install();
+    expect(f.transport.download).not.toHaveBeenCalled();
+    f.api.download();
+    f.api.download();
+    f.api.install();
+    expect(f.transport.download).toHaveBeenCalledOnce();
+    const progress = f.transport.download.mock.calls[0]![1];
+    progress(67);
+    progress(10);
+    expect(f.api.current().transfer).toEqual({
+      phase: "downloading",
+      percent: 67
+    });
+    progress(100);
+    expect(f.api.current().transfer?.percent).toBe(99);
+    f.downloaded.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("ready")
+    );
+    expect(f.prepare).not.toHaveBeenCalled();
+    f.api.install();
+    f.api.install();
+    expect(f.prepare).toHaveBeenCalledOnce();
+    expect(f.transport.install).not.toHaveBeenCalled();
+    f.prepared.resolve();
+    await vi.waitFor(() => expect(f.transport.install).toHaveBeenCalledOnce());
+  });
+  it("can retry a refused shutdown without downloading again", async () => {
+    const f = fixture();
+    f.api.download();
+    f.downloaded.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("ready")
+    );
+    f.api.install();
+    f.prepared.reject(new Error("sensitive diagnostic"));
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer).toEqual({
+        phase: "blocked",
+        percent: 100,
+        message: "Stop the CLI and retry."
+      })
+    );
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.transport.install).not.toHaveBeenCalled();
+    f.prepare.mockResolvedValueOnce(undefined);
+    f.api.install();
+    await vi.waitFor(() => expect(f.transport.install).toHaveBeenCalledOnce());
+    expect(f.transport.download).toHaveBeenCalledOnce();
+  });
+  it("does not install after a failed download or expose raw provider errors", async () => {
+    const f = fixture();
+    f.api.download();
+    f.downloaded.reject(new Error("sensitive diagnostic"));
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("failed")
+    );
+    expect(f.api.current().transfer?.message).not.toContain("sensitive");
+    f.api.install();
+    expect(f.prepare).not.toHaveBeenCalled();
+    f.transport.download.mockResolvedValueOnce(undefined);
+    f.api.download();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("ready")
+    );
+  });
+  it("drops stale progress and results after a replacement or normal quit", async () => {
+    for (const mode of ["replace", "quit"]) {
+      const f = fixture();
+      f.api.download();
+      const [, notify, signal] = f.transport.download.mock.calls[0]!;
+      if (mode === "replace") f.replace();
+      else f.api.dispose();
+      expect(signal.aborted).toBe(true);
+      notify(50);
+      f.downloaded.resolve();
+      await f.downloaded.promise;
+      expect(f.api.current().transfer).toBeUndefined();
+      f.api.install();
+      expect(f.transport.install).not.toHaveBeenCalled();
+    }
+  });
+  it("releases the shutdown fence and reports a failed native handoff", async () => {
+    const f = fixture();
+    f.transport.install.mockRejectedValueOnce(
+      new Error("sensitive diagnostic")
+    );
+    f.api.download();
+    f.downloaded.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("ready")
+    );
+    f.api.install();
+    f.prepared.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("failed")
+    );
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.api.current().transfer?.message).not.toContain("sensitive");
+  });
+  it.each([
+    [new MacUpdateStagedError(), /staged/],
+    [new MacUpdatePendingError(), /Restart your Mac/]
+  ] as const)(
+    "keeps services fenced after %s",
+    async (nativeError, message) => {
+      const f = fixture();
+      f.transport.install.mockRejectedValueOnce(nativeError);
+      f.api.download();
+      f.downloaded.resolve();
+      await vi.waitFor(() =>
+        expect(f.api.current().transfer?.phase).toBe("ready")
+      );
+      f.api.install();
+      f.prepared.resolve();
+      await vi.waitFor(() =>
+        expect(f.api.current().transfer?.phase).toBe("restart_required")
+      );
+      expect(f.release).toHaveBeenCalledWith(true);
+      expect(f.api.current().transfer?.message).toMatch(message);
+      f.replace();
+      f.api.install();
+      f.api.download();
+      expect(f.api.current().transfer?.phase).toBe("restart_required");
+      expect(f.transport.download).toHaveBeenCalledOnce();
+      expect(f.transport.install).toHaveBeenCalledOnce();
+    }
+  );
+  it("keeps the verified ZIP when another CLI appears at the last check before native staging", async () => {
+    const f = fixture();
+    f.transport.install.mockRejectedValueOnce(
+      new UpdatePreparationError("processes")
+    );
+    f.api.download();
+    f.downloaded.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("ready")
+    );
+    f.api.install();
+    f.prepared.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer?.phase).toBe("blocked")
+    );
+    f.api.install();
+    await vi.waitFor(() =>
+      expect(f.transport.install).toHaveBeenCalledTimes(2)
+    );
+    expect(f.transport.download).toHaveBeenCalledOnce();
+  });
+  it("keeps the fence across the native staging delay and explains why Koed should stay open", async () => {
+    const f = fixture();
+    vi.useFakeTimers();
+    try {
+      f.api.download();
+      f.downloaded.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      f.api.install();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(f.api.current().transfer?.message).toBeUndefined();
+      f.transport.install.mockImplementationOnce(
+        () => new Promise<void>(() => {})
+      );
+      f.prepared.resolve();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(f.api.current().transfer?.message).toContain("Leave Koed open");
+      expect(f.release).not.toHaveBeenCalled();
+    } finally {
+      f.api.dispose();
+      vi.useRealTimers();
+    }
+  });
+});

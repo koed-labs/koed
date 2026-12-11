@@ -24,7 +24,7 @@ const setup = () => {
     ipcMain: ipcMain as never,
     allowedRendererOrigins: new Set(["https://koed.test"]),
     manager: manager as never,
-    selectLauncherDestination: async () => null
+    confirmLauncherInstall: async () => false
   });
   const mainFrame = { url: "https://koed.test/index.html" };
   const event = { sender: { mainFrame }, senderFrame: mainFrame };
@@ -45,7 +45,7 @@ const invoke = async (event: never, value: unknown) => {
     } as never,
     allowedRendererOrigins: new Set(["https://koed.test"]),
     manager: { getStatus: async () => ({ available: true }) } as never,
-    selectLauncherDestination: async () => null
+    confirmLauncherInstall: async () => false
   });
   return handler!(event, value);
 };

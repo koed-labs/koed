@@ -1705,6 +1705,28 @@ describe("V1Settings", () => {
     );
     expect(run).toHaveBeenCalledWith("open_logs");
   });
+  it("enables daemon mode in one verified service action", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        api: { state: "healthy" },
+        lifecycle: { state: "running", desktopDaemon: false }
+      } as never
+    };
+    const invoke = vi.fn(async () => ({ ok: true, mode: "daemon" }));
+    window.koedDesktop = { invoke } as never;
+    await render("services");
+    expect(container.textContent).toContain("Services briefly restart");
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Enable daemon mode")!
+        .click()
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("enable_daemon");
+    expect(container.textContent).toContain(
+      "Local services are running in daemon mode."
+    );
+  });
   it("copies only allowlisted service states in diagnostics", async () => {
     snapshot = {
       ...snapshot,
@@ -1834,7 +1856,6 @@ describe("V1Settings", () => {
   it("keeps command-line installation alive while navigating away and shows verified completion", async () => {
     let finishInstall!: () => void;
     let installed = false;
-    let pathConfigured = false;
     const api: NonNullable<ComponentProps<typeof V1Settings>["cliInstall"]> = {
       getStatus: async () => ({
         available: true,
@@ -1860,14 +1881,12 @@ describe("V1Settings", () => {
           template: installed ? "current" : null,
           helper: "supported",
           version: null,
-          pathVisible: pathConfigured,
-          pathConfigured,
+          pathVisible: false,
+          pathConfigured: installed,
           fingerprint: null
         };
       }),
-      updatePath: vi.fn(async () => {
-        pathConfigured = true;
-      })
+      updatePath: vi.fn()
     };
     await render("general", { cliInstall: api, initialPage: "cli" });
     await act(async () =>
@@ -1898,7 +1917,7 @@ describe("V1Settings", () => {
     );
     expect(container.textContent).toContain("Command line is ready");
     expect(api.launcher).toHaveBeenCalledWith("install", { consent: true });
-    expect(api.updatePath).toHaveBeenCalledTimes(1);
+    expect(api.updatePath).not.toHaveBeenCalled();
     expect(container.querySelector(".koed-setup-dialog")).toBeNull();
   });
   it("runs diagnostics through the desktop command and reports an unsuccessful result", async () => {

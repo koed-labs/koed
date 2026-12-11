@@ -98,6 +98,7 @@ import {
 
 import { maintainSupervisorLog } from "./supervisor-log.js";
 import { monitorSupervisorExitRequest } from "./supervisor-exit-request.js";
+import { getMacDesktopRuntimeUpdateGate } from "./desktop-runtime-update.js";
 import type {
   KoedServerRuntimeState,
   KoedServerStartupStatus
@@ -182,6 +183,8 @@ export interface KoedServerStartOptions {
   provisionLocalApiToken?: typeof provisionLocalApiToken;
   signal?: AbortSignal;
   desktopRuntimeCapability?: DesktopRuntimeCapability;
+  desktopUpdateId?: string;
+  onExplicitStopRequest?: () => void;
   /** Private supervisor status readers may use the effective service credentials. */
   onReady?: (serviceEnvironment: NodeJS.ProcessEnv) => void;
 }
@@ -936,6 +939,8 @@ export const startKoedServer = async ({
     provisionLocalApiTokenDependency = provisionLocalApiToken,
   signal,
   desktopRuntimeCapability,
+  desktopUpdateId,
+  onExplicitStopRequest,
   onReady
 }: KoedServerStartOptions = {}): Promise<void> => {
   if (
@@ -996,12 +1001,22 @@ export const startKoedServer = async ({
   assertObservedOwner(observeRuntimeLifecycle(paths));
 
   ensureKoedHome(paths);
-  const supervisorLock = acquireKoedServerSupervisorLock(paths, {
-    ...(execution === "source"
-      ? { sourceOwner: resolveKoedRuntimeOwner() }
-      : {}),
-    exclusive: (action) => withLifecycleLock(paths, action)
-  });
+  const claimSupervisor = () =>
+    acquireKoedServerSupervisorLock(paths, {
+      ...(execution === "source"
+        ? { sourceOwner: resolveKoedRuntimeOwner() }
+        : {}),
+      exclusive: (action) => withLifecycleLock(paths, action)
+    });
+  const supervisorLock =
+    process.platform === "darwin"
+      ? getMacDesktopRuntimeUpdateGate().claim(
+          paths,
+          desktopRuntimeCapability,
+          desktopUpdateId,
+          claimSupervisor
+        )
+      : claimSupervisor();
   if (!supervisorLock.acquired) {
     assertObservedOwner(observeRuntimeLifecycle(paths));
     console.log(
@@ -1609,7 +1624,10 @@ export const startKoedServer = async ({
           startedAt: supervisorStartedAt
         },
         {
-          onExit: requestShutdown
+          onExit: () => {
+            onExplicitStopRequest?.();
+            requestShutdown();
+          }
         }
       );
 

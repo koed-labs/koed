@@ -4,6 +4,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runInstalledDesktopCli } from "./desktop-cli-entrypoint.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
+import { withDesktopDaemonActivationLock } from "./desktop-daemon.js";
+import { resolveKoedServerPaths } from "./paths.js";
 
 const roots: string[] = [];
 afterEach(() =>
@@ -60,6 +62,41 @@ it("runs shared CLI commands with a verified capability and supervisor command",
   expect(environment.KOED_PACKAGED_RESOURCES_PATH).toBeUndefined();
   expect(environment.KOED_PACKAGED_DESKTOP).toBe("1");
 });
+
+it.each(["stop", "restart"])(
+  "does not silently succeed on CLI %s during Desktop daemon activation",
+  async (command) => {
+    const { root, resources, entry, executable } = installation();
+    const runCli = vi.fn(async () => 0);
+    const stderr = { write: vi.fn(() => true) };
+    const environment = { KOED_HOME: resolve(root, "Desktop Home") };
+    const options = {
+      moduleUrl: pathToFileURL(entry).href,
+      executable,
+      platform: "darwin" as const,
+      electronVersion: "39.8.10",
+      environment,
+      verifyBundle: () =>
+        ({ resourcesPath: resources }) as DesktopRuntimeCapability,
+      runCli,
+      stderr
+    };
+    await withDesktopDaemonActivationLock(
+      resolveKoedServerPaths(environment),
+      async () => {
+        await expect(runInstalledDesktopCli([command], options)).resolves.toBe(
+          1
+        );
+        expect(runCli).not.toHaveBeenCalled();
+        expect(stderr.write).toHaveBeenCalledWith(
+          expect.stringMatching(/Wait for it to finish/)
+        );
+      }
+    );
+    await expect(runInstalledDesktopCli([command], options)).resolves.toBe(0);
+    expect(runCli).toHaveBeenCalledOnce();
+  }
+);
 
 it("fails closed before running any command outside its installation", async () => {
   const { entry } = installation();

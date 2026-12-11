@@ -1,5 +1,8 @@
-import type { IpcMain, IpcMainInvokeEvent } from "electron";
-import type { DesktopCliInstallManager } from "./manager.js";
+import type { IpcMain, IpcMainInvokeEvent, MessageBoxOptions } from "electron";
+import type {
+  DesktopCliInstallManager,
+  LauncherInstallPlan
+} from "./manager.js";
 import { desktopRendererOrigin } from "../ipc/protocol.js";
 import {
   cliInstallCommandChannel,
@@ -67,11 +70,14 @@ const parseCommand = (value: unknown): CliInstallCommand => {
         command.destination !== undefined
       )
         throw new Error("Launcher destination must be chosen in Desktop.");
-      return { operation: "launcher-install", consent: command.consent };
+      if (!command.consent)
+        throw new Error("Launcher installation requires explicit consent.");
+      return { operation: "launcher-install", consent: true };
     case "path-update":
+      if (command.operationKind === "add")
+        throw new Error("Add to PATH through Install command line.");
       if (
-        (command.operationKind !== "add" &&
-          command.operationKind !== "remove") ||
+        command.operationKind !== "remove" ||
         typeof command.consent !== "boolean"
       )
         throw new Error("Invalid PATH update request.");
@@ -85,11 +91,39 @@ const parseCommand = (value: unknown): CliInstallCommand => {
   }
 };
 
+const launcherInstallDialog = (
+  plan: LauncherInstallPlan
+): MessageBoxOptions => ({
+  type: "question",
+  title: "Install Koed command line",
+  message: "Install the Koed launcher and add its directory to PATH?",
+  detail: [
+    `Launcher: ${plan.destination}`,
+    `PATH directory: ${plan.pathDirectory}`,
+    "",
+    "Add or keep the Koed-managed PATH block in:",
+    ...plan.startupFiles,
+    ...(plan.previousPathDirectory
+      ? [
+          "",
+          `Remove any unchanged Koed-managed PATH block for ${plan.previousPathDirectory} from:`,
+          ...plan.cleanupFiles
+        ]
+      : []),
+    "",
+    "The directory is appended to PATH; existing commands earlier in PATH take precedence."
+  ].join("\n"),
+  buttons: ["Cancel", "Install"],
+  defaultId: 0,
+  cancelId: 0,
+  noLink: true
+});
+
 export const registerCliInstallIpc = (input: {
   ipcMain: Pick<IpcMain, "handle">;
   allowedRendererOrigins: ReadonlySet<string>;
   manager: DesktopCliInstallManager;
-  selectLauncherDestination(defaultPath: string): Promise<string | null>;
+  confirmLauncherInstall(options: MessageBoxOptions): Promise<boolean>;
 }): void => {
   input.ipcMain.handle(
     cliInstallCommandChannel,
@@ -111,19 +145,10 @@ export const registerCliInstallIpc = (input: {
           return input.manager.selectOffline();
         case "launcher-inspect":
           return input.manager.launcher("inspect");
-        case "launcher-install": {
-          const observed = await input.manager.launcher("inspect");
-          if (!observed.destination)
-            throw new Error("Launcher destination is unavailable.");
-          const destination = await input.selectLauncherDestination(
-            observed.destination
+        case "launcher-install":
+          return input.manager.installLauncherWithConsent((plan) =>
+            input.confirmLauncherInstall(launcherInstallDialog(plan))
           );
-          if (!destination) return { ...observed, selectionCancelled: true };
-          return input.manager.launcher("install", {
-            consent: command.consent,
-            destination
-          });
-        }
         case "launcher-remove":
           return input.manager.launcher("remove");
         case "launcher-cancel-pending":
