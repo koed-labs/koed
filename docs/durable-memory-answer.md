@@ -105,6 +105,11 @@ Task request, result, and failure detail are envelope encrypted. Ordinary task
 logs contain identifiers, state, attempts, fences, and bounded error codes but
 never queries, answers, evidence, caller paths, or provider payloads.
 
+Recall diagnostics record the elapsed time of the first retrieval pass and
+each answer attempt. They also record the time that tools ran in each
+attempt, with overlapping tool calls counted once. Attempt time includes
+prompt preparation, AI Client work, and answer validation.
+
 `KOED_LOCAL_AI_RUNTIME_MAX_ACTIVE_ANSWERS` is one shared execution limit across
 durable Personal tasks, durable Team tasks, and blocking Desktop work. These
 paths cannot each consume the full limit independently. `KOED_LOCAL_AI_RUNTIME_MAX_QUEUED_ANSWERS`

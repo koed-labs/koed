@@ -4438,6 +4438,8 @@ process.stdin.once("data", () => {
       const retryTrace = (
         response.evidenceBundle?.retrieval as {
           trace?: {
+            firstPassDurationMs?: number;
+            attempts?: { durationMs: number; toolDurationMs: number }[];
             budgets?: {
               configured?: { promptTokens?: number };
               consumed?: { promptTokens?: number };
@@ -4447,6 +4449,14 @@ process.stdin.once("data", () => {
           };
         }
       )?.trace;
+      expect(retryTrace?.firstPassDurationMs).toBeGreaterThanOrEqual(0);
+      expect(retryTrace?.attempts).toHaveLength(2);
+      for (const attempt of retryTrace?.attempts ?? []) {
+        expect(attempt.toolDurationMs).toBeGreaterThanOrEqual(0);
+        expect(attempt.durationMs).toBeGreaterThanOrEqual(
+          attempt.toolDurationMs
+        );
+      }
       expect(retryTrace?.budgets?.consumed?.promptTokens).toBeGreaterThan(
         response.localMemoryWorker.promptTokenEstimate ?? 0
       );

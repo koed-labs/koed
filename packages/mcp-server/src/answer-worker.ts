@@ -126,6 +126,8 @@ export interface MemoryAnswerAppServerExecution {
   transport?: AiClientTransport;
   answerJobId?: string;
   attemptIndex?: number;
+  durationMs?: number;
+  toolDurationMs?: number;
   status?: "succeeded" | "failed";
   errorMessage?: string;
   model: string;
@@ -778,6 +780,7 @@ interface MemoryAnswerBudgetLedger {
   deliveryTruncated: boolean;
   startedAt: number;
   deadlineAt: number;
+  firstPassDurationMs?: number;
   searchAttempts: number;
   expansionAttempts: number;
   workerAttempts: number;
@@ -867,6 +870,11 @@ interface MemoryAnswerToolState {
 interface MemoryAnswerAttemptRun {
   result: CodexAnswerResult;
   state: MemoryAnswerToolState;
+}
+
+interface MemoryAnswerAttemptTiming {
+  toolDurationMs: number;
+  activeToolStartedAt: number | null;
 }
 
 interface ValidatedMemoryAnswerRun {
@@ -3724,7 +3732,8 @@ const runCodexWithRetries = async (
   config: MemoryAnswerWorkerConfig,
   runner: (
     timeoutMs: number,
-    validationFeedback?: string
+    validationFeedback: string | undefined,
+    timing: MemoryAnswerAttemptTiming
   ) => Promise<MemoryAnswerAttemptRun>,
   validate: (run: MemoryAnswerAttemptRun) => ValidatedMemoryAnswerRun,
   attempts: MemoryAnswerAppServerExecution[],
@@ -3745,18 +3754,36 @@ const runCodexWithRetries = async (
     if (attempt > 1 && !canStartAttempt()) {
       break;
     }
+    const startedAt = performance.now();
+    const timing: MemoryAnswerAttemptTiming = {
+      toolDurationMs: 0,
+      activeToolStartedAt: null
+    };
+    const executionFields = () => {
+      const finishedAt = performance.now();
+      return {
+        ...executionIdentity,
+        answerJobId,
+        attemptIndex: attempt,
+        durationMs: Math.round(finishedAt - startedAt),
+        toolDurationMs: Math.round(
+          timing.toolDurationMs +
+            (timing.activeToolStartedAt === null
+              ? 0
+              : finishedAt - timing.activeToolStartedAt)
+        )
+      };
+    };
     let run: MemoryAnswerAttemptRun | undefined;
     try {
-      run = await runner(config.timeoutMs, lastErrorMessage);
+      run = await runner(config.timeoutMs, lastErrorMessage, timing);
       const result = run.result;
       if (result.text.trim().length === 0) {
         throw new Error("Codex memory answer produced empty output");
       }
       const validated = validate(run);
       attempts.push({
-        ...executionIdentity,
-        answerJobId,
-        attemptIndex: attempt,
+        ...executionFields(),
         status: "succeeded",
         model: result.model,
         tokenUsage: result.tokenUsage,
@@ -3791,9 +3818,7 @@ const runCodexWithRetries = async (
           : undefined;
       if (run) {
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: errorMessage(error),
           model: run.result.model,
@@ -3809,9 +3834,7 @@ const runCodexWithRetries = async (
         error instanceof AiClientUsageError
       ) {
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: error.message,
           model: error.model,
@@ -3841,9 +3864,7 @@ const runCodexWithRetries = async (
               ).codexAppServerProcessMetrics
             : undefined;
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: errorMessage(error),
           model: config.model,
@@ -4024,6 +4045,7 @@ const memoryAnswerTrace = (options: {
 }): Record<string, unknown> => {
   const trace: Record<string, unknown> = {
     version: 2,
+    firstPassDurationMs: options.state.ledger.firstPassDurationMs,
     ...(!isDefaultMemoryAnswerEvaluation(options.state.evaluation)
       ? { evaluationController: options.state.evaluation }
       : {}),
@@ -4065,6 +4087,8 @@ const memoryAnswerTrace = (options: {
       .map((attempt) => ({
         attemptIndex: attempt.attemptIndex,
         status: attempt.status,
+        durationMs: attempt.durationMs,
+        toolDurationMs: attempt.toolDurationMs,
         errorClass: traceErrorClass(attempt.errorMessage),
         model: attempt.model.slice(0, 128),
         tokenUsage: boundedUnknown(attempt.tokenUsage, {
@@ -5049,6 +5073,7 @@ const runDynamicToolMemoryAnswer = async (
     promptTokenEstimateConsumed: 0,
     budgetExhaustions: []
   };
+  const firstPassStartedAt = performance.now();
   const firstPass = options.evaluation.scriptedFirstPass
     ? await runScriptedMemoryAnswerFirstPass({
         client: options.client,
@@ -5077,6 +5102,11 @@ const runDynamicToolMemoryAnswer = async (
         errors: [],
         skippedQueries: []
       };
+  if (options.evaluation.scriptedFirstPass) {
+    ledger.firstPassDurationMs = Math.round(
+      performance.now() - firstPassStartedAt
+    );
+  }
   ledger.deliveryOperations = firstPass.searches
     .slice(0, 100)
     .map((search) => ({
@@ -5157,7 +5187,8 @@ const runDynamicToolMemoryAnswer = async (
 
   const runner = async (
     _timeoutMs: number,
-    validationFeedback?: string
+    validationFeedback: string | undefined,
+    timing: MemoryAnswerAttemptTiming
   ): Promise<MemoryAnswerAttemptRun> => {
     if (options.signal?.aborted) {
       throw new Error("Memory answer request was cancelled");
@@ -5206,7 +5237,7 @@ const runDynamicToolMemoryAnswer = async (
       state,
       options
     );
-    const dynamicToolHandler: typeof handleDynamicTool = async (call) => {
+    const respondToDynamicTool: typeof handleDynamicTool = async (call) => {
       const previousOmissions = new Set(
         (state.admissionOmissions ?? []).map((entry) =>
           JSON.stringify(entry.source)
@@ -5535,6 +5566,19 @@ const runDynamicToolMemoryAnswer = async (
       }
       state.ledger.workingSetTokens = state.ledger.evidenceTokenEstimate;
       return response;
+    };
+    let activeTools = 0;
+    const dynamicToolHandler: typeof handleDynamicTool = async (call) => {
+      if (activeTools++ === 0) timing.activeToolStartedAt = performance.now();
+      try {
+        return await respondToDynamicTool(call);
+      } finally {
+        if (--activeTools === 0 && timing.activeToolStartedAt !== null) {
+          timing.toolDurationMs +=
+            performance.now() - timing.activeToolStartedAt;
+          timing.activeToolStartedAt = null;
+        }
+      }
     };
     if (options.config.provider === "antigravity") {
       const result = await runAiClientJsonTask(
@@ -6055,6 +6099,7 @@ export const answerWithMemoryWorker = async (
                 return {
                   nodeId: detail.nodeId,
                   visibility: detail.visibility,
+                  durationMs: detail.durationMs,
                   sourceItemCount:
                     typeof detail.sourceItemCount === "number"
                       ? detail.sourceItemCount
