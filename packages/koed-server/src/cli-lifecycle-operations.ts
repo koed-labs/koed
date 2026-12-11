@@ -1,6 +1,7 @@
 import type { KoedServerCliDependencies } from "./cli-contract.js";
 import type { LifecycleOptions, LifecycleOperation } from "./cli-lifecycle.js";
 import { createCliServiceContext } from "./cli-service-context.js";
+import { observeRuntimeLifecycle } from "./runtime-lifecycle.js";
 import {
   safeLifecycle,
   printJson,
@@ -26,6 +27,7 @@ export const runLifecycleCommand = async (
     stop,
     restart,
     resolvePaths,
+    desktopRuntimeCapability,
     stdout,
     stderr
   } = createCliServiceContext(dependencies);
@@ -98,6 +100,15 @@ export const runLifecycleCommand = async (
 
     if (command === "start") {
       if (options.daemon) {
+        // The packaged CLI has no authenticated request channel to the open
+        // Desktop. Do not report a conversion when a supervisor already owns the home.
+        if (
+          desktopRuntimeCapability &&
+          observeRuntimeLifecycle(resolvePaths()).state !== "stopped"
+        )
+          throw new Error(
+            "Koed already has an active or unverified supervisor. For Desktop-managed services, use Settings → Services → Enable daemon mode."
+          );
         const result = startDaemon();
         if (wantsJson) {
           printJson(stdout, result);

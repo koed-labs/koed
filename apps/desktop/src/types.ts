@@ -89,6 +89,7 @@ export interface KoedServerStatus {
     message: string;
     epoch?: string;
     pid?: number;
+    desktopDaemon?: boolean;
   };
   koedHome: string;
   generatedAt: string;

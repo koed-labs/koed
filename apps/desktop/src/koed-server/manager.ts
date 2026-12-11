@@ -14,6 +14,12 @@ import {
 import { modelProgressReader, type ModelProgress } from "./model-progress.js";
 import { createAccelerationController } from "./acceleration-controller.js";
 import { createOperationReceipt } from "./operation-receipt.js";
+import {
+  requireExclusiveMacExecutable,
+  requireReleasedRuntime,
+  stopOwnedSupervisorForUpdate,
+  UpdatePreparationError
+} from "./update-preparation.js";
 import { selectDesktopRuntimeProvider } from "./runtime-provider.js";
 import { desktopTeamCollaborationValue } from "../ipc/desktop-feature-flags.js";
 import {
@@ -55,6 +61,8 @@ import {
 import {
   connectSupervisor,
   desktopSupervisorManagementTimeoutMs,
+  desktopSupervisorStartupTimeoutMs,
+  DesktopSupervisorRequestInterruptedError,
   DesktopSupervisorStartupError,
   requestSupervisor,
   type PrivateSupervisorSession
@@ -69,9 +77,16 @@ import {
   refreshProjectAssociations,
   deviceRequestCommand,
   exchangeDeviceRequest,
+  getMacDesktopRuntimeUpdateGate,
   observeRuntimeLifecycle,
   parseDeviceRequestLink,
+  readDesktopRunIntent,
   resolveProcessIdentity,
+  saveDesktopRunIntent,
+  withDesktopDaemonActivationLock,
+  type DesktopRunIntent,
+  type DesktopUpdateResume,
+  type DesktopUpdateReservation,
   type AccelerationSnapshot,
   type AccelerationInstallProgress,
   type AccelerationInstallResult,
@@ -139,16 +154,21 @@ import {
   runPersonalSyncCommand
 } from "@koed-labs/server";
 import {
+  constants as fsConstants,
   existsSync as nodeExistsSync,
+  fstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  openSync,
+  closeSync,
   statSync,
   renameSync,
   rmSync,
   writeFileSync
 } from "node:fs";
 import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   ComponentState,
   ComponentStatus,
@@ -288,8 +308,8 @@ export interface KoedServerManagerOptions {
     options: {
       cwd: string;
       env: NodeJS.ProcessEnv;
-      stdio: ["ignore", "ignore", "ignore" | "pipe", "ipc"];
-      detached: false;
+      stdio: ["ignore", "ignore" | number, "ignore" | "pipe" | number, "ipc"];
+      detached: boolean;
     }
   ) => ChildProcess;
   openExternal: (url: string) => Promise<unknown>;
@@ -324,6 +344,13 @@ export interface KoedServerManagerOptions {
     operation: string;
   }) => Promise<boolean>;
   observeLifecycle?: () => RuntimeLifecycleObservation;
+  /** Main-process only. Defaults to inspecting the macOS executable vnode. */
+  verifyExclusiveUpdateExecutable?: (
+    allowedPids?: readonly number[]
+  ) => Promise<void>;
+  updateGate?: ReturnType<typeof getMacDesktopRuntimeUpdateGate>;
+  verifyReplacementBundle?: (signingTeam: string) => Promise<boolean>;
+  verifyNativeUpdateFinished?: (nativeStage: string) => Promise<boolean>;
   onPersonalMemoryStartupReady?: () => void;
 }
 
@@ -350,6 +377,15 @@ export interface KoedServerManager {
   stop: () => Promise<unknown>;
   /** Desktop quit: stops only what this Desktop started; adopted instances keep running. */
   shutdown: () => Promise<unknown>;
+  enableDaemon: () => Promise<{ ok: true; mode: "daemon"; pid: number }>;
+  prepareForUpdate: (
+    targetVersion: string,
+    signingTeam: string
+  ) => Promise<void>;
+  verifyUpdatePreparation: () => Promise<void>;
+  armUpdatePreparation: () => void;
+  confirmUpdateHandoff: (nativeStage?: string) => void;
+  releaseUpdatePreparation: () => Promise<void>;
   lifecycle: LifecycleObserver;
   privacyInstall: PrivacyInstallBridge;
 }
@@ -1599,9 +1635,51 @@ export const createKoedServerManager = ({
   managedConversationDraftStore,
   confirmSourceControlMutation,
   observeLifecycle,
+  verifyExclusiveUpdateExecutable = (allowedPids) =>
+    requireExclusiveMacExecutable(undefined, undefined, undefined, allowedPids),
+  updateGate,
+  verifyReplacementBundle,
+  verifyNativeUpdateFinished,
   onPersonalMemoryStartupReady
 }: KoedServerManagerOptions): KoedServerManager => {
   const lifecyclePaths = resolveKoedServerPaths(environment);
+  const daemonAvailable =
+    platform === "darwin" &&
+    !!createSupervisorInvocation &&
+    !!packagedResourcesPath;
+  const desktopInstallation = packagedResourcesPath
+    ? resolve(packagedResourcesPath)
+    : "";
+  const runIntent = (): DesktopRunIntent =>
+    daemonAvailable
+      ? readDesktopRunIntent(lifecyclePaths, desktopInstallation)
+      : { mode: "desktop", stopped: false };
+  const saveRunIntent = (intent: DesktopRunIntent) => {
+    if (daemonAvailable)
+      saveDesktopRunIntent(lifecyclePaths, desktopInstallation, intent);
+  };
+  const updateInstallation =
+    daemonAvailable && productVersion
+      ? { resourcesPath: desktopInstallation, productVersion }
+      : undefined;
+  const persistentUpdateGate = updateInstallation
+    ? (updateGate ?? getMacDesktopRuntimeUpdateGate())
+    : undefined;
+  let updateReservation:
+    | {
+        id: string;
+        resume: DesktopUpdateResume;
+        released: boolean;
+        linkedExit?: "pending" | "exited";
+      }
+    | undefined;
+  let releasePending = false;
+  let restoringSource = false;
+  let recoveringLinkedStop: AbortController | undefined;
+  let updateFence: "open" | "preparing" | "prepared" | "restoring" = "open";
+  const assertNotUpdating = () => {
+    if (updateFence !== "open") throw new UpdatePreparationError("installing");
+  };
   const cachedPid = cachedProcessIdentity({
     resolve: resolveProcessIdentity,
     isAlive: (pid) => {
@@ -1656,6 +1734,7 @@ export const createKoedServerManager = ({
   let serverProcess: ChildProcess | null = null;
   let desktopSupervisorProcess: ChildProcess | null = null;
   let desktopSupervisorNonce: string | null = null;
+  let detachedSupervisor: ChildProcess | null = null;
   let enrollmentReconciliation: Promise<void> | null = null;
   let retainedPersonalApiOrigin: string | null = null;
   let personalMemoryStartup: { epoch: string; generation: number } | null =
@@ -1772,6 +1851,7 @@ export const createKoedServerManager = ({
     deferHistory = false
   ) =>
     new Promise<unknown>((resolvePromise) => {
+      assertNotUpdating();
       if (!existsSync(cliPath)) {
         resolvePromise(missingCliPayload());
         return;
@@ -1833,6 +1913,7 @@ export const createKoedServerManager = ({
     createCollaborationLocalTransport({
       openExternal,
       spawnBroker: (sessionToken) => {
+        assertNotUpdating();
         const invocation = createCliInvocation([
           "desktop",
           "collaboration-broker"
@@ -2179,6 +2260,9 @@ export const createKoedServerManager = ({
         );
 
   const statusLifecycle = (observation: RuntimeLifecycleObservation) => ({
+    ...(daemonAvailable
+      ? { desktopDaemon: observation.desktopDaemon === true }
+      : {}),
     state: observation.state,
     message: observation.message,
     epoch: observation.epoch,
@@ -2402,12 +2486,14 @@ export const createKoedServerManager = ({
       fetch?: typeof globalThis.fetch;
     } = {}
   ) => {
+    assertNotUpdating();
     const defaults =
       options.environment && options.desktopAuthorization === undefined
         ? null
         : await personalSyncEnvironment(options.environment);
     const commandEnvironment =
       options.environment ?? defaults?.environment ?? environment;
+    assertNotUpdating();
     return await runPersonalSyncCommand(
       args,
       resolveKoedServerPaths(commandEnvironment),
@@ -2506,6 +2592,7 @@ export const createKoedServerManager = ({
 
   const ensurePersonalDevicePairingServer =
     async (): Promise<PersonalDevicePairingServer> => {
+      assertNotUpdating();
       if (personalDevicePairingServer) {
         return personalDevicePairingServer;
       }
@@ -5285,7 +5372,11 @@ export const createKoedServerManager = ({
     }
   };
 
-  const requestDesktopStatusRpc = (
+  // The live RPC fast path bypasses the stopped-authority queue. Apart from
+  // status, these commands change state (doctor writes a verification receipt).
+  let liveSupervisorMutations = 0;
+  const uncertainSupervisorMutations = new WeakSet<ChildProcess>();
+  const requestDesktopStatusRpc = async (
     action:
       | "status"
       | "doctor"
@@ -5302,19 +5393,32 @@ export const createKoedServerManager = ({
     startup = false,
     deferHistory = false
   ): Promise<unknown> => {
+    assertNotUpdating();
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
       return Promise.reject(
         new Error("Private Desktop supervisor is unavailable.")
       );
-    return requestSupervisor(
-      { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
-      "status",
-      action,
-      { startup, ...(deferHistory ? { deferHistory: true } : {}) },
-      action.startsWith("setup-") || action.startsWith("repair-")
-        ? 330_000
-        : statusCommandTimeoutMs
-    );
+    const child = desktopSupervisorProcess;
+    const mutates = action !== "status";
+    if (mutates) liveSupervisorMutations++;
+    try {
+      return await requestSupervisor(
+        { child, nonce: desktopSupervisorNonce },
+        "status",
+        action,
+        { startup, ...(deferHistory ? { deferHistory: true } : {}) },
+        action.startsWith("setup-") || action.startsWith("repair-")
+          ? 330_000
+          : statusCommandTimeoutMs
+      );
+    } catch (error) {
+      // A timed-out/disconnected caller cannot attest the mutation ended.
+      if (mutates && error instanceof DesktopSupervisorRequestInterruptedError)
+        uncertainSupervisorMutations.add(child);
+      throw error;
+    } finally {
+      if (mutates) liveSupervisorMutations--;
+    }
   };
   type ManagedLifecycle = RuntimeLifecycleObservation & { owned: boolean };
   // Ownership comes from the live pin checked by the verified management
@@ -5331,9 +5435,13 @@ export const createKoedServerManager = ({
     );
   // Temporary authority startup and runtime start share the generation lock.
   let lifecycleOperationQueue = Promise.resolve();
+  let pendingLifecycleOperations = 0;
   const withLifecycleOperation = async <T>(
-    operation: () => Promise<T>
+    operation: () => Promise<T>,
+    restoring = false
   ): Promise<T> => {
+    if (!restoring) assertNotUpdating();
+    pendingLifecycleOperations++;
     const previous = lifecycleOperationQueue;
     let release!: () => void;
     lifecycleOperationQueue = new Promise<void>((resolve) => {
@@ -5343,6 +5451,7 @@ export const createKoedServerManager = ({
     try {
       return await operation();
     } finally {
+      pendingLifecycleOperations--;
       release();
     }
   };
@@ -5411,8 +5520,10 @@ export const createKoedServerManager = ({
   const openStoppedManagementSession = async (
     mode:
       | "privacy-management"
-      | "acceleration-management" = "privacy-management"
+      | "acceleration-management" = "privacy-management",
+    updateInspection = false
   ) => {
+    if (!updateInspection) assertNotUpdating();
     if (!createSupervisorInvocation || !packagedResourcesPath)
       throw new Error(
         "Trusted Desktop supervisor is unavailable for asset management."
@@ -5452,6 +5563,7 @@ export const createKoedServerManager = ({
     args: Record<string, unknown> = {},
     onProgress?: (value: Record<string, unknown>) => void
   ): Promise<T> => {
+    assertNotUpdating();
     if (desktopSupervisorProcess && desktopSupervisorNonce)
       return requestSupervisor<T>(
         { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
@@ -5545,12 +5657,17 @@ export const createKoedServerManager = ({
     };
   };
   // Returns the live Desktop-owned instance, a refusal, or null when stopped.
-  const inspectLiveInstance = async (): Promise<
+  const inspectLiveInstance = async (
+    updateInspection = false
+  ): Promise<
     | ManagedLifecycle
     | { ok: false; state: "needs_attention"; error: string }
     | null
   > => {
-    const session = await openStoppedManagementSession();
+    const session = await openStoppedManagementSession(
+      "privacy-management",
+      updateInspection
+    );
     let live: ManagedLifecycle;
     try {
       live = await inspectManagedLifecycle(session);
@@ -5569,14 +5686,49 @@ export const createKoedServerManager = ({
     };
   };
 
+  const startDetachedSupervisor = (
+    invocation: ReturnType<NonNullable<typeof createSupervisorInvocation>>
+  ) => {
+    const logs = lifecyclePaths.logsDir;
+    mkdirSync(logs, { recursive: true, mode: 0o700 });
+    const logPath = resolve(logs, "supervisor.log");
+    const log = openSync(
+      logPath,
+      fsConstants.O_APPEND |
+        fsConstants.O_CREAT |
+        fsConstants.O_WRONLY |
+        fsConstants.O_NOFOLLOW |
+        fsConstants.O_NONBLOCK,
+      0o600
+    );
+    try {
+      const stat = fstatSync(log);
+      if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1)
+        throw new Error(
+          "The Koed supervisor log is not a locally owned regular file."
+        );
+      return spawn(invocation.command, invocation.args, {
+        cwd: repoRoot,
+        env: { ...invocation.env, KOED_SERVER_SUPERVISOR_LOG_PATH: logPath },
+        stdio: ["ignore", log, log, "ipc"],
+        detached: true
+      });
+    } finally {
+      closeSync(log);
+    }
+  };
+
   const requestDaemonStartUnlocked = async (
     generation: number,
-    explicitStopAtStart: number
+    explicitStopAtStart: number,
+    mode = runIntent().mode,
+    restore?: { replacementId?: string }
   ) => {
+    if (!restore) assertNotUpdating();
     if (createSupervisorInvocation && !desktopSupervisorProcess) {
       let live: Awaited<ReturnType<typeof inspectLiveInstance>>;
       try {
-        live = await inspectLiveInstance();
+        live = await inspectLiveInstance(!!restore);
       } catch (error) {
         if (error instanceof DesktopSupervisorStartupError) {
           return explicitStopAtStart === explicitStopGeneration
@@ -5587,7 +5739,11 @@ export const createKoedServerManager = ({
       }
       if (generation !== stopGeneration) return stoppedStartResult();
       if (live) {
-        return "ok" in live ? live : adoptLiveInstance(live, generation);
+        if ("ok" in live) return live;
+        // The internal restore path verifies readiness via private IPC after
+        // this dispatch. The ordinary CLI status path is fenced during restore.
+        if (restore) return { ok: true, adoptedPid: live.pid };
+        return adoptLiveInstance(live, generation);
       }
     } else {
       const current = await runDesktopStatus(true);
@@ -5623,24 +5779,35 @@ export const createKoedServerManager = ({
       }
       const invocation = createSupervisorInvocation();
       if (generation !== stopGeneration) return stoppedStartResult();
-      const child = spawn(invocation.command, invocation.args, {
-        cwd: repoRoot,
-        env: invocation.env,
-        stdio: ["ignore", "ignore", "pipe", "ipc"],
-        detached: false
-      });
+      const child =
+        mode === "daemon"
+          ? startDetachedSupervisor(invocation)
+          : spawn(invocation.command, invocation.args, {
+              cwd: repoRoot,
+              env: invocation.env,
+              stdio: ["ignore", "ignore", "pipe", "ipc"],
+              detached: false
+            });
       desktopSupervisorProcess = child;
       let supervisorStderr = "";
       child.stderr?.on("data", (chunk: Buffer | string) => {
         supervisorStderr = `${supervisorStderr}${String(chunk)}`.slice(-4_000);
       });
       try {
-        const session = await connectSupervisor(child, packagedResourcesPath);
+        const session = await connectSupervisor(
+          child,
+          packagedResourcesPath,
+          mode === "daemon" ? "daemon" : "runtime",
+          desktopSupervisorStartupTimeoutMs,
+          restore?.replacementId
+        );
         if (generation !== stopGeneration) return stoppedStartResult();
         if (desktopSupervisorProcess !== child)
           throw new Error("Desktop supervisor exited during startup.");
         desktopSupervisorNonce = session.nonce;
+        if (mode === "daemon") detachedSupervisor = child;
         child.once("exit", () => {
+          if (detachedSupervisor === child) detachedSupervisor = null;
           if (desktopSupervisorProcess === child) {
             desktopSupervisorProcess = null;
             desktopSupervisorNonce = null;
@@ -5719,11 +5886,23 @@ export const createKoedServerManager = ({
     }
     const ready = await pollUntilReady(90, generation);
     if (generation !== stopGeneration) return stoppedStartResult();
+    if (resultOk(ready)) saveRunIntent({ ...runIntent(), stopped: false });
     await personalSyncStatusWithLanRelay().catch(() => undefined);
     return generation === stopGeneration ? ready : stoppedStartResult();
   };
 
   const resume = async () => {
+    if (updateFence !== "open")
+      return {
+        ok: false,
+        message: new UpdatePreparationError("installing").publicMessage
+      };
+    const replacement =
+      persistentUpdateGate && updateInstallation
+        ? persistentUpdateGate.replacement(lifecyclePaths, updateInstallation)
+        : undefined;
+    if (replacement) return resumeAfterReplacement(replacement);
+    if (runIntent().stopped) return stoppedStartResult();
     const verificationPath = resolve(
       resolveKoedHome(environment),
       "run",
@@ -6252,18 +6431,64 @@ export const createKoedServerManager = ({
     return result;
   };
 
-  const stop = () => stopRuntime(true);
+  let pendingStops = 0;
+  const stop = async () => {
+    if (
+      restoringSource ||
+      recoveringLinkedStop ||
+      (updateReservation?.linkedExit &&
+        (updateFence === "preparing" || releasePending))
+    ) {
+      // Join the update's linked stop, or cancel an in-flight source restore.
+      saveRunIntent({ ...runIntent(), stopped: true });
+      if (!restoringSource) return { ok: true, state: "stopping" };
+      stopGeneration++;
+      explicitStopGeneration++;
+      return withLifecycleOperation(async () => {
+        if (!desktopSupervisorProcess && observeForUpdate().state === "stopped")
+          return { ok: true, state: "stopped" };
+        return stopRuntime(true);
+      }, true);
+    }
+    assertNotUpdating();
+    pendingStops++;
+    try {
+      const result = await stopRuntime(true);
+      if (resultOk(result)) saveRunIntent({ ...runIntent(), stopped: true });
+      return result;
+    } finally {
+      pendingStops--;
+    }
+  };
 
   // Packaged Desktop only owns the supervisor it spawned. An instance it
   // adopted (for example one started by the installed CLI) outlives Desktop.
   const shutdown = async () => {
+    if (
+      recoveringLinkedStop ||
+      (releasePending && updateReservation?.linkedExit)
+    ) {
+      recoveringLinkedStop?.abort();
+      // Let the next Desktop verify release. Don't respawn during quit.
+      releasePending = false;
+      lifecycle.stop();
+      return { ok: true, state: "stopping" };
+    }
+    assertNotUpdating();
     stopGeneration += 1;
     explicitStopGeneration += 1;
     lifecycle.stop();
     accelerationSession?.child.kill("SIGTERM");
     accelerationSession = null;
-    if (createSupervisorInvocation && !desktopSupervisorProcess) {
+    if (
+      createSupervisorInvocation &&
+      (!desktopSupervisorProcess ||
+        desktopSupervisorProcess === detachedSupervisor)
+    ) {
       await closeDesktopServices();
+      const daemon = detachedSupervisor;
+      if (daemon?.connected) daemon.disconnect();
+      daemon?.unref();
       return {
         ok: true,
         state: "detached",
@@ -6271,7 +6496,7 @@ export const createKoedServerManager = ({
           "Koed Desktop closed; the running Koed instance was left running."
       };
     }
-    return stop();
+    return stopRuntime(false);
   };
 
   const hardwareAccelerationEnvironment = (): NodeJS.ProcessEnv => ({
@@ -6401,6 +6626,7 @@ export const createKoedServerManager = ({
   let nativeMutationActive = false;
   let setupPreparing = false;
   const beginNativeMutation = () => {
+    assertNotUpdating();
     if (
       nativeMutationActive ||
       setupPreparing ||
@@ -6440,6 +6666,7 @@ export const createKoedServerManager = ({
     observe: () => observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
     explicitStopGeneration: () => explicitStopGeneration,
     assertAvailable: (origin) => {
+      assertNotUpdating();
       if (
         settingsRunning() ||
         nativeMutationActive ||
@@ -6534,6 +6761,7 @@ export const createKoedServerManager = ({
         observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
       explicitStopGeneration: () => explicitStopGeneration,
       assertAvailable: () => {
+        assertNotUpdating();
         if (
           otherRunning() ||
           acceleration.isRunning() ||
@@ -6939,6 +7167,596 @@ export const createKoedServerManager = ({
       }
     });
 
+  let managedRequests = 0;
+  const withManagedRequest = async <T>(run: () => Promise<T>) => {
+    assertNotUpdating();
+    managedRequests++;
+    try {
+      return await run();
+    } finally {
+      managedRequests--;
+    }
+  };
+  const observeForUpdate = () =>
+    observeLifecycle?.() ?? observeRuntimeLifecycle(lifecyclePaths);
+  const verifyStoppedForUpdate = async () => {
+    await verifyExclusiveUpdateExecutable();
+    if (observeForUpdate().state !== "stopped")
+      throw new UpdatePreparationError("unknown");
+    requireReleasedRuntime(lifecyclePaths);
+  };
+  const identifyUpdateRuntime = async (
+    before: RuntimeLifecycleObservation,
+    child: ChildProcess | null
+  ): Promise<DesktopUpdateResume> => {
+    if (before.state === "unavailable")
+      throw new UpdatePreparationError("unknown");
+    if (child) {
+      const live = await verifyTrackedSupervisor(before, child);
+      if (
+        child === detachedSupervisor &&
+        (!live.desktopDaemon || !before.desktopDaemon)
+      )
+        throw new UpdatePreparationError("unknown");
+      return child === detachedSupervisor ? "daemon" : "desktop";
+    }
+    if (before.state === "stopped") {
+      requireReleasedRuntime(lifecyclePaths);
+      return "stopped";
+    }
+    if (!before.desktopDaemon) throw new UpdatePreparationError("external");
+    const live = await inspectLiveInstance(true);
+    if (
+      !live ||
+      "ok" in live ||
+      !live.desktopDaemon ||
+      live.state !== "running" ||
+      live.epoch !== before.epoch
+    )
+      throw new UpdatePreparationError("external");
+    return "daemon";
+  };
+
+  const verifyBeforeRuntimeStop = async (
+    before: RuntimeLifecycleObservation
+  ) => {
+    const approved = before.pid ? [before.pid] : [];
+    // The read-only verified management process may still be leaving. Never
+    // authorize any extra PID, even transiently.
+    for (let attempt = 0; ; attempt++) {
+      if (observeForUpdate().epoch !== before.epoch)
+        throw new UpdatePreparationError("unknown");
+      try {
+        await verifyExclusiveUpdateExecutable(approved);
+        if (observeForUpdate().epoch !== before.epoch)
+          throw new UpdatePreparationError("unknown");
+        return;
+      } catch (error) {
+        if (attempt >= 5) throw error;
+        await sleep(200);
+      }
+    }
+  };
+
+  const stopDesktopDaemonForUpdate = async (
+    before: RuntimeLifecycleObservation
+  ) => {
+    if (
+      !updateReservation ||
+      !persistentUpdateGate ||
+      !updateInstallation ||
+      !before.pid ||
+      !before.processIdentity ||
+      observeForUpdate().epoch !== before.epoch
+    )
+      throw new UpdatePreparationError("unknown");
+    const { id } = updateReservation;
+    persistentUpdateGate.requestStop(
+      lifecyclePaths,
+      updateInstallation,
+      id,
+      before.epoch
+    );
+    const deadline = globalThis.performance.now() + 60_000;
+    while (globalThis.performance.now() < deadline) {
+      if (resolveProcessIdentity(before.pid) !== before.processIdentity) {
+        if (!persistentUpdateGate.hasCleanExit(lifecyclePaths, id))
+          throw new UpdatePreparationError("stop");
+        requireReleasedRuntime(lifecyclePaths);
+        return;
+      }
+      const observed = observeForUpdate();
+      if (observed.state !== "stopped" && observed.epoch !== before.epoch)
+        throw new UpdatePreparationError("unknown");
+      await sleep(200);
+    }
+    throw new UpdatePreparationError("stop");
+  };
+
+  const stopLinkedRuntimeForUpdate = async (
+    child: ChildProcess,
+    epoch: string
+  ) => {
+    const pending = updateReservation;
+    if (!pending || !persistentUpdateGate || !updateInstallation)
+      throw new UpdatePreparationError("unknown");
+    persistentUpdateGate.requestStop(
+      lifecyclePaths,
+      updateInstallation,
+      pending.id,
+      epoch
+    );
+    pending.linkedExit = "pending";
+    // The install deadline doesn't cancel the IPC request. Track this child
+    // until it actually exits, even after the bounded wait has rejected.
+    child.once("exit", () => {
+      pending.linkedExit = "exited";
+      if (releasePending && updateReservation === pending)
+        void releaseUpdatePreparation().catch((error) => {
+          console.warn(
+            "Could not restore local services after update shutdown.",
+            error
+          );
+        });
+    });
+    await stopOwnedSupervisorForUpdate(child);
+  };
+
+  const releaseUpdatePreparation = async () => {
+    if (updateFence === "restoring") return;
+    const previous = updateReservation;
+    if (previous && persistentUpdateGate && updateInstallation) {
+      try {
+        const stopped = persistentUpdateGate.finish(
+          lifecyclePaths,
+          updateInstallation,
+          previous.id,
+          "cancel",
+          (epoch) => {
+            if (!previous.linkedExit) requireUpdateSupervisorReleased(epoch);
+            else {
+              if (
+                previous.linkedExit !== "exited" ||
+                observeForUpdate().state !== "stopped"
+              )
+                throw new UpdatePreparationError("stop");
+              requireReleasedRuntime(lifecyclePaths);
+            }
+            persistSourceRestoreIntent(previous.resume);
+          }
+        );
+        previous.released ||= stopped;
+      } catch (error) {
+        releasePending = true;
+        throw new UpdatePreparationError("stop", { cause: error });
+      }
+      updateReservation = undefined;
+      releasePending = false;
+    }
+    const mode = previous?.resume;
+    if (
+      !previous?.released ||
+      !mode ||
+      mode === "stopped" ||
+      runIntent().stopped
+    ) {
+      updateFence = "open";
+      return;
+    }
+    updateFence = "restoring";
+    restoringSource = true;
+    try {
+      await withLifecycleOperation(async () => {
+        if (runIntent().stopped) return;
+        const ready = await restoreUpdateRuntime(mode);
+        if (runIntent().stopped) return;
+        if (!resultOk(ready))
+          throw new Error(
+            resultMessage(
+              ready,
+              "Koed could not restore local services after canceling the update."
+            )
+          );
+      }, true);
+    } finally {
+      restoringSource = false;
+      updateFence = "open";
+    }
+  };
+
+  const persistSourceRestoreIntent = (mode: DesktopUpdateResume) => {
+    const intent = runIntent();
+    saveRunIntent(
+      mode === "stopped" ? { ...intent, stopped: true } : { ...intent, mode }
+    );
+  };
+
+  const requireUpdateSupervisorReleased = (epoch: string) => {
+    const match = /^([1-9]\d{0,9}):(.+)$/.exec(epoch);
+    if (!match || observeForUpdate().state !== "stopped")
+      throw new UpdatePreparationError("stop");
+    const pid = Number(match[1]);
+    if (pid > 0x7fffffff) throw new UpdatePreparationError("stop");
+    const identity = resolveProcessIdentity(pid);
+    if (identity === match[2]) throw new UpdatePreparationError("stop");
+    if (identity === null) {
+      try {
+        process.kill(pid, 0);
+        throw new UpdatePreparationError("stop");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+          throw new UpdatePreparationError("stop", { cause: error });
+      }
+    }
+    requireReleasedRuntime(lifecyclePaths);
+  };
+
+  const waitForLinkedRelease = async (epoch: string, signal: AbortSignal) => {
+    // A reopened Desktop doesn't own the linked child and must not signal it.
+    // Wait without a staging deadline: this can only cancel the source fence.
+    for (;;) {
+      signal.throwIfAborted();
+      const before = observeForUpdate();
+      if (before.state !== "stopped" && before.epoch !== epoch)
+        throw new UpdatePreparationError("unknown");
+      if (before.state === "stopped") {
+        try {
+          requireUpdateSupervisorReleased(epoch);
+          return;
+        } catch (error) {
+          if (!(error instanceof UpdatePreparationError)) throw error;
+        }
+      }
+      await delay(500, undefined, { signal, ref: false });
+    }
+  };
+
+  const resumeAfterReplacement = async (
+    replacement: DesktopUpdateReservation
+  ) => {
+    updateFence = "restoring";
+    const recovery =
+      !replacement.handoff &&
+      replacement.resume === "desktop" &&
+      replacement.stopEpoch
+        ? new AbortController()
+        : undefined;
+    recoveringLinkedStop = recovery;
+    try {
+      return await withLifecycleOperation(
+        () => restoreReservedRuntime(replacement, recovery?.signal),
+        true
+      );
+    } catch (error) {
+      if (recovery?.signal.aborted) return { ok: false, state: "stopping" };
+      throw error;
+    } finally {
+      recoveringLinkedStop = undefined;
+      restoringSource = false;
+      updateFence = "open";
+    }
+  };
+
+  const restoreReservedRuntime = async (
+    replacement: DesktopUpdateReservation,
+    linkedStopSignal?: AbortSignal
+  ) => {
+    if (
+      !persistentUpdateGate ||
+      !updateInstallation ||
+      !verifyReplacementBundle ||
+      !(await verifyReplacementBundle(replacement.signingTeam))
+    )
+      throw new UpdatePreparationError("unknown");
+    if (replacement.handoff) {
+      const nativeFinished =
+        replacement.replacementVersion !== updateInstallation.productVersion &&
+        replacement.nativeStage &&
+        replacement.target === updateInstallation.productVersion &&
+        (await verifyNativeUpdateFinished?.(replacement.nativeStage));
+      persistentUpdateGate.authorizeReplacement(
+        lifecyclePaths,
+        updateInstallation,
+        replacement.id,
+        nativeFinished === true
+      );
+    }
+    if (linkedStopSignal && replacement.stopEpoch) {
+      await waitForLinkedRelease(replacement.stopEpoch, linkedStopSignal);
+      linkedStopSignal.throwIfAborted();
+      recoveringLinkedStop = undefined;
+    }
+    const restored = runIntent().stopped ? "stopped" : replacement.resume;
+    const before = observeForUpdate();
+    if (before.state === "stopped") requireReleasedRuntime(lifecyclePaths);
+    if (!replacement.handoff) {
+      persistentUpdateGate.finish(
+        lifecyclePaths,
+        updateInstallation,
+        replacement.id,
+        "cancel",
+        (epoch) => {
+          requireUpdateSupervisorReleased(epoch);
+          persistSourceRestoreIntent(replacement.resume);
+        }
+      );
+      restoringSource = true;
+    }
+    let ready: unknown = { ok: true, state: "stopped" };
+    if (restored === "stopped") {
+      if (before.state !== "stopped")
+        throw new UpdatePreparationError("external");
+      saveRunIntent({ ...runIntent(), stopped: true });
+    } else {
+      ready = await restoreUpdateRuntime(
+        restored,
+        replacement.handoff ? replacement.id : undefined
+      );
+      if (!resultOk(ready)) return ready;
+    }
+    if (replacement.handoff)
+      persistentUpdateGate.finish(
+        lifecyclePaths,
+        updateInstallation,
+        replacement.id,
+        "complete"
+      );
+    return ready;
+  };
+
+  const restoreUpdateRuntime = async (
+    mode: "daemon" | "desktop",
+    id?: string
+  ) => {
+    const explicitStop = explicitStopGeneration;
+    const generation = captureStartGeneration();
+    const started = await requestDaemonStartUnlocked(
+      generation,
+      explicitStop,
+      mode,
+      { replacementId: id }
+    );
+    if (!resultOk(started)) return started;
+    const { status, epoch } = await verifyReplacementRuntime(mode);
+    if (
+      generation !== stopGeneration ||
+      explicitStop !== explicitStopGeneration
+    )
+      throw new UpdatePreparationError("unknown");
+    saveRunIntent({ mode, stopped: false });
+    if (
+      retainedPersonalApiToken &&
+      retainedPersonalApiOrigin &&
+      setupStartupReady(status)
+    ) {
+      personalMemoryStartup = { epoch, generation };
+      onPersonalMemoryStartupReady?.();
+    }
+    return status;
+  };
+
+  const verifyReplacementRuntime = async (mode: "daemon" | "desktop") => {
+    const before = observeForUpdate();
+    const child = desktopSupervisorProcess;
+    const session =
+      child && desktopSupervisorNonce
+        ? { child, nonce: desktopSupervisorNonce }
+        : await openStoppedManagementSession("privacy-management", true);
+    try {
+      const live = await inspectManagedLifecycle(session);
+      if (
+        live.state !== "running" ||
+        !live.owned ||
+        live.epoch !== before.epoch ||
+        (mode === "daemon"
+          ? !live.desktopDaemon
+          : !child || !!live.desktopDaemon)
+      )
+        throw new UpdatePreparationError("unknown");
+      const status = await requestSupervisor(
+        session,
+        "status",
+        "status",
+        { startup: true },
+        statusCommandTimeoutMs
+      );
+      retainedPersonalApiOrigin = localPersonalMemoryOrigin(status);
+      await provisionLocalAppCredential();
+      if (
+        !resultOk(status) ||
+        !hasHealthyApi(status) ||
+        observeForUpdate().epoch !== live.epoch
+      )
+        throw new UpdatePreparationError("unknown");
+      return { status, epoch: live.epoch };
+    } finally {
+      if (!child) session.child.kill("SIGTERM");
+    }
+  };
+
+  const prepareForUpdate = async (
+    targetVersion: string,
+    signingTeam: string
+  ) => {
+    if (releasePending) await releaseUpdatePreparation();
+    assertNotUpdating();
+    if (
+      platform !== "darwin" ||
+      !createSupervisorInvocation ||
+      !packagedResourcesPath
+    )
+      throw new UpdatePreparationError("unknown");
+    if (runtimeMaintenanceBusy()) throw new UpdatePreparationError("busy");
+    updateFence = "preparing";
+    try {
+      const before = observeForUpdate();
+      const child = desktopSupervisorProcess;
+      const mode = await identifyUpdateRuntime(before, child);
+      if (!persistentUpdateGate || !updateInstallation)
+        throw new UpdatePreparationError("unknown");
+      const reservation = persistentUpdateGate.reserve(
+        lifecyclePaths,
+        updateInstallation,
+        targetVersion,
+        mode,
+        signingTeam
+      );
+      updateReservation = { id: reservation.id, resume: mode, released: false };
+      // Also refuse another Koed home using this install, before asking ours to stop.
+      accelerationSession?.child.kill("SIGTERM");
+      accelerationSession = null;
+      await verifyBeforeRuntimeStop(before);
+
+      stopGeneration++;
+      await closeDesktopServices();
+      if (observeForUpdate().epoch !== before.epoch)
+        throw new UpdatePreparationError("unknown");
+      if (mode === "daemon") await stopDesktopDaemonForUpdate(before);
+      else if (child) await stopLinkedRuntimeForUpdate(child, before.epoch);
+      requireReleasedRuntime(lifecyclePaths);
+      if (updateReservation) updateReservation.released = true;
+      await verifyStoppedForUpdate();
+      updateFence = "prepared";
+    } catch (error) {
+      // The coordinator releases or retains the reservation according to the
+      // native outcome; preparation itself has not yet handed anything off.
+      await releaseUpdatePreparation();
+      throw error instanceof UpdatePreparationError
+        ? error
+        : new UpdatePreparationError("unknown", { cause: error });
+    }
+  };
+
+  const runtimeMaintenanceBusy = () =>
+    Boolean(
+      pendingLifecycleOperations ||
+      liveSupervisorMutations ||
+      pendingStops ||
+      nativeMutationActive ||
+      setupPreparing ||
+      setupWorkflow.isRunning() ||
+      acceleration.isRunning() ||
+      settingsRunning() ||
+      stoppedPrivacyOperation ||
+      queuedPrivacyInstalls.size ||
+      personalDevicePairingServerStart ||
+      automaticPairingEnrollments.size ||
+      managedRequests ||
+      managedTerminalConnections.size
+    );
+
+  const verifyTrackedSupervisor = async (
+    before: RuntimeLifecycleObservation,
+    child: ChildProcess
+  ) => {
+    if (
+      before.state !== "running" ||
+      before.pid !== child.pid ||
+      !desktopSupervisorNonce
+    )
+      throw new UpdatePreparationError("busy");
+    if (uncertainSupervisorMutations.has(child))
+      throw new UpdatePreparationError("unsettled");
+    const live = await inspectManagedLifecycle({
+      child,
+      nonce: desktopSupervisorNonce
+    });
+    if (
+      live.state !== "running" ||
+      !live.owned ||
+      live.pid !== child.pid ||
+      live.epoch !== before.epoch
+    )
+      throw new UpdatePreparationError("unknown");
+    return live;
+  };
+
+  const enableDaemon = () => {
+    assertNotUpdating();
+    if (!daemonAvailable)
+      throw new Error(
+        "Daemon mode requires an installed Koed Desktop on macOS."
+      );
+    if (runtimeMaintenanceBusy()) throw new UpdatePreparationError("busy");
+    return withLifecycleOperation(() =>
+      withDesktopDaemonActivationLock(lifecyclePaths, activateDaemonUnlocked)
+    );
+  };
+
+  const activateDaemonUnlocked = async () => {
+    const before = observeForUpdate();
+    const stopIntent = explicitStopGeneration;
+    const current = desktopSupervisorProcess;
+    if (before.state !== "stopped") {
+      const live = current
+        ? await verifyTrackedSupervisor(before, current)
+        : await inspectLiveInstance();
+      if (
+        live &&
+        !("ok" in live) &&
+        live.desktopDaemon &&
+        live.epoch === before.epoch &&
+        live.pid
+      ) {
+        const health = await runDesktopStatus(true);
+        if (
+          hasHealthyApi(health) &&
+          observeForUpdate().epoch === live.epoch &&
+          stopIntent === explicitStopGeneration
+        ) {
+          saveRunIntent({ mode: "daemon", stopped: false });
+          return {
+            ok: true as const,
+            mode: "daemon" as const,
+            pid: live.pid
+          };
+        }
+        throw new Error("Koed could not verify a healthy daemon connection.");
+      }
+      if (!current)
+        throw new Error(
+          "Local services are separately managed. Stop them from the app or CLI that started them first."
+        );
+      if (stopIntent !== explicitStopGeneration)
+        throw new Error(stoppedStartResult().message);
+      await closeDesktopServices();
+      await stopOwnedSupervisorForUpdate(current);
+    }
+    requireReleasedRuntime(lifecyclePaths);
+    if (stopIntent !== explicitStopGeneration)
+      throw new Error(stoppedStartResult().message);
+    const generation = captureStartGeneration();
+    const result = await requestDaemonStartUnlocked(
+      generation,
+      stopIntent,
+      "daemon"
+    );
+    const child = detachedSupervisor;
+    if (!resultOk(result) || !child?.pid)
+      throw new Error(
+        resultMessage(result, "Koed could not start its detached daemon.")
+      );
+    const live = await verifyTrackedSupervisor(observeForUpdate(), child);
+    const health = await runDesktopStatus(true);
+    if (
+      !live.desktopDaemon ||
+      !hasHealthyApi(health) ||
+      observeForUpdate().epoch !== live.epoch ||
+      stopIntent !== explicitStopGeneration
+    )
+      throw new Error("Koed could not verify a healthy daemon connection.");
+    retainedPersonalApiOrigin = localPersonalMemoryOrigin(health);
+    await provisionLocalAppCredential();
+    if (
+      observeForUpdate().epoch !== live.epoch ||
+      stopIntent !== explicitStopGeneration
+    )
+      throw new Error("Koed daemon changed before Desktop reconnected.");
+    saveRunIntent({ mode: "daemon", stopped: false });
+    onPersonalMemoryStartupReady?.();
+    return { ok: true as const, mode: "daemon" as const, pid: child.pid };
+  };
+
   return {
     personalMemory,
     localAiClients,
@@ -6973,7 +7791,8 @@ export const createKoedServerManager = ({
       get: hardwareAccelerationState,
       set: setHardwareAcceleration
     },
-    managedConversation,
+    managedConversation: (request) =>
+      withManagedRequest(() => managedConversation(request)),
     v1StateIdentity: async () => {
       let origin = "";
       const identity = await authenticatedPersonalMemoryRequest(
@@ -6992,12 +7811,58 @@ export const createKoedServerManager = ({
       }
       return { apiOrigin: origin, ownerUserId: user.id };
     },
-    managedProject,
+    managedProject: (request, context) =>
+      withManagedRequest(() => managedProject(request, context)),
     discoverProject: (cwd) =>
       runJson(["project", "discover", "--cwd", cwd], 30_000),
     subscribePersonalMemory,
     resume,
     shutdown,
+    enableDaemon,
+    prepareForUpdate,
+    verifyUpdatePreparation: async () => {
+      if (updateFence !== "prepared")
+        throw new UpdatePreparationError("unknown");
+      try {
+        await verifyStoppedForUpdate();
+        if (updateFence !== "prepared")
+          throw new UpdatePreparationError("unknown");
+      } catch (error) {
+        throw error instanceof UpdatePreparationError
+          ? error
+          : new UpdatePreparationError("unknown");
+      }
+    },
+    armUpdatePreparation: () => {
+      if (
+        updateFence !== "prepared" ||
+        !updateReservation?.released ||
+        !persistentUpdateGate ||
+        !updateInstallation
+      )
+        throw new UpdatePreparationError("unknown");
+      persistentUpdateGate.arm(
+        lifecyclePaths,
+        updateInstallation,
+        updateReservation.id
+      );
+    },
+    confirmUpdateHandoff: (nativeStage) => {
+      if (
+        updateFence !== "prepared" ||
+        !updateReservation ||
+        !persistentUpdateGate ||
+        !updateInstallation
+      )
+        throw new UpdatePreparationError("unknown");
+      persistentUpdateGate.confirmHandoff(
+        lifecyclePaths,
+        updateInstallation,
+        updateReservation.id,
+        nativeStage
+      );
+    },
+    releaseUpdatePreparation,
     lifecycle,
     privacyInstall,
     handlers: {
@@ -7400,6 +8265,7 @@ export const createKoedServerManager = ({
       },
       upstream_connect: (args) => connectTeamBackend(args),
       collaboration: async (args, context) => {
+        assertNotUpdating();
         const command = collaborationRendererCommandSchema.parse(args);
         if (!context) {
           throw new Error("Collaboration IPC context is required.");
@@ -7408,6 +8274,7 @@ export const createKoedServerManager = ({
       },
       start,
       start_daemon: () => requestDaemonStart(),
+      enable_daemon: enableDaemon,
       open_external: async (args) => {
         const url =
           typeof args?.url === "string" ? safeExternalUrl(args.url) : null;
@@ -7478,6 +8345,7 @@ export const createKoedServerManager = ({
       },
       setup_inspect: () => setupWorkflow.inspect(),
       setup_run: async (args, context) => {
+        assertNotUpdating();
         if (
           acceleration.isRunning() ||
           settingsRunning() ||

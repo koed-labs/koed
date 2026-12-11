@@ -11,6 +11,7 @@ import {
 } from "./window/presentation-preferences.js";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   clipboard,
   dialog,
@@ -27,6 +28,7 @@ import {
   Tray
 } from "electron";
 import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +47,13 @@ import {
   type FloatingKinDestination
 } from "./window/floating-kin-navigation.js";
 import { registerDesktopUpdateIpc } from "./ipc/update.js";
+import { createUpdateCoordinator } from "./main/update-coordinator.js";
+import {
+  readMacUpdateStage,
+  verifyMacUpdateFinished
+} from "./main/mac-update-recovery.js";
+import { createMacUpdateTransport } from "./main/mac-update-transport.js";
+import { UpdatePreparationError } from "./koed-server/update-preparation.js";
 import {
   createUpdateDiscovery,
   officialInstallerDownload,
@@ -78,7 +87,10 @@ import { createManagedConversationDraftStore } from "./managed-conversation-draf
 import { createV1State, v1OwnerScope } from "./v1-state.js";
 import { createPdsDesktopSecretStore } from "./pds-secure-provider.js";
 import { PDS_DESKTOP_AUTHORITY_SECRET_REFERENCE } from "./pds-authority.js";
-import { resolveKoedHome as resolveApplicationKoedHome } from "@koed-labs/server";
+import {
+  DesktopUpdateRecoveryError,
+  resolveKoedHome as resolveApplicationKoedHome
+} from "@koed-labs/server";
 import { resolveDevServerUrl } from "./window/dev-server-url.js";
 import { createExternalUrlOpener } from "./window/external-url-opener.js";
 import { desktopThemeChromeColor } from "./window/theme-colors.js";
@@ -189,6 +201,8 @@ let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
 let cancelHiddenDesktopKin = () => {};
 let quitting = false;
+let preparingNativeUpdate = false;
+let manualQuitForStagedUpdate = false;
 let desktopMenuBar: DesktopMenuBar | null = null;
 let disposeDesktopUpdateIpc: (() => void) | null = null;
 let disposeDesktopUpdateDiscovery: (() => void) | null = null;
@@ -290,6 +304,35 @@ const notifyDesktopStatusChanged = () => {
   }
 };
 
+const verifySignedUpdateInstall = async (expectedTeam?: string) => {
+  const bundle = resolve(dirname(process.execPath), "../..");
+  const codesign = promisify(execFile);
+  const limits = { timeout: 30_000, maxBuffer: 64 * 1024 };
+  try {
+    const { stderr } = await codesign(
+      "/usr/bin/codesign",
+      ["-dv", bundle],
+      limits
+    );
+    const team = /^TeamIdentifier=([A-Z0-9]{10})$/m.exec(stderr)?.[1];
+    if (!team || (expectedTeam !== undefined && team !== expectedTeam))
+      return undefined;
+    await codesign(
+      "/usr/bin/codesign",
+      [
+        "--verify",
+        "-R",
+        `=anchor apple generic and identifier "ai.koed.desktop" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "${team}"`,
+        bundle
+      ],
+      limits
+    );
+    return team;
+  } catch {
+    return undefined;
+  }
+};
+
 const createServerManager = (
   managedConversationDraftStore?: ReturnType<
     typeof createPdsDesktopSecretStore
@@ -328,6 +371,23 @@ const createServerManager = (
       : undefined,
     packagedResourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     productVersion: app.getVersion(),
+    verifyReplacementBundle: async (team) =>
+      app.isPackaged &&
+      supportsDesktopUpdates(process.platform, process.arch) &&
+      app.isInApplicationsFolder() &&
+      (await verifySignedUpdateInstall(team)) === team,
+    verifyNativeUpdateFinished: async (stage) => {
+      const paths = {
+        cachePath: resolve(app.getPath("home"), "Library", "Caches"),
+        resourcesPath: process.resourcesPath
+      };
+      // ShipIt can still be exiting after launching the replacement.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        if (await verifyMacUpdateFinished(paths, stage)) return true;
+        if (attempt < 3) await new Promise((done) => setTimeout(done, 250));
+      }
+      return false;
+    },
     existsSync,
     execFile,
     spawn,
@@ -763,22 +823,96 @@ const bootstrap = async () => {
       void controller.callback(url);
     accountCallbackInbox.length = 0;
   });
+  const updateEligible =
+    app.isPackaged &&
+    supportsDesktopUpdates(process.platform, process.arch) &&
+    !process.argv.includes("--koed-private-smoke");
+  const inApplications = updateEligible && app.isInApplicationsFolder();
+  let signedInstall: ReturnType<typeof verifySignedUpdateInstall> | undefined;
   const updateDiscovery = createUpdateDiscovery({
-    eligible:
-      app.isPackaged &&
-      supportsDesktopUpdates(process.platform, process.arch) &&
-      !process.argv.includes("--koed-private-smoke"),
+    eligible: updateEligible,
+    allowInApp: async () => {
+      if (!inApplications) return false;
+      // Development and ad-hoc copies can live in /Applications too. Only
+      // offer native replacement to a Developer ID build of this bundle.
+      return !!(await (signedInstall ??= verifySignedUpdateInstall()));
+    },
     installedVersion: app.getVersion(),
     platform: process.platform,
     arch: process.arch
   });
+  const updates = inApplications
+    ? createUpdateCoordinator({
+        discovery: updateDiscovery,
+        transport: createMacUpdateTransport({
+          nativeUpdater: autoUpdater,
+          verifyBeforeStage: async () => {
+            if (!koedServer || !preparingNativeUpdate)
+              throw new Error("Update preparation expired.");
+            await koedServer.verifyUpdatePreparation();
+          },
+          armBeforeStage: () => {
+            if (!koedServer || !preparingNativeUpdate)
+              throw new Error("Update preparation expired.");
+            koedServer.armUpdatePreparation();
+          },
+          confirmHandoff: () => {
+            if (!koedServer || !preparingNativeUpdate)
+              throw new Error("Update preparation expired.");
+            koedServer.confirmUpdateHandoff(
+              readMacUpdateStage({
+                cachePath: resolve(app.getPath("home"), "Library", "Caches"),
+                resourcesPath: process.resourcesPath
+              })
+            );
+          },
+          beforeQuitAndInstall: () => {
+            // Squirrel closes all windows before 'before-quit'. Do not hide the
+            // primary window in the menu bar or defer the native quit a second time.
+            quitting = true;
+            koedServerStoppedForQuit = true;
+          }
+        }),
+        prepare: async (version) => {
+          const team = await verifySignedUpdateInstall();
+          if (!team || quitting || !koedServer) throw new Error("Unavailable");
+          preparingNativeUpdate = true;
+          await koedServer.prepareForUpdate(version, team);
+          await managedPreviewController.close();
+        },
+        release: async (staged) => {
+          if (!preparingNativeUpdate) return;
+          preparingNativeUpdate = !!staged;
+          manualQuitForStagedUpdate = !!staged;
+          quitting = false;
+          koedServerStoppedForQuit = false;
+          if (!staged) await koedServer?.releaseUpdatePreparation();
+          else
+            void showDesktopWindow().catch(() =>
+              console.warn("Could not show Desktop after update handoff.")
+            );
+        },
+        preparationMessage: (error) =>
+          error instanceof UpdatePreparationError
+            ? error.publicMessage
+            : "Koed could not stop local services safely. Finish active work and retry. If needed, use the manual installer."
+      })
+    : null;
   disposeDesktopUpdateIpc = registerDesktopUpdateIpc({
     ipcMain,
     getMainWindow: () => mainWindow,
     allowedRendererOrigins,
-    discovery: updateDiscovery,
+    discovery: updates ?? updateDiscovery,
+    download: () => updates?.download(),
+    install: () => updates?.install(),
     openRelease: async () => {
-      const release = updateDiscovery.current().release;
+      const state = (updates ?? updateDiscovery).current();
+      if (
+        state.transfer?.phase === "installing" ||
+        state.transfer?.phase === "restart_required"
+      )
+        return;
+      const release = state.release;
       const download = release
         ? officialInstallerDownload(
             release.version,
@@ -792,8 +926,13 @@ const bootstrap = async () => {
   const updateStartTimer = setTimeout(() => updateDiscovery.start(), 45_000);
   disposeDesktopUpdateDiscovery = () => {
     clearTimeout(updateStartTimer);
-    updateDiscovery.dispose();
+    if (updates) updates.dispose();
+    else updateDiscovery.dispose();
   };
+  app.once("will-quit", () => {
+    disposeDesktopUpdateIpc?.();
+    disposeDesktopUpdateDiscovery?.();
+  });
   const launchAtStartup = createLaunchAtStartupController({
     appDataPath: app.getPath("appData"),
     appIsPackaged: app.isPackaged,
@@ -890,53 +1029,50 @@ const bootstrap = async () => {
     currentPath: process.env.PATH ?? "",
     platform: process.platform,
     probeHelper: async () =>
-      new Promise<boolean>((resolveProbe) => {
-        const probe =
-          "process.stdout.write(JSON.stringify({electron:process.versions.electron??null,modules:process.versions.modules??null,node:process.versions.node??null}))";
-        execFile(
-          process.execPath,
-          ["-e", probe],
-          {
-            env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-            timeout: 5_000,
-            windowsHide: true,
-            maxBuffer: 1024
-          },
-          (error, stdout) => {
-            if (error) return resolveProbe(false);
-            try {
-              const identity = JSON.parse(stdout) as {
-                electron?: unknown;
-                modules?: unknown;
-                node?: unknown;
-              };
-              resolveProbe(
-                identity.electron === process.versions.electron &&
-                  identity.modules === process.versions.modules &&
-                  identity.node === process.versions.node
-              );
-            } catch {
-              resolveProbe(false);
-            }
-          }
-        );
-      })
+      preparingNativeUpdate || quitting
+        ? false
+        : new Promise<boolean>((resolveProbe) => {
+            const probe =
+              "process.stdout.write(JSON.stringify({electron:process.versions.electron??null,modules:process.versions.modules??null,node:process.versions.node??null}))";
+            execFile(
+              process.execPath,
+              ["-e", probe],
+              {
+                env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+                timeout: 5_000,
+                windowsHide: true,
+                maxBuffer: 1024
+              },
+              (error, stdout) => {
+                if (error) return resolveProbe(false);
+                try {
+                  const identity = JSON.parse(stdout) as {
+                    electron?: unknown;
+                    modules?: unknown;
+                    node?: unknown;
+                  };
+                  resolveProbe(
+                    identity.electron === process.versions.electron &&
+                      identity.modules === process.versions.modules &&
+                      identity.node === process.versions.node
+                  );
+                } catch {
+                  resolveProbe(false);
+                }
+              }
+            );
+          })
   });
   registerCliInstallIpc({
     ipcMain: desktopWindowIpc,
     allowedRendererOrigins,
     manager: cliInstallManager,
-    selectLauncherDestination: async (defaultPath) => {
-      const options = {
-        title:
-          "Choose Koed CLI launcher location (use the current location to recover)",
-        defaultPath,
-        buttonLabel: "Install launcher"
-      };
-      const selected = mainWindow
-        ? await dialog.showSaveDialog(mainWindow, options)
-        : await dialog.showSaveDialog(options);
-      return selected.canceled ? null : (selected.filePath ?? null);
+    confirmLauncherInstall: async (options) => {
+      const result =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showMessageBox(mainWindow, options)
+          : await dialog.showMessageBox(options);
+      return result.response === 1;
     }
   });
   sendCliInstallProgress(cliInstallManager, (channel, value) => {
@@ -1093,7 +1229,19 @@ const bootstrap = async () => {
           "PDS local device storage provider is unavailable; Local Memory remains available."
         );
       }
-      const result = await server.resume();
+      const result = await server.resume().catch(async (error: unknown) => {
+        if (!(error instanceof DesktopUpdateRecoveryError)) throw error;
+        const options = {
+          type: "warning" as const,
+          message: "Koed needs to finish updating",
+          detail: error.message,
+          buttons: ["OK"]
+        };
+        if (mainWindow && !mainWindow.isDestroyed())
+          await dialog.showMessageBox(mainWindow, options);
+        else await dialog.showMessageBox(options);
+        return { ok: false, state: "needs_attention" };
+      });
       runtimeResumed = shouldRefreshLocalAiClientsAfterResume(result);
       if (runtimeResumed) {
         void server
@@ -1196,7 +1344,7 @@ let koedServerStoppedForQuit = false;
 app.on("before-quit", (event) => {
   if (koedServerStoppedForQuit) return;
   event.preventDefault();
-  if (quitting) return;
+  if (quitting || (preparingNativeUpdate && !manualQuitForStagedUpdate)) return;
   quitting = true;
   floatingKin?.dispose();
   disposeDesktopUpdateDiscovery?.();

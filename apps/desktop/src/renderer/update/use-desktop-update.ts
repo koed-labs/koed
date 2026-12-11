@@ -10,6 +10,15 @@ export type DesktopUpdateController = {
   busy: boolean;
   check: () => Promise<void>;
   open: () => Promise<void>;
+  download: () => Promise<void>;
+  install: () => Promise<void>;
+};
+
+const actionErrors = {
+  checkForUpdates: "Update status could not be checked.",
+  openReleasePage: "The download could not be opened.",
+  downloadUpdate: "The update download could not be started.",
+  installUpdate: "Koed could not restart to install the update."
 };
 
 const checkedAtMillis = (state: DesktopUpdateState): number =>
@@ -31,6 +40,7 @@ export function useDesktopUpdate(
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const revision = useRef(0);
+  const running = useRef(false);
 
   useEffect(() => {
     if (!api) return;
@@ -48,9 +58,9 @@ export function useDesktopUpdate(
     void api
       .getState()
       .then((snapshot) => {
-        const isFresher =
-          !latestEvent ||
-          checkedAtMillis(snapshot) > checkedAtMillis(latestEvent);
+        const isFresher = latestEvent
+          ? checkedAtMillis(snapshot) > checkedAtMillis(latestEvent)
+          : revision.current === startedAtRevision;
         if (active && isFresher) {
           setState(snapshot);
           setError(null);
@@ -67,37 +77,37 @@ export function useDesktopUpdate(
   }, [api]);
 
   const run = useCallback(
-    async (operation: "check" | "open") => {
-      if (!api || busy) return;
+    async (operation: keyof typeof actionErrors) => {
+      if (!api || running.current) return;
+      running.current = true;
       setBusy(true);
       setError(null);
       const startedAtRevision = revision.current;
       try {
-        const next =
-          operation === "check"
-            ? await api.checkForUpdates()
-            : await api.openReleasePage();
-        if (revision.current === startedAtRevision) setState(next);
-        setError(null);
+        const next = await api[operation]();
+        if (revision.current === startedAtRevision) {
+          revision.current += 1;
+          setState(next);
+          setError(null);
+        }
       } catch {
         if (revision.current === startedAtRevision)
-          setError(
-            operation === "check"
-              ? "Update status could not be checked."
-              : "The download could not be opened."
-          );
+          setError(actionErrors[operation]);
       } finally {
+        running.current = false;
         setBusy(false);
       }
     },
-    [api, busy]
+    [api]
   );
 
   return {
     state,
     error,
     busy,
-    check: () => run("check"),
-    open: () => run("open")
+    check: () => run("checkForUpdates"),
+    open: () => run("openReleasePage"),
+    download: () => run("downloadUpdate"),
+    install: () => run("installUpdate")
   };
 }

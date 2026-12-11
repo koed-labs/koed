@@ -151,9 +151,11 @@ export async function connectSupervisor(
   resourcesPath: string,
   mode:
     | "runtime"
+    | "daemon"
     | "privacy-management"
     | "acceleration-management" = "runtime",
-  timeoutMs = desktopSupervisorStartupTimeoutMs
+  timeoutMs = desktopSupervisorStartupTimeoutMs,
+  updateId?: string
 ): Promise<PrivateSupervisorSession> {
   const nonce = randomBytes(32).toString("hex");
   await new Promise<void>((resolve, reject) => {
@@ -219,7 +221,8 @@ export async function connectSupervisor(
           nonce,
           managerPid: process.pid,
           resourcesPath,
-          ...(mode === "runtime" ? {} : { mode })
+          ...(mode === "runtime" ? {} : { mode }),
+          ...(updateId ? { updateId } : {})
         },
         (error: Error | null) => {
           if (error) fail(error);

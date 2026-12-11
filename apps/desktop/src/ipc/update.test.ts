@@ -37,11 +37,15 @@ const createHarness = () => {
     dispose: vi.fn()
   };
   const openRelease = vi.fn(async () => undefined);
+  const download = vi.fn();
+  const install = vi.fn();
   const dispose = registerDesktopUpdateIpc({
     ipcMain,
     getMainWindow: () => window as never,
     allowedRendererOrigins: new Set(["koed://app"]),
     discovery,
+    download,
+    install,
     openRelease
   });
   const event = {
@@ -50,6 +54,8 @@ const createHarness = () => {
   };
   return {
     dispose,
+    download,
+    install,
     discovery,
     event,
     getHandler: () => handler,
@@ -70,7 +76,7 @@ describe("Desktop update IPC", () => {
       h.getHandler()!(h.event, { operation: "check", url: "x" })
     ).rejects.toThrow();
     await expect(
-      h.getHandler()!(h.event, { operation: "download" })
+      h.getHandler()!(h.event, { operation: "download", path: "/tmp/file" })
     ).rejects.toThrow();
   });
 
@@ -83,6 +89,16 @@ describe("Desktop update IPC", () => {
     expect(h.discovery.check).toHaveBeenCalledOnce();
     await h.getHandler()!(h.event, { operation: "open_release" });
     expect(h.openRelease).toHaveBeenCalledOnce();
+    for (const action of ["download", "install"] as const) {
+      await expect(
+        h.getHandler()!({ ...h.event, senderFrame: {} }, { operation: action })
+      ).rejects.toThrow("Unauthorized");
+      expect(h[action]).not.toHaveBeenCalled();
+      await expect(
+        h.getHandler()!(h.event, { operation: action })
+      ).resolves.toEqual(state);
+      expect(h[action]).toHaveBeenCalledOnce();
+    }
     const reject = async (event: any) =>
       expect(
         h.getHandler()!(event, { operation: "get_state" })
