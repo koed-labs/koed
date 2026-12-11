@@ -253,6 +253,7 @@ describe("Koed server desktop manager", () => {
       sessionId: null
     };
     const data = {
+      live: { ownerUserId: id, tasks: [] },
       list: { questions: [question], nextCursor: null, asOf: at },
       overview: {
         asOf: at,
@@ -301,6 +302,8 @@ describe("Koed server desktop manager", () => {
         "Bearer recall_personal_fixture"
       );
       const path = new URL(String(url)).pathname;
+      if (path === "/v1/memory/recall-activity/live")
+        return Response.json(data.live);
       return new Response(
         JSON.stringify(
           path.endsWith("overview")
@@ -379,6 +382,40 @@ describe("Koed server desktop manager", () => {
           input: { ...range, timezone: "UTC" }
         })
       ).toMatchObject({ ok: true, data: data.overview });
+      const live = (owner: string) =>
+        manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recall.live",
+          input: {
+            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner)
+          }
+        });
+      expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      expect(await live("another-owner")).toMatchObject({ ok: false });
+      // A stalled live read aborts before the renderer deadline. Only the
+      // next poll should issue another request.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const started = new Promise<AbortSignal>((resolve) => {
+          fetcher.mockClear().mockImplementationOnce((_url, init) => {
+            resolve(init!.signal!);
+            return new Promise<Response>((_, reject) =>
+              init!.signal!.addEventListener("abort", () =>
+                reject(new Error("aborted"))
+              )
+            );
+          });
+        });
+        const stalled = live(id);
+        const signal = await started;
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(signal.aborted).toBe(true);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(await stalled).toMatchObject({ ok: false });
+        expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       rmSync(koedHome, { recursive: true, force: true });
     }

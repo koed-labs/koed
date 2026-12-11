@@ -38,12 +38,13 @@ dot or its capture age at the end of its sidebar row. Hovering the row shows its
 Actions button there instead, as with a row's time. **Show captured context** in
 Actions opens the same dialog as a chip, beside the row.
 
-On macOS, turn on **Chief of Staff** under **Settings → General** to let the Kin
-float outside the Koed window. When the window loses focus or closes, the Kin
-and its chips return to the desktop position you last dragged it to in this
-Desktop session. The rail keeps its chips and sidebar row markers while the
-Kin floats, so they don't fade in and out with it; only the Kin itself moves. When the window regains focus, the Kin returns to the rail
-once the overlay finishes sliding out. With reduced motion enabled, the switch
+On macOS, turn on **Chief of Staff** under **Settings → General** to show the
+floating Kin when you minimise, hide or close the Koed window. Switching to
+another app while the window stays open keeps the Kin in the rail.
+The floating Kin and its chips return to the desktop position you last
+dragged it to in this Desktop session. The rail keeps its chips and sidebar
+row markers while the Kin floats. When you show the window again, the Kin
+returns to the rail once the overlay finishes sliding out. With reduced motion enabled, the switch
 is immediate. Each time the floating Kin appears, and whenever the pointer
 leaves it, it stays live for three seconds, then glances up and fades to the
 Koed logo. Hover it, or one of its Conversation chips, to wake it. The overlay does not take focus automatically; use

@@ -150,6 +150,7 @@ export function useDesktopKin(
   navigation?: {
     route: unknown;
     rowsLoaded: boolean;
+    openRecall?: (taskId: string, scope: string) => void;
     openSummarySettings?: (opener?: HTMLButtonElement) => void;
     summarySettingsOpen?: boolean;
   }
@@ -174,6 +175,14 @@ export function useDesktopKin(
         acknowledgeAfterNavigation(acknowledge);
       });
   }, [bridge, openAiModels, acknowledgeAfterNavigation]);
+  const openRecall = navigation?.openRecall;
+  useLayoutEffect(() => {
+    if (openRecall)
+      return bridge?.onOpenRecall?.((taskId, scope, acknowledge) => {
+        openRecall(taskId, scope);
+        acknowledgeAfterNavigation(acknowledge);
+      });
+  }, [bridge, openRecall, acknowledgeAfterNavigation]);
   const openSummarySettings = navigation?.openSummarySettings;
   useLayoutEffect(() => {
     if (openSummarySettings)

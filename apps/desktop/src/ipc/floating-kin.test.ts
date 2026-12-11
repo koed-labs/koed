@@ -81,6 +81,7 @@ function setup(placement: KinPlacement = "desktop") {
   const acknowledgeNavigation = vi.fn();
   const completeExit = vi.fn();
   const openDesktop = vi.fn();
+  const openRecall = vi.fn();
   const openAiModels = vi.fn();
   const openSummarySettings = vi.fn();
   const openConversation = vi.fn();
@@ -95,7 +96,11 @@ function setup(placement: KinPlacement = "desktop") {
     Conversation: pageSummaryMocks(),
     Project: pageSummaryMocks()
   };
+  const readRecall = vi.fn<
+    NonNullable<Parameters<typeof registerFloatingKinIpc>[0]["readRecall"]>
+  >(async () => ({ ownerUserId: "owner", tasks: [] }));
   const dismiss = registerFloatingKinIpc({
+    readRecall,
     ipcMain: {
       handle: (channel, handler) => {
         invokes.set(channel, handler);
@@ -123,6 +128,7 @@ function setup(placement: KinPlacement = "desktop") {
     presentation: () => presentation,
     completeExit,
     openDesktop,
+    openRecall,
     openAiModels,
     openSummarySettings,
     openConversation,
@@ -132,6 +138,7 @@ function setup(placement: KinPlacement = "desktop") {
     desktop: {
       getWebContents: () => desktopContents,
       url: desktopFrame.url,
+      isWindowHidden: () => !shellVisible,
       isShellVisible: () => shellVisible,
       setShellVisible,
       acknowledgeNavigation,
@@ -139,10 +146,12 @@ function setup(placement: KinPlacement = "desktop") {
     }
   });
   return {
+    readRecall,
     desktopEvent,
     presentation,
     completeExit,
     openDesktop,
+    openRecall,
     openAiModels,
     openSummarySettings,
     openConversation,
@@ -698,4 +707,52 @@ it("forwards only bounded, well-formed drag events from the overlay", () => {
     [{ phase: "move", x: -120, y: 60 }],
     [{ phase: "end" }]
   ]);
+});
+
+it("only lets the visible widget read the minimised Desktop's verified scope and matching looks", async () => {
+  const t = setup();
+  const read = t.invokes.get(channels.liveRecall)!;
+  const publish = t.sends.get(channels.setRecallCatalog)!;
+  const scope = "a".repeat(64);
+  const project = {
+    id: "p",
+    kin: { shape: "cube", colour: "#123456", personality: "neutral" },
+    kinItems: ["bowler"]
+  };
+  const catalog = { scope, projects: [project] };
+  publish(t.event as unknown as IpcMainEvent, catalog);
+  expect(await read(t.event, 0)).toBeNull();
+  const desktop = t.desktopEvent as unknown as IpcMainEvent;
+  publish(desktop, catalog);
+  expect(() => read(t.desktopEvent, 0)).toThrow("Untrusted");
+  expect(await read(t.event, 1)).toBeNull();
+  t.setShellVisible(true);
+  expect(await read(t.event, 0)).toBeNull();
+  t.setShellVisible(false);
+  expect(t.readRecall).not.toHaveBeenCalled();
+  const global = { id: "g", projectIds: null, outcome: null };
+  const task = { id: "t", projectIds: ["p", "q"], outcome: null };
+  t.readRecall.mockResolvedValue({
+    ownerUserId: "owner",
+    tasks: [task, global]
+  });
+  expect(await read(t.event, 0)).toEqual({
+    ownerUserId: "owner",
+    tasks: [{ ...task, projectIds: ["p"], widgetProject: project }, global]
+  });
+  expect(t.readRecall).toHaveBeenCalledWith(scope);
+  const open = t.sends.get(channels.openRecall)!;
+  const overlayEvent = t.event as unknown as IpcMainEvent;
+  open(desktop, 0, task.id);
+  open(overlayEvent, 1, task.id);
+  open(overlayEvent, 0, "another-task");
+  expect(t.openRecall).not.toHaveBeenCalled();
+  open(overlayEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledExactlyOnceWith(task.id, scope);
+  const stale = read(t.event, 0);
+  publish(desktop, null);
+  open(overlayEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledTimes(1);
+  expect(await stale).toBeNull();
+  expect(await read(t.event, 0)).toBeNull();
 });

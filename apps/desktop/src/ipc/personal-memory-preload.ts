@@ -100,6 +100,21 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Recall detail result.");
       return result.data;
     },
+    liveRecall: async (expectedScopeKey: string, taskId?: string) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recall.live",
+          input: {
+            expectedScopeKey,
+            ...(taskId === undefined ? {} : { taskId })
+          }
+        })
+      );
+      if (result.operation !== "personal.recall.live")
+        throw new Error("Invalid live recall result.");
+      return result.data;
+    },
     listRecallActivity: async (
       value: Parameters<
         NonNullable<PersonalDesktopApi["listRecallActivity"]>

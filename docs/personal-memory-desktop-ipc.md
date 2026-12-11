@@ -20,6 +20,7 @@ The `explain_sessions` action reads up to 100 Conversations per request through
 one owner transaction and checks the reviewed Project version and source ownership.
 Settings and source previews request batches sequentially. A failed batch discards
 partial membership results but keeps the loaded Sync review accessible.
+Contract version 36 adds the owner-scoped `personal.recall.live` read for Project Kins on Home.
 Contract version 35 carries the reviewed checkout incarnation on manual historical
 Git Anchor previews and the reviewed backend scope on suggestion exclusions.
 Contract version 34 requires `expectedScopeKey` for `personal.folders.hints`.
@@ -224,7 +225,67 @@ setup and AI Client commands with their existing consent requirements.
 
 ## Recall activity operations
 
-The production v1 renderer uses `personal.recall.list`,
+While the Project or empty stage is visible, Home calls `personal.recall.live` about
+once a second, with backoff on errors. The main process checks the API origin
+and returned owner against the verified Desktop scope on every read.
+`GET /v1/memory/recall-activity/live` requires a Personal API Token and disables
+caching. The animation feed returns the owner and up to 100 MCP tasks with only their IDs,
+targets and outcomes. A nonempty `projectIds` array identifies the accepted Projects.
+Only an explicitly global selection has `projectIds: null`. Each read checks the Personal task and its
+encrypted request. The server can reuse the Project IDs from an unchanged
+accepted selection. Team, repository, Folder, Conversation and unreadable targets stay out of this feed.
+
+The newest active recall takes precedence on each Kin. The random task UUID
+selects one gesture across Projects and retries. A completed answer with
+`memoryStatus: found` gets the pleased ending. Other completed answers and
+failed tasks get the sad ending. Cancellation returns the Kin to idle if
+there is no other active recall. A 15-second window of finished tasks lets
+Home play a quick recall once even when it starts and finishes between reads.
+Opening or resuming Home adopts active tasks and skips old endings. The
+animation works while another window has focus and respects reduced motion.
+
+Home and the floating widget follow the task even if an AI Client loses its
+connection while collecting the answer. Each live HTTP read has an 8-second
+timeout. The renderer allows 10 seconds for the entire IPC call. If a read
+fails or times out, the Kins return to idle, any borrowed spot is restored,
+and polling retries with backoff. Late replies are ignored. Only a confirmed
+outcome triggers an ending. A running task can keep looping as long as the
+feed confirms it.
+
+Click an animated Project Kin or Chief of Staff to open Recall activity for
+that task. The floating widget opens the Desktop window and passes only a
+task ID from its current Personal feed. While the recall runs, the detail view
+reads the same endpoint with its `taskId`. The owner-checked lookup returns
+the question, AI Client name and version, and any Conversation ID in the
+encrypted request. The Caller details tab shows these fields and the
+acceptance time. The header shows the current status and elapsed time.
+The animation feed carries only the fields needed to route the animation.
+
+The lookup can find the task after the 15-second window. It returns the
+recorded `questionId` only if the owner can see the answer in Recall activity.
+The detail keeps Caller details visible while it loads the recorded answer.
+If a read fails temporarily, it retries the same record with a bounded delay.
+A failed or expired task can have no recorded answer.
+
+Global searches bring the Chief of Staff into a free Home spot. On a full
+stage the task ID picks a temporary replacement, preferring a Kin without
+another recall. The displaced Project stays mounted with navigation and
+Conversation drops disabled until the return spin finishes.
+
+The top-left sidebar Kin keeps its usual capture and idle behaviour.
+The floating widget has an isolated renderer. The trusted Desktop window
+supplies its verified scope and Project looks, including local accessories,
+to the main process. Switching focus leaves the Kin in the rail. While Desktop
+is minimised, hidden or closed to the menu bar, the visible widget
+polls through a dedicated IPC read. The main process checks the sender,
+presentation revision and visibility, uses the same owner-checked live read,
+and returns only the first targeted Project look per task. A handoff or scope
+change discards in-flight results. No question text or credentials cross this
+bridge. The newest active task takes priority. A Project search spins from
+the Chief to that Kin and back after the result. Global searches animate the
+Chief directly. Reduced motion skips the spins.
+
+For history the production v1 renderer uses `personal.recall.list`,
 `personal.recall.detail`, and `personal.recall.overview` through the typed
 Personal Desktop contract. Main process access is restricted to the corresponding
 Personal API Token endpoints under `/v1/memory/recall-activity`; the renderer

@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { personalProjectKinSchema } from "@koed-labs/shared/personal-desktop";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import {
   conversationSummaryRequestSchema,
@@ -16,6 +18,8 @@ import {
 } from "@koed-labs/shared";
 import {
   floatingKinChannels as channels,
+  type FloatingRecall,
+  type RecallProject,
   type FloatingKinActivityState,
   type FloatingKinDrag,
   type FloatingKinSize,
@@ -203,11 +207,13 @@ export const registerFloatingKinIpc = ({
   getWebContents,
   url,
   runtime,
+  readRecall,
   mainWindowFocused,
   overlayVisible,
   presentation,
   completeExit,
   openDesktop,
+  openRecall,
   openAiModels,
   openSummarySettings,
   openConversation,
@@ -220,11 +226,13 @@ export const registerFloatingKinIpc = ({
   getWebContents: () => WebContents | null;
   url: string;
   runtime: FloatingKinRuntime;
+  readRecall?: (scope: string) => Promise<FloatingRecall>;
   mainWindowFocused: () => boolean;
   overlayVisible: () => boolean;
   presentation: () => KinPresentation;
   completeExit: (revision: number) => void;
   openDesktop: () => void;
+  openRecall?: (taskId: string, scope: string) => void;
   openAiModels: () => void;
   openSummarySettings?: () => void;
   openConversation: (sessionId: string) => void;
@@ -234,6 +242,7 @@ export const registerFloatingKinIpc = ({
   desktop?: {
     getWebContents: () => WebContents | null;
     url: string;
+    isWindowHidden: () => boolean;
     isShellVisible: () => boolean;
     setShellVisible: (visible: boolean) => void;
     acknowledgeNavigation: (id: number) => void;
@@ -361,6 +370,82 @@ export const registerFloatingKinIpc = ({
           Boolean(desktop?.isShellVisible())
       : state.placement === "desktop" && overlayVisible();
   };
+  // The isolated widget cannot read the editor's local item preferences.
+  // Only the trusted Desktop supplies these looks and the verified owner scope.
+  const catalogSchema = z
+    .object({
+      scope: z.string().regex(/^[0-9a-f]{64}$/u),
+      projects: z.array(
+        z
+          .object({
+            id: z.string().min(1),
+            kin: personalProjectKinSchema.optional(),
+            kinItems: z.array(z.string().max(128)).optional()
+          })
+          .strict()
+      )
+    })
+    .strict();
+  let catalog:
+    | {
+        sender: WebContents;
+        scope: string;
+        projects: Map<string, RecallProject>;
+      }
+    | undefined;
+  let recallTargets:
+    | { scope: string; revision: unknown; ids: Set<string> }
+    | undefined;
+  ipcMain.on(channels.setRecallCatalog, (event, value: unknown) => {
+    if (!desktopTrusted(event)) return;
+    const parsed = catalogSchema.safeParse(value);
+    if (!parsed.success || catalog?.scope !== parsed.data.scope)
+      recallTargets = undefined;
+    catalog = parsed.success
+      ? {
+          sender: event.sender,
+          scope: parsed.data.scope,
+          projects: new Map(
+            parsed.data.projects.map((project) => [project.id, project])
+          )
+        }
+      : undefined;
+  });
+  ipcMain.handle(channels.liveRecall, (event, revision: unknown) => {
+    assertTrusted(event);
+    const current = catalog;
+    const allowed = () =>
+      trusted(event) &&
+      catalog?.sender === desktop?.getWebContents() &&
+      catalog?.scope === current?.scope &&
+      visibleOn(overlayRequests, revision) &&
+      desktop?.isWindowHidden();
+    if (!current || !readRecall || !allowed()) return null;
+    return readRecall(current.scope).then((snapshot) => {
+      if (!allowed()) return null;
+      recallTargets = {
+        scope: current.scope,
+        revision,
+        ids: new Set(snapshot.tasks.map(({ id }) => id))
+      };
+      return {
+        ownerUserId: snapshot.ownerUserId,
+        tasks: snapshot.tasks.map(({ id, projectIds, outcome }) => {
+          // One widget can represent one Project. Keep the first accepted target
+          // stable throughout a multi-Project search.
+          const first = projectIds?.[0];
+          return first
+            ? {
+                id,
+                projectIds: [first],
+                outcome,
+                widgetProject: catalog?.projects.get(first) ?? { id: first }
+              }
+            : { id, projectIds: null, outcome };
+        })
+      };
+    });
+  });
   ipcMain.handle(channels.mainWindowFocused, (event) => {
     assertTrusted(event);
     return mainWindowFocused();
@@ -493,6 +578,23 @@ export const registerFloatingKinIpc = ({
     const { placement, revision } = presentation();
     if (placement === "desktop" && value === revision) openDesktop();
   });
+  ipcMain.on(
+    channels.openRecall,
+    (event, revision: unknown, taskId: unknown) => {
+      if (
+        trusted(event) &&
+        visibleOn(overlayRequests, revision) &&
+        desktop?.isWindowHidden() &&
+        catalog?.sender === desktop.getWebContents() &&
+        recallTargets?.revision === revision &&
+        recallTargets?.scope === catalog?.scope &&
+        typeof taskId === "string" &&
+        recallTargets?.ids.has(taskId)
+      ) {
+        openRecall?.(taskId, recallTargets.scope);
+      }
+    }
+  );
   ipcMain.on(channels.openAiModels, (event, value: unknown) => {
     if (!trusted(event)) return;
     const { placement, revision } = presentation();

@@ -1,16 +1,23 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KIN_DEFAULTS } from "@koed-labs/kin-engine";
+import {
+  EXPRESSIONS,
+  KIN_DEFAULTS,
+  kinStageSize,
+  kinStageSurface,
+  kinReactionTiming
+} from "@koed-labs/kin-engine";
 import { KinSpin } from "../onboarding/kin-spin.js";
 import {
   addPixelkin,
   createPixelkinActor,
+  hopPixelkin,
   pixelkinLookTarget,
   setPixelkinKin,
+  wakePixelkins,
   type PixelkinActor,
   type PixelkinCuriosity
 } from "./stage.js";
-import { kinStageSize, kinStageSurface } from "./presentation.js";
 
 const engine = vi.hoisted(() => ({
   ready: Promise.resolve(),
@@ -229,6 +236,123 @@ describe("Kin stage rendering", () => {
       return { frames, hasFocus, actor, remove };
     };
 
+    it("lets a spin interrupt recall and discards competing capture hops", () => {
+      const { frames, actor, remove } = setup(true);
+      try {
+        const spin = new KinSpin();
+        actor.spin = spin;
+        hopPixelkin(actor);
+        expect(actor.hopAt).not.toBeNull();
+        actor.reaction = {
+          kind: "concentrating",
+          outcome: null,
+          started: performance.now() - 1500,
+          layer: document.createElement("canvas")
+        };
+        frames.at(-1)!(100);
+        const face = engine.render.mock.lastCall![0].objects[0].member;
+        expect(face.gazeBlink).toBe(1);
+        expect(actor.hopAt).toBeNull();
+        hopPixelkin(actor);
+        expect(actor.hopAt).toBeNull();
+        spin.begin(0, 0, 400, spin.angle);
+        spin.move(100, 100);
+        frames.at(-1)!(150);
+        const turned = engine.render.mock.lastCall![0].objects[0];
+        expect(turned.yaw).toBeGreaterThan(1);
+        expect(turned.member).toBe(actor.member);
+        spin.end(110, true);
+        frames.at(-1)!(200);
+        expect(engine.render.mock.lastCall![0].objects[0].member).toBe(face);
+        expect(face.gazeBlink).toBe(1);
+        delete actor.reaction;
+        hopPixelkin(actor);
+        expect(actor.hopAt).not.toBeNull();
+      } finally {
+        remove();
+      }
+    });
+
+    it("keeps the recall pose across the wrap even when Home has its own expression and gaze", () => {
+      const { frames, actor, remove } = setup(true);
+      const now = vi.spyOn(performance, "now");
+      try {
+        actor.pinnedExpression = "happy";
+        actor.fixedGaze = [0.7, -0.3];
+        actor.gaze = [...actor.fixedGaze];
+        const layer = document.createElement("canvas");
+        actor.reaction = {
+          kind: "concentrating",
+          outcome: null,
+          started: 0,
+          layer
+        };
+        const sample = (ms: number) => {
+          now.mockReturnValue(ms);
+          // Hold the independent breathing clock fixed to compare the loop alone.
+          wakePixelkins();
+          frames.at(-1)!(100);
+          const object = engine.render.mock.lastCall![0].objects[0];
+          return {
+            gaze: object.gaze,
+            yaw: object.yaw,
+            pitch: object.pitch,
+            roll: object.roll,
+            y: object.y,
+            expression: object.member.expression,
+            blink: object.member.gazeBlink,
+            hidden: layer.hidden
+          };
+        };
+        const first = sample(0);
+        expect(first).toMatchObject({
+          gaze: [0, 0],
+          expression: EXPRESSIONS.neutral,
+          blink: 1,
+          hidden: true
+        });
+        expect(sample(1500).roll).not.toBe(first.roll);
+        expect(sample(kinReactionTiming.loopMs - 33)).toEqual(first);
+        expect(sample(kinReactionTiming.loopMs)).toEqual(first);
+      } finally {
+        remove();
+      }
+    });
+
+    it("holds a reaction on a sleeping stage and restores natural blinking when cleared", () => {
+      const { frames, actor, remove } = setup(false, { still: true });
+      const layer = document.createElement("canvas");
+      try {
+        actor.reaction = {
+          kind: "concentrating",
+          outcome: "failure",
+          started: performance.now(),
+          layer
+        };
+        frames[0]!(100);
+        const held = engine.render.mock.lastCall![0].objects[0];
+        expect(held.member.gazeBlink).toBe(1);
+        expect(held.roll).not.toBe(0);
+        expect(layer.hidden).toBe(true);
+        expect(frames).toHaveLength(1);
+        actor.reaction.started -= kinReactionTiming.outcomeMs;
+        wakePixelkins();
+        frames[1]!(200);
+        expect(
+          engine.render.mock.lastCall![0].objects[0].member.expression
+        ).toEqual(EXPRESSIONS.sad);
+        delete actor.reaction;
+        wakePixelkins();
+        frames[2]!(300);
+        const idle = engine.render.mock.lastCall![0].objects[0];
+        expect(idle.member).toBe(actor.member);
+        expect(idle.member.gazeBlink).toBeUndefined();
+        expect(idle.roll).toBe(0);
+      } finally {
+        remove();
+      }
+    });
+
     it("passes a custom gradient endpoint with the existing canvas palette", () => {
       const { frames, actor, remove } = setup(false);
       setPixelkinKin(actor, {
@@ -316,6 +440,28 @@ describe("Kin stage rendering", () => {
         expect(frames).toHaveLength(count);
       } finally {
         removeOther();
+        remove();
+      }
+    });
+
+    it("animates an active recall while the AI Client has focus, then sleeps", () => {
+      const { frames, actor, hasFocus, remove } = setup(true);
+      try {
+        actor.reaction = {
+          kind: "thinking",
+          outcome: null,
+          started: performance.now(),
+          layer: document.createElement("canvas")
+        };
+        hasFocus.mockReturnValue(false);
+        window.dispatchEvent(new Event("blur"));
+        frames[0]!(100);
+        expect(frames).toHaveLength(2);
+        delete actor.reaction;
+        wakePixelkins();
+        frames[1]!(150);
+        expect(frames).toHaveLength(2);
+      } finally {
         remove();
       }
     });

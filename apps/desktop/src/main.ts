@@ -34,12 +34,16 @@ import {
   registerDesktopCommandHandlers,
   scopeDesktopWindowIpc
 } from "./ipc/commands.js";
+import { PERSONAL_DESKTOP_CONTRACT_VERSION } from "@koed-labs/shared";
 import { registerFloatingKinIpc } from "./ipc/floating-kin.js";
 import {
   floatingKinChannels,
   type KinPresentation
 } from "./ipc/floating-kin-protocol.js";
-import { resolveKinPlacement } from "./window/floating-kin-placement.js";
+import {
+  isDesktopWindowShown,
+  resolveKinPlacement
+} from "./window/floating-kin-placement.js";
 import {
   createFloatingKinNavigation,
   type FloatingKinDestination
@@ -187,7 +191,7 @@ const desktopWindowRetention = createDesktopWindowRetention<BrowserWindow>(
 );
 let floatingKin: ReturnType<typeof createFloatingKinWindow> | null = null;
 let clearKinRenderer = () => {};
-let cancelHiddenDesktopKin = () => {};
+let syncKinWindowVisibility = () => {};
 let quitting = false;
 let desktopMenuBar: DesktopMenuBar | null = null;
 let disposeDesktopUpdateIpc: (() => void) | null = null;
@@ -421,11 +425,13 @@ const createWindow = async () => {
     )
   );
   mainWindow = window;
-  const cancelHiddenPageSummaries = () => {
-    if (window === mainWindow) cancelHiddenDesktopKin();
+  const visibilityChanged = () => {
+    if (window === mainWindow) syncKinWindowVisibility();
   };
-  window.on("hide", cancelHiddenPageSummaries);
-  window.on("minimize", cancelHiddenPageSummaries);
+  window.on("show", visibilityChanged);
+  window.on("hide", visibilityChanged);
+  window.on("minimize", visibilityChanged);
+  window.on("restore", visibilityChanged);
   window.webContents.on("did-navigate", () => {
     if (window === mainWindow) clearKinRenderer();
   });
@@ -565,6 +571,13 @@ const configureFloatingKin = (
         contents.send(floatingKinChannels.showAiModels, id);
       else if (destination.kind === "summary-settings")
         contents.send(floatingKinChannels.showSummarySettings, id);
+      else if (destination.kind === "recall")
+        contents.send(
+          floatingKinChannels.showRecall,
+          destination.taskId,
+          destination.scope,
+          id
+        );
       else
         contents.send(
           floatingKinChannels.showConversation,
@@ -590,10 +603,10 @@ const configureFloatingKin = (
     if (panel && !panel.isDestroyed() && panel.getURL() === url)
       panel.send(floatingKinChannels.presentationChanged, presentation);
   };
-  const reconcile = (mainFocused = mainWindow?.isFocused() ?? false) => {
+  const reconcile = () => {
     const placement = resolveKinPlacement({
       floatingEnabled: floatingEnabled && desktopAnchorAvailable,
-      mainFocused
+      mainWindow
     });
     if (placement !== presentation.placement) {
       cancel("kin");
@@ -638,6 +651,8 @@ const configureFloatingKin = (
     presentation: () => presentation,
     completeExit: overlay.completeExit,
     openDesktop: () => revealDesktop(),
+    openRecall: (taskId, scope) =>
+      revealDesktop({ kind: "recall", taskId, scope }),
     openAiModels: () => revealDesktop({ kind: "ai-models" }),
     openSummarySettings: () => revealDesktop({ kind: "summary-settings" }),
     openConversation: (sessionId) =>
@@ -645,9 +660,8 @@ const configureFloatingKin = (
     desktop: {
       getWebContents: getDesktopContents,
       url: desktopUrl,
-      isShellVisible: () =>
-        desktopReady &&
-        Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized()),
+      isWindowHidden: () => !!mainWindow && !isDesktopWindowShown(mainWindow),
+      isShellVisible: () => desktopReady && isDesktopWindowShown(mainWindow),
       setShellVisible: (visible) => {
         desktopReady = visible;
         if (visible) deliverNavigation();
@@ -663,6 +677,16 @@ const configureFloatingKin = (
         reconcile();
       }
     },
+    readRecall: async (expectedScopeKey) => {
+      const result = await server.personalMemory({
+        contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+        operation: "personal.recall.live",
+        input: { expectedScopeKey }
+      });
+      if (!result.ok || result.operation !== "personal.recall.live")
+        throw new Error("Live recall unavailable");
+      return result.data;
+    },
     runtime: createFloatingKinRuntime({
       koedHome: resolveApplicationKoedHome(koedEnvironment),
       // Cached observation only. Refresh notifies subscribers that may reconcile.
@@ -674,7 +698,41 @@ const configureFloatingKin = (
     resize: overlay.setSize,
     drag: overlay.drag
   });
-  cancelHiddenDesktopKin = () => cancel("desktop");
+  // Showing an NSPanel after Cmd+H unhides the app. Hide the main window
+  // individually so macOS leaves it tucked away until the User returns.
+  let hiddenWithApp: BrowserWindow | null = null;
+  syncKinWindowVisibility = () => {
+    desktopAnchorAvailable = true;
+    if (isDesktopWindowShown(mainWindow)) {
+      hiddenWithApp = null;
+    } else {
+      cancel("desktop");
+      if (
+        floatingEnabled &&
+        mainWindow &&
+        !mainWindow.isMinimized() &&
+        app.isHidden() &&
+        hiddenWithApp !== mainWindow
+      ) {
+        hiddenWithApp = mainWindow;
+        mainWindow.hide();
+      }
+    }
+    reconcile();
+  };
+  const restoreAfterAppHide = () => {
+    if (!hiddenWithApp) return;
+    // Let the focus event settle so keyboard access to the panel stays there.
+    setImmediate(() => {
+      if (
+        hiddenWithApp &&
+        hiddenWithApp === mainWindow &&
+        !quitting &&
+        !overlay.getWindow()?.isFocused()
+      )
+        hiddenWithApp.show();
+    });
+  };
   // Drop rendered evidence when the runtime or User changes.
   const invalidate = () => {
     cancel("all");
@@ -692,8 +750,6 @@ const configureFloatingKin = (
   });
   const publishFocus = (focused: boolean, window: BrowserWindow) => {
     if (window !== mainWindow) return;
-    desktopAnchorAvailable = true;
-    reconcile(focused);
     const contents = getWebContents();
     if (contents && !contents.isDestroyed() && contents.getURL() === url)
       contents.send(floatingKinChannels.mainWindowFocusChanged, focused);
@@ -704,9 +760,11 @@ const configureFloatingKin = (
     publishFocus(false, window);
   app.on("browser-window-focus", onMainFocus);
   app.on("browser-window-blur", onMainBlur);
+  app.on("did-become-active", restoreAfterAppHide);
   app.once("will-quit", () => {
     app.off("browser-window-focus", onMainFocus);
     app.off("browser-window-blur", onMainBlur);
+    app.off("did-become-active", restoreAfterAppHide);
     clearDockWait();
     unsubscribeLifecycle();
     unsubscribeAccount();
