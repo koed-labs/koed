@@ -792,9 +792,17 @@ describe("V1App launch integration", () => {
           "Claude Code · Haiku 5.5 · Medium reasoning"
         );
         expect(model.querySelector('[role="alert"]')?.textContent).toContain(
-          missingRegistration ? "no longer registered" : "claude auth login"
+          missingRegistration
+            ? "no longer registered"
+            : "sign in to Claude Code"
         );
       } else expect(model.querySelector('[role="alert"]')).toBeNull();
+      if (!missingRegistration) {
+        expect(model.querySelector("code")?.textContent).toBe(
+          "claude auth login"
+        );
+        expect(model.textContent).toContain("Copy command");
+      }
       await act(async () =>
         document
           .querySelector<HTMLButtonElement>(
