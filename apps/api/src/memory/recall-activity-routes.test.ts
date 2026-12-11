@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import cookie from "@fastify/cookie";
 import type { MemorySourceRepository } from "@koed-labs/db";
+import type { LiveRecall } from "@koed-labs/shared";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAuthHelpers } from "../auth/session.js";
@@ -128,7 +129,12 @@ const fixture = async (credential: "token" | "oauth" | "browser") => {
     scopes: ["koed:memory:read", "koed:team:read", "koed:local-execution"],
     expiresAt: Date.now() + 60_000
   };
+  const liveRecall = vi.fn(async (): Promise<LiveRecall> => ({
+    ownerUserId: user.id,
+    tasks: []
+  }));
   const repository = {
+    liveRecall,
     getUser: vi.fn(async () => user),
     getApiTokenUser: vi.fn(async () => (credential === "token" ? user : null)),
     getSessionUser: vi.fn(async () => user),
@@ -164,6 +170,7 @@ const fixture = async (credential: "token" | "oauth" | "browser") => {
   const get = (url: string) => app.inject({ method: "GET", url, headers });
   return {
     get,
+    liveRecall,
     user,
     question,
     getRecallActivityOverview,
@@ -175,7 +182,8 @@ const fixture = async (credential: "token" | "oauth" | "browser") => {
 const paths = (questionId: string) => [
   `/v1/memory/recall-activity/overview?${range}&timezone=UTC`,
   `/v1/memory/recall-activity/questions?${range}`,
-  `/v1/memory/recall-activity/questions/${questionId}`
+  `/v1/memory/recall-activity/questions/${questionId}`,
+  "/v1/memory/recall-activity/live"
 ];
 
 describe("Recall activity credential boundaries", () => {
@@ -198,6 +206,7 @@ describe("Recall activity credential boundaries", () => {
       finalSelected: 1
     });
     const actor = { userId: test.user.id };
+    expect(test.liveRecall).toHaveBeenCalledWith(actor);
     expect(test.getRecallActivityOverview).toHaveBeenCalledWith(
       actor,
       expect.objectContaining({ timezone: "UTC" })
@@ -225,10 +234,38 @@ describe("Recall activity credential boundaries", () => {
         expect(response.body).not.toContain("recorded-");
       }
       expect(test.getRecallActivityOverview).not.toHaveBeenCalled();
+      expect(test.liveRecall).not.toHaveBeenCalled();
       expect(test.listRecallActivity).not.toHaveBeenCalled();
       expect(test.getRecallActivity).not.toHaveBeenCalled();
     }
   );
+
+  it("looks up only the requested live task ID", async () => {
+    const test = await fixture("token");
+    const taskId = randomUUID();
+    const summary = {
+      query: "What did we decide?",
+      callerName: "Codex",
+      callerVersion: "1.2.3",
+      sessionId: randomUUID(),
+      acceptedAt: asOf,
+      status: "running" as const
+    };
+    test.liveRecall.mockResolvedValueOnce({
+      ownerUserId: test.user.id,
+      tasks: [{ id: taskId, projectIds: null, outcome: null, summary }]
+    });
+    const response = await test.get(
+      `/v1/memory/recall-activity/live?taskId=${taskId}`
+    );
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.json<LiveRecall>().tasks[0]?.summary).toEqual(summary);
+    expect(test.liveRecall).toHaveBeenCalledExactlyOnceWith(
+      { userId: test.user.id },
+      taskId
+    );
+  });
 
   it("reports a question outside the owner's history as not found", async () => {
     const test = await fixture("token");
