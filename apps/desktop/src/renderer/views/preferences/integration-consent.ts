@@ -14,9 +14,6 @@ export type IntegrationMutationCommand =
   | "repair_claude"
   | "remove_claude";
 
-const antigravityHistoryConsent =
-  "A new connection allows Historical Import by default. Koed can import earlier Conversations right away using your History range.";
-
 export const integrationConsentCopy: Record<
   IntegrationMutationCommand,
   { title: string; description: string; confirmLabel: string }
@@ -58,12 +55,13 @@ export const integrationConsentCopy: Record<
   },
   setup_antigravity: {
     title: "Connect Antigravity?",
-    description: `Koed will capture Conversations from your regular profile. ${antigravityHistoryConsent}`,
+    description: "Koed will capture Conversations from your regular profile.",
     confirmLabel: "Connect Antigravity"
   },
   repair_antigravity: {
     title: "Repair the Antigravity integration?",
-    description: `Koed can replace another Koed installation’s hooks and MCP Server entry. ${antigravityHistoryConsent}`,
+    description:
+      "Koed can replace another Koed installation’s hooks and MCP Server entry.",
     confirmLabel: "Repair Antigravity"
   },
   remove_antigravity: {
