@@ -441,15 +441,12 @@ const structuredMemoryAnswerSchema = z
         "not_found requires relevant_memory_found=false and no selected evidence"
       );
     }
-    if (
-      answer.memory_status === "insufficient" &&
-      answer.relevant_memory_found !== hasEvidence
-    ) {
-      contradiction(
-        "insufficient requires relevant_memory_found to match selected partial evidence"
-      );
-    }
-  });
+  })
+  .transform((answer) =>
+    answer.memory_status === "insufficient"
+      ? { ...answer, relevant_memory_found: answer.evidence.length > 0 }
+      : answer
+  );
 
 export type StructuredMemoryAnswer = z.infer<
   typeof structuredMemoryAnswerSchema
@@ -2845,6 +2842,86 @@ const dynamicToolResult = (
   text: JSON.stringify(value)
 });
 
+const planFollowUpSearchDelivery = (
+  state: MemoryAnswerToolState,
+  config: MemoryAnswerWorkerConfig,
+  stage: string,
+  query: string,
+  limit: number
+) => {
+  const priorRetrieval = [...state.retrievals].reverse().find((value) => {
+    const stages = recordFromUnknown(value).stages;
+    return (
+      Array.isArray(stages) &&
+      stages.length === 1 &&
+      recordFromUnknown(stages[0]).name === stage
+    );
+  });
+  const envelopeTokens = countTokensForModel(
+    JSON.stringify({
+      kind: "search_result",
+      query,
+      stage,
+      hits: [],
+      omittedEvidenceCount: 0,
+      retrieval: workerRetrievalDiagnostic(priorRetrieval),
+      state: toolStateSummary(state, config, true)
+    }),
+    { model: config.model }
+  ).tokens;
+  const promptRoom =
+    config.maxPromptTokens -
+    state.ledger.promptTokenEstimateConsumed -
+    envelopeTokens;
+  // A new observation can replace the working set. Only the cumulative
+  // prompt allowance needs to subtract evidence already shown.
+  const sourceRoom = Math.min(promptRoom, config.maxEvidenceTokens);
+  const reason =
+    sourceRoom === promptRoom ? "prompt_tokens" : "evidence_tokens";
+  if (!state.evidence.length && !state.observedEvidence.length)
+    return { limit, reason, targetedSources: [] };
+  const targetedSources =
+    state.evaluation.lcmExpansion &&
+    state.ledger.expansionAttempts < config.maxExpansions
+      ? (state.admissionOmissions ?? [])
+          .filter(
+            (entry) =>
+              entry.nodeId &&
+              entry.source.source_type !== "memory_node" &&
+              entry.requiredTokens <= sourceRoom
+          )
+          .slice(0, 3)
+      : [];
+  if (sourceRoom <= 0) return { limit: 0, reason, targetedSources };
+
+  const groups = rankedEvidenceGroups(state.evidence);
+  const comparable = groups.filter((group) =>
+    group.items.some((item) => recordFromUnknown(item).retrievalStage === stage)
+  );
+  const samples = comparable.length
+    ? comparable
+    : state.searches.some((search) => search.retrievalStage === stage)
+      ? groups
+      : [];
+  const estimate = samples.length
+    ? Math.ceil(
+        samples.reduce(
+          (total, group) =>
+            total +
+            group.items.reduce<number>(
+              (tokens, item) => tokens + evidenceTokenCost(item, config),
+              0
+            ),
+          0
+        ) / samples.length
+      )
+    : 0;
+  if (limit > 1 && estimate * limit > sourceRoom) {
+    return { limit: targetedSources.length ? 0 : 1, reason, targetedSources };
+  }
+  return { limit, reason, targetedSources };
+};
+
 const searchPassesFromResult = (result: Record<string, unknown>): number =>
   recordFromUnknown(result.retrieval).searchPasses === 2 ? 2 : 1;
 const globalSearchContext = (
@@ -3074,7 +3151,35 @@ const createMemoryAnswerDynamicToolHandler = (
         MEMORY_RETRIEVAL_EXACT_HINT_MAX_COUNT
       );
       const { searchDomain, sessionId, projectId } = normalizeDomain(args);
-      const limit = clampLimit(args.limit, options.limit);
+      const requestedLimit = clampLimit(args.limit, options.limit);
+      const delivery = planFollowUpSearchDelivery(
+        state,
+        options.config,
+        stage,
+        searchQuery,
+        requestedLimit
+      );
+      const limit = delivery.limit;
+      if (limit === 0) {
+        const message = delivery.targetedSources.length
+          ? "Choose a relevant exact source below and call expand with its nodeId and sources. If it does not address the gap, try a focused search with limit 1."
+          : "There is too little prompt or evidence budget for another search observation. Use supporting evidence already observed, or report what is missing.";
+        if (
+          !delivery.targetedSources.length &&
+          !state.errors.includes(message)
+        ) {
+          state.errors.push(message);
+        }
+        return dynamicToolResult(
+          {
+            kind: "follow_up_budget",
+            reason: delivery.reason,
+            message,
+            targetedSources: delivery.targetedSources
+          },
+          false
+        );
+      }
       const started = Date.now();
       const context = globalSearchContext(
         searchDomain,
@@ -3105,6 +3210,7 @@ const createMemoryAnswerDynamicToolHandler = (
                 candidateExactHints(state.retrievalHints, true))
               : undefined,
             retrieval_stage: stage,
+            ...(limit < requestedLimit ? { strict_limit: true } : {}),
             parent_node_ids: stringArrayArg(args, "parent_node_ids"),
             limit
           })
@@ -3413,25 +3519,31 @@ const buildDynamicMemoryAnswerPrompt = (
     .filter(Boolean)
     .join("\n");
 
-  const render = (): string => {
+  const render = (compactRetry = false): string => {
+    const observations = indexedEvidenceObservation(
+      mergeObservedEvidence(state.observedEvidence, state.evidence),
+      state.evidence,
+      config
+    );
+    const admission = toolStateSummary(state, config, true);
     const firstPassContext = recordFromUnknown(
       boundedUnknown(
         {
-          evidence: indexedEvidenceObservation(
-            mergeObservedEvidence(state.observedEvidence, state.evidence),
-            state.evidence,
-            config
-          ),
-          retrievals: state.retrievals.map(workerRetrievalDiagnostic),
+          evidence: observations,
+          retrievals: compactRetry
+            ? undefined
+            : state.retrievals.map(workerRetrievalDiagnostic),
           retrievalHints: state.retrievalHints,
-          conversationContext: state.conversationContext,
+          conversationContext: compactRetry
+            ? undefined
+            : state.conversationContext,
           evaluationController: isDefaultMemoryAnswerEvaluation(
             state.evaluation
           )
             ? undefined
             : state.evaluation,
           orderedErrors: state.errors.slice(0, 20),
-          searchHistory: state.searches,
+          searchHistory: compactRetry ? undefined : state.searches,
           retrievalCoverage: {
             scanPositiveStages: [...availableCandidateStages(state.retrievals)],
             inspectedStages: [...inspectedSearchStages(state.searches)],
@@ -3463,11 +3575,6 @@ const buildDynamicMemoryAnswerPrompt = (
         }
       )
     );
-    const observations = indexedEvidenceObservation(
-      mergeObservedEvidence(state.observedEvidence, state.evidence),
-      state.evidence,
-      config
-    );
     const boundedObservations: unknown[] = Array.isArray(
       firstPassContext.evidence
     )
@@ -3478,7 +3585,12 @@ const buildDynamicMemoryAnswerPrompt = (
         ? observation
         : boundedObservations[index]
     );
-    firstPassContext.admission = toolStateSummary(state, config, true);
+    firstPassContext.admission = compactRetry
+      ? {
+          remainingBudgets: admission.remainingBudgets,
+          omittedSourceCount: admission.omittedSourceCount
+        }
+      : admission;
     const initialEvidenceSection = [
       state.evidence.length > 0
         ? "Initial evidence and first-pass diagnostics JSON:"
@@ -3513,6 +3625,7 @@ const buildDynamicMemoryAnswerPrompt = (
     state.ledger.eventContextPromptAdmissionOnly !== true;
   let trimmedWindowsOnly = true;
   let trimmedWindow = false;
+  const originalEvidence = state.evidence;
   let prompt = render();
   let promptTokenEstimate = countTokensForModel(prompt, {
     model: config.model
@@ -3561,6 +3674,39 @@ const buildDynamicMemoryAnswerPrompt = (
     state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
     prompt = render();
     promptTokenEstimate = countTokensForModel(prompt, { model: config.model });
+  }
+  if (promptSuffix && state.evidence.length === 0) {
+    // A fresh provider attempt needs the source body again. Spend the
+    // remaining budget on one complete group before repeating diagnostics.
+    const retryGroups = rankedEvidenceGroups(
+      mergeObservedEvidence(originalEvidence, state.observedEvidence)
+    );
+    for (const group of retryGroups) {
+      if (!group.windowId && !group.items.every(isCompleteEvidence)) continue;
+      const groupEvidence = retainEventWindowMemberships(
+        group.items,
+        new Set(group.windowId ? [group.windowId] : [])
+      );
+      const bounded = boundEvidence(groupEvidence, config, {
+        allowEmpty: true,
+        workerView: true
+      });
+      if (bounded.evidence.length !== groupEvidence.length) continue;
+      state.evidence = bounded.evidence;
+      state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
+      const retryPrompt = render(true);
+      const retryTokens = countTokensForModel(retryPrompt, {
+        model: config.model
+      });
+      if (retryTokens.tokens <= promptTokenLimit) {
+        retainAdmissionOmissions(state, []);
+        if (!priorOperationalPromptFailure)
+          state.ledger.eventContextPromptAdmissionOnly = true;
+        return { prompt: retryPrompt, promptTokens: retryTokens };
+      }
+    }
+    state.evidence = [];
+    state.ledger.evidenceTokenEstimate = 0;
   }
   if (promptTokenEstimate.tokens > promptTokenLimit) {
     throw new Error(
@@ -4075,6 +4221,7 @@ const runClaudeMemoryAnswer = async (
         dynamicToolSpecs()[2]!.description,
         {
           nodeId: z.string(),
+          sources: expansionSourceSelectorsSchema.optional(),
           search_domain: z.enum(["project", "session", "global"]).optional(),
           project_id: z.string().optional(),
           session_id: z.string().optional()
@@ -5075,6 +5222,20 @@ const runDynamicToolMemoryAnswer = async (
         state.ledger.eventContextPromptAdmissionOnly !== true;
       let response = await handleDynamicTool(call);
       const observation = recordFromUnknown(JSON.parse(response.text));
+      if (observation.kind === "follow_up_budget") {
+        const available =
+          options.config.maxPromptTokens -
+          state.ledger.promptTokenEstimateConsumed;
+        const responseTokens = () =>
+          countTokensForModel(response.text, { model: options.config.model })
+            .tokens;
+        if (responseTokens() > available)
+          response = dynamicToolResult(
+            { kind: observation.kind, reason: observation.reason },
+            false
+          );
+        state.ledger.promptTokenEstimateConsumed += responseTokens();
+      }
       const field = Array.isArray(observation.hits)
         ? "hits"
         : "expandedEvidence";
@@ -5348,7 +5509,14 @@ const runDynamicToolMemoryAnswer = async (
                   requested?.includes(JSON.stringify(entry.source))
                 )
                 .map((entry) => entry.reason)
-            )
+            ),
+            ...(observation.kind === "follow_up_budget"
+              ? [
+                  observation.reason === "evidence_tokens"
+                    ? ("evidence_tokens" as const)
+                    : ("prompt_tokens" as const)
+                ]
+              : [])
           ],
           // Only a targeted expansion is a recovery; another search or expand
           // that happens to return an earlier omission is ordinary delivery.

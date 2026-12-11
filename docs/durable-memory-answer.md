@@ -68,6 +68,20 @@ Final selected support must still fit the normal answer item and evidence-token
 limits; retaining history does not allow fabricated references or a different
 visibility to pass validation. Retrieval authorization boundaries are unchanged.
 
+A validation retry shares the execution's prompt-token budget. If its full
+prompt would lose every source, Koed can omit repeated diagnostics and carry
+one complete source or event context window that fits. The AI Client still
+selects the supporting evidence, and Koed resolves the selections before
+publishing citations. For an insufficient answer, the relevance flag reflects
+whether the answer selected partial evidence.
+
+Before a worker follow-up, Koed estimates the delivery cost of the tool response
+and uses retrieved evidence groups to estimate the cost of a complete source.
+When a broad search looks too large, Koed offers known source selectors for
+targeted expansion or reduces the search to one result. A search can be deferred
+when the response itself would consume the remaining prompt budget. Expansion
+still authorizes the requested node and its sources within the accepted scope.
+
 This history is execution-local, not another durable evidence store or an access
 grant. A separate Memory Answer starts a new helper task and retrieves evidence
 again through the normal authorized pipeline. Existing durable source records

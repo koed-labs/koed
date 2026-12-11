@@ -136,6 +136,7 @@ const writeFakeDynamicMemoryAnswerAppServer = (
     captureToolResponsesPath?: string;
     requiredPromptSnippets?: string[];
     retryPromptSnippets?: string[];
+    allowDeferredRetrySearch?: boolean;
     searchArguments?: Record<string, unknown>;
     expandArguments?: Record<string, unknown>;
   } = {}
@@ -160,6 +161,7 @@ const useTools = ${options.useTools === false ? "false" : "true"};
 const mode = ${JSON.stringify(options.mode ?? "happy")};
 const requiredPromptSnippets = ${JSON.stringify(options.requiredPromptSnippets ?? [])};
 const retryPromptSnippets = ${JSON.stringify(options.retryPromptSnippets ?? [])};
+const allowDeferredRetrySearch = ${JSON.stringify(options.allowDeferredRetrySearch ?? false)};
 const capturePromptsPath = ${JSON.stringify(options.capturePromptsPath ?? null)};
 const captureToolResponsesPath = ${JSON.stringify(options.captureToolResponsesPath ?? null)};
 const attemptFile = ${JSON.stringify(attemptFile)};
@@ -197,6 +199,10 @@ const sendFinal = (body) => {
   send({ method: "turn/completed", params: { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "completed", error: null, startedAt: 1, completedAt: 2, durationMs: 1000 } } });
 };
 
+const invalidAnswer = () => answer.memory_status === "insufficient"
+  ? { ...answer, missing: [], missing_evidence: [] }
+  : { ...answer, relevant_memory_found: false };
+
 lineReader.on("line", (line) => {
   if (!line.trim()) return;
   const message = JSON.parse(line);
@@ -233,7 +239,7 @@ lineReader.on("line", (line) => {
       return;
     }
     if (!useTools) {
-      sendFinal(mode === "invalidThenValid" && attempt === 1 ? { ...answer, relevant_memory_found: false } : answer);
+      sendFinal(mode === "invalidThenValid" && attempt === 1 ? invalidAnswer() : answer);
       return;
     }
     send({ id: 9001, method: "item/tool/call", params: { threadId, turnId, callId: "call-scan", namespace: "koed_memory", tool: "scan", arguments: { query: "koed docker", search_domain: "project", project_id: "workspace-1" } } });
@@ -309,12 +315,16 @@ lineReader.on("line", (line) => {
       send({ id: 9004, method: "item/tool/call", params: { threadId, turnId, callId: "repeat-summary", namespace: "koed_memory", tool: "search", arguments: { query: "summary followup", stage: "leaf_search", limit: 1, summaryRepresentation: "complete_summary" } } });
       return;
     }
+    if (attempt > 1 && allowDeferredRetrySearch && JSON.parse(text).kind === "follow_up_budget") {
+      sendFinal(answer);
+      return;
+    }
     if (!text.includes("KOE144_DYNAMIC_TOOL_EVIDENCE")) {
       console.error("expected search evidence in tool response, got " + text.slice(0, 200));
       process.exit(64);
     }
     if (mode === "invalidThenValid" && attempt === 1) {
-      sendFinal({ ...answer, relevant_memory_found: false });
+      sendFinal(invalidAnswer());
       return;
     }
     sendFinal(answer);
@@ -411,7 +421,9 @@ const parseAdmissionTestObservation = (
   text: string
 ): AdmissionTestObservation => JSON.parse(text) as AdmissionTestObservation;
 
-const createPromptBudgetRegressionClient = (): MemoryAnswerRetrievalClient => ({
+const createPromptBudgetRegressionClient = (
+  completeSource = false
+): MemoryAnswerRetrievalClient => ({
   async search(input) {
     if (input.retrieval_stage === "score_scan") {
       return {
@@ -426,6 +438,13 @@ const createPromptBudgetRegressionClient = (): MemoryAnswerRetrievalClient => ({
       hits: ["A", "B"].map((id) => ({
         nodeId: `node-${id}`,
         sourceId: `event-${id}`,
+        ...(completeSource && id === "B"
+          ? {
+              sourceType: "memory_event",
+              sourceChunkIndex: 0,
+              fullCanonicalEvent: true
+            }
+          : {}),
         visibility: "personal",
         summaryText: `KOE144_DYNAMIC_TOOL_EVIDENCE PROMPT_BUDGET_EVIDENCE_${id} ${"deployment evidence ".repeat(100)}`,
         citation: { nodeId: `node-${id}`, visibility: "personal" }
@@ -442,7 +461,8 @@ const runPromptBudgetRegression = (
   directory: string,
   maxPromptTokens: number,
   capturePromptsPath: string,
-  useTools = true
+  useTools = true,
+  crowdedRetry = false
 ) =>
   answerWithMemoryWorker(
     {
@@ -453,10 +473,16 @@ const runPromptBudgetRegression = (
       }
     },
     {
-      client: createPromptBudgetRegressionClient(),
+      client: createPromptBudgetRegressionClient(crowdedRetry),
       retrievalScope: "personal",
       searchDomain: "project",
       projectId: "workspace-1",
+      conversationContext: crowdedRetry
+        ? Array.from({ length: 12 }, (_, index) => ({
+            question: `PRIOR_TURN_CONTEXT_${index} ${"older context ".repeat(400)}`,
+            answer: "unrelated conversation history ".repeat(300)
+          }))
+        : undefined,
       responseDetail: "internal",
       config: resolveMemoryAnswerWorkerTestConfig(directory, {
         MEMORY_ANSWER_PROVIDER: "codex",
@@ -477,6 +503,13 @@ const runPromptBudgetRegression = (
               evidence: [
                 {
                   evidence_index: useTools ? 0 : 1,
+                  ...(crowdedRetry
+                    ? {
+                        source_type: "memory_event",
+                        source_id: "event-B",
+                        source_chunk_index: 0
+                      }
+                    : {}),
                   relevance: "partial deployment evidence",
                   support: "KOE144_DYNAMIC_TOOL_EVIDENCE"
                 }
@@ -484,6 +517,7 @@ const runPromptBudgetRegression = (
               missing_evidence: ["confirmation of the final deployment choice"]
             },
             capturePromptsPath,
+            allowDeferredRetrySearch: useTools,
             retryPromptSnippets: [
               "The previous answer failed validation. Correct this before finishing:"
             ]
@@ -538,6 +572,196 @@ describe("memory answer worker", () => {
       run.mockRestore();
     }
   });
+
+  it.each([
+    {
+      route: "targeted expansion",
+      maxPromptTokens: 9_000,
+      expectedLimit: null
+    },
+    { route: "one search result", maxPromptTokens: 9_000, expectedLimit: 1 },
+    { route: "full search", maxPromptTokens: 24_000, expectedLimit: 10 }
+  ])(
+    "routes a Project follow-up through $route",
+    async ({ maxPromptTokens, expectedLimit }) => {
+      const knownSource = {
+        source_type: "memory_event",
+        source_id: "known-source",
+        source_chunk_index: 0
+      };
+      const supportingText = "The working patch was approved for Stage 2.";
+      const search = vi.fn<MemoryAnswerRetrievalClient["search"]>(async () => ({
+        hits: [
+          {
+            sourceType: "memory_event",
+            sourceId: "searched-source",
+            sourceChunkIndex: 0,
+            visibility: "personal",
+            fullCanonicalEvent: true,
+            summaryText: supportingText,
+            citation: { sourceId: "searched-source", visibility: "personal" }
+          }
+        ]
+      }));
+      const expand = vi.fn<MemoryAnswerRetrievalClient["expand"]>(
+        async (nodeId) => ({
+          expanded: {
+            nodeId,
+            visibility: "personal",
+            sourceItems: [
+              {
+                kind: "memory_event",
+                sourceId: "known-source",
+                text: supportingText
+              },
+              {
+                kind: "memory_event",
+                sourceId: "unrequested-source",
+                text: "Unrelated text"
+              }
+            ]
+          }
+        })
+      );
+      const model = "gemini-4-hydrogen-low";
+      const run = vi
+        .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
+        .mockImplementation(async (_prompt, config) => {
+          const invoke = (tool: string, input: Record<string, unknown>) =>
+            config.dynamicToolHandler!({
+              threadId: "project-follow-up",
+              turnId: "project-follow-up",
+              callId: tool,
+              namespace: config.dynamicTools![0]!.namespace,
+              tool,
+              arguments: input
+            });
+          let result = await invoke("search", {
+            stage: "raw_fallback_search",
+            query: "Which patch was approved?",
+            limit: 10
+          });
+          if (expectedLimit === null) {
+            expect(search).not.toHaveBeenCalled();
+            expect(JSON.parse(result.text)).toMatchObject({
+              kind: "follow_up_budget",
+              reason: "prompt_tokens",
+              targetedSources: [
+                expect.objectContaining({
+                  nodeId: "parent",
+                  source: knownSource
+                })
+              ]
+            });
+            result = await invoke("expand", {
+              nodeId: "parent",
+              sources: [knownSource]
+            });
+            expect(result.text).not.toContain("Unrelated text");
+          }
+          expect(result.success).toBe(true);
+          expect(result.text).toContain(supportingText);
+          const observation = JSON.parse(result.text) as {
+            hits?: { evidence_index: number }[];
+            expandedEvidence?: { evidence_index: number }[];
+          };
+          return {
+            model,
+            text: JSON.stringify({
+              ...answerObject(supportingText),
+              evidence: [
+                {
+                  evidence_index: (observation.hits ??
+                    observation.expandedEvidence)![0]!.evidence_index
+                }
+              ]
+            })
+          };
+        });
+      try {
+        const response = await answerWithMemoryWorker(
+          {
+            evidenceBundle: {
+              query: "What was approved for Stage 2?",
+              evidence: [
+                {
+                  sourceType: "memory_event",
+                  sourceId: "broad-initial-source",
+                  sourceChunkIndex: 0,
+                  visibility: "personal",
+                  fullCanonicalEvent: true,
+                  retrievalStage: "raw_fallback_search",
+                  summaryText:
+                    "Initial project implementation history. ".repeat(280)
+                },
+                ...(expectedLimit === null
+                  ? [
+                      {
+                        sourceType: "memory_event",
+                        sourceId: knownSource.source_id,
+                        sourceChunkIndex: 0,
+                        expandedFromNodeId: "parent",
+                        visibility: "personal",
+                        fullCanonicalEvent: true,
+                        summaryText: supportingText
+                      }
+                    ]
+                  : [])
+              ]
+            }
+          },
+          {
+            client: { search, expand },
+            searchDomain: "project",
+            projectId: "koed",
+            evaluationController: { scriptedFirstPass: false },
+            config: {
+              ...resolveMemoryAnswerWorkerConfig({}),
+              provider: "antigravity",
+              aiClientInstanceId: "antigravity.default",
+              model,
+              maxAttempts: 1,
+              maxEvidenceItems: 1,
+              maxPromptTokens
+            },
+            responseDetail: "internal"
+          }
+        );
+        expect(
+          response.localMemoryWorker.usedFallback,
+          response.localMemoryWorker.errorMessage
+        ).toBe(false);
+        if (expectedLimit === null) {
+          expect(search).not.toHaveBeenCalled();
+          expect(expand).toHaveBeenCalledExactlyOnceWith(
+            "parent",
+            expect.objectContaining({
+              searchDomain: "project",
+              projectId: "koed"
+            })
+          );
+        } else {
+          expect(search).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              search_domain: "project",
+              project_id: "koed",
+              limit: expectedLimit,
+              ...(expectedLimit === 1 ? { strict_limit: true } : {})
+            })
+          );
+          expect(expand).not.toHaveBeenCalled();
+        }
+        expect(response.citations).toEqual([
+          expect.objectContaining({
+            sourceId:
+              expectedLimit === null ? "known-source" : "searched-source"
+          })
+        ]);
+      } finally {
+        run.mockRestore();
+      }
+    }
+  );
 
   it.each([1, 900])(
     "uses Koed's existing follow-up retrieval and validates native citation index %i",
@@ -2370,7 +2594,7 @@ process.stdin.once("data", () => {
     }
   );
 
-  it("rejects contradictory worker status, relevance, and evidence invariants", () => {
+  it("rejects contradictory found and not-found evidence claims", () => {
     const found = answerObject("supported", "found");
     expect(() =>
       parseStructuredMemoryAnswer({
@@ -2386,29 +2610,28 @@ process.stdin.once("data", () => {
         evidence: [{ evidence_index: 0 }]
       })
     ).toThrow(/not_found requires/);
-    const insufficient = answerObject("incomplete", "insufficient");
-    expect(() =>
-      parseStructuredMemoryAnswer({
-        ...insufficient,
-        evidence: [{ evidence_index: 0 }]
-      })
-    ).toThrow(/insufficient requires/);
   });
 
-  it("preserves relevant partial evidence in insufficient answers", () => {
+  it("derives relevance for insufficient answers from their evidence selections", () => {
     const answer = {
       ...answerObject("A partial supported answer", "found"),
       memory_status: "insufficient",
       missing: ["the remaining decision"]
     };
-    expect(parseStructuredMemoryAnswer(answer)).toMatchObject({
+    expect(
+      parseStructuredMemoryAnswer({ ...answer, relevant_memory_found: false })
+    ).toMatchObject({
       memory_status: "insufficient",
       relevant_memory_found: true,
       evidence: [{ evidence_index: 0 }]
     });
-    expect(() =>
+    expect(
       parseStructuredMemoryAnswer({ ...answer, evidence: [] })
-    ).toThrow(/insufficient requires/);
+    ).toMatchObject({
+      memory_status: "insufficient",
+      relevant_memory_found: false,
+      evidence: []
+    });
   });
 
   it("strips app-server raw events from MCP tool responses", () => {
@@ -4336,6 +4559,67 @@ process.stdin.once("data", () => {
     }
   );
 
+  it("keeps a complete Project source when the full validation retry cannot fit", async () => {
+    const calibration = fs.mkdtempSync(
+      path.join(os.tmpdir(), "koed-retry-calibration-")
+    );
+    const constrained = fs.mkdtempSync(
+      path.join(os.tmpdir(), "koed-retry-constrained-")
+    );
+    const readPrompts = (file: string): string[] =>
+      fs
+        .readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string);
+    const count = (prompt: string) =>
+      countTokensForModel(prompt, { model: promptBudgetRegressionModel })
+        .tokens;
+    try {
+      const calibrationPath = path.join(calibration, "prompts.jsonl");
+      await runPromptBudgetRegression(
+        calibration,
+        50_000,
+        calibrationPath,
+        false,
+        true
+      );
+      const [first, fullRetry] = readPrompts(calibrationPath);
+      expect(fullRetry).toContain("PRIOR_TURN_CONTEXT_");
+      expect(count(fullRetry!)).toBeGreaterThan(3_500);
+
+      const constrainedPath = path.join(constrained, "prompts.jsonl");
+      const response = await runPromptBudgetRegression(
+        constrained,
+        count(first!) + 3_500,
+        constrainedPath,
+        false,
+        true
+      );
+      const [, compactRetry] = readPrompts(constrainedPath);
+      expect(
+        response.localMemoryWorker.appServerExecutions?.map(
+          (item) => item.status
+        )
+      ).toEqual(["failed", "succeeded"]);
+      expect(compactRetry).toContain("PROMPT_BUDGET_EVIDENCE_B");
+      expect(compactRetry).not.toContain("PRIOR_TURN_CONTEXT_");
+      expect(count(compactRetry!)).toBeLessThanOrEqual(3_500);
+      expect(response.evidence).toEqual([
+        expect.objectContaining({
+          sourceId: "event-B",
+          fullCanonicalEvent: true
+        })
+      ]);
+      expect(response.citations).toEqual([
+        expect.objectContaining({ nodeId: "node-B" })
+      ]);
+    } finally {
+      fs.rmSync(calibration, { recursive: true, force: true });
+      fs.rmSync(constrained, { recursive: true, force: true });
+    }
+  });
+
   it("retries semantically invalid Claude output with shared validation feedback", async () => {
     const prompts: string[] = [];
     let attempt = 0;
@@ -4990,8 +5274,8 @@ process.stdin.once("data", () => {
                 writeFakeDynamicMemoryAnswerAppServer(directory, {
                   useTools: false,
                   answer: {
-                    ...answerObject("Partial evidence", "insufficient"),
-                    relevant_memory_found: true
+                    ...answerObject("Unsupported answer", "found"),
+                    evidence: []
                   }
                 }),
               MEMORY_ANSWER_MAX_ATTEMPTS: "1"
@@ -5001,7 +5285,7 @@ process.stdin.once("data", () => {
         expect(response.localMemoryWorker.usedFallback).toBe(true);
         if (responseDetail === "internal") {
           expect(response.localMemoryWorker.errorMessage).toContain(
-            "insufficient requires relevant_memory_found to match selected partial evidence"
+            "found requires relevant_memory_found=true and selected evidence"
           );
         }
         expect(response.markdown).toBe(
