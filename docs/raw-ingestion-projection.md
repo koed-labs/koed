@@ -455,7 +455,10 @@ provider item identity, and chronology. If an otherwise readable row lacks a
 timestamp, the journal consumer holds it until a later timestamped row permits
 deterministic interpolation. If no later timestamp ever arrives, the controlled
 terminal fallback assigns monotonic timestamps immediately after the preceding
-timestamp while preserving source order.
+timestamp while preserving source order. Codex historical import counts a
+malformed complete row and passes over it: a row held back in front of it, for
+a missing timestamp or as a pending assistant event, still resolves with the
+row behind it.
 
 Personal canonical identity is transport- and path-independent. It combines the
 owning User, source kind, provider session, exact transcript position or stable
@@ -1078,7 +1081,8 @@ leaves the record in the journal. The API creates zero Conversation Items for
 that record. A Codex range covers the records that resolve together and carries
 their thread kind. It also carries the assistant message preference when a
 response item outside the range affects how the API stores assistant events.
-The API rejects other ranges before it writes any data.
+The API counts a malformed row inside a Codex range and passes over it, as in
+an item batch. The API rejects other ranges before it writes any data.
 The automatic coordinator identifies a source by Conversation Source Artifact,
 never by a local path; its durable selection stores only path-free source and
 Project identity. Status and canonical raw/Captured Session provenance use only
