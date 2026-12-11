@@ -1190,7 +1190,8 @@ export const personalDesktopErrorSchema = z
       "invalid_response"
     ]),
     message: z.string().min(1).max(256),
-    retryable: z.boolean()
+    retryable: z.boolean(),
+    retryAfterMs: z.number().int().min(1000).max(86_400_000).optional()
   })
   .strict();
 
@@ -1632,7 +1633,7 @@ export interface PersonalDesktopApi {
   liveRecall?: (
     expectedScopeKey: string,
     taskId?: string
-  ) => Promise<LiveRecall>;
+  ) => Promise<LiveRecall | { retryAfterMs: number }>;
   listRecallActivity?: (
     input: RecallActivityListInput
   ) => Promise<RecallActivityPage>;

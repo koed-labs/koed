@@ -147,6 +147,28 @@ describe("Home", () => {
     )!;
   const front = (name: string) => kin(name).hasAttribute("data-lead");
 
+  it("polls less often while idle and honors the server's retry interval", async () => {
+    const idle = { ownerUserId: "owner", tasks: [] };
+    const read = vi
+      .fn<NonNullable<Parameters<typeof Home>[0]["recall"]>["read"]>()
+      .mockResolvedValue(idle)
+      .mockResolvedValueOnce(idle)
+      .mockResolvedValueOnce({ retryAfterMs: 20_000 });
+    await render({
+      entries: [entry("One", "")],
+      recall: { scope: "test", read }
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2999));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(19_999));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("opens the exact task for an animated Project or Chief of Staff", async () => {
     const active = {
       id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
@@ -347,7 +369,7 @@ describe("Home", () => {
     await act(async () => release(running));
     expect(container.querySelector(".v1-home-chief")).toBeNull();
     read.mockResolvedValue(running);
-    await advance(1_000);
+    await advance(3_000);
     expect(container.querySelector(".v1-home-chief")).not.toBeNull();
   });
 
@@ -426,7 +448,7 @@ describe("Home", () => {
     expect(read).toHaveBeenCalledWith("current");
     await act(async () => {
       finish({ ownerUserId: "old", tasks: [] });
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3000);
     });
     expect(pending).toHaveBeenCalledTimes(1);
     hidden = true;

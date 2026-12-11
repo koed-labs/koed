@@ -5,10 +5,13 @@ import type {
 } from "../../../ipc/floating-kin-protocol.js";
 import { kinReactionTiming, kinReactions } from "@koed-labs/kin-engine";
 import type { RecallCue } from "../pixelkin/stage.js";
+import { retryAfterMillis } from "../../../local-api-errors.js";
 
 export type HomeRecall = {
   scope: string;
-  read: (scope: string) => Promise<FloatingRecall | null>;
+  read: (
+    scope: string
+  ) => Promise<FloatingRecall | { retryAfterMs: number } | null>;
   widget?: boolean;
 };
 
@@ -22,6 +25,8 @@ const idle: Cues = new Map();
 // Bound each IPC read, including any credential or origin refresh. A healthy
 // feed can keep confirming the same running task indefinitely.
 const readDeadlineMs = 10_000;
+const activePollMs = 1000;
+const idlePollMs = 3000;
 
 // Leave Reading out of live recall while the book artwork is under review.
 const recallGestures = kinReactions.filter((kind) => kind !== "reading");
@@ -95,22 +100,29 @@ export function useLiveRecall(source?: HomeRecall): Cues {
       if (document.hidden) return;
       let play = createRecallPlayer(widget);
       let owner: string | undefined;
-      let delay = 1000;
+      let delay = activePollMs;
       const poll = async () => {
         const attempt = ++generation;
-        const disconnected = () => {
+        const disconnected = (retryAfterMs = 0) => {
           if (attempt !== generation) return;
           ++generation; // Ignore either settlement of a timed-out IPC call.
           window.clearTimeout(timer);
           play(null);
           setCurrent(null);
           delay = Math.min(delay * 2, 30000);
-          timer = window.setTimeout(() => void poll(), delay);
+          timer = window.setTimeout(
+            () => void poll(),
+            Math.max(delay, retryAfterMs)
+          );
         };
         timer = window.setTimeout(disconnected, readDeadlineMs);
         try {
           const snapshot = await read(scope);
           if (attempt !== generation) return;
+          if (snapshot && "retryAfterMs" in snapshot) {
+            disconnected(retryAfterMillis(snapshot));
+            return;
+          }
           window.clearTimeout(timer);
           if (owner !== snapshot?.ownerUserId) {
             owner = snapshot?.ownerUserId;
@@ -120,8 +132,13 @@ export function useLiveRecall(source?: HomeRecall): Cues {
           setCurrent((old) =>
             old?.scope === scope && old.cues === cues ? old : { scope, cues }
           );
-          delay = 1000;
-          timer = window.setTimeout(() => void poll(), delay);
+          delay = activePollMs;
+          timer = window.setTimeout(
+            () => void poll(),
+            snapshot?.tasks.some(({ outcome }) => outcome === null)
+              ? activePollMs
+              : idlePollMs
+          );
         } catch {
           // Losing the connection is not a recall failure.
           disconnected();

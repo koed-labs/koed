@@ -34,7 +34,6 @@ import {
   registerDesktopCommandHandlers,
   scopeDesktopWindowIpc
 } from "./ipc/commands.js";
-import { PERSONAL_DESKTOP_CONTRACT_VERSION } from "@koed-labs/shared";
 import { registerFloatingKinIpc } from "./ipc/floating-kin.js";
 import {
   floatingKinChannels,
@@ -660,7 +659,7 @@ const configureFloatingKin = (
     desktop: {
       getWebContents: getDesktopContents,
       url: desktopUrl,
-      isWindowHidden: () => !!mainWindow && !isDesktopWindowShown(mainWindow),
+      isWindowHidden: () => !isDesktopWindowShown(mainWindow),
       isShellVisible: () => desktopReady && isDesktopWindowShown(mainWindow),
       setShellVisible: (visible) => {
         desktopReady = visible;
@@ -677,16 +676,7 @@ const configureFloatingKin = (
         reconcile();
       }
     },
-    readRecall: async (expectedScopeKey) => {
-      const result = await server.personalMemory({
-        contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
-        operation: "personal.recall.live",
-        input: { expectedScopeKey }
-      });
-      if (!result.ok || result.operation !== "personal.recall.live")
-        throw new Error("Live recall unavailable");
-      return result.data;
-    },
+    readRecall: server.readLiveRecall,
     runtime: createFloatingKinRuntime({
       koedHome: resolveApplicationKoedHome(koedEnvironment),
       // Cached observation only. Refresh notifies subscribers that may reconcile.

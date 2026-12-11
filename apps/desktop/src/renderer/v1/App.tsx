@@ -949,7 +949,6 @@ export function V1App({
           }
         : null
     );
-    return () => publish(null);
   }, [inventoryScope, visibleProjects]);
   const hasCapturedConversation =
     verifiedPhase === "full" && hasCapturedSidebarConversation(sidebarProjects);

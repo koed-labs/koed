@@ -466,6 +466,27 @@ describe("Kin stage rendering", () => {
       }
     });
 
+    it.each(["enter", "leave"] as const)(
+      "keeps the %s spin scheduled when Desktop blurs",
+      (direction) => {
+        const { actor, hasFocus, remove } = setup(true);
+        try {
+          actor.transition = {
+            direction,
+            started: performance.now(),
+            durationMs: 800,
+            other: null,
+            layer: document.createElement("canvas")
+          };
+          hasFocus.mockReturnValue(false);
+          window.dispatchEvent(new Event("blur"));
+          expect(cancelAnimationFrame).not.toHaveBeenCalled();
+        } finally {
+          remove();
+        }
+      }
+    );
+
     it("resumes when the window regains focus", () => {
       const { frames, hasFocus, remove } = setup(false);
       try {

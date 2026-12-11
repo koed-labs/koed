@@ -310,6 +310,9 @@ it.each(["Global search", "Design Project"])(
       const liveRecall = vi
         .fn<NonNullable<PersonalDesktopApi["liveRecall"]>>()
         .mockResolvedValueOnce({ ownerUserId, tasks: [other, task] })
+        .mockRejectedValueOnce(
+          new Error("The live snapshot is temporarily unavailable.")
+        )
         .mockResolvedValueOnce({
           ownerUserId,
           tasks: [{ ...task, summary: { ...task.summary, status: "running" } }]
@@ -408,12 +411,18 @@ it.each(["Global search", "Design Project"])(
       expect(loadRecallActivity).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTimeAsync(1000));
       expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Queued"
+      );
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
         "Running"
       );
-      expect(dialog.textContent).toContain("3 s elapsed");
+      expect(dialog.textContent).toContain("4 s elapsed");
       expect(loadRecallActivity).not.toHaveBeenCalled();
       await act(async () => vi.advanceTimersByTimeAsync(1000));
       expect(liveRecall.mock.calls).toEqual([
+        ["verified-scope", task.id],
         ["verified-scope", task.id],
         ["verified-scope", task.id],
         ["verified-scope", task.id]
@@ -430,7 +439,7 @@ it.each(["Global search", "Design Project"])(
         panel().querySelector(".recall-caller-question-text")?.textContent
       ).toBe(detail.question.query);
       await act(async () => vi.advanceTimersByTimeAsync(1000));
-      expect(liveRecall).toHaveBeenCalledTimes(3);
+      expect(liveRecall).toHaveBeenCalledTimes(4);
       expect(loadRecallActivity.mock.calls).toEqual([
         [{ questionId: detail.question.id }],
         [{ questionId: detail.question.id }]

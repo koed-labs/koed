@@ -4,6 +4,7 @@ import type { Redis } from "ioredis";
 export type RateLimitName =
   | "auth"
   | "memoryRead"
+  | "liveRecall"
   | "memoryWrite"
   | "memoryRecall"
   | "aiClientControl"
@@ -165,6 +166,7 @@ export const createRateLimitHandlers = (
   return {
     auth: rateLimit("auth"),
     memoryRead: rateLimit("memoryRead"),
+    liveRecall: rateLimit("liveRecall"),
     memoryWrite: rateLimit("memoryWrite"),
     memoryRecall: rateLimit("memoryRecall"),
     aiClientControl: rateLimit("aiClientControl"),

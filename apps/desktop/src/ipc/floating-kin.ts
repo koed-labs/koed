@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { personalProjectKinSchema } from "@koed-labs/shared/personal-desktop";
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
+import { LocalApiRateLimitError } from "../local-api-errors.js";
 import {
   conversationSummaryRequestSchema,
   floatingKinPreviewRequestSchema,
@@ -226,7 +227,7 @@ export const registerFloatingKinIpc = ({
   getWebContents: () => WebContents | null;
   url: string;
   runtime: FloatingKinRuntime;
-  readRecall?: (scope: string) => Promise<FloatingRecall>;
+  readRecall?: () => Promise<{ scope: string; data: FloatingRecall }>;
   mainWindowFocused: () => boolean;
   overlayVisible: () => boolean;
   presentation: () => KinPresentation;
@@ -371,7 +372,7 @@ export const registerFloatingKinIpc = ({
       : state.placement === "desktop" && overlayVisible();
   };
   // The isolated widget cannot read the editor's local item preferences.
-  // Only the trusted Desktop supplies these looks and the verified owner scope.
+  // Desktop supplies these looks. The authenticated feed supplies its own scope.
   const catalogSchema = z
     .object({
       scope: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -393,14 +394,15 @@ export const registerFloatingKinIpc = ({
         projects: Map<string, RecallProject>;
       }
     | undefined;
+  let recallSequence = 0;
+  const recallVisible = (revision: unknown) =>
+    visibleOn(overlayRequests, revision) && desktop?.isWindowHidden();
   let recallTargets:
     | { scope: string; revision: unknown; ids: Set<string> }
     | undefined;
   ipcMain.on(channels.setRecallCatalog, (event, value: unknown) => {
     if (!desktopTrusted(event)) return;
     const parsed = catalogSchema.safeParse(value);
-    if (!parsed.success || catalog?.scope !== parsed.data.scope)
-      recallTargets = undefined;
     catalog = parsed.success
       ? {
           sender: event.sender,
@@ -413,38 +415,47 @@ export const registerFloatingKinIpc = ({
   });
   ipcMain.handle(channels.liveRecall, (event, revision: unknown) => {
     assertTrusted(event);
-    const current = catalog;
+    if (!readRecall || !recallVisible(revision)) return null;
+    const sequence = ++recallSequence;
     const allowed = () =>
-      trusted(event) &&
-      catalog?.sender === desktop?.getWebContents() &&
-      catalog?.scope === current?.scope &&
-      visibleOn(overlayRequests, revision) &&
-      desktop?.isWindowHidden();
-    if (!current || !readRecall || !allowed()) return null;
-    return readRecall(current.scope).then((snapshot) => {
-      if (!allowed()) return null;
-      recallTargets = {
-        scope: current.scope,
-        revision,
-        ids: new Set(snapshot.tasks.map(({ id }) => id))
-      };
-      return {
-        ownerUserId: snapshot.ownerUserId,
-        tasks: snapshot.tasks.map(({ id, projectIds, outcome }) => {
-          // One widget can represent one Project. Keep the first accepted target
-          // stable throughout a multi-Project search.
-          const first = projectIds?.[0];
-          return first
-            ? {
-                id,
-                projectIds: [first],
-                outcome,
-                widgetProject: catalog?.projects.get(first) ?? { id: first }
-              }
-            : { id, projectIds: null, outcome };
-        })
-      };
-    });
+      trusted(event) && sequence === recallSequence && recallVisible(revision);
+    return readRecall()
+      .then(({ scope, data: snapshot }) => {
+        if (!allowed()) return null;
+        recallTargets = {
+          scope,
+          revision,
+          ids: new Set(snapshot.tasks.map(({ id }) => id))
+        };
+        const contents = desktop?.getWebContents();
+        const looks =
+          catalog?.scope === scope && (!contents || contents === catalog.sender)
+            ? catalog.projects
+            : undefined;
+        return {
+          ownerUserId: snapshot.ownerUserId,
+          tasks: snapshot.tasks.map(({ id, projectIds, outcome }) => {
+            // One widget can represent one Project. Keep the first accepted target
+            // stable throughout a multi-Project search.
+            const first = projectIds?.[0];
+            return first
+              ? {
+                  id,
+                  projectIds: [first],
+                  outcome,
+                  widgetProject: looks?.get(first) ?? { id: first }
+                }
+              : { id, projectIds: null, outcome };
+          })
+        };
+      })
+      .catch((cause: unknown) => {
+        if (!allowed()) return null;
+        recallTargets = undefined;
+        if (cause instanceof LocalApiRateLimitError)
+          return { retryAfterMs: cause.retryAfterSeconds * 1000 };
+        throw new Error("Live recall unavailable");
+      });
   });
   ipcMain.handle(channels.mainWindowFocused, (event) => {
     assertTrusted(event);
@@ -583,11 +594,8 @@ export const registerFloatingKinIpc = ({
     (event, revision: unknown, taskId: unknown) => {
       if (
         trusted(event) &&
-        visibleOn(overlayRequests, revision) &&
-        desktop?.isWindowHidden() &&
-        catalog?.sender === desktop.getWebContents() &&
+        recallVisible(revision) &&
         recallTargets?.revision === revision &&
-        recallTargets?.scope === catalog?.scope &&
         typeof taskId === "string" &&
         recallTargets?.ids.has(taskId)
       ) {
@@ -636,6 +644,8 @@ export const registerFloatingKinIpc = ({
   });
   return (surface = "overlay") => {
     if (surface !== "desktop") {
+      ++recallSequence;
+      recallTargets = undefined;
       overlayRequests.activity.cancel();
       overlayRequests.summaries.cancel();
       overlayRequests.preview.cancel();

@@ -428,6 +428,9 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
 const windowInactive = () =>
   typeof document.hasFocus === "function" && !document.hasFocus();
 
+const movesUnfocused = (actor: PixelkinActor) =>
+  actor.animateUnfocused || !!actor.reaction || !!actor.transition;
+
 function tick(now: number) {
   frame = 0;
   const inactive = windowInactive();
@@ -439,11 +442,7 @@ function tick(now: number) {
   previous = now;
   const visible = [...actors].filter((actor) => actor.visible);
   const canMove = (actor: PixelkinActor) =>
-    !actor.still &&
-    (!inactive ||
-      actor.animateUnfocused === true ||
-      !!actor.reaction ||
-      !!actor.transition);
+    !actor.still && (!inactive || movesUnfocused(actor));
   const moving = visible.filter(canMove);
   const turning = moving.some(({ spin }) => spin?.active);
   // Paint a still on wake, then redraw only actors allowed to move.
@@ -483,10 +482,7 @@ const onVisibility = () => {
 const onWindowBlur = () => {
   if (
     [...actors].some(
-      (actor) =>
-        actor.visible &&
-        (actor.animateUnfocused || actor.reaction) &&
-        !actor.still
+      (actor) => actor.visible && !actor.still && movesUnfocused(actor)
     )
   )
     return;
