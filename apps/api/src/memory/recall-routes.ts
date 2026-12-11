@@ -304,6 +304,7 @@ export const registerRecallRoutes = (
         sourceBefore: input.source_before?.toISOString(),
         exactHints: input.exact_hints,
         retrievalStage: input.retrieval_stage,
+        projectStageBudget: input.project_stage_budget,
         parentNodeIds: input.parent_node_ids,
         strictLimit: input.strict_limit,
         repositoryContext: input.repository_context,
@@ -322,6 +323,9 @@ export const registerRecallRoutes = (
 
       return {
         hits: result.results,
+        ...(result.projectStages
+          ? { projectStages: result.projectStages }
+          : {}),
         rawHitsCount: result.results.length,
         lcmHitsCount: result.results.length,
         retrieval: { ...result.metadata, ...indexProof },

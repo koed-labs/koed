@@ -762,6 +762,7 @@ interface ToolSearchRecord {
   searchPasses?: number;
   phase?: "first_pass" | "worker";
   durationMs?: number;
+  reusedScoreScan?: true;
   errorClass?: string;
 }
 
@@ -4713,6 +4714,15 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
     Math.max(1, Math.ceil(firstPassBudget / (1 + passCost)))
   );
   const scanQueries = queries.slice(0, scanCount);
+  const projectStageBudget =
+    options.retrievalScope === "personal" &&
+    options.searchDomain === "project" &&
+    !options.teamWorkspaceId &&
+    queries.length === 1 &&
+    options.limit <= 10 &&
+    options.recentDays === undefined
+      ? Math.min(6, firstPassBudget - 1)
+      : 0;
   const skippedQueries = queries.slice(scanCount).map((candidate) => ({
     ...candidate,
     reason: "search_budget" as const
@@ -4727,6 +4737,9 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
             ...common,
             retrieval_stage: "score_scan",
             max_search_passes: 1,
+            ...(projectStageBudget > 0
+              ? { project_stage_budget: projectStageBudget }
+              : {}),
             limit: options.limit
           })
         );
@@ -4735,6 +4748,10 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
         return {
           query,
           hits,
+          projectStages:
+            projectStageBudget > 0 && !retrievalFailure
+              ? recordFromUnknown(result.projectStages)
+              : undefined,
           retrieval: retrievalDiagnosticFromSearchResult(result),
           record: {
             query,
@@ -4876,17 +4893,30 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
           throw new Error(
             "Scoped leaf retrieval requires parent references from its scan"
           );
-        const result = await beforeDeadline(() =>
-          options.client.search({
-            query: task.query,
-            ...common,
-            retrieval_stage: task.stage,
-            strict_limit: true,
-            parent_node_ids: task.parentNodeIds,
-            max_search_passes: task.maxSearchPasses,
-            limit
-          })
+        const prepared = recordFromUnknown(
+          scans.find((scan) => scan.query === task.query)?.projectStages?.[
+            task.stage
+          ]
         );
+        const reused =
+          task.stage !== "scoped_leaf_search" &&
+          prepared.limit === limit &&
+          Array.isArray(prepared.hits) &&
+          recordFromUnknown(prepared.retrieval).semanticRetrievalComplete ===
+            true;
+        const result = reused
+          ? prepared
+          : await beforeDeadline(() =>
+              options.client.search({
+                query: task.query,
+                ...common,
+                retrieval_stage: task.stage,
+                strict_limit: true,
+                parent_node_ids: task.parentNodeIds,
+                max_search_passes: task.maxSearchPasses,
+                limit
+              })
+            );
         const hits = hitsFromSearch(result);
         const retrievalFailure = semanticRetrievalFailure(result);
         return {
@@ -4908,6 +4938,7 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
             hitCount: hits.length,
             searchPasses: searchPassesFromResult(result),
             phase: "first_pass" as const,
+            ...(reused ? { reusedScoreScan: true as const } : {}),
             durationMs: Date.now() - started
           },
           error: retrievalFailure
@@ -6084,6 +6115,7 @@ export const answerWithMemoryWorker = async (
                 limit: search.limit,
                 hitCount: search.hitCount,
                 phase: search.phase,
+                reusedScoreScan: search.reusedScoreScan,
                 durationMs: search.durationMs,
                 errorClass: search.errorClass
               })),
@@ -6285,6 +6317,7 @@ export const answerWithMemoryWorker = async (
                     limit: search.limit,
                     hitCount: search.hitCount,
                     phase: search.phase,
+                    reusedScoreScan: search.reusedScoreScan,
                     durationMs: search.durationMs,
                     errorClass: search.errorClass
                   })),

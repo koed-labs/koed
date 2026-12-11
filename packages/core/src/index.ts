@@ -414,6 +414,19 @@ export interface RetrievalMetadata {
   }>;
 }
 
+export interface MemorySearchResponse {
+  results: MemorySearchResult[];
+  metadata: RetrievalMetadata;
+  projectStages?: Record<
+    string,
+    {
+      limit: number;
+      hits: MemorySearchResult[];
+      retrieval: RetrievalMetadata;
+    }
+  >;
+}
+
 export interface MemoryEngine {
   remember(input: MemorySourceInput): Promise<{ memoryId: string }>;
   answer(
@@ -495,6 +508,7 @@ export interface SearchMemoryInput {
     | "curated_memory_search"
     | "fresh_pending_search"
     | "raw_fallback_search";
+  projectStageBudget?: number;
   parentNodeIds?: string[];
   strictLimit?: boolean;
   includeEventContext?: boolean;
@@ -685,14 +699,12 @@ export interface MemoryEngineRepository {
       sourceBefore?: string;
       exactHints?: string[];
       retrievalStage?: SearchMemoryInput["retrievalStage"];
+      projectStageBudget?: number;
       parentNodeIds?: string[];
       strictLimit?: boolean;
       includeEventContext?: boolean;
     }
-  ): Promise<{
-    results: MemorySearchResult[];
-    metadata: RetrievalMetadata;
-  }>;
+  ): Promise<MemorySearchResponse>;
   createLcmNodes(
     actor: RequesterContext,
     input: {
@@ -747,7 +759,7 @@ export const capturePersonalEvent = async (
 
 export const searchMemory = async (
   input: SearchMemoryInput & { repository: MemoryEngineRepository }
-): Promise<{ results: MemorySearchResult[]; metadata: RetrievalMetadata }> => {
+): Promise<MemorySearchResponse> => {
   const [repository, search] = withRepository(input);
   return repository.searchMemoryNodes(search.requesterContext, search);
 };

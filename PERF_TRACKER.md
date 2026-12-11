@@ -136,8 +136,32 @@ All six answers included citations and used one attempt. Each queued recall
 started within 20 ms. The earlier live Phase 1 runs after raw fallback
 cancellation took 47.5 s for Global and 41.9 s for Project.
 
-Project recall still runs a score scan and then searches the selected stages.
-A score scan counts candidates before Koed chooses what to search. In the
-slowest Project run, each step took about 10 s. Saving that repeated work
-requires a change to how the scan and searches share results. Such a change
-needs evidence and citation tests across more questions and scopes.
+In those runs, Project recall ran a score scan and then searched the selected
+stages. A score scan counts candidates before Koed chooses what to search. In
+the slowest Project run, each step took about 10 s.
+
+## Project score scan reuse experiment
+
+The Project score scan can now prepare results for the stages Koed will use.
+Koed can reuse those results for one query with a limit of ten or fewer.
+Other searches use their usual route. [Evidence handling](docs/durable-memory-answer.md#evidence-reference-lifetime).
+
+| Replayed first pass                                  |  Before |  After |  Time saved |
+| ---------------------------------------------------- | ------: | -----: | ----------: |
+| Stage 2 Project                                      | 16.69 s | 8.36 s |      8.33 s |
+| Phase 1 Project                                      | 16.26 s | 8.38 s |      7.88 s |
+| Stage 2 Project with a date filter and limit of five | 11.52 s | 6.27 s | About 5.3 s |
+
+The first two rows use the median of two runs in reversed order. The last row
+uses one pair. Each pair used the same database snapshot and query embedding.
+All five pairs matched in evidence order, citations, and search budget. Each
+pair went from four API calls to one and from eight candidate queries to five.
+
+| Live Project recall | First pass before | First pass with reuse | Time to answer before | Time to answer with reuse |
+| ------------------- | ----------------: | --------------------: | --------------------: | ------------------------: |
+| Stage 2             |    13.2 to 15.1 s |                 6.4 s |        33.0 to 33.2 s |                    24.7 s |
+| Phase 1             |            20.4 s |                 9.0 s |                41.7 s |                    29.0 s |
+
+Each live recall reused three stages and cited the same source as the earlier
+Project run. These are live samples of the time to answer. The fixed-snapshot
+replays measured the search gain directly.

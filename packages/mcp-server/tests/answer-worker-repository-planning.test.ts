@@ -12,7 +12,10 @@ const repositoryInput = (
 ): RepositorySearchInput => ({
   query: input.query as string,
   scope: "personal",
-  searchDomain: "global",
+  searchDomain:
+    (input.search_domain as RepositorySearchInput["searchDomain"]) ?? "global",
+  projectId: input.project_id as string | undefined,
+  projectStageBudget: input.project_stage_budget as number | undefined,
   repositoryContext: input.repository_context as
     | RepositoryIdentity
     | null
@@ -129,6 +132,115 @@ const repositoryFixture = (candidateCount = 3) => {
 };
 
 describe("Memory Answer repository pass planning", () => {
+  it.each([3, 22])(
+    "reuses authorized Project scan rows with %i candidates and preserves routed evidence",
+    async (candidateCount) => {
+      const { repository, plannedStages } = repositoryFixture(candidateCount);
+      const requests: Record<string, unknown>[] = [];
+      const firstPass = (reuse: boolean) =>
+        runScriptedMemoryAnswerFirstPass({
+          query: "release guidance",
+          retrievalScope: "personal",
+          searchDomain: "project",
+          projectId: "release",
+          limit: 10,
+          maxSearches: 6,
+          client: {
+            async search(input) {
+              requests.push(input);
+              const args = repositoryInput(input);
+              if (!reuse) delete args.projectStageBudget;
+              const response = await repository.searchMemoryNodes(actor, args);
+              return {
+                hits: response.results,
+                retrieval: response.metadata,
+                projectStages: response.projectStages
+              };
+            },
+            async expand() {
+              throw new Error("Unexpected expansion");
+            }
+          }
+        });
+
+      const original = await firstPass(false);
+      expect(requests.map((input) => input.retrieval_stage)).toEqual([
+        "score_scan",
+        "rollup_search",
+        "leaf_search"
+      ]);
+      const originalQueryCount = plannedStages.length;
+      requests.length = 0;
+      plannedStages.length = 0;
+      const reused = await firstPass(true);
+      expect(requests.map((input) => input.retrieval_stage)).toEqual([
+        "score_scan"
+      ]);
+      expect(plannedStages).toHaveLength(originalQueryCount - 2);
+      expect(reused.errors).toEqual([]);
+      expect(reused.evidence.length).toBeGreaterThan(0);
+      expect(reused.evidence).toEqual(original.evidence);
+      expect(reused.citations).toEqual(original.citations);
+      expect(reused.searches.map((search) => search.reusedScoreScan)).toEqual([
+        undefined,
+        true,
+        true
+      ]);
+      expect(reused.searches.map((search) => search.searchPasses)).toEqual(
+        original.searches.map((search) => search.searchPasses)
+      );
+    }
+  );
+
+  it.each([
+    { recentDays: 7, limit: 10, retrievalHints: undefined },
+    { recentDays: undefined, limit: 11, retrievalHints: undefined },
+    {
+      recentDays: undefined,
+      limit: 10,
+      retrievalHints: { semantic: ["shipping decision"] }
+    }
+  ])(
+    "keeps normal Project routing when the scan cannot be reused (%j)",
+    async (input) => {
+      const { repository } = repositoryFixture();
+      const requests: Record<string, unknown>[] = [];
+      const result = await runScriptedMemoryAnswerFirstPass({
+        ...input,
+        query: "release guidance",
+        retrievalScope: "personal",
+        searchDomain: "project",
+        projectId: "release",
+        maxSearches: 6,
+        client: {
+          async search(args) {
+            requests.push(args);
+            const response = await repository.searchMemoryNodes(actor, {
+              ...repositoryInput(args),
+              recentDays: args.recent_days as number | undefined
+            });
+            return {
+              hits: response.results,
+              retrieval: response.metadata,
+              projectStages: response.projectStages
+            };
+          },
+          async expand() {
+            throw new Error("Unexpected expansion");
+          }
+        }
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.evidence.length).toBeGreaterThan(0);
+      expect(
+        requests.some((args) => args.retrieval_stage === "leaf_search")
+      ).toBe(true);
+      expect(
+        requests.every((args) => args.project_stage_budget === undefined)
+      ).toBe(true);
+    }
+  );
+
   it.each([
     { context: repositoryContext, allowance: 2 as const },
     { context: null, allowance: 2 as const },
