@@ -409,30 +409,19 @@
     align-items: center;
     gap: 10px;
   }
-  .client-model-note {
-    grid-column: 2;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    text-wrap: pretty;
-    display: grid;
-    gap: 4px;
-    color: var(--muted-foreground);
+  .client-action {
+    inline-size: 6.25em;
+    padding-inline: 0.25em;
   }
   @container (width < 410px) {
     .client-row .row-copy,
-    .client-actions,
-    .client-model-note {
+    .client-actions {
       grid-column: 2 / -1;
     }
     .client-actions {
       flex-wrap: wrap;
+      justify-content: flex-end;
     }
-  }
-  .client-model-note > div {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
   }
   .client-icon svg {
     fill: currentColor;

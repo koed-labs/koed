@@ -71,13 +71,13 @@ state stay local and are not stored by the Koed backend.
 
 ## Configure Claude Code
 
-In Koed Desktop, open **Preferences → Agents** and choose **Set up Claude Code
-integration**. Desktop verifies the independently installed Claude Code
-executable, then configures the Koed-owned MCP and Hook entries after explicit
-confirmation. Profile setup succeeds while Claude Code is signed out and reports
-**Configured — sign in required**. The same screen reports capability health,
-provides an idempotent repair action, and explains how to copy `claude auth
-login` and refresh capabilities.
+In Koed Desktop, open **Settings → AI models**. Choose **Connect** next to
+Claude Code. Confirm to let Koed set up its MCP Server and Capture Hook.
+Koed can capture Claude Code Conversations while Claude Code is signed out.
+
+To use Claude Code for Memory Model tasks, open **Memory Model**. If Claude Code
+requires sign-in, copy `claude auth login` and run it in your terminal. Return
+to **Memory Model** and choose **Check Claude Code again**.
 
 From a contributor checkout after building the MCP Server, the equivalent Local
 Operator Script is:

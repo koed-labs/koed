@@ -147,7 +147,7 @@ const integrationConsentCases = [
     button: "Set up",
     title: "Set up the Codex integration?",
     description:
-      "Koed will add its marked Codex integration block and Supported Capture Hook. Unrelated settings, credentials, and other clients remain untouched.",
+      "Koed will add its settings and Supported Capture Hook to Codex.",
     confirmLabel: "Set up Codex"
   },
   {
@@ -156,7 +156,7 @@ const integrationConsentCases = [
     button: "Repair",
     title: "Repair the Codex integration?",
     description:
-      "Koed will replace only its marked Codex integration block and Supported Capture Hook. Unrelated settings and credentials remain untouched.",
+      "Koed will replace only its own Codex settings and Supported Capture Hook.",
     confirmLabel: "Repair Codex"
   },
   {
@@ -174,7 +174,7 @@ const integrationConsentCases = [
     button: "Set up",
     title: "Set up the Claude Code integration?",
     description:
-      "Koed will add its MCP Server and Supported Capture Hook to Claude Code settings. It preserves unrelated settings, hooks, and provider credentials.",
+      "Koed will add its MCP Server entry and Supported Capture Hook.",
     confirmLabel: "Set up Claude Code"
   },
   {
@@ -183,7 +183,7 @@ const integrationConsentCases = [
     button: "Repair",
     title: "Repair the Claude Code integration?",
     description:
-      "Koed will replace only its MCP Server and Supported Capture Hook entries in Claude Code. Unrelated settings, hooks, and provider credentials remain untouched.",
+      "Koed will repair its MCP Server entry and Supported Capture Hook.",
     confirmLabel: "Repair Claude Code"
   },
   {
@@ -200,8 +200,7 @@ const integrationConsentCases = [
     clientLabel: "Pi",
     button: "Set up",
     title: "Set up the Pi integration?",
-    description:
-      "Koed will register its local package in your active global Pi profile. It preserves unrelated Pi settings, packages, and provider credentials.",
+    description: "Koed will add its package to your active global Pi profile.",
     confirmLabel: "Set up Pi"
   },
   {
@@ -210,7 +209,7 @@ const integrationConsentCases = [
     button: "Repair",
     title: "Repair the Pi integration?",
     description:
-      "Koed will replace only its package in the active Pi profile. Unrelated packages, settings, and provider credentials remain untouched.",
+      "Koed will replace only its package in your active global Pi profile.",
     confirmLabel: "Repair Pi"
   },
   {
@@ -1456,7 +1455,7 @@ describe("PreferencesView", () => {
     await clickClientCardButton(container, "Claude Code", "Set up");
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog?.textContent).toContain(
-      "add its MCP Server and Supported Capture Hook"
+      "add its MCP Server entry and Supported Capture Hook"
     );
     expect(invoke).toHaveBeenCalledTimes(2);
 
@@ -1504,7 +1503,7 @@ describe("PreferencesView", () => {
     await clickClientCardButton(container, "Pi", "Set up");
     const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog?.textContent).toContain(
-      "register its local package in your active global Pi profile"
+      "add its package to your active global Pi profile"
     );
     expect(invoke).toHaveBeenCalledTimes(2);
 
