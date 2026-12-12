@@ -308,3 +308,29 @@ Every pair matched evidence, citations and search budget charges. The timing
 covers the first pass, including database and evidence preparation work.
 The saved HTTP or embedding inference time and the effect on live Memory
 Answer latency still need measuring.
+
+## Global raw repository provenance experiment
+
+The earlier single-pool replay did less work and changed some scores and
+observed references. This experiment kept both pools. Before ranking, a
+prototype query checked current-repository eligibility over the same source
+references with a boolean aggregate. It built the full repository and branch
+metadata only for selected candidates.
+
+The fixture used PostgreSQL 17 with pgvector and JIT disabled, a fixed
+query embedding, and 128 Memory Events with one Memory Node link each
+across two Git Anchors. An unfiltered replay at limit 20 ran 12 measured
+pairs in alternating order after two warm-up pairs. Evidence, ranking,
+scores, primary citations and observed references matched on all pairs
+and in one comparison with a fixed date filter.
+
+| Global raw with both pools                                | Median  | Slowest of 12 |
+| --------------------------------------------------------- | ------- | ------------- |
+| Resolve full provenance before ranking                    | 92.2 ms | 114.8 ms      |
+| Check eligibility first, resolve provenance after ranking | 91.8 ms | 103.4 ms      |
+
+The median difference was 0.4 ms. This fixture had two simple repository
+assignments and does not represent the earlier slow trace. Retest on a
+larger snapshot that includes overrides, conflicting observations and
+multiple links per source. The production query stays as it was for this
+experiment.
