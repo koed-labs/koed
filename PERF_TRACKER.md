@@ -381,3 +381,26 @@ link rows can consume candidate slots, so resolving links after ranking
 would need tests at the result boundary as well as tests of tie order and
 citations. A second run verified that the new field appears only when
 the original query is rerun. The production retry query was kept.
+
+## Keep the interactive embedding slot for a one-chunk input
+
+A short interactive query used to release the scheduler after tokenization
+and request a second slot for inference. A queued background batch could
+start between those steps. The Embedding Service now keeps the slot for
+inference when an interactive request has one input and produces one chunk.
+Multi-chunk and background requests still release the slot between batches.
+
+A controlled model used three background batches, a gate on the first
+batch, 25 ms waits for the remaining batches and a 5 ms query inference.
+Each variant measured 20 runs after four warm-ups. Interactive time starts
+when the current background batch is released with the query waiting.
+
+| Embedding schedule                        | Interactive median | Interactive p95 | Background median |
+| ----------------------------------------- | ------------------ | --------------- | ----------------- |
+| Separate tokenization and inference slots | 31.1 ms            | 32.7 ms         | 58.4 ms           |
+| One slot for the short query              | 5.4 ms             | 5.8 ms          | 58.1 ms           |
+
+In every changed run, inference followed tokenization without a background
+batch in between. Both requests returned the same vectors and token counts.
+The wait durations were simulated. Live inference, mixed request sizes and
+LCM Summary load still need measuring to estimate production impact.

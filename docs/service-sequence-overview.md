@@ -1738,6 +1738,8 @@ grant-based visibility model.
    concurrent scan and routed search path. The first pass gathers initial
    semantic evidence without an additional LLM planning call. Interactive
    query and Note embeddings take priority over background capture embedding.
+   A single interactive input that fits in one chunk keeps its scheduler slot
+   through tokenization and model inference.
    Background embedding uses bounded requests so it releases the model between
    segments. Team recall first receives a server-issued, signed run boundary
    containing the exact admitted Share Grant set and authority-row versions.

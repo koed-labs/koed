@@ -9,6 +9,7 @@ import type { EmbeddingLogger } from "./logging.js";
 import { errorType, event } from "./logging.js";
 import {
   EmbeddingPriorityScheduler,
+  INTERACTIVE_PRIORITY,
   normalizeEmbeddingPriority
 } from "./priority-scheduler.js";
 import type { EmbeddedChunk, EmbedResponse } from "./schemas.js";
@@ -234,16 +235,35 @@ export class EmbeddingRuntime {
   ): Promise<EmbedResponse> {
     await this.requireEmbeddingServer();
     const priority = normalizeEmbeddingPriority(requestedPriority);
+    const singleInteractiveInput =
+      priority === INTERACTIVE_PRIORITY && texts.length === 1;
     const chunks: ChunkCandidate[] = [];
+    let embedded:
+      | Awaited<ReturnType<LlamaEmbeddingClient["embed"]>>
+      | undefined;
     for (const [inputIndex, text] of texts.entries()) {
-      chunks.push(
-        ...(await this.scheduledTextChunks(text, inputIndex, priority))
+      const input = await this.scheduledSlot(
+        singleInteractiveInput ? "interactive query" : "tokenization",
+        priority,
+        async () => {
+          const chunks = await this.splitTextByEmbeddingTokens(
+            text,
+            inputIndex
+          );
+          return {
+            chunks,
+            embedded:
+              singleInteractiveInput && chunks.length === 1
+                ? await this.embedGroup(chunks)
+                : undefined
+          };
+        }
       );
+      chunks.push(...input.chunks);
+      embedded = input.embedded;
     }
-    const { vectors, measuredTokens } = await this.scheduledEmbeddings(
-      chunks,
-      priority
-    );
+    const { vectors, measuredTokens } =
+      embedded ?? (await this.scheduledEmbeddings(chunks, priority));
     const dimensions = vectors[0]?.length ?? 0;
     if (dimensions !== this.config.expectedDimensions) {
       throw new Error(
@@ -267,29 +287,31 @@ export class EmbeddingRuntime {
     };
   }
 
-  private async scheduledTextChunks(
-    text: string,
-    inputIndex: number,
-    priority: string
-  ): Promise<ChunkCandidate[]> {
-    this.logger.debug("embedding scheduler waiting for tokenization", {
+  private async scheduledSlot<T>(
+    phase: "interactive query" | "tokenization" | "model",
+    priority: string,
+    run: () => Promise<T>
+  ): Promise<T> {
+    this.logger.debug(`embedding scheduler waiting for ${phase} slot`, {
       event: event("embedding.scheduler.waiting"),
       priority,
       queue: this.scheduler.snapshot()
     });
     return this.scheduler.slot(priority, async () => {
-      this.logger.debug("embedding scheduler acquired tokenization slot", {
+      this.logger.debug(`embedding scheduler acquired ${phase} slot`, {
         event: event("embedding.scheduler.acquired"),
         priority,
         queue: this.scheduler.snapshot()
       });
-      const chunks = await this.splitTextByEmbeddingTokens(text, inputIndex);
-      this.logger.debug("embedding scheduler released tokenization slot", {
-        event: event("embedding.scheduler.released"),
-        priority,
-        queue: this.scheduler.snapshot()
-      });
-      return chunks;
+      try {
+        return await run();
+      } finally {
+        this.logger.debug(`embedding scheduler released ${phase} slot`, {
+          event: event("embedding.scheduler.released"),
+          priority,
+          queue: this.scheduler.snapshot()
+        });
+      }
     });
   }
 
@@ -347,29 +369,14 @@ export class EmbeddingRuntime {
     let measuredTokenTotal = 0;
     let measuredTokenCount = 0;
     for (const group of this.embeddingGroups(chunks)) {
-      this.logger.debug("embedding scheduler waiting for model slot", {
-        event: event("embedding.scheduler.waiting"),
-        priority,
-        queue: this.scheduler.snapshot()
-      });
-      await this.scheduler.slot(priority, async () => {
-        this.logger.debug("embedding scheduler acquired model slot", {
-          event: event("embedding.scheduler.acquired"),
-          priority,
-          queue: this.scheduler.snapshot()
-        });
-        const result = await this.embedGroup(group);
-        vectors.push(...result.vectors);
-        if (result.measuredTokens !== null) {
-          measuredTokenTotal += result.measuredTokens;
-          measuredTokenCount += 1;
-        }
-        this.logger.debug("embedding scheduler released model slot", {
-          event: event("embedding.scheduler.released"),
-          priority,
-          queue: this.scheduler.snapshot()
-        });
-      });
+      const result = await this.scheduledSlot("model", priority, () =>
+        this.embedGroup(group)
+      );
+      vectors.push(...result.vectors);
+      if (result.measuredTokens !== null) {
+        measuredTokenTotal += result.measuredTokens;
+        measuredTokenCount += 1;
+      }
     }
     return {
       vectors,
