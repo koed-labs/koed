@@ -421,3 +421,25 @@ measurements. Re-run the paired comparison in an environment with a working
 Codex connection, holding the evidence and tool responses fixed. Measure
 session start, time to first final text, follow-up calls and validation retries.
 The result does not support changing the reasoning setting or prompt.
+
+## Reuse evidence token counts during prompt trimming
+
+Each trimming pass can tokenize the same evidence in its full and compact
+representations. A bounded cache now starts when trimming begins and lasts
+for that prompt build. It reuses counts only for identical serialized text
+under the same model. The worker still counts each resulting full prompt.
+
+The production answer worker received ten synthetic summaries with a stubbed
+database and AI Client. Each variant ran 12 measured invocations after four
+warm-ups. Two repetitions measured time from worker entry to prompt
+submission. The regular case used a 48,000-token ceiling and did not trim.
+The 12,000-token ceiling forced trimming.
+
+| Scenario        | Baseline medians | Changed medians | Baseline p95s | Changed p95s |
+| --------------- | ---------------- | --------------- | ------------- | ------------ |
+| No trimming     | 96–102 ms        | 94–105 ms       | 105–114 ms    | 100–117 ms   |
+| Forced trimming | 352–369 ms       | 225–236 ms      | 403–427 ms    | 277–284 ms   |
+
+The prompt bytes, final token count and citations matched within each
+scenario. The savings apply to local prompt preparation. No connected AI
+Client or database latency was included.

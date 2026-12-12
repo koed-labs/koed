@@ -138,11 +138,14 @@ const repositoryFixture = (
 describe("Memory Answer repository pass planning", () => {
   it("starts scoped leaves while a score scan is still collecting raw counts", async () => {
     vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
-    const raw = Promise.withResolvers<void>();
+    let releaseRaw!: () => void;
+    const raw = new Promise<void>((resolve) => {
+      releaseRaw = resolve;
+    });
     const { repository, plannedStages } = repositoryFixture(
       3,
       async (stage) => {
-        if (stage === "raw_fallback_search") await raw.promise;
+        if (stage === "raw_fallback_search") await raw;
       }
     );
     const scan = repository.searchMemoryNodes(actor, {
@@ -160,7 +163,7 @@ describe("Memory Answer repository pass planning", () => {
         )
       );
     } finally {
-      raw.resolve();
+      releaseRaw();
       await scan;
     }
   });

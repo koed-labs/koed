@@ -2063,11 +2063,14 @@ const workerEvidenceView = (item: unknown): Record<string, unknown> => {
 
 const evidenceTokenCost = (
   item: unknown,
-  config: MemoryAnswerWorkerConfig
-): number =>
-  countTokensForModel(JSON.stringify(workerEvidenceView(item)), {
-    model: config.model
-  }).tokens;
+  config: MemoryAnswerWorkerConfig,
+  countTokens?: (text: string) => number
+): number => {
+  const text = JSON.stringify(workerEvidenceView(item));
+  return countTokens
+    ? countTokens(text)
+    : countTokensForModel(text, { model: config.model }).tokens;
+};
 
 const expansionSourceSelectorSchema = z
   .object({
@@ -2209,7 +2212,11 @@ const boundRequestedEvidence = (
 const boundEvidence = (
   evidence: unknown[],
   config: MemoryAnswerWorkerConfig,
-  options: { allowEmpty?: boolean; workerView?: boolean } = {}
+  options: {
+    allowEmpty?: boolean;
+    workerView?: boolean;
+    countWorkerTokens?: (text: string) => number;
+  } = {}
 ): {
   evidence: unknown[];
   tokenEstimate: number;
@@ -2289,7 +2296,7 @@ const boundEvidence = (
           ? { summaryText, lexicalAnchors, supportingContext }
           : safeCandidate;
       const tokens = options.workerView
-        ? evidenceTokenCost(safeCandidate, config)
+        ? evidenceTokenCost(safeCandidate, config, options.countWorkerTokens)
         : countTokensForModel(JSON.stringify(budgetContent), {
             model: config.model
           }).tokens;
@@ -2414,7 +2421,9 @@ const mergeObservedEvidence = (existing: unknown[], items: unknown[]) => {
 const indexedEvidenceObservation = (
   evidence: unknown[],
   items: unknown[],
-  config: MemoryAnswerWorkerConfig
+  config: MemoryAnswerWorkerConfig,
+  countTokens = (text: string) =>
+    countTokensForModel(text, { model: config.model }).tokens
 ) => {
   const indexes = new Map(
     evidence.map((candidate, index) => [observedEvidenceKey(candidate), index])
@@ -2423,9 +2432,7 @@ const indexedEvidenceObservation = (
     evidence_index: indexes.get(observedEvidenceKey(item)) ?? -1,
     ...(isCompleteEvidence(item)
       ? {
-          finalEvidenceTokens: countTokensForModel(JSON.stringify(item), {
-            model: config.model
-          }).tokens
+          finalEvidenceTokens: countTokens(JSON.stringify(item))
         }
       : {}),
     item: workerEvidenceView(item)
@@ -3528,11 +3535,26 @@ const buildDynamicMemoryAnswerPrompt = (
     .filter(Boolean)
     .join("\n");
 
+  // Each trimming pass can render the same evidence in both its full and
+  // compact forms. Cache counts by exact text for this prompt build only.
+  let evidenceTokenCounts: Map<string, number> | undefined;
+  const countEvidenceTokens = (text: string): number => {
+    const cached = evidenceTokenCounts?.get(text);
+    if (cached !== undefined) return cached;
+    const tokens = countTokensForModel(text, { model: config.model }).tokens;
+    if (
+      evidenceTokenCounts &&
+      evidenceTokenCounts.size < config.maxEvidenceItems * 2
+    )
+      evidenceTokenCounts.set(text, tokens);
+    return tokens;
+  };
   const render = (compactRetry = false): string => {
     const observations = indexedEvidenceObservation(
       mergeObservedEvidence(state.observedEvidence, state.evidence),
       state.evidence,
-      config
+      config,
+      countEvidenceTokens
     );
     const admission = toolStateSummary(state, config, true);
     const firstPassContext = recordFromUnknown(
@@ -3643,13 +3665,21 @@ const buildDynamicMemoryAnswerPrompt = (
     promptTokenEstimate.tokens > promptTokenLimit &&
     state.evidence.length > 0
   ) {
+    evidenceTokenCounts ??= new Map();
     markBudgetExhausted(state.ledger, "prompt_tokens");
     const groups = rankedEvidenceGroups(state.evidence);
     const group = groups.at(-1)!;
-    retainAdmissionOmissions(
-      state,
-      omittedEvidence(group.items, "prompt_tokens", config)
+    const omitted = omittedEvidence(
+      group.items,
+      "prompt_tokens",
+      config,
+      group.items.reduce<number>(
+        (total, item) =>
+          total + evidenceTokenCost(item, config, countEvidenceTokens),
+        0
+      )
     );
+    retainAdmissionOmissions(state, omitted);
     trimmedWindowsOnly &&=
       group.windowId !== undefined || group.items.every(isCompleteEvidence);
     trimmedWindow ||=
@@ -3673,12 +3703,13 @@ const buildDynamicMemoryAnswerPrompt = (
     }
     const bounded = boundEvidence(state.evidence, config, {
       allowEmpty: true,
-      workerView: true
+      workerView: true,
+      countWorkerTokens: countEvidenceTokens
     });
     state.evidence = bounded.evidence;
     retainAdmissionOmissions(state, [
       ...(state.admissionOmissions ?? []),
-      ...omittedEvidence(group.items, "prompt_tokens", config)
+      ...omitted
     ]);
     state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
     prompt = render();
@@ -3698,7 +3729,8 @@ const buildDynamicMemoryAnswerPrompt = (
       );
       const bounded = boundEvidence(groupEvidence, config, {
         allowEmpty: true,
-        workerView: true
+        workerView: true,
+        countWorkerTokens: countEvidenceTokens
       });
       if (bounded.evidence.length !== groupEvidence.length) continue;
       state.evidence = bounded.evidence;
