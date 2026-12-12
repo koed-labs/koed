@@ -577,32 +577,66 @@ describe("memory answer worker", () => {
     {
       route: "targeted expansion",
       maxPromptTokens: 9_000,
-      expectedLimit: null
+      expectedLimit: null,
+      empty: false
     },
-    { route: "one search result", maxPromptTokens: 9_000, expectedLimit: 1 },
-    { route: "full search", maxPromptTokens: 24_000, expectedLimit: 10 }
+    {
+      route: "one search result",
+      maxPromptTokens: 9_000,
+      expectedLimit: 1,
+      empty: false
+    },
+    {
+      route: "a reduced search with no matches",
+      maxPromptTokens: 9_000,
+      expectedLimit: 1,
+      empty: true
+    },
+    {
+      route: "full search",
+      maxPromptTokens: 24_000,
+      expectedLimit: 10,
+      empty: false
+    }
   ])(
     "routes a Project follow-up through $route",
-    async ({ maxPromptTokens, expectedLimit }) => {
+    async ({ maxPromptTokens, expectedLimit, empty }) => {
       const knownSource = {
         source_type: "memory_event",
         source_id: "known-source",
         source_chunk_index: 0
       };
       const supportingText = "The working patch was approved for Stage 2.";
-      const search = vi.fn<MemoryAnswerRetrievalClient["search"]>(async () => ({
-        hits: [
-          {
-            sourceType: "memory_event",
-            sourceId: "searched-source",
-            sourceChunkIndex: 0,
-            visibility: "personal",
-            fullCanonicalEvent: true,
-            summaryText: supportingText,
-            citation: { sourceId: "searched-source", visibility: "personal" }
+      const search = vi.fn<MemoryAnswerRetrievalClient["search"]>(
+        async (input) => {
+          if (empty) {
+            if (input.strict_limit === true)
+              throw Object.assign(
+                new Error("limit_exceeds_available_candidates"),
+                {
+                  status: 400
+                }
+              );
+            return { hits: [] };
           }
-        ]
-      }));
+          return {
+            hits: [
+              {
+                sourceType: "memory_event",
+                sourceId: "searched-source",
+                sourceChunkIndex: 0,
+                visibility: "personal",
+                fullCanonicalEvent: true,
+                summaryText: supportingText,
+                citation: {
+                  sourceId: "searched-source",
+                  visibility: "personal"
+                }
+              }
+            ]
+          };
+        }
+      );
       const expand = vi.fn<MemoryAnswerRetrievalClient["expand"]>(
         async (nodeId) => ({
           expanded: {
@@ -660,6 +694,21 @@ describe("memory answer worker", () => {
             expect(result.text).not.toContain("Unrelated text");
           }
           expect(result.success).toBe(true);
+          if (empty) {
+            expect(JSON.parse(result.text)).toMatchObject({
+              kind: "search_result",
+              hits: []
+            });
+            return {
+              model,
+              text: JSON.stringify(
+                answerObject(
+                  "There is no matching approval evidence.",
+                  "not_found"
+                )
+              )
+            };
+          }
           expect(result.text).toContain(supportingText);
           const observation = JSON.parse(result.text) as {
             hits?: { evidence_index: number }[];
@@ -720,7 +769,7 @@ describe("memory answer worker", () => {
               provider: "antigravity",
               aiClientInstanceId: "antigravity.default",
               model,
-              maxAttempts: 1,
+              maxAttempts: 2,
               maxEvidenceItems: 1,
               maxPromptTokens
             },
@@ -731,6 +780,7 @@ describe("memory answer worker", () => {
           response.localMemoryWorker.usedFallback,
           response.localMemoryWorker.errorMessage
         ).toBe(false);
+        expect(run).toHaveBeenCalledOnce();
         if (expectedLimit === null) {
           expect(search).not.toHaveBeenCalled();
           expect(expand).toHaveBeenCalledExactlyOnceWith(
@@ -745,18 +795,25 @@ describe("memory answer worker", () => {
             expect.objectContaining({
               search_domain: "project",
               project_id: "koed",
-              limit: expectedLimit,
-              ...(expectedLimit === 1 ? { strict_limit: true } : {})
+              limit: expectedLimit
             })
           );
+          expect(search.mock.calls[0]![0]).not.toHaveProperty("strict_limit");
           expect(expand).not.toHaveBeenCalled();
         }
-        expect(response.citations).toEqual([
-          expect.objectContaining({
-            sourceId:
-              expectedLimit === null ? "known-source" : "searched-source"
-          })
-        ]);
+        expect(response.citations).toEqual(
+          empty
+            ? []
+            : [
+                expect.objectContaining({
+                  sourceId:
+                    expectedLimit === null ? "known-source" : "searched-source"
+                })
+              ]
+        );
+        expect(response.localMemoryWorker.memoryStatus).toBe(
+          empty ? "not_found" : "found"
+        );
       } finally {
         run.mockRestore();
       }

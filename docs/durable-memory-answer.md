@@ -78,7 +78,8 @@ whether the answer selected partial evidence.
 Before a worker follow-up, Koed estimates the delivery cost of the tool response
 and uses retrieved evidence groups to estimate the cost of a complete source.
 When a broad search looks too large, Koed offers known source selectors for
-targeted expansion or reduces the search to one result. A search can be deferred
+targeted expansion or reduces the search to at most one result. A reduced
+search can return an empty result successfully. A search can be deferred
 when the response itself would consume the remaining prompt budget. Expansion
 still authorizes the requested node and its sources within the accepted scope.
 

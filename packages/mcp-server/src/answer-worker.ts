@@ -3226,7 +3226,6 @@ const createMemoryAnswerDynamicToolHandler = (
                 candidateExactHints(state.retrievalHints, true))
               : undefined,
             retrieval_stage: stage,
-            ...(limit < requestedLimit ? { strict_limit: true } : {}),
             parent_node_ids: stringArrayArg(args, "parent_node_ids"),
             limit
           })
