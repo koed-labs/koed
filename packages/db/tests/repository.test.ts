@@ -19650,6 +19650,48 @@ describeDb("memory repository visibility", () => {
     ).toBe(false);
   });
 
+  it("finds standalone Memory Events in Global raw recall without eligible sessions", async () => {
+    const owner = await repo.createUser({
+      email: `standalone-raw-owner-${randomUUID()}@example.com`
+    });
+    const other = await repo.createUser({
+      email: `standalone-raw-other-${randomUUID()}@example.com`
+    });
+    const createEvent = (userId: string, content: string) =>
+      repo.createMemoryEvent(
+        { userId },
+        {
+          projectId: "standalone-raw-fixture",
+          actor: "user",
+          eventType: "captured",
+          rawEventType: "user_prompt",
+          visibility: "personal",
+          content
+        }
+      );
+    const event = await createEvent(owner.id, "The launch requires an audit.");
+    await createEvent(other.id, "Another User's launch evidence.");
+    await embedPendingSources();
+    mockEmbeddingQuery();
+
+    const result = await repo.searchMemoryNodes(
+      { userId: owner.id },
+      {
+        query: "launch audit",
+        scope: "personal",
+        searchDomain: "global",
+        maxSearchPasses: 1,
+        retrievalStage: "raw_fallback_search",
+        limit: 10
+      }
+    );
+
+    expect(result.metadata.semanticRetrievalComplete).toBe(true);
+    expect(result.results.map(({ citation }) => citation.sourceId)).toEqual([
+      event.id
+    ]);
+  });
+
   it("excludes personal-deleted memory events from Personal Memory recall", async () => {
     const alice = await repo.createUser({
       email: `alice-personal-deleted-recall-${randomUUID()}@example.com`

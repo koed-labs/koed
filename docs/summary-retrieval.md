@@ -34,9 +34,11 @@ source eligibility and repository assignments again.
 For Global leaf search, PostgreSQL checks approval activity against each
 referenced Memory Event when resolving repository provenance. Global raw
 fallback resolves provenance after selecting candidates when there is no
-current-repository pool. That path and Project raw fallback look up Memory
-Event and message links separately. Project raw fallback also checks which
-Captured Sessions belong to the selected scope once per query.
+current-repository pool. It can return eligible standalone Memory Events
+even when there are no eligible Captured Sessions. Global and Project raw
+fallback look up Memory Event and message links separately on these optimized
+paths. Project raw fallback checks which Captured Sessions belong to the
+selected scope once per query.
 When a selected raw source links to several Memory Nodes, Recall uses the
 original candidate query to keep the existing primary citation. The raw
 stage reports the second query's elapsed time as `candidateRetryDurationMs`.

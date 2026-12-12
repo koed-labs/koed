@@ -12071,10 +12071,16 @@ export const createMemorySourceRepository = (
                   : "";
                 const selectedSourceSession = (
                   alias: "ev_session" | "msg_session"
-                ) =>
-                  optimizeRawFallback
-                    ? `coalesce(${alias}.id in (select id from selected_raw_sessions), ${searchDomain === "global" ? `${alias}.id is null` : "false"})`
-                    : personalSourceSelectionSql(alias, "$14");
+                ) => {
+                  if (!optimizeRawFallback)
+                    return personalSourceSelectionSql(alias, "$14");
+                  const selected = `${alias}.id in (select id from selected_raw_sessions)`;
+                  // NULL IN an empty set is false. Global recall admits
+                  // standalone sources even when there are no eligible sessions.
+                  return searchDomain === "global"
+                    ? `(${alias}.id is null or ${selected})`
+                    : `coalesce(${selected}, false)`;
+                };
                 const eligibleEvents = deferRepositoryContext
                   ? `eligible_raw_events as materialized (
                       select ev.id from memory_events ev
