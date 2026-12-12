@@ -404,3 +404,20 @@ In every changed run, inference followed tokenization without a background
 batch in between. Both requests returned the same vectors and token counts.
 The wait durations were simulated. Live inference, mixed request sizes and
 LCM Summary load still need measuring to estimate production impact.
+
+## Codex reasoning-effort replay in Cloud
+
+The planned comparison used a fixed synthetic Evidence Bundle, GPT-6 Luna,
+and alternating Medium and Low settings. The Medium baseline ran first
+through the real Memory Answer worker. It timed out before producing a cited
+answer in both the default sandbox and the approved network-enabled run.
+A minimal request through the Codex CLI confirmed that this Cloud environment
+returned HTTP 403 Domain forbidden for the Codex model and Responses endpoints
+on `chatgpt.com`.
+
+No Low versus Medium latency or citation comparison was possible. These
+timeouts are connectivity failures and are excluded from answer latency
+measurements. Re-run the paired comparison in an environment with a working
+Codex connection, holding the evidence and tool responses fixed. Measure
+session start, time to first final text, follow-up calls and validation retries.
+The result does not support changing the reasoning setting or prompt.
