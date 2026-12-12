@@ -132,14 +132,25 @@ const repositoryFixture = (candidateCount = 3) => {
 };
 
 describe("Memory Answer repository pass planning", () => {
-  it.each([3, 22])(
-    "reuses authorized Project scan rows with %i candidates and preserves routed evidence",
-    async (candidateCount) => {
+  it.each([
+    { candidateCount: 3, semantic: [], scans: 1, routed: 2 },
+    { candidateCount: 22, semantic: [], scans: 1, routed: 2 },
+    { candidateCount: 3, semantic: ["shipping decision"], scans: 2, routed: 3 },
+    {
+      candidateCount: 22,
+      semantic: ["shipping decision", "launch criteria"],
+      scans: 3,
+      routed: 2
+    }
+  ])(
+    "preserves routed evidence with $candidateCount candidates and $scans scans",
+    async ({ candidateCount, semantic, scans, routed }) => {
       const { repository, plannedStages } = repositoryFixture(candidateCount);
       const requests: Record<string, unknown>[] = [];
       const firstPass = (reuse: boolean) =>
         runScriptedMemoryAnswerFirstPass({
           query: "release guidance",
+          retrievalHints: { semantic },
           retrievalScope: "personal",
           searchDomain: "project",
           projectId: "release",
@@ -164,28 +175,25 @@ describe("Memory Answer repository pass planning", () => {
         });
 
       const original = await firstPass(false);
-      expect(requests.map((input) => input.retrieval_stage)).toEqual([
-        "score_scan",
-        "rollup_search",
-        "leaf_search"
-      ]);
+      expect(
+        requests.filter((input) => input.retrieval_stage === "score_scan")
+      ).toHaveLength(scans);
+      expect(requests).toHaveLength(scans + routed);
       const originalQueryCount = plannedStages.length;
       requests.length = 0;
       plannedStages.length = 0;
       const reused = await firstPass(true);
-      expect(requests.map((input) => input.retrieval_stage)).toEqual([
-        "score_scan"
-      ]);
-      expect(plannedStages).toHaveLength(originalQueryCount - 2);
+      expect(requests.map((input) => input.retrieval_stage)).toEqual(
+        Array(scans).fill("score_scan")
+      );
+      expect(plannedStages).toHaveLength(originalQueryCount - routed);
       expect(reused.errors).toEqual([]);
       expect(reused.evidence.length).toBeGreaterThan(0);
       expect(reused.evidence).toEqual(original.evidence);
       expect(reused.citations).toEqual(original.citations);
-      expect(reused.searches.map((search) => search.reusedScoreScan)).toEqual([
-        undefined,
-        true,
-        true
-      ]);
+      expect(
+        reused.searches.filter((search) => search.reusedScoreScan)
+      ).toHaveLength(routed);
       expect(reused.searches.map((search) => search.searchPasses)).toEqual(
         original.searches.map((search) => search.searchPasses)
       );
@@ -194,12 +202,7 @@ describe("Memory Answer repository pass planning", () => {
 
   it.each([
     { recentDays: 7, limit: 10, retrievalHints: undefined },
-    { recentDays: undefined, limit: 11, retrievalHints: undefined },
-    {
-      recentDays: undefined,
-      limit: 10,
-      retrievalHints: { semantic: ["shipping decision"] }
-    }
+    { recentDays: undefined, limit: 11, retrievalHints: undefined }
   ])(
     "keeps normal Project routing when the scan cannot be reused (%j)",
     async (input) => {

@@ -4718,10 +4718,9 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
     options.retrievalScope === "personal" &&
     options.searchDomain === "project" &&
     !options.teamWorkspaceId &&
-    queries.length === 1 &&
     options.limit <= 10 &&
     options.recentDays === undefined
-      ? Math.min(6, firstPassBudget - 1)
+      ? Math.min(6, firstPassBudget - scanCount)
       : 0;
   const skippedQueries = queries.slice(scanCount).map((candidate) => ({
     ...candidate,

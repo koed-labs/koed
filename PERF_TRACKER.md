@@ -283,3 +283,28 @@ points to the cost of selecting current-repository candidates during raw
 retrieval. A production optimization would need to preserve that pool's
 eligibility, ranking, and observed references. The prompt and search policy
 used by the app stayed unchanged during the investigation.
+
+## Prepared Project stages for hinted requests
+
+A distinct retrieval hint previously disabled prepared Project stages for
+the whole first pass. Now each eligible scan can prepare results for its own
+query. It uses the remaining first-pass budget after charging all scans.
+Stage routing, authorization and the follow-up reserve stay the same.
+
+The Cloud replay used PostgreSQL 17 with pgvector and JIT disabled, one
+synthetic named Project with 64 Memory Events and 64 linked LCM Leaves, and
+fixed vectors in place of the Embedding Service. The production first-pass
+planner called the repository in process. The baseline dropped the
+prepared-stage budget before each scan, matching the earlier hinted route.
+Each row covers 12 measured pairs after two warm-up pairs, with order
+alternated. The p95 is the maximum in this sample.
+
+| Semantic hints | Search calls before → after | Candidate SQL before → after | Embedding requests before → after | Median before → after | p95 before → after |
+| -------------- | --------------------------- | ---------------------------- | --------------------------------- | --------------------- | ------------------ |
+| 1              | 5 → 2                       | 13 → 10                      | 5 → 2                             | 1,360 → 1,003 ms      | 2,494 → 1,984 ms   |
+| 2              | 5 → 3                       | 17 → 15                      | 5 → 3                             | 1,254 → 953 ms        | 1,711 → 1,185 ms   |
+
+Every pair matched evidence, citations and search budget charges. The timing
+covers the first pass, including database and evidence preparation work.
+The saved HTTP or embedding inference time and the effect on live Memory
+Answer latency still need measuring.

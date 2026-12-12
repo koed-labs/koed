@@ -82,13 +82,14 @@ targeted expansion or reduces the search to one result. A search can be deferred
 when the response itself would consume the remaining prompt budget. Expansion
 still authorizes the requested node and its sources within the accepted scope.
 
-A Personal Project recall with one query can use the stage results prepared
-by its score scan. This applies to requests for ten results or fewer and
-allows fixed date bounds. The database prepares the results in the same
-authorized request with the same per-stage ranking and evidence checks. The
-worker keeps the same search budget and searches again for any stage without a
-matching prepared result. Scoped leaves still check their parent nodes in a
-separate search.
+Personal Project recall can use stage results prepared by the score scan
+for each query. This applies to requests for ten results or fewer and
+allows fixed date bounds. Each scan can prepare up to the remaining
+first-pass budget after the scans have been accounted for. The database
+prepares results in the same authorized request with the same per-stage
+ranking and evidence checks. The worker keeps the same search budget and
+searches again for any stage without a matching prepared result for its
+query. Scoped leaves still check their parent nodes in a separate search.
 
 This history is execution-local, not another durable evidence store or an access
 grant. A separate Memory Answer starts a new helper task and retrieves evidence
