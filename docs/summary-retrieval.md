@@ -38,7 +38,9 @@ current-repository pool. That path and Project raw fallback look up Memory
 Event and message links separately. Project raw fallback also checks which
 Captured Sessions belong to the selected scope once per query.
 When a selected raw source links to several Memory Nodes, Recall uses the
-original candidate query to keep the existing primary citation.
+original candidate query to keep the existing primary citation. The raw
+stage reports the second query's elapsed time as `candidateRetryDurationMs`.
+That time is included in the stage duration.
 PostgreSQL uses an index of Conversation items that carry approval metadata
 when it checks whether a source links to approval activity.
 

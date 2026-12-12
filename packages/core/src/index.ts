@@ -400,6 +400,7 @@ export interface RetrievalMetadata {
     candidateCount: number;
     selectedCount: number;
     durationMs: number;
+    candidateRetryDurationMs?: number;
     parallelGroup?: string;
     temporalFilterApplied?: boolean;
 

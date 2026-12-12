@@ -11645,6 +11645,7 @@ export const createMemorySourceRepository = (
         name: RetrievalStageName;
         rows: VectorRow[];
         durationMs: number;
+        candidateRetryDurationMs?: number;
         parentNodeIds?: string[];
         cancelled?: true;
       };
@@ -12361,6 +12362,7 @@ export const createMemorySourceRepository = (
                 );
               };
               let vectorResult = await queryCandidates(useRawFallbackPlan);
+              let candidateRetryDurationMs: number | undefined;
               // Multiple links for a raw source can tie on all ranking keys.
               // Use the original plan to preserve which link becomes the
               // primary citation when a selected source has that ambiguity.
@@ -12368,8 +12370,13 @@ export const createMemorySourceRepository = (
                 vectorResult.rows.some(
                   (row) => (row.source_link_count ?? 0) > 1
                 )
-              )
+              ) {
+                const retryStarted = performance.now();
                 vectorResult = await queryCandidates(false);
+                candidateRetryDurationMs = Math.round(
+                  performance.now() - retryStarted
+                );
+              }
               const uniqueRows = new Map<string, VectorRow>();
               for (const candidate of vectorResult.rows) {
                 const row = candidate.selected_repository_contexts
@@ -12461,6 +12468,7 @@ export const createMemorySourceRepository = (
                 name: stage,
                 rows,
                 durationMs: Date.now() - started,
+                candidateRetryDurationMs,
                 parentNodeIds
               };
             };
@@ -12648,6 +12656,11 @@ export const createMemorySourceRepository = (
                   candidateCount: stage.rows.length,
                   selectedCount: 0,
                   durationMs: stage.durationMs,
+                  ...(stage.candidateRetryDurationMs === undefined
+                    ? {}
+                    : {
+                        candidateRetryDurationMs: stage.candidateRetryDurationMs
+                      }),
                   parallelGroup:
                     stage.name === "scoped_leaf_search"
                       ? "post_rollup"
@@ -13126,6 +13139,7 @@ export const createMemorySourceRepository = (
                                       {
                                         ...detail,
                                         durationMs: 0,
+                                        candidateRetryDurationMs: undefined,
                                         used: hits.length > 0,
                                         selectedCount: hits.length
                                       }

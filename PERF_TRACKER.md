@@ -358,3 +358,26 @@ authenticated PostgreSQL test also passed, including authorization of scoped
 children. Pool wait and throughput under concurrent Memory Answers are still
 open. Earlier scoped leaves can compete for the same connections, so this
 change makes no pool size or concurrency limit adjustment.
+
+## Time the raw candidate query retry
+
+A selected raw source with multiple Memory Node links makes the optimized
+query rerun the original candidate query to preserve the primary citation.
+The raw stage now reports `candidateRetryDurationMs` separately. It includes
+the retry time in the stage duration. A prepared result reused later does
+not report a second retry.
+
+The PostgreSQL 17 fixture used pgvector, JIT disabled, fixed embeddings
+and 64 Project Memory Events. The replay made 12 requests for 20 results
+with one link per source, then 12 with a second link on each source.
+
+| Project raw          | Candidate SQL executions | Median first query | Median retry | Median request |
+| -------------------- | ------------------------ | ------------------ | ------------ | -------------- |
+| One link per source  | 1                        | 100.9 ms           | —            | 116.4 ms       |
+| Two links per source | 2                        | 102.6 ms           | 111.2 ms     | 234.8 ms       |
+
+The two-link fixture also returned ten results instead of twenty. Duplicate
+link rows can consume candidate slots, so resolving links after ranking
+would need tests at the result boundary as well as tests of tie order and
+citations. A second run verified that the new field appears only when
+the original query is rerun. The production retry query was kept.
