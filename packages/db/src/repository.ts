@@ -12531,28 +12531,31 @@ export const createMemorySourceRepository = (
             const runDefaultSemanticStages = async (): Promise<
               StageResult[]
             > => {
+              const rollups = runStage("rollup_search", rollupCandidateLimit);
               const primary = Promise.all([
-                runStage("rollup_search", rollupCandidateLimit),
+                rollups,
                 runStage("leaf_search", leafCandidateLimit),
                 runStage("curated_memory_search", curatedMemoryCandidateLimit),
                 runStage("fresh_pending_search", freshCandidateLimit)
               ] as const);
-              const scopedLeavesFor = (rollups: StageResult) =>
+              const scopedLeaves = rollups.then((result) =>
                 runScopedLeaves(
                   requestedParentNodeIds.length > 0
                     ? visibleParentNodeIds
-                    : rollups.rows
+                    : result.rows
                         .slice(0, rollupResultLimit)
                         .map((row) => row.source_id)
-                );
+                )
+              );
               if (scanOnly || !rawFallbackEnabled) {
-                const [stages, raw] = await Promise.all([
+                const [stages, scoped, raw] = await Promise.all([
                   primary,
+                  scopedLeaves,
                   rawFallbackEnabled
                     ? runStage("raw_fallback_search", rawCandidateLimit)
                     : skippedRawFallback
                 ]);
-                return [...stages, raw, await scopedLeavesFor(stages[0])];
+                return [...stages, raw, scoped];
               }
 
               const controller = new AbortController();
@@ -12572,8 +12575,10 @@ export const createMemorySourceRepository = (
                   rawFinished = true;
                 });
               try {
-                const stages = await primary;
-                const scoped = await scopedLeavesFor(stages[0]);
+                const [stages, scoped] = await Promise.all([
+                  primary,
+                  scopedLeaves
+                ]);
                 if (!rawFinished) {
                   const available = [...stages, scoped];
                   const rows = primaryEvidenceRows((name) => {

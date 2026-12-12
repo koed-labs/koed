@@ -43,7 +43,9 @@ PostgreSQL uses an index of Conversation items that carry approval metadata
 when it checks whether a source links to approval activity.
 
 Personal searches across all stages run raw fallback alongside the primary
-searches. Once the primary stages fill the requested limit after filtering
+searches. Scoped leaf search starts as soon as its authorized rollup parents
+are available, including during a score scan. Once the primary stages fill
+the requested limit after filtering
 and deduplication, Recall cancels raw fallback if it is still running. The
 stage diagnostics record the cancellation. Score scans collect raw fallback
 counts for routing, and a request for raw fallback runs that stage directly.

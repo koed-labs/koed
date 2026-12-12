@@ -334,3 +334,27 @@ assignments and does not represent the earlier slow trace. Retest on a
 larger snapshot that includes overrides, conflicting observations and
 multiple links per source. The production query stays as it was for this
 experiment.
+
+## Start scoped leaf search when its parents are ready
+
+A score scan previously waited for the raw count and every primary stage
+before starting scoped leaves. Scoped leaves now start when authorized
+rollup results are ready. The scan still waits for every stage before
+returning counts. All-stage searches still check whether the authorized,
+deduplicated primary evidence fills the requested limit before cancelling
+raw fallback.
+
+A controlled repository replay simulated a 5 ms rollup query, a 30 ms scoped
+leaf query and a 60 ms raw query. Each variant ran 12 measured scans after
+two warm-ups. The stage diagnostics matched with elapsed times removed.
+
+| Score scan                                 | Median  | Slowest of 12 |
+| ------------------------------------------ | ------- | ------------- |
+| Scoped leaves wait for every initial stage | 94.4 ms | 95.8 ms       |
+| Scoped leaves start after the rollup       | 63.5 ms | 64.9 ms       |
+
+The replay measures the change in scheduling with simulated I/O. The
+authenticated PostgreSQL test also passed, including authorization of scoped
+children. Pool wait and throughput under concurrent Memory Answers are still
+open. Earlier scoped leaves can compete for the same connections, so this
+change makes no pool size or concurrency limit adjustment.

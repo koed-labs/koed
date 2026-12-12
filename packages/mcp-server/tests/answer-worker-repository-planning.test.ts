@@ -45,7 +45,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const repositoryFixture = (candidateCount = 3) => {
+const repositoryFixture = (
+  candidateCount = 3,
+  onCandidateQuery?: (stage: string) => Promise<void>
+) => {
   vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.fixture");
   vi.stubGlobal(
     "fetch",
@@ -73,6 +76,7 @@ const repositoryFixture = (candidateCount = 3) => {
           global: Number(args[3]),
           current: Number(args[12])
         });
+        await onCandidateQuery?.(stage);
         const stageIndex = stageIds.indexOf(stage);
         if (stageIndex === -1) return { rows: [] };
         return {
@@ -132,6 +136,35 @@ const repositoryFixture = (candidateCount = 3) => {
 };
 
 describe("Memory Answer repository pass planning", () => {
+  it("starts scoped leaves while a score scan is still collecting raw counts", async () => {
+    vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
+    const raw = Promise.withResolvers<void>();
+    const { repository, plannedStages } = repositoryFixture(
+      3,
+      async (stage) => {
+        if (stage === "raw_fallback_search") await raw.promise;
+      }
+    );
+    const scan = repository.searchMemoryNodes(actor, {
+      query: "release guidance",
+      scope: "personal",
+      searchDomain: "project",
+      projectId: "release",
+      retrievalStage: "score_scan",
+      limit: 10
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(plannedStages.map(({ stage }) => stage)).toContain(
+          "scoped_leaf_search"
+        )
+      );
+    } finally {
+      raw.resolve();
+      await scan;
+    }
+  });
+
   it.each([
     { candidateCount: 3, semantic: [], scans: 1, routed: 2 },
     { candidateCount: 22, semantic: [], scans: 1, routed: 2 },
