@@ -57,6 +57,34 @@ const apiTokenAuditMetadata = (
     : {})
 });
 
+const activeApiTokenPredicate = (tokenHash: string) =>
+  and(
+    eq(apiTokens.tokenHash, tokenHash),
+    isNull(apiTokens.revokedAt),
+    or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, sql`now()`))
+  );
+
+export async function authorizePersonalApiTokenReadOnly(
+  db: KoedDb,
+  ownerUserId: string,
+  tokenHash: string
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(apiTokens)
+    .innerJoin(users, eq(users.id, apiTokens.ownerUserId))
+    .where(
+      and(
+        activeApiTokenPredicate(tokenHash),
+        eq(users.id, ownerUserId),
+        isNull(users.disabledAt),
+        isNull(users.deletedAt)
+      )
+    )
+    .limit(1);
+  return rows.length === 1;
+}
+
 export const createUserApiTokenRepository = (db: KoedDb) => {
   const getUser = async (userId: string): Promise<UserRecord | null> => {
     const rows = await db
@@ -218,13 +246,7 @@ export const createUserApiTokenRepository = (db: KoedDb) => {
       const tokenRows = await db
         .update(apiTokens)
         .set({ lastUsedAt: sql`now()` })
-        .where(
-          and(
-            eq(apiTokens.tokenHash, tokenHash),
-            isNull(apiTokens.revokedAt),
-            or(isNull(apiTokens.expiresAt), gt(apiTokens.expiresAt, sql`now()`))
-          )
-        )
+        .where(activeApiTokenPredicate(tokenHash))
         .returning({ ownerUserId: apiTokens.ownerUserId });
 
       const token = tokenRows[0];

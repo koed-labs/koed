@@ -123,10 +123,13 @@ function cosine(left: readonly number[], right: readonly number[]): number {
 function cluster<T>(
   ordered: readonly T[],
   threshold: number,
-  similarity: (left: T, right: T) => number
+  similarity: (left: T, right: T) => number,
+  observeQuery?: (elapsedMs: number) => void
 ): T[][] {
   const clusters: T[][] = [];
   for (const item of ordered) {
+    const started =
+      observeQuery && clusters.length ? performance.now() : undefined;
     const compatible = clusters
       .map((members) => ({
         members,
@@ -134,6 +137,7 @@ function cluster<T>(
       }))
       .filter(({ minimum }) => minimum >= threshold)
       .sort((left, right) => right.minimum - left.minimum);
+    if (started !== undefined) observeQuery?.(performance.now() - started);
     if (compatible[0]) compatible[0].members.push(item);
     else clusters.push([item]);
   }
@@ -234,7 +238,10 @@ interface ExactGroup {
   action?: Action;
 }
 
-function exactGroups(sample: PreparedSample): ExactGroup[] {
+function exactGroups(
+  sample: PreparedSample,
+  chargeComparison?: (count: number) => void
+): ExactGroup[] {
   return [
     ...groupBy(
       sample.submissions.values(),
@@ -250,7 +257,10 @@ function exactGroups(sample: PreparedSample): ExactGroup[] {
         ? medoid(
             withVectors,
             ({ id }) => id,
-            (left, right) => cosine(left.vector!, right.vector!)
+            (left, right) => {
+              chargeComparison?.(1);
+              return cosine(left.vector!, right.vector!);
+            }
           )
         : submissions[0]!;
       return {
@@ -274,13 +284,14 @@ function promptSimilarity(left: ExactGroup, right: ExactGroup): number {
 
 function promptCandidate(
   groups: ExactGroup[],
-  sample: PreparedSample
+  sample: PreparedSample,
+  similarity = promptSimilarity
 ): Candidate {
   const descriptions = groups.flatMap(({ submissions }) => submissions);
   const { representative, action } = medoid(
     groups,
     (group) => group.representative.id,
-    promptSimilarity
+    similarity
   );
   const origins: Origin[] = [];
   if (groups.some(({ submissions }) => submissions.length > 1))
@@ -299,7 +310,7 @@ function promptCandidate(
       action,
       evidence,
       representative: { kind: "submission", id: representative.id },
-      coherence: minimumSimilarity(groups, promptSimilarity),
+      coherence: minimumSimilarity(groups, similarity),
       leafCoherence: null,
       origins,
       estimatedRepeatedTokens: descriptions.reduce(
@@ -377,7 +388,12 @@ function leafSimilarity(left: SupportedLeaf, right: SupportedLeaf): number {
   return strongest;
 }
 
-function summaryCandidates(sample: PreparedSample): Candidate[] {
+function summaryCandidates(
+  sample: PreparedSample,
+  threshold: number,
+  similarity: typeof leafSimilarity,
+  observeQuery?: (elapsedMs: number) => void
+): Candidate[] {
   const supported = sample.leaves
     .sort((left, right) => compareIds(left.id, right.id))
     .flatMap((leaf) => {
@@ -387,17 +403,13 @@ function summaryCandidates(sample: PreparedSample): Candidate[] {
     });
   return [...groupBy(supported, ({ action }) => action).values()].flatMap(
     (units) =>
-      cluster(units, settings.leafCosine, leafSimilarity).flatMap((group) => {
-        const representative = medoid(
-          group,
-          ({ leaf }) => leaf.id,
-          leafSimilarity
-        );
+      cluster(units, threshold, similarity, observeQuery).flatMap((group) => {
+        const representative = medoid(group, ({ leaf }) => leaf.id, similarity);
         const action = representative.action;
         const coherence = minimumSimilarity(group, (left, right) =>
           left.leaf.sessionId === right.leaf.sessionId
             ? 1
-            : leafSimilarity(left, right)
+            : similarity(left, right)
         );
         const candidate = withCounts(
           {
@@ -521,19 +533,65 @@ function combinedCandidates(
   };
 }
 
-export function discoverRecommendations(input: RecommendationSample) {
-  const sample = prepareSample(input);
-  const groups = exactGroups(sample);
-  const exact = groups
-    .map((group) => promptCandidate([group], sample))
-    .filter(requestQualifies)
-    .sort(rankPrompts);
-  const prompts = cluster(groups, settings.promptCosine, promptSimilarity)
-    .map((members) => promptCandidate(members, sample))
-    .filter(requestQualifies)
-    .sort(rankPrompts);
-  const leaves = summaryCandidates(sample).sort(rankLeaves);
-  const combined = combinedCandidates(prompts, leaves, sample);
+type Stage = "prepare" | "exactGroups" | "A" | "B" | "C" | "merge";
+
+interface DiscoveryOptions {
+  promptCosine?: number;
+  leafCosine?: number;
+  measureStage?: <T>(name: Stage, work: () => T) => T;
+  observeQuery?: (mode: "B" | "C", elapsedMs: number) => void;
+  chargeComparison?: (pairCount: number) => void;
+}
+
+export function discoverRecommendations(
+  input: RecommendationSample,
+  options: DiscoveryOptions = {}
+) {
+  const measure = options.measureStage ?? ((_name, work) => work());
+  const sample = measure("prepare", () => prepareSample(input));
+  const groups = measure("exactGroups", () =>
+    exactGroups(sample, options.chargeComparison)
+  );
+  const comparePrompts: typeof promptSimilarity = (left, right) => {
+    options.chargeComparison?.(1);
+    return promptSimilarity(left, right);
+  };
+  const compareLeaves: typeof leafSimilarity = (left, right) => {
+    options.chargeComparison?.(
+      left.leaf.vectors.length * right.leaf.vectors.length
+    );
+    return leafSimilarity(left, right);
+  };
+  const exact = measure("A", () =>
+    groups
+      .map((group) => promptCandidate([group], sample))
+      .filter(requestQualifies)
+      .sort(rankPrompts)
+  );
+  const prompts = measure("B", () =>
+    cluster(
+      groups,
+      options.promptCosine ?? settings.promptCosine,
+      comparePrompts,
+      options.observeQuery &&
+        ((elapsedMs) => options.observeQuery?.("B", elapsedMs))
+    )
+      .map((members) => promptCandidate(members, sample, comparePrompts))
+      .filter(requestQualifies)
+      .sort(rankPrompts)
+  );
+  const leaves = measure("C", () =>
+    summaryCandidates(
+      sample,
+      options.leafCosine ?? settings.leafCosine,
+      compareLeaves,
+      options.observeQuery &&
+        ((elapsedMs) => options.observeQuery?.("C", elapsedMs))
+    ).sort(rankLeaves)
+  );
+  const combined = measure("merge", () =>
+    combinedCandidates(prompts, leaves, sample)
+  );
   return {
     sample,
     runs: { A: exact, B: prompts, C: leaves, D: combined.ranked },

@@ -443,7 +443,8 @@ export const createSettingsRepository = (db: KoedDb) => ({
 
   async getEffectiveCapturePolicy(
     actor: ActorContext,
-    input: { projectId?: string; threadId?: string; sessionId?: string } = {}
+    input: { projectId?: string; threadId?: string; sessionId?: string } = {},
+    asOf?: number
   ): Promise<EffectiveCapturePolicy> {
     const sessionRows = input.sessionId
       ? await db
@@ -519,7 +520,7 @@ export const createSettingsRepository = (db: KoedDb) => ({
     const activePauseTimes = policies
       .map((policy) => policy.pauseUntil)
       .filter((value): value is string => Boolean(value))
-      .filter((value) => new Date(value).getTime() > Date.now())
+      .filter((value) => new Date(value).getTime() > (asOf ?? Date.now()))
       .sort(
         (left, right) => new Date(right).getTime() - new Date(left).getTime()
       );

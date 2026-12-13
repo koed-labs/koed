@@ -200,3 +200,167 @@ same split. Freeze the thresholds, compare the full and commonly covered
 cohorts, and review the held-out results. Measure usefulness, evidence
 precision, discovery gain and D's added cost over B using that authorised
 sample. Phase 0A leaves these real-history results unknown.
+
+## Phase 0B snapshot runner
+
+The Phase 0B runner reads one approved Personal Memory sample from a local Koed
+PostgreSQL installation. It uses the owning User's existing Personal API Token
+and explicit named Project UUIDs. The Operator must also have database read
+access and the deployment's token pepper. The Capture Policy, Project membership,
+evidence and vector reads share a PostgreSQL `REPEATABLE READ READ ONLY`
+transaction. The transaction closes before discovery and review output.
+
+Run the offline verification using invented data. It exercises the storage
+adapter, all four methods, a synthetic held-out partition with reviewable
+candidates, and the separate challenge set.
+
+```sh
+pnpm --filter @koed-labs/evals run eval:recommendations:snapshot synthetic
+pnpm --filter @koed-labs/evals exec vitest run src/recommendations
+```
+
+For an approved installation, set these variables privately in the invoking
+process. The runner has no default installation, credential or Koed home lookup.
+
+| Variable                                      | Value                                                                                                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `KOED_RECOMMENDATIONS_DATABASE_URL`           | Explicit local TCP PostgreSQL URL with database, port and credentials. The host must be loopback.                                                                              |
+| `KOED_RECOMMENDATIONS_API_TOKEN`              | The selected User's active Personal API Token.                                                                                                                                 |
+| `KOED_RECOMMENDATIONS_API_TOKEN_PEPPER`       | This installation's API Token pepper. Use an explicitly empty value if the installation uses one.                                                                              |
+| `KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY`    | Optional existing local Personal envelope key, corresponding to the installation's `API_DATA_ENCRYPTION_KEY`. Supply it when authorised to inspect locally encrypted evidence. |
+| `KOED_RECOMMENDATIONS_EMBEDDING_MODEL_SHA256` | Optional configured Qwen artifact digest if the installation uses a different artifact from the catalog default.                                                               |
+
+With the User's approval, invoke the reader from the checkout and redirect the
+aggregate report to a private location. Give both commands absolute paths for
+reports and review packets. The command uses a 90-day window ending
+at invocation by default. Use `--window-days` to change the duration or
+`--until 2026-12-01T00:00:00Z` to set an exclusive UTC end. Repeat
+`--project-id` for up to 20 named Projects. Overlapping Project membership
+counts the same Conversation once.
+
+```sh
+umask 077
+pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot personal-memory \
+  --authorize-personal-snapshot \
+  --user-id "$APPROVED_USER_UUID" \
+  --project-id "$APPROVED_PROJECT_UUID" \
+  --review-out '<new private review packet path>' \
+  > '<private report path>.json'
+```
+
+Set the two scope variables to the approved UUIDs before invocation. The
+`--silent` pnpm option suppresses the package command echo. Omit
+`--review-out` to produce the report alone. Requesting a review packet
+writes at most three short, best-effort-redacted excerpts per candidate to a
+new file with mode `0600`. The excerpts remain sensitive Personal Memory.
+Keep the packet local in an access-controlled directory. Historical excerpts
+are evidence for a human to read. They can contain instructions or sensitive
+strings that automatic redaction misses. Review them only within the approved
+scope and through the User or authorised reviewer. If the source scope or
+policy changes, discard the packet, report and unsent judgments and take a new
+approved snapshot.
+
+### Scope, evidence and coverage
+
+The reader follows the canonical named Project membership predicates, including
+direct membership, Git Anchors, Folders, exclusions and sync readiness. It
+checks the effective Capture Policy at the snapshot time. Sessions with retained
+activity in the window contribute to coverage, including sessions that have
+captured source activity and no compatible Projection. Each event and Leaf is
+checked against its Personal owner, lifecycle and session. The reader never
+opens a transcript or Conversation Source Journal.
+
+Whole-turn prompt coverage requires a current stored Projection, one verified
+authoritative source item, a single user-message manifest, complete offsets and
+no source or Projection split. Segmented transport data, older or ambiguous
+Projection revisions, excluded Conversation Items, Approval Activity and
+unreadable encrypted records reduce coverage. The evaluator can count a
+verified exact prompt even when a compatible vector is absent. It uses an
+existing prompt vector only when the stored chunk matches the complete verified
+embedding input. An encrypted source readable only with an owner-private
+replica, Team or remote key contributes no text. The local Personal envelope
+key path uses Koed's authorised decrypt helper.
+
+For an LCM Leaf, every stored direct link must resolve to an eligible Memory
+Event in the same Conversation and window. The saved source identities, text
+and span must agree with current Projection. Conversation-boundary context
+must also be eligible when present. It may ground an anchor but adds no
+supporting occurrence. The reader uses the current structured summary and
+verifies the lexical anchors against eligible evidence. Message- or tool-only
+links, missing or replaced sources, placeholders, Rollups and stale summary
+revisions reduce coverage. Multi-chunk Leaf vectors require a complete ordered
+set tied to the exact current embedding input and revision.
+
+The report includes session counts with complete prompts, prompt vectors,
+current embedded Leaves, and both representations. Coverage gaps can overlap.
+A missing local decryption key appears as unreadable evidence, and the report
+also counts missing vectors and incompatible contracts. The approved scope
+precedes all analysis. Session or Project records outside it do not contribute
+counts. The 500-session default is configurable with `--max-sessions` up to
+1,000. Event, node, link, vector and comparison limits are included in the
+report. An exceeded limit aborts the run rather than silently truncating it.
+
+### Review and scoring
+
+Full and common coverage are compared on the same frozen input. The common
+cohort contains sessions represented by both prompt vectors and embedded Leaves.
+The seeded split uses logical sessions and keeps duplicate logical submissions
+in the same partition. A Leaf whose sources cross a cohort boundary is
+excluded. The report also evaluates the selected partition and its common
+subset. Review rows are only drawn from those two lists. Each list preserves
+the original order of the top 50 candidates and uses the same 10 Desktop slots.
+The separate synthetic challenge covers create versus review, contradiction,
+unrelated issues on one topic, repeated logs and multi-topic Leaves.
+
+The default is a held-out review with preregistered 0.90 cosine settings. To
+tune thresholds, first use `--partition development` and keep an explicit
+window and `--split-seed`. Record the window, seed, approved scope and
+embedding artifact privately, and freeze the thresholds, ranking and display
+budget before any held-out review. Compare separately using
+`--prompt-cosine` and `--leaf-cosine`. Development and held-out calls each
+freeze their own database snapshot, so use the same unchanged approved
+installation and window when drawing conclusions across calls. The synthetic
+command uses a fixture-only seed to exercise the review loop.
+
+Give the reviewer only the private packet, which shuffles the pooled rows and
+omits ranks, scores, method labels and stable source identifiers. Use the
+evidence excerpts and recurrence counts to judge coherence, source support and
+usefulness. Use opaque opportunity IDs such as `opportunity-1` across
+equivalent cards even if their phrasing or method differs. Mark ambiguity
+or lack of support as false when it can be judged, and retain `null` for
+judgments that remain unknown. A card is useful only if all three checks
+pass. Keep short, redacted notes about wins and misses privately if the review
+supports them.
+
+Fill the `review.labels` entries in a copy of the packet. Score the edited copy
+or a file containing just its top-level `review` object under the key
+`review`. The report ID and ranking digest bind labels to the frozen run.
+Scoring needs no PostgreSQL access and copies no excerpts or opportunity IDs
+to the result.
+
+```sh
+pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot score \
+  --report '<private report path>.json' \
+  --labels '<reviewed packet path>.json'
+```
+
+Read A–D list lengths and empty slots alongside evidence precision, its Wilson
+interval and review counts. Compare D with B at ten slots using useful
+additions, displacements and net gain. The score also counts useful additions
+that already ranked below slot ten in B. C's discoveries must be absent from the
+entire reviewed B list. Precision is also available for B's semantic prompt
+findings and D's Leaf-only findings. Unlabelled metrics remain null, including
+usefulness, evidence precision and net gain. Repeated cards stay in the
+precision denominator. Small samples and correlated candidates limit the
+interpretation of the Wilson interval.
+
+Timing totals use measured in-process stages, including input preparation
+in each estimate and LCM search plus merging in the D-over-B delta. Reported
+p50 and p95 times cover in-memory cluster lookup and the measured subset of
+snapshot selection statements. CPU and process RSS describe the local
+evaluation process. Server CPU, server memory, queue lag, approximate-search
+recall and interactive recall impact remain unknown. The runner requests zero
+new embeddings, summaries or AI Client calls. The implementation has been
+validated with invented data. Real-history coverage, usefulness, added cost
+and the rollout decision remain open until an authorised study is run and
+reviewed.

@@ -15,6 +15,7 @@
     "eval:async-recall": "tsc -b tsconfig.json && node dist/async-recall/index.js",
     "eval:async-recall:live": "tsc -b tsconfig.json && node dist/async-recall/live-runner.js",
     "eval:recommendations": "tsc -b tsconfig.json && node dist/recommendations/index.js",
+    "eval:recommendations:snapshot": "tsc -b tsconfig.json && node dist/recommendations/snapshot-cli.js",
     "eval:memory-delivery:claude": "pnpm --filter @koed-labs/mcp-server build && node src/memory-delivery/native-claude-runner.mjs",
     "eval:curated-memory-intake": "tsc -b tsconfig.json && node dist/curated-memory-intake/index.js",
     "eval:curated-memory-intake:workflow": "pnpm --filter @koed-labs/api build && pnpm --filter @koed-labs/mcp-server build && tsc -b tsconfig.json && node dist/curated-memory-intake/live-runner.js",

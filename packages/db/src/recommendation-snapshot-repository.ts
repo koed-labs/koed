@@ -1,0 +1,705 @@
+import { createHash } from "node:crypto";
+import type pg from "pg";
+import type { EnvelopeEncryptionProvider } from "@koed-labs/shared";
+import {
+  approvalConversationItemSql,
+  semanticMemoryEventEligibleSql
+} from "./approval-activity-sql.js";
+import { createDb } from "./connection.js";
+import { CURRENT_CONVERSATION_PROJECTION_VERSION } from "./conversation-semantic-projection.js";
+import { embeddingTableForDimensions } from "./embedding-coverage.js";
+import { decryptAuthorizedEncryptedFieldPayloadWithClient } from "./encrypted-payload-repository.js";
+import { personalProjectCatalogReadySql } from "./personal-membership-selection-sql.js";
+import {
+  personalSessionProjectMembershipSql,
+  personalSourceSelectionSql
+} from "./personal-selection-sql.js";
+import { createSettingsRepository } from "./settings-repository.js";
+import { authorizePersonalApiTokenReadOnly } from "./user-api-token-repository.js";
+import { isRecord } from "./value-helpers.js";
+
+export interface RecommendationStorageContract {
+  model: string;
+  dimensions: number;
+  version: string;
+  artifactHash: string;
+  tokenizer: string;
+  inputTransform: string;
+  pooling: string;
+  normalization: string;
+}
+
+export interface RecommendationSnapshotLimits {
+  sessions: number;
+  events: number;
+  nodes: number;
+  links: number;
+  vectors: number;
+  statementTimeoutMs: number;
+  readTimeoutMs: number;
+}
+
+export interface RecommendationSnapshotRequest {
+  ownerUserId: string;
+  projectIds: readonly string[];
+  from: string;
+  until: string;
+  tokenHash: string;
+  contract: RecommendationStorageContract;
+  limits: RecommendationSnapshotLimits;
+}
+
+interface SnapshotSession {
+  id: string;
+  logical_session_id: string;
+  project_ids: string[];
+  /** Earliest and latest retained event occurrence in the selected window. */
+  first_activity_at: Date;
+  last_activity_at: Date;
+}
+
+interface SnapshotEvent {
+  id: string;
+  session_id: string;
+  occurred_at: Date;
+  captured_at: Date;
+  source_hash: string | null;
+  include_in_embedding: boolean;
+  include_in_lcm: boolean;
+  payload: Record<string, unknown>;
+}
+
+interface SnapshotProjectionLink {
+  event_id: string;
+  source_id: string;
+  eligible: boolean;
+  source_hash: string | null;
+  source_identity: string | null;
+  event_time: Date | null;
+  source_sequence: string | null;
+  transport_chunk_count: number | null;
+}
+
+interface SnapshotNode {
+  id: string;
+  session_id: string;
+  source_span_start: Date;
+  source_span_end: Date;
+  source_event_count: number;
+  revision: string;
+  source_hash: string | null;
+  source_items_json: unknown;
+  summary_structured_json: unknown;
+  summary_text: string;
+  body_text: string | null;
+  context_event_id: string | null;
+}
+
+interface SnapshotNodeLink {
+  node_id: string;
+  event_id: string | null;
+  source_order: number;
+  has_other_source: boolean;
+}
+
+interface SnapshotEmbedding {
+  source_id: string;
+  source_hash: string;
+  content_hash: string;
+  input_hash: string;
+  chunk_index: number;
+  chunk_count: number;
+  input_tokens: number | null;
+  input_text: string | null;
+  vector: unknown;
+}
+
+export interface RecommendationStorageSnapshot {
+  sessions: SnapshotSession[];
+  events: SnapshotEvent[];
+  projectionLinks: SnapshotProjectionLink[];
+  nodes: SnapshotNode[];
+  nodeLinks: SnapshotNodeLink[];
+  promptEmbeddings: SnapshotEmbedding[];
+  leafEmbeddings: SnapshotEmbedding[];
+  exclusions: {
+    session_capture_policy: number;
+    event_lifecycle_or_projection: number;
+    event_unreadable: number;
+    node_lifecycle_or_completion: number;
+    node_unresolved_lineage: number;
+    node_unreadable: number;
+    prompt_embedding_inactive_or_contract: number;
+    prompt_embedding_unreadable: number;
+    leaf_embedding_inactive_or_contract: number;
+    leaf_embedding_unreadable: number;
+  };
+}
+
+export class RecommendationSnapshotError extends Error {}
+
+function bounded<T>(rows: T[], limit: number): T[] {
+  if (rows.length > limit)
+    throw new RecommendationSnapshotError(
+      "Snapshot exceeds a resource limit; narrow the approved scope"
+    );
+  return rows;
+}
+
+function activeRows<T extends { eligible: boolean }>(rows: T[]) {
+  return rows.filter((row) => row.eligible);
+}
+
+interface PendingNode extends Omit<
+  SnapshotNode,
+  "source_items_json" | "summary_structured_json" | "summary_text" | "body_text"
+> {
+  eligible: boolean;
+}
+
+function nodeHasCurrentSourceRows(
+  node: PendingNode,
+  links: readonly SnapshotNodeLink[],
+  events: ReadonlyMap<string, SnapshotEvent>
+) {
+  const sourceIds = new Set<string>();
+  if (
+    !(node.source_span_start instanceof Date) ||
+    !(node.source_span_end instanceof Date)
+  )
+    return false;
+  const inSpan = links.every((link, order) => {
+    const source = link.event_id && events.get(link.event_id);
+    if (
+      !source ||
+      link.source_order !== order ||
+      link.has_other_source ||
+      !source.include_in_lcm ||
+      source.session_id !== node.session_id ||
+      source.captured_at < node.source_span_start ||
+      source.captured_at > node.source_span_end ||
+      sourceIds.has(source.id)
+    )
+      return false;
+    sourceIds.add(source.id);
+    return true;
+  });
+  const first = links[0]?.event_id;
+  const last = links.at(-1)?.event_id;
+  if (
+    !inSpan ||
+    !first ||
+    !last ||
+    links.length !== node.source_event_count ||
+    events.get(first)?.captured_at.getTime() !==
+      node.source_span_start.getTime() ||
+    events.get(last)?.captured_at.getTime() !== node.source_span_end.getTime()
+  )
+    return false;
+  if (!node.context_event_id) return true;
+  const context = events.get(node.context_event_id);
+  return Boolean(
+    context &&
+    context.include_in_lcm &&
+    context.session_id === node.session_id &&
+    context.captured_at >= node.source_span_end &&
+    !sourceIds.has(context.id)
+  );
+}
+
+/**
+ * Operator-only evaluation read. All selected data and authorization decisions
+ * share one connection and one database snapshot, including decryption lookups.
+ */
+export async function readRecommendationStorageSnapshot(
+  pool: Pick<pg.Pool, "connect">,
+  request: RecommendationSnapshotRequest,
+  provider?: EnvelopeEncryptionProvider,
+  observeRead?: (elapsedMs: number) => void
+): Promise<RecommendationStorageSnapshot> {
+  const client = await pool.connect();
+  const startedAt = Date.now();
+  const { ownerUserId, projectIds, from, until, contract, limits } = request;
+  const actor = { userId: ownerUserId };
+  const query = async <T extends pg.QueryResultRow>(
+    sql: string,
+    values: unknown[] = []
+  ) => {
+    if (Date.now() - startedAt > limits.readTimeoutMs)
+      throw new RecommendationSnapshotError(
+        "Snapshot read exceeded its time limit"
+      );
+    const start = performance.now();
+    const rows = (await client.query<T>(sql, values)).rows;
+    observeRead?.(performance.now() - start);
+    return rows;
+  };
+  try {
+    await client.query("begin isolation level repeatable read read only");
+    await query("select set_config('statement_timeout', $1, true)", [
+      String(limits.statementTimeoutMs)
+    ]);
+    const db = createDb(client);
+    if (
+      !(await authorizePersonalApiTokenReadOnly(
+        db,
+        ownerUserId,
+        request.tokenHash
+      ))
+    )
+      throw new RecommendationSnapshotError(
+        "Personal API Token does not authorize the requested User"
+      );
+    const projects = await query<{ project_id: string }>(
+      `select p.project_id from personal_named_projects p
+        where p.owner_user_id=$1 and p.project_id=any($2::uuid[])
+          and p.deleted_at is null and ${personalProjectCatalogReadySql("p")}`,
+      [ownerUserId, projectIds]
+    );
+    if (!projectIds.length || projects.length !== new Set(projectIds).size)
+      throw new RecommendationSnapshotError(
+        "Requested named Projects are unavailable for this User"
+      );
+
+    const candidates = bounded(
+      await query<SnapshotSession>(
+        `select s.id, s.logical_session_id, membership.project_ids,
+              observed.first_activity_at, observed.last_activity_at
+         from sessions s
+         cross join lateral (
+           select array_agg(p.project_id order by p.project_id) as project_ids
+             from personal_named_projects p
+             where p.project_id=any($2::uuid[])
+               and ${personalSessionProjectMembershipSql("s", "p")}
+         ) membership
+         cross join lateral (
+           select min(activity.at) as first_activity_at, max(activity.at) as last_activity_at
+             from (
+               select coalesce(me.source_event_time, me.captured_at) as at from memory_events me
+                where me.session_id=s.id and me.owner_user_id=$1 and me.visibility='personal'
+                  and me.invalidated_at is null and me.personal_deleted_at is null
+               union all
+               select coalesce(ci.event_time, ci.observed_at, ci.created_at) from conversation_items ci
+                where ci.session_id=s.id and ci.owner_user_id=$1 and ci.visibility='personal'
+                  and ci.personal_deleted_at is null and ci.memory_excluded_at is null
+                  and not ${approvalConversationItemSql("ci")}
+             ) activity where activity.at >= $3::timestamptz and activity.at < $4::timestamptz
+         ) observed
+         where s.owner_user_id=$1 and ${personalSourceSelectionSql("s", "$5")}
+           and membership.project_ids is not null and observed.first_activity_at is not null
+         order by s.logical_session_id limit $6`,
+        [
+          ownerUserId,
+          projectIds,
+          from,
+          until,
+          JSON.stringify({ ownerUserId, searchDomain: "global" }),
+          limits.sessions + 1
+        ]
+      ),
+      limits.sessions
+    );
+    const settings = createSettingsRepository(db);
+    const sessions: SnapshotSession[] = [];
+    for (const row of candidates) {
+      if (Date.now() - startedAt > limits.readTimeoutMs)
+        throw new RecommendationSnapshotError(
+          "Snapshot read exceeded its time limit"
+        );
+      const policy = await settings.getEffectiveCapturePolicy(
+        actor,
+        { sessionId: row.id },
+        startedAt
+      );
+      if (
+        policy.captureState === "enabled" &&
+        policy.visibility === "personal" &&
+        !policy.paused
+      )
+        sessions.push(row);
+    }
+    const sessionIds = sessions.map(({ id }) => id);
+
+    // Apply owner, active Personal lifecycle, and current Projection checks
+    // before hydration. Return masked rows to count exclusion without text.
+    const eventCandidates = bounded(
+      await query<
+        Omit<SnapshotEvent, "payload"> & {
+          eligible: boolean;
+        }
+      >(
+        `select e.id, e.session_id, e.occurred_at, e.captured_at, e.source_hash,
+              e.include_in_embedding, e.include_in_lcm, e.eligible
+         from (
+           select me.*, coalesce(me.source_event_time, me.captured_at) as occurred_at,
+             (me.invalidated_at is null and me.personal_deleted_at is null
+               and me.event_type='captured'
+               and (me.include_in_embedding or me.include_in_lcm)
+               and coalesce(me.projection_algorithm_version=$5, false)
+               and coalesce(me.projection_policy_revision=(select revision from projection_policy_state where id=1), false)
+               and pds_session_recall_ready(me.session_id)
+               and ${semanticMemoryEventEligibleSql("me")}) as eligible
+           from memory_events me
+           where me.owner_user_id=$1 and me.visibility='personal' and me.session_id=any($2::uuid[])
+             and coalesce(me.source_event_time, me.captured_at) >= $3::timestamptz
+             and coalesce(me.source_event_time, me.captured_at) < $4::timestamptz
+         ) e order by e.session_id, e.occurred_at, e.id limit $6`,
+        [
+          ownerUserId,
+          sessionIds,
+          from,
+          until,
+          CURRENT_CONVERSATION_PROJECTION_VERSION,
+          limits.events + 1
+        ]
+      ),
+      limits.events
+    );
+    const eligibleEvents = activeRows(eventCandidates);
+    const projectionLinks = bounded(
+      await query<SnapshotProjectionLink>(
+        `select link.memory_event_id as event_id, ci.id as source_id,
+              guard.eligible,
+              case when guard.eligible then ci.source_hash end as source_hash,
+              case when guard.eligible then coalesce(ci.metadata->>'canonicalConversationItemKey', ci.canonical_item_key) end as source_identity,
+              case when guard.eligible then ci.event_time end as event_time,
+              case when guard.eligible then ci.source_sequence::text end as source_sequence,
+              case when guard.eligible then ci.transport_chunk_count end as transport_chunk_count
+         from memory_event_sources link
+         join conversation_items ci on ci.id=link.conversation_item_id
+         join memory_events me on me.id=link.memory_event_id
+         cross join lateral (
+           select coalesce(link.source_role='derived_from' and ci.owner_user_id=$1 and ci.visibility='personal' and ci.session_id=me.session_id
+                  and ci.personal_deleted_at is null and ci.memory_excluded_at is null
+                  and ci.event_time >= $3::timestamptz and ci.event_time < $4::timestamptz
+                  and not ${approvalConversationItemSql("ci")}, false) as eligible
+         ) guard
+         where link.memory_event_id=any($2::uuid[])
+           and link.source_role is distinct from 'supporting_context'
+         order by link.memory_event_id, link.source_order, ci.id limit $5`,
+        [
+          ownerUserId,
+          eligibleEvents.map(({ id }) => id),
+          from,
+          until,
+          limits.links + 1
+        ]
+      ),
+      limits.links
+    );
+    const eventsWithDeniedLinks = new Set(
+      projectionLinks
+        .filter(({ eligible }) => !eligible)
+        .map(({ event_id }) => event_id)
+    );
+    const linkedEvents = new Set(
+      projectionLinks.map(({ event_id }) => event_id)
+    );
+
+    const decrypt = async (reference: {
+      sourceTable: "memory_nodes" | "memory_events" | "memory_embeddings";
+      sourceId: string;
+      sourceColumn: string;
+    }) => {
+      if (!provider) return null;
+      if (Date.now() - startedAt > limits.readTimeoutMs)
+        throw new RecommendationSnapshotError(
+          "Snapshot read exceeded its time limit"
+        );
+      const value = await decryptAuthorizedEncryptedFieldPayloadWithClient(
+        client,
+        actor,
+        provider,
+        reference
+      );
+      return value?.plaintext ?? null;
+    };
+    const linkedEventRows = eligibleEvents.filter(
+      (event) =>
+        linkedEvents.has(event.id) && !eventsWithDeniedLinks.has(event.id)
+    );
+    const payloads = new Map(
+      (
+        await query<{ id: string; payload: unknown }>(
+          `select id, payload from memory_events where owner_user_id=$1 and visibility='personal'
+         and personal_deleted_at is null and invalidated_at is null and id=any($2::uuid[])`,
+          [ownerUserId, linkedEventRows.map(({ id }) => id)]
+        )
+      ).map(({ id, payload }) => [id, payload])
+    );
+    const events: SnapshotEvent[] = [];
+    let unreadableEvents = 0;
+    for (const event of linkedEventRows) {
+      const value = payloads.get(event.id);
+      const payload =
+        isRecord(value) && value.contentEncrypted === true
+          ? await decrypt({
+              sourceTable: "memory_events",
+              sourceId: event.id,
+              sourceColumn: "payload"
+            })
+          : value;
+      if (
+        !isRecord(payload) ||
+        typeof payload.content !== "string" ||
+        payload.content === "[koed encrypted memory event]"
+      ) {
+        unreadableEvents++;
+        continue;
+      }
+      const { eligible: _eligible, ...record } = event;
+      events.push({ ...record, payload });
+    }
+
+    // Use captured times for span integrity (the writer's clock) and source
+    // occurrence times for the history window. Old Leaves with no resolved
+    // event in this sample cannot contribute.
+    const candidateNodes = bounded(
+      await query<PendingNode>(
+        `select mn.id, mn.session_id, mn.source_span_start, mn.source_span_end,
+              mn.source_event_count, mn.summary_embedding_revision as revision,
+              mn.source_hash, context.memory_event_id as context_event_id,
+              (mn.invalidated_at is null and mn.personal_deleted_at is null
+                and mn.kind='leaf' and mn.depth=0 and mn.summary_model is not null
+                and mn.summary_prompt_version is not null
+                and mn.summary_structured_schema_version='lcm-semantic-summary-v1'
+                and not exists(select 1 from memory_node_children child where child.parent_memory_node_id=mn.id)) as eligible
+         from memory_nodes mn
+         left join memory_node_context_events context on context.memory_node_id=mn.id
+         where mn.owner_user_id=$1 and mn.visibility='personal' and mn.session_id=any($2::uuid[])
+           and (exists (select 1 from memory_node_sources link
+                         where link.memory_node_id=mn.id and link.memory_event_id=any($3::uuid[]))
+                or mn.kind='rollup' and mn.source_span_end >= $4::timestamptz
+                   and mn.source_span_start < $5::timestamptz)
+         order by mn.id limit $6`,
+        [
+          ownerUserId,
+          sessionIds,
+          eligibleEvents.map(({ id }) => id),
+          from,
+          until,
+          limits.nodes + 1
+        ]
+      ),
+      limits.nodes
+    );
+    const eligibleNodes = activeRows(candidateNodes);
+    const nodeLinks = bounded(
+      await query<SnapshotNodeLink>(
+        `select memory_node_id as node_id, memory_event_id as event_id, source_order,
+              message_id is not null or tool_event_id is not null as has_other_source
+         from memory_node_sources where memory_node_id=any($1::uuid[])
+         order by memory_node_id, source_order limit $2`,
+        [eligibleNodes.map(({ id }) => id), limits.links + 1]
+      ),
+      limits.links
+    );
+    const linksByNode = new Map<string, SnapshotNodeLink[]>();
+    for (const link of nodeLinks) {
+      const group = linksByNode.get(link.node_id) ?? [];
+      group.push(link);
+      linksByNode.set(link.node_id, group);
+    }
+    const eventMap = new Map(events.map((event) => [event.id, event]));
+    const linkedNodes = eligibleNodes.filter((node) =>
+      nodeHasCurrentSourceRows(node, linksByNode.get(node.id) ?? [], eventMap)
+    );
+    const nodeContents = await query<
+      Pick<
+        SnapshotNode,
+        | "id"
+        | "summary_text"
+        | "body_text"
+        | "summary_structured_json"
+        | "source_items_json"
+      >
+    >(
+      `select id, summary_text, body_text, summary_structured_json, source_items_json
+         from memory_nodes where owner_user_id=$1 and visibility='personal'
+           and personal_deleted_at is null and invalidated_at is null and id=any($2::uuid[])`,
+      [ownerUserId, linkedNodes.map(({ id }) => id)]
+    );
+    const contentByNode = new Map(
+      nodeContents.map((content) => [content.id, content])
+    );
+    const nodes: SnapshotNode[] = [];
+    const marker = "[koed encrypted memory node]";
+    for (const node of linkedNodes) {
+      const content = contentByNode.get(node.id);
+      if (!content) continue;
+      const field = (
+        name:
+          | "summary_text"
+          | "body_text"
+          | "source_items_json"
+          | "summary_structured_json"
+      ) => {
+        const value = content[name];
+        return value === marker ||
+          (isRecord(value) && value.contentEncrypted === true)
+          ? decrypt({
+              sourceTable: "memory_nodes",
+              sourceId: node.id,
+              sourceColumn: name
+            })
+          : value;
+      };
+      const summary = await field("summary_text");
+      const body = await field("body_text");
+      const items = await field("source_items_json");
+      const structured = await field("summary_structured_json");
+      if (
+        typeof summary !== "string" ||
+        !summary.trim() ||
+        summary === marker ||
+        (content.body_text !== null && typeof body !== "string") ||
+        body === marker ||
+        !Array.isArray(items) ||
+        !isRecord(structured)
+      )
+        continue;
+      const { eligible: _eligible, ...record } = node;
+      nodes.push({
+        ...record,
+        summary_text: summary,
+        body_text: typeof body === "string" ? body : null,
+        source_items_json: items,
+        summary_structured_json: structured
+      });
+    }
+
+    const vectorTable = embeddingTableForDimensions(contract.dimensions);
+    const loadEmbeddings = async (
+      kind: "memory_event_id" | "memory_node_id",
+      ids: string[],
+      limit: number
+    ) => {
+      const rows = bounded(
+        await query<
+          Omit<SnapshotEmbedding, "vector"> & {
+            eligible: boolean;
+            vector_text: string | null;
+            id: string;
+          }
+        >(
+          `select me.id, me.${kind} as source_id, me.source_hash,
+                me.embedding_source_content_hash as content_hash, me.embedding_input_hash as input_hash,
+                me.source_chunk_index as chunk_index, me.source_chunk_count as chunk_count,
+                me.input_token_count as input_tokens, guard.eligible,
+                case when guard.eligible then me.source_text end as input_text,
+                case when guard.eligible then v.embedding::text end as vector_text
+           from memory_embeddings me
+           left join ${vectorTable} v on v.memory_embedding_id=me.id
+           cross join lateral (
+             select coalesce(me.invalidated_at is null and me.personal_deleted_at is null
+                  and me.embedding_model=$3 and me.embedding_dimensions=$4 and me.embedding_version=$5
+                  and me.model_artifact_hash=$6 and me.tokenizer=$7 and me.input_transform=$8
+                  and me.pooling=$9 and me.normalization=$10
+                  and me.queryable_vector_strategy='trusted_backend_pgvector_v1'
+                  and me.search_boundary='owner_user_dynamic_grants'
+                  and num_nonnulls(me.memory_event_id,me.memory_node_id,me.message_id,me.curated_memory_assertion_id)=1
+                  and v.embedding is not null, false) as eligible
+           ) guard
+           where me.owner_user_id=$1 and me.visibility='personal' and me.${kind}=any($2::uuid[])
+           order by me.${kind}, me.source_chunk_index, me.id limit $11`,
+          [
+            ownerUserId,
+            ids,
+            contract.model,
+            contract.dimensions,
+            contract.version,
+            contract.artifactHash,
+            contract.tokenizer,
+            contract.inputTransform,
+            contract.pooling,
+            contract.normalization,
+            limit + 1
+          ]
+        ),
+        limit
+      );
+      const eligible = activeRows(rows);
+      const available: SnapshotEmbedding[] = [];
+      for (const row of eligible) {
+        if (!row.vector_text) continue;
+        const input =
+          row.input_text === "[koed encrypted embedding source]"
+            ? await decrypt({
+                sourceTable: "memory_embeddings",
+                sourceId: row.id,
+                sourceColumn: "source_text"
+              })
+            : row.input_text;
+        if (typeof input !== "string") continue;
+        const {
+          id: _id,
+          eligible: _eligible,
+          vector_text: vectorText,
+          ...record
+        } = row;
+        available.push({
+          ...record,
+          input_text: typeof input === "string" ? input : null,
+          vector: JSON.parse(vectorText!) as unknown
+        });
+      }
+      return {
+        available,
+        excluded: rows.length - eligible.length,
+        unreadable: eligible.length - available.length,
+        read: rows.length
+      };
+    };
+    const promptVectors = await loadEmbeddings(
+      "memory_event_id",
+      events
+        .filter(
+          (event) =>
+            event.include_in_embedding && event.payload.actor === "user"
+        )
+        .map(({ id }) => id),
+      limits.vectors
+    );
+    const leafVectors = await loadEmbeddings(
+      "memory_node_id",
+      nodes.map(({ id }) => id),
+      limits.vectors - promptVectors.read
+    );
+    await client.query("rollback");
+    return {
+      sessions,
+      events,
+      projectionLinks,
+      nodes,
+      nodeLinks,
+      promptEmbeddings: promptVectors.available,
+      leafEmbeddings: leafVectors.available,
+      exclusions: {
+        session_capture_policy: candidates.length - sessions.length,
+        event_lifecycle_or_projection:
+          eventCandidates.length -
+          eligibleEvents.length +
+          eligibleEvents.length -
+          events.length -
+          unreadableEvents,
+        event_unreadable: unreadableEvents,
+        node_lifecycle_or_completion:
+          candidateNodes.length - eligibleNodes.length,
+        node_unresolved_lineage: eligibleNodes.length - linkedNodes.length,
+        node_unreadable: linkedNodes.length - nodes.length,
+        prompt_embedding_inactive_or_contract: promptVectors.excluded,
+        prompt_embedding_unreadable: promptVectors.unreadable,
+        leaf_embedding_inactive_or_contract: leafVectors.excluded,
+        leaf_embedding_unreadable: leafVectors.unreadable
+      }
+    };
+  } catch (error) {
+    await client.query("rollback").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export const recommendationTokenHash = (pepper: string, token: string) =>
+  createHash("sha256").update(pepper).update(token).digest("hex");

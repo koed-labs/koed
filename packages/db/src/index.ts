@@ -337,7 +337,10 @@ export {
   type EmbeddingTelemetrySourceClass,
   type EmbeddingTelemetryWindow
 } from "./embedding-capacity-repository.js";
-export { createMemorySourceRepository } from "./repository.js";
+export {
+  createMemorySourceRepository,
+  lcmSummaryEmbeddingText
+} from "./repository.js";
 export {
   createRetentionLifecycleRepository,
   type AuthorizeHoldActor,
@@ -489,3 +492,13 @@ export * from "./personal-membership-repository.js";
 export type { PersonalConfigurationRepository } from "./personal-configuration-repository.js";
 
 export { createPersonalSelectionConsumerRepository } from "./personal-selection-consumer-repository.js";
+
+export {
+  readRecommendationStorageSnapshot,
+  recommendationTokenHash,
+  RecommendationSnapshotError,
+  type RecommendationSnapshotLimits,
+  type RecommendationSnapshotRequest,
+  type RecommendationStorageContract,
+  type RecommendationStorageSnapshot
+} from "./recommendation-snapshot-repository.js";
