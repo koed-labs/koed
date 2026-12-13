@@ -3,6 +3,10 @@ import {
   stripReorderedCodexBlock
 } from "./codex-config-block.mjs";
 import {
+  supportsWindowsClientSetup,
+  windowsClientConfig
+} from "./windows-client-integration.js";
+import {
   spawnSync as nodeSpawnSync,
   type SpawnSyncReturns
 } from "node:child_process";
@@ -15,7 +19,6 @@ import {
   unlinkSync as nodeUnlinkSync,
   writeFileSync as nodeWriteFileSync
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import {
   resolveActiveIntegrationApiToken,
@@ -27,7 +30,11 @@ import {
   writeCodexGlobalMemoryGuidancePreference,
   type KoedServerConfig
 } from "./config.js";
-import { loadRepoEnv, resolveApiUrl } from "./env-file.js";
+import {
+  configuredPostgresPassword,
+  loadRuntimeEnvFile
+} from "./effective-runtime-config.js";
+import { resolveApiUrl } from "./env-file.js";
 import {
   localPostgresEnv,
   resolveLocalPostgresRuntimePaths
@@ -68,6 +75,7 @@ import {
 import {
   reconcileManagedCodexGuidance,
   removeManagedCodexGuidance,
+  resolveCodexConfigPath,
   resolveCodexGlobalInstructionsPath,
   resolveCodexGuidancePath
 } from "./codex-global-instructions.js";
@@ -123,6 +131,28 @@ export interface KoedServerRepairCodexResult {
   error?: string;
   action?: string;
 }
+
+const setupEnvFile = (paths: KoedServerPaths, environment: NodeJS.ProcessEnv) =>
+  loadRuntimeEnvFile(paths, environment, resolveKoedAppRuntimeExecution())
+    .fileEnvironment;
+
+const unsupportedWindowsCodexSetup = (
+  environment: NodeJS.ProcessEnv,
+  now: () => Date
+): KoedServerRepairCodexResult => {
+  const paths = resolveKoedServerPaths(environment);
+  return {
+    ok: false,
+    state: "needs_attention",
+    koedHome: paths.koedHome,
+    apiUrl: resolveApiUrl(environment, setupEnvFile(paths, environment)),
+    checkedAt: now().toISOString(),
+    command: "write Codex config",
+    error:
+      "Codex setup on Windows requires the verified local Desktop Capture Hook.",
+    action: "Start the local Windows Desktop and connect Codex there."
+  };
+};
 
 interface ManagedFileSnapshot {
   content: string | null;
@@ -191,12 +221,8 @@ const configureCodexIntegration = ({
     );
   }
 
-  const nodeCommand = environment.MEMORY_NODE_COMMAND ?? "node";
   const mcpName = environment.MEMORY_MCP_NAME ?? "koed";
-  const codexConfigPath = resolve(
-    environment.CODEX_CONFIG_PATH ??
-      `${environment.CODEX_HOME ?? `${homedir()}/.codex`}/config.toml`
-  );
+  const codexConfigPath = resolveCodexConfigPath(environment);
   const codexInstructionsPath = resolveCodexGlobalInstructionsPath(environment);
   const existing = existsSync(codexConfigPath)
     ? String(readFileSync(codexConfigPath, "utf8"))
@@ -223,13 +249,23 @@ const configureCodexIntegration = ({
   } else {
     nextInstructions = removeManagedCodexGuidance(existingInstructions);
   }
-  const config = {
-    nodeCommand,
-    mcpName,
-    mcpCliPath: runtime.mcpCli,
-    captureHookPath: runtime.captureHook,
-    koedHome: paths.koedHome
-  };
+  const config =
+    process.platform === "win32"
+      ? windowsClientConfig(paths.koedHome, mcpName)
+      : {
+          nodeCommand: environment.MEMORY_NODE_COMMAND ?? "node",
+          mcpName,
+          mcpCliPath: runtime.mcpCli,
+          captureHookPath: runtime.captureHook,
+          koedHome: paths.koedHome
+        };
+  if (
+    config.mcpCliPath !== runtime.mcpCli ||
+    config.captureHookPath !== runtime.captureHook
+  )
+    throw new Error(
+      "The verified runtime does not match the Desktop Codex integration."
+    );
   const withoutPrevious = stripCodexOwnershipBlock(
     stripReorderedCodexBlock(existing, config)
   );
@@ -255,7 +291,7 @@ const configureCodexIntegration = ({
           ]
         : []),
       `Detected API URL: ${apiUrl}`,
-      `Detected Node command: ${nodeCommand}`,
+      `Detected Node command: ${config.nodeCommand}`,
       `Wrote Codex MCP config: ${codexConfigPath}`,
       memoryGuidanceEnabled
         ? `Reconciled Codex global instructions: ${codexInstructionsPath}`
@@ -269,10 +305,23 @@ const codexBlockIsExpectedKoedOwned = (
   environment: NodeJS.ProcessEnv,
   paths: ReturnType<typeof resolveKoedServerPaths>
 ): boolean => {
+  if (process.platform === "win32" && block.includes("koed-capture-hook.exe")) {
+    const config = windowsClientConfig(
+      paths.koedHome,
+      environment.MEMORY_MCP_NAME ?? "koed"
+    );
+    return (
+      block.replaceAll("\r\n", "\n").trim() === renderCodexBlock(config).trim()
+    );
+  }
   const runtime = resolveKoedAppRuntime(paths, environment);
   const nodeCommand = environment.MEMORY_NODE_COMMAND ?? "node";
   const mcpName = environment.MEMORY_MCP_NAME ?? "koed";
   const mcpHeader = `[mcp_servers.${mcpName}]`;
+  // The hook path is quoted once for the command and again for TOML.
+  const escapedHookPath = JSON.stringify(
+    JSON.stringify(runtime.captureHook)
+  ).slice(1, -1);
   const requiredHooks = [
     "SessionStart",
     "UserPromptSubmit",
@@ -290,7 +339,7 @@ const codexBlockIsExpectedKoedOwned = (
     requiredHooks.every(
       (eventName) =>
         block.includes(`[[hooks.${eventName}]]`) &&
-        block.includes(runtime.captureHook)
+        (block.includes(runtime.captureHook) || block.includes(escapedHookPath))
     )
   );
 };
@@ -308,15 +357,12 @@ export const removeCodexIntegration = ({
 > = {}): KoedServerRepairCodexResult => {
   const paths = resolveKoedServerPaths(environment);
   ensureKoedHome(paths);
-  const codexConfigPath = resolve(
-    environment.CODEX_CONFIG_PATH ??
-      `${environment.CODEX_HOME ?? `${homedir()}/.codex`}/config.toml`
-  );
+  const codexConfigPath = resolveCodexConfigPath(environment);
   const codexInstructionsPath = resolveCodexGlobalInstructionsPath(environment);
   const checkedAt = now().toISOString();
   const base = {
     koedHome: paths.koedHome,
-    apiUrl: resolveApiUrl(environment, loadRepoEnv(paths.repoRoot)),
+    apiUrl: resolveApiUrl(environment, setupEnvFile(paths, environment)),
     checkedAt,
     command: "remove Koed Codex integration"
   };
@@ -438,6 +484,14 @@ export const removeCodexIntegration = ({
 export const repairCodexIntegration = async (
   options: Omit<KoedServerSetupOptions, "spawnSync"> = {}
 ): Promise<KoedServerRepairCodexResult> => {
+  if (
+    process.platform === "win32" &&
+    !supportsWindowsClientSetup(options.desktopRuntimeCapability)
+  )
+    return unsupportedWindowsCodexSetup(
+      options.environment ?? process.env,
+      options.now ?? (() => new Date())
+    );
   if (resolveKoedAppRuntimeExecution() !== "packaged")
     return configureCodexProfile(options);
   const readFileSync = options.readFileSync ?? nodeReadFileSync;
@@ -453,7 +507,7 @@ export const repairCodexIntegration = async (
       options.checkPid ?? isProcessRunning
     )
   );
-  const repoEnv = loadRepoEnv(paths.repoRoot);
+  const repoEnv = setupEnvFile(paths, environment);
   if (!resolveActiveIntegrationApiToken(paths, environment, repoEnv))
     return configureCodexProfile({ ...options, environment });
   const runtime = await resolveVerifiedPackagedRuntime(
@@ -485,6 +539,7 @@ export const configureCodexIntegrationForRemoteBackend = (
 
 const configureCodexProfile = (
   {
+    desktopRuntimeCapability,
     environment = process.env,
     readFileSync = nodeReadFileSync,
     writeFileSync = nodeWriteFileSync,
@@ -498,6 +553,11 @@ const configureCodexProfile = (
   }: Omit<KoedServerSetupOptions, "spawnSync">,
   remote?: { apiUrl: string; credentialAvailable: () => boolean }
 ): KoedServerRepairCodexResult => {
+  if (
+    process.platform === "win32" &&
+    (remote || !supportsWindowsClientSetup(desktopRuntimeCapability))
+  )
+    return unsupportedWindowsCodexSetup(environment, now);
   const paths = resolveKoedServerPaths(environment);
   ensureKoedHome(paths);
   if (!remote) {
@@ -506,7 +566,7 @@ const configureCodexProfile = (
       readActiveRuntimeState(paths.runtimeStatePath, readFileSync, checkPid)
     );
   }
-  const repoEnv = remote ? {} : loadRepoEnv(paths.repoRoot);
+  const repoEnv = remote ? {} : setupEnvFile(paths, environment);
   const apiUrl = remote?.apiUrl ?? resolveApiUrl(environment, repoEnv);
   const checkedAt = now().toISOString();
   const apiToken = remote
@@ -535,10 +595,7 @@ const configureCodexProfile = (
     ...environment,
     KOED_HOME: paths.koedHome
   };
-  const codexConfigPath = resolve(
-    integrationEnvironment.CODEX_CONFIG_PATH ??
-      `${integrationEnvironment.CODEX_HOME ?? `${homedir()}/.codex`}/config.toml`
-  );
+  const codexConfigPath = resolveCodexConfigPath(integrationEnvironment);
   const codexInstructionsPath = resolveCodexGlobalInstructionsPath(
     integrationEnvironment
   );
@@ -697,87 +754,62 @@ const resolveBundledDatabaseEnvironment = (
   recoveryCommand = "codex"
 ): BundledDatabaseResolution => {
   const explicitDatabaseUrl = trimValue(invocationEnvironment.DATABASE_URL);
-  if (explicitDatabaseUrl && recoveryCommand !== "core") {
-    return { ok: true, environment: { DATABASE_URL: explicitDatabaseUrl } };
-  }
-  if (explicitDatabaseUrl && recoveryCommand === "core") {
-    const persisted = readLocalServiceSecrets(paths, dependencies);
-    if (persisted.state === "invalid") {
-      return {
-        ok: false,
-        error: `Persisted local service secrets at ${persisted.path} are malformed: ${persisted.error}.`,
-        action: `Fix or remove ${persisted.path}, then rerun koed setup core --json.`
-      };
-    }
-    const apiTokenPepper =
-      recoveryCommand === "core"
-        ? resolveEffectiveApiTokenPepper(
-            invocationEnvironment,
-            environment,
-            repoEnv,
-            persisted.state === "valid"
-              ? persisted.secrets.API_TOKEN_PEPPER
-              : undefined
-          )
-        : undefined;
-    return {
-      ok: true,
-      environment: {
-        DATABASE_URL: explicitDatabaseUrl,
-        ...(apiTokenPepper ? { API_TOKEN_PEPPER: apiTokenPepper } : {})
-      }
-    };
-  }
-  const explicitPassword =
-    trimValue(invocationEnvironment.POSTGRES_PASSWORD) ??
-    trimValue(invocationEnvironment.KOED_BUNDLED_POSTGRES_PASSWORD);
-  const persisted = explicitPassword
-    ? ({ state: "absent" } as const)
-    : readLocalServiceSecrets(paths, dependencies);
+  const explicitPassword = configuredPostgresPassword(
+    invocationEnvironment,
+    repoEnv
+  );
+
+  // Core setup also needs the stored API Token pepper, even with a database override.
+  const persisted =
+    recoveryCommand !== "core" && (explicitDatabaseUrl || explicitPassword)
+      ? ({ state: "absent" } as const)
+      : readLocalServiceSecrets(paths, dependencies);
   if (persisted.state === "invalid") {
     return {
       ok: false,
       error: `Persisted local service secrets at ${persisted.path} are malformed: ${persisted.error}.`,
-      action: `Fix or remove ${persisted.path}, restart packaged Koed Desktop to regenerate local service secrets, then rerun koed setup ${recoveryCommand} --json.`
+      action: `Preserve ${persisted.path} and restore valid local service secrets, then rerun koed setup ${recoveryCommand} --json.`
     };
   }
-  if (persisted.state === "valid" && !persisted.secrets.POSTGRES_PASSWORD) {
-    return {
-      ok: false,
-      error: `Persisted local service secrets at ${persisted.path} are missing required POSTGRES_PASSWORD.`,
-      action: `Fix or remove ${persisted.path}, restart packaged Koed Desktop to regenerate local service secrets, then rerun koed setup ${recoveryCommand} --json.`
-    };
-  }
-  const password =
-    explicitPassword ??
-    (persisted.state === "valid"
-      ? persisted.secrets.POSTGRES_PASSWORD
-      : undefined) ??
-    trimValue(repoEnv.POSTGRES_PASSWORD) ??
-    trimValue(repoEnv.KOED_BUNDLED_POSTGRES_PASSWORD);
-  const postgresEnvironment = {
-    ...repoEnv,
-    ...environment,
-    ...(password ? { POSTGRES_PASSWORD: password } : {})
-  };
+  const secrets = persisted.state === "valid" ? persisted.secrets : undefined;
   const apiTokenPepper =
     recoveryCommand === "core"
       ? resolveEffectiveApiTokenPepper(
           invocationEnvironment,
           environment,
           repoEnv,
-          persisted.state === "valid"
-            ? persisted.secrets.API_TOKEN_PEPPER
-            : undefined
+          secrets?.API_TOKEN_PEPPER
         )
       : undefined;
+  const overrides = apiTokenPepper ? { API_TOKEN_PEPPER: apiTokenPepper } : {};
+  if (explicitDatabaseUrl) {
+    return {
+      ok: true,
+      environment: { DATABASE_URL: explicitDatabaseUrl, ...overrides }
+    };
+  }
+  const password = explicitPassword ?? secrets?.POSTGRES_PASSWORD;
+  if (!password) {
+    return {
+      ok: false,
+      error:
+        persisted.state === "valid"
+          ? `Persisted local service secrets at ${persisted.path} are missing required POSTGRES_PASSWORD.`
+          : "The bundled-local Postgres credential is unavailable.",
+      action: `Preserve the existing data and local-service-secrets.json; restore the original credential or explicitly configure POSTGRES_PASSWORD, then rerun koed setup ${recoveryCommand} --json.`
+    };
+  }
   return {
     ok: true,
     environment: {
       ...localPostgresEnv(
-        resolveLocalPostgresRuntimePaths(paths, postgresEnvironment)
+        resolveLocalPostgresRuntimePaths(paths, {
+          ...repoEnv,
+          ...environment,
+          POSTGRES_PASSWORD: password
+        })
       ),
-      ...(apiTokenPepper ? { API_TOKEN_PEPPER: apiTokenPepper } : {})
+      ...overrides
     }
   };
 };
@@ -813,7 +845,7 @@ const resolveSetupCodexBase = (
     options.checkPid ?? isProcessRunning
   );
   let environment = setupRuntimeEnvironment(invocationEnvironment, runtime);
-  const repoEnv = loadRepoEnv(paths.repoRoot);
+  const repoEnv = setupEnvFile(paths, environment);
   const config = resolveKoedServerConfig(
     paths,
     { ...repoEnv, ...environment },
@@ -1041,6 +1073,14 @@ export const setupCore = async (
 export const setupCodex = async (
   options: KoedServerSetupOptions = {}
 ): Promise<KoedServerSetupCodexResult> => {
+  if (
+    process.platform === "win32" &&
+    !supportsWindowsClientSetup(options.desktopRuntimeCapability)
+  )
+    return unsupportedWindowsCodexSetup(
+      options.environment ?? process.env,
+      options.now ?? (() => new Date())
+    );
   const core = await setupCore(options);
   const writeFileSync = options.writeFileSync ?? nodeWriteFileSync;
   if (!core.ok) return core;
@@ -1148,7 +1188,11 @@ export const setupCodex = async (
   );
   if (result.ok) {
     try {
-      persistSetupApiToken(context, loadRepoEnv(context.paths.repoRoot), true);
+      persistSetupApiToken(
+        context,
+        setupEnvFile(context.paths, context.environment),
+        true
+      );
       const registered = (options.registerAiClient ?? registerExplicitAiClient)(
         {
           environment: context.childEnv,

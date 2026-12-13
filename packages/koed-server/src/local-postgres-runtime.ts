@@ -1,5 +1,14 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { dirname, resolve } from "node:path";
+import { windowsInitdbPasswordFile } from "@koed-labs/shared/windows-runtime";
 import {
   spawnSync as nodeSpawnSync,
   type SpawnSyncReturns
@@ -60,11 +69,24 @@ export interface LocalPostgresRuntimeStopResult {
 export interface LocalPostgresRuntimeDependencies {
   existsSync?: typeof existsSync;
   spawnSync?: SpawnSyncLike;
+  platform?: NodeJS.Platform;
 }
 
 const trim = (value: string | undefined): string | undefined => {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
+};
+
+export const postgresDataDirHasContents = (dataDir: string): boolean => {
+  let stat;
+  try {
+    stat = lstatSync(dataDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (!stat.isDirectory()) return true;
+  return readdirSync(dataDir).length > 0;
 };
 
 export const hasCompletePostgresOverride = (
@@ -81,14 +103,18 @@ export const hasCompletePostgresOverride = (
 
 const hasAnyPostgresBinary = (
   binDir: string,
-  exists: typeof existsSync = existsSync
+  exists: typeof existsSync = existsSync,
+  platform: NodeJS.Platform = process.platform
 ): boolean =>
-  ["initdb", "pg_ctl", "psql"].some((name) => exists(resolve(binDir, name)));
+  ["initdb", "pg_ctl", "psql"].some((name) =>
+    exists(resolve(binDir, `${name}${platform === "win32" ? ".exe" : ""}`))
+  );
 
 const resolvePostgresBinDir = (
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv = process.env,
-  exists: typeof existsSync = existsSync
+  exists: typeof existsSync = existsSync,
+  platform: NodeJS.Platform = process.platform
 ): { binDir: string; artifactSource: RuntimeArtifactSource } => {
   const override = trim(environment.KOED_POSTGRES_BIN_DIR);
   if (override) {
@@ -101,7 +127,7 @@ const resolvePostgresBinDir = (
   );
   if (
     paths.nativeSelectionRoot ||
-    hasAnyPostgresBinary(koedRuntimeDir, exists)
+    hasAnyPostgresBinary(koedRuntimeDir, exists, platform)
   ) {
     return { binDir: koedRuntimeDir, artifactSource: "koed-home-runtime" };
   }
@@ -109,13 +135,13 @@ const resolvePostgresBinDir = (
   const packagedDir = packagedRuntimeRoot
     ? resolve(packagedRuntimeRoot, "postgres", "bin")
     : undefined;
-  if (packagedDir && hasAnyPostgresBinary(packagedDir, exists)) {
+  if (packagedDir && hasAnyPostgresBinary(packagedDir, exists, platform)) {
     return { binDir: packagedDir, artifactSource: "packaged-resource" };
   }
   const vendorDir = resolve(paths.repoRoot, "vendor", "postgres", "bin");
   if (
     canUseSourceCheckoutFallback(environment) &&
-    hasAnyPostgresBinary(vendorDir, exists)
+    hasAnyPostgresBinary(vendorDir, exists, platform)
   ) {
     return { binDir: vendorDir, artifactSource: "source-checkout" };
   }
@@ -125,12 +151,14 @@ const resolvePostgresBinDir = (
 export const resolveLocalPostgresRuntimePaths = (
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv = process.env,
-  exists: typeof existsSync = existsSync
+  exists: typeof existsSync = existsSync,
+  platform: NodeJS.Platform = process.platform
 ): LocalPostgresRuntimePaths => {
   const { binDir, artifactSource } = resolvePostgresBinDir(
     paths,
     environment,
-    exists
+    exists,
+    platform
   );
   const hasBinaryOverride = Boolean(
     trim(environment.KOED_POSTGRES_INITDB_BIN) ??
@@ -138,11 +166,14 @@ export const resolveLocalPostgresRuntimePaths = (
     trim(environment.KOED_POSTGRES_PSQL_BIN)
   );
   const bin = (name: string, override: string | undefined) =>
-    resolve(trim(override) ?? resolve(binDir, name));
+    resolve(
+      trim(override) ??
+        resolve(binDir, `${name}${platform === "win32" ? ".exe" : ""}`)
+    );
   const password =
     trim(environment.POSTGRES_PASSWORD) ??
     trim(environment.KOED_BUNDLED_POSTGRES_PASSWORD) ??
-    "koed-local-postgres";
+    "";
   return {
     dataDir: resolve(
       trim(environment.KOED_POSTGRES_DATA_DIR) ?? paths.postgresDataDir
@@ -253,12 +284,13 @@ const run = (
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-  spawnSync: SpawnSyncLike
+  spawnSync: SpawnSyncLike,
+  output: "capture" | "ignore" = "capture"
 ): SpawnSyncReturns<string> =>
   spawnSync(command, args, {
     env,
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: output === "capture" ? ["ignore", "pipe", "pipe"] : "ignore"
   });
 
 const commandOutput = (result: SpawnSyncReturns<string>): string =>
@@ -425,6 +457,23 @@ export const startLocalPostgresRuntime = (
     LANG: "C",
     LC_ALL: "C"
   };
+  // Do not let inherited libpq settings redirect administrative connections.
+  const childEnv: NodeJS.ProcessEnv = {
+    ...environment,
+    LANG: "C",
+    LC_ALL: "C"
+  };
+  for (const key of Object.keys(childEnv)) {
+    const name = key.toUpperCase();
+    if (
+      name.startsWith("PG") ||
+      name === "POSTGRES_PASSWORD" ||
+      name === "KOED_BUNDLED_POSTGRES_PASSWORD" ||
+      name === "DATABASE_URL"
+    )
+      delete childEnv[key];
+  }
+  const psqlEnv = { ...childEnv, PGPASSWORD: runtime.password };
   const missing = runtimeMissing(runtime, exists);
   if (missing.length > 0) {
     return {
@@ -434,31 +483,105 @@ export const startLocalPostgresRuntime = (
       env
     };
   }
-  const versionStatus = validatePostgres17(runtime, env, spawnSync);
+  if (!runtime.password || /[\0\r\n]/.test(runtime.password)) {
+    return {
+      ok: false,
+      started: false,
+      env,
+      status: {
+        runtime: "native-postgres",
+        state: "needs_attention",
+        message:
+          "Bundled-local Postgres requires a valid configured credential.",
+        action:
+          "Restore the existing local Postgres credential or configure POSTGRES_PASSWORD before starting. Do not replace a credential for an existing cluster.",
+        paths: safeRuntimePaths(runtime)
+      }
+    };
+  }
+  const initialized = exists(resolve(runtime.dataDir, "PG_VERSION"));
+  if (!initialized && postgresDataDirHasContents(runtime.dataDir)) {
+    return {
+      ok: false,
+      started: false,
+      env,
+      status: {
+        runtime: "native-postgres",
+        state: "needs_attention",
+        message:
+          "Bundled-local Postgres data directory is not empty and has no PG_VERSION.",
+        action:
+          "Preserve the data directory and its credentials; inspect or restore the existing cluster before starting.",
+        paths: safeRuntimePaths(runtime)
+      }
+    };
+  }
+  const windows = (dependencies.platform ?? process.platform) === "win32";
+  const privateFile =
+    !initialized &&
+    windows &&
+    runtime.dataDir === resolve(paths.koedHome, "data", "postgres") &&
+    runtime.runDir === resolve(paths.koedHome, "run", "postgres") &&
+    runtime.logPath === resolve(paths.koedHome, "logs", "postgres.log")
+      ? windowsInitdbPasswordFile(paths.koedHome)
+      : undefined;
+  if (!initialized && windows && !privateFile) {
+    return {
+      ok: false,
+      started: false,
+      env,
+      status: {
+        runtime: "native-postgres",
+        state: "needs_attention",
+        message:
+          "Cannot initialize bundled-local Postgres outside a verified Windows runtime home.",
+        action:
+          "Use a verified Windows runtime home and its default database paths.",
+        paths: safeRuntimePaths(runtime)
+      }
+    };
+  }
+  const versionStatus = validatePostgres17(runtime, childEnv, spawnSync);
   if (versionStatus) {
     return { ok: false, started: false, status: versionStatus, env };
   }
   mkdirSync(runtime.dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(runtime.runDir, { recursive: true, mode: 0o700 });
   mkdirSync(dirname(runtime.logPath), { recursive: true, mode: 0o700 });
-  if (!exists(resolve(runtime.dataDir, "PG_VERSION"))) {
-    const pwfile = resolve(runtime.runDir, "postgres.pw");
-    writeFileSync(pwfile, `${runtime.password}\n`, { mode: 0o600 });
-    const init = run(
-      runtime.initdbBin,
-      [
-        "-D",
-        runtime.dataDir,
-        "--encoding=UTF8",
-        "--username",
-        runtime.user,
-        "--pwfile",
-        pwfile
-      ],
-      env,
-      spawnSync
-    );
-    rmSync(pwfile, { force: true });
+  if (!initialized) {
+    const initialize = (pwfile: string) =>
+      run(
+        runtime.initdbBin,
+        [
+          "-D",
+          runtime.dataDir,
+          "--encoding=UTF8",
+          "--auth-local=scram-sha-256",
+          "--auth-host=scram-sha-256",
+          "--username",
+          runtime.user,
+          "--pwfile",
+          pwfile
+        ],
+        childEnv,
+        spawnSync
+      );
+    let init: SpawnSyncReturns<string>;
+    if (privateFile) {
+      init = privateFile(runtime.password, initialize);
+    } else {
+      const pwdir = mkdtempSync(resolve(runtime.runDir, "initdb-"));
+      const pwfile = resolve(pwdir, "password");
+      try {
+        writeFileSync(pwfile, `${runtime.password}\n`, {
+          mode: 0o600,
+          flag: "wx"
+        });
+        init = initialize(pwfile);
+      } finally {
+        rmSync(pwdir, { recursive: true, force: true });
+      }
+    }
     if (init.status !== 0) {
       return {
         ok: false,
@@ -478,11 +601,13 @@ export const startLocalPostgresRuntime = (
   const status = run(
     runtime.pgCtlBin,
     ["status", "-D", runtime.dataDir],
-    env,
+    childEnv,
     spawnSync
   );
   let startedByCurrentProcess = false;
   if (status.status !== 0) {
+    // On Windows the server can inherit pg_ctl's pipes and keep them open after
+    // pg_ctl exits, preventing spawnSync from returning. Server logs use -l.
     const started = run(
       runtime.pgCtlBin,
       [
@@ -494,8 +619,11 @@ export const startLocalPostgresRuntime = (
         "-o",
         `-h ${runtime.host} -p ${runtime.port}`
       ],
-      env,
-      spawnSync
+      childEnv,
+      spawnSync,
+      (dependencies.platform ?? process.platform) === "win32"
+        ? "ignore"
+        : "capture"
     );
     if (started.status !== 0) {
       return {
@@ -506,7 +634,12 @@ export const startLocalPostgresRuntime = (
           runtime: "native-postgres",
           state: "needs_attention",
           message: "Could not start bundled-local native Postgres.",
-          details: { exitCode: started.status, stderr: started.stderr },
+          action: `Check the PostgreSQL log at ${runtime.logPath}. If it was not created, check the data directory and executable.`,
+          details: {
+            exitCode: started.status,
+            stderr: started.stderr,
+            error: started.error?.message
+          },
           paths: safeRuntimePaths(runtime)
         }
       };
@@ -516,6 +649,8 @@ export const startLocalPostgresRuntime = (
   const databaseExists = run(
     runtime.psqlBin,
     [
+      "-X",
+      "-w",
       "-h",
       runtime.host,
       "-p",
@@ -527,7 +662,7 @@ export const startLocalPostgresRuntime = (
       "-tAc",
       `select 1 from pg_database where datname = ${sqlLiteral(runtime.database)}`
     ],
-    env,
+    psqlEnv,
     spawnSync
   );
   if (databaseExists.status !== 0) {
@@ -551,6 +686,8 @@ export const startLocalPostgresRuntime = (
     const createDb = run(
       runtime.psqlBin,
       [
+        "-X",
+        "-w",
         "-h",
         runtime.host,
         "-p",
@@ -564,7 +701,7 @@ export const startLocalPostgresRuntime = (
         "-c",
         `CREATE DATABASE ${sqlIdentifier(runtime.database)}`
       ],
-      env,
+      psqlEnv,
       spawnSync
     );
     if (createDb.status !== 0) {
@@ -585,6 +722,8 @@ export const startLocalPostgresRuntime = (
   const extension = run(
     runtime.psqlBin,
     [
+      "-X",
+      "-w",
       "-h",
       runtime.host,
       "-p",
@@ -598,7 +737,7 @@ export const startLocalPostgresRuntime = (
       "-c",
       "CREATE EXTENSION IF NOT EXISTS vector"
     ],
-    env,
+    psqlEnv,
     spawnSync
   );
   if (extension.status !== 0) {

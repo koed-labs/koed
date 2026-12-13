@@ -13,6 +13,7 @@ import {
   readSync
 } from "node:fs";
 import { Readable } from "node:stream";
+import process from "node:process";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { createGunzip } from "node:zlib";
 import type {
@@ -41,6 +42,8 @@ const MAX_DIRECTORIES = 100_000;
 const MAX_TAR_BYTES = MAX_EXPANDED_BYTES + MAX_FILES * 1024 + 1024;
 
 export interface ComponentVerificationInput {
+  /** Extract before releasing the verified Windows archive handle. */
+  onVerified?: () => Promise<void>;
   manifestBytes: Buffer;
   manifestCatalog: ManifestPinCatalog | null;
   archivePath: string;
@@ -86,6 +89,61 @@ function safeRelativePath(
   }
 }
 
+// Component member names only. This lexical ASCII subset does not establish
+// filesystem containment, reparse-point safety, or absence of short-name aliases.
+export function validateWindowsComponentPaths(paths: readonly unknown[]): void {
+  if (paths.length > MAX_FILES)
+    throw new Error("Windows component path list is too large");
+  const seen = new Set<string>();
+  const directoryNames = new Map<string, string>();
+  let totalLength = 0;
+  for (const path of paths) {
+    safeRelativePath(path, "Windows component path");
+    totalLength += path.length;
+    if (totalLength > MAX_MANIFEST_BYTES)
+      throw new Error("Windows component path list is too large");
+    const parts = path.split("/");
+    if (
+      parts.length > MAX_DEPTH ||
+      parts.some((part) => {
+        const stem = part.split(".", 1)[0]!.trimEnd();
+        return (
+          part.length > 255 ||
+          !/^[\x20-\x7e]+$/.test(part) ||
+          /[<>:"|?*]/.test(part) ||
+          /[. ]$/.test(part) ||
+          /^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9]|lpt[1-9])$/i.test(
+            stem
+          )
+        );
+      })
+    )
+      throw new Error("Windows component path is unsafe");
+    const key = path.toUpperCase();
+    if (seen.has(key)) throw new Error("Windows component path is duplicated");
+    seen.add(key);
+    let directory = "";
+    for (let i = 1; i < parts.length; i++) {
+      directory += `${directory ? "/" : ""}${parts[i - 1]!}`;
+      const directoryKey = directory.toUpperCase();
+      const existing = directoryNames.get(directoryKey);
+      if (existing !== undefined && existing !== directory)
+        throw new Error("Windows component directory casing is ambiguous");
+      directoryNames.set(directoryKey, directory);
+      if (directoryNames.size > MAX_DIRECTORIES)
+        throw new Error("Windows component path list has too many directories");
+    }
+  }
+  for (const path of seen) {
+    let index = path.indexOf("/");
+    while (index !== -1) {
+      if (seen.has(path.slice(0, index)))
+        throw new Error("Windows component file path is also a directory");
+      index = path.indexOf("/", index + 1);
+    }
+  }
+}
+
 export function validateComponentManifest(
   value: unknown
 ): asserts value is ComponentManifest {
@@ -118,7 +176,11 @@ export function validateComponentManifest(
       : ["platform", "architecture"]
   );
   if (
-    !["macos", "linux"].includes(manifest.target.platform) ||
+    (!["macos", "linux"].includes(manifest.target.platform) &&
+      !(
+        manifest.target.platform === "windows" &&
+        manifest.target.architecture === "x64"
+      )) ||
     !["arm64", "x64"].includes(manifest.target.architecture)
   )
     throw new Error("unsupported component target");
@@ -148,7 +210,8 @@ export function validateComponentManifest(
   )
     throw new Error("component archive metadata is invalid");
   if (
-    manifest.variant !== undefined &&
+    (manifest.variant !== undefined ||
+      manifest.target.platform === "windows") &&
     manifest.archive.name !== componentArchiveName(manifest)
   )
     throw new Error("Component archive variant identity mismatch.");
@@ -199,6 +262,10 @@ export function validateComponentManifest(
     paths.add(item.path);
   }
   const required = new Set<string>();
+  if (manifest.target.platform === "windows") {
+    validateWindowsComponentPaths([manifest.archive.name]);
+    validateWindowsComponentPaths([...paths]);
+  }
   for (const path of manifest.requiredFiles) {
     safeRelativePath(path, "required component path");
     if (required.has(path) || !paths.has(path))
@@ -420,6 +487,8 @@ async function verifyTarArchive(
       const rawPath = prefix ? `${prefix}/${name}` : name;
       const path = rawPath.replace(/\/$/, "");
       safeRelativePath(path, "component archive path");
+      if (manifest.target.platform === "windows" && type === "5")
+        validateWindowsComponentPaths([path]);
       const size = tarNumber(header, 124, 12);
       if (type === "5" && size !== 0)
         throw new Error("component directory tar entry must be empty");
@@ -518,46 +587,65 @@ export function verifyComponentManifestPin(
   return manifest;
 }
 
-async function verifyComponentSync(
+export async function verifyComponent(
   input: ComponentVerificationInput
 ): Promise<ComponentManifest> {
   const manifest = verifyComponentManifestPin(input);
   verifyCompatibility(manifest, input);
-  const stat = lstatSync(input.archivePath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_ARCHIVE_BYTES)
-    throw new Error("component archive is not a bounded regular file");
   if (basename(input.archivePath) !== manifest.archive.name)
     throw new Error("component archive name mismatch");
-  if (stat.size !== manifest.archive.bytes)
-    throw new Error("component archive size mismatch");
-  if (constants.O_NOFOLLOW === undefined)
-    throw new Error("component archive no-follow access is unavailable");
-  const archiveFd = openSync(
-    input.archivePath,
-    constants.O_RDONLY | constants.O_NOFOLLOW
-  );
-  try {
-    const opened = fstatSync(archiveFd);
-    if (!opened.isFile() || !sameObject(stat, opened))
-      throw new Error("component archive changed during verification");
-    const archiveHash = createHash("sha256");
-    for (const chunk of archiveChunks(archiveFd)) archiveHash.update(chunk);
-    if (!sameArchiveState(opened, fstatSync(archiveFd)))
-      throw new Error("component archive changed during verification");
-    if (archiveHash.digest("hex") !== manifest.archive.sha256)
-      throw new Error("component archive SHA-256 mismatch");
-    await verifyTarArchive(archiveFd, manifest);
-    if (!sameArchiveState(opened, fstatSync(archiveFd)))
-      throw new Error("component archive changed during verification");
-  } finally {
-    closeSync(archiveFd);
+  if (process.platform === "win32") {
+    const { withWindowsComponentArchive } =
+      await import("./windows-desktop-reader-internal.js");
+    await withWindowsComponentArchive(input.archivePath, async () => {
+      await verifyArchive(input.archivePath, manifest, constants.O_RDONLY);
+      await input.onVerified?.();
+    });
+  } else {
+    if (constants.O_NOFOLLOW === undefined)
+      throw new Error("component archive no-follow access is unavailable");
+    await verifyArchive(
+      input.archivePath,
+      manifest,
+      constants.O_RDONLY | constants.O_NOFOLLOW
+    );
+    await input.onVerified?.();
   }
   return manifest;
 }
 
-export const verifyComponent = (
-  input: ComponentVerificationInput
-): Promise<ComponentManifest> => verifyComponentSync(input);
+async function verifyArchive(
+  path: string,
+  manifest: ComponentManifest,
+  flags: number
+): Promise<void> {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_ARCHIVE_BYTES)
+    throw new Error("component archive is not a bounded regular file");
+  if (stat.size !== BigInt(manifest.archive.bytes))
+    throw new Error("component archive size mismatch");
+  const archiveFd = openSync(path, flags);
+  try {
+    const opened = fstatSync(archiveFd, { bigint: true });
+    if (
+      !opened.isFile() ||
+      opened.size !== BigInt(manifest.archive.bytes) ||
+      !sameObject(stat, opened)
+    )
+      throw new Error("component archive changed during verification");
+    const archiveHash = createHash("sha256");
+    for (const chunk of archiveChunks(archiveFd)) archiveHash.update(chunk);
+    if (!sameArchiveState(opened, fstatSync(archiveFd, { bigint: true })))
+      throw new Error("component archive changed during verification");
+    if (archiveHash.digest("hex") !== manifest.archive.sha256)
+      throw new Error("component archive SHA-256 mismatch");
+    await verifyTarArchive(archiveFd, manifest);
+    if (!sameArchiveState(opened, fstatSync(archiveFd, { bigint: true })))
+      throw new Error("component archive changed during verification");
+  } finally {
+    closeSync(archiveFd);
+  }
+}
 
 export function hashFileDescriptor(fd: number): string {
   const digest = createHash("sha256");
@@ -571,28 +659,18 @@ export function hashFileDescriptor(fd: number): string {
   }
 }
 
-function sameObject(
-  left: { dev: number; ino: number },
-  right: { dev: number; ino: number }
+function sameObject<T extends number | bigint>(
+  left: { dev: T; ino: T },
+  right: { dev: T; ino: T }
 ): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function sameArchiveState(
-  left: {
-    dev: number;
-    ino: number;
-    size: number;
-    mtimeMs: number;
-    ctimeMs: number;
-  },
-  right: {
-    dev: number;
-    ino: number;
-    size: number;
-    mtimeMs: number;
-    ctimeMs: number;
-  }
+type ArchiveState<T> = { dev: T; ino: T; size: T; mtimeMs: T; ctimeMs: T };
+
+function sameArchiveState<T extends number | bigint>(
+  left: ArchiveState<T>,
+  right: ArchiveState<T>
 ): boolean {
   return (
     sameObject(left, right) &&
@@ -724,11 +802,23 @@ function verifyExtractedComponentSync(
       throw new Error(`required component file is missing: ${file}`);
 }
 
-export const verifyExtractedComponent = (
+export const verifyExtractedComponent = async (
   root: string,
   manifest: ComponentManifest
-): Promise<void> =>
-  Promise.resolve().then(() => verifyExtractedComponentSync(root, manifest));
+): Promise<void> => {
+  if (process.platform !== "win32")
+    return verifyExtractedComponentSync(root, manifest);
+  validateComponentManifest(manifest);
+  const { installedWindowsReader } =
+    await import("./windows-desktop-reader-internal.js");
+  const { verifyWindowsComponentTree } =
+    await import("./windows-component-tree-internal.js");
+  verifyWindowsComponentTree({
+    binding: installedWindowsReader().binding,
+    root,
+    manifest
+  });
+};
 
 export const verifyExtractedComponentWithTestSeams = (
   root: string,

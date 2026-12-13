@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -12,7 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as runtimeTree from "./runtime-tree-copy.mjs";
 import type { KoedServerPaths } from "./paths.js";
 import {
   collectPackagedRuntimeStatus,
@@ -158,7 +160,116 @@ afterEach(() => {
   }
 });
 
+const windowsPostgresFixture = () => {
+  const root = tempDir();
+  const source = createPackagedPostgres(root);
+  const file = "bin/pg_config.exe";
+  writeFileSync(resolve(source, file), "fixture");
+  const config = {
+    platform: "win32" as const,
+    architecture: "x64" as const,
+    spawnSync: () => spawnResult("PostgreSQL 17.6")
+  };
+  writeManifest(root, {
+    platform: "windows",
+    architecture: "x64",
+    expectedFiles: [file],
+    executablePaths: { pg_config: file },
+    sha256: sha256PackagedRuntimeFiles(source, [file])
+  });
+  return { root, config, file };
+};
+
 describe("packaged runtime provisioning", () => {
+  it.runIf(process.platform === "win32")(
+    "retries a failed Windows copy in the same process without adopting or deleting the partial copy",
+    () => {
+      const { root, config } = windowsPostgresFixture();
+      const home = paths(root);
+      const runtime = resolve(home.koedHome, "runtime");
+      const copy = vi
+        .spyOn(runtimeTree, "copyRuntimeTree")
+        .mockImplementationOnce((_, destination: string) => {
+          writeFileSync(resolve(destination, "partial"), "incomplete");
+          throw new Error("Copy interrupted.");
+        });
+      try {
+        expect(() => installPackagedRuntime(home, env(root), config)).toThrow(
+          /copy failed/
+        );
+      } finally {
+        copy.mockRestore();
+      }
+      const entries = readdirSync(runtime);
+      expect(entries).toHaveLength(1);
+      const partial = resolve(runtime, entries[0]!, "partial");
+      const installed = installPackagedRuntime(home, env(root), config);
+      expect(installed.ok).toBe(true);
+      expect(installed.copiedPaths).toEqual([resolve(runtime, "postgres")]);
+      expect(readFileSync(partial, "utf8")).toBe("incomplete");
+      expect(readdirSync(resolve(runtime, "postgres"))).toEqual(["bin"]);
+      expect(
+        installPackagedRuntime(home, env(root), config).copiedPaths
+      ).toEqual([]);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "keeps a truncated Windows copy out of the installed runtime and allows retry",
+    () => {
+      const { root, config, file } = windowsPostgresFixture();
+      const home = paths(root);
+      const copy = vi
+        .spyOn(runtimeTree, "copyRuntimeTree")
+        .mockImplementationOnce((_, destination: string) => {
+          mkdirSync(resolve(destination, "bin"));
+          writeFileSync(resolve(destination, file), "truncated");
+        });
+      try {
+        expect(() => installPackagedRuntime(home, env(root), config)).toThrow(
+          /copy failed/
+        );
+      } finally {
+        copy.mockRestore();
+      }
+      expect(existsSync(resolve(home.koedHome, "runtime", "postgres"))).toBe(
+        false
+      );
+      expect(installPackagedRuntime(home, env(root), config).ok).toBe(true);
+    }
+  );
+
+  it.runIf(process.platform === "win32")(
+    "preserves an existing Windows runtime directory with unknown contents",
+    () => {
+      const { root, config } = windowsPostgresFixture();
+      const home = paths(root);
+      const target = resolve(home.koedHome, "runtime", "postgres");
+      mkdirSync(target, { recursive: true });
+      writeFileSync(resolve(target, "notes"), "preserve");
+      expect(() => installPackagedRuntime(home, env(root), config)).toThrow(
+        /destination already exists/
+      );
+      expect(readdirSync(target)).toEqual(["notes"]);
+      expect(readFileSync(resolve(target, "notes"), "utf8")).toBe("preserve");
+    }
+  );
+
+  it("validates Windows executables by file type and version without Unix mode bits", () => {
+    const { root, config, file } = windowsPostgresFixture();
+    const installed = installPackagedRuntime(paths(root), env(root), config);
+    expect(installed.ok).toBe(true);
+    chmodSync(resolve(installed.assets[0]!.installPath, file), 0o644);
+    expect(
+      collectPackagedRuntimeStatus(paths(root), env(root), config).ok
+    ).toBe(true);
+    const wrongVersion = collectPackagedRuntimeStatus(paths(root), env(root), {
+      ...config,
+      spawnSync: () => spawnResult("PostgreSQL 16.0")
+    });
+    expect(wrongVersion.assets[0]?.state).toBe("incompatible");
+  });
+
   it("reports missing packaged asset manifest", () => {
     const root = tempDir();
     const status = collectPackagedRuntimeStatus(paths(root), env(root), host);

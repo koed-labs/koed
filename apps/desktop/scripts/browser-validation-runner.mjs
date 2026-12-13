@@ -1,5 +1,4 @@
 import console from "node:console";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,12 +15,6 @@ export function runBrowserValidation(
   verify
 ) {
   const run = async () => {
-    const scratch = fileURLToPath(
-      new URL("../../../scratch/", import.meta.url)
-    );
-    mkdirSync(scratch, { recursive: true });
-    const profile = mkdtempSync(join(scratch, "browser-validation-"));
-    app.setPath("userData", profile);
     await app.whenReady();
     const window = new BrowserWindow({
       show: true,
@@ -86,17 +79,12 @@ export function runBrowserValidation(
       if (window.webContents.debugger.isAttached())
         window.webContents.debugger.detach();
       window.destroy();
-      rmSync(profile, {
-        recursive: true,
-        force: true,
-        maxRetries: 5,
-        retryDelay: 200
-      });
-      app.quit();
     }
   };
-  run().catch((error) => {
-    console.error(error);
-    app.exit(1);
-  });
+  run()
+    .then(() => app.quit())
+    .catch((error) => {
+      console.error(error);
+      app.exit(1);
+    });
 }

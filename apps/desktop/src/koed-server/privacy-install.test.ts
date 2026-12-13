@@ -46,7 +46,11 @@ const fixture = (
         return (
           options.target === "linux"
             ? { target: "linux-x64", variant: "cpu" }
-            : { target: "macos-arm64", recoveryGenerationId: "old" }
+            : {
+                target:
+                  options.target === "windows" ? "windows-x64" : "macos-arm64",
+                recoveryGenerationId: "old"
+              }
         ) as T;
       if (action === "cancel") return { cancelled: true } as T;
       events.push(
@@ -164,6 +168,21 @@ describe("Privacy installation transaction", () => {
     const { bridge, events } = fixture({ target: "linux" });
     await install(bridge);
     expect(events[0]).toContain("koed-privacy-0.8.1-linux-x64-cpu.tar.gz");
+  });
+  it("uses the single Windows x64 archive and matching manifest", async () => {
+    const { bridge, rpc } = fixture({ target: "windows" });
+    await expect(install(bridge)).resolves.toMatchObject({ state: "ready" });
+    const archiveUrl =
+      "https://github.com/koed-labs/koed/releases/download/v0.8.1/koed-privacy-0.8.1-windows-x64.tar.gz";
+    expect(rpc).toHaveBeenCalledWith("install", {
+      requestId: expect.any(String),
+      version: "0.8.1",
+      source: {
+        kind: "remote",
+        archiveUrl,
+        manifestUrl: `${archiveUrl}.manifest.json`
+      }
+    });
   });
   it("restores the previous generation after restart failure and reports the original failure", async () => {
     const { bridge, events } = fixture({ startFails: true });

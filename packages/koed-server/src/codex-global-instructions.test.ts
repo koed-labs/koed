@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   CODEX_GUIDANCE_MARKER_END,
@@ -6,7 +7,9 @@ import {
   removeManagedCodexGuidance,
   reconcileManagedCodexGuidance,
   renderManagedCodexGuidance,
-  resolveCodexGlobalInstructionsPath
+  resolveCodexConfigPath,
+  resolveCodexGlobalInstructionsPath,
+  resolveCodexHome
 } from "./codex-global-instructions.js";
 
 const guidance = "# Koed Memory\n\nConsult Koed when prior work could help.";
@@ -60,10 +63,41 @@ describe("Codex global instructions", () => {
   });
 
   it("resolves global instructions beside an explicit Codex config", () => {
-    expect(
-      resolveCodexGlobalInstructionsPath({
-        CODEX_CONFIG_PATH: "/profiles/alice/config.toml"
-      })
-    ).toBe("/profiles/alice/AGENTS.md");
+    const environment = {
+      CODEX_CONFIG_PATH: resolve("profiles/alice/custom.toml"),
+      USERPROFILE: resolve("other")
+    };
+    expect(resolveCodexConfigPath(environment)).toBe(
+      environment.CODEX_CONFIG_PATH
+    );
+    expect(resolveCodexGlobalInstructionsPath(environment)).toBe(
+      resolve("profiles/alice/AGENTS.md")
+    );
+  });
+
+  it("honors separate explicit config and global instructions locations", () => {
+    const environment = {
+      CODEX_CONFIG_PATH: resolve("config/custom.toml"),
+      CODEX_HOME: resolve("profiles/alice")
+    };
+    expect(resolveCodexConfigPath(environment)).toBe(
+      environment.CODEX_CONFIG_PATH
+    );
+    expect(resolveCodexGlobalInstructionsPath(environment)).toBe(
+      resolve(environment.CODEX_HOME, "AGENTS.md")
+    );
+  });
+
+  it("prefers the native profile over a shell home on Windows", () => {
+    const environment = {
+      HOME: resolve("alice"),
+      USERPROFILE: resolve("other")
+    };
+    expect(resolveCodexHome(environment, "win32")).toBe(
+      resolve(environment.USERPROFILE, ".codex")
+    );
+    expect(resolveCodexHome(environment, "linux")).toBe(
+      resolve(environment.HOME, ".codex")
+    );
   });
 });

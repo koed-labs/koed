@@ -10,9 +10,15 @@ import {
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   listFiles,
+  platformKey,
   sha256File,
   sha256Files
 } from "../../../scripts/native-runtime/manifest-lib.mjs";
+
+export const desktopRuntimeTarget = (platform, architecture) => ({
+  platform: platformKey(platform),
+  architecture: architecture === "arm64" ? "arm64" : "x64"
+});
 
 export const inventoryRuntime = (runtimeRoot, directory = runtimeRoot) => {
   const files = [];

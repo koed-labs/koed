@@ -147,12 +147,16 @@ describe("hardware onboarding", () => {
         ...value.hardware,
         state,
         backend: null,
+        memoryBytes:
+          state === "unsupported" ? null : value.hardware.memoryBytes,
         reason: "Detection could not finish."
       };
       await render(value);
       expect(radio("cpu").disabled).toBe(false);
       expect(next().disabled).toBe(false);
-      expect(container.textContent).toContain("Detection could not finish.");
+      expect(
+        container.textContent?.match(/Detection could not finish\./g)
+      ).toHaveLength(1);
     }
   );
   it("does not replay a stale draft and preserves client progress in draft restoration", async () => {
@@ -175,17 +179,49 @@ describe("hardware onboarding", () => {
     expect(result.onContinue).not.toHaveBeenCalled();
     expect(container.textContent).toContain("configuration changed");
   });
-  it.each(["environment", "external"] as const)(
-    "preserves %s-managed processing when continuing",
-    async (source) => {
+  it.each([
+    ["environment", "auto", "Automatic"],
+    ["environment", "cuda", "CUDA"],
+    ["environment", "metal", "Metal"],
+    ["environment", "cpu", "CPU"],
+    ["external", "auto", "Automatic"]
+  ] as const)(
+    "preserves %s-managed %s processing when continuing",
+    async (source, effectivePolicy, label) => {
       const value: AccelerationSnapshot = {
         ...accelerationSnapshot(),
         source,
+        effectivePolicy,
+        preference: effectivePolicy === "cpu" ? "auto" : "cpu",
+        embedding: {
+          state: "ready",
+          backend: effectivePolicy === "auto" ? "cpu" : effectivePolicy,
+          fallbackReason: effectivePolicy === "auto" ? "gpu_unavailable" : null
+        },
         readOnlyReason: "The Operator manages processing."
       };
-      const result = await render(value);
-      expect(container.querySelector("fieldset")?.disabled).toBe(true);
+      const result = await render(value, {
+        preference: value.preference,
+        installCuda: value.preference === "auto",
+        expectedRevision: value.revision
+      });
+      expect(container.textContent).toContain(
+        "The Operator manages processing."
+      );
+      expect(
+        [...container.querySelectorAll(".lp-hardware-device strong")].map(
+          (node) => node.textContent
+        )
+      ).toContain(label);
+      expect(container.querySelector(".lp-hardware-note")?.textContent).toBe(
+        effectivePolicy === "auto"
+          ? "Currently using CPU as a fallback."
+          : `Currently using ${effectivePolicy.toUpperCase()}.`
+      );
+      expect(container.querySelector('input[type="radio"]')).toBeNull();
+      expect(container.textContent).not.toContain("Additional download");
       await act(async () => next().click());
+      expect(result.onChoice).not.toHaveBeenCalled();
       expect(result.onContinue).toHaveBeenCalledWith(undefined);
       expect(result.apply).not.toHaveBeenCalled();
     }

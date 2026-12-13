@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync
 } from "node:fs";
-import { relative, resolve } from "node:path";
+import { basename, relative, resolve } from "node:path";
 
 export const platformKey = (platform = process.platform) => {
   if (platform === "darwin") return "macos";
@@ -31,6 +31,11 @@ export const sha256File = (path) => {
   updateHashFromFile(hash, path);
   return hash.digest("hex");
 };
+
+export function verifyInput(path, expected) {
+  if (sha256File(path) !== expected)
+    throw new Error(`SHA-256 mismatch for ${basename(path)}`);
+}
 
 const updateHashFromFile = (hash, path) => {
   const descriptor = openSync(path, "r");
@@ -120,16 +125,18 @@ export const writeRuntimeAssetManifest = ({
   versions = {}
 }) => {
   const assets = [];
+  const suffix = platform === "windows" ? ".exe" : "";
+  const llamaServer = "llama-server" + suffix;
   addAsset({
     assets,
     id: "postgres",
     root: resolve(runtimeRoot, "postgres"),
     version: versions.postgres ?? "postgresql-17-pgvector-packaged",
     executablePaths: {
-      initdb: "bin/initdb",
-      pg_ctl: "bin/pg_ctl",
-      psql: "bin/psql",
-      pg_config: "bin/pg_config"
+      initdb: "bin/initdb" + suffix,
+      pg_ctl: "bin/pg_ctl" + suffix,
+      psql: "bin/psql" + suffix,
+      pg_config: "bin/pg_config" + suffix
     },
     platform,
     architecture
@@ -139,18 +146,19 @@ export const writeRuntimeAssetManifest = ({
     id: "llama.cpp",
     root: resolve(runtimeRoot, "llama.cpp"),
     version: versions.llamaCpp ?? "llama-server-packaged",
-    executablePaths: { llama_server: "llama-server" },
+    executablePaths: { llama_server: llamaServer },
     variants: [
-      ...(existsSync(resolve(runtimeRoot, "llama.cpp", "cpu", "llama-server"))
+      ...(existsSync(resolve(runtimeRoot, "llama.cpp", "cpu", llamaServer))
         ? [
             {
               backend: "cpu",
-              executablePath: "cpu/llama-server",
+              executablePath: "cpu/" + llamaServer,
               requirements: { platform, architecture }
             }
           ]
         : []),
-      ...(existsSync(resolve(runtimeRoot, "llama.cpp", "metal", "llama-server"))
+      ...(platform === "macos" &&
+      existsSync(resolve(runtimeRoot, "llama.cpp", "metal", "llama-server"))
         ? [
             {
               backend: "metal",
@@ -162,7 +170,8 @@ export const writeRuntimeAssetManifest = ({
             }
           ]
         : []),
-      ...(existsSync(resolve(runtimeRoot, "llama.cpp", "cuda", "llama-server"))
+      ...(platform === "linux" &&
+      existsSync(resolve(runtimeRoot, "llama.cpp", "cuda", "llama-server"))
         ? [
             {
               backend: "cuda",

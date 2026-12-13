@@ -98,6 +98,7 @@ function InstallSettings({
       </div>
       <InstallSetupDialog
         tool={tool ?? "privacy"}
+        windowsPath={tool === "cli" ? state.launcher?.windowsPath : undefined}
         job={selected}
         open={tool !== null}
         onOpenChange={(open) => {
@@ -110,6 +111,7 @@ function InstallSettings({
           else void store.installCli();
         }}
         onCancel={() => void store.cancelPrivacy()}
+        privacyFromFiles={tool === "privacy" && store.privacyFromFiles}
         onRemove={() => void store.removeCli()}
         onCancelPending={
           tool === "cli" && state.launcher?.pendingCancellationAvailable

@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readFileSync,
   rmSync
@@ -10,7 +11,10 @@ import {
 import { resolve } from "node:path";
 import type { KoedServerPaths } from "./paths.js";
 import { isRuntimeGenerationState } from "./runtime-state.js";
-import { resolveProcessIdentity } from "./supervisor-lock.js";
+import {
+  resolveProcessIdentity,
+  windowsPowerShellPath
+} from "./supervisor-lock.js";
 
 export interface StaleRuntimeRecord {
   path: string;
@@ -66,21 +70,71 @@ const processSnapshot = (): ProcessEvidence[] => {
     });
 };
 
+// Keep command lines inside the OS query. Only the matching PID, or zero
+// after confirming the caller was visible, crosses the process boundary.
+function windowsRuntimePid(patterns: RegExp[]): number | undefined {
+  const result = spawnSync(
+    windowsPowerShellPath(),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+    $caller = ${process.pid}
+    $seen = $false
+    $match = 0
+    $pattern = $env:KOED_PROCESS_PATTERN
+    foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId,CommandLine,ExecutablePath)) {
+      if ($p.ProcessId -eq $caller) { $seen = [bool]$p.CommandLine; continue }
+      if (($p.CommandLine -replace '\\\\','/') -match $pattern -or ($p.ExecutablePath -replace '\\\\','/') -match $pattern) {
+        $match = $p.ProcessId
+        break
+      }
+    }
+    if (!$seen -and !$match) { exit 1 }
+    $match`
+    ],
+    {
+      env: {
+        ...process.env,
+        KOED_PROCESS_PATTERN: patterns.map((p) => p.source).join("|")
+      },
+      encoding: "utf8",
+      timeout: 5_000,
+      windowsHide: true,
+      maxBuffer: 4096
+    }
+  );
+  if (result.status !== 0 || !/^\d+$/.test(result.stdout.trim()))
+    throw new Error("Native process discovery failed.");
+  return Number(result.stdout.trim()) || undefined;
+}
+
 // The caller checks parent directories under the lifecycle exclusion. Opening
 // with O_NOFOLLOW also rejects dangling state-file links instead of ignoring them.
 const readState = (path: string): string | null => {
   let descriptor: number;
+  let entry;
   try {
+    // Windows has no O_NOFOLLOW. Check the entry before opening and
+    // verify the open handle still identifies that same regular file.
+    entry =
+      process.platform === "win32" ? lstatSync(path, { bigint: true }) : null;
+    if (entry && !entry.isFile())
+      throw new Error("Invalid runtime state entry.");
     descriptor = openSync(
       path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
     );
   } catch (error) {
+    if (entry) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
   try {
-    const stat = fstatSync(descriptor);
+    const stat = fstatSync(descriptor, { bigint: true });
+    if (entry && (entry.dev !== stat.dev || entry.ino !== stat.ino))
+      throw new Error("Runtime state changed during open.");
     if (!stat.isFile() || stat.size > 1024 * 1024)
       throw new Error("Runtime state is not a bounded regular file.");
     return readFileSync(descriptor, "utf8");
@@ -190,20 +244,30 @@ export function observeStoppedRuntime(
     // including native payloads reached through selection links. A match without
     // recorded process identity is uncertain, never authority to stop the process.
     const roots = [resolve(paths.koedHome, "runtime"), paths.postgresDataDir];
-    const patterns = roots.map(
-      (root) =>
-        new RegExp(
-          `(?:^|[\\s"'])${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[/\\s"']|$)`
-        )
-    );
-    const native = (dependencies.processes ?? processSnapshot)().find(
-      ({ pid, command }) =>
-        pid !== process.pid && patterns.some((pattern) => pattern.test(command))
-    );
-    if (native)
+    const windows = process.platform === "win32";
+    const normalize = (value: string) =>
+      windows ? value.replaceAll("\\", "/") : value;
+    const patterns = roots
+      .map(normalize)
+      .map(
+        (root) =>
+          new RegExp(
+            `(?:^|[\\s"'])${root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[/\\s"']|$)`,
+            windows ? "i" : ""
+          )
+      );
+    const nativePid =
+      windows && !dependencies.processes
+        ? windowsRuntimePid(patterns)
+        : (dependencies.processes ?? processSnapshot)().find(
+            ({ pid, command }) =>
+              pid !== process.pid &&
+              patterns.some((pattern) => pattern.test(normalize(command)))
+          )?.pid;
+    if (nativePid)
       return {
         state: "uncertain",
-        pid: native.pid,
+        pid: nativePid,
         message:
           "A process still references this native runtime or Postgres data directory."
       };

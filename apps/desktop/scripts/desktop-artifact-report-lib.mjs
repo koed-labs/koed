@@ -32,14 +32,18 @@ export const classifyAsarEntries = (entries) => {
 
 const asarEntries = (path) =>
   listPackage(path).flatMap((entry) => {
-    const stat = statFile(path, entry.replace(/^\//, ""));
+    const stat = statFile(path, entry.replace(/^[/\\]/, ""));
     return typeof stat.size === "number"
       ? [{ path: entry, size: stat.size }]
       : [];
   });
 
 export const buildDesktopArtifactReport = ({ appPath, dmgPath, zipPath }) => {
-  const resources = resolve(appPath, "Contents/Resources");
+  const macResources = resolve(appPath, "Contents/Resources");
+  const isMacBundle = statSync(macResources, {
+    throwIfNoEntry: false
+  })?.isDirectory();
+  const resources = isMacBundle ? macResources : resolve(appPath, "resources");
   const asarPath = resolve(resources, "app.asar");
   const runtimeRoot = resolve(resources, "koed-runtime");
   const nativeRuntimeBytes = ["postgres", "llama.cpp"].reduce(
@@ -47,9 +51,9 @@ export const buildDesktopArtifactReport = ({ appPath, dmgPath, zipPath }) => {
     0
   );
   const runtimeBytes = regularFileBytes(runtimeRoot);
-  const signatureBytes = regularFileBytes(
-    resolve(appPath, "Contents/_CodeSignature")
-  );
+  const signatureBytes = isMacBundle
+    ? regularFileBytes(resolve(appPath, "Contents/_CodeSignature"))
+    : 0;
   const rendererBytes = regularFileBytes(resolve(resources, "app-dist"));
   const appBytes = regularFileBytes(appPath);
   const asarBytes = lstatSync(asarPath).size;

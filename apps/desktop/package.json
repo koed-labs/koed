@@ -20,6 +20,8 @@
     "package:runtime": "node scripts/prepare-koed-runtime.mjs",
     "package:mac": "pnpm package:workspace:build && pnpm package:runtime && rm -rf release/mac release/mac-* && KOED_ADHOC_SIGN_MACOS_APP=true CSC_IDENTITY_AUTO_DISCOVERY=false /usr/bin/time -p electron-builder --mac dir && if [ ! -d release/mac ]; then set -- release/mac-*; [ -d \"$1\" ] && mv \"$1\" release/mac; fi",
     "package:linux": "pnpm package:workspace:build && pnpm package:runtime && /usr/bin/time -p electron-builder --linux dir",
+    "package:win:unsigned": "pnpm package:workspace:build && pnpm package:runtime --unsigned-windows-desktop && node scripts/package-windows-desktop.mjs",
+    "package:win:installer:unsigned": "node scripts/check-windows-installer-input.mjs && electron-builder --win nsis --x64 --prepackaged release/win-unpacked --publish never --config.win.signExecutable=false --config.nsis.oneClick=true --config.nsis.perMachine=false --config.nsis.packElevateHelper=false --config.nsis.runAfterFinish=false --config.nsis.differentialPackage=false",
     "package:linux:release": "node scripts/validate-linux-release-host.mjs && pnpm package:workspace:build && pnpm package:runtime && node scripts/validate-linux-release.mjs .koed-runtime && KOED_ACCOUNT_RELEASE=true /usr/bin/time -p electron-builder --linux AppImage --x64 && node ../../scripts/desktop-release-checksum.mjs checksum-linux release $npm_package_version",
     "package:internal:mac": "pnpm package:workspace:build && pnpm package:runtime && rm -rf release/mac release/mac-* release/*.dmg release/*.zip release/*.blockmap && KOED_ADHOC_SIGN_MACOS_APP=true CSC_IDENTITY_AUTO_DISCOVERY=false /usr/bin/time -p electron-builder --mac dir dmg zip && if [ ! -d release/mac ]; then set -- release/mac-*; [ -d \"$1\" ] && mv \"$1\" release/mac; fi",
     "package:release": "pnpm package:workspace:build && pnpm package:runtime && KOED_ACCOUNT_RELEASE=true /usr/bin/time -p electron-builder --mac dmg zip -c.mac.sign=./scripts/sign-macos-runtime.mjs",
@@ -32,10 +34,10 @@
     "pretest": "pnpm --filter @koed-labs/shared build && pnpm --filter @koed-labs/ui build && pnpm --filter @koed-labs/server build",
     "test:packaged-smoke": "node --test scripts/smoke-packaged-desktop-app-lib.test.mjs scripts/smoke-packaged-doctor.test.mjs scripts/packaged-desktop-lifecycle.test.mjs scripts/desktop-update-notice-smoke.test.mjs",
     "test": "pnpm test:packaged-smoke && node --test scripts/linux-release.test.mjs scripts/desktop-artifact-report-lib.test.mjs scripts/smoke-packaged-renderer-faults.test.mjs scripts/desktop-bundle-manifest.test.mjs scripts/prepare-macos-signing.test.mjs scripts/prepare-account-config.test.mjs scripts/verify-macos-package.test.mjs scripts/sign-macos-runtime.test.mjs scripts/packaged-shared-lifecycle.test.mjs scripts/verify-packaged-component-catalog.test.mjs && vitest run --passWithNoTests",
-    "test:browser": "pnpm build && pnpm build:validation && electron scripts/validate-project-workspace.mjs && electron scripts/validate-projects-default.mjs && electron scripts/validate-project-transfer.mjs && electron scripts/validate-conversation-cards.mjs && electron scripts/validate-collaboration-interactions.mjs && electron scripts/validate-managed-preview.mjs",
+    "test:browser": "pnpm build && pnpm build:validation && node scripts/run-browser-validation.mjs",
     "build:validation": "vite build --mode validation",
-    "test:browser:v1": "vite build --mode v1-validation && electron scripts/validate-v1-ui.mjs && electron scripts/validate-onboarding.mjs && electron scripts/validate-acceleration-lifecycle.mjs",
-    "test:browser:account": "vite build --mode v1-validation && electron scripts/validate-account-menu.mjs",
+    "test:browser:v1": "vite build --mode v1-validation && node scripts/run-browser-validation.mjs v1",
+    "test:browser:account": "vite build --mode v1-validation && node scripts/run-browser-validation.mjs account",
     "test:browser:floating-kin": "pnpm build:package && electron scripts/validate-floating-kin-zoom.mjs"
   },
   "dependencies": {
@@ -49,6 +51,7 @@
   },
   "devDependencies": {
     "@electron/asar": "^3.4.1",
+    "@electron/fuses": "1.8.0",
     "@electron/osx-sign": "1.3.3",
     "@koed-labs/api": "workspace:*",
     "@koed-labs/kin-engine": "1.4.0",

@@ -17,6 +17,13 @@
   "nodeBackend": "onnxruntime-node",
   "onnxNativeFiles": {
     "macos-arm64": ["libonnxruntime.1.24.3.dylib", "onnxruntime_binding.node"],
+    "windows-x64": [
+      "DirectML.dll",
+      "dxcompiler.dll",
+      "dxil.dll",
+      "onnxruntime.dll",
+      "onnxruntime_binding.node"
+    ],
     "linux-x64": [
       "libonnxruntime.so.1",
       "libonnxruntime_providers_cuda.so",

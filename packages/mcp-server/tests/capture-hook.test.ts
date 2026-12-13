@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   captureHookEnvironment,
+  readRoutingMetadata,
   recallHookOutput,
   signalCaptureHook
 } from "../src/capture-hook.js";
@@ -17,7 +19,114 @@ import { claudeWatcherSignalDirectory } from "../src/claude-transcript-watcher-s
 
 const temporaryDirectories: string[] = [];
 
+function windowsSignalFixture(home: string, files?: string[]) {
+  // Mirror the packaged runtime home's private, inheritable Windows ACL.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $root = $env:KOED_TEST_SIGNAL_HOME
+    if ($env:KOED_TEST_SIGNAL_PATHS -eq 'null') {
+      $acl = [Security.AccessControl.DirectorySecurity]::new()
+      $acl.SetOwner($sid)
+      $acl.SetAccessRuleProtection($true, $false)
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, 'FullControl', 'ObjectInherit,ContainerInherit', 'None', 'Allow'))
+      [IO.Directory]::SetAccessControl($root, $acl)
+    } else {
+      foreach ($name in ($env:KOED_TEST_SIGNAL_PATHS | ConvertFrom-Json)) {
+        $acl = if ([IO.Directory]::Exists($name)) {
+          [IO.Directory]::GetAccessControl($name)
+        } else {
+          [IO.File]::GetAccessControl($name)
+        }
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        if ($rules.Count -ne 1 -or !$rules[0].IsInherited -or
+            $rules[0].IdentityReference -ne $sid -or $rules[0].AccessControlType -ne 'Allow' -or
+            $rules[0].FileSystemRights -ne 'FullControl') {
+          throw 'Signal did not inherit the private runtime home permissions.'
+        }
+      }
+    }
+  `;
+  execFileSync(
+    path.join(
+      process.env.SystemRoot!,
+      "System32/WindowsPowerShell/v1.0/powershell.exe"
+    ),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      env: {
+        ...process.env,
+        KOED_TEST_SIGNAL_HOME: home,
+        KOED_TEST_SIGNAL_PATHS: JSON.stringify(files ?? null)
+      },
+      windowsHide: true,
+      timeout: 10000
+    }
+  );
+}
+
+function privateSignalHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "koed-hook-"));
+  temporaryDirectories.push(home);
+  if (process.platform === "win32") windowsSignalFixture(home);
+  return home;
+}
+
+function expectPrivateSignals(
+  home: string,
+  directory: string,
+  files: string[]
+) {
+  expect(files.length).toBeGreaterThan(0);
+  if (process.platform === "win32") {
+    windowsSignalFixture(home, [directory, ...files]);
+    return;
+  }
+  expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+  for (const file of files) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+}
+
 describe("Conversation recall context hook", () => {
+  it("preserves UTF-8 routing and tool input across stdin chunk boundaries", async () => {
+    const payload = {
+      hook_event_name: "PreToolUse",
+      tool_name: "mcp__koed__memory_answer",
+      session_id: "conversation-雪",
+      cwd: path.resolve("project", "雪"),
+      tool_input: { query: "café 雪" }
+    };
+    const bytes = Buffer.from(JSON.stringify(payload));
+    const chunks = Array.from(bytes, (byte) => Buffer.from([byte]));
+    const metadata = await readRoutingMetadata(chunks);
+    expect(metadata).toMatchObject({
+      sourceSessionId: payload.session_id,
+      cwd: payload.cwd,
+      toolInput: payload.tool_input
+    });
+    expect(recallHookOutput(metadata)).toMatchObject({
+      hookSpecificOutput: {
+        updatedInput: {
+          query: payload.tool_input.query,
+          conversation_cwd: payload.cwd,
+          conversation_id: payload.session_id
+        }
+      }
+    });
+  });
+
+  it("uses the decoded string limit for multibyte routing input", async () => {
+    const cwd = "é".repeat(8 * 1024 * 1024);
+    expect(
+      await readRoutingMetadata([Buffer.from(JSON.stringify({ cwd }))])
+    ).toEqual({ cwd });
+  });
+
+  it("ignores routing input above the decoded string limit", async () => {
+    const oversized = Buffer.from(`{"cwd":"${"é".repeat(16 * 1024 * 1024)}"}`);
+    expect(await readRoutingMetadata([oversized])).toEqual({});
+  });
+
   it.each(["codex", "claude"] as const)(
     "binds %s recall to each hook invocation without changing explicit search targets",
     (source) => {
@@ -150,8 +259,7 @@ describe("Codex Capture Hook signal", () => {
   });
 
   it("writes only a private wake signal under KOED_HOME", () => {
-    const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-hook-"));
-    temporaryDirectories.push(koedHome);
+    const koedHome = privateSignalHome();
     const environment = {
       KOED_HOME: koedHome,
       MEMORY_API_TOKEN: "must-not-be-written",
@@ -163,13 +271,11 @@ describe("Codex Capture Hook signal", () => {
     const wakePath = watcherWakePath(environment);
     expect(fs.readFileSync(wakePath, "utf8")).toMatch(/^\d+\n$/);
     expect(fs.readFileSync(wakePath, "utf8")).not.toContain("must-not");
-    expect(fs.statSync(wakePath).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(wakePath)).mode & 0o777).toBe(0o700);
+    expectPrivateSignals(koedHome, path.dirname(wakePath), [wakePath]);
   });
 
   it("records only hashed routing identities for a transcript turn boundary", () => {
-    const koedHome = fs.mkdtempSync(path.join(os.tmpdir(), "koed-hook-"));
-    temporaryDirectories.push(koedHome);
+    const koedHome = privateSignalHome();
     const environment = { KOED_HOME: koedHome };
     const transcriptPath = path.join(koedHome, "private", "rollout.jsonl");
     fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
@@ -191,13 +297,17 @@ describe("Codex Capture Hook signal", () => {
     expect(typeof boundary?.observedAt).toBe("number");
     expect(boundary?.sourceOffset).toBe(fs.statSync(transcriptPath).size);
     const directory = path.join(koedHome, "run", "codex-transcript-boundaries");
-    const stored = fs
-      .readdirSync(directory)
+    const entries = fs.readdirSync(directory);
+    const stored = entries
       .map((name) => `${name}\n${fs.readFileSync(path.join(directory, name))}`)
       .join("\n");
     expect(stored).not.toContain("session-sensitive");
     expect(stored).not.toContain("rollout.jsonl");
-    expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+    expectPrivateSignals(
+      koedHome,
+      directory,
+      entries.map((name) => path.join(directory, name))
+    );
   });
 
   it("publishes a transcript turn boundary before its watcher wake", () => {

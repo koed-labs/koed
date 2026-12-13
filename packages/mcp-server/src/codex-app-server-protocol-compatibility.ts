@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { codexAppServerInvocation } from "./codex-app-server-invocation.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -564,7 +565,7 @@ export const assertCodexConversationProtocolCompatibility = (input: {
     path.join(os.tmpdir(), "koed-codex-protocol-")
   );
   try {
-    const generated = spawnSync(
+    const invocation = codexAppServerInvocation(
       input.binary,
       [
         "app-server",
@@ -573,16 +574,16 @@ export const assertCodexConversationProtocolCompatibility = (input: {
         "--out",
         outputDirectory
       ],
-      {
-        cwd: input.cwd,
-        env: input.env,
-        encoding: "utf8",
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: schemaGenerationTimeoutMs,
-        shell: process.platform === "win32",
-        windowsHide: true
-      }
+      input.env
     );
+    const generated = spawnSync(invocation.command, invocation.args, {
+      cwd: input.cwd,
+      env: invocation.env,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: schemaGenerationTimeoutMs,
+      windowsHide: true
+    });
     if (generated.error || generated.status !== 0) {
       if (
         generated.error &&

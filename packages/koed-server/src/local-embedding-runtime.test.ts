@@ -22,6 +22,8 @@ import type { KoedServerPaths } from "./paths.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
 
 const temps: string[] = [];
+const binaryName =
+  process.platform === "win32" ? "llama-server.exe" : "llama-server";
 const tempDir = () => {
   const path = mkdtempSync(resolve(tmpdir(), "koed-local-embedding-"));
   temps.push(path);
@@ -87,6 +89,28 @@ afterEach(() => {
 });
 
 describe("local Embedding Service runtime", () => {
+  it("resolves the Windows executable and preserves explicit overrides", () => {
+    const root = tempDir();
+    const selected = resolve(root, "runtime/native/selections/verified");
+    const runtime = resolveLocalEmbeddingRuntimePaths(
+      { ...paths(root), nativeSelectionRoot: selected },
+      {},
+      existsSync,
+      undefined,
+      "win32"
+    );
+    expect(runtime.llamaServerBin).toBe(
+      resolve(selected, "llama.cpp/llama-server.exe")
+    );
+    const overridden = resolveLocalEmbeddingRuntimePaths(
+      paths(root),
+      { KOED_EMBEDDING_LLAMA_SERVER_BIN: resolve(root, "custom") },
+      existsSync,
+      undefined,
+      "win32"
+    );
+    expect(overridden.llamaServerBin).toBe(resolve(root, "custom"));
+  });
   it("keeps packaged execution on its admitted native selection even if a selected binary disappears", () => {
     const root = tempDir();
     const selected = resolve(root, "runtime/native/selections/verified");
@@ -97,7 +121,7 @@ describe("local Embedding Service runtime", () => {
       packagedRuntime(resolve(root, "verified-app-generation"))
     );
     expect(runtime.llamaServerBin).toBe(
-      resolve(selected, "llama.cpp/llama-server")
+      resolve(selected, "llama.cpp", binaryName)
     );
     expect(localEmbeddingEnv(runtime).LLAMA_SERVER_BINARY).toBe(
       runtime.llamaServerBin
@@ -115,7 +139,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "runtime", "embedding-service", "dist", "index.js")
     );
     expect(runtime.llamaServerBin).toBe(
-      resolve(root, "runtime", "llama.cpp", "llama-server")
+      resolve(root, "runtime", "llama.cpp", binaryName)
     );
     expect(runtime.healthUrl).toBe("http://127.0.0.1:3800/health");
     expect(localEmbeddingEnv(runtime).EMBEDDING_SERVICE_URL).toBe(
@@ -140,10 +164,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "koed-runtime", "embedding-service", "dist", "index.js"),
       ""
     );
-    writeFileSync(
-      resolve(root, "koed-runtime", "llama.cpp", "llama-server"),
-      ""
-    );
+    writeFileSync(resolve(root, "koed-runtime", "llama.cpp", binaryName), "");
     mkdirSync(resolve(root, "apps", "embedding-service", "dist"), {
       recursive: true
     });
@@ -151,7 +172,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "apps", "embedding-service", "dist", "index.js"),
       ""
     );
-    writeFileSync(resolve(root, "vendor", "llama.cpp", "llama-server"), "");
+    writeFileSync(resolve(root, "vendor", "llama.cpp", binaryName), "");
 
     const runtime = resolveLocalEmbeddingRuntimePaths(paths(root), {
       KOED_PACKAGED_DESKTOP: "1",
@@ -164,7 +185,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "apps", "embedding-service", "dist", "index.js")
     );
     expect(runtime.llamaServerBin).toBe(
-      resolve(root, "koed-runtime", "llama.cpp", "llama-server")
+      resolve(root, "koed-runtime", "llama.cpp", binaryName)
     );
   });
 
@@ -195,7 +216,7 @@ describe("local Embedding Service runtime", () => {
       mkdirSync(resolve(file, ".."), { recursive: true });
       writeFileSync(file, "");
     }
-    const llama = resolve(root, "runtime", "llama.cpp", "llama-server");
+    const llama = resolve(root, "runtime", "llama.cpp", binaryName);
     mkdirSync(resolve(llama, ".."), { recursive: true });
     writeFileSync(llama, "");
     chmodSync(llama, 0o755);
@@ -228,7 +249,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "apps", "embedding-service", "dist", "index.js"),
       ""
     );
-    writeFileSync(resolve(root, "vendor", "llama.cpp", "llama-server"), "");
+    writeFileSync(resolve(root, "vendor", "llama.cpp", binaryName), "");
 
     const generationRoot = resolve(root, "signed-generation", "base");
     const runtime = resolveLocalEmbeddingRuntimePaths(
@@ -241,7 +262,7 @@ describe("local Embedding Service runtime", () => {
     expect(runtime.artifactSources.service).toBe("verified-generation");
     expect(runtime.appDir).toBe(resolve(generationRoot, "embedding-service"));
     expect(runtime.llamaServerBin).toBe(
-      resolve(root, "runtime", "llama.cpp", "llama-server")
+      resolve(root, "runtime", "llama.cpp", binaryName)
     );
   });
 
@@ -252,7 +273,7 @@ describe("local Embedding Service runtime", () => {
     });
 
     expect(runtime.llamaServerBin).toBe(
-      resolve(root, "runtime", "llama.cpp", "llama-server")
+      resolve(root, "runtime", "llama.cpp", binaryName)
     );
   });
 
@@ -285,7 +306,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "apps", "embedding-service", "dist", "index.js"),
       ""
     );
-    const llama = resolve(root, "vendor", "llama.cpp", "llama-server");
+    const llama = resolve(root, "vendor", "llama.cpp", binaryName);
     writeFileSync(llama, "");
     chmodSync(llama, 0o755);
 
@@ -302,7 +323,7 @@ describe("local Embedding Service runtime", () => {
       resolve(root, "runtime", "embedding-service", "dist", "index.js"),
       ""
     );
-    const llama = resolve(root, "runtime", "llama.cpp", "llama-server");
+    const llama = resolve(root, "runtime", "llama.cpp", binaryName);
     writeFileSync(llama, "");
     chmodSync(llama, 0o755);
     const spawned: string[][] = [];
@@ -345,7 +366,7 @@ describe("local Embedding Service runtime", () => {
     const root = tempDir();
     const status = await collectLocalEmbeddingRuntimeStatus(
       paths(root),
-      {},
+      { KOED_EMBEDDING_LLAMA_SERVER_BIN: process.execPath },
       {
         existsSync: () => true,
         fetch: async () => response(true, 200, { status: "ok" })
@@ -365,7 +386,7 @@ describe("local Embedding Service runtime", () => {
       "dist",
       "index.js"
     );
-    const llamaServer = resolve(root, "runtime", "llama.cpp", "llama-server");
+    const llamaServer = process.execPath;
     const spawned: Array<{
       command: string;
       args: string[];
@@ -375,7 +396,10 @@ describe("local Embedding Service runtime", () => {
     }> = [];
     const result = startLocalEmbeddingRuntime(
       paths(root),
-      { EMBEDDING_SERVICE_HOST_PORT: "3900" },
+      {
+        EMBEDDING_SERVICE_HOST_PORT: "3900",
+        KOED_EMBEDDING_LLAMA_SERVER_BIN: llamaServer
+      },
       {
         existsSync: (path) => path === serviceEntry || path === llamaServer,
         spawn: (command, args, options) => {
@@ -403,7 +427,7 @@ describe("local Embedding Service runtime", () => {
     expect(spawned[0]?.env?.LLAMA_SERVER_BINARY).toBe(llamaServer);
     // A source runtime has no native selection, but the service still leads
     // its own process group so llama-server stops with it.
-    expect(spawned[0]?.detached).toBe(process.platform !== "win32");
+    expect(!!spawned[0]?.detached).toBe(process.platform !== "win32");
   });
 
   it("leads a process group on POSIX in source and release runtimes", () => {
@@ -415,13 +439,13 @@ describe("local Embedding Service runtime", () => {
         "linux"
       )
     ).toBe(true);
-    // Windows has no process groups, so a source runtime keeps one process.
+    // Windows has no POSIX process groups, including for selected runtimes.
     expect(embeddingServiceLeadsProcessGroup({}, "win32")).toBe(false);
     expect(
       embeddingServiceLeadsProcessGroup(
         { nativeSelectionRoot: "C:/koed/runtime/native/selected" },
         "win32"
       )
-    ).toBe(true);
+    ).toBe(false);
   });
 });

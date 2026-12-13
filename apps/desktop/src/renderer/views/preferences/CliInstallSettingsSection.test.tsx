@@ -74,6 +74,47 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 describe("General setup flows", () => {
+  it("installs only the selected Windows Privacy files and leaves setup idle on picker cancellation", async () => {
+    const { api } = fixture();
+    vi.mocked(api.getStatus).mockResolvedValue({
+      available: true,
+      state: "not_installed",
+      message: "Not installed",
+      runtimeSource: "files"
+    });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const fromFiles = () =>
+      [...document.body.querySelectorAll("button")].find(
+        (button) => button.textContent === "Install from files"
+      )!;
+    try {
+      await act(async () =>
+        root.render(<CliInstallSettingsSection api={api} />)
+      );
+      await act(async () =>
+        host
+          .querySelector<HTMLElement>(
+            '[aria-label="Privacy Filter: Set up or manage"]'
+          )!
+          .click()
+      );
+      await act(async () => fromFiles().click());
+      expect(api.installPrivacy).not.toHaveBeenCalled();
+      const source = {
+        archivePath: "C:\\Privacy Filter\\runtime.tar.gz",
+        manifestPath: "C:\\Privacy Filter\\runtime.tar.gz.manifest.json"
+      };
+      vi.mocked(api.selectOffline).mockResolvedValueOnce(source);
+      await act(async () => fromFiles().click());
+      expect(api.installPrivacy).toHaveBeenCalledWith(true, source);
+      expect(document.body.textContent).toContain("Privacy Filter is ready");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
   it("cancels pending CLI intent without touching PATH", async () => {
     const { api, owned } = fixture();
     vi.mocked(api.launcher).mockResolvedValue({

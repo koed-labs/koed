@@ -1,9 +1,13 @@
 # Antigravity App Integration
 
 Connect the standalone Google Antigravity App to Koed for Capture and Recall on
-the same native Linux/WSL or macOS system. Install the App separately and sign
+the same Windows, Linux/WSL or macOS system. Install the App separately and sign
 in through Google in the App. Neither the Antigravity CLI nor a separate Google
 sign-in to that CLI is required for App Capture or MCP configuration.
+
+Koed does not bundle or install Antigravity. On Windows, Koed looks for
+`Antigravity.exe` on PATH and in `%LOCALAPPDATA%\Programs\Antigravity`.
+It checks the standalone App's manifest without launching it.
 
 In Koed Desktop, select **Antigravity** during onboarding or go to
 **Settings > AI models > Antigravity > Connect**. If Koed cannot find the

@@ -1,5 +1,5 @@
-import { lstatSync, readlinkSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readlinkSync, statSync } from "node:fs";
+import { extname, resolve } from "node:path";
 import type { KoedServerPaths } from "./paths.js";
 
 export type RuntimeArtifactSource =
@@ -10,6 +10,24 @@ export type RuntimeArtifactSource =
   | "source-checkout";
 
 const runtimeProcess = process as NodeJS.Process & { resourcesPath?: string };
+
+// Only a file check. Packaged assets still need their digest and command probes.
+export function isRuntimeExecutable(
+  path: string,
+  platform: string = process.platform
+): boolean {
+  try {
+    const file = statSync(path);
+    return (
+      file.isFile() &&
+      (platform === "win32"
+        ? extname(path).toLowerCase() === ".exe"
+        : (file.mode & 0o111) !== 0)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export const trimRuntimeValue = (
   value: string | undefined

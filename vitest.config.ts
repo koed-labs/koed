@@ -11,6 +11,14 @@ export default defineConfig({
   resolve: {
     alias: [
       {
+        find: "@koed-labs/shared/windows-runtime",
+        replacement: `${root}packages/shared/src/windows-runtime.ts`
+      },
+      {
+        find: "@koed-labs/shared/windows-development",
+        replacement: `${root}packages/shared/src/windows-development.ts`
+      },
+      {
         find: "@koed-labs/shared/personal-project-default",
         replacement: `${root}packages/shared/src/personal-project-default.ts`
       },

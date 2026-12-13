@@ -42,6 +42,8 @@ export interface LauncherStatus {
   selectionCancelled?: boolean;
   // A managed shell PATH block exists for the active launcher directory.
   pathConfigured?: boolean;
+  // The Windows command ships in place. Only an entry added by Desktop is removable.
+  windowsPath?: "absent" | "managed" | "external";
   fingerprint: string | null;
 }
 

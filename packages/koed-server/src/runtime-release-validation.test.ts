@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { existsSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectLocalModelStatus } from "./local-models-runtime.js";
@@ -19,17 +20,38 @@ vi.mock("./local-models-runtime.js", () => ({
 
 vi.mock("./native-validation-process.js", () => ({
   nativeCommand: vi.fn(),
+  windowsProbeEndpoint: vi.fn(async () => ({ port: 12345, apiKey: "fixture" })),
   requestProbeEmbeddings: vi.fn(),
   withNativeProbe: vi.fn()
 }));
 
-vi.mock("./nvidia-smi.js", () => ({ resolveNvidiaSmi: vi.fn() }));
+vi.mock(import("./nvidia-smi.js"), async (original) => ({
+  ...(await original()),
+  windowsCudaDriver: "package.json",
+  resolveNvidiaSmi: vi.fn()
+}));
+
+it("requires the Windows CUDA driver minimum before reporting host eligibility", async () => {
+  vi.resetAllMocks();
+  const probe = () =>
+    checkCudaHost(new AbortController().signal, "nvidia-smi.exe", "win32");
+  vi.mocked(nativeCommand)
+    .mockResolvedValueOnce("551.77")
+    .mockResolvedValueOnce("551.78");
+  await expect(probe()).rejects.toMatchObject({
+    reason: "cuda_driver_too_old"
+  });
+  await expect(probe()).resolves.toBe("551.78");
+});
 
 vi.mock("./private-node-launcher.js", () => ({
   privateNodeLauncher: () => "/koed/node/bin/node"
 }));
 
-const toolPaths = ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"];
+const toolPaths =
+  process.platform === "win32"
+    ? []
+    : ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"];
 describe.each(toolPaths)("CUDA host driver probe (%s)", (toolPath) => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -120,12 +142,25 @@ describe.each(toolPaths)("CUDA host driver probe (%s)", (toolPath) => {
   });
 });
 
-describe.each(toolPaths)("staged CUDA inference admission (%s)", (toolPath) => {
+const engines = [...toolPaths, "nvidia-smi.exe"];
+describe.each(engines)("staged CUDA inference admission (%s)", (toolPath) => {
+  const windows = toolPath === "nvidia-smi.exe";
+  const windowsBinaries = {
+    cpu: "C:/base/llama-server.exe",
+    cuda: "C:/addon/llama-server.exe"
+  };
   const paths = resolveKoedServerPaths({ KOED_HOME: "/fixture" });
   const response = (embedding: number[]) => ({
     data: [0, 1, 2].map((index) => ({ index, embedding }))
   });
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
+    if (windows) {
+      const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+      Object.defineProperty(process, "platform", { value: "win32" });
+      onTestFinished(() => {
+        Object.defineProperty(process, "platform", original);
+      });
+    }
     vi.resetAllMocks();
     vi.mocked(resolveNvidiaSmi).mockReturnValue(toolPath);
     vi.mocked(nativeCommand).mockImplementation(async (_binary, args) =>
@@ -164,7 +199,12 @@ describe.each(toolPaths)("staged CUDA inference admission (%s)", (toolPath) => {
     );
   });
   const validate = (signal = new AbortController().signal) =>
-    validateStagedCuda(paths, "/fixture", {}, { signal, requireModel: true });
+    validateStagedCuda(
+      paths,
+      "/fixture",
+      {},
+      { signal, requireModel: true, windowsBinaries }
+    );
 
   it("requires the model even when GPU discovery succeeds", async () => {
     const current = await collectLocalModelStatus(paths, "embedding");
@@ -173,8 +213,24 @@ describe.each(toolPaths)("staged CUDA inference admission (%s)", (toolPath) => {
       state: "missing",
       message: "Install the embedding model"
     });
-    await expect(validate()).rejects.toMatchObject({ reason: "model_missing" });
+    await expect(validate()).rejects.toMatchObject({
+      reason: "model_missing"
+    });
     expect(withNativeProbe).not.toHaveBeenCalled();
+    if (windows) {
+      await expect(
+        validateStagedCuda(
+          paths,
+          "/fixture",
+          {},
+          {
+            signal: new AbortController().signal,
+            windowsBinaries
+          }
+        )
+      ).rejects.toMatchObject({ reason: "model_missing" });
+      return;
+    }
     await expect(
       validateStagedCuda(
         paths,
@@ -196,10 +252,14 @@ describe.each(toolPaths)("staged CUDA inference admission (%s)", (toolPath) => {
     });
     expect(vi.mocked(nativeCommand).mock.calls[0]?.[0]).toBe(toolPath);
     const calls = vi.mocked(withNativeProbe).mock.calls;
-    expect(calls.map((call) => call[0])).toEqual([
-      "/fixture/llama.cpp/cpu/llama-server",
-      "/fixture/llama.cpp/cuda/llama-server"
-    ]);
+    expect(calls.map((call) => call[0])).toEqual(
+      windows
+        ? [windowsBinaries.cpu, windowsBinaries.cuda]
+        : [
+            "/fixture/llama.cpp/cpu/llama-server",
+            "/fixture/llama.cpp/cuda/llama-server"
+          ]
+    );
     expect(existsSync(calls[0]![2].cwd)).toBe(false);
   });
 

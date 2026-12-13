@@ -23,6 +23,10 @@ import {
   decryptPersonalDevicePairingMessage as decrypt
 } from "./personal-device-request-crypto.js";
 import type { KoedServerPaths } from "./paths.js";
+import {
+  createDeviceRequestControl,
+  prepareDeviceRequestCommand
+} from "./device-request-control.js";
 
 const ttl = 10 * 60_000;
 const maxBytes = 32_768;
@@ -116,10 +120,18 @@ export const deviceRequestCommand = (
   label?: string
 ): Promise<DeviceRequestView> =>
   new Promise((resolve, reject) => {
+    const input = { command, ...(label ? { label } : {}) };
+    const control =
+      process.platform === "win32"
+        ? prepareDeviceRequestCommand(
+            createPdsApplicationSecretStore({ rootPath: paths.koedHome }),
+            input
+          )
+        : undefined;
     const request = httpRequest(
       {
         agent: false,
-        socketPath: socketPath(paths),
+        socketPath: control?.path ?? socketPath(paths),
         path: "/",
         method: "POST",
         timeout: 10_000,
@@ -135,10 +147,13 @@ export const deviceRequestCommand = (
         response.on("error", reject);
         response.on("end", () => {
           try {
-            const value = JSON.parse(raw) as DeviceRequestView & {
+            const parsed: unknown = JSON.parse(raw);
+            const value = (
+              control ? control.read(parsed) : parsed
+            ) as DeviceRequestView & {
               error?: string;
             };
-            if (response.statusCode !== 200)
+            if (response.statusCode !== 200 || value.error)
               throw new Error(value.error ?? "Pairing unavailable.");
             resolve(value);
           } catch (error) {
@@ -157,7 +172,7 @@ export const deviceRequestCommand = (
     request.on("error", () =>
       reject(new Error("Start Koed before connecting this device."))
     );
-    request.end(JSON.stringify({ command, ...(label ? { label } : {}) }));
+    request.end(JSON.stringify(control?.request ?? input));
   });
 export const exchangeDeviceRequest = async (
   link: string,
@@ -448,11 +463,18 @@ export const startDeviceRequestService = async (options: {
       store.delete(reference);
     }
   }
+  const control =
+    process.platform === "win32"
+      ? createDeviceRequestControl(store)
+      : undefined;
   const local = createServer((request, response) => {
+    let accepted: ReturnType<NonNullable<typeof control>["accept"]> | undefined;
     void (async () => {
       if (request.method !== "POST" || request.url !== "/")
         throw new Error("Invalid command.");
-      const input = (await body(request)) as Json;
+      const raw = await body(request);
+      accepted = control?.accept(raw);
+      const input = (accepted?.value ?? raw) as Json;
       const transaction = mutation.then(async () => {
         if (closed) throw new Error("Pairing service stopped.");
         if (input.command === "create") {
@@ -522,26 +544,45 @@ export const startDeviceRequestService = async (options: {
         () => undefined,
         () => undefined
       );
-      reply(response, 200, await transaction);
-    })().catch((error) =>
-      reply(response, 400, {
+      const result = await transaction;
+      reply(response, 200, accepted ? accepted.respond(result) : result);
+    })().catch((error) => {
+      const failure = {
         error: error instanceof Error ? error.message : "Pairing unavailable."
-      })
-    );
+      };
+      reply(
+        response,
+        400,
+        accepted
+          ? accepted.respond(failure)
+          : control
+            ? { error: "Pairing unavailable." }
+            : failure
+      );
+    });
   });
-  const path = socketPath(paths);
-  if (existsSync(path)) {
+  const path = control?.path ?? socketPath(paths);
+  if (!control && existsSync(path)) {
     if (!lstatSync(path).isSocket())
       throw new Error("Unsafe pairing socket path.");
     unlinkSync(path);
   }
-  await new Promise<void>((resolve, reject) => {
-    local.once("error", reject);
-    local.listen(path, () => {
-      chmodSync(path, 0o600);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      local.once("error", reject);
+      local.listen(path, () => {
+        local.off("error", reject);
+        resolve();
+      });
     });
-  });
+    if (control) control.publish();
+    else chmodSync(path, 0o600);
+  } catch (error) {
+    local.closeAllConnections();
+    local.close();
+    await closePublic();
+    throw error;
+  }
   const timer = setInterval(() => {
     mutation = mutation
       .then(async () => {
@@ -569,6 +610,7 @@ export const startDeviceRequestService = async (options: {
       await closePublic();
       local.closeAllConnections();
       await new Promise<void>((resolve) => local.close(() => resolve()));
+      control?.close();
     }
   };
 };

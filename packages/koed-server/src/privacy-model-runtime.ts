@@ -73,8 +73,9 @@ const blobPath = (paths: PrivacyModelPaths, file: PrivacyModelFile): string =>
 
 const isSameFile = (left: string, right: string): boolean => {
   try {
-    const leftStat = statSync(left);
-    const rightStat = lstatSync(right);
+    // NTFS file IDs can exceed Number.MAX_SAFE_INTEGER.
+    const leftStat = statSync(left, { bigint: true });
+    const rightStat = lstatSync(right, { bigint: true });
     return (
       rightStat.isFile() &&
       leftStat.dev === rightStat.dev &&

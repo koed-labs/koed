@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { KoedServerPaths } from "./paths.js";
 import type { RuntimeOwner } from "./component-contract.js";
 
@@ -49,6 +49,13 @@ const processIsRunning = (pid: number): boolean => {
   }
 };
 
+export const windowsPowerShellPath = (): string => {
+  const system = process.env.SystemRoot;
+  if (!system || !isAbsolute(system))
+    throw new Error("Windows system directory unavailable.");
+  return resolve(system, "System32/WindowsPowerShell/v1.0/powershell.exe");
+};
+
 export const resolveProcessIdentity = (pid: number): string | null => {
   if (!processIsRunning(pid)) return null;
   try {
@@ -70,17 +77,20 @@ export const resolveProcessIdentity = (pid: number): string | null => {
     }
     if (process.platform === "win32") {
       const result = spawnSync(
-        "powershell.exe",
+        windowsPowerShellPath(),
         [
           "-NoProfile",
           "-NonInteractive",
           "-Command",
           `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`
         ],
-        { encoding: "utf8", windowsHide: true, timeout: 2_000 }
+        // A cold Windows PowerShell launch can exceed two seconds.
+        { encoding: "utf8", windowsHide: true, timeout: 5_000 }
       );
       const startedAt = result.status === 0 ? result.stdout.trim() : "";
-      return startedAt ? `${hostname()}:win32:${startedAt}` : null;
+      return /^\d+$/.test(startedAt)
+        ? `${hostname()}:win32:${startedAt}`
+        : null;
     }
     const result = spawnSync(
       process.platform === "darwin" ? "/bin/ps" : "ps",

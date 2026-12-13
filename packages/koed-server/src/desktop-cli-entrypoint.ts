@@ -1,3 +1,4 @@
+import { reopenInstalledWindowsCli } from "@koed-labs/shared/windows-installed";
 import {
   createInstalledDesktopEnvironment,
   resolveInstalledDesktopResources
@@ -54,6 +55,7 @@ export async function runInstalledDesktopCli(
       electronVersion
     });
     const desktopRuntimeCapability = verifyBundle(installation.resourcesPath);
+    reopenInstalledWindowsCli(environment, args);
     replaceEnvironment(
       environment,
       createInstalledDesktopEnvironment(environment)

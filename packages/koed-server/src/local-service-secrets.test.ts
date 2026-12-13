@@ -1,57 +1,54 @@
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import type { KoedServerPaths } from "./paths.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { resolveKoedServerPaths } from "./paths.js";
 import {
   ensurePackagedLocalServiceSecrets,
   readLocalServiceSecrets
 } from "./local-service-secrets.js";
 
-const paths = (): KoedServerPaths => {
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+
+const paths = () => {
   const root = mkdtempSync(resolve(tmpdir(), "koed-local-secrets-"));
-  const configDir = resolve(root, "config");
-  mkdirSync(configDir, { recursive: true });
-  return {
-    koedHome: root,
-    configDir,
-    logsDir: resolve(root, "logs"),
-    runDir: resolve(root, "run"),
-    dataDir: resolve(root, "data"),
-    modelsDir: resolve(root, "models"),
-    cacheDir: resolve(root, "cache"),
-    componentsDir: resolve(root, "runtime", "components"),
-    generationsDir: resolve(root, "runtime", "generations"),
-    postgresDataDir: resolve(root, "data", "postgres"),
-    postgresRunDir: resolve(root, "run", "postgres"),
-    postgresLogPath: resolve(root, "logs", "postgres.log"),
-    runtimeStatePath: resolve(root, "run", "koed-server.json"),
-    lastVerificationPath: resolve(root, "run", "last-verification.json"),
-    serverConfigPath: resolve(root, "config", "server.json"),
-    localPortsPath: resolve(root, "config", "local-ports.json"),
-    localAppCredentialPath: resolve(
-      root,
-      "config",
-      "local-app-credential.json"
-    ),
-    upstreamBackendsPath: resolve(root, "config", "upstream-backends.json"),
-    projectMetadataPath: resolve(root, "config", "projects.json"),
-    projectTeamWorkspaceLinksPath: resolve(
-      root,
-      "config",
-      "project-team-workspaces.json"
-    ),
-    upstreamEnrollmentsPath: resolve(root, "run", "upstream-enrollments.json"),
-    upstreamDisconnectCleanupPath: resolve(
-      root,
-      "run",
-      "upstream-disconnect-cleanup.json"
-    ),
-    repoRoot: root
-  };
+  roots.push(root);
+  const target = resolveKoedServerPaths({
+    KOED_HOME: root,
+    KOED_REPO_ROOT: root
+  });
+  mkdirSync(target.configDir);
+  return target;
 };
 
 describe("packaged local service secrets", () => {
+  it("reopens complete service settings without rewriting the file", () => {
+    const target = paths();
+    const initial = ensurePackagedLocalServiceSecrets(target, true, {});
+    const reopened = ensurePackagedLocalServiceSecrets(
+      target,
+      true,
+      {},
+      {
+        writeFileSync: () => {
+          throw new Error("Unexpected overwrite");
+        }
+      },
+      { existingPostgresCluster: true }
+    );
+    expect(reopened).toEqual(initial);
+  });
+
   it("generates and persists an independent local collaboration broker secret", () => {
     const target = paths();
     let sequence = 0;
@@ -109,4 +106,131 @@ describe("packaged local service secrets", () => {
     expect(ensurePackagedLocalServiceSecrets(target, false, {})).toEqual({});
     expect(readLocalServiceSecrets(target).state).toBe("absent");
   });
+
+  it("preserves an incomplete store when an existing cluster has no credential", () => {
+    const target = paths();
+    const path = resolve(target.configDir, "local-service-secrets.json");
+    const contents = '{"API_TOKEN_PEPPER":"keep", "other":"keep"}\n';
+    writeFileSync(path, contents);
+    expect(() =>
+      ensurePackagedLocalServiceSecrets(
+        target,
+        true,
+        {},
+        {},
+        { existingPostgresCluster: true }
+      )
+    ).toThrow(/restore the original credential/i);
+    expect(readFileSync(path, "utf8")).toBe(contents);
+  });
+
+  it("respects an explicit bundled password without generating a substitute", () => {
+    const target = paths();
+    const environment = ensurePackagedLocalServiceSecrets(
+      target,
+      true,
+      {
+        KOED_BUNDLED_POSTGRES_PASSWORD: "custom",
+        DATA_ENCRYPTION_KEY: "existing-key",
+        API_TOKEN_PEPPER: "existing-pepper"
+      },
+      {},
+      { existingPostgresCluster: true }
+    );
+    expect(environment.POSTGRES_PASSWORD).toBe("custom");
+    expect(readLocalServiceSecrets(target)).toMatchObject({ state: "valid" });
+    const stored = JSON.parse(
+      readFileSync(
+        resolve(target.configDir, "local-service-secrets.json"),
+        "utf8"
+      )
+    ) as Record<string, unknown>;
+    expect(stored.POSTGRES_PASSWORD).toBeUndefined();
+  });
+
+  it("does not replace missing encryption material for an existing cluster", () => {
+    const target = paths();
+    const path = resolve(target.configDir, "local-service-secrets.json");
+    const contents = '{"POSTGRES_PASSWORD":"existing"}\n';
+    writeFileSync(path, contents);
+    expect(() =>
+      ensurePackagedLocalServiceSecrets(
+        target,
+        true,
+        {},
+        {},
+        { existingPostgresCluster: true }
+      )
+    ).toThrow(/API_DATA_ENCRYPTION_KEY.*API_TOKEN_PEPPER/);
+    expect(readFileSync(path, "utf8")).toBe(contents);
+  });
+
+  it("requires Team encryption material only when Team collaboration is enabled", () => {
+    const target = paths();
+    const path = resolve(target.configDir, "local-service-secrets.json");
+    const contents = JSON.stringify({
+      POSTGRES_PASSWORD: "existing",
+      API_DATA_ENCRYPTION_KEY: "key",
+      API_TOKEN_PEPPER: "pepper"
+    });
+    writeFileSync(path, contents);
+    expect(() =>
+      ensurePackagedLocalServiceSecrets(
+        target,
+        true,
+        {},
+        {},
+        { existingPostgresCluster: true, teamEnabled: true }
+      )
+    ).toThrow(
+      /OWNER_PRIVATE_REPLICA_DATA_ENCRYPTION_KEY.*TEAM_MEMORY_DATA_ENCRYPTION_KEY/
+    );
+    expect(readFileSync(path, "utf8")).toBe(contents);
+    ensurePackagedLocalServiceSecrets(
+      target,
+      true,
+      {},
+      {},
+      { existingPostgresCluster: true, teamEnabled: false }
+    );
+    const stored = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(stored.OWNER_PRIVATE_REPLICA_DATA_ENCRYPTION_KEY).toBeUndefined();
+    expect(stored.TEAM_MEMORY_DATA_ENCRYPTION_KEY).toBeUndefined();
+  });
+
+  it("preserves unknown stored fields without injecting them into the environment", () => {
+    const target = paths();
+    const path = resolve(target.configDir, "local-service-secrets.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        POSTGRES_PASSWORD: "existing",
+        NODE_OPTIONS: "untrusted"
+      })
+    );
+    const environment = ensurePackagedLocalServiceSecrets(target, true, {});
+    expect(environment.NODE_OPTIONS).toBeUndefined();
+    const stored = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(stored.NODE_OPTIONS).toBe("untrusted");
+  });
+
+  it.each(['{"POSTGRES_PASSWORD":', '{"POSTGRES_PASSWORD":42}'])(
+    "preserves invalid persisted secrets and fails startup",
+    (contents) => {
+      const target = paths();
+      const path = resolve(target.configDir, "local-service-secrets.json");
+      writeFileSync(path, contents);
+
+      expect(() => ensurePackagedLocalServiceSecrets(target, true, {})).toThrow(
+        /restore valid secrets/
+      );
+      expect(readFileSync(path, "utf8")).toBe(contents);
+    }
+  );
 });

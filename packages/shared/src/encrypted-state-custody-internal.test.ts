@@ -409,7 +409,10 @@ describe("upstream credential secret store", () => {
       secret: "local-client-secret",
       operationFamilies: ["team_workspace_read"]
     });
-    unlinkSync(resolve(koedHome, "config", "local-secret-store.key"));
+    const keyPath = resolve(koedHome, "config", "local-secret-store.key");
+    const storePath = resolve(koedHome, "secrets", "upstream-credentials.json");
+    const preservedStore = readFileSync(storePath);
+    unlinkSync(keyPath);
     expect(readUpstreamCredentialAuthorization(koedHome, reference)).toBeNull();
     expect(
       readLocalEdgeClientCredentialAuthorization(koedHome, "team-vps")
@@ -421,12 +424,10 @@ describe("upstream credential secret store", () => {
         secret: "replacement-secret"
       })
     ).toThrow("missing or invalid");
+    expect(existsSync(keyPath)).toBe(false);
+    expect(readFileSync(storePath)).toEqual(preservedStore);
 
-    writeFileSync(
-      resolve(koedHome, "secrets", "upstream-credentials.json"),
-      "not-json",
-      "utf8"
-    );
+    writeFileSync(storePath, "not-json", "utf8");
     expect(readUpstreamCredentialAuthorization(koedHome, reference)).toBeNull();
   });
 });

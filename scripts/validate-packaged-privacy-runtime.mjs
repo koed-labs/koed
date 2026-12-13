@@ -18,10 +18,10 @@ const provider = value("--provider");
 if (
   !runtimeRoot ||
   !cache ||
-  !new Set(["cpu", "coreml", "cuda"]).has(provider)
+  !new Set(["cpu", "coreml", "cuda", "dml"]).has(provider)
 ) {
   throw new Error(
-    "Usage: validate-packaged-privacy-runtime --runtime-root <koed-runtime> --transformers-cache <path> --provider <cpu|coreml|cuda>"
+    "Usage: validate-packaged-privacy-runtime --runtime-root <koed-runtime> --transformers-cache <path> --provider <cpu|coreml|cuda|dml>"
   );
 }
 
@@ -50,7 +50,8 @@ const child = spawn(
       PRIVACY_RUNTIME_PROVIDER: provider,
       PRIVACY_GPU_IDLE_UNLOAD_SECONDS: provider === "cpu" ? "0" : "1"
     },
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true
   }
 );
 let stdout = "";
@@ -138,9 +139,16 @@ try {
     throw new Error("Accelerated provider did not pass CPU classifier parity.");
   }
   const classification = await classify();
-  if (classification.fields?.[0]?.spans?.length < 2) {
+  const field = classification.fields?.[0];
+  if (
+    (field?.spans?.length ?? 0) < 2 ||
+    !field.maskedText?.includes("[PRIVATE_EMAIL]") ||
+    !field.maskedText.includes("[PRIVATE_PHONE]") ||
+    field.maskedText.includes("alice@example.com") ||
+    field.maskedText.includes("900123")
+  ) {
     throw new Error(
-      "Packaged Privacy classification did not detect fixture PII."
+      "Packaged Privacy classification did not mask the fixture email and phone."
     );
   }
   const initialSignature = classificationSignature(classification);

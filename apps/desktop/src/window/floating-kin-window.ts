@@ -15,6 +15,10 @@ import type {
 import { createKinHandoff } from "./floating-kin-placement.js";
 import { KOED_APP_SCHEME } from "./app-protocol.js";
 import { floatingKinBounds } from "./floating-kin-bounds.js";
+import {
+  configureFloatingKinWorkspaces,
+  floatingKinPlatformOptions
+} from "./floating-kin-platform.js";
 
 const initialSize = { width: 440, height: 800 };
 
@@ -37,10 +41,9 @@ const createWindow = (appDir: string, bounds: Rectangle, url: string) => {
   const window = new BrowserWindow({
     ...bounds,
     title: "Floating Kin",
-    type: "panel",
+    ...floatingKinPlatformOptions(process.platform),
     show: false,
     focusable: false,
-    acceptFirstMouse: true,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
@@ -50,7 +53,6 @@ const createWindow = (appDir: string, bounds: Rectangle, url: string) => {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    hiddenInMissionControl: true,
     skipTaskbar: true,
     webPreferences: {
       preload: resolve(appDir, "floating-kin-preload.cjs"),
@@ -64,10 +66,7 @@ const createWindow = (appDir: string, bounds: Rectangle, url: string) => {
     }
   });
   window.setAlwaysOnTop(true, "floating");
-  window.setVisibleOnAllWorkspaces(true, {
-    visibleOnFullScreen: true,
-    skipTransformProcessType: true
-  });
+  configureFloatingKinWorkspaces(process.platform, window);
   window.setIgnoreMouseEvents(true, { forward: true });
   const contents = window.webContents;
   contents.setWindowOpenHandler(() => ({ action: "deny" }));

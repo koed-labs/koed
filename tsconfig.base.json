@@ -37,6 +37,12 @@
         "./packages/mcp-server/src/runtime-contracts.ts"
       ],
       "@koed-labs/shared": ["./packages/shared/src/index.ts"],
+      "@koed-labs/shared/windows-runtime": [
+        "./packages/shared/src/windows-runtime.ts"
+      ],
+      "@koed-labs/shared/windows-development": [
+        "./packages/shared/src/windows-development.ts"
+      ],
       "@koed-labs/shared/personal-project-default": [
         "./packages/shared/src/personal-project-default.ts"
       ],

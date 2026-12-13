@@ -36,6 +36,30 @@ Configure the packaged Local Operator Script with:
 koed setup codex --json
 ```
 
+The [unsigned native Windows Desktop](windows-native-development.md) has
+an experimental local setup and repair path. The packaged MCP Server runs
+through the bundled Electron executable in Node mode. A Windows launcher
+next to the native bindings forwards the hook's standard streams to the
+same packaged TypeScript Capture Hook. It does not need a system Node
+installation. Setup requires the verified Desktop runtime and matching
+launcher. Paths that cannot be passed literally through the supported
+shells, including paths containing `%` or `$`, are rejected. Restart Codex
+and review the hooks when prompted. Configuration alone does not confirm
+hook trust or sign-in. Native Windows checkout, standalone and remote
+setup remain unavailable. WSL is a separate configuration.
+
+Koed uses `CODEX_CONFIG_PATH` when set, otherwise `config.toml` under
+`CODEX_HOME`. Without overrides it uses `.codex` under the User's profile
+(`USERPROFILE` takes precedence over `HOME` on Windows). Global guidance
+uses `CODEX_HOME` when set, otherwise the configuration file's directory.
+
+On native Windows, the runtime checks `MEMORY_CODEX_APP_SERVER_BINARY`
+first. Otherwise it searches PATH in order, then the Codex desktop CLI
+under `%LOCALAPPDATA%\OpenAI\Codex\bin`. For an npm `codex.cmd` launcher
+it runs the corresponding Node entry point directly. Version discovery,
+protocol checks and app-server startup use this same lookup. Discovery alone
+does not install or enable the Capture Hook.
+
 From a contributor checkout, use `pnpm codex:configure`. Restart Codex after
 setup. Setup preserves Capture Hooks and unrelated User settings and installs
 approval rules for Memory Answer submission, result collection, cancellation,

@@ -30,6 +30,11 @@ import {
 import { pruneTerminalRuntimeForTarget } from "./terminal-runtime-package-policy.mjs";
 import { scanNativeAddons } from "./component-native-scan.mjs";
 import {
+  verifyWindowsDesktopBase,
+  verifyWindowsDesktopPrivacy
+} from "./native-runtime/windows-desktop-base.mjs";
+import { platformKey } from "./koed-server-package-lib.mjs";
+import {
   pruneSharedAppRuntimeMetadata,
   packageDirectories,
   stageSharedAppRuntime
@@ -54,6 +59,17 @@ const privacyServices = ["privacy-service"];
 const licensePattern = /^(?:licen[cs]e|notice|copying)(?:\.|$)/i;
 
 const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));
+
+export const assertNativeScanHost = (
+  platform,
+  architecture,
+  host = process
+) => {
+  if (platform !== platformKey(host.platform) || architecture !== host.arch)
+    throw new Error(
+      "Native addon scanning requires the matching target platform and architecture."
+    );
+};
 
 const resolveDependency = (sourceRoot, packageRoot, name) => {
   let current = packageRoot;
@@ -741,10 +757,12 @@ export const pruneMsgpackrForTarget = ({
   platform,
   architecture
 }) => {
-  if (platform !== "linux" || architecture !== "x64") return;
+  if (!["linux", "windows"].includes(platform) || architecture !== "x64")
+    return;
   const modules = resolve(runtimeRoot, "node_modules");
   const extractor = resolve(modules, "msgpackr-extract");
-  const name = "@msgpackr-extract/msgpackr-extract-linux-x64";
+  const os = platform === "windows" ? "win32" : "linux";
+  const name = `@msgpackr-extract/msgpackr-extract-${os}-x64`;
   const target = resolve(modules, name);
   const fail = (detail) => {
     throw new Error(`Unexpected msgpackr-extract layout: ${detail}`);
@@ -809,11 +827,11 @@ export const pruneMsgpackrForTarget = ({
   for (const path of ["build/Release", "build/Debug", "prebuilds"]) {
     if (existsSync(resolve(extractor, path))) fail(resolve(extractor, path));
   }
+  const variants = platform === "windows" ? [""] : [".glibc", ".musl"];
+  const legacy = variants.map((tag) => `node.abi115${tag}.node`);
   const expected = new Set([
-    "node.abi115.glibc.node",
-    "node.abi115.musl.node",
-    "node.napi.glibc.node",
-    "node.napi.musl.node"
+    ...legacy,
+    ...variants.map((tag) => `node.napi${tag}.node`)
   ]);
   const visit = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -821,7 +839,7 @@ export const pruneMsgpackrForTarget = ({
       if (entry.isSymbolicLink()) fail(path);
       if (entry.isDirectory()) visit(path);
       else if (!entry.isFile()) fail(path);
-      else if (entry.name.endsWith(".node")) {
+      else if (entry.name.toLowerCase().endsWith(".node")) {
         if (dir !== target || !expected.delete(entry.name)) fail(path);
       }
     }
@@ -829,20 +847,29 @@ export const pruneMsgpackrForTarget = ({
   visit(extractor);
   visit(target);
   if (expected.size) fail(`missing ${[...expected].join(", ")}`);
-  for (const file of ["node.abi115.glibc.node", "node.abi115.musl.node"])
-    rmSync(resolve(target, file));
+  for (const file of legacy) rmSync(resolve(target, file));
 };
 
 export const stageRuntimeComponents = async ({
   repoRoot,
   outputDir,
   platform,
-  architecture
+  architecture,
+  unsignedWindowsDesktop = false
 }) => {
+  if (
+    unsignedWindowsDesktop &&
+    (platform !== "windows" || architecture !== "x64")
+  )
+    throw new Error("Unsigned Windows Desktop requires Windows x64.");
   const temporaryRoot = mkdtempSync(resolve(tmpdir(), "koed-component-stage-"));
   const sharedRoot = resolve(temporaryRoot, "shared-runtime");
   try {
-    stageSharedAppRuntime({ repoRoot, runtimeRoot: sharedRoot });
+    stageSharedAppRuntime({
+      repoRoot,
+      runtimeRoot: sharedRoot,
+      unsignedWindowsDesktop
+    });
     pruneMsgpackrForTarget({ runtimeRoot: sharedRoot, platform, architecture });
     prunePrivacyRuntimeForTarget({
       repoRoot,
@@ -883,23 +910,34 @@ export const stageRuntimeComponents = async ({
       });
       result.privacyCpuRequired = refreshRequiredFiles(result.privacyCpuRoot);
     }
-    const hostPlatform =
-      process.platform === "darwin" ? "macos" : process.platform;
-    if (platform !== hostPlatform || architecture !== process.arch)
-      throw new Error(
-        "Native addon scanning requires the matching target platform and architecture."
-      );
+    assertNativeScanHost(platform, architecture);
     for (const root of [
       result.baseRoot,
       result.privacyRoot,
       result.privacyCpuRoot
     ].filter(Boolean)) {
-      const { addons, libraries } = scanNativeAddons(root, platform);
+      // The unsigned Windows build stages both components independently.
+      // Desktop embeds only Base. Release builds still require the ABI scan.
+      let nativeAddonScan;
+      if (unsignedWindowsDesktop) {
+        nativeAddonScan =
+          root === result.baseRoot
+            ? verifyWindowsDesktopBase(root)
+            : verifyWindowsDesktopPrivacy(root);
+      } else {
+        const { addons, libraries } = scanNativeAddons(root, platform);
+        nativeAddonScan = {
+          addons,
+          libraries,
+          evidence:
+            "nm global symbols from staged addons and shared libraries; registration and import checks do not prove ABI independence"
+        };
+      }
       const inventoryPath = resolve(root, "component-assembly-inventory.json");
       const inventory = readManifest(inventoryPath);
       writeFileSync(
         inventoryPath,
-        `${JSON.stringify({ ...inventory, nativeAddonScan: { addons, libraries, evidence: "nm global symbols from staged addons and shared libraries; registration and import checks do not prove ABI independence" } }, null, 2)}\n`
+        `${JSON.stringify({ ...inventory, nativeAddonScan }, null, 2)}\n`
       );
     }
     return result;

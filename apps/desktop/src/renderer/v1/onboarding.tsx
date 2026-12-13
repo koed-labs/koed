@@ -206,6 +206,9 @@ export function V1Onboarding({
         </div>
       )}
       <section
+        data-setup-ready={
+          state.ready && !showingPanel && !complete ? "" : undefined
+        }
         className={`lp-loader ${showingPanel ? "lp-client-screen" : ""} ${complete ? "lp-complete-screen" : ""} ${failed ? "lp-setup-error" : ""}`}
         aria-label={
           complete

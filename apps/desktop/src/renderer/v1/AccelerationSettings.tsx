@@ -43,16 +43,19 @@ export function AccelerationSettings({
   useEffect(() => {
     if (snapshot) setChoice(snapshot.preference);
   }, [snapshot?.revision]);
+  const managedPolicy =
+    snapshot?.source === "environment" ? snapshot.effectivePolicy : null;
   const gpu = snapshot?.hardware.backend;
   const cudaInstalled =
     snapshot && ["installed", "outdated"].includes(snapshot.cuda.state);
-  const needsCuda = gpu === "cuda" && !cudaInstalled;
+  const needsCuda = !managedPolicy && gpu === "cuda" && !cudaInstalled;
   const canUseGpu =
     snapshot?.hardware.state === "available" &&
     !!gpu &&
     (!needsCuda || snapshot.cuda.canInstall);
   const installCuda = choice === "auto" && needsCuda;
-  const changed = !!snapshot && choice !== snapshot.preference;
+  const changed =
+    !managedPolicy && !!snapshot && choice !== snapshot.preference;
   const readOnly = !snapshot || !!snapshot.readOnlyReason || busy;
   const canApply =
     !readOnly && (changed || installCuda) && (choice === "cpu" || canUseGpu);
@@ -106,18 +109,29 @@ export function AccelerationSettings({
     : !fallback && snapshot?.hardware.state !== "available"
       ? snapshot?.hardware.reason
       : "Use your GPU when available, with CPU fallback.";
-  const processingOptions = [
-    { value: "cpu" as const, label: "CPU", disabled: false },
-    ...(gpu || snapshot?.preference === "auto"
-      ? [
-          {
-            value: "auto" as const,
-            label: gpu ? `GPU · ${backendLabel(gpu)}` : "Automatic",
-            disabled: !canUseGpu
-          }
-        ]
-      : [])
-  ];
+  const processingOptions = managedPolicy
+    ? [
+        {
+          value: managedPolicy,
+          label:
+            managedPolicy === "auto"
+              ? "Automatic"
+              : backendLabel(managedPolicy),
+          disabled: true
+        }
+      ]
+    : [
+        { value: "cpu" as const, label: "CPU", disabled: false },
+        ...(gpu || snapshot?.preference === "auto"
+          ? [
+              {
+                value: "auto" as const,
+                label: gpu ? `GPU · ${backendLabel(gpu)}` : "Automatic",
+                disabled: !canUseGpu
+              }
+            ]
+          : [])
+      ];
   return (
     <div className="acceleration-settings" ref={portal}>
       <Group title="Hardware Acceleration">
@@ -139,10 +153,10 @@ export function AccelerationSettings({
             <Row title="Processing" description={processingDescription}>
               <Select
                 items={processingOptions}
-                value={choice}
+                value={managedPolicy ?? choice}
                 disabled={readOnly}
                 onValueChange={(value) => {
-                  if (value !== null) setChoice(value);
+                  if (value === "cpu" || value === "auto") setChoice(value);
                 }}
               >
                 <SelectTrigger

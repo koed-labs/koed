@@ -24,10 +24,12 @@ export {
   collectKoedServerStatus
 } from "./status.js";
 export { restartKoedServer } from "./restart.js";
+export { resolveCodexExecutablePath } from "./ai-client-registry.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
-export { removePi, setupPi } from "./pi-setup.js";
+export { removePi, resolvePiSetupExecutable, setupPi } from "./pi-setup.js";
 export {
   antigravityMemoryFileTokenStorage,
+  windowsAntigravityProfileEnvironment,
   checkAntigravityIntegration,
   assertAntigravityMemoryProfile,
   configureAntigravityMemoryProfile,
@@ -38,7 +40,12 @@ export {
   setupAntigravity,
   setupAntigravityProduct
 } from "./antigravity-integration.js";
-export { removeClaude, setupClaude } from "./claude-setup.js";
+export {
+  removeClaude,
+  setupClaude,
+  resolveClaudeExecutablePath,
+  resolveClaudeSdkExecutablePath
+} from "./claude-setup.js";
 export { withFileLock } from "./file-lock.js";
 export {
   changeAntigravityPreference,

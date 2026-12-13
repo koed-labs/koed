@@ -25,6 +25,7 @@ import {
 } from "node:fs";
 import { homedir, platform as nodePlatform } from "node:os";
 import { dirname, relative, resolve } from "node:path";
+import { windowsIdentityFiles } from "./windows-file-state-provider-internal.js";
 
 export const deviceIdentitySchemaVersion = 1;
 
@@ -201,6 +202,63 @@ const defaultProofDirectory = (
   );
 };
 
+// An injected or path-configured store cannot establish Windows protection.
+const windowsProofHomes = new WeakMap<HostProofStore, string>();
+
+function windowsProofStore(home: string): HostProofStore | undefined {
+  const files = windowsIdentityFiles(home);
+  if (!files) return;
+  const transact = <T>(
+    reference: string | null,
+    operation: (records: Map<string, string>) => T,
+    write = false
+  ) =>
+    files.proofs((text) => {
+      if (reference !== null && !validReference(reference))
+        throw new Error("Device proof reference is malformed.");
+      const records = new Map<string, string>();
+      if (text !== null) {
+        const data: unknown = JSON.parse(text);
+        if (!data || typeof data !== "object" || Array.isArray(data))
+          throw new Error("Device proof store is malformed.");
+        for (const [key, value] of Object.entries(data)) {
+          if (!validReference(key) || typeof value !== "string")
+            throw new Error("Device proof record is malformed.");
+          records.set(key, value);
+        }
+      }
+      const result = operation(records);
+      return {
+        result,
+        ...(write ? { write: JSON.stringify(Object.fromEntries(records)) } : {})
+      };
+    });
+  const store: HostProofStore = Object.freeze({
+    read(reference: string) {
+      return transact<HostProofReadResult>(reference, (records) =>
+        records.has(reference)
+          ? { state: "present", value: records.get(reference)! }
+          : { state: "missing" }
+      );
+    },
+    write(reference: string, value: string) {
+      transact(
+        reference,
+        (records) => {
+          records.set(reference, value);
+        },
+        true
+      );
+    },
+    remove(reference: string) {
+      transact(reference, (records) => records.delete(reference), true);
+    },
+    hasStoredProofs: () => transact(null, (records) => records.size > 0)
+  });
+  windowsProofHomes.set(store, home);
+  return store;
+}
+
 export const createPlatformHostProofStore = (input: {
   koedHome: string;
   environment?: NodeJS.ProcessEnv;
@@ -208,6 +266,10 @@ export const createPlatformHostProofStore = (input: {
 }): HostProofStore => {
   const environment = input.environment ?? process.env;
   const platform = input.platform ?? nodePlatform();
+  if (platform === "win32" && !environment.KOED_DEVICE_PROOF_DIR?.trim()) {
+    const store = windowsProofStore(resolve(input.koedHome));
+    if (store) return store;
+  }
   const proofDirectory = defaultProofDirectory(environment, platform);
   const proofParent = dirname(proofDirectory);
   const unsafeStorage = () => {
@@ -405,7 +467,8 @@ const parseProof = (
 const inspection = (
   health: DeviceIdentityHealth,
   state?: DeviceIdentityState,
-  platform: NodeJS.Platform = nodePlatform()
+  platform: NodeJS.Platform = nodePlatform(),
+  protectedWindowsProfile = false
 ): DeviceIdentityInspection => {
   const healthy = health === "healthy";
   const messages: Record<DeviceIdentityHealth, string> = {
@@ -434,7 +497,8 @@ const inspection = (
     health,
     deploymentId: state?.deploymentId ?? null,
     deviceInstanceId: state?.deviceInstanceId ?? null,
-    remoteOperationsAllowed: healthy && platform !== "win32",
+    remoteOperationsAllowed:
+      healthy && (isPosix(platform) || protectedWindowsProfile),
     message: messages[health],
     ...(state?.pendingRemoteRevocation
       ? { pendingRemoteRevocation: true as const }
@@ -446,8 +510,18 @@ const inspection = (
             actions[health] ??
             "Run koed identity rotate --json to create a new local device identity."
         }),
-    platformProtection: isPosix(platform) ? "verified" : "limited"
+    platformProtection:
+      isPosix(platform) || protectedWindowsProfile ? "verified" : "limited"
   };
+};
+
+const readState = (path: string): string => {
+  const home = resolve(path, "../..");
+  const files = windowsIdentityFiles(home);
+  if (!files) return readNoFollow(path);
+  if (path !== deviceIdentityStatePathFor(home))
+    throw new Error("Invalid device identity state path.");
+  return files.state() ?? "";
 };
 
 export const inspectDeviceIdentity = (input: {
@@ -469,7 +543,7 @@ export const inspectDeviceIdentity = (input: {
   }
   let state: DeviceIdentityState | null;
   try {
-    state = parseDeviceIdentityState(JSON.parse(readNoFollow(input.statePath)));
+    state = parseDeviceIdentityState(JSON.parse(readState(input.statePath)));
   } catch {
     state = null;
   }
@@ -518,14 +592,24 @@ export const inspectDeviceIdentity = (input: {
       ? "healthy"
       : "repair_required",
     state,
-    platform
+    platform,
+    windowsProofHomes.get(input.proofStore) === koedHome &&
+      !!windowsIdentityFiles(koedHome)
   );
 };
 
-const writeDeviceIdentityState = (
+export const writeDeviceIdentityState = (
   statePath: string,
   state: DeviceIdentityState
 ): void => {
+  const home = resolve(statePath, "../..");
+  const files = windowsIdentityFiles(home);
+  if (files) {
+    if (statePath !== deviceIdentityStatePathFor(home))
+      throw new Error("Invalid device identity state path.");
+    files.state(`${JSON.stringify(state, null, 2)}\n`);
+    return;
+  }
   const temporary = `${statePath}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, {
@@ -557,7 +641,7 @@ export const reconcileDeviceIdentityDeployment = (input: {
   });
   if (current.health !== "healthy") return current;
 
-  const state = parseDeviceIdentityState(JSON.parse(readNoFollow(statePath)));
+  const state = parseDeviceIdentityState(JSON.parse(readState(statePath)));
   if (!state?.deploymentIdentityAdoptionPending) return current;
   const protocolDeploymentId = input.protocolDeploymentId;
   if (
@@ -648,7 +732,7 @@ export const createDeviceBoundSourceSigner = (input: {
       "A verified device identity is required for source replication."
     );
   }
-  const state = parseDeviceIdentityState(JSON.parse(readNoFollow(statePath)));
+  const state = parseDeviceIdentityState(JSON.parse(readState(statePath)));
   if (!state) {
     throw new Error("Device identity state is malformed.");
   }

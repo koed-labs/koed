@@ -254,74 +254,92 @@ describe("llama-server adapter helpers", () => {
     expect(spawner).not.toHaveBeenCalled();
   });
 
-  it("falls back to CPU after an automatic CUDA startup failure", async () => {
-    const spawnedArgs: string[][] = [];
-    const failedChild = Object.assign(new EventEmitter(), {
-      exitCode: 1 as number | null,
-      signalCode: null as NodeJS.Signals | null,
-      stdout: null,
-      stderr: null,
-      kill: vi.fn(() => true)
-    });
-    const cpuChild = Object.assign(new EventEmitter(), {
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-      stdout: null,
-      stderr: null,
-      kill: vi.fn((signal: NodeJS.Signals) => {
-        cpuChild.signalCode = signal;
-        cpuChild.emit("exit", null, signal);
-        return true;
-      })
-    });
-    const children = [failedChild, cpuChild];
-    const config = testConfig({ embeddingAccelerationPolicy: "auto" });
-    const client = new LlamaServerClient(
-      config,
-      testLogger(),
-      {
-        name: "embedding",
-        modelPath: config.modelPath!,
-        port: config.embeddingServerPort,
-        pooling: "last",
-        embedding: true,
+  it.each(["linux", "win32"] as const)(
+    "falls back to the CPU engine after CUDA startup fails on %s",
+    async (platform) => {
+      const spawnedArgs: string[][] = [];
+      const binaries: string[] = [];
+      const failedChild = Object.assign(new EventEmitter(), {
+        exitCode: 1 as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdout: null,
+        stderr: null,
+        kill: vi.fn(() => true)
+      });
+      const cpuChild = Object.assign(new EventEmitter(), {
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        stdout: null,
+        stderr: null,
+        kill: vi.fn((signal: NodeJS.Signals) => {
+          cpuChild.signalCode = signal;
+          cpuChild.emit("exit", null, signal);
+          return true;
+        })
+      });
+      const children = [failedChild, cpuChild];
+      const config = testConfig({
+        embeddingAccelerationPolicy: "auto",
+        ...(platform === "win32"
+          ? {
+              llamaServerBinary: "C:/cpu/llama-server.exe",
+              windowsCudaBinary: "C:/cuda/llama-server.exe"
+            }
+          : {})
+      });
+      const gpuBinary = config.windowsCudaBinary ?? config.llamaServerBinary;
+      const client = new LlamaServerClient(
+        config,
+        testLogger(),
+        {
+          name: "embedding",
+          modelPath: config.modelPath!,
+          port: config.embeddingServerPort,
+          pooling: "last",
+          embedding: true,
 
-        nCtx: config.llamaNCtx,
-        nThreads: config.llamaNThreads,
-        nBatch: config.llamaNBatch,
-        nUbatch: config.llamaNUbatch,
-        parallel: config.llamaParallel,
-        promptCacheEnabled: false,
-        accelerationPolicy: "auto",
-        accelerationDevice: null
-      },
-      async () =>
-        new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
-      ((_command, args) => {
-        if (!Array.isArray(args)) throw new Error("spawn args are required");
-        spawnedArgs.push([...args]);
-        return children.shift() as unknown as ChildProcess;
-      }) as typeof import("node:child_process").spawn,
-      async () => ({
-        listing: "Available devices:\n  CUDA0: test GPU",
-        devices: [{ id: "CUDA0", backend: "cuda" }]
-      }),
-      { platform: "linux", arch: "x64" }
-    );
+          nCtx: config.llamaNCtx,
+          nThreads: config.llamaNThreads,
+          nBatch: config.llamaNBatch,
+          nUbatch: config.llamaNUbatch,
+          parallel: config.llamaParallel,
+          promptCacheEnabled: false,
+          accelerationPolicy: "auto",
+          accelerationDevice: null
+        },
+        async () =>
+          new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
+        ((_command, args) => {
+          if (!Array.isArray(args)) throw new Error("spawn args are required");
+          spawnedArgs.push([...args]);
+          binaries.push(_command);
+          return children.shift() as unknown as ChildProcess;
+        }) as typeof import("node:child_process").spawn,
+        async (binary) => {
+          expect(binary).toBe(gpuBinary);
+          return {
+            listing: "Available devices:\n  CUDA0: test GPU",
+            devices: [{ id: "CUDA0", backend: "cuda" }]
+          };
+        },
+        { platform, arch: "x64" }
+      );
 
-    await client.start();
+      await client.start();
 
-    expect(spawnedArgs).toHaveLength(2);
-    expect(spawnedArgs[0]).toContain("CUDA0");
-    expect(spawnedArgs[1]).toEqual(
-      expect.arrayContaining(["--n-gpu-layers", "0"])
-    );
-    expect(client.acceleration()).toMatchObject({
-      backend: "cpu",
-      fallbackReason: "cuda_startup_failed"
-    });
-    await client.stop();
-  });
+      expect(spawnedArgs).toHaveLength(2);
+      expect(binaries).toEqual([gpuBinary, config.llamaServerBinary]);
+      expect(spawnedArgs[0]).toContain("CUDA0");
+      expect(spawnedArgs[1]).toEqual(
+        expect.arrayContaining(["--n-gpu-layers", "0"])
+      );
+      expect(client.acceleration()).toMatchObject({
+        backend: "cpu",
+        fallbackReason: "cuda_startup_failed"
+      });
+      await client.stop();
+    }
+  );
   it("cancels an in-flight startup at shutdown without falling back to CPU", async () => {
     const child = Object.assign(new EventEmitter(), {
       exitCode: null as number | null,

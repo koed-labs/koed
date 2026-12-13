@@ -16,6 +16,42 @@ const executable = (path) => {
   writeFileSync(path, "fixture\n", { mode: 0o755 });
 };
 
+test("Windows runtime manifest points at the distributed x64 executables", (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "koed-runtime-manifest-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const postgres = {
+    initdb: "bin/initdb.exe",
+    pg_ctl: "bin/pg_ctl.exe",
+    psql: "bin/psql.exe",
+    pg_config: "bin/pg_config.exe"
+  };
+  for (const path of Object.values(postgres))
+    executable(resolve(root, "postgres", path));
+  executable(resolve(root, "llama.cpp", "llama-server.exe"));
+  executable(resolve(root, "llama.cpp", "cpu", "llama-server.exe"));
+  writeRuntimeAssetManifest({
+    runtimeRoot: root,
+    platform: "windows",
+    architecture: "x64"
+  });
+  const { assets } = JSON.parse(
+    readFileSync(resolve(root, "runtime-asset-manifest.json"), "utf8")
+  );
+  assert.deepEqual(
+    assets.find((asset) => asset.id === "postgres").executablePaths,
+    postgres
+  );
+  const llama = assets.find((asset) => asset.id === "llama.cpp");
+  assert.deepEqual(llama.executablePaths, { llama_server: "llama-server.exe" });
+  assert.deepEqual(llama.variants, [
+    {
+      backend: "cpu",
+      executablePath: "cpu/llama-server.exe",
+      requirements: { platform: "windows", architecture: "x64" }
+    }
+  ]);
+});
+
 test("runtime manifest records CPU and CUDA backend variants", () => {
   const root = mkdtempSync(resolve(tmpdir(), "koed-runtime-manifest-"));
   try {

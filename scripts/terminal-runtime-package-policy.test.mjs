@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   writeFileSync
 } from "node:fs";
@@ -150,9 +151,22 @@ test("keeps only the selected Windows prebuild", () => {
     architecture: "x64"
   });
 
-  assert.equal(
-    existsSync(resolve(packageRoot, "prebuilds", "win32-x64", "conpty.node")),
-    true
+  assert.deepEqual(
+    readdirSync(resolve(packageRoot, "prebuilds", "win32-x64"), {
+      recursive: true
+    })
+      .map((name) => name.replaceAll("\\", "/"))
+      .sort(),
+    [
+      "conpty",
+      "conpty.node",
+      "conpty/OpenConsole.exe",
+      "conpty/conpty.dll",
+      "conpty_console_list.node",
+      "pty.node",
+      "winpty-agent.exe",
+      "winpty.dll"
+    ]
   );
   assert.equal(
     existsSync(resolve(packageRoot, "prebuilds", "win32-arm64")),

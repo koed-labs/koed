@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { spawnPnpm } from "./spawn-pnpm.mjs";
 
 const suites = [
   {
@@ -95,7 +96,9 @@ const nodeSuites = [
       "scripts/app-runtime-staging.test.mjs",
       "scripts/privacy-runtime-package-policy.test.mjs",
       "scripts/provider-runtime-package-policy.test.mjs",
-      "scripts/terminal-runtime-package-policy.test.mjs"
+      "scripts/terminal-runtime-package-policy.test.mjs",
+      "scripts/native-runtime/windows-desktop-base.test.mjs",
+      "scripts/runtime-tree-copy.test.mjs"
     ]
   }
 ];
@@ -115,7 +118,7 @@ for (const suite of suites) {
       process.exit(1);
     }
 
-    const result = spawnSync("pnpm", args, {
+    const result = spawnPnpm(args, {
       cwd: new URL("..", import.meta.url),
       encoding: "utf8",
       env: {

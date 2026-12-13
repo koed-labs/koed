@@ -130,6 +130,7 @@ describe("packaged AI Client setup authentication", () => {
       KOED_HOME: home,
       CODEX_CONFIG_PATH: resolve(home, "codex.toml"),
       MEMORY_API_TOKEN: "fixture-token",
+      POSTGRES_PASSWORD: "fixture-password",
       API_TOKEN_PEPPER: "fixture-pepper"
     };
     const result = await setupCodex({
@@ -143,7 +144,7 @@ describe("packaged AI Client setup authentication", () => {
       registerAiClient: () => true,
       resolveCodexExecutable: () => "codex"
     });
-    expect(result.ok).toBe(true);
+    expect(result.ok, result.error).toBe(true);
 
     const diagnostic = await inspectCodex(
       environment,

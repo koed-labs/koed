@@ -105,7 +105,12 @@ Staged assets and old diagnostic records cannot establish readiness by themselve
 Ordinary status, start, and relaunch do not download another runtime variant automatically.
 
 Offline runtime installation through the private bridge still requires the archive and matching manifest.
-Desktop does not expose an offline file picker.
+In the unsigned Windows x64 build, use **Install from files** and select the
+Privacy archive and matching manifest produced alongside that Desktop build.
+Desktop checks the manifest against its embedded catalog, verifies the archive
+and extracted files, and runs the standard model and inference checks before
+activation. The runtime files alone do not provide the model. This does not
+publish Windows components or change the macOS and Linux download paths.
 The separate model installer can reuse complete pinned files already present in its cache.
 An archive checksum supplied beside a download cannot replace embedded manifest authority.
 

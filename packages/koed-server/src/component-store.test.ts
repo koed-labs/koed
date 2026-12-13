@@ -152,7 +152,10 @@ const owner = { kind: "standalone" as const, installationId: "fixture-owner" };
 const desktopBundle = (
   root: string,
   productVersion: string,
-  target: { platform: "macos" | "linux"; architecture: "arm64" | "x64" }
+  target: {
+    platform: "macos" | "linux" | "windows";
+    architecture: "arm64" | "x64";
+  }
 ) => {
   const resourcesPath = resolve(root, "resources");
   const runtimeRoot = resolve(resourcesPath, "koed-runtime");

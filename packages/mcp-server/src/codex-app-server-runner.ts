@@ -6,10 +6,7 @@ import {
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  nodeCliInvocation,
-  nodeCliProcessEnvironment
-} from "@koed-labs/shared";
+import { codexAppServerInvocation } from "./codex-app-server-invocation.js";
 import { loadPrompt } from "./prompt-loader.js";
 import { assertCodexConversationProtocolCompatibility } from "./codex-app-server-protocol-compatibility.js";
 
@@ -327,7 +324,7 @@ export const resolveCodexAppServerBinary = (
   compatibilityNames
     .map((name) => resolveEnvValue(env, name))
     .find((value): value is string => Boolean(value)) ??
-  (process.platform === "win32" ? "codex.cmd" : "codex");
+  "codex";
 
 export const resolveCodexHome = (
   env: NodeJS.ProcessEnv = process.env
@@ -723,17 +720,15 @@ export class CodexAppServerClient {
     const configArguments = (options.configOverrides ?? []).flatMap(
       (override) => ["--config", override]
     );
-    const invocation = nodeCliInvocation(binary, [
-      ...configArguments,
-      "app-server",
-      "--listen",
-      "stdio://"
-    ]);
+    const invocation = codexAppServerInvocation(
+      binary,
+      [...configArguments, "app-server", "--listen", "stdio://"],
+      env
+    );
     this.child = spawn(invocation.command, invocation.args, {
       cwd,
-      env: nodeCliProcessEnvironment(invocation, env, env),
+      env: invocation.env,
       stdio: ["pipe", "pipe", "pipe"],
-      shell: process.platform === "win32",
       windowsHide: true
     });
     if (options.captureProcessMetrics === true) {
@@ -2014,7 +2009,12 @@ export class CodexAppServerThreadSession {
       ...config.env,
       CODEX_HOME: this.isolatedHome
     };
-    this.client = this.createClient();
+    try {
+      this.client = this.createClient();
+    } catch (error) {
+      removeIsolatedCodexHome(this.isolatedHome);
+      throw error;
+    }
   }
 
   private createClient(): CodexAppServerClient {
@@ -2356,6 +2356,33 @@ const listModelsWithClient = async (
   return models;
 };
 
+const withDiscoveryClient = async <T>(
+  input: {
+    appServerBinary: string;
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+  },
+  isolatedHome: string | null,
+  timeoutMs: number,
+  work: (client: CodexAppServerClient) => Promise<T>
+): Promise<T> => {
+  let client: CodexAppServerClient | undefined;
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    client = new CodexAppServerClient(input.appServerBinary, input.cwd, {
+      ...input.env,
+      CODEX_HOME: isolatedHome ?? resolveCodexHome(input.env)
+    });
+    timeout = setTimeout(() => client?.close(), timeoutMs);
+    return await work(client);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    // Windows retains the working directory until the child actually exits.
+    if (client) await client.closeAndWait().catch(() => undefined);
+    if (isolatedHome) removeIsolatedCodexHome(isolatedHome);
+  }
+};
+
 export const listCodexAppServerModels = async (
   input: {
     appServerBinary: string;
@@ -2368,24 +2395,10 @@ export const listCodexAppServerModels = async (
   timeoutMs = 5000
 ): Promise<CodexAppServerModelOption[]> => {
   const isolatedHome = createIsolatedCodexHome(input.env, input.model);
-  const env = {
-    ...input.env,
-    CODEX_HOME: isolatedHome
-  };
-  const client = new CodexAppServerClient(
-    input.appServerBinary,
-    input.cwd,
-    env
-  );
-  const timeout = setTimeout(() => client.close(), timeoutMs);
-  try {
+  return withDiscoveryClient(input, isolatedHome, timeoutMs, async (client) => {
     await client.initialize(input.clientName ?? "koed-settings-model-list");
-    return await listModelsWithClient(client, input.includeHidden);
-  } finally {
-    clearTimeout(timeout);
-    client.close();
-    removeIsolatedCodexHome(isolatedHome);
-  }
+    return listModelsWithClient(client, input.includeHidden);
+  });
 };
 
 export const listCodexAppServerSkills = async (
@@ -2435,17 +2448,7 @@ export const inspectCodexAppServer = async (
   authenticationState: "authenticated" | "unauthenticated" | "unknown";
 }> => {
   const isolatedHome = createIsolatedCodexHome(input.env, input.model);
-  const env = {
-    ...input.env,
-    CODEX_HOME: isolatedHome
-  };
-  const client = new CodexAppServerClient(
-    input.appServerBinary,
-    input.cwd,
-    env
-  );
-  const timeout = setTimeout(() => client.close(), timeoutMs);
-  try {
+  return withDiscoveryClient(input, isolatedHome, timeoutMs, async (client) => {
     await client.initialize(input.clientName ?? "koed-ai-client-inspection");
     const [models, account] = await Promise.all([
       listModelsWithClient(client, input.includeHidden),
@@ -2463,11 +2466,7 @@ export const inspectCodexAppServer = async (
               ? "unauthenticated"
               : "unknown"
     };
-  } finally {
-    clearTimeout(timeout);
-    client.close();
-    removeIsolatedCodexHome(isolatedHome);
-  }
+  });
 };
 
 export const checkCodexAppServerAvailability = async (
@@ -2485,42 +2484,35 @@ export const checkCodexAppServerAvailability = async (
     input.homeMode === "configured"
       ? null
       : createIsolatedCodexHome(input.env, input.model);
-  const env = {
-    ...input.env,
-    CODEX_HOME: isolatedHome ?? resolveCodexHome(input.env)
-  };
-  const client = new CodexAppServerClient(
-    input.appServerBinary,
-    input.cwd,
-    env
-  );
-  const timeout = setTimeout(() => client.close(), timeoutMs);
   try {
-    await client.initialize(input.clientName ?? "koed-settings-check");
-    const models = await listModelsWithClient(client, true);
-    if (
-      !models.some(
-        ({ id, model }) => id === input.model || model === input.model
-      )
-    ) {
-      const lunaGuidance =
-        input.model === "gpt-5.6-luna"
-          ? " GPT-5.6 Luna requires Codex CLI 0.144.0 or newer."
-          : "";
-      return {
-        available: false,
-        error: `Codex app-server does not expose the configured model "${input.model}".${lunaGuidance} Upgrade Codex or select a model reported by model/list.`
-      };
-    }
-    return { available: true };
+    return await withDiscoveryClient(
+      input,
+      isolatedHome,
+      timeoutMs,
+      async (client) => {
+        await client.initialize(input.clientName ?? "koed-settings-check");
+        const models = await listModelsWithClient(client, true);
+        if (
+          !models.some(
+            ({ id, model }) => id === input.model || model === input.model
+          )
+        ) {
+          const lunaGuidance =
+            input.model === "gpt-5.6-luna"
+              ? " GPT-5.6 Luna requires Codex CLI 0.144.0 or newer."
+              : "";
+          return {
+            available: false,
+            error: `Codex app-server does not expose the configured model "${input.model}".${lunaGuidance} Upgrade Codex or select a model reported by model/list.`
+          };
+        }
+        return { available: true };
+      }
+    );
   } catch (error) {
     return {
       available: false,
       error: error instanceof Error ? error.message : String(error)
     };
-  } finally {
-    clearTimeout(timeout);
-    client.close();
-    if (isolatedHome) removeIsolatedCodexHome(isolatedHome);
   }
 };

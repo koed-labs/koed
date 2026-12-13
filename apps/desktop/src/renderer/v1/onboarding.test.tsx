@@ -591,6 +591,22 @@ describe("desktop onboarding", () => {
     expect(text()).toContain("Your Koed is ready.");
     expect(progress()).toBe("100");
   });
+  it.each(["ready", "complete"] as const)(
+    "waits for local setup inspection before showing the %s action",
+    async (state) => {
+      const inspection = deferred<DesktopSetupSnapshot>();
+      const { setup } = await render({ inspect: () => inspection.promise });
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Checking this device…"
+      );
+      expect(container.querySelector(".lp-next-button")).toBeNull();
+      await act(async () => inspection.resolve(setupSnapshot(state)));
+      expect(
+        container.querySelector(".lp-next-button")?.textContent?.trim()
+      ).toBe(state === "complete" ? "Next" : "Get Started");
+      expect(setup.run).not.toHaveBeenCalled();
+    }
+  );
   it("shows already prepared setup without reinstalling", async () => {
     const { setup } = await render();
     expect(text()).toContain("Your Koed is ready.");
@@ -729,8 +745,7 @@ describe("desktop onboarding", () => {
       "Sign in to use your Antigravity model"
     );
   });
-  it("uses byte progress and ignores out-of-order and retired run events", async () => {
-    const { emit } = await render({ snapshot: setupSnapshot("ready") });
+  function halfDownloaded() {
     const running = setupSnapshot("running", "active");
     running.sequence = 5;
     running.activeStage = "model";
@@ -741,6 +756,35 @@ describe("desktop onboarding", () => {
       completedBytes: 50 * 1_048_576,
       totalBytes: 100 * 1_048_576
     });
+    return running;
+  }
+  it("uses the setup response when the last progress event is missed while hidden", async () => {
+    const { click, setup, emit } = await render({
+      snapshot: setupSnapshot("ready")
+    });
+    const run = deferred<DesktopSetupSnapshot>();
+    setup.run.mockImplementationOnce(() => run.promise);
+    await click("Get Started");
+    await click("Continue");
+    await emit(halfDownloaded());
+    expect(progress()).toBe("41");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      run.resolve({ ...setupSnapshot("complete", "active"), sequence: 10 });
+    });
+    expect(progress()).toBe("100");
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await click("Next");
+    expect(text()).toContain("Choose your AI Clients.");
+    expect(setup.run).toHaveBeenCalledOnce();
+  });
+  it("uses byte progress and ignores out-of-order and retired run events", async () => {
+    const { emit } = await render({ snapshot: setupSnapshot("ready") });
+    const running = halfDownloaded();
     await emit(running);
     expect(progress()).toBe("41");
     const indicator = container.querySelector<HTMLElement>(
@@ -989,6 +1033,22 @@ describe("desktop onboarding", () => {
       "status"
     ]);
   });
+  it.each([
+    ["codex-cli 0.174.0", "v0.174.0"],
+    ["v0.130.0-alpha.5", "v0.130.0-alpha.5"],
+    ["Development build", "Development build"]
+  ])("labels a detected client reporting %s", async (version, label) => {
+    const status = serverStatus(["codex"]);
+    status.aiClients!.codex!.version = version;
+    const { click } = await render({ status });
+    await click("Next");
+    const row = container.querySelector('[data-provider="codex"]')!;
+    expect(
+      Array.from(row.querySelectorAll("*")).some(
+        (node) => node.textContent === label
+      )
+    ).toBe(true);
+  });
   it("preserves an explicit deselection on rescan", async () => {
     const { click } = await render();
     await click("Next");
@@ -1084,6 +1144,20 @@ describe("desktop onboarding", () => {
     expect(text()).toContain("Availability unknown");
     expect(text()).not.toContain("No AI Clients found.");
   });
+  it.each(["stale", "unknown"] as const)(
+    "keeps the discovery summary inconclusive for a %s installation reading",
+    async (snapshotState) => {
+      const status = serverStatus([]);
+      status.aiClients!.codex!.snapshotState = snapshotState;
+      const { click, setStatus } = await render({ status });
+      await click("Next");
+      expect(text()).toContain("Availability unknown");
+      expect(text()).toContain("couldn’t confirm an installed AI Client");
+      setStatus(serverStatus([]));
+      await click("Scan again");
+      expect(text()).toContain("No AI Clients found.");
+    }
+  );
   it("does not invent absence when a successful scan lacks observations", async () => {
     const status = serverStatus();
     delete status.aiClients;

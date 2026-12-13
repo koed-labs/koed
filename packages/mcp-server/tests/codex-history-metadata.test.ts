@@ -38,7 +38,9 @@ const fixture = (
     binary,
     `
 import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
+const rollout = join(process.env.CODEX_HOME, "sessions", "rollout-current.jsonl");
 if (!process.argv.includes("features.background_paginated_rollout_migration=false")) process.exit(42);
 const options = ${JSON.stringify(options)};
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
@@ -66,8 +68,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.method === "thread/turns/list" && message.params.limit === 1 && message.params.itemsView === "summary") return send({ id: message.id, result: { data: options.invalidPage === "missing-id" ? [{}] : options.invalidPage === "oversized" ? [{id: "one"}, {id: "two"}] : [], nextCursor: options.invalidPage === "empty-cursor" ? "" : null } });
   if (message.method !== "thread/read" || message.params.includeTurns !== false) return send({ id: message.id, error: { message: "Unexpected operation" } });
   if (message.params.threadId === options.failingThread) return send({ id: message.id, error: { message: "Thread lineage unavailable" } });
-  if (message.params.threadId === options.largeRead?.threadId) return send({ id: message.id, result: { thread: { id: message.params.threadId, path: process.env.CODEX_HOME + "/sessions/rollout-current.jsonl", name: "A".repeat(options.largeRead.bytes), turns: [] } } });
-  send({ id: message.id, result: { thread: { id: options.wrongIdentity ? "another-thread" : message.params.threadId, path: process.env.CODEX_HOME + "/sessions/rollout-current.jsonl", turns: options.hydrated ? [{ id: "unexpected-turn" }] : [] } } });
+  if (message.params.threadId === options.largeRead?.threadId) return send({ id: message.id, result: { thread: { id: message.params.threadId, path: rollout, name: "A".repeat(options.largeRead.bytes), turns: [] } } });
+  send({ id: message.id, result: { thread: { id: options.wrongIdentity ? "another-thread" : message.params.threadId, path: rollout, turns: options.hydrated ? [{ id: "unexpected-turn" }] : [] } } });
 });
 `
   );

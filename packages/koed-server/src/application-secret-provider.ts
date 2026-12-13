@@ -34,6 +34,18 @@ export const bundledPdsSecretProviderEnvironment = (
     PDS_SECRET_PROVIDER_COMMAND: privateNodeLauncher(),
     PDS_SECRET_PROVIDER_COMMAND_ARGS_JSON: JSON.stringify([
       bundledCliPath(),
+      // The provider deliberately gets a restricted environment. Pass only
+      // the non-secret profile selector; the CLI must verify KOED_HOME again.
+      ...(process.platform === "win32" &&
+      environment.KOED_PACKAGED_DESKTOP === "1" &&
+      environment.KOED_WINDOWS_DESKTOP_SLOT === "desktop"
+        ? ["--windows-desktop-profile"]
+        : []),
+      ...(process.platform === "win32" &&
+      environment.KOED_PACKAGED_DESKTOP !== "1" &&
+      environment.KOED_WINDOWS_DEV_PROFILE !== undefined
+        ? ["--windows-dev-profile=" + environment.KOED_WINDOWS_DEV_PROFILE]
+        : []),
       "secret-provider"
     ])
   };

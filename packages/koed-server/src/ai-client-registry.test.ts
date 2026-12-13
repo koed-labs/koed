@@ -6,9 +6,11 @@ import {
   writeFileSync,
   rmSync
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nodeCliInvocation } from "@koed-labs/shared";
 import {
   migrateKoedOwnedCodexRegistration,
   migrateKoedOwnedCodexRegistrationBestEffort,
@@ -31,6 +33,111 @@ afterEach(() => {
 });
 
 describe("AI Client instance registry", () => {
+  it.skipIf(process.platform !== "win32")(
+    "registers and runs the Windows npm entry with literal arguments",
+    () => {
+      const root = home();
+      const bin = resolve(root, "codex & %TEMP%! \u00e9");
+      const entry = resolve(bin, "node_modules/@openai/codex/bin/codex.js");
+      mkdirSync(resolve(entry, ".."), { recursive: true });
+      writeFileSync(resolve(bin, "codex.cmd"), "@echo off\r\n");
+      writeFileSync(
+        entry,
+        "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n"
+      );
+      const environment = { KOED_HOME: root, PATH: bin };
+      const executablePath = resolveCodexExecutablePath(environment);
+      expect(
+        registerExplicitAiClient({
+          environment,
+          driverId: "codex",
+          displayName: "Codex",
+          executablePath
+        })
+      ).toBe(true);
+      const registry = JSON.parse(
+        readFileSync(resolve(root, "config/ai-client-instances.json"), "utf8")
+      ) as { instances: Array<{ executablePath: string }> };
+      expect(registry.instances[0]?.executablePath).toBe(entry);
+      const args = ["space & pipe |", "%TEMP%!", "\u00e9", 'quote"and\\slash'];
+      const invocation = nodeCliInvocation(executablePath, args);
+      const result = execFileSync(invocation.command, invocation.args, {
+        encoding: "utf8"
+      });
+      expect(JSON.parse(result)).toEqual(args);
+    }
+  );
+
+  it("discovers a Windows npm Codex Node entry through an isolated PATH", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const bin = resolve(home(), "space \u00e9");
+    const entry = resolve(bin, "node_modules/@openai/codex/bin/codex.js");
+    mkdirSync(resolve(entry, ".."), { recursive: true });
+    writeFileSync(resolve(bin, "codex.cmd"), "@echo off\r\n", { mode: 0o755 });
+    writeFileSync(entry, "", { mode: 0o755 });
+    expect(resolveCodexExecutablePath({ PATH: bin })).toBe(entry);
+    expect(resolveCodexExecutablePath({ Path: bin })).toBe(entry);
+  });
+
+  it("finds the Windows desktop CLI only after PATH and respects explicit selections", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const root = home();
+    const desktop = resolve(root, "OpenAI/Codex/bin/codex.exe");
+    mkdirSync(resolve(desktop, ".."), { recursive: true });
+    writeFileSync(desktop, "", { mode: 0o755 });
+    const env = { LOCALAPPDATA: root, PATH: root };
+    expect(resolveCodexExecutablePath(env)).toBe(desktop);
+    const cli = resolve(root, "codex.exe");
+    writeFileSync(cli, "", { mode: 0o755 });
+    expect(resolveCodexExecutablePath(env)).toBe(cli);
+    expect(() =>
+      resolveCodexExecutablePath({
+        ...env,
+        MEMORY_CODEX_APP_SERVER_BINARY: "unavailable.exe"
+      })
+    ).toThrow("not found");
+  });
+
+  it("rejects a Windows npm shim without a usable Node entry", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const bin = home();
+    writeFileSync(resolve(bin, "codex.cmd"), "@echo off\r\n", { mode: 0o755 });
+    expect(() => resolveCodexExecutablePath({ PATH: bin })).toThrow(
+      "no usable Node entry point"
+    );
+  });
+
+  it("discovers a project-local Windows npm Codex Node entry", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const root = home();
+    const bin = resolve(root, "node_modules/.bin");
+    const entry = resolve(root, "node_modules/@openai/codex/bin/codex.js");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(resolve(entry, ".."), { recursive: true });
+    writeFileSync(resolve(bin, "codex.cmd"), "@echo off\r\n", { mode: 0o755 });
+    writeFileSync(entry, "", { mode: 0o755 });
+    expect(resolveCodexExecutablePath({ PATH: bin })).toBe(entry);
+  });
+
+  it("uses Windows PATH order and rejects unrecognized shell launchers", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const first = home();
+    const second = home();
+    const entry = resolve(first, "node_modules/@openai/codex/bin/codex.js");
+    mkdirSync(resolve(entry, ".."), { recursive: true });
+    writeFileSync(resolve(first, "codex.cmd"), "", { mode: 0o755 });
+    writeFileSync(entry, "", { mode: 0o755 });
+    writeFileSync(resolve(second, "codex.exe"), "", { mode: 0o755 });
+    expect(resolveCodexExecutablePath({ PATH: `${first};${second}` })).toBe(
+      entry
+    );
+    const other = resolve(first, "other.cmd");
+    writeFileSync(other, "", { mode: 0o755 });
+    expect(() =>
+      resolveCodexExecutablePath({ MEMORY_CODEX_APP_SERVER_BINARY: other })
+    ).toThrow("Unsupported Codex shell launcher");
+  });
+
   const chatgptLauncher =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
   const executableDependencies = (
@@ -48,114 +155,119 @@ describe("AI Client instance registry", () => {
       }
     }) as never;
 
-  it("finds Codex in the Homebrew directory with a Finder-style PATH", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(
-      resolveCodexExecutablePath(
-        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
-        executableDependencies({
-          "/opt/homebrew/bin/codex": "executable",
-          [chatgptLauncher]: "executable"
-        })
-      )
-    ).toBe("/opt/homebrew/bin/codex");
-  });
+  describe.skipIf(process.platform === "win32")(
+    "macOS executable discovery",
+    () => {
+      it("finds Codex in the Homebrew directory with a Finder-style PATH", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(
+          resolveCodexExecutablePath(
+            { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+            executableDependencies({
+              "/opt/homebrew/bin/codex": "executable",
+              [chatgptLauncher]: "executable"
+            })
+          )
+        ).toBe("/opt/homebrew/bin/codex");
+      });
 
-  it.each([
-    chatgptLauncher,
-    `/Users/operator${chatgptLauncher}`,
-    "/Applications/ChatGPT.app/Contents/Resources/codex"
-  ])(
-    "finds the bundled Codex launcher at %s without a CLI install",
-    (launcher) => {
-      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      expect(
-        resolveCodexExecutablePath(
-          { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
-          executableDependencies({ [launcher]: "executable" })
-        )
-      ).toBe(launcher);
+      it.each([
+        chatgptLauncher,
+        `/Users/operator${chatgptLauncher}`,
+        "/Applications/ChatGPT.app/Contents/Resources/codex"
+      ])(
+        "finds the bundled Codex launcher at %s without a CLI install",
+        (launcher) => {
+          vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+          expect(
+            resolveCodexExecutablePath(
+              { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+              executableDependencies({ [launcher]: "executable" })
+            )
+          ).toBe(launcher);
+        }
+      );
+
+      it("does not identify a ChatGPT app with no Codex launcher as Codex", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(() =>
+          resolveCodexExecutablePath(
+            { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+            executableDependencies({
+              "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "executable"
+            })
+          )
+        ).toThrow("AI Client executable was not found: codex");
+      });
+
+      it("finds Codex through the fnm default alias with a Finder-style PATH", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(
+          resolveCodexExecutablePath(
+            { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+            executableDependencies({
+              "/Users/operator/.local/share/fnm/aliases/default/bin/codex":
+                "executable"
+            })
+          )
+        ).toBe("/Users/operator/.local/share/fnm/aliases/default/bin/codex");
+      });
+
+      it("prioritizes the explicit Codex binary override", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        const explicit = "/Applications/Codex/bin/codex";
+        expect(
+          resolveCodexExecutablePath(
+            {
+              PATH: "/custom/bin",
+              MEMORY_CODEX_APP_SERVER_BINARY: `  ${explicit}  `
+            },
+            executableDependencies({
+              [explicit]: "executable",
+              "/custom/bin/codex": "executable",
+              "/opt/homebrew/bin/codex": "executable"
+            })
+          )
+        ).toBe(explicit);
+      });
+
+      it("prioritizes Codex on PATH over macOS fallback directories", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(
+          resolveCodexExecutablePath(
+            { PATH: "/custom/bin", HOME: "/Users/operator" },
+            executableDependencies({
+              "/custom/bin/codex": "executable",
+              "/Users/operator/.local/bin/codex": "executable",
+              "/opt/homebrew/bin/codex": "executable"
+            })
+          )
+        ).toBe("/custom/bin/codex");
+      });
+
+      it("reports the existing not-found error when Codex is missing", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(() =>
+          resolveCodexExecutablePath(
+            { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
+            executableDependencies({})
+          )
+        ).toThrow("AI Client executable was not found: codex");
+      });
+
+      it("reports the existing permission error for non-executable Codex", () => {
+        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+        expect(() =>
+          resolveCodexExecutablePath(
+            { PATH: "/custom/bin", HOME: "/Users/operator" },
+            executableDependencies({
+              "/custom/bin/codex": "not-executable"
+            })
+          )
+        ).toThrow("AI Client executable is not executable: codex");
+      });
     }
   );
-
-  it("does not identify a ChatGPT app with no Codex launcher as Codex", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(() =>
-      resolveCodexExecutablePath(
-        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
-        executableDependencies({
-          "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "executable"
-        })
-      )
-    ).toThrow("AI Client executable was not found: codex");
-  });
-
-  it("finds Codex through the fnm default alias with a Finder-style PATH", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(
-      resolveCodexExecutablePath(
-        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
-        executableDependencies({
-          "/Users/operator/.local/share/fnm/aliases/default/bin/codex":
-            "executable"
-        })
-      )
-    ).toBe("/Users/operator/.local/share/fnm/aliases/default/bin/codex");
-  });
-
-  it("prioritizes the explicit Codex binary override", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const explicit = "/Applications/Codex/bin/codex";
-    expect(
-      resolveCodexExecutablePath(
-        {
-          PATH: "/custom/bin",
-          MEMORY_CODEX_APP_SERVER_BINARY: `  ${explicit}  `
-        },
-        executableDependencies({
-          [explicit]: "executable",
-          "/custom/bin/codex": "executable",
-          "/opt/homebrew/bin/codex": "executable"
-        })
-      )
-    ).toBe(explicit);
-  });
-
-  it("prioritizes Codex on PATH over macOS fallback directories", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(
-      resolveCodexExecutablePath(
-        { PATH: "/custom/bin", HOME: "/Users/operator" },
-        executableDependencies({
-          "/custom/bin/codex": "executable",
-          "/Users/operator/.local/bin/codex": "executable",
-          "/opt/homebrew/bin/codex": "executable"
-        })
-      )
-    ).toBe("/custom/bin/codex");
-  });
-
-  it("reports the existing not-found error when Codex is missing", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(() =>
-      resolveCodexExecutablePath(
-        { PATH: "/usr/bin:/bin", HOME: "/Users/operator" },
-        executableDependencies({})
-      )
-    ).toThrow("AI Client executable was not found: codex");
-  });
-
-  it("reports the existing permission error for non-executable Codex", () => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    expect(() =>
-      resolveCodexExecutablePath(
-        { PATH: "/custom/bin", HOME: "/Users/operator" },
-        executableDependencies({
-          "/custom/bin/codex": "not-executable"
-        })
-      )
-    ).toThrow("AI Client executable is not executable: codex");
-  });
 
   it("registers resolved PATH executable and preserves existing entries", () => {
     const koedHome = home();
@@ -178,9 +290,9 @@ describe("AI Client instance registry", () => {
 
     expect(
       registerExplicitAiClient({
-        environment: { KOED_HOME: koedHome, PATH: "/bin" },
+        environment: { KOED_HOME: koedHome, PATH: dirname(process.execPath) },
         driverId: "codex",
-        executablePath: "sh",
+        executablePath: basename(process.execPath),
         displayName: "Codex"
       })
     ).toBe(true);
@@ -193,7 +305,7 @@ describe("AI Client instance registry", () => {
         (entry: { instanceId: string }) => entry.instanceId === "codex.default"
       )
     ).toMatchObject({
-      executablePath: "/bin/sh"
+      executablePath: process.execPath
     });
   });
 
@@ -206,7 +318,7 @@ describe("AI Client instance registry", () => {
           instanceId: "codex.default",
           driverId: "pi",
           displayName: "Pi",
-          executablePath: "/bin/sh"
+          executablePath: process.execPath
         }
       ]
     });
@@ -216,7 +328,7 @@ describe("AI Client instance registry", () => {
       registerExplicitAiClient({
         environment: { KOED_AI_CLIENT_INSTANCE_REGISTRY: registry },
         driverId: "codex",
-        executablePath: "/bin/sh",
+        executablePath: process.execPath,
         displayName: "Codex"
       })
     ).toThrow("AI Client instance codex.default belongs to another driver.");
@@ -234,7 +346,7 @@ describe("AI Client instance registry", () => {
             instanceId: "codex.default",
             driverId: "codex",
             displayName: "Codex",
-            executablePath: "/bin/sh",
+            executablePath: process.execPath,
             enabled: false
           }
         ]
@@ -245,7 +357,7 @@ describe("AI Client instance registry", () => {
       registerExplicitAiClient({
         environment: { KOED_AI_CLIENT_INSTANCE_REGISTRY: registry },
         driverId: "codex",
-        executablePath: "/bin/sh",
+        executablePath: process.execPath,
         displayName: "Codex"
       })
     ).toBe(true);
@@ -266,12 +378,14 @@ describe("AI Client instance registry", () => {
     chmodSync(nonExecutable, 0o644);
     expect(resolveExecutablePath(executable, { PATH: "" })).toBe(executable);
     expect(resolveExecutablePath("client", { PATH: bin })).toBe(executable);
-    expect(() => resolveExecutablePath(nonExecutable, { PATH: "" })).toThrow(
-      /not executable/
-    );
-    expect(() =>
-      resolveExecutablePath("not-executable", { PATH: bin })
-    ).toThrow(/not executable/);
+    if (process.platform !== "win32") {
+      expect(() => resolveExecutablePath(nonExecutable, { PATH: "" })).toThrow(
+        /not executable/
+      );
+      expect(() =>
+        resolveExecutablePath("not-executable", { PATH: bin })
+      ).toThrow(/not executable/);
+    }
   });
 
   it("does not register unrelated detected Codex without Koed marker", () => {
@@ -285,8 +399,8 @@ describe("AI Client instance registry", () => {
         environment: {
           KOED_HOME: koedHome,
           CODEX_HOME: codexHome,
-          MEMORY_CODEX_APP_SERVER_BINARY: "/bin/sh",
-          PATH: "/bin"
+          MEMORY_CODEX_APP_SERVER_BINARY: process.execPath,
+          PATH: dirname(process.execPath)
         }
       })
     ).toBe(false);
@@ -295,9 +409,9 @@ describe("AI Client instance registry", () => {
     ).toThrow();
   });
 
-  it("migrates only Koed-owned Codex marker configuration", () => {
+  it("migrates Koed-owned Codex configuration under USERPROFILE", () => {
     const koedHome = home();
-    const codexHome = resolve(koedHome, "codex");
+    const codexHome = resolve(koedHome, ".codex");
     mkdirSync(codexHome, { recursive: true });
     writeFileSync(
       resolve(codexHome, "config.toml"),
@@ -307,9 +421,9 @@ describe("AI Client instance registry", () => {
       migrateKoedOwnedCodexRegistration({
         environment: {
           KOED_HOME: koedHome,
-          CODEX_HOME: codexHome,
-          MEMORY_CODEX_APP_SERVER_BINARY: "/bin/sh",
-          PATH: "/bin"
+          USERPROFILE: koedHome,
+          MEMORY_CODEX_APP_SERVER_BINARY: process.execPath,
+          PATH: dirname(process.execPath)
         }
       })
     ).toBe(true);
@@ -334,7 +448,7 @@ describe("AI Client instance registry", () => {
             instanceId: "claude.default",
             driverId: "claude",
             displayName: "Claude Code",
-            executablePath: "/bin/sh",
+            executablePath: process.execPath,
             configHome: "/tmp/claude"
           }
         ]
@@ -347,8 +461,8 @@ describe("AI Client instance registry", () => {
         environment: {
           KOED_HOME: koedHome,
           CODEX_HOME: codexHome,
-          MEMORY_CODEX_APP_SERVER_BINARY: "/bin/sh",
-          PATH: "/bin"
+          MEMORY_CODEX_APP_SERVER_BINARY: process.execPath,
+          PATH: dirname(process.execPath)
         }
       })
     ).toBe(true);
@@ -362,14 +476,14 @@ describe("AI Client instance registry", () => {
           instanceId: "claude.default",
           driverId: "claude",
           displayName: "Claude Code",
-          executablePath: "/bin/sh",
+          executablePath: process.execPath,
           configHome: "/tmp/claude"
         },
         {
           instanceId: "codex.default",
           driverId: "codex",
           displayName: "Codex",
-          executablePath: "/bin/sh",
+          executablePath: process.execPath,
           configHome: codexHome
         }
       ]
@@ -379,8 +493,8 @@ describe("AI Client instance registry", () => {
         environment: {
           KOED_HOME: koedHome,
           CODEX_HOME: codexHome,
-          MEMORY_CODEX_APP_SERVER_BINARY: "/bin/sh",
-          PATH: "/bin"
+          MEMORY_CODEX_APP_SERVER_BINARY: process.execPath,
+          PATH: dirname(process.execPath)
         }
       })
     ).toBe(false);
@@ -401,8 +515,8 @@ describe("AI Client instance registry", () => {
       environment: {
         KOED_HOME: koedHome,
         CODEX_HOME: codexHome,
-        MEMORY_CODEX_APP_SERVER_BINARY: "/bin/sh",
-        PATH: "/bin"
+        MEMORY_CODEX_APP_SERVER_BINARY: process.execPath,
+        PATH: dirname(process.execPath)
       }
     });
 
@@ -419,9 +533,9 @@ describe("AI Client instance registry", () => {
     writeFileSync(registry, "{");
     expect(() =>
       registerExplicitAiClient({
-        environment: { KOED_HOME: koedHome, PATH: "/bin" },
+        environment: { KOED_HOME: koedHome, PATH: dirname(process.execPath) },
         driverId: "codex",
-        executablePath: "sh",
+        executablePath: basename(process.execPath),
         displayName: "Codex"
       })
     ).toThrow(/malformed/);

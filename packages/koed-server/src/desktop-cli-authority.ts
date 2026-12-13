@@ -22,13 +22,16 @@ export function resolveInstalledDesktopResources(input: {
     throw new Error("Desktop CLI must run from its packaged installation");
   }
   const executable = realpathSync(input.executable);
-  // electron-builder.yml sets the Linux executableName to `koed`.
+  // Match the executable layout in electron-builder.yml. Windows uses
+  // the canonical sibling path, not an arbitrary executable named Koed.exe.
   const matches =
     input.platform === "darwin"
       ? executable === realpathSync(resolve(resources, "../MacOS/Koed"))
       : input.platform === "linux"
         ? executable === realpathSync(resolve(resources, "../koed"))
-        : false;
+        : input.platform === "win32" &&
+          resources === resolve(dirname(resources), "resources") &&
+          executable === resolve(resources, "../Koed.exe");
   if (!matches) {
     throw new Error("Desktop CLI executable and module installation mismatch");
   }

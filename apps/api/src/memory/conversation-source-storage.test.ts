@@ -36,6 +36,7 @@ describe("filesystem conversation source storage", () => {
     const plaintextDigest = digest(bytes);
 
     const first = storage.put({ artifactId, plaintextDigest, bytes });
+    expect(first.storageKey).toBe(`${artifactId}/${plaintextDigest}.segment`);
     const replay = storage.put({ artifactId, plaintextDigest, bytes });
     const read = storage.read({
       storageKey: first.storageKey,

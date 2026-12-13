@@ -9,15 +9,18 @@ export const verifyPackagedControlPlaneCatalog = ({
   modulePath,
   catalogPath,
   version,
-  catalog
+  catalog,
+  unsignedWindowsDesktop
 }) => {
   const expected = validateReleaseManifestCatalog(
     catalog ?? JSON.parse(readFileSync(catalogPath, "utf8")),
-    version
+    version,
+    { unsignedWindowsDesktop }
   );
   const actual = validateReleaseManifestCatalog(
     readPackagedCatalog(modulePath),
-    version
+    version,
+    { unsignedWindowsDesktop }
   );
   assert.deepEqual(
     actual,

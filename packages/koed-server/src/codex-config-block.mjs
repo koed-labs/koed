@@ -1,23 +1,48 @@
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-/** @param {{ nodeCommand: string, mcpName: string, mcpCliPath: string, captureHookPath: string, koedHome: string }} config */
+// Clients may invoke cmd, PowerShell or Bash. A fully quoted executable is
+// an expression in PowerShell. Keep the drive prefix outside the quotes
+// and accept only path characters that stay literal in all three shells.
+/** @param {string} path */
+function hookPath(path) {
+  const value = path.replaceAll("\\", "/");
+  if (!/^[A-Za-z]:\/[\p{L}\p{M}\p{N} _./()+,&'@-]+$/u.test(value))
+    throw new Error("Unsupported Windows path for the Capture Hook.");
+  return value;
+}
+
+/** @param {string} executable @param {string} home @param {string} name */
+export function windowsHookCommand(executable, home, name) {
+  if (!/^[A-Za-z0-9_-]+$/.test(name))
+    throw new Error("Invalid Windows Capture Hook MCP name.");
+  const launcher = hookPath(executable);
+  return `${launcher.slice(0, 3)}"${launcher.slice(3)}" --koed-home "${hookPath(home)}" --memory-tool mcp__${name}__memory_answer`;
+}
+
+/** @param {{ nodeCommand: string, mcpName: string, mcpCliPath: string, captureHookPath: string, koedHome: string, windowsLauncher?: string }} config */
 function codexConfigSections({
   nodeCommand,
   mcpName,
   mcpCliPath,
   captureHookPath,
-  koedHome
+  koedHome,
+  windowsLauncher
 }) {
-  const hookCommand = [
-    nodeCommand,
-    captureHookPath,
-    "--koed-home",
-    koedHome,
-    "--memory-tool",
-    `mcp__${mcpName}__memory_answer`
-  ]
-    .map((value) => JSON.stringify(value))
-    .join(" ");
+  if (!/^[A-Za-z0-9_-]+$/.test(mcpName))
+    throw new Error("MEMORY_MCP_NAME must be a TOML bare server name.");
+  const hookCommand =
+    windowsLauncher !== undefined
+      ? windowsHookCommand(windowsLauncher, koedHome, mcpName)
+      : [
+          nodeCommand,
+          captureHookPath,
+          "--koed-home",
+          koedHome,
+          "--memory-tool",
+          `mcp__${mcpName}__memory_answer`
+        ]
+          .map((value) => JSON.stringify(value))
+          .join(" ");
   const hookEvents = [
     ["PreToolUse", 10],
     ["SessionStart", 10],
@@ -45,7 +70,8 @@ timeout = ${timeout}`
       "memory_answer_cancel",
       "memory_workspaces"
     ].map((tool) => `[${header}.tools.${tool}]\napproval_mode = "approve"`),
-    `[${header}.env]\nKOED_HOME = ${JSON.stringify(koedHome)}`
+    `[${header}.env]\nKOED_HOME = ${JSON.stringify(koedHome)}` +
+      (windowsLauncher !== undefined ? '\nELECTRON_RUN_AS_NODE = "1"' : "")
   ];
   return { tables, hooks: hookBlocks };
 }
@@ -99,6 +125,11 @@ export function stripReorderedCodexBlock(content, config) {
   )
     return content;
   const captureHookPath = join(dirname(cli), "capture-hook.js");
+  if (
+    config.windowsLauncher &&
+    (cli !== config.mcpCliPath || command !== config.nodeCommand)
+  )
+    return content;
   const expected = codexConfigSections({
     ...config,
     nodeCommand: command,

@@ -134,20 +134,23 @@ function PresentationSettings({
 }) {
   const { available, saved, busy, update } = presentation;
   if (!available) return null;
+  const windows = navigator.platform.startsWith("Win");
+  const location = windows ? "system tray" : "menu bar";
+  const label = `Show Koed in the ${location}`;
   return (
     <>
       <Row
-        title="Show Koed in the menu bar"
-        description="Open Koed, check service status, or quit from the menu bar."
+        title={label}
+        description={`Open Koed, check service status, or quit from the ${location}.`}
       >
         <Switch
-          aria-label="Show Koed in the menu bar"
+          aria-label={label}
           checked={saved?.showMenuBar ?? false}
           disabled={!saved || busy}
           onCheckedChange={(showMenuBar) => void update({ showMenuBar })}
         />
       </Row>
-      {navigator.platform.startsWith("Mac") && (
+      {(navigator.platform.startsWith("Mac") || windows) && (
         <Row
           title="Chief of Staff"
           description="Show the Kin on your desktop when you minimise, hide or close the Koed window."

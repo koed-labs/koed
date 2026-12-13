@@ -424,8 +424,10 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .v1-composer,
-  .v1-send {
-    transition: none;
+  /* Even a fractional transition can leave inherited text one frame behind
+     the new background when switching themes in Electron. */
+  .v1-app,
+  .v1-app * {
+    transition-duration: 0s !important;
   }
 }

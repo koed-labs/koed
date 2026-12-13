@@ -13,8 +13,16 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  resolve
+} from "node:path";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
+import { resolveCodexConfigPath } from "./codex-global-instructions.js";
 
 export type RegisteredAiClient = "codex" | "claude" | "pi";
 
@@ -132,6 +140,67 @@ export const resolveCodexExecutablePath = (
 ): string => {
   const requested =
     environment.MEMORY_CODEX_APP_SERVER_BINARY?.trim() || "codex";
+  if (process.platform === "win32") {
+    const fs: Required<ExecutablePathDependencies> = {
+      existsSync,
+      statSync,
+      accessSync,
+      ...dependencies
+    };
+    const names =
+      requested === "codex" ? ["codex.exe", "codex.cmd"] : [requested];
+    const directories = (
+      environment.PATH ??
+      environment.Path ??
+      process.env.PATH ??
+      ""
+    )
+      .split(";")
+      .filter(Boolean);
+    const localAppData = environment.LOCALAPPDATA?.trim();
+    if (requested === "codex" && localAppData && isAbsolute(localAppData)) {
+      directories.push(join(localAppData, "OpenAI", "Codex", "bin"));
+    }
+    const candidates = isAbsolute(requested)
+      ? [requested]
+      : directories.flatMap((directory) =>
+          names.map((name) => join(directory, name))
+        );
+    for (const candidate of candidates) {
+      const status = validateExecutableCandidate(candidate, fs);
+      if (status === "missing") continue;
+      if (status !== "valid")
+        throw new Error(
+          `AI Client executable is not a usable file: ${candidate}`
+        );
+      if (/\.(?:cmd|bat|ps1)$/iu.test(candidate)) {
+        if (basename(candidate).toLowerCase() !== "codex.cmd")
+          throw new Error(
+            "Unsupported Codex shell launcher; select a native executable or Node entry point."
+          );
+        const binDirectory = dirname(candidate);
+        const entry = join(
+          binDirectory,
+          ...(basename(binDirectory).toLowerCase() === ".bin"
+            ? [".."]
+            : ["node_modules"]),
+          "@openai",
+          "codex",
+          "bin",
+          "codex.js"
+        );
+        if (validateExecutableCandidate(entry, fs) !== "valid")
+          throw new Error(
+            `Codex npm launcher has no usable Node entry point: ${entry}`
+          );
+        return resolve(entry);
+      }
+      return resolve(candidate);
+    }
+    throw new ExecutableNotFoundError(
+      `AI Client executable was not found: ${requested}`
+    );
+  }
   const directories = [...platformExecutableSearchDirectories(environment)];
   if (process.platform === "darwin" && requested === "codex") {
     for (const applications of [
@@ -402,10 +471,7 @@ export const migrateKoedOwnedCodexRegistration = (input: {
   ) {
     return false;
   }
-  const configPath = resolve(
-    environment.CODEX_CONFIG_PATH ??
-      join(environment.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml")
-  );
+  const configPath = resolveCodexConfigPath(environment);
   if (!existsSync(configPath)) return false;
   const content = (input.readFileSync ?? readFileSync)(
     configPath,

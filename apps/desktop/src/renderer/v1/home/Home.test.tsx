@@ -2106,6 +2106,9 @@ describe("Home", () => {
     )!;
     await act(async () => button.click());
     expect(run).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      "This changes software on this device."
+    );
     const proceed = [...container.querySelectorAll("button")].find(
       (b) => b.textContent === "Continue"
     )!;

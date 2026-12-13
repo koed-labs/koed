@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL, URL } from "node:url";
 import process from "node:process";
 import console from "node:console";
+import { prepareWindowsDesktopBuild } from "./windows-desktop-build.mjs";
 import {
   publicAccountConfigSchema,
   resolveAccountConfig
@@ -25,14 +26,17 @@ export function parsePublicAccountConfig(text) {
 export function desktopAccountBuildConfig({
   appDirectory = defaultAppDirectory,
   environment = process.env,
-  release = false
+  release = false,
+  unsignedWindows = false
 } = {}) {
   const source = parsePublicAccountConfig(
     readFileSync(resolve(appDirectory, "account-config.json"), "utf8")
   );
+  // An unsigned Windows package must explicitly opt in to staging.
+  const defaults = unsignedWindows ? { enabled: false } : source;
   const enabled =
     (environment.KOED_ACCOUNT_ENABLED?.trim() || undefined) ??
-    (release ? undefined : String(source.enabled));
+    (release ? undefined : String(defaults.enabled));
   if (enabled !== "true" && enabled !== "false")
     throw new Error(
       "KOED_ACCOUNT_ENABLED must be explicitly true or false for a release."
@@ -42,18 +46,20 @@ export function desktopAccountBuildConfig({
     enabled: true,
     clientId:
       (environment.KOED_ACCOUNT_CLIENT_ID?.trim() || undefined) ??
-      (release ? undefined : source.clientId),
+      (release ? undefined : defaults.clientId),
     environment:
       (environment.KOED_ACCOUNT_ENVIRONMENT?.trim() || undefined) ??
-      (release ? undefined : source.environment),
+      (release ? undefined : defaults.environment),
     loginMode:
       (environment.KOED_ACCOUNT_LOGIN_MODE?.trim() || undefined) ??
-      (release ? undefined : (source.loginMode ?? "direct"))
+      (release ? undefined : (defaults.loginMode ?? "direct"))
   };
   if (config.loginMode === "forwarder")
     config.forwarderUrl =
       (environment.KOED_ACCOUNT_FORWARDER_URL?.trim() || undefined) ??
-      (release ? undefined : source.forwarderUrl);
+      (release ? undefined : defaults.forwarderUrl);
+  if (unsignedWindows && config.environment !== "staging")
+    throw new Error("Unsigned Windows builds require staging accounts.");
   if (release && config.environment !== "production")
     throw new Error(
       "Account-enabled releases require KOED_ACCOUNT_ENVIRONMENT=production."
@@ -92,8 +98,24 @@ export function prepareDesktopAccountConfig(options = {}) {
 }
 
 export default function beforePack(context) {
+  if (context.electronPlatformName === "win32") {
+    if (
+      process.platform !== "win32" ||
+      process.arch !== "x64" ||
+      process.env.KOED_ACCOUNT_RELEASE === "true" ||
+      context.packager.config.win?.signExecutable !== false
+    )
+      throw new Error(
+        "Windows Desktop only supports local unsigned x64 builds."
+      );
+    prepareWindowsDesktopBuild(
+      context.packager.projectDir,
+      context.packager.config.electronVersion
+    );
+  }
   const config = prepareDesktopAccountConfig({
     appDirectory: context.packager.projectDir,
+    unsignedWindows: context.electronPlatformName === "win32",
     release: process.env.KOED_ACCOUNT_RELEASE === "true"
   });
   const native = config.enabled

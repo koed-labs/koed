@@ -28,7 +28,9 @@ export function discoverRuntimeIdentityFromProcess(
       ? "macos"
       : source.platform === "linux"
         ? "linux"
-        : undefined;
+        : source.platform === "win32"
+          ? "windows"
+          : undefined;
   const architecture =
     source.arch === "arm64" || source.arch === "x64" ? source.arch : undefined;
   const runtimeVersion = source.versions.electron ?? source.versions.node;
@@ -47,6 +49,7 @@ export function discoverRuntimeIdentityFromProcess(
   if (
     !platform ||
     !architecture ||
+    (platform === "windows" && architecture !== "x64") ||
     !isVersion(runtimeVersion) ||
     !isVersion(nodeVersion) ||
     typeof modulesAbi !== "string" ||

@@ -105,6 +105,7 @@ export function LoadingKin({
       let frame = 0;
       let contextLost = false;
       let clock = 0;
+      let expressionTime = 0;
       let previousTime = 0;
       let lastPaint = 0;
       let burstAt: number | null = null;
@@ -146,7 +147,11 @@ export function LoadingKin({
           if (control.hasPointerCapture(id)) control.releasePointerCapture(id);
         }
         if (wasSpinning && !dragSpin.active) idleSince = clock;
-        if (!reduced) clock += dt;
+        if (!reduced) {
+          clock += dt;
+          // Slow frames need bounded physics steps, not longer facial expressions.
+          expressionTime += elapsed;
+        }
         previousTime = now;
         if (state.stage !== lastStage || (lastComplete && !state.complete))
           midpointHopPlayed = false;
@@ -227,7 +232,7 @@ export function LoadingKin({
           );
           const spin =
             !reduced && celebrating && spinning ? TAU * ease(air) : 0;
-          const blend = happyCycle(clock);
+          const blend = happyCycle(expressionTime);
           member.expressionFrom = state.sad
             ? sadExpression
             : celebrating || state.complete

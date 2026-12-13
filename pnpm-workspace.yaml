@@ -16,6 +16,9 @@ strictDepBuilds: true
 overrides:
   "extract-zip@2.0.1>yauzl": "3.4.0"
 
+patchedDependencies:
+  node-pty@1.1.0: patches/node-pty@1.1.0.patch
+
 allowBuilds:
   argon2: true
   electron: true

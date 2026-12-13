@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { assertStagedNativeRuntimeMatches } from "./validate-linux-release.mjs";
 import { canonicalArtifactBytes } from "../../../packages/koed-server/src/artifact-canonical-json.mjs";
+import { copyRuntimeTree } from "../../../packages/koed-server/src/runtime-tree-copy.mjs";
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import {
+  desktopRuntimeTarget,
   inventoryRuntime,
   writeDesktopBundleManifest
 } from "./finalize-runtime-manifests.mjs";
@@ -27,13 +28,18 @@ import {
   writeRuntimeAssetManifest
 } from "../../../scripts/native-runtime/manifest-lib.mjs";
 import { copyNativeRuntimeSource } from "../../../scripts/native-runtime-copy.mjs";
+import {
+  verifyWindowsDesktopEngines,
+  windowsEngineVersions
+} from "../../../scripts/native-runtime/windows-desktop-engines.mjs";
 import { verifyFrozenCore } from "../../../scripts/native-runtime/core-artifact.mjs";
 
 const desktopRoot = resolve(import.meta.dirname, "..");
 const repoRoot = resolve(desktopRoot, "..", "..");
 const runtimeRoot = resolve(desktopRoot, ".koed-runtime");
+const target = desktopRuntimeTarget(process.platform, process.arch);
 
-const writeNativeManifest = () => writeRuntimeAssetManifest({ runtimeRoot });
+const windows = process.platform === "win32";
 
 rmSync(runtimeRoot, { recursive: true, force: true });
 mkdirSync(runtimeRoot, { recursive: true });
@@ -43,14 +49,30 @@ const componentsRoot = mkdtempSync(
   resolve(repoRoot, "scratch/desktop-components-")
 );
 let privacyOnlyPackages;
+let windowsComponentsDir;
+const unsignedWindowsDesktop = process.argv.includes(
+  "--unsigned-windows-desktop"
+);
 try {
   const staged = await stageRuntimeComponents({
     repoRoot,
     outputDir: componentsRoot,
-    platform: process.platform === "darwin" ? "macos" : process.platform,
-    architecture: process.arch
+    platform: target.platform,
+    architecture: process.arch,
+    unsignedWindowsDesktop
   });
-  cpSync(staged.baseRoot, runtimeRoot, { recursive: true });
+  if (unsignedWindowsDesktop) {
+    const { componentBuildRuntimes } =
+      await import("../../../scripts/build-koed-component-release.mjs");
+    const { freezeWindowsDesktopComponents } =
+      await import("./windows-desktop-components.mjs");
+    windowsComponentsDir = freezeWindowsDesktopComponents(
+      desktopRoot,
+      staged,
+      componentBuildRuntimes({ ...target, unsignedWindowsDesktop })
+    );
+  }
+  copyRuntimeTree(staged.baseRoot, runtimeRoot);
   privacyOnlyPackages = staged.privacyOnlyPackages;
   writeFileSync(
     resolve(runtimeRoot, "desktop-privacy-exclusions.json"),
@@ -66,7 +88,14 @@ if (nativeRuntimeSource) {
       `KOED_NATIVE_RUNTIME_SOURCE_DIR does not exist: ${nativeRuntimeSource}`
     );
   }
-  copyNativeRuntimeSource(resolve(nativeRuntimeSource), runtimeRoot);
+  if (windows) {
+    const ids = verifyWindowsDesktopEngines(resolve(nativeRuntimeSource));
+    for (const id of ids)
+      copyNativeRuntimeSource(
+        resolve(nativeRuntimeSource, id),
+        resolve(runtimeRoot, id)
+      );
+  } else copyNativeRuntimeSource(resolve(nativeRuntimeSource), runtimeRoot);
 }
 prunePythonEmbeddingRuntimeFiles(runtimeRoot);
 assertNoPrivacyPayload(runtimeRoot, privacyOnlyPackages);
@@ -141,7 +170,11 @@ if (preservedManifest) {
   }
   nativeAssets = manifest.assets.map((asset) => asset.id);
 } else {
-  nativeAssets = writeNativeManifest();
+  nativeAssets = writeRuntimeAssetManifest({
+    runtimeRoot,
+    versions: windows ? windowsEngineVersions : {}
+  });
+  if (windows) verifyWindowsDesktopEngines(runtimeRoot, { packaged: true });
 }
 if (nativeRuntimeSource && nativeAssets.length === 0) {
   throw new Error(
@@ -176,10 +209,7 @@ const bundleManifest = {
     readFileSync(resolve(desktopRoot, "package.json"), "utf8")
   ).version,
   component: "base",
-  target: {
-    platform: process.platform === "darwin" ? "macos" : process.platform,
-    architecture: process.arch === "arm64" ? "arm64" : "x64"
-  },
+  target,
   files: runtimeFiles
 };
 writeDesktopBundleManifest(runtimeRoot, bundleManifest);
@@ -189,7 +219,14 @@ const bundleManifestDigest = createHash("sha256")
 
 console.log(
   JSON.stringify(
-    { ok: true, runtimeRoot, required, nativeAssets, bundleManifestDigest },
+    {
+      ok: true,
+      runtimeRoot,
+      required,
+      nativeAssets,
+      bundleManifestDigest,
+      windowsComponentsDir
+    },
     null,
     2
   )

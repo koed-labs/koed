@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import type { LoginItemSettings } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -53,6 +54,7 @@ const memoryFileSystem = (initial: Record<string, string> = {}) => {
 };
 
 describe("launch at startup", () => {
+  const autostart = resolve("/config", "autostart");
   it("disables the preference outside packaged supported builds", async () => {
     const controller = createLaunchAtStartupController({
       appDataPath: "/config",
@@ -168,7 +170,7 @@ describe("launch at startup", () => {
   });
 
   it("writes and removes only a Koed-owned XDG autostart entry", async () => {
-    const path = `/config/autostart/${linuxAutostartFilename}`;
+    const path = join(autostart, linuxAutostartFilename);
     const { api, files } = memoryFileSystem();
     const controller = createLaunchAtStartupController({
       appDataPath: "/config",
@@ -184,11 +186,11 @@ describe("launch at startup", () => {
       status: "enabled",
       supported: true
     });
-    expect(api.mkdir).toHaveBeenCalledWith("/config/autostart", {
+    expect(api.mkdir).toHaveBeenCalledWith(autostart, {
       mode: 0o700,
       recursive: true
     });
-    expect(api.chmod).toHaveBeenCalledWith("/config/autostart", 0o700);
+    expect(api.chmod).toHaveBeenCalledWith(autostart, 0o700);
     expect(api.writeFile).toHaveBeenCalledWith(
       `${path}.ticket.tmp`,
       linuxAutostartEntry('/opt/Koed $Preview/koed%"desktop'),
@@ -207,7 +209,7 @@ describe("launch at startup", () => {
   });
 
   it("reports an external Linux entry as off and never deletes it", async () => {
-    const path = `/config/autostart/${linuxAutostartFilename}`;
+    const path = join(autostart, linuxAutostartFilename);
     const { api, files } = memoryFileSystem({
       [path]: "[Desktop Entry]\nName=Another app\n"
     });
@@ -245,6 +247,13 @@ describe("launch at startup", () => {
       isBackgroundLaunch({
         argv: ["Koed", backgroundLaunchArgument],
         platform: "linux",
+        wasOpenedAtLogin: false
+      })
+    ).toBe(true);
+    expect(
+      isBackgroundLaunch({
+        argv: ["Koed.exe", backgroundLaunchArgument],
+        platform: "win32",
         wasOpenedAtLogin: false
       })
     ).toBe(true);

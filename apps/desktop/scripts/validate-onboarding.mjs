@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import process from "node:process";
 import { once } from "node:events";
-import { app, BrowserWindow, nativeTheme } from "electron";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { app, BrowserWindow, nativeTheme, systemPreferences } from "electron";
+import { writeFile } from "node:fs/promises";
+import { validationProfile } from "./validation-profile.mjs";
+import { settlePresentation } from "./validation-paint.mjs";
 import { fileURLToPath, URL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
@@ -17,8 +20,7 @@ const run = async () => {
   const scratch = fileURLToPath(
     new URL("../../../scratch/onboarding/electron/", import.meta.url)
   );
-  await mkdir(scratch, { recursive: true });
-  app.setPath("userData", await mkdtemp(join(scratch, "profile-")));
+  validationProfile(scratch);
   await app.whenReady();
   const window = new BrowserWindow({
     width: 1280,
@@ -26,6 +28,8 @@ const run = async () => {
     useContentSize: true,
     show: false,
     webPreferences: {
+      // A hidden Windows compositor can deliver only one frame per second.
+      offscreen: process.platform === "win32",
       contextIsolation: true,
       sandbox: true,
       backgroundThrottling: false
@@ -89,14 +93,9 @@ const run = async () => {
       65_000
     );
   const capture = async (name) => {
+    console.log("Checking onboarding:", name);
     await waitForKin();
-    await evaluate("document.fonts.ready");
-    await evaluate(
-      "Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(()=>{})))"
-    );
-    await evaluate(
-      "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))"
-    );
+    await settlePresentation(evaluate);
     await waitForKin();
     await writeFile(
       join(scratch, name + ".png"),
@@ -121,7 +120,7 @@ const run = async () => {
     await waitFor(
       "!!document.querySelector('.lp-workspace') && document.querySelector('.lp-kin-scene')?.dataset.kinState !== 'loading'"
     );
-    await waitFor("!document.body.innerText.includes('Checking local setup')");
+    await waitFor("!document.querySelector('.lp-inspection-status')");
   };
   const chooseHistory = async (screenshot) => {
     await click("Continue");
@@ -154,6 +153,14 @@ const run = async () => {
     await click("Import history");
   };
   try {
+    await window.loadURL("about:blank");
+    const { prefersReducedMotion } = systemPreferences.getAnimationSettings();
+    // Compare the same motion settings even on hosted Windows desktops.
+    window.webContents.debugger.attach("1.3");
+    await window.webContents.debugger.sendCommand(
+      "Emulation.setEmulatedMedia",
+      { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] }
+    );
     for (const [size, width, height] of [
       ["desktop", 1280, 720],
       ["compact", 960, 640]
@@ -429,7 +436,7 @@ const run = async () => {
     );
     assert.equal(
       await evaluate(
-        "document.querySelector('.lp-workspace').innerText.trim()"
+        "document.querySelector('.lp-workspace .lp-primary-button').innerText.trim()"
       ),
       "Get Started"
     );
@@ -467,8 +474,14 @@ const run = async () => {
       ),
       "dark"
     );
-    // Use real Electron pointer input: direct tracking, flick reaction and click suppression.
     await load("pending", "dark");
+    await waitFor(
+      "document.querySelector('.lp-kin-scene').dataset.kinState==='ready'"
+    );
+    await capture("desktop-dark-idle-start");
+    await delay(4000);
+    await capture("desktop-dark-idle-later");
+    // Use real Electron pointer input: direct tracking, flick reaction and click suppression.
     const bounds = await evaluate(`(() => {
       const r = document.querySelector('.lp-kin-button').getBoundingClientRect();
       return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
@@ -487,7 +500,8 @@ const run = async () => {
         type: "mouseMove",
         x: bounds.x + i * 28,
         y: bounds.y,
-        button: "left"
+        button: "left",
+        modifiers: ["leftButtonDown"]
       });
       await delay(12);
     }
@@ -646,7 +660,6 @@ const run = async () => {
       false
     );
     // Emulate the accessibility preference through Chromium's supported protocol.
-    window.webContents.debugger.attach("1.3");
     await window.webContents.debugger.sendCommand(
       "Emulation.setEmulatedMedia",
       { features: [{ name: "prefers-reduced-motion", value: "reduce" }] }
@@ -753,6 +766,7 @@ const run = async () => {
       JSON.stringify(
         {
           checkedAt: new Date().toISOString(),
+          prefersReducedMotion,
           engine: kinState,
           sizes: [
             [1280, 720],

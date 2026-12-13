@@ -64,6 +64,48 @@ export interface EncryptedStateMutationResult<Result> {
   changed: boolean;
 }
 
+/** Internal synchronous storage contract. Backend errors must not contain secrets. */
+export interface EncryptedStateStorageSession {
+  storeExists(): boolean;
+  keyExists(): boolean;
+  readStore(): string;
+  readKeyMaterial(): string;
+  prepareKeyDirectory(): void;
+  writeInitialKey(contents: string, uniqueToken: string): void;
+  commitStore(contents: string): void;
+  close(): void;
+}
+
+/**
+ * A mutation session owns its lock and storage authority until close.
+ * Standalone key creation retains the POSIX implementation's existing unlocked
+ * behavior; callers needing serialized key creation must use a mutation.
+ * An open failure must release any partially acquired resources.
+ */
+export interface EncryptedStateStorageBackend {
+  open(
+    mode: "read" | "standalone-read" | "standalone-key" | "mutation"
+  ): EncryptedStateStorageSession;
+}
+
+export const closeEncryptedStateSession = (
+  session: Pick<EncryptedStateStorageSession, "close">,
+  primary?: { error: unknown }
+): void => {
+  try {
+    session.close();
+  } catch (cleanupError) {
+    if (primary) {
+      throw new AggregateError(
+        [primary.error, cleanupError],
+        "Encrypted-state operation and cleanup failed.",
+        { cause: cleanupError }
+      );
+    }
+    throw cleanupError;
+  }
+};
+
 interface CoreOptions<State, ParseOptions> {
   storePath: string;
   keyPath: string;
@@ -72,6 +114,7 @@ interface CoreOptions<State, ParseOptions> {
   parse: (raw: unknown, options?: ParseOptions) => State;
   serialize?: (state: State) => string;
   deps?: EncryptedStateTransactionDeps;
+  backend?: EncryptedStateStorageBackend;
 }
 
 interface StoreLockMetadata {
@@ -334,6 +377,22 @@ const recoverStaleLock = (
   }
 };
 
+export const waitForEncryptedStateLock = (
+  deps: Pick<
+    ResolvedEncryptedStateTransactionDeps,
+    "lockNowMs" | "lockTimeoutMs" | "sleepSync"
+  >,
+  startedAt: number,
+  attempt: number
+): void => {
+  const elapsed = deps.lockNowMs() - startedAt;
+  if (elapsed >= deps.lockTimeoutMs) {
+    throw new Error("Timed out acquiring the local secret store lock.");
+  }
+  const backoff = Math.min(10 * 2 ** Math.min(attempt, 4), 100);
+  deps.sleepSync(Math.min(backoff, deps.lockTimeoutMs - elapsed));
+};
+
 const acquireStoreLock = (
   path: string,
   deps: ResolvedEncryptedStateTransactionDeps
@@ -375,12 +434,7 @@ const acquireStoreLock = (
       if (errorCode(error) !== "EEXIST") throw error;
     }
     if (recoverStaleLock(path, deps)) continue;
-    const elapsed = deps.lockNowMs() - startedAt;
-    if (elapsed >= deps.lockTimeoutMs) {
-      throw new Error("Timed out acquiring the local secret store lock.");
-    }
-    const backoff = Math.min(10 * 2 ** Math.min(attempt, 4), 100);
-    deps.sleepSync(Math.min(backoff, deps.lockTimeoutMs - elapsed));
+    waitForEncryptedStateLock(deps, startedAt, attempt);
     attempt += 1;
   }
 };
@@ -395,6 +449,39 @@ const releaseStoreLock = (lock: StoreLock): void => {
   unlinkIfPresent(lock.path);
   syncDirectory(dirname(lock.path));
 };
+
+const posixStorageBackend = (
+  storePath: string,
+  keyPath: string,
+  deps: ResolvedEncryptedStateTransactionDeps
+): EncryptedStateStorageBackend => ({
+  open(mode) {
+    const lock =
+      mode === "mutation" ? acquireStoreLock(`${storePath}.lock`, deps) : null;
+    let closed = false;
+    return {
+      storeExists: () => deps.existsSync(storePath),
+      keyExists: () => deps.existsSync(keyPath),
+      readStore: () => deps.readFileNoFollow(storePath),
+      readKeyMaterial: () => deps.readFileNoFollow(keyPath),
+      prepareKeyDirectory: () => {
+        mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+      },
+      writeInitialKey: (contents, uniqueToken) => {
+        atomicWriteFile(keyPath, contents, uniqueToken, deps);
+      },
+      commitStore: (contents) => {
+        if (!lock) throw new Error("Encrypted-state mutation lock is missing.");
+        atomicWriteFile(storePath, contents, lock.ownerToken, deps);
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        if (lock) releaseStoreLock(lock);
+      }
+    };
+  }
+});
 
 const decodeBase64 = (value: string): Buffer => {
   if (
@@ -489,25 +576,94 @@ export const createEncryptedStateTransactionCore = <
   options: CoreOptions<State, ParseOptions>
 ) => {
   const deps = resolveEncryptedStateTransactionDeps(options.deps);
-  const lockPath = `${options.storePath}.lock`;
+  const backend =
+    options.backend ??
+    posixStorageBackend(options.storePath, options.keyPath, deps);
+  let activeSession: EncryptedStateStorageSession | null = null;
+  let readSessionActive = false;
+  let mutationDepth = 0;
+  let storageFaulted = false;
+  let storageTransition = false;
 
-  const read = (parseOptions?: ParseOptions): State => {
-    if (!deps.existsSync(options.storePath)) {
+  const assertUsable = (): void => {
+    if (storageFaulted)
+      throw new Error("Encrypted-state storage cleanup failed.");
+    if (storageTransition)
+      throw new Error(
+        "Encrypted-state storage lifecycle transition in progress."
+      );
+  };
+  const openStorage = (
+    mode: Parameters<EncryptedStateStorageBackend["open"]>[0]
+  ): EncryptedStateStorageSession => {
+    assertUsable();
+    storageTransition = true;
+    try {
+      return backend.open(mode);
+    } finally {
+      storageTransition = false;
+    }
+  };
+  const finishSession = (
+    session: EncryptedStateStorageSession,
+    primary?: { error: unknown }
+  ): void => {
+    storageTransition = true;
+    try {
+      closeEncryptedStateSession(session, primary);
+    } catch (error) {
+      storageFaulted = true;
+      throw error;
+    } finally {
+      storageTransition = false;
+    }
+  };
+
+  const withStandalone = <Result>(
+    mode: "standalone-read" | "standalone-key",
+    action: (session: EncryptedStateStorageSession) => Result
+  ): Result => {
+    assertUsable();
+    if (activeSession) return action(activeSession);
+    const session = openStorage(mode);
+    let primary: { error: unknown } | undefined;
+    try {
+      return action(session);
+    } catch (error) {
+      primary = { error };
+      throw error;
+    } finally {
+      finishSession(session, primary);
+    }
+  };
+
+  const readFrom = (
+    session: EncryptedStateStorageSession,
+    parseOptions?: ParseOptions
+  ): State => {
+    if (!session.storeExists()) {
       return options.createEmpty(deps.now().toISOString());
     }
     let raw: unknown;
     try {
-      raw = JSON.parse(deps.readFileNoFollow(options.storePath));
+      raw = JSON.parse(session.readStore());
     } catch {
       throw new Error("Local secret store is malformed.");
     }
     return options.parse(raw, parseOptions);
   };
 
-  const readKey = (): Buffer | null => {
-    if (!deps.existsSync(options.keyPath)) return null;
+  const read = (parseOptions?: ParseOptions): State =>
+    withStandalone("standalone-read", (session) =>
+      readFrom(session, parseOptions)
+    );
+
+  const readKeyFrom = (
+    session: EncryptedStateStorageSession
+  ): Buffer | null => {
+    if (!session.keyExists()) return null;
     try {
-      const keyMaterial = deps.readFileNoFollow(options.keyPath).trim();
+      const keyMaterial = session.readKeyMaterial().trim();
       if (!/^[A-Za-z0-9+/]{43}=$/.test(keyMaterial)) return null;
       const decoded = Buffer.from(keyMaterial, "base64");
       if (decoded.length !== 32 || decoded.toString("base64") !== keyMaterial) {
@@ -519,22 +675,31 @@ export const createEncryptedStateTransactionCore = <
     }
   };
 
+  const readKey = (): Buffer | null =>
+    withStandalone("standalone-read", readKeyFrom);
+
   const readOrCreateKey = (): Buffer => {
-    mkdirSync(dirname(options.keyPath), { recursive: true, mode: 0o700 });
-    if (!deps.existsSync(options.keyPath)) {
-      if (deps.existsSync(options.storePath)) {
-        throw new Error("Local secret store key is missing or invalid.");
-      }
-      atomicWriteFile(
-        options.keyPath,
-        `${deps.randomBytes(32).toString("base64")}\n`,
-        deps.randomBytes(32).toString("base64url"),
-        deps
+    if (readSessionActive) {
+      throw new Error(
+        "Cannot create a key inside an encrypted-state read session."
       );
     }
-    const key = readKey();
-    if (!key) throw new Error("Local secret store key is missing or invalid.");
-    return key;
+    return withStandalone("standalone-key", (session) => {
+      session.prepareKeyDirectory();
+      if (!session.keyExists()) {
+        if (session.storeExists()) {
+          throw new Error("Local secret store key is missing or invalid.");
+        }
+        session.writeInitialKey(
+          `${deps.randomBytes(32).toString("base64")}\n`,
+          deps.randomBytes(32).toString("base64url")
+        );
+      }
+      const key = readKeyFrom(session);
+      if (!key)
+        throw new Error("Local secret store key is missing or invalid.");
+      return key;
+    });
   };
 
   const encrypt = (
@@ -552,45 +717,105 @@ export const createEncryptedStateTransactionCore = <
     aad?: string
   ): string => decryptEncryptedStateValue(key, envelope, aad);
 
+  const readFailClosedFrom = (
+    session: EncryptedStateStorageSession,
+    parseOptions?: ParseOptions
+  ): State | null => {
+    try {
+      return readFrom(session, parseOptions);
+    } catch {
+      return null;
+    }
+  };
+  const readFailClosed = (parseOptions?: ParseOptions): State | null =>
+    withStandalone("standalone-read", (session) =>
+      readFailClosedFrom(session, parseOptions)
+    );
+
+  // POSIX reads remain unlocked and are not a snapshot. Callers must close
+  // this synchronous scope in finally; nesting openReadSession and mutate on
+  // the same core is unsupported. A native backend must retain its handles.
+  const openReadSession = () => {
+    assertUsable();
+    if (readSessionActive || mutationDepth > 0) {
+      throw new Error("Nested encrypted-state sessions are unsupported.");
+    }
+    const session = openStorage("read");
+    readSessionActive = true;
+    activeSession = session;
+    let open = true;
+    const assertOpen = (): void => {
+      if (!open) throw new Error("Encrypted-state read session is closed.");
+    };
+    return {
+      read: (parseOptions?: ParseOptions) => {
+        assertOpen();
+        return readFrom(session, parseOptions);
+      },
+      readFailClosed: (parseOptions?: ParseOptions) => {
+        assertOpen();
+        return readFailClosedFrom(session, parseOptions);
+      },
+      readKey: () => {
+        assertOpen();
+        return readKeyFrom(session);
+      },
+      close: () => {
+        if (!open) return;
+        open = false;
+        readSessionActive = false;
+        activeSession = null;
+        finishSession(session);
+      }
+    };
+  };
+
   const mutate = <Result>(input: {
     /** Exact domains whose invariants may change in this atomic replacement. */
     domains: readonly [EncryptedStateDomain, ...EncryptedStateDomain[]];
     apply: (state: State) => EncryptedStateMutationResult<Result>;
     parseOptions?: ParseOptions;
   }): Result => {
+    assertUsable();
+    if (readSessionActive || mutationDepth > 0) {
+      throw new Error("Nested encrypted-state sessions are unsupported.");
+    }
     // Force callers to declare domain edges and reject accidental duplicates.
     if (new Set(input.domains).size !== input.domains.length) {
       throw new Error("Encrypted-state transaction domains must be unique.");
     }
-    const lock = acquireStoreLock(lockPath, deps);
+    mutationDepth += 1;
     try {
-      const state = read(input.parseOptions);
-      const outcome = input.apply(state);
-      if (outcome.changed) {
-        deps.beforeStoreCommit();
-        atomicWriteFile(
-          options.storePath,
-          `${options.serialize ? options.serialize(state) : JSON.stringify(state, null, 2)}\n`,
-          lock.ownerToken,
-          deps
-        );
+      const session = openStorage("mutation");
+      activeSession = session;
+      let primary: { error: unknown } | undefined;
+      try {
+        const state = readFrom(session, input.parseOptions);
+        const outcome = input.apply(state);
+        if (outcome.changed) {
+          deps.beforeStoreCommit();
+          session.commitStore(
+            `${options.serialize ? options.serialize(state) : JSON.stringify(state, null, 2)}\n`
+          );
+        }
+        return outcome.result;
+      } catch (error) {
+        primary = { error };
+        throw error;
+      } finally {
+        activeSession = null;
+        finishSession(session, primary);
       }
-      return outcome.result;
     } finally {
-      releaseStoreLock(lock);
+      mutationDepth -= 1;
     }
   };
 
   return {
     deps,
     read,
-    readFailClosed: (parseOptions?: ParseOptions): State | null => {
-      try {
-        return read(parseOptions);
-      } catch {
-        return null;
-      }
-    },
+    readFailClosed,
+    openReadSession,
     readKey,
     readOrCreateKey,
     encrypt,

@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, test } from "node:test";
+import { spawnPnpm } from "./spawn-pnpm.mjs";
 import {
   acquireSourceRuntimeLock,
   calculateSourceRuntimeFingerprint,
@@ -19,7 +20,8 @@ import {
   releaseSourceRuntimeLease,
   releaseSourceRuntimeLock,
   resolveSourceRuntimeBuildPaths,
-  resolveSourceRuntimePackageClosure
+  resolveSourceRuntimePackageClosure,
+  verifySourceRuntimeToolchain
 } from "./source-runtime-build-lib.mjs";
 
 const roots = [];
@@ -100,6 +102,33 @@ const writeOutputs = (root) => {
   write(root, "apps/service/dist/index.js", "export const value = 1;\n");
   write(root, "apps/service/dist/assets/prompt.md", "prompt one\n");
 };
+
+test(
+  "reads the active Windows pnpm version without a command shell",
+  { skip: process.platform !== "win32" },
+  () => {
+    const { root } = createFixture();
+    const previous = process.env.npm_execpath;
+    try {
+      for (const name of ["pnpm.cjs", "pnpm.mjs"]) {
+        write(
+          root,
+          `pnpm test & literal/${name}`,
+          'process.stdout.write(process.argv[2] === "--version" ? "11.1.2\\n" : JSON.stringify(process.argv.slice(2)));\n'
+        );
+        process.env.npm_execpath = resolve(root, "pnpm test & literal", name);
+        assert.equal(verifySourceRuntimeToolchain(root), "11.1.2");
+        const args = ["deploy", "path with spaces & % ! (x) ' caf\u00e9"];
+        const result = spawnPnpm(args, { encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), args);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = previous;
+    }
+  }
+);
 
 test("resolves the transitive workspace package closure", () => {
   const { root, spec } = createFixture();

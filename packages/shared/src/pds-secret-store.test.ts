@@ -1,11 +1,13 @@
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,6 +57,20 @@ describe("application-managed PDS secret store", () => {
     expect(() => store.put("pds-runtime", "x".repeat(2_000_001))).toThrow(
       "value is too large"
     );
+  });
+
+  it("preserves encrypted state when the key is missing", () => {
+    const root = createRoot();
+    const store = createPdsApplicationSecretStore({ rootPath: root });
+    store.put("present", "synthetic-secret");
+    const paths = pdsApplicationSecretStorePaths({ rootPath: root });
+    const original = readFileSync(paths.storePath);
+    unlinkSync(paths.keyPath);
+
+    expect(store.get("absent")).toBeNull();
+    expect(() => store.get("present")).toThrow("key is missing or invalid");
+    expect(readFileSync(paths.storePath)).toEqual(original);
+    expect(existsSync(paths.keyPath)).toBe(false);
   });
 
   it("accepts a standard sticky temporary parent", () => {

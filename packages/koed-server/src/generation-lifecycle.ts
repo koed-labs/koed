@@ -39,6 +39,7 @@ import {
 } from "./runtime-state.js";
 import { isVersionDowngrade } from "./package-runtime.js";
 import { renameAtomically } from "./generation-lifecycle-filesystem.js";
+import { readWindowsDesktopJournal } from "./windows-desktop-reader-internal.js";
 import { acquireDirectoryLock } from "./directory-lock.js";
 import { canonicalArtifactJson } from "./artifact-canonical-json.mjs";
 import {
@@ -451,6 +452,8 @@ export interface DesktopGenerationOrderingEvidence {
 }
 
 const readOrderingJournalFile = (path: string): string => {
+  if (process.platform === "win32")
+    return readWindowsDesktopJournal(dirname(path));
   if (constants.O_NOFOLLOW === undefined)
     throw new Error("component metadata no-follow access is unavailable");
   const descriptor = openSync(

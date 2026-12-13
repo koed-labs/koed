@@ -80,15 +80,28 @@ export const removeManagedCodexGuidance = (content: string): string => {
   return `${content.slice(0, ownedStart)}${content.slice(ownedEnd)}`;
 };
 
-export const resolveCodexHome = (environment: NodeJS.ProcessEnv): string => {
+export const resolveCodexHome = (
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform
+): string => {
   if (environment.CODEX_HOME?.trim()) {
     return resolve(environment.CODEX_HOME.trim());
   }
   if (environment.CODEX_CONFIG_PATH?.trim()) {
     return dirname(resolve(environment.CODEX_CONFIG_PATH.trim()));
   }
-  return resolve(environment.HOME?.trim() || homedir(), ".codex");
+  const home = environment.HOME?.trim();
+  const profile = environment.USERPROFILE?.trim();
+  const defaultHome = platform === "win32" ? profile || home : home || profile;
+  return resolve(defaultHome || homedir(), ".codex");
 };
+
+export const resolveCodexConfigPath = (
+  environment: NodeJS.ProcessEnv
+): string =>
+  environment.CODEX_CONFIG_PATH?.trim()
+    ? resolve(environment.CODEX_CONFIG_PATH.trim())
+    : resolve(resolveCodexHome(environment), "config.toml");
 
 export const resolveCodexGlobalInstructionsPath = (
   environment: NodeJS.ProcessEnv

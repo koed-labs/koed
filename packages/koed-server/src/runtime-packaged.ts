@@ -3,9 +3,11 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   closeSync,
   openSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readSync,
   renameSync,
@@ -21,9 +23,11 @@ import { dirname, relative, resolve } from "node:path";
 import type { KoedServerPaths } from "./paths.js";
 import {
   assertNoReleaseRuntime,
+  isRuntimeExecutable,
   resolvePackagedKoedRuntimeRoot
 } from "./runtime-artifact-source.js";
 import type { RuntimeInstallState } from "./runtime-homebrew.js";
+import { copyRuntimeTree } from "./runtime-tree-copy.mjs";
 
 export interface PackagedRuntimeAssetManifestEntry {
   id: string;
@@ -176,9 +180,6 @@ const assetFiles = (entry: PackagedRuntimeAssetManifestEntry): string[] =>
     ])
   ].sort();
 
-const executableModeOk = (path: string): boolean =>
-  (statSync(path).mode & 0o111) !== 0;
-
 const updateHashFromFile = (
   hash: ReturnType<typeof createHash>,
   path: string
@@ -326,7 +327,7 @@ const validateInstalledAsset = (
   const executablePermissions = Object.entries(executablePaths).map(
     ([name, relativePath]) => {
       const path = safeResolve(installPath, relativePath);
-      return { name, path, ok: executableModeOk(path) };
+      return { name, path, ok: isRuntimeExecutable(path, platform) };
     }
   );
   const commands = collectCommandValidation(
@@ -751,20 +752,49 @@ const copyAsset = (
     );
   }
   const target = assetInstallPath(paths, asset);
-  const tmpName = `.install-${asset.id.replace(/[^a-zA-Z0-9._-]/g, "_")}-${process.pid}`;
-  const tmp = resolve(dirname(target), tmpName);
+  const prefix = resolve(
+    dirname(target),
+    `.install-${asset.id.replace(/[^a-zA-Z0-9._-]/g, "_")}-`
+  );
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-  rmSync(tmp, { recursive: true, force: true });
-  rmSync(target, { recursive: true, force: true });
-  cpSync(source, tmp, {
-    recursive: true,
-    preserveTimestamps: true,
-    verbatimSymlinks: true
-  });
-  for (const executable of Object.values(asset.executablePaths)) {
-    chmodSync(safeResolve(tmp, executable), 0o755);
+  const windows = process.platform === "win32";
+  let tmp: string;
+  if (windows) {
+    if (lstatSync(target, { throwIfNoEntry: false }))
+      throw new Error(`Packaged runtime destination already exists: ${target}`);
+    // Retry may run in the same supervisor. Never reuse a partial copy.
+    tmp = mkdtempSync(prefix);
+  } else {
+    tmp = prefix + process.pid;
+    rmSync(tmp, { recursive: true, force: true });
+    rmSync(target, { recursive: true, force: true });
   }
-  renameSync(tmp, target);
+  try {
+    copyRuntimeTree(source, tmp, {
+      preserveTimestamps: true,
+      verbatimSymlinks: true
+    });
+    for (const executable of Object.values(asset.executablePaths)) {
+      chmodSync(safeResolve(tmp, executable), 0o755);
+    }
+    // Windows refuses to replace an existing target, so a partial copy
+    // must not become the installed directory in the first place.
+    if (
+      windows &&
+      sha256PackagedRuntimeFiles(tmp, assetFiles(asset)) !==
+        normalizeSha256(asset.sha256)
+    )
+      throw new Error(
+        "Staged runtime files did not match the packaged manifest."
+      );
+    renameSync(tmp, target);
+  } catch (error) {
+    if (!windows) throw error;
+    throw new Error(
+      `Packaged runtime copy failed; temporary files were retained at ${tmp}. Retry uses a new directory.`,
+      { cause: error }
+    );
+  }
   return target;
 };
 

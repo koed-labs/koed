@@ -17,6 +17,30 @@ import {
 } from "./env-config.js";
 
 describe("Embedding Service env config", () => {
+  it("keeps the optional Windows CUDA path distinct from the default engine", () => {
+    const env = {
+      LLAMA_SERVER_BINARY: "C:/cpu/llama-server.exe",
+      KOED_EMBEDDING_WINDOWS_CUDA_BIN: "C:/CUDA kit/llama-server.exe"
+    };
+    expect(resolveEnv(env, "win32")).toMatchObject({
+      llamaServerBinary: env.LLAMA_SERVER_BINARY,
+      windowsCudaBinary: env.KOED_EMBEDDING_WINDOWS_CUDA_BIN
+    });
+    expect(resolveEnv(env, "linux").windowsCudaBinary).toBeUndefined();
+    expect(() =>
+      resolveEnv(
+        {
+          ...env,
+          KOED_EMBEDDING_WINDOWS_CUDA_BIN: "c:\\CPU\\llama-server.exe"
+        },
+        "win32"
+      )
+    ).toThrow("must be different");
+    expect(() =>
+      resolveEnv({ KOED_EMBEDDING_WINDOWS_CUDA_BIN: "relative.exe" }, "win32")
+    ).toThrow("absolute local .exe");
+  });
+
   it("verifies the configured artifact checksum once at startup", async () => {
     const directory = mkdtempSync(resolve(tmpdir(), "koed-embedding-model-"));
     const modelPath = resolve(directory, "model.gguf");

@@ -18,6 +18,89 @@ import {
   verifyPackagedAsarCatalog
 } from "./verify-packaged-component-catalog.mjs";
 import { createAsarFixture } from "../../../scripts/test-utils/create-asar-fixture.mjs";
+import { validateReleaseManifestCatalog } from "../../../scripts/embed-component-manifest-catalog.mjs";
+import {
+  componentRuntimeDeclarations,
+  validatedElectronRuntime
+} from "../../../scripts/koed-component-runtime-policy.mjs";
+import {
+  freezeWindowsDesktopComponents,
+  verifyWindowsDesktopCatalog,
+  withWindowsDesktopCatalog
+} from "./windows-desktop-components.mjs";
+
+test("unsigned Desktop pins both frozen Windows components only in its own control plane", async (t) => {
+  const scratch = resolve(import.meta.dirname, "../../../scratch");
+  mkdirSync(scratch, { recursive: true });
+  const app = mkdtempSync(resolve(scratch, "desktop-windows-catalog-"));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const server = "node_modules/@koed-labs/server";
+  const dist = resolve(app, server, "dist");
+  const module = resolve(dist, "component-manifest-catalog-data.js");
+  mkdirSync(dist, { recursive: true });
+  const version = "1.2.3";
+  for (const directory of [app, resolve(app, server)])
+    writeFileSync(
+      resolve(directory, "package.json"),
+      JSON.stringify({ version })
+    );
+  const original = "export const productionComponentManifestCatalog = null;\n";
+  writeFileSync(module, original);
+  const baseRoot = resolve(app, "components/base");
+  for (const component of ["base", "privacy"]) {
+    const dir = resolve(app, "components", component);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(dir, "index.js"), component);
+  }
+  const out = freezeWindowsDesktopComponents(
+    app,
+    { baseRoot, baseRequired: ["index.js"], privacyRequired: ["index.js"] },
+    componentRuntimeDeclarations({ electronIdentity: validatedElectronRuntime })
+  );
+  const source = resolve(app, "asar-source");
+  const target = resolve(source, server, "dist");
+  mkdirSync(target, { recursive: true });
+  copyFileSync(
+    resolve(
+      import.meta.dirname,
+      "../../../packages/koed-server/dist/component-store.js"
+    ),
+    resolve(target, "component-store.js")
+  );
+  withWindowsDesktopCatalog(app, () =>
+    copyFileSync(module, resolve(target, "component-manifest-catalog-data.js"))
+  );
+  await createAsarFixture(createPackage, source, resolve(app, "app.asar"));
+  const actual = verifyWindowsDesktopCatalog(app, app);
+  const expected = JSON.parse(
+    readFileSync(resolve(out, "component-manifest-hashes.json"), "utf8")
+  );
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(
+    actual.entries.map(({ component, target, variant }) => [
+      component,
+      target.platform,
+      target.architecture,
+      variant
+    ]),
+    [
+      ["base", "windows", "x64", undefined],
+      ["privacy", "windows", "x64", undefined]
+    ]
+  );
+  assert.throws(
+    () => validateReleaseManifestCatalog(actual, version),
+    /incomplete|unexpected/
+  );
+  assert.throws(
+    () =>
+      withWindowsDesktopCatalog(app, () => {
+        throw new Error("builder failure");
+      }),
+    /builder failure/
+  );
+  assert.equal(readFileSync(module, "utf8"), original);
+});
 
 test("Desktop inspects trusted asar catalog, not catalog-less runtime copy", async () => {
   const scratch = resolve(import.meta.dirname, "../../../scratch");

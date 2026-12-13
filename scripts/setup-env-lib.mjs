@@ -75,10 +75,7 @@ export const valueForKey = ({
     return current;
   }
 
-  const generated = generatedValues.get(key);
-  if (generated !== undefined) {
-    return generated;
-  }
+  if (generatedValues.has(key)) return generatedValues.get(key);
   return exampleValues.get(key) ?? "";
 };
 
@@ -88,16 +85,17 @@ export const renderSetupEnv = ({ example, existing, generatedValues }) => {
 
   const renderedExample = example
     .split(/\r?\n/)
-    .map((line) => {
+    .flatMap((line) => {
       const entry = splitEnvLine(line);
-      return entry
-        ? `${entry.key}=${valueForKey({
-            key: entry.key,
-            currentValues,
-            exampleValues,
-            generatedValues
-          })}`
-        : line;
+      if (!entry) return line;
+      const value = valueForKey({
+        key: entry.key,
+        currentValues,
+        exampleValues,
+        generatedValues
+      });
+      // Externally managed settings have no local default to write.
+      return value === undefined ? [] : `${entry.key}=${value}`;
     })
     .join("\n");
   const retainedOverrides = [...currentValues.entries()].filter(

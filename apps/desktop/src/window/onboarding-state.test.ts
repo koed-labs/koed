@@ -2,12 +2,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   desktopOnboardingStatePath,
@@ -48,6 +49,8 @@ describe("Desktop onboarding state", () => {
       completedAt: "2026-07-26T15:00:00.000Z",
       schemaVersion: 1
     });
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dirname(path))).toEqual(["desktop-onboarding.json"]);
+    if (process.platform !== "win32")
+      expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 });

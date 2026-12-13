@@ -55,4 +55,28 @@ describe("application PDS secret provider", () => {
       "secret-provider"
     );
   });
+
+  it("selects the installed profile only for the bundled Windows Desktop provider", () => {
+    const platform = vi
+      .spyOn(process, "platform", "get")
+      .mockReturnValue("win32");
+    try {
+      const desktop = {
+        KOED_PACKAGED_DESKTOP: "1",
+        KOED_WINDOWS_DESKTOP_SLOT: "desktop"
+      };
+      const bundled = bundledPdsSecretProviderEnvironment(desktop);
+      expect(
+        JSON.parse(bundled.PDS_SECRET_PROVIDER_COMMAND_ARGS_JSON!)
+      ).toEqual([
+        expect.stringMatching(/cli\.js$/),
+        "--windows-desktop-profile",
+        "secret-provider"
+      ]);
+      const custom = { ...desktop, PDS_SECRET_PROVIDER_COMMAND: "custom" };
+      expect(bundledPdsSecretProviderEnvironment(custom)).toBe(custom);
+    } finally {
+      platform.mockRestore();
+    }
+  });
 });

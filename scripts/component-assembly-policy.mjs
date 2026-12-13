@@ -348,6 +348,21 @@ const policies = {
 const dynamicRules = [
   {
     match: (packageName, file, edge) =>
+      packageName === "@koed-labs/shared" &&
+      file === "dist/windows-installed.js" &&
+      edge.loader === "require" &&
+      edge.call === "createRequire(import.meta.url)" &&
+      edge.argumentText === 'verifiedPath(name + ".node", expected)',
+    policy: {
+      owner: "windows-desktop-installed-bindings",
+      rationale:
+        "Windows Desktop services reopen the committed home using the installation's pinned native bindings.",
+      limits:
+        "Only the installed loader checks the executable, installation directory and SHA-256 pins. Standalone service archives replace this loader."
+    }
+  },
+  {
+    match: (packageName, file, edge) =>
       packageName === "@koed-labs/server" &&
       file === "dist/privacy-inference-probe.js" &&
       edge.loader === "import" &&

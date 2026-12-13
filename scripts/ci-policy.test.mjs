@@ -174,6 +174,7 @@ test("Linux payload failures prevent save, packaging and successful required CI"
         changes: "success",
         static_checks: "success",
         node_26_consumer: "success",
+        windows_runtime_unit: "success",
         tests: "success",
         build: "success",
         relevant_packaged_smoke: "success",
@@ -743,11 +744,32 @@ test("required CI job depends on and forwards Node 26 consumer result", () => {
   );
 });
 
+test("required CI job depends on and forwards Windows runtime unit result", () => {
+  const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8"));
+  const windowsJob = workflow.jobs["windows-runtime-unit"];
+  assert.equal(windowsJob["runs-on"], "windows-2025");
+  assert.ok(
+    windowsJob.steps.some(
+      (step) => step.run === "node --test scripts/server-build.test.mjs"
+    )
+  );
+  const job = workflow.jobs["ci-required"];
+  assert.ok(job.needs.includes("windows-runtime-unit"));
+  const evaluation = job.steps.find(
+    (step) => step.run === "node .github/scripts/ci-required.mjs"
+  );
+  assert.equal(
+    evaluation.env.WINDOWS_RUNTIME_UNIT_RESULT,
+    "${{ needs.windows-runtime-unit.result }}"
+  );
+});
+
 test("stable required result accepts only policy-correct success and skips", () => {
   const baseResults = {
     changes: "success",
     static_checks: "success",
     node_26_consumer: "success",
+    windows_runtime_unit: "success",
     tests: "success",
     build: "success",
     relevant_packaged_smoke: "skipped",
@@ -776,6 +798,19 @@ test("stable required result accepts only policy-correct success and skips", () 
     }).ok,
     false
   );
+  for (const result of ["failure", "skipped", "cancelled"]) {
+    assert.equal(
+      evaluateRequiredJobs({
+        policy: {
+          run_app_smoke: "false",
+          run_full_validation: "false",
+          run_linux_native: "false"
+        },
+        results: { ...baseResults, windows_runtime_unit: result }
+      }).ok,
+      false
+    );
+  }
   assert.equal(
     evaluateRequiredJobs({
       policy: {

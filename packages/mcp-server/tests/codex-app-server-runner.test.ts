@@ -222,7 +222,9 @@ lineReader.on("line", (line) => {
 `,
     { mode: 0o700 }
   );
-  return options.nodeEntry ? modulePath : scriptPath;
+  return options.nodeEntry || process.platform === "win32"
+    ? modulePath
+    : scriptPath;
 };
 
 const writeConfiguredHomeProbeAppServer = (
@@ -258,10 +260,53 @@ reader.on("line", (line) => {
 `,
     { mode: 0o600 }
   );
-  return scriptPath;
+  return process.platform === "win32" ? modulePath : scriptPath;
 };
 
 describe("Codex app-server runner", () => {
+  it.skipIf(process.platform !== "win32")(
+    "probes and starts the same Windows npm CLI with literal configuration",
+    async () => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed \u00e9 & cli-")
+      );
+      const env = { ...process.env, PATH: directory, CODEX_HOME: directory };
+      const override = 'model="literal & %TEMP%!"';
+      let client: CodexAppServerClient | undefined;
+      try {
+        const shim = path.join(directory, "codex.cmd");
+        const entry = path.join(
+          directory,
+          "node_modules/@openai/codex/bin/codex.js"
+        );
+        fs.mkdirSync(path.dirname(entry), { recursive: true });
+        fs.writeFileSync(shim, "@exit /b 1\r\n");
+        fs.writeFileSync(
+          entry,
+          [
+            'if (process.argv[2] === "--version") { console.log("codex 0.144.0"); process.exit(0); }',
+            'require("node:readline").createInterface({input: process.stdin}).on("line", line => {',
+            "  const {id, method} = JSON.parse(line);",
+            '  if (method === "initialize") console.log(JSON.stringify({id, result:{args:process.argv.slice(2)}}));',
+            "});"
+          ].join("\n")
+        );
+        await expect(
+          probeCodexVersion(resolveCodexAppServerBinary(env), env)
+        ).resolves.toBe("0.144.0");
+        client = new CodexAppServerClient(shim, directory, env, undefined, {
+          configOverrides: [override]
+        });
+        await expect(client.initialize("koed-test")).resolves.toEqual({
+          args: ["--config", override, "app-server", "--listen", "stdio://"]
+        });
+      } finally {
+        await client?.closeAndWait();
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("allows a slower handshake independently of the normal request deadline", async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "koed-codex-startup-")
@@ -1142,7 +1187,7 @@ describe("Codex app-server runner", () => {
       );
       expect(providerActivity).toContain("Codex provider activity");
     } finally {
-      session.close();
+      await session.closeAndWait();
       fs.rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
@@ -1189,7 +1234,7 @@ describe("Codex app-server runner", () => {
       expect(second.turnId).toBe("turn-test-2");
       expect(second.text).toBe("app-server answer turn-test-2");
     } finally {
-      session.close();
+      await session.closeAndWait();
       fs.rmSync(tempDirectory, { recursive: true, force: true });
     }
   });
@@ -1296,7 +1341,7 @@ describe("Codex app-server runner", () => {
         "closed"
       );
     } finally {
-      session.close();
+      await session.closeAndWait();
       fs.rmSync(tempDirectory, { recursive: true, force: true });
     }
   });

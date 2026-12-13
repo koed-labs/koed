@@ -83,7 +83,7 @@ it("scopes privileged commands to the main window even on the same origin", () =
 });
 
 describe("desktop IPC command registry", () => {
-  const register = () => {
+  const register = (runtimeSettled?: Promise<void>) => {
     const registered = new Map<string, (...args: any[]) => Promise<unknown>>();
     const collaboration = vi.fn(
       (
@@ -270,6 +270,7 @@ describe("desktop IPC command registry", () => {
       } as never,
       {
         allowedRendererOrigins: new Set(["koed://app"]),
+        runtimeSettled,
         personalMemory,
         managedConversation: managedConversation as never,
         managedProject: managedProject as never,
@@ -419,6 +420,21 @@ describe("desktop IPC command registry", () => {
     await expect(invoke(renderer(), { url: "expected-link" })).rejects.toThrow(
       "Invalid pending pairing link acknowledgement"
     );
+  });
+
+  it("inspects setup after the startup recovery attempt settles", async () => {
+    let settle!: () => void;
+    const startup = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const { registered, setupInspect } = register(startup);
+    const inspect = registered.get(setupCommandChannel)!;
+    const response = inspect(renderer(), "inspect");
+    await Promise.resolve();
+    expect(setupInspect).not.toHaveBeenCalled();
+    settle();
+    await expect(response).resolves.toEqual({ state: "ready" });
+    expect(setupInspect).toHaveBeenCalledOnce();
   });
 
   it("isolates setup behind its trusted channel and forwards progress", async () => {

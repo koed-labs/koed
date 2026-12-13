@@ -14,6 +14,10 @@ import {
 } from "./launcher.js";
 import { hasManagedPathBlock, updateManagedPathBlock } from "./shell-path.js";
 import {
+  inspectWindowsCommand,
+  type WindowsCommandLine
+} from "./windows-path.js";
+import {
   validateCliInstallSettings,
   type CliInstallSettings,
   type LauncherRecord
@@ -96,6 +100,7 @@ export const createDesktopCliInstallManager = (input: {
   currentPath: string;
   homePath?: string;
   platform: NodeJS.Platform;
+  windowsCommand?: WindowsCommandLine;
   probeHelper: HelperProbe;
   settings?: CliInstallSettings;
   settingsError?: Error;
@@ -141,6 +146,17 @@ export const createDesktopCliInstallManager = (input: {
     if (!input.bridge) throw new Error(unavailablePrivacyStatus.message);
     return input.bridge;
   };
+  const windowsCommand = (operation: "inspect" | "add" | "remove") => {
+    if (!input.windowsCommand)
+      throw new Error(
+        "Command line setup requires an installed Windows Desktop."
+      );
+    return inspectWindowsCommand(
+      input.windowsCommand,
+      input.expectedVersion,
+      operation
+    );
+  };
   return {
     setProgressListener: (listener) => {
       progressListener = listener;
@@ -159,7 +175,7 @@ export const createDesktopCliInstallManager = (input: {
         throw new Error(
           "Choose offline component files through Desktop before importing them."
         );
-      const selectedSource = selectedOfflineSource;
+      const selectedSource = offlineSource ? selectedOfflineSource : null;
       const status = await requireBridge().installPrivacy({
         consent: true,
         ...(selectedSource ? { offlineSource: selectedSource } : {}),
@@ -185,8 +201,15 @@ export const createDesktopCliInstallManager = (input: {
     launcher: (operation, options = {}) =>
       serialize(async () => {
         if (input.settingsError) throw input.settingsError;
-        if (input.platform === "win32")
-          throw new Error("CLI launcher is unsupported on Windows.");
+        if (input.platform === "win32") {
+          if (operation !== "inspect" && operation !== "remove")
+            throw new Error(
+              "The Windows command is bundled with Koed Desktop."
+            );
+          // The shared removal flow already removed PATH with consent. Never
+          // unlink a binary that belongs to the application installer.
+          return windowsCommand("inspect");
+        }
         const launcher = launcherInput(options.destination);
         if (operation === "inspect") {
           const observed = await inspectLauncher({
@@ -365,10 +388,12 @@ export const createDesktopCliInstallManager = (input: {
     updatePath: (operation, consent) =>
       serialize(async () => {
         if (input.settingsError) throw input.settingsError;
-        if (input.platform === "win32")
-          throw new Error("Shell PATH management is unsupported on Windows.");
-        if (!consent)
+        if (consent !== true)
           throw new Error("PATH changes require separate explicit consent.");
+        if (input.platform === "win32") {
+          await windowsCommand(operation);
+          return;
+        }
         const shell = process.env.SHELL?.endsWith("zsh") ? "zsh" : "bash";
         if (
           operation === "add" &&

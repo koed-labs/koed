@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { stageRuntimeComponents } from "./component-assembly.mjs";
 import { resolveElectronExecutable } from "./electron-executable.mjs";
 import { buildComponentReleaseSet } from "./component-release-lib.mjs";
@@ -39,16 +40,28 @@ const parseArgs = (args) => {
   return options;
 };
 
-const main = async () => {
-  const options = parseArgs(process.argv.slice(2));
+export const componentBuildRuntimes = ({
+  platform,
+  architecture,
+  unsignedWindowsDesktop = false
+}) => {
   if (Number(process.versions.node.split(".")[0]) !== 24)
     throw new Error("Component releases must be built with Node.js 24.");
+  if (
+    unsignedWindowsDesktop &&
+    (platform !== "windows" ||
+      architecture !== "x64" ||
+      process.platform !== "win32" ||
+      process.arch !== "x64")
+  )
+    throw new Error("Unsigned component staging requires native Windows x64.");
   let electronIdentity;
   if (
-    options.platform === "macos" &&
-    options.architecture === "arm64" &&
-    process.platform === "darwin" &&
-    process.arch === "arm64"
+    unsignedWindowsDesktop ||
+    (platform === "macos" &&
+      architecture === "arm64" &&
+      process.platform === "darwin" &&
+      process.arch === "arm64")
   ) {
     const lock = parse(
       readFileSync(resolve(repoRoot, "pnpm-lock.yaml"), "utf8")
@@ -73,6 +86,7 @@ const main = async () => {
       ],
       {
         encoding: "utf8",
+        windowsHide: true,
         env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
       }
     );
@@ -82,8 +96,13 @@ const main = async () => {
         `Unable to measure the installed Electron runtime: ${measured.stderr}`
       );
     const identity = JSON.parse(measured.stdout.trim());
-    if (identity.platform !== "darwin" || identity.arch !== "arm64")
-      throw new Error("Installed Electron does not match macOS arm64 target.");
+    if (
+      identity.platform !== process.platform ||
+      identity.arch !== process.arch
+    )
+      throw new Error(
+        "Installed Electron does not match the component build host."
+      );
     electronIdentity = {
       version: identity.electron,
       nodeVersion: identity.node,
@@ -91,6 +110,12 @@ const main = async () => {
       napiVersion: Number(identity.napi)
     };
   }
+  return componentRuntimeDeclarations({ electronIdentity });
+};
+
+const main = async () => {
+  const options = parseArgs(process.argv.slice(2));
+  const runtimes = componentBuildRuntimes(options);
   const componentsRoot = resolve(options.outDir, "components");
   const staged = await stageRuntimeComponents({
     repoRoot,
@@ -110,7 +135,7 @@ const main = async () => {
         ? { libc: { family: "glibc", minimumVersion: "2.35" } }
         : {})
     },
-    runtimes: componentRuntimeDeclarations({ electronIdentity }),
+    runtimes,
     requiredFiles: {
       base: staged.baseRequired,
       privacy: staged.privacyRequired,
@@ -122,7 +147,11 @@ const main = async () => {
   console.log(JSON.stringify({ ok: true, ...result }, null, 2));
 };
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+)
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });

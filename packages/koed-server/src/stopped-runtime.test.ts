@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -42,6 +44,39 @@ const fixture = () => {
 };
 
 describe("strict stopped-runtime observation", () => {
+  it.skipIf(process.platform !== "win32")(
+    "recognizes a live Windows process using this runtime and confirms its exit",
+    async () => {
+      const { paths } = fixture();
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          "process.stdout.write('ready');process.stdin.resume()",
+          resolve(
+            paths.koedHome,
+            "runtime",
+            "example with spaces"
+          ).toUpperCase()
+        ],
+        { windowsHide: true }
+      );
+      const exit = once(child, "exit");
+      try {
+        await once(child.stdout, "data");
+        expect(observeStoppedRuntime(paths)).toMatchObject({
+          state: "uncertain",
+          pid: child.pid
+        });
+      } finally {
+        child.stdin.end();
+        await exit;
+      }
+      expect(observeStoppedRuntime(paths).state).toBe("stopped");
+    },
+    15_000
+  );
+
   it("accepts absent state and dead cached PIDs only after native discovery", () => {
     const { paths, dependencies, observe } = fixture();
     expect(observe().state).toBe("stopped");

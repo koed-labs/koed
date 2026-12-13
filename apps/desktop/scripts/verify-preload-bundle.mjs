@@ -1,9 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { stdout } from "node:process";
+import process from "node:process";
+import { pathToFileURL } from "node:url";
 
-for (const bundle of ["preload.cjs", "floating-kin-preload.cjs"]) {
-  const source = await readFile(resolve("dist-electron", bundle), "utf8");
+export const desktopPreloads = ["preload.cjs", "floating-kin-preload.cjs"];
+
+export function verifyPreloadBundle(bundle, source) {
   const externalRequires = [
     ...source.matchAll(/require\(["']([^"']+)["']\)/g)
   ].map((match) => match[1]);
@@ -43,4 +45,14 @@ for (const bundle of ["preload.cjs", "floating-kin-preload.cjs"]) {
   }
 }
 
-stdout.write("Verified sandboxed preload bundle imports.\n");
+if (
+  process.argv[1] &&
+  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+) {
+  for (const bundle of desktopPreloads)
+    verifyPreloadBundle(
+      bundle,
+      await readFile(resolve("dist-electron", bundle), "utf8")
+    );
+  process.stdout.write("Verified sandboxed preload bundle imports.\n");
+}

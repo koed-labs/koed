@@ -1,16 +1,12 @@
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import type { EncryptedStateTransactionDeps } from "./encrypted-state-transaction-core.js";
+import { registeredWindowsState } from "./windows-file-state-provider-internal.js";
 import {
-  createEncryptedStateTransactionCore,
-  isEncryptedStateEnvelope,
-  type EncryptedStateEnvelope,
-  type EncryptedStateTransactionDeps
-} from "./encrypted-state-transaction-core.js";
+  createPdsSecretDomain,
+  MAX_PDS_SECRET_STORE_BYTES
+} from "./pds-secret-store-domain-internal.js";
 
-const MAX_SECRET_BYTES = 2_000_000;
-const MAX_SECRET_STORE_BYTES = 32 * 1_024 * 1_024;
-const MAX_SECRET_ENTRIES = 1_024;
-const REFERENCE_PATTERN = /^[A-Za-z0-9._-]{1,240}$/;
 const FILENAME_PATTERN = /^[A-Za-z0-9._-]{1,120}$/;
 
 export interface PdsApplicationSecretStorePaths {
@@ -32,42 +28,7 @@ export interface PdsApplicationSecretStore {
   delete(reference: string): void;
 }
 
-interface PdsSecretState {
-  schemaVersion: 1;
-  updatedAt: string;
-  secrets: Record<string, EncryptedStateEnvelope>;
-}
-
-type PdsSecretEnvelope = PdsSecretState["secrets"][string];
-
-const isCanonicalTimestamp = (value: unknown): value is string => {
-  if (typeof value !== "string") return false;
-  try {
-    return new Date(value).toISOString() === value;
-  } catch {
-    return false;
-  }
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 const validFilename = (value: string): boolean => FILENAME_PATTERN.test(value);
-
-const validReference = (value: string): boolean =>
-  REFERENCE_PATTERN.test(value);
-
-const assertReference = (reference: string): void => {
-  if (!validReference(reference)) {
-    throw new Error("PDS secret reference is invalid.");
-  }
-};
-
-const assertValue = (value: string): void => {
-  if (Buffer.byteLength(value, "utf8") > MAX_SECRET_BYTES) {
-    throw new Error("PDS secret value is too large.");
-  }
-};
 
 const currentUserId = (): number | null =>
   typeof process.getuid === "function" ? process.getuid() : null;
@@ -153,7 +114,7 @@ const assertPrivateDirectory = (path: string): void => {
 
 const assertPrivateFile = (
   path: string,
-  maximumBytes = MAX_SECRET_STORE_BYTES
+  maximumBytes = MAX_PDS_SECRET_STORE_BYTES
 ): void => {
   try {
     assertPrivatePathAncestry(dirname(path));
@@ -186,43 +147,9 @@ const assertSafePaths = (paths: PdsApplicationSecretStorePaths): void => {
   assertSupportedPlatform();
   assertPrivateDirectory(dirname(paths.storePath));
   assertPrivateDirectory(dirname(paths.keyPath));
-  assertPrivateFile(paths.storePath, MAX_SECRET_STORE_BYTES);
+  assertPrivateFile(paths.storePath, MAX_PDS_SECRET_STORE_BYTES);
   assertPrivateFile(paths.keyPath, 256);
   assertPrivateFile(`${paths.storePath}.lock`, 1_024);
-};
-
-const serializeState = (state: PdsSecretState): string => {
-  const serialized = JSON.stringify(state, null, 2);
-  if (Buffer.byteLength(serialized, "utf8") > MAX_SECRET_STORE_BYTES) {
-    throw new Error("PDS secret store is too large.");
-  }
-  return serialized;
-};
-
-const pdsSecretAad = (reference: string): string =>
-  `koed:pds-secret:v1\n${reference}`;
-
-const parseState = (value: unknown): PdsSecretState => {
-  if (!isRecord(value) || Object.keys(value).length !== 3) {
-    throw new Error("PDS secret store is malformed.");
-  }
-  if (
-    value.schemaVersion !== 1 ||
-    !isCanonicalTimestamp(value.updatedAt) ||
-    !isRecord(value.secrets) ||
-    Object.keys(value.secrets).length > MAX_SECRET_ENTRIES
-  ) {
-    throw new Error("PDS secret store is malformed.");
-  }
-  for (const [reference, envelope] of Object.entries(value.secrets)) {
-    if (
-      !validReference(reference) ||
-      !isEncryptedStateEnvelope(envelope, isCanonicalTimestamp)
-    ) {
-      throw new Error("PDS secret store is malformed.");
-    }
-  }
-  return value as unknown as PdsSecretState;
 };
 
 const safePath = (
@@ -270,94 +197,18 @@ export const createPdsApplicationSecretStore = (
   input: PdsApplicationSecretStoreOptions
 ): PdsApplicationSecretStore => {
   const paths = pdsApplicationSecretStorePaths(input);
-  const transaction = createEncryptedStateTransactionCore<
-    PdsSecretState,
-    never
-  >({
+  const backend =
+    process.platform === "win32"
+      ? registeredWindowsState(resolve(input.rootPath), paths)
+      : undefined;
+  return createPdsSecretDomain({
     storePath: paths.storePath,
     keyPath: paths.keyPath,
-    keySalt: "koed-pds-application-secret-store-v1",
-    createEmpty: (now) => ({ schemaVersion: 1, updatedAt: now, secrets: {} }),
-    parse: parseState,
-    serialize: serializeState,
-    deps: input.dependencies
-  });
-
-  return {
-    get(reference) {
-      assertReference(reference);
-      assertSafePaths(paths);
-      const state = transaction.read();
-      if (!Object.hasOwn(state.secrets, reference)) return null;
-      const envelope = state.secrets[reference];
-      if (!envelope) return null;
-      const key = transaction.readKey();
-      if (!key) throw new Error("PDS secret store key is missing or invalid.");
-      try {
-        const value = transaction.decrypt(
-          key,
-          envelope,
-          pdsSecretAad(reference)
-        );
-        assertValue(value);
-        return value;
-      } catch {
-        throw new Error("PDS secret store value is invalid.");
-      }
-    },
-    put(reference, value) {
-      assertReference(reference);
-      assertValue(value);
-      assertSafePaths(paths);
-      transaction.mutate({
-        domains: ["pds_secret"],
-        apply: (state) => {
-          const now = transaction.deps.now().toISOString();
-          const key = transaction.readOrCreateKey();
-          const previous = Object.hasOwn(state.secrets, reference)
-            ? state.secrets[reference]
-            : undefined;
-          if (
-            !previous &&
-            Object.keys(state.secrets).length >= MAX_SECRET_ENTRIES
-          ) {
-            throw new Error("PDS secret store has too many entries.");
-          }
-          const envelope = transaction.encrypt(
-            key,
-            value,
-            now,
-            previous,
-            pdsSecretAad(reference)
-          ) as PdsSecretEnvelope;
-          Object.defineProperty(state.secrets, reference, {
-            configurable: true,
-            enumerable: true,
-            value: envelope,
-            writable: true
-          });
-          state.updatedAt = now;
-          return { result: undefined, changed: true };
-        }
-      });
-    },
-    delete(reference) {
-      assertReference(reference);
-      assertSafePaths(paths);
-      transaction.mutate({
-        domains: ["pds_secret"],
-        apply: (state) => {
-          if (!Object.hasOwn(state.secrets, reference)) {
-            return { result: undefined, changed: false };
-          }
-          if (!transaction.readKey()) {
-            throw new Error("PDS secret store key is missing or invalid.");
-          }
-          delete state.secrets[reference];
-          state.updatedAt = transaction.deps.now().toISOString();
-          return { result: undefined, changed: true };
-        }
-      });
+    dependencies: input.dependencies,
+    backend,
+    guard: () => {
+      // The Windows session verifies the held home and files on every open.
+      if (!backend) assertSafePaths(paths);
     }
-  };
+  });
 };

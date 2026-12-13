@@ -539,7 +539,7 @@ milestones through `final_supervisor_status_emitted`; startup failure records
 
 Standalone CLI `start --daemon --json` starts a detached `koed start` supervisor and returns machine-readable startup intent for scripts. Packaged Desktop instead has Electron main spawn its private long-running supervisor child with inherited IPC and a fresh nonce handshake; the child verifies its Desktop runtime bundle and privately admits, activates, and pins the bundled base generation under the same lifecycle lock used by catalog-pinned generations. This lets packaged Personal startup work with a fresh `KOED_HOME`; public generation reads still accept only fully verified catalog-pinned store generations, and the bundle capability—not an environment path or persisted public record—authorizes execution. The child signals ready only after supervisor health checks complete, then receives manager-owned stop/restart signals. One live supervisor owns each `KOED_HOME`: startup acquires an atomic lock before allocating automatic ports or starting dependencies, and a concurrent start reuses the live supervisor instead of rewriting `config/local-ports.json`. Stale locks are reclaimed after their owning process exits. Bundled-local cleanup stops native Postgres only when the current startup actually started it, so a failed concurrent or recovery attempt cannot stop another live supervisor's database.
 
-Startup and `status --json` also inspect clone-safe local identity without blocking local services. JSON includes redacted `deviceIdentity` with opaque deployment/device IDs, health, remote-operation gate, and platform-protection level; it never contains raw host proof, proof references, paths, fingerprints, API Tokens, or upstream credentials. First boot records durable bootstrap state under `KOED_HOME/config` before proof/state writes, so faults never silently regenerate identity from disposable `run` state. Missing, malformed, mismatched, or unsafe proof/state leaves local capture and Recall available but blocks upstream enrollment, Cross-Identity Sync, Team local-edge proxying, and other remote work. Copying identity to another same-host `KOED_HOME` path fails proof binding. Native Windows reports limited protection and remote work fails closed. A perfect full-machine clone or restored image at same canonical path remains locally indistinguishable; remote collision detection and explicit re-enrollment are required.
+Startup and `status --json` also inspect clone-safe local identity without blocking local services. JSON includes redacted `deviceIdentity` with opaque deployment/device IDs, health, remote-operation gate, and platform-protection level; it never contains raw host proof, proof references, paths, fingerprints, API Tokens, or upstream credentials. First boot records durable bootstrap state under `KOED_HOME/config` before proof/state writes, so faults never silently regenerate identity from disposable `run` state. Missing, malformed, mismatched, or unsafe proof/state leaves local capture and Recall available but blocks upstream enrollment, Cross-Identity Sync, Team local-edge proxying, and other remote work. Copying identity to another same-host `KOED_HOME` path fails proof binding. Windows requires a registered private profile and its separate device proof for remote work. Other Windows homes report limited protection. A perfect full-machine clone or restored image at same canonical path remains locally indistinguishable; remote collision detection and explicit re-enrollment are required.
 
 Use `identity rotate --json` only for explicit repair/replacement: it preserves deployment ID, creates a new device ID/proof, preserves local Memory, disables local routes, and invalidates local enrollment references where possible. Koed does not self-revoke remote credentials without authorized upstream flow. If remote revocation remains pending, rotation stays `repair_required` with redacted `pendingRemoteRevocation` state and never reports healthy; revoke remotely, run `identity rotate` again as Operator acknowledgement, then re-enroll.
 
@@ -1504,6 +1504,10 @@ local installation.
 
 Bundled-local mode is native-only. Native Postgres binaries should be available under `KOED_HOME/runtime/postgres/bin` or `KOED_POSTGRES_BIN_DIR`, including `psql`, `pg_dump`, and `pg_restore` for backup/restore operations, and the Embedding Service needs `embedding-service/dist/index.js`, `KOED_HOME/runtime/llama.cpp/llama-server`, and model assets. The llama-server launcher selects the packaged CPU, Metal, or CUDA payload according to the verified acceleration policy; it does not change the stable runtime path. When `KOED_TEAM_COLLABORATION_ENABLED=true`, the local Privacy Filter Service also requires its packaged service entry and pinned Transformers model assets under `KOED_HOME/models/privacy`. Personal-only bundled-local and Desktop startup do not start that service or require its model. Packaged native runtime assets no longer include Python standalone files or `embedding-service/.venv/bin/python`; `KOED_EMBEDDING_PYTHON_BIN` is not used by the supported bundled-local path. `pnpm local:setup` builds the workspace, runs runtime install, and installs both the embedding and Privacy Filter models; the README Quickstart instead leaves runtime and model installation to Desktop's first launch. Packaged Desktop checks only the models required by its active Team collaboration setting. Source-checkout `vendor` and `apps/embedding-service` paths remain development fallbacks only; packaged mode rejects those fallbacks unless `KOED_ALLOW_PACKAGED_SOURCE_FALLBACK=1` is set for developer diagnostics. `KOED_BUNDLED_POSTGRES_MODE` and `KOED_BUNDLED_EMBEDDING_MODE` are deprecated and ignored. Missing native resources fail with setup guidance instead of falling back to Docker Compose. Docker Compose is available only as an Operator-selected external dependency starter.
 
+New bundled-local Postgres clusters use explicit SCRAM authentication. On Windows, initialization requires a verified runtime home with the default database paths. If an existing cluster's credential is missing, startup and setup fail with recovery guidance instead of generating a replacement. A nonempty data directory without `PG_VERSION` also requires recovery rather than initialization. Preserve the data directory and local service secrets and restore the original credential, or explicitly provide the existing credential using `POSTGRES_PASSWORD` or `KOED_BUNDLED_POSTGRES_PASSWORD`. Startup also requires the existing API encryption key and API Token pepper, and, when Team collaboration is enabled, its existing encryption keys or configured external key providers. Older incomplete secret stores may therefore require Operator recovery before startup. Existing clusters are not automatically migrated: older trust-authenticated clusters may remain accessible to other local accounts. The checks do not provide a shared data-directory lock; do not start multiple profiles against the same directory.
+
+For bundled-local Postgres, startup and setup use the process password first, then the selected environment file, then the local service secrets file. Source runs read the checkout's `.env` by default; packaged runs do not. Older source installations may have an unused generated password in the local store, so retain the original `.env` as well as the data and settings. If you select a file with `KOED_ENV_PATH`, use the same file for startup and `koed setup core` or `koed setup codex`. A password supplied only by the process is not copied into a new checkout `.env` or the local service secrets file.
+
 The release provider selects its native catalog by host: Linux x64 requires glibc 2.35 or later; macOS arm64 requires macOS 14 or later and uses the Metal backend. The selected target must have a separately reviewed compiled pin; a missing pin fails before download. No macOS release payload is currently qualified or pinned. CUDA options and validation are Linux-only; a forced CUDA execution policy is rejected on macOS. Authenticated payloads are verified and probed before activation under the existing lifecycle lock. On macOS, the staged Metal launcher must report a Metal device with `--list-devices`; this is not an inference or GPU-allocation test. macOS staging and admission reject empty directories and nested directories under `llama.cpp/metal`. Admission also checks frozen file paths, required PostgreSQL tools and extensions, Metal launcher, Mach-O architecture and type, scripts, timezone data, and inventory before any probe. The provider accepts the legacy Linux schema-1 catalog or schema-2 `{ schemaVersion: 2, linux, macos }`, where each target is a schema-1 catalog or null and the macOS catalog has `cuda: null`. Release packaging must separately verify both target pins against reviewed artifacts before emitting schema 2; its current pin verification remains Linux-only.
 
 On macOS, Linux, and WSL, Homebrew is one selected provisioning path for the native runtime assets under `KOED_HOME`:
@@ -1522,6 +1526,14 @@ pnpm models:install:privacy
 
 Set `KOED_EMBEDDING_MODEL_URL` and `KOED_EMBEDDING_MODEL_SHA256` only when installing a custom embedding model artifact.
 
+### Native Windows Desktop
+
+The [unsigned Windows x64 development build](windows-native-development.md) runs
+the same Electron app and services without WSL. It bundles PostgreSQL, pgvector
+and the CPU embedding engine. Its build-specific catalog pins the optional
+Privacy Filter archive produced alongside the app, separately from public releases.
+Test it with an isolated Windows profile. Do not share a live Koed home with WSL.
+
 ### WSL development
 
 Run Koed inside WSL as Linux tooling. Keep `KOED_HOME` on Linux filesystem paths such as `/home/<user>/.koed`; do not point bundled-local runtime state at Windows paths. Use the same `pnpm install`, `pnpm build`, `runtime status/install`, `models install`, `start`, `status`, and `doctor` commands from WSL.
@@ -1532,7 +1544,7 @@ Windows host clients can usually reach Koed through WSL localhost forwarding at 
 wsl.exe hostname -I
 ```
 
-Then use `http://<WSL_IP>:<port>` for the API. Native Windows packaged app support is not shipped in this build; use WSL for Windows development.
+Then use `http://<WSL_IP>:<port>` for the API.
 
 ### Packaged Desktop first-run
 
@@ -1563,7 +1575,9 @@ or CUDA backend. CPU fallback, stopped services, and unavailable observations
 remain distinct. The saved preference and this live status also appear in
 Settings → Services → Hardware Acceleration.
 
-CUDA is an optional explicit download on supported Linux NVIDIA devices. Its
+CUDA is an optional explicit download on compatible Windows x64 and Linux NVIDIA devices.
+Windows keeps the bundled CPU engine and installs only the [optional Windows add-on](windows-native-development.md).
+On Linux, the CUDA
 selection shows catalog-derived download and free-disk requirements, including
 any required CPU core update. Setup runs in this order: admitted CPU runtime,
 pinned embedding model, optional CUDA installation and model-backed inference
@@ -1669,8 +1683,8 @@ different bundled executable. A compatible older core remains usable.
 Existing Homebrew or combined packaged providers retain their provisioning path;
 Desktop does not silently migrate them to release composition. macOS retains its
 packaged-assets/Homebrew decision. Unsupported hosts and unavailable catalog
-assets produce an actionable setup failure. Native Windows packaged support and
-WSL qualification are not established by these Desktop changes.
+assets produce an actionable setup failure. The unsigned Windows build uses
+bundled engines, not the Linux native release catalog.
 
 `desktop:package` and `desktop:package:smoke:mac` build unsigned/ad-hoc local smoke artifacts. `desktop:package:internal:mac` prepares unsigned macOS `dmg` and `zip` outputs for internal testing, including packaged native runtime assets when `KOED_NATIVE_RUNTIME_SOURCE_DIR` is set. Production `release.yml` uses electron-builder's built-in Developer ID signing/notarization after protected `desktop-release` environment approval. Reviewed `main` build hooks share the credential-bearing process. Signature/team/staple checks, packaged smoke, composition policy, and checksums gate publication. Manual asset recovery is disabled; old rebuilds require patch releases. Administrator credential/environment setup and first signed release clean-Mac acceptance remain required; see [Desktop notarization](desktop-notarization.md).
 

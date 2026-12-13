@@ -48,12 +48,17 @@ runBrowserValidation(
     await ev(
       "[...document.querySelectorAll('button')].find(node=>node.textContent==='Create Project…').scrollIntoView({block:'nearest'})"
     );
-    assert.equal(
-      await ev(
-        "getComputedStyle([...document.querySelectorAll('button')].find(node=>node.textContent==='Create Project…')).borderTopWidth"
-      ),
-      "1px"
-    );
+    // Chromium snaps a one-pixel border to device pixels at fractional scale.
+    const border = await ev(`(() => {
+      const button = [...document.querySelectorAll('button')].find(node => node.textContent === 'Create Project…');
+      const reference = document.createElement('div');
+      reference.style.cssText = 'position:absolute;visibility:hidden;border-top:1px solid';
+      document.body.append(reference);
+      const expected = getComputedStyle(reference).borderTopWidth;
+      reference.remove();
+      return { actual: getComputedStyle(button).borderTopWidth, expected };
+    })()`);
+    assert.equal(border.actual, border.expected);
     await capture("create-project-button");
     await click("Create Project…");
     await wait("document.querySelectorAll('[role=dialog]').length===2");

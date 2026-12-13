@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
 import { requestKoedLocalWork } from "@koed-labs/shared";
 import {
@@ -38,14 +39,18 @@ export interface CaptureHookMetadata {
   toolInput?: Record<string, unknown>;
 }
 
-const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
+export const readRoutingMetadata = async (
+  input: AsyncIterable<Uint8Array> | Iterable<Uint8Array> = process.stdin
+): Promise<CaptureHookMetadata> => {
+  const limit = 16 * 1024 * 1024;
+  const decoder = new StringDecoder("utf8");
   let encoded = "";
-  for await (const chunk of process.stdin) {
-    if (encoded.length <= 16 * 1024 * 1024) {
-      encoded += Buffer.from(chunk as Uint8Array).toString("utf8");
-    }
+  for await (const chunk of input) {
+    if (encoded.length <= limit) encoded += decoder.write(Buffer.from(chunk));
   }
-  if (encoded.length > 16 * 1024 * 1024) return {};
+  if (encoded.length > limit) return {};
+  encoded += decoder.end();
+  if (encoded.length > limit) return {};
   try {
     const payload = JSON.parse(encoded) as Record<string, unknown>;
     return {

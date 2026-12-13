@@ -22,11 +22,17 @@ const asarHeader = z.object({
     })
   })
 });
-const manifestVersion = z.object({ version: z.unknown() });
+const manifestVersion = z.object({
+  name: z.string().optional(),
+  version: z.unknown()
+});
 
-// The Linux distribution stores the application's package.json in an Electron
+// Linux and Windows store the application's package.json in an Electron
 // ASAR archive. Read just the header and manifest without launching the App.
-const readLinuxAppVersion = (executable: string): unknown => {
+const readElectronAppVersion = (
+  executable: string,
+  windows: boolean
+): unknown => {
   const archive = path.join(path.dirname(executable), "resources", "app.asar");
   const fd = openSync(archive, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -57,7 +63,10 @@ const readLinuxAppVersion = (executable: string): unknown => {
       readSync(fd, contents, 0, contents.length, position) !== contents.length
     )
       return null;
-    return manifestVersion.parse(JSON.parse(contents.toString("utf8"))).version;
+    const pkg = manifestVersion.parse(JSON.parse(contents.toString("utf8")));
+    // Older Windows IDE installations also used Antigravity.exe.
+    if (windows && pkg.name !== "antigravity") return null;
+    return pkg.version;
   } finally {
     closeSync(fd);
   }
@@ -78,8 +87,8 @@ export const readAntigravityAppVersion = (
         { timeout: 1000, maxBuffer: 4096, encoding: "utf8" }
       );
       version = result.status === 0 ? result.stdout.trim() : null;
-    } else if (platform === "linux") {
-      version = readLinuxAppVersion(executable);
+    } else if (platform === "linux" || platform === "win32") {
+      version = readElectronAppVersion(executable, platform === "win32");
     }
     return typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)
       ? version

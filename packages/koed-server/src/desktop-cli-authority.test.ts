@@ -20,16 +20,16 @@ afterEach(() =>
     .forEach((root) => rmSync(root, { recursive: true, force: true }))
 );
 
-const linuxInstallation = () => {
+const directoryInstallation = (filename = "koed") => {
   mkdirSync("scratch", { recursive: true });
-  const root = mkdtempSync(resolve("scratch", "desktop authority linux "));
+  const root = mkdtempSync(resolve("scratch", "desktop authority dir "));
   roots.push(root);
   const resources = resolve(root, "resources");
   const entry = resolve(
     resources,
     "app.asar/node_modules/@koed-labs/server/dist/desktop-cli-entrypoint.js"
   );
-  const executable = resolve(root, "koed");
+  const executable = resolve(root, filename);
   mkdirSync(resolve(entry, ".."), { recursive: true });
   mkdirSync(resolve(executable, ".."), { recursive: true });
   writeFileSync(entry, "");
@@ -81,7 +81,7 @@ it("binds packaged CLI code to the executable in the same installation", () => {
 });
 
 it("binds Linux CLI authority to the exact packaged executable", () => {
-  const { root, resources, entry, executable } = linuxInstallation();
+  const { root, resources, entry, executable } = directoryInstallation();
   const input = {
     moduleUrl: pathToFileURL(entry).href,
     executable,
@@ -101,6 +101,24 @@ it("binds Linux CLI authority to the exact packaged executable", () => {
       executable: siblingExecutable
     })
   ).toThrow(/mismatch/u);
+});
+
+it("binds the Windows CLI to Koed.exe beside its own resources directory", () => {
+  const { resources, entry, executable } = directoryInstallation("Koed.exe");
+  const other = directoryInstallation("Koed.exe");
+  const input = {
+    moduleUrl: pathToFileURL(entry).href,
+    executable,
+    platform: "win32" as const,
+    electronVersion: "45.2.3"
+  };
+  expect(resolveInstalledDesktopResources(input)).toEqual({
+    resourcesPath: resources,
+    entrypoint: entry
+  });
+  expect(() =>
+    resolveInstalledDesktopResources({ ...input, executable: other.executable })
+  ).toThrow(/installation mismatch/);
 });
 
 it("rejects an executable from another installation even through a symlink", () => {

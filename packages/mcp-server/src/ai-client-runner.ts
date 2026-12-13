@@ -30,6 +30,9 @@ import {
   resolvePiExecutable,
   runPiRpcTask
 } from "./pi-rpc-runner.js";
+import { resolveClaudeExecutablePath } from "@koed-labs/server";
+export { resolveClaudeSdkExecutablePath } from "@koed-labs/server";
+import { codexAppServerInvocation } from "./codex-app-server-invocation.js";
 import {
   inspectCodexAppServer,
   koedAiClientWorkerDeveloperInstructions,
@@ -274,9 +277,13 @@ export const probeCodexVersion = async (
     CODEX_VERSION_PROBE_TIMEOUT_MS,
     Math.max(1, requestedTimeoutMs)
   );
-  const invocation = nodeCliInvocation(executablePath, ["--version"]);
+  const invocation = codexAppServerInvocation(
+    executablePath,
+    ["--version"],
+    environment
+  );
   const result = await execFileAsync(invocation.command, invocation.args, {
-    env: nodeCliProcessEnvironment(invocation, environment, environment),
+    env: invocation.env,
     timeout: boundedTimeoutMs,
     maxBuffer: CODEX_VERSION_PROBE_MAX_BUFFER,
     windowsHide: true,
@@ -307,18 +314,6 @@ const isWslEnvironment = (env: NodeJS.ProcessEnv): boolean =>
 
 export const isWslWindowsMount = (candidate: string): boolean =>
   /^\/mnt\/[a-z](?:\/|$)/i.test(candidate);
-
-const executableNamesFor = (
-  platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv
-): string[] => {
-  if (platform !== "win32") return ["claude"];
-  const extensions = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
-    .split(";")
-    .map((extension) => extension.trim().toLowerCase())
-    .filter(Boolean);
-  return ["", ...new Set(extensions)].map((extension) => `claude${extension}`);
-};
 
 export const claudeExecutableInstallationIdentity = (
   executablePath: string
@@ -404,61 +399,26 @@ const rememberConfirmedInstallation = (
 
 const executableOnPath = (
   env: NodeJS.ProcessEnv,
-  names: string[],
-  options: { platform: NodeJS.Platform; isWsl: boolean }
+  isWsl: boolean
 ): string | undefined => {
   const pathValue = env.PATH;
   if (!pathValue) {
     return undefined;
   }
-  const delimiter = options.platform === "win32" ? ";" : ":";
-  for (const directory of pathValue.split(delimiter)) {
+  for (const directory of pathValue.split(":")) {
     if (!directory || !path.isAbsolute(directory)) continue;
-    for (const name of names) {
-      const candidate = path.resolve(directory, name);
-      if (options.isWsl && isWslWindowsMount(candidate)) continue;
-      try {
-        if (fs.statSync(candidate).isFile()) {
-          if (options.platform !== "win32") {
-            fs.accessSync(candidate, fs.constants.X_OK);
-          }
-          return fs.realpathSync(candidate);
-        }
-      } catch {
-        // Continue searching PATH.
+    const candidate = path.resolve(directory, "claude");
+    if (isWsl && isWslWindowsMount(candidate)) continue;
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return fs.realpathSync(candidate);
       }
+    } catch {
+      // Continue searching PATH.
     }
   }
   return undefined;
-};
-
-const WINDOWS_CLAUDE_SHIM_EXTENSIONS = new Set([".cmd", ".bat", ".ps1"]);
-
-export const resolveClaudeSdkExecutablePath = (
-  candidate: string,
-  platform: NodeJS.Platform = process.platform
-): string => {
-  if (
-    platform !== "win32" ||
-    !WINDOWS_CLAUDE_SHIM_EXTENSIONS.has(path.extname(candidate).toLowerCase())
-  ) {
-    return candidate;
-  }
-  const directory = path.dirname(candidate);
-  for (const relative of [
-    ["node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"],
-    ["node_modules", "@anthropic-ai", "claude-code", "cli.js"]
-  ]) {
-    const target = path.join(directory, ...relative);
-    try {
-      if (fs.statSync(target).isFile()) return fs.realpathSync(target);
-    } catch {
-      // Continue through the documented package entry points.
-    }
-  }
-  throw new Error(
-    `Claude Code launcher ${candidate} cannot be passed safely to the Agent SDK. Install the native Claude Code executable or use an npm installation with a verifiable package entry.`
-  );
 };
 
 const claudeProbeInvocation = (
@@ -489,38 +449,39 @@ export const resolveClaudeCodeExecutable = (
     confirmedExecutable && !(isWsl && isWslWindowsMount(confirmedExecutable))
       ? confirmedExecutable
       : undefined;
+  if (platform === "win32") {
+    return fs.realpathSync(
+      resolveClaudeExecutablePath(
+        {
+          ...env,
+          HOME:
+            options.homeDirectory ??
+            env.HOME ??
+            env.USERPROFILE ??
+            homeDirectory,
+          PATH: env.PATH ?? env.Path ?? "",
+          KOED_CLAUDE_CODE_EXECUTABLE: configured ?? remembered
+        },
+        {},
+        platform
+      )
+    );
+  }
   const knownLocations =
-    platform === "win32"
+    platform === "darwin"
       ? [
-          path.join(homeDirectory, ".local", "bin", "claude.exe"),
-          ...(env.LOCALAPPDATA
-            ? [
-                path.join(
-                  env.LOCALAPPDATA,
-                  "Programs",
-                  "Claude Code",
-                  "claude.exe"
-                )
-              ]
-            : [])
+          path.join(homeDirectory, ".local", "bin", "claude"),
+          "/opt/homebrew/bin/claude",
+          "/usr/local/bin/claude"
         ]
-      : platform === "darwin"
-        ? [
-            path.join(homeDirectory, ".local", "bin", "claude"),
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude"
-          ]
-        : [
-            path.join(homeDirectory, ".local", "bin", "claude"),
-            "/usr/local/bin/claude"
-          ];
+      : [
+          path.join(homeDirectory, ".local", "bin", "claude"),
+          "/usr/local/bin/claude"
+        ];
   const candidate = configured
     ? configured
     : (remembered ??
-      executableOnPath(env, executableNamesFor(platform, env), {
-        platform,
-        isWsl
-      }) ??
+      executableOnPath(env, isWsl) ??
       knownLocations.find((location) => {
         if (isWsl && isWslWindowsMount(location)) return false;
         try {
@@ -536,21 +497,17 @@ export const resolveClaudeCodeExecutable = (
   }
   let canonical: string;
   try {
-    canonical = fs.realpathSync(
-      resolveClaudeSdkExecutablePath(candidate, platform)
-    );
+    canonical = fs.realpathSync(candidate);
   } catch {
     throw new Error(`Claude Code executable does not exist: ${candidate}`);
   }
   if (!fs.statSync(canonical).isFile()) {
     throw new Error(`Claude Code executable is not a file: ${canonical}`);
   }
-  if (platform !== "win32") {
-    try {
-      fs.accessSync(canonical, fs.constants.X_OK);
-    } catch {
-      throw new Error(`Claude Code executable is not executable: ${canonical}`);
-    }
+  try {
+    fs.accessSync(canonical, fs.constants.X_OK);
+  } catch {
+    throw new Error(`Claude Code executable is not executable: ${canonical}`);
   }
   return canonical;
 };

@@ -5,6 +5,10 @@ import type { DesktopApi } from "../../types.js";
 import { getInstallSetupStore } from "../views/preferences/install-setup-store.js";
 import {
   installationSteps,
+  windowsCommandSteps,
+  windowsCommandDescription,
+  windowsPrivacyDescription,
+  windowsPrivacySteps,
   type InstallTool
 } from "../views/preferences/InstallSetupContent.js";
 import {
@@ -88,6 +92,13 @@ export function SettingsToolPage({
       </>
     );
   const privacy = tool === "privacy";
+  const privacyFromFiles = privacy && store.privacyFromFiles;
+  const windowsPath = !privacy ? state.launcher?.windowsPath : undefined;
+  const steps = windowsPath
+    ? windowsCommandSteps
+    : privacyFromFiles
+      ? windowsPrivacySteps
+      : installationSteps[tool];
   const ready = !job.unavailable && !job.checking && job.stage === "ready";
   const busy = !job.unavailable && job.stage === "progress";
   const failed = job.stage === "failed";
@@ -106,19 +117,23 @@ export function SettingsToolPage({
         (ready
           ? details[tool].label + " is ready"
           : busy
-            ? installationSteps[tool][job.step]
+            ? steps[job.step]
             : failed
               ? "Setup needs attention"
               : "Ready to install"));
   const description =
     job.message ||
-    (ready
-      ? privacy
-        ? "Available for Team sharing on this device."
-        : "Open a new terminal and run the command below."
-      : privacy
-        ? "Download the runtime and pinned model. Local services may restart during activation."
-        : "Install the launcher and add it to your shell PATH.");
+    (windowsPath
+      ? windowsCommandDescription(windowsPath)
+      : ready
+        ? privacy
+          ? "Available for Team sharing on this device."
+          : "Open a new terminal and run the command below."
+        : privacy
+          ? privacyFromFiles
+            ? windowsPrivacyDescription
+            : "Download the runtime and pinned model. Local services may restart during activation."
+          : "Install the launcher and add it to your shell PATH.");
   const install = job.unavailable
     ? store.refresh
     : job.removing
@@ -148,7 +163,7 @@ export function SettingsToolPage({
       )}
       {!ready && !job.removing && !job.unavailable && !job.checking && (
         <Group title={busy ? "Installation progress" : "Installation steps"}>
-          {installationSteps[tool].map((step, i) => (
+          {steps.map((step, i) => (
             <Row key={step} title={step}>
               <Badge variant={busy && i === job.step ? "primary" : "outline"}>
                 {(busy || failed) && i < job.step
@@ -175,11 +190,15 @@ export function SettingsToolPage({
           <Button disabled={job.checking} onClick={() => void install()}>
             {job.unavailable
               ? "Retry status"
-              : failed
-                ? "Retry"
-                : privacy
-                  ? "Download and install"
-                  : "Install command line"}
+              : privacyFromFiles
+                ? "Install from files"
+                : failed
+                  ? "Retry"
+                  : privacy
+                    ? "Download and install"
+                    : windowsPath
+                      ? "Add to PATH"
+                      : "Install command line"}
           </Button>
         )}
         {busy && privacy && job.step < 2 && (
@@ -188,12 +207,13 @@ export function SettingsToolPage({
             disabled={state.cancelling}
             onClick={() => void store.cancelPrivacy()}
           >
-            Cancel {job.step === 0 ? "download" : "installation"}
+            Cancel{" "}
+            {job.step === 0 && !privacyFromFiles ? "download" : "installation"}
           </Button>
         )}
-        {ready && !privacy && (
+        {ready && !privacy && windowsPath !== "external" && (
           <Button variant="outline" onClick={() => setConfirmRemove(true)}>
-            Remove command line
+            {windowsPath ? "Remove from PATH" : "Remove command line"}
           </Button>
         )}
       </div>
@@ -204,8 +224,12 @@ export function SettingsToolPage({
       )}
       {confirmRemove && (
         <ConfirmAction
-          title="Remove command line?"
-          description="Remove the Koed launcher and its managed shell PATH entry from this device."
+          title={windowsPath ? "Remove from PATH?" : "Remove command line?"}
+          description={
+            windowsPath
+              ? "Remove the entry Koed added to your Windows user PATH. The command stays bundled with Desktop."
+              : "Remove the Koed launcher and its managed shell PATH entry from this device."
+          }
           label="Remove"
           destructive
           close={() => setConfirmRemove(false)}

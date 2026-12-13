@@ -9,11 +9,13 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
   nodeCliInvocation,
   nodeCliProcessEnvironment
@@ -23,14 +25,21 @@ import {
   resolveKoedAppRuntimeExecution
 } from "./app-runtime.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
+import { windowsHookCommand } from "./codex-config-block.mjs";
+import {
+  supportsWindowsClientSetup,
+  windowsClientConfig
+} from "./windows-client-integration.js";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
   assertAiClientRegistryWritable,
   captureAiClientRegistry,
   type ExecutablePathDependencies,
+  ExecutableNotFoundError,
   registerExplicitAiClient,
   removeExplicitAiClient,
   restoreAiClientRegistry,
+  resolveExecutablePath,
   resolveExecutablePathWithPlatformFallbacks
 } from "./ai-client-registry.js";
 
@@ -61,17 +70,80 @@ const writeClaudeSettings = (
   }
 };
 
+export function resolveClaudeSdkExecutablePath(
+  candidate: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  if (platform !== "win32" || !/\.(?:cmd|bat|ps1)$/iu.test(candidate))
+    return candidate;
+  const directory = dirname(candidate);
+  const modules =
+    basename(directory).toLowerCase() === ".bin"
+      ? dirname(directory)
+      : join(directory, "node_modules");
+  const pkg = join(modules, "@anthropic-ai", "claude-code");
+  for (const file of [join(pkg, "bin", "claude.exe"), join(pkg, "cli.js")]) {
+    if (statSync(file, { throwIfNoEntry: false })?.isFile())
+      return realpathSync(file);
+  }
+  throw new Error(
+    `Claude Code launcher ${candidate} cannot be passed safely to the Agent SDK. Install the native Claude Code executable or use an npm installation with a verifiable package entry.`
+  );
+}
+
 export const resolveClaudeExecutablePath = (
   environment: NodeJS.ProcessEnv,
   dependencies: ExecutablePathDependencies = {},
   platform: NodeJS.Platform = process.platform
-): string =>
-  resolveExecutablePathWithPlatformFallbacks(
-    environment.KOED_CLAUDE_CODE_EXECUTABLE?.trim() || "claude",
-    environment,
-    dependencies,
-    platform
+): string => {
+  const configured = environment.KOED_CLAUDE_CODE_EXECUTABLE?.trim();
+  if (platform !== "win32")
+    return resolveExecutablePathWithPlatformFallbacks(
+      configured || "claude",
+      environment,
+      dependencies,
+      platform
+    );
+  if (configured && !isAbsolute(configured))
+    throw new Error("KOED_CLAUDE_CODE_EXECUTABLE must be an absolute path.");
+  const home = environment.HOME ?? environment.USERPROFILE ?? homedir();
+  const path = environment.PATH ?? environment.Path ?? process.env.PATH ?? "";
+  // npm also installs a POSIX shell script named "claude" beside claude.cmd.
+  // Search Windows launchers in PATH order, never the extensionless script.
+  const extensions = (environment.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((extension) => extension.trim().toLowerCase())
+    .filter((extension) =>
+      [".com", ".exe", ".bat", ".cmd", ".ps1"].includes(extension)
+    );
+  const candidates = configured
+    ? [configured]
+    : path
+        .split(";")
+        .filter(isAbsolute)
+        .flatMap((dir) =>
+          extensions.map((extension) => join(dir, "claude" + extension))
+        );
+  if (!configured) {
+    candidates.push(join(home, ".local", "bin", "claude.exe"));
+    if (environment.LOCALAPPDATA)
+      candidates.push(
+        join(environment.LOCALAPPDATA, "Programs", "Claude Code", "claude.exe")
+      );
+  }
+  for (const candidate of candidates) {
+    if (
+      !isAbsolute(candidate) ||
+      !(dependencies.existsSync ?? existsSync)(candidate)
+    )
+      continue;
+    const file = resolveExecutablePath(candidate, { PATH: "" }, dependencies);
+    return resolveClaudeSdkExecutablePath(file, platform);
+  }
+  throw new ExecutableNotFoundError(
+    "Claude Code was not found. Install Claude Code or set KOED_CLAUDE_CODE_EXECUTABLE to its absolute path."
   );
+};
 
 export const MINIMUM_CLAUDE_CODE_VERSION = "2.1.227";
 export const CLAUDE_HOOK_EVENTS = [
@@ -147,12 +219,65 @@ export const resolveClaudeSettingsPath = (
       }/settings.json`
   );
 
+export function claudeWindowsRegistration(
+  koedHome: string,
+  mcpName: string,
+  selection?: {
+    runtime: { mcpCli: string; captureHook: string };
+    capability?: DesktopRuntimeCapability | null;
+  }
+) {
+  if (
+    process.platform !== "win32" ||
+    resolveKoedAppRuntimeExecution() !== "packaged"
+  )
+    return;
+  const config = windowsClientConfig(koedHome, mcpName);
+  // Removal can run with services stopped. Setup and status must also match
+  // the runtime selected by Desktop.
+  if (
+    selection &&
+    (!supportsWindowsClientSetup(selection.capability) ||
+      selection.runtime.mcpCli !== config.mcpCliPath ||
+      selection.runtime.captureHook !== config.captureHookPath)
+  )
+    throw new Error(
+      "Claude Code requires the selected Windows Desktop runtime."
+    );
+  return {
+    mcpCli: config.mcpCliPath,
+    captureHook: config.captureHookPath,
+    command: config.nodeCommand,
+    hook:
+      windowsHookCommand(config.windowsLauncher, koedHome, mcpName) +
+      " --source claude"
+  };
+}
+
+const isHookGroup = (entry: unknown): entry is { hooks: unknown[] } =>
+  typeof entry === "object" &&
+  entry !== null &&
+  "hooks" in entry &&
+  Array.isArray(entry.hooks);
+
+const matchesWindowsHook = (hook: unknown, command: string) =>
+  typeof hook === "object" &&
+  hook !== null &&
+  "type" in hook &&
+  hook.type === "command" &&
+  "command" in hook &&
+  hook.command === command;
+
 export const hasClaudeKoedHook = (
   entries: unknown,
-  captureHookPath: string
+  captureHookPath: string,
+  windowsHook?: string
 ): boolean =>
-  (Array.isArray(entries) ? entries : []).some((entry) =>
-    JSON.stringify(entry).includes(captureHookPath)
+  (Array.isArray(entries) ? entries : []).some((entry: unknown) =>
+    windowsHook
+      ? isHookGroup(entry) &&
+        entry.hooks.some((hook) => matchesWindowsHook(hook, windowsHook))
+      : JSON.stringify(entry).includes(captureHookPath)
   );
 
 const looksLikeKoedClaudeHook = (
@@ -172,11 +297,23 @@ const looksLikeKoedClaudeHook = (
 
 const withoutKoedHook = (
   entries: unknown,
-  captureHookPath: string
-): unknown[] =>
-  (Array.isArray(entries) ? entries : []).filter(
-    (entry) => !looksLikeKoedClaudeHook(entry, captureHookPath)
-  );
+  captureHookPath: string,
+  windowsHook?: string
+): unknown[] => {
+  if (!Array.isArray(entries)) return [];
+  if (!windowsHook)
+    return entries.filter(
+      (entry) => !looksLikeKoedClaudeHook(entry, captureHookPath)
+    );
+  return entries.flatMap((entry: unknown) => {
+    if (!isHookGroup(entry)) return [entry];
+    const hooks = entry.hooks.filter(
+      (hook) => !matchesWindowsHook(hook, windowsHook)
+    );
+    if (hooks.length === entry.hooks.length) return [entry];
+    return hooks.length ? [{ ...entry, hooks }] : [];
+  });
+};
 
 export const claudeAuthenticationState = (
   result: Pick<SpawnSyncReturns<string>, "error" | "status" | "stdout">
@@ -237,9 +374,23 @@ export const claudeProcessEnvironment = (
 export const claudeMcpEntryIsKoedOwned = (
   output: string,
   expectedMcpCli: string,
-  expectedKoedHome: string
-): boolean =>
-  Boolean(parseClaudeOwnedMcpEntry(output, expectedMcpCli, expectedKoedHome));
+  expectedKoedHome: string,
+  windowsCommand?: string
+): boolean => {
+  const entry = parseClaudeOwnedMcpEntry(
+    output,
+    expectedMcpCli,
+    expectedKoedHome
+  );
+  return (
+    !!entry &&
+    (!windowsCommand ||
+      (entry.command === windowsCommand &&
+        entry.environment.some(
+          ([name, value]) => name === "ELECTRON_RUN_AS_NODE" && value === "1"
+        )))
+  );
+};
 
 const claudeMcpAddArgs = (mcpName: string, entry: ClaudeMcpEntry) => [
   "mcp",
@@ -302,7 +453,8 @@ export const removeClaude = (
       backgroundSnapshot
     );
     const childEnvironment = claudeProcessEnvironment(environment);
-    const runtime = resolveKoedAppRuntime(paths, environment);
+    const windows = claudeWindowsRegistration(paths.koedHome, mcpName);
+    const runtime = windows ?? resolveKoedAppRuntime(paths, environment);
     const existingMcp = spawnClaude(
       spawnSync,
       executable,
@@ -321,7 +473,8 @@ export const removeClaude = (
       !claudeMcpEntryIsKoedOwned(
         existingMcp.stdout ?? "",
         runtime.mcpCli,
-        paths.koedHome
+        paths.koedHome,
+        windows?.command
       )
     ) {
       throw new Error(
@@ -361,7 +514,8 @@ export const removeClaude = (
     for (const eventName of CLAUDE_HOOK_EVENTS) {
       const remaining = withoutKoedHook(
         settings.hooks?.[eventName],
-        runtime.captureHook
+        runtime.captureHook,
+        windows?.hook
       );
       if (remaining.length > 0) settings.hooks![eventName] = remaining;
       else delete settings.hooks?.[eventName];
@@ -571,18 +725,24 @@ export const setupClaude = async (
         })()
       : undefined;
     settings.hooks ??= {};
-    const hookCommand = [
-      nodeCommand,
-      runtime.captureHook,
-      "--source",
-      "claude",
-      "--koed-home",
-      paths.koedHome,
-      "--memory-tool",
-      `mcp__${mcpName}__memory_answer`
-    ]
-      .map((value) => JSON.stringify(value))
-      .join(" ");
+    const windows = claudeWindowsRegistration(paths.koedHome, mcpName, {
+      runtime,
+      capability: options.desktopRuntimeCapability
+    });
+    const hookCommand =
+      windows?.hook ??
+      [
+        nodeCommand,
+        runtime.captureHook,
+        "--source",
+        "claude",
+        "--koed-home",
+        paths.koedHome,
+        "--memory-tool",
+        `mcp__${mcpName}__memory_answer`
+      ]
+        .map((value) => JSON.stringify(value))
+        .join(" ");
 
     const existingMcp = spawnClaude(
       spawnSync,
@@ -643,18 +803,16 @@ export const setupClaude = async (
     const add = spawnClaude(
       spawnSync,
       executable,
-      [
-        "mcp",
-        "add",
-        "--scope",
-        "user",
-        mcpName,
-        "--env",
-        `KOED_HOME=${paths.koedHome}`,
-        "--",
-        nodeCommand,
-        runtime.mcpCli
-      ],
+      claudeMcpAddArgs(mcpName, {
+        command: windows?.command ?? nodeCommand,
+        args: [runtime.mcpCli],
+        environment: windows
+          ? [
+              ["KOED_HOME", paths.koedHome],
+              ["ELECTRON_RUN_AS_NODE", "1"]
+            ]
+          : [["KOED_HOME", paths.koedHome]]
+      }),
       {
         encoding: "utf8",
         env: childEnvironment,
@@ -668,7 +826,11 @@ export const setupClaude = async (
     }
     for (const eventName of CLAUDE_HOOK_EVENTS) {
       settings.hooks[eventName] = [
-        ...withoutKoedHook(settings.hooks[eventName], runtime.captureHook),
+        ...withoutKoedHook(
+          settings.hooks[eventName],
+          runtime.captureHook,
+          windows?.hook
+        ),
         {
           ...(eventName === "PreToolUse"
             ? { matcher: `mcp__${mcpName}__memory_answer` }

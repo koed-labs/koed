@@ -16,17 +16,86 @@ import {
 } from "./component-test-fixtures.js";
 import {
   canonicalComponentManifestBytes,
+  validateWindowsComponentPaths,
   verifyComponent,
   verifyComponentManifestPin,
   verifyExtractedComponent,
   verifyExtractedComponentWithTestSeams
 } from "./component-verification.js";
 import type { ComponentManifest } from "./component-contract.js";
-import type { ManifestPinCatalog } from "./component-manifest-catalog.js";
+import {
+  validateManifestCatalog,
+  type ManifestPinCatalog
+} from "./component-manifest-catalog.js";
 import {
   buildComponentManifest,
   canonicalComponentManifestBytes as releaseManifestBytes
 } from "../../../scripts/koed-server-package-lib.mjs";
+
+describe("Windows component paths", () => {
+  it("accepts distinct relative ASCII file paths", () => {
+    expect(() =>
+      validateWindowsComponentPaths([
+        "bin/server.exe",
+        "lib/native-addon.node",
+        "data/COM10.txt",
+        "data/config.json"
+      ])
+    ).not.toThrow();
+  });
+
+  it.each([
+    "",
+    "/absolute",
+    "../escape",
+    "dir/./file",
+    "dir//file",
+    "C:/file",
+    "C:file",
+    "\\\\server\\share\\file",
+    "dir\\file",
+    "file:stream",
+    "dir/CON.txt",
+    "dir/con .txt",
+    "aux",
+    "CONIN$",
+    "conout$.txt",
+    "CLOCK$",
+    "LPT9.log",
+    "com1",
+    "dir/name.",
+    "dir/name ",
+    "dir/bad?.txt",
+    "dir/bad\u0001.txt",
+    "dir/caf\u00e9.txt"
+  ])("rejects unsafe path %j", (path) => {
+    expect(() => validateWindowsComponentPaths([path])).toThrow(/unsafe/);
+  });
+
+  it("rejects case-insensitive duplicates and file-directory conflicts", () => {
+    expect(() => validateWindowsComponentPaths(["Bin/a", "bin/A"])).toThrow(
+      /duplicated/
+    );
+    expect(() => validateWindowsComponentPaths(["Bin", "bin/a"])).toThrow(
+      /also a directory/
+    );
+    expect(() => validateWindowsComponentPaths(["Bin/a", "bin/b"])).toThrow(
+      /directory casing is ambiguous/
+    );
+  });
+
+  it("bounds member path depth, segment size, and list size", () => {
+    expect(() =>
+      validateWindowsComponentPaths([`${"a".repeat(256)}.txt`])
+    ).toThrow(/unsafe/);
+    expect(() =>
+      validateWindowsComponentPaths([Array(129).fill("a").join("/")])
+    ).toThrow(/unsafe/);
+    expect(() =>
+      validateWindowsComponentPaths(Array(100001).fill("a"))
+    ).toThrow(/too large/);
+  });
+});
 
 const fixtures: Awaited<ReturnType<typeof componentFixture>>[] = [];
 const fixture = async () => {
@@ -59,6 +128,63 @@ const testCatalog = (
 });
 
 describe("component manifest pin verification", () => {
+  it("binds the Windows Privacy archive to the Desktop version, target and inventory", async () => {
+    const sample = await fixture();
+    const target = { platform: "windows", architecture: "x64" } as const;
+    const original = fixtureManifest(sample.input.manifestBytes);
+    const manifest = {
+      ...original,
+      component: "privacy" as const,
+      target,
+      archive: {
+        ...original.archive,
+        name: "koed-privacy-0.8.1-windows-x64.tar.gz"
+      }
+    };
+    const manifestBytes = canonicalComponentManifestBytes(manifest);
+    const input = {
+      ...sample.input,
+      manifestBytes,
+      expectedComponent: manifest.component,
+      target,
+      manifestCatalog: validateManifestCatalog({
+        schemaVersion: 1,
+        productVersion: manifest.productVersion,
+        entries: [
+          {
+            component: manifest.component,
+            target,
+            manifestSha256: digest(manifestBytes)
+          }
+        ]
+      })
+    };
+    expect(verifyComponentManifestPin(input)).toEqual(manifest);
+    expect(() =>
+      verifyComponentManifestPin({ ...input, manifestCatalog: null })
+    ).toThrow(/catalog is unavailable/);
+    expect(() =>
+      verifyComponentManifestPin({
+        ...input,
+        manifestBytes: canonicalComponentManifestBytes({
+          ...manifest,
+          archive: { ...manifest.archive, sha256: "1".repeat(64) }
+        })
+      })
+    ).toThrow(/pin mismatch/);
+    expect(() =>
+      verifyComponentManifestPin({
+        ...input,
+        manifestBytes: canonicalComponentManifestBytes({
+          ...manifest,
+          files: [
+            ...manifest.files,
+            { ...manifest.files[0]!, path: "ENTRY.js" }
+          ]
+        })
+      })
+    ).toThrow(/duplicated/);
+  });
   it("rejects variant substitution, renamed variant archives and old pins before executing payloads", async () => {
     const sample = await fixture();
     const original = fixtureManifest(sample.input.manifestBytes);
@@ -770,7 +896,7 @@ describe("component verification", () => {
     const unsupportedBytes = Buffer.from(
       JSON.stringify({
         ...unsupportedManifest,
-        target: { platform: "windows", architecture: "x64" }
+        target: { platform: "windows", architecture: "arm64" }
       }),
       "utf8"
     );

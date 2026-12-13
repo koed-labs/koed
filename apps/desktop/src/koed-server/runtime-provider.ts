@@ -18,7 +18,7 @@ export function selectDesktopRuntimeProvider(options: {
       return "packaged";
     return "release";
   }
-  return options.packagedManifest && options.exists(options.packagedManifest)
-    ? "packaged"
-    : "homebrew";
+  if (options.packagedManifest && options.exists(options.packagedManifest))
+    return "packaged";
+  return options.platform === "win32" ? "release" : "homebrew";
 }

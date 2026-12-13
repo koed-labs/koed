@@ -134,7 +134,7 @@ export function AntigravityProfileDialog({
           </DialogTitle>
           <DialogDescription>
             {command
-              ? "Run the command in your terminal. Paste the sign-in code from the browser into the terminal. Then select Check Antigravity."
+              ? `Run the command in ${navigator.platform.startsWith("Win") ? "PowerShell" : "your terminal"}. Paste the sign-in code from the browser into the terminal. Then select Check Antigravity.`
               : finishSelection
                 ? "Koed uses a separate Antigravity profile for memory tasks. You can sign in with the same Google account."
                 : "Koed uses a separate profile for memory tasks. You can sign in with the same Google account now or later in Settings. Your current Memory Model stays the same."}

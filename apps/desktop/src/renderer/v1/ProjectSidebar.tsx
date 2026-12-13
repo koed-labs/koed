@@ -623,7 +623,7 @@ export function ProjectSidebar({
               <X />
             </button>
           ) : (
-            <kbd>⌘ K</kbd>
+            <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
           )}
         </div>
       </SidebarHeader>

@@ -13,13 +13,15 @@ import {
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import process from "node:process";
 import type { RuntimeOwner } from "./component-contract.js";
+import { installedWindowsReader } from "./windows-desktop-reader-internal.js";
+import { verifyWindowsComponentTree } from "./windows-component-tree-internal.js";
 
 export interface DesktopRuntimeManifest {
   readonly schemaVersion: 1;
   readonly productVersion: string;
   readonly component: "base";
   readonly target: {
-    platform: "macos" | "linux";
+    platform: "macos" | "linux" | "windows";
     architecture: "arm64" | "x64";
   };
   readonly files: readonly {
@@ -62,7 +64,9 @@ function validateDesktopRuntimeManifest(
     !target ||
     typeof target !== "object" ||
     Array.isArray(target) ||
-    (target.platform !== "macos" && target.platform !== "linux") ||
+    (process.platform === "win32"
+      ? target.platform !== "windows" || target.architecture !== "x64"
+      : target.platform !== "macos" && target.platform !== "linux") ||
     (target.architecture !== "arm64" && target.architecture !== "x64") ||
     !Array.isArray(record.files)
   )
@@ -154,18 +158,7 @@ export function resolveDesktopInstallationResources(
   return resources;
 }
 
-export function verifyDesktopRuntimeBundle(
-  resourcesPath: string,
-  environment: NodeJS.ProcessEnv = process.env
-): DesktopRuntimeCapability {
-  const actualResources = realpathSync.native(resolve(resourcesPath));
-  const runtimeRoot = resolve(actualResources, "koed-runtime");
-  const manifestPath = resolve(runtimeRoot, "desktop-bundle-manifest.json");
-  const manifestBytes = regularFile(manifestPath);
-  const manifest: unknown = JSON.parse(manifestBytes.toString("utf8"));
-  validateDesktopRuntimeManifest(manifest);
-  const record = manifest;
-
+function verifyPosixFiles(runtimeRoot: string, record: DesktopRuntimeManifest) {
   const seen = new Set<string>();
   for (const entry of record.files) {
     const path = entry.path;
@@ -222,6 +215,61 @@ export function verifyDesktopRuntimeBundle(
   ) {
     throw new Error("Desktop runtime bundle contains an unlisted file");
   }
+}
+
+const manifestName = "desktop-bundle-manifest.json";
+export function verifyDesktopRuntimeBundle(
+  resourcesPath: string,
+  environment: NodeJS.ProcessEnv = process.env
+): DesktopRuntimeCapability {
+  const actualResources = realpathSync.native(resolve(resourcesPath));
+  const runtimeRoot = resolve(actualResources, "koed-runtime");
+  const windows =
+    process.platform === "win32"
+      ? installedWindowsReader(actualResources)
+      : undefined;
+  let manifestBytes: Buffer;
+  if (windows) {
+    const { binding, manifestSha256 } = windows;
+    const root = binding.openRoot(runtimeRoot);
+    try {
+      manifestBytes = binding.readChild(root, manifestName, 64 * 1024 * 1024);
+    } finally {
+      binding.close(root);
+    }
+    if (hash(manifestBytes) !== manifestSha256)
+      throw new Error("Windows Desktop manifest digest mismatch.");
+  } else {
+    manifestBytes = regularFile(resolve(runtimeRoot, manifestName));
+  }
+  const record: unknown = JSON.parse(manifestBytes.toString("utf8"));
+  validateDesktopRuntimeManifest(record);
+  if (windows) {
+    if (
+      record.productVersion !== windows.version ||
+      record.files.length === 0 ||
+      record.files.some(
+        ({ kind, path }) =>
+          kind !== "file" || /^privacy-service(\/|$)/i.test(path)
+      )
+    )
+      throw new Error("Invalid Windows Desktop bundle contents.");
+    // Recheck the manifest alongside the payload when the walk reopens the root.
+    verifyWindowsComponentTree({
+      binding: windows.binding,
+      root: runtimeRoot,
+      manifest: {
+        target: record.target,
+        requiredFiles: [],
+        files: [
+          ...record.files,
+          { path: manifestName, sha256: windows.manifestSha256 }
+        ]
+      }
+    });
+  } else {
+    verifyPosixFiles(runtimeRoot, record);
+  }
   const verifiedManifest = Object.freeze({
     ...record,
     target: Object.freeze({ ...record.target }),
@@ -231,10 +279,9 @@ export function verifyDesktopRuntimeBundle(
   });
   const capability = Object.freeze({
     resourcesPath: actualResources,
-    installationPath: resolveDesktopInstallationPath(
-      actualResources,
-      environment
-    ),
+    installationPath: windows
+      ? actualResources
+      : resolveDesktopInstallationPath(actualResources, environment),
     productVersion: record.productVersion,
     bundleDigest: hash(canonicalJson(record)),
     manifest: verifiedManifest,

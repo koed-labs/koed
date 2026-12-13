@@ -31,11 +31,12 @@ export const inventoryDesktopPayload = (root, privacyPackages = []) => {
         if (entry.name === "package.json") addPackage(name, bytes);
         if (entry.name.endsWith(".asar")) {
           for (const member of listPackage(path)) {
-            const memberName = member.replace(/^\//, "");
-            const memberStat = statFile(path, memberName);
+            const lookup = member.replace(/^[/\\]/, "");
+            const memberName = normalize(lookup);
+            const memberStat = statFile(path, lookup);
             if (typeof memberStat.size !== "number") continue;
             const memberPath = `${name}/${memberName}`;
-            const content = extractFile(path, memberName);
+            const content = extractFile(path, lookup);
             files.push({
               path: memberPath,
               bytes: memberStat.size,

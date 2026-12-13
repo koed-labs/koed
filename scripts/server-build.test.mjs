@@ -77,6 +77,47 @@ const snapshot = (server) => {
   );
 };
 
+test("a different configured output directory is rejected without replacing the existing build", () => {
+  const { server } = fixture();
+  const previous = snapshot(server);
+  const configPath = resolve(server, "tsconfig.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  config.compilerOptions.outDir = "other";
+  writeFileSync(configPath, JSON.stringify(config));
+  assert.throws(
+    () => buildKoedServer(server),
+    /requires its configured dist directory/
+  );
+  assert.deepEqual(snapshot(server), previous);
+  assert.match(help(server), /Usage: koed old/);
+});
+
+test("the staged CLI resolves dependencies from the Server package", () => {
+  const { server } = fixture();
+  write(
+    server,
+    "node_modules/build-fixture/package.json",
+    JSON.stringify({ type: "module", main: "index.js", types: "index.d.ts" })
+  );
+  write(
+    server,
+    "node_modules/build-fixture/index.js",
+    'export const help = "Usage: koed dependency";\n'
+  );
+  write(
+    server,
+    "node_modules/build-fixture/index.d.ts",
+    "export declare const help: string;\n"
+  );
+  write(
+    server,
+    "src/cli.ts",
+    'import { help } from "build-fixture"; console.log(help);\n'
+  );
+  buildKoedServer(server);
+  assert.match(help(server), /Usage: koed dependency/);
+});
+
 test("a failed compile retains the previous executable, deleted-source dependencies, and build state", () => {
   const { server } = fixture();
   const previous = snapshot(server);
@@ -111,7 +152,7 @@ test("a compiled CLI with a missing runtime import never replaces the working ex
 });
 
 test("a successful build publishes the new CLI and prunes obsolete outputs with valid declaration maps", () => {
-  const { root, server } = fixture();
+  const { server } = fixture();
   rmSync(resolve(server, "src/legacy.ts"));
   write(
     server,
@@ -139,7 +180,10 @@ test("a successful build publishes the new CLI and prunes obsolete outputs with 
     resolve(server, "dist/nested", map.sources[0]),
     resolve(server, "src/nested/help.ts")
   );
-  assert.deepEqual(readdirSync(resolve(root, "scratch")), []);
+  assert.equal(
+    readdirSync(server).some((name) => name.startsWith(".server-build-")),
+    false
+  );
 });
 
 test("killing the compiler during emission preserves every live CLI output", () => {
@@ -167,7 +211,13 @@ test("killing the compiler during emission preserves every live CLI output", () 
     ],
     { encoding: "utf8" }
   );
-  assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr);
+  if (process.platform === "win32") {
+    assert.equal(interrupted.error, undefined);
+    assert.notEqual(interrupted.status, null, interrupted.stderr);
+    assert.notEqual(interrupted.status, 0, interrupted.stderr);
+  } else {
+    assert.equal(interrupted.signal, "SIGKILL", interrupted.stderr);
+  }
   assert.deepEqual(snapshot(server), previous);
   assert.match(help(server), /Usage: koed old/);
 });

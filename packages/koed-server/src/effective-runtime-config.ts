@@ -13,11 +13,22 @@ export interface EffectiveRuntimeConfig {
   explicitWorkQueueBackend?: string | null;
 }
 
-export function resolveEffectiveRuntimeConfig(
+// Resolve both spellings within each layer before combining the layers.
+export const configuredPostgresPassword = (
+  environment: NodeJS.ProcessEnv,
+  file: NodeJS.ProcessEnv
+): string | undefined =>
+  environment.POSTGRES_PASSWORD?.trim() ||
+  environment.KOED_BUNDLED_POSTGRES_PASSWORD?.trim() ||
+  file.POSTGRES_PASSWORD?.trim() ||
+  file.KOED_BUNDLED_POSTGRES_PASSWORD?.trim() ||
+  undefined;
+
+export function loadRuntimeEnvFile(
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv,
   execution: "source" | "packaged"
-): EffectiveRuntimeConfig {
+) {
   const selectedPath = environment.KOED_ENV_PATH?.trim();
   const explicitEnvPath = selectedPath ? resolve(selectedPath) : undefined;
   const envPath =
@@ -36,7 +47,20 @@ export function resolveEffectiveRuntimeConfig(
       });
     }
   }
-  const effectiveEnvironment = {
+  return { fileEnvironment, explicitEnvPath };
+}
+
+export function resolveEffectiveRuntimeConfig(
+  paths: KoedServerPaths,
+  environment: NodeJS.ProcessEnv,
+  execution: "source" | "packaged"
+): EffectiveRuntimeConfig {
+  const { fileEnvironment, explicitEnvPath } = loadRuntimeEnvFile(
+    paths,
+    environment,
+    execution
+  );
+  const effectiveEnvironment: NodeJS.ProcessEnv = {
     ...fileEnvironment,
     ...environment,
     ...(explicitEnvPath ? { KOED_ENV_PATH: explicitEnvPath } : {})
@@ -44,6 +68,10 @@ export function resolveEffectiveRuntimeConfig(
   const config = resolveKoedServerConfig(paths, effectiveEnvironment, {
     strict: execution === "packaged" || Boolean(explicitEnvPath)
   });
+  if (config.dependencyMode === "bundled-local") {
+    const password = configuredPostgresPassword(environment, fileEnvironment);
+    if (password) effectiveEnvironment.POSTGRES_PASSWORD = password;
+  }
   return {
     config,
     environment: effectiveEnvironment,

@@ -71,6 +71,9 @@ const secretEntry = (
     return [envName, randomBytes(size).toString(encoding)];
   }
   const value = managedSecrets[name];
+  // Startup has already resolved any externally supplied settings. Only
+  // populate the checkout from values actually owned by the local store.
+  if (value === undefined) return [envName, undefined];
   if (
     typeof value !== "string" ||
     !value ||
@@ -117,10 +120,12 @@ const postgresPassword = configuredOrExampleValue(
 );
 generatedValues.set(
   "DATABASE_URL",
-  `postgres://${encodeURIComponent(configuredOrExampleValue("POSTGRES_USER", "koed"))}` +
-    `:${encodeURIComponent(postgresPassword)}` +
-    `@localhost:${configuredOrExampleValue("POSTGRES_HOST_PORT", "15432")}` +
-    `/${encodeURIComponent(configuredOrExampleValue("POSTGRES_DB", "koed"))}`
+  postgresPassword
+    ? `postgres://${encodeURIComponent(configuredOrExampleValue("POSTGRES_USER", "koed"))}` +
+        `:${encodeURIComponent(postgresPassword)}` +
+        `@localhost:${configuredOrExampleValue("POSTGRES_HOST_PORT", "15432")}` +
+        `/${encodeURIComponent(configuredOrExampleValue("POSTGRES_DB", "koed"))}`
+    : undefined
 );
 
 const rendered = renderSetupEnv({ example, existing, generatedValues });

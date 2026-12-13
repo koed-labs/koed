@@ -89,6 +89,15 @@ describe("onboarding Kin lifecycle", () => {
     expect(engine.lose).toHaveBeenCalledOnce();
     expect(host.querySelector("canvas")).toBeNull();
   });
+  it("cycles idle expressions at the same pace on slow and fast displays", async () => {
+    const { paint } = await render();
+    const expression = () =>
+      engine.render.mock.calls.at(-1)![0].objects[0].member.expressionFrom;
+    await paint(100);
+    expect(expression()).toBe("happy");
+    for (let time = 300; time <= 4100; time += 200) await paint(time);
+    expect(expression()).toBe("joy");
+  });
   it("stops painting in the background and cannot restart after context loss", async () => {
     const { paint, frames } = await render();
     await paint(100);

@@ -302,7 +302,9 @@ proof material.
 Raw host proof is stored outside `KOED_HOME` by the platform proof-store
 implementation: `~/Library/Application Support/Koed/device-proof` on macOS,
 `$XDG_STATE_HOME/koed/device-proof` (or `~/.local/state/koed/device-proof`) on
-Linux/WSL, and `%LOCALAPPDATA%/Koed/device-proof` on Windows. Set
+Linux/WSL, and the separate, registered Desktop profile on native Windows.
+Unregistered Windows processes use `%LOCALAPPDATA%/Koed/device-proof`
+with limited protection. Set
 `KOED_DEVICE_PROOF_DIR` only to select another user-private directory outside
 `KOED_HOME`, such as isolated test state. This file-backed store is not an OS
 keychain and is distinct from API Tokens, upstream credentials, Local-Edge
@@ -319,10 +321,12 @@ enrollment, sync, Team, and remote local-edge work fail closed. Copying to a
 new path on same host also fails because proof binds keyed canonical
 `KOED_HOME`; proof, paths, and fingerprints never appear in status.
 
-Windows path selection uses user-local application state, but Node cannot verify
-all ACL inheritance and ownership guarantees with this implementation. Windows
-therefore reports `platformProtection: "limited"` and fails remote operations
-closed. Operators should enforce user-only ACLs and avoid shared profiles.
+Windows Desktop protects the separate device proof with current-user DPAPI.
+The supervisor, API and Worker independently reopen the registered home.
+Remote operations require the verified profile and the normal device, deployment
+and canonical home checks. A custom proof directory, unregistered home or
+injected store does not confer verified Windows protection. Do not copy an
+existing identity to a different profile; follow the normal repair procedure.
 
 No local proof can distinguish a perfect full-machine clone or restored image at
 the same canonical path. Remote service collision detection and explicit
@@ -362,13 +366,14 @@ PDS uses one Koed-owned application-managed secret store for standalone
 - `pds-secrets.json` stores AES-256-GCM envelopes keyed by opaque references.
 - `pds-secret-store.key` stores the local application-store key.
 
-Koed creates the directory with mode `0700` and files with mode `0600`. Writes
+On POSIX, Koed creates the directory with mode `0700` and files with mode `0600`. Writes
 use bounded values, owner-only temporary files, fsync, atomic rename, and an
 inter-process lock. Symlinks, unsafe permissions, malformed state, missing
 keys, and oversized values fail closed. The store provides same-user/root
-filesystem trust; it does not claim protection from that account. Native Windows
-ACL validation is not part of this build; use WSL for Windows-hosted local
-runtime work.
+filesystem trust; it does not claim protection from that account. The
+[Windows Desktop build](windows-native-development.md) uses the same encrypted
+store with native file operations in a verified, registered home. This does
+not by itself establish device identity or authorize remote operations.
 
 Desktop and headless `koed-server` use this same store. Desktop does not use
 Electron `safeStorage`, Keychain, Credential Manager, Secret Service/KWallet,
@@ -653,7 +658,7 @@ Packaged Desktop, headless local-personal startup, and repair commands all read 
 
 - macOS: packaged Desktop and bundled-local provisioning path.
 - Linux and WSL: headless development, smoke, and the same CLI contracts when bundled-local runtime assets are available. Packaged Linux native assets require glibc 2.35+ on Ubuntu 22.04/Debian 12 or newer. Keep `KOED_HOME` and checkout paths on Linux filesystem paths inside WSL, not `/mnt/<drive>`.
-- Native Windows packaged app support: not shipped in this build; use WSL for local development. Windows host browsers can reach Koed through WSL localhost forwarding when available, or by browsing the WSL IP directly as a fallback.
+- Native Windows x64: the [unsigned development build](windows-native-development.md) runs without WSL. It is not a published release. Windows host browsers can still reach a separate WSL installation through localhost forwarding or the WSL IP.
 
 ## Required Deployment Values
 
@@ -1057,6 +1062,8 @@ policy, or full URLs containing customer content.
 - `KOED_BUNDLED_EMBEDDING_MODE`: deprecated. Bundled-local Embedding Service is native-only; `compose` is ignored and missing native assets report setup guidance.
 - `KOED_EMBEDDING_LLAMA_SERVER_BIN`: llama-server executable for the native bundled-local Embedding Service. Defaults to `KOED_HOME/runtime/llama.cpp/llama-server`, then packaged Desktop resources when running packaged Desktop, with source-checkout `vendor/llama.cpp/llama-server` only as a development fallback; the Docker default `EMBEDDING_LLAMA_SERVER_BINARY=/opt/llama.cpp/llama-server` is ignored for native auto-detection unless overridden with this setting.
 - `KOED_EMBEDDING_ACCELERATION`: embedding acceleration policy: `auto`, `cpu`, `metal`, or `cuda`. Native bundled-local runs default to `auto`; CPU Docker Compose defaults to `cpu`. `auto` prefers Metal on Apple Silicon and CUDA on Linux/WSL when the selected llama-server reports a compatible device, then falls back visibly to CPU. Explicit GPU policies fail instead of falling back.
+- `KOED_EMBEDDING_WINDOWS_CUDA_BIN`: Windows x64 Operator override. Use the absolute local path of a trusted CUDA `llama-server.exe` with its matching libraries, separate from the regular CPU engine. This takes precedence over the optional Desktop CUDA package. With `auto`, if discovery or CUDA startup fails the service uses the regular CPU binary. With `cpu`, the service does not probe CUDA. An explicit `cuda` request never falls back. Without an override or an installed CUDA package Windows automatic mode uses CPU.
+  Without an override, Desktop can still report compatible hardware. It checks visible NVIDIA devices, driver library presence and a conservative driver baseline of 551.78 for [CUDA 12.4 Update 1](https://docs.nvidia.com/cuda/archive/12.4.1/cuda-toolkit-release-notes/index.html). This does not verify that the embedding engine ran on the GPU.
 - `KOED_HARDWARE_ACCELERATION`: persisted local inference preference used by Koed Desktop. `auto` enables compatible local acceleration and `cpu` disables it. Service-specific `KOED_EMBEDDING_ACCELERATION` or `PRIVACY_RUNTIME_PROVIDER` environment values remain Operator overrides and make the Desktop control read-only.
   Desktop saves its preference in the local server configuration; an environment
   value remains authoritative. Generated root environment files leave these
@@ -1308,7 +1315,7 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_EXPOSE_DIAGNOSTIC_MEMORY_TOOLS`: when `true`, exposes diagnostic MCP tools such as `memory_access_check`. Default `false`; use the MCP `doctor` CLI command for normal setup checks.
 - `MEMORY_EXPOSE_LOW_LEVEL_MEMORY_TOOLS`: when `true`, exposes low-level diagnostic MCP retrieval tools such as `memory_search` and `memory_expand`. Default `false`; normal recall should use `memory_answer`.
 - `MEMORY_CODEX_APP_SERVER_BINARY`: explicit Codex executable override for nonstandard installations. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
-- `KOED_CLAUDE_CODE_EXECUTABLE`: optional absolute path to a separately installed Claude Code executable. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed validates the local installation; it never accepts an Anthropic API key or bundles Claude Code.
+- `KOED_CLAUDE_CODE_EXECUTABLE`: optional absolute path to a separately installed Claude Code executable. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. On Windows, setup and the runtime search Windows launchers in `PATHEXT` order, then check `~/.local/bin` and `%LOCALAPPDATA%/Programs/Claude Code`. For npm launchers, Koed uses the package's native executable or Node entry point instead of running a shell script. Koed validates the local installation; it never accepts an Anthropic API key or bundles Claude Code.
 - `KOED_PI_EXECUTABLE`: optional absolute path to separately installed Pi `0.84.2+`. When unset or blank, Pi setup searches `PATH` and the [default macOS Pi search directories](pi-integration.md#requirements), including `~/.pi/agent/bin`. Koed canonicalizes and validates the installation, resolves Windows npm shims to a verified Node entry point, and reuses Pi-managed authentication; it never accepts Pi provider credentials or bundles Pi.
 - `KOED_ANTIGRAVITY_EXECUTABLE`: optional absolute path to separately installed Antigravity CLI `1.5.21+`. Otherwise Koed searches the absolute entries in `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The integration runs natively on Linux/WSL or macOS and uses sign-in through the CLI. See [Antigravity CLI integration](antigravity-cli-integration.md).
 - `KOED_ANTIGRAVITY_APP_EXECUTABLE`: optional absolute path to the separately installed Antigravity App executable. Use this for custom locations such as a Linux tarball extracted outside the searched directories. The same Antigravity connection covers the App and CLI on the same system and profile. See [Antigravity App integration](antigravity-app-integration.md).

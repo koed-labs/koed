@@ -144,7 +144,6 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  statSync,
   renameSync,
   rmSync,
   writeFileSync
@@ -204,6 +203,7 @@ import {
 } from "../ipc/protected-json-fd.js";
 import { readLocalAiClientReadModel } from "./local-ai-client-read-model.js";
 import { refreshLocalAiRuntime } from "./local-ai-client-refresh.js";
+import { readLocalRuntimeRegistration } from "./local-runtime-registration.js";
 import {
   PERSONAL_DEVICE_PAIRING_PROGRESS_VERSION,
   type PersonalDevicePairingProgress
@@ -1706,38 +1706,15 @@ export const createKoedServerManager = ({
     caller: { cwd: string }
   ): Promise<Record<string, unknown>> => {
     const koedHome = resolveKoedHome(environment);
-    const registrationPath = resolve(koedHome, "run", "local-ai-runtime.json");
-    const stats = statSync(registrationPath);
-    if (
-      !stats.isFile() ||
-      (process.platform !== "win32" && (stats.mode & 0o077) !== 0) ||
-      (typeof process.getuid === "function" && stats.uid !== process.getuid())
-    ) {
-      throw new PersonalMemoryBoundaryError("not_ready", true);
-    }
-    const registration = JSON.parse(readFileSync(registrationPath, "utf8")) as {
-      authorization?: unknown;
-      protocolVersion?: unknown;
-      url?: unknown;
-    };
-    if (
-      registration.protocolVersion !== 1 ||
-      typeof registration.authorization !== "string" ||
-      !/^Bearer [A-Za-z0-9_-]{32,}$/u.test(registration.authorization) ||
-      typeof registration.url !== "string"
-    ) {
-      throw new PersonalMemoryBoundaryError("not_ready", true);
-    }
-    const runtimeUrl = new URL(registration.url);
-    if (
-      runtimeUrl.protocol !== "http:" ||
-      !isLoopbackHostname(runtimeUrl.hostname)
-    ) {
+    let registration;
+    try {
+      registration = readLocalRuntimeRegistration(koedHome);
+    } catch {
       throw new PersonalMemoryBoundaryError("not_ready", true);
     }
     const remote = await fetchBoundedJsonObject(
       personalMemoryFetch,
-      new URL("/v1/desktop/ask", runtimeUrl),
+      new URL("/v1/desktop/ask", registration.url),
       {
         method: "POST",
         redirect: "error",
@@ -5807,6 +5784,10 @@ export const createKoedServerManager = ({
             ? error.message
             : "Koed local services could not be resumed."
       };
+    } finally {
+      // A probe started during resume can still report "starting" for the
+      // same supervisor. Let the next setup check request fresh health.
+      pendingStatus = null;
     }
   };
 
@@ -6324,6 +6305,8 @@ export const createKoedServerManager = ({
     return Boolean(
       effectiveEnvironment.KOED_HARDWARE_ACCELERATION?.trim() ||
       effectiveEnvironment.KOED_EMBEDDING_ACCELERATION?.trim() ||
+      (process.platform === "win32" &&
+        effectiveEnvironment.KOED_EMBEDDING_WINDOWS_CUDA_BIN?.trim()) ||
       effectiveEnvironment.PRIVACY_RUNTIME_PROVIDER?.trim()
     );
   };

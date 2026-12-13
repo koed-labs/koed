@@ -1,6 +1,6 @@
 import { extractFile, uncache } from "@electron/asar";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { verifyPackagedControlPlaneCatalog } from "../../../scripts/verify-packaged-control-plane-catalog.mjs";
@@ -10,27 +10,30 @@ import { assertPackagedCatalogConsumer } from "../../../scripts/static-catalog-b
 export const verifyPackagedAsarCatalog = ({
   asarPath,
   catalogPath,
-  version
+  version,
+  unsignedWindowsDesktop
 }) => {
   const scratch = resolve(import.meta.dirname, "../../../scratch");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(resolve(scratch, "desktop-catalog-inspection-"));
   try {
     uncache(asarPath);
-    const prefix = "node_modules/@koed-labs/server/dist/";
-    const store = extractFile(asarPath, `${prefix}component-store.js`).toString(
-      "utf8"
-    );
+    const prefix = "node_modules/@koed-labs/server/dist";
+    const store = extractFile(
+      asarPath,
+      join(prefix, "component-store.js")
+    ).toString("utf8");
     assertPackagedCatalogConsumer(store);
     writeFileSync(
       resolve(root, "component-manifest-catalog-data.js"),
-      extractFile(asarPath, `${prefix}component-manifest-catalog-data.js`)
+      extractFile(asarPath, join(prefix, "component-manifest-catalog-data.js"))
     );
     writeFileSync(resolve(root, "package.json"), '{"type":"module"}\n');
     return verifyPackagedControlPlaneCatalog({
       modulePath: resolve(root, "component-manifest-catalog-data.js"),
       catalogPath,
-      version
+      version,
+      unsignedWindowsDesktop
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

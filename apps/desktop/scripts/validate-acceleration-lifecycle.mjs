@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { app, BrowserWindow, ipcMain } from "electron";
 import { build } from "esbuild";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { validationProfile } from "./validation-profile.mjs";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { join } from "node:path";
 import console from "node:console";
@@ -13,9 +14,7 @@ async function run() {
   const scratch = fileURLToPath(
     new URL("../../../scratch/acceleration-lifecycle/", import.meta.url)
   );
-  await mkdir(scratch, { recursive: true });
-  const profile = await mkdtemp(join(scratch, "profile-"));
-  app.setPath("userData", profile);
+  const profile = validationProfile(scratch);
   const bundle = join(profile, "controller.mjs");
   await build({
     stdin: {

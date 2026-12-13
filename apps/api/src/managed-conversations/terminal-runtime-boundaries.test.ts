@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MemorySourceRepository } from "@koed-labs/db";
 import {
@@ -12,6 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const pty = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock("node-pty", () => pty);
+vi.mock(import("node:os"), async (importOriginal) => {
+  const os = await importOriginal();
+  return { ...os, platform: vi.fn(os.platform) };
+});
 import { createManagedTerminalRuntime } from "./terminal-runtime.js";
 
 const fixtures: Array<{
@@ -25,6 +29,8 @@ afterEach(async () => {
     await rm(fixture.root, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.mocked(platform).mockReset();
   pty.spawn.mockReset();
 });
 
@@ -170,10 +176,48 @@ const fixture = async () => {
       columns: 120,
       rows: 40
     });
-  return { runtime, add, create, children };
+  return { root, runtime, add, create, children };
 };
 
 describe("terminal lifecycle and output boundaries", () => {
+  it.each([
+    { shell: "cmd.exe", args: [] },
+    { shell: "PowerShell.EXE", args: ["-NoLogo"] },
+    { shell: "pwsh.exe", args: ["-NoLogo"] }
+  ])(
+    "starts $shell with a filtered Windows environment",
+    async ({ shell, args }) => {
+      const f = await fixture();
+      const executable = join(f.root, shell);
+      await writeFile(executable, "");
+      vi.mocked(platform).mockReturnValue("win32");
+      const windowsEnv = {
+        ComSpec: executable,
+        SystemRoot: "D:\\Windows",
+        WINDIR: "D:\\Windows",
+        PATHEXT: ".EXE;.CMD",
+        USERPROFILE: "D:\\Users\\test",
+        APPDATA: "D:\\Users\\test\\AppData\\Roaming",
+        LOCALAPPDATA: "D:\\Users\\test\\AppData\\Local"
+      };
+      for (const [key, value] of Object.entries(windowsEnv)) {
+        vi.stubEnv(key, value);
+      }
+      vi.stubEnv("KOED_TERMINAL_TEST_SECRET", "must-not-leak");
+      await f.create(f.add());
+      expect(pty.spawn).toHaveBeenCalledWith(
+        executable,
+        args,
+        expect.objectContaining({
+          env: expect.objectContaining({ ...windowsEnv, SHELL: executable })
+        })
+      );
+      expect(pty.spawn.mock.calls[0]![2].env).not.toHaveProperty(
+        "KOED_TERMINAL_TEST_SECRET"
+      );
+    }
+  );
+
   it("shares one fully activated PTY across concurrent idempotent creates", async () => {
     const f = await fixture();
     const input = f.add();

@@ -181,8 +181,12 @@ export class InstallSetupStore {
       });
     }
   }
+  get privacyFromFiles() {
+    return this.state.privacyStatus?.runtimeSource === "files";
+  }
   installPrivacy = async () => {
     if (this.state.privacy.running) return;
+    const fromFiles = this.privacyFromFiles;
     ++this.revision.privacy;
     this.cancelRequested = false;
     this.job("privacy", {
@@ -191,11 +195,20 @@ export class InstallSetupStore {
       percent: null,
       running: true,
       checking: false,
-      message: undefined,
+      message: fromFiles
+        ? "Choose the Privacy archive and matching manifest."
+        : undefined,
       heading: undefined
     });
     try {
-      const status = await this.api.installPrivacy(true);
+      const source = fromFiles ? await this.api.selectOffline() : null;
+      if (fromFiles && (!source || this.cancelRequested)) {
+        this.job("privacy", { stage: "idle", message: undefined });
+        return;
+      }
+      const status = source
+        ? await this.api.installPrivacy(true, source)
+        : await this.api.installPrivacy(true);
       this.update({ privacyStatus: status });
       this.job("privacy", {
         stage:
@@ -300,8 +313,7 @@ export class InstallSetupStore {
         );
       this.job("cli", { step: 1 });
       await this.api.updatePath("add", true);
-      // Report ready only when inspection confirms every shell startup file
-      // that a new terminal reads now carries the PATH entry.
+      // Inspect the persisted setting, not just the completed write.
       const verified = await this.api.launcher("inspect");
       this.update({ launcher: verified });
       if (
@@ -313,7 +325,9 @@ export class InstallSetupStore {
         throw new Error("Launcher verification failed after PATH setup.");
       if (!verified.pathConfigured && !verified.pathVisible)
         throw new Error(
-          "PATH setup did not reach every shell startup file. Retry, or add the launcher directory to PATH manually."
+          verified.windowsPath
+            ? "The Windows user PATH did not include the Koed command after setup. Retry."
+            : "PATH setup did not reach every shell startup file. Retry, or add the launcher directory to PATH manually."
         );
       this.job("cli", { stage: "ready" });
     } catch (cause) {
@@ -323,7 +337,7 @@ export class InstallSetupStore {
         heading: partial
           ? "Couldn’t update PATH"
           : "Couldn’t install command line",
-        message: `${partial ? "The launcher was installed, but PATH setup failed. " : ""}${errorMessage(cause)}`
+        message: `${partial && !this.state.launcher?.windowsPath ? "The launcher was installed, but PATH setup failed. " : ""}${errorMessage(cause)}`
       });
     } finally {
       this.job("cli", { running: false });
@@ -354,6 +368,8 @@ export class InstallSetupStore {
   };
   removeCli = async () => {
     if (this.state.cli.running) return;
+    const windowsPath = this.state.launcher?.windowsPath;
+    if (windowsPath === "external") return;
     ++this.revision.cli;
     this.job("cli", {
       stage: "progress",
@@ -361,15 +377,19 @@ export class InstallSetupStore {
       running: true,
       checking: false,
       removing: true,
-      heading: "Removing command line",
-      message: "Removing the Koed-managed PATH entry and launcher."
+      heading: windowsPath ? "Removing from PATH" : "Removing command line",
+      message: windowsPath
+        ? "Removing the Koed entry from your Windows user PATH."
+        : "Removing the Koed-managed PATH entry and launcher."
     });
     try {
       await this.api.updatePath("remove", true);
       const launcher = await this.api.launcher("remove");
       this.update({ launcher });
+      if (launcher.windowsPath === "managed")
+        throw new Error("The Koed entry is still on your Windows user PATH.");
       this.job("cli", {
-        stage: "idle",
+        stage: launcher.windowsPath === "external" ? "ready" : "idle",
         removing: false,
         step: 0,
         heading: undefined,
