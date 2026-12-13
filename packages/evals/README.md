@@ -9,6 +9,13 @@ receipt, collection before dependent decisions, and excessive pending polling.
 `eval:async-recall:live` runs native Codex against the production MCP factory and
 a synthetic delayed runtime; reports explicitly retain that limited provenance.
 
+## Recommendations
+
+The [recommendations evaluation](src/recommendations/README.md) compares exact
+prompts, semantic prompts, LCM Leaves and their combined ranking on a built-in
+synthetic fixture. Run `pnpm --filter @koed-labs/evals run eval:recommendations`
+to print the report.
+
 ## Retrieval Arena
 
 The Retrieval Arena compares evidence retrieval and answer quality without changing production retrieval. It keeps three leaderboards separate:
