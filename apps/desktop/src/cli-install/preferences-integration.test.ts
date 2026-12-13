@@ -172,10 +172,12 @@ describe("Preferences launcher through IPC", () => {
     expect(readFileSync(login, "utf8")).toContain(
       `# existing login file\n# >>> koed managed PATH >>>`
     );
+    // Source only the fixture's startup file; Ubuntu also reads a system rc
+    // with --rcfile, and its banner is not part of the launcher output.
     const run = (path = "/usr/bin:/bin") =>
       execFileSync(
         "/bin/bash",
-        ["--noprofile", "--rcfile", rc, "-ic", "koed status"],
+        ["--noprofile", "--norc", "-ic", '. "$1" && koed status', "bash", rc],
         {
           env: { HOME: f.root, PATH: path },
           encoding: "utf8",
