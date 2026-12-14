@@ -22,7 +22,11 @@ export interface MacUpdateTransport {
     onPercent: (percent: number) => void,
     signal: AbortSignal
   ): Promise<void>;
-  install(asset: MacUpdateAsset, signal: AbortSignal): Promise<void>;
+  install(
+    asset: MacUpdateAsset,
+    signal: AbortSignal,
+    onArmed?: () => void
+  ): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -334,7 +338,11 @@ export function createMacUpdateTransport(options: Options): MacUpdateTransport {
     }
   }
 
-  async function install(input: MacUpdateAsset, caller: AbortSignal) {
+  async function install(
+    input: MacUpdateAsset,
+    caller: AbortSignal,
+    onArmed?: () => void
+  ) {
     const asset = pinAsset(input);
     const signal = AbortSignal.any([caller, lifetime.signal]);
     signal.throwIfAborted();
@@ -433,8 +441,10 @@ export function createMacUpdateTransport(options: Options): MacUpdateTransport {
             serverType: "json"
           });
           if (!failed) {
+            signal.throwIfAborted();
             options.armBeforeStage?.();
             nativeRequested = true;
+            onArmed?.();
             updater.checkForUpdates();
           }
         } catch {

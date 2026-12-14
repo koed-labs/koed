@@ -14,7 +14,11 @@ type Transport = {
     progress: (percent: number) => void,
     signal: AbortSignal
   ): Promise<void>;
-  install(asset: MacUpdateAsset, signal: AbortSignal): Promise<void>;
+  install(
+    asset: MacUpdateAsset,
+    signal: AbortSignal,
+    onArmed: () => void
+  ): Promise<void>;
   dispose(): Promise<void>;
 };
 
@@ -34,6 +38,7 @@ export function createUpdateCoordinator(options: {
     state: DesktopUpdateState;
     transfer: Transfer;
     controller: AbortController;
+    armed: boolean;
   } | null = null;
   let disposed = false;
   const current = (): DesktopUpdateState =>
@@ -53,7 +58,8 @@ export function createUpdateCoordinator(options: {
   const unsub = discovery.subscribe((state) => {
     if (
       selected &&
-      !["installing", "restart_required"].includes(selected.transfer.phase) &&
+      !selected.armed &&
+      selected.transfer.phase !== "restart_required" &&
       ["current", "available"].includes(state.status)
     ) {
       const next = discovery.asset();
@@ -64,7 +70,8 @@ export function createUpdateCoordinator(options: {
         next.size !== selected.asset.size
       ) {
         selected.controller.abort();
-        selected = null;
+        // Keep the install slot until preparation and rollback have settled.
+        if (selected.transfer.phase !== "installing") selected = null;
       }
     }
     publish();
@@ -85,6 +92,7 @@ export function createUpdateCoordinator(options: {
     const controller = new AbortController();
     selected = {
       controller,
+      armed: false,
       asset,
       state,
       transfer: { phase: "downloading", percent: 0 }
@@ -147,7 +155,9 @@ export function createUpdateCoordinator(options: {
           publish();
         }, 90_000);
         slow.unref();
-        await transport.install(target.asset, target.controller.signal);
+        await transport.install(target.asset, target.controller.signal, () => {
+          target.armed = true;
+        });
         // Native updater owns the exit/relaunch now. Keep the fence until exit.
       } catch (error) {
         if (selected !== target) return;
@@ -162,6 +172,12 @@ export function createUpdateCoordinator(options: {
             "Could not restore local services after update preparation.",
             releaseError
           );
+        }
+        if (selected !== target) return;
+        if (target.controller.signal.aborted && !staged && !pending) {
+          selected = null;
+          publish();
+          return;
         }
         target.transfer = !restored
           ? {

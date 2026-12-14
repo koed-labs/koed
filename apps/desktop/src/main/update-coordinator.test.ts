@@ -34,7 +34,7 @@ function fixture() {
   let broadcast = (_s: DesktopUpdateState) => {};
   const discovery = {
     current: state,
-    asset: () => asset,
+    asset: (): typeof asset | null => asset,
     check: vi.fn(async () => state()),
     start: vi.fn(),
     dispose: vi.fn(),
@@ -52,7 +52,13 @@ function fixture() {
   );
   const transport = {
     download,
-    install: vi.fn(async () => {}),
+    install: vi.fn(
+      async (
+        _asset: typeof asset,
+        _signal: AbortSignal,
+        _armed: () => void
+      ) => {}
+    ),
     dispose: vi.fn(async () => {})
   };
   const prepare = vi.fn(() => prepared.promise);
@@ -71,14 +77,93 @@ function fixture() {
     prepared,
     prepare,
     release,
+    outage: () => {
+      discovery.asset = () => null;
+      broadcast({ ...state(), status: "error", release: null });
+    },
     replace: () => {
+      discovery.asset = () => asset;
       asset = { ...asset, sha256: "b".repeat(64) };
       broadcast(state());
     }
   };
 }
 
+async function readyFixture() {
+  const f = fixture();
+  f.api.download();
+  f.downloaded.resolve();
+  await f.downloaded.promise;
+  expect(f.api.current().transfer?.phase).toBe("ready");
+  return f;
+}
+
 describe("user-controlled Desktop update", () => {
+  it.each(["success", "failure"])(
+    "locks installation through prepare %s and drops the superseded ZIP",
+    async (outcome) => {
+      const f = await readyFixture();
+      f.api.install();
+      f.replace();
+      f.api.download();
+      await f.downloaded.promise;
+      f.api.install();
+      expect(f.prepare).toHaveBeenCalledOnce();
+      expect(f.transport.download).toHaveBeenCalledOnce();
+      if (outcome === "success") f.prepared.resolve();
+      else f.prepared.reject(new Error("blocked"));
+      await vi.waitFor(() => expect(f.api.current().transfer).toBeUndefined());
+      expect(f.release).toHaveBeenCalledExactlyOnceWith(false);
+      f.api.install();
+      expect(f.prepare).toHaveBeenCalledOnce();
+      expect(f.transport.install).not.toHaveBeenCalled();
+      f.api.download();
+      expect(f.transport.download.mock.calls[1]![0].sha256).toBe(
+        "b".repeat(64)
+      );
+    }
+  );
+  it("does not restore a stale retry when discovery replaces the ZIP during release", async () => {
+    const f = await readyFixture();
+    const released = deferred();
+    f.release.mockReturnValueOnce(released.promise);
+    f.api.install();
+    f.prepared.reject(new Error("blocked"));
+    await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce());
+    f.replace();
+    f.api.download();
+    expect(f.transport.download).toHaveBeenCalledOnce();
+    released.resolve();
+    await released.promise;
+    expect(f.api.current().transfer).toBeUndefined();
+    f.api.install();
+    expect(f.prepare).toHaveBeenCalledOnce();
+  });
+  it("cancels superseded last-mile verification before native ownership", async () => {
+    const f = await readyFixture();
+    f.transport.install.mockImplementationOnce(async (_, signal) => {
+      f.replace();
+      signal.throwIfAborted();
+    });
+    f.api.install();
+    f.prepared.resolve();
+    await vi.waitFor(() =>
+      expect(f.release).toHaveBeenCalledExactlyOnceWith(false)
+    );
+    expect(f.api.current().transfer).toBeUndefined();
+  });
+  it("keeps the pin during an outage and ignores replacements after native arming", async () => {
+    const f = await readyFixture();
+    f.transport.install.mockImplementationOnce(async (_, __, armed) => armed());
+    f.api.install();
+    f.outage();
+    f.prepared.resolve();
+    await vi.waitFor(() => expect(f.transport.install).toHaveBeenCalledOnce());
+    f.replace();
+    expect(f.transport.install.mock.calls[0]![1].aborted).toBe(false);
+    expect(f.api.current().transfer?.phase).toBe("installing");
+    expect(f.release).not.toHaveBeenCalled();
+  });
   it("requires two separate clicks; progress is monotonic and readiness requires verification", async () => {
     const f = fixture();
     f.api.install();

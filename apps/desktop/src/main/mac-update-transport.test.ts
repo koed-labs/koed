@@ -109,12 +109,14 @@ describe("macOS update transport", () => {
     await expect(
       transport.install({ ...asset, sha256: "0".repeat(64) }, signal)
     ).rejects.toThrow("not been verified");
-    const rejected = expect(transport.install(asset, signal)).rejects.toThrow(
-      MacUpdateStagedError
-    );
+    const armed = vi.fn();
+    const rejected = expect(
+      transport.install(asset, signal, armed)
+    ).rejects.toThrow(MacUpdateStagedError);
     await vi.waitFor(() =>
       expect(updater.checkForUpdates).toHaveBeenCalledOnce()
     );
+    expect(armed).toHaveBeenCalledBefore(updater.checkForUpdates);
     const [options] = updater.setFeedURL.mock.calls[0]!;
     expect(options.serverType).toBe("json");
     const path = fileURLToPath(options.url);
@@ -244,6 +246,21 @@ describe("macOS update transport", () => {
     await rejected;
     expect(await readdir(tempRoot)).toEqual([]);
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it("checks supersession after feed setup and before arming", async () => {
+    const controller = new AbortController();
+    const armBeforeStage = vi.fn();
+    const { updater } = setup({ armBeforeStage });
+    updater.setFeedURL.mockImplementation(() => controller.abort());
+    updater.checkForUpdates.mockImplementation(() =>
+      updater.emit("update-not-available")
+    );
+    await transport.download(asset, vi.fn(), controller.signal);
+    await expect(transport.install(asset, controller.signal)).rejects.toThrow();
+    expect(armBeforeStage).not.toHaveBeenCalled();
+    expect(updater.checkForUpdates).not.toHaveBeenCalled();
+    expect(await readdir(tempRoot)).toEqual([]);
   });
 
   it("can retry a rejected last-mile preparation without redownloading; handles synchronous native feed errors", async () => {
