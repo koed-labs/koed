@@ -8,8 +8,11 @@ import {
 
 const bridge: FloatingKinBridge = {
   ...createKinSurfacePreloadApi(ipcRenderer),
+  liveRecall: (revision) => ipcRenderer.invoke(channels.liveRecall, revision),
   completeExit: (revision) => ipcRenderer.send(channels.completeExit, revision),
   openDesktop: (revision) => ipcRenderer.send(channels.openDesktop, revision),
+  openRecall: (revision, taskId) =>
+    ipcRenderer.send(channels.openRecall, revision, taskId),
   openAiModels: (revision) => ipcRenderer.send(channels.openAiModels, revision),
   openSummarySettings: (revision) =>
     ipcRenderer.send(channels.openSummarySettings, revision),

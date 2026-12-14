@@ -891,7 +891,8 @@ export const decryptAuthorizedEncryptedFieldPayloadsWithClient = async (
   client: pg.Pool | pg.PoolClient,
   actor: ActorContext,
   provider: EnvelopeEncryptionProvider,
-  references: EncryptedFieldReference[]
+  references: (EncryptedFieldReference & { revision?: string })[],
+  { skipUnreadable = false } = {}
 ): Promise<
   Map<string, { record: StoredEncryptedFieldRecord; plaintext: unknown }>
 > => {
@@ -908,10 +909,11 @@ export const decryptAuthorizedEncryptedFieldPayloadsWithClient = async (
     `select encrypted.*
        from encrypted_field_payloads encrypted
        join jsonb_to_recordset($2::jsonb)
-         as requested(source_table text,source_id uuid,source_column text)
+         as requested(source_table text,source_id uuid,source_column text,revision timestamptz)
          on requested.source_table=encrypted.source_table
         and requested.source_id=encrypted.source_id
         and requested.source_column=encrypted.source_column
+        and (requested.revision is null or requested.revision=encrypted.updated_at)
       where encrypted.owner_user_id=$1
         and encrypted.visibility='personal'
         and encrypted.encryption_scope='personal'
@@ -922,28 +924,37 @@ export const decryptAuthorizedEncryptedFieldPayloadsWithClient = async (
         unique.map((reference) => ({
           source_table: reference.sourceTable,
           source_id: reference.sourceId,
-          source_column: reference.sourceColumn
+          source_column: reference.sourceColumn,
+          revision: reference.revision
         }))
       )
     ]
   );
   const decrypted = await Promise.all(
     result.rows.map(async (row) => {
-      const record = mapEncryptedFieldRow(row);
-      const plaintextUtf8 = await decryptEnvelopeToUtf8(
-        provider,
-        record.envelope
-      );
-      return [
-        encryptedFieldReferenceKey(record),
-        {
-          record,
-          plaintext: parsePlaintext(plaintextUtf8, record.plaintextContentType)
-        }
-      ] as const;
+      try {
+        const record = mapEncryptedFieldRow(row);
+        const plaintextUtf8 = await decryptEnvelopeToUtf8(
+          provider,
+          record.envelope
+        );
+        return [
+          encryptedFieldReferenceKey(record),
+          {
+            record,
+            plaintext: parsePlaintext(
+              plaintextUtf8,
+              record.plaintextContentType
+            )
+          }
+        ] as const;
+      } catch (cause) {
+        if (!skipUnreadable) throw cause;
+        return null;
+      }
     })
   );
-  return new Map(decrypted);
+  return new Map(decrypted.filter((entry) => entry !== null));
 };
 
 export const decryptTeamEncryptedFieldAfterAuthorizationWithClient = async (

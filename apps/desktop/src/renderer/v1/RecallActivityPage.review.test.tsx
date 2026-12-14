@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
@@ -134,6 +134,88 @@ const choose = async (label: string, option: string) => {
   expect(element, option).toBeTruthy();
   await act(async () => element!.click());
 };
+
+it("closes a live Recall answer on access loss and keeps it closed when access returns", async () => {
+  vi.useFakeTimers();
+  const { list, api } = fixture();
+  const question = (
+    await list({
+      from: "2026-01-01T00:00:00Z",
+      to: "2027-01-01T00:00:00Z",
+      limit: 1
+    })
+  ).questions[0]!;
+  const answer = "A previously loaded Memory Answer.";
+  const task = { id: "00000000-0000-4000-8000-000000000002", scope: "scope" };
+  api.liveRecall = vi.fn<NonNullable<PersonalDesktopApi["liveRecall"]>>(
+    async () => ({
+      ownerUserId: "00000000-0000-4000-8000-000000000003",
+      tasks: [
+        {
+          id: task.id,
+          projectIds: null,
+          outcome: "success",
+          questionId: question.id
+        }
+      ]
+    })
+  );
+  api.loadRecallActivity = vi.fn<
+    NonNullable<PersonalDesktopApi["loadRecallActivity"]>
+  >(async () => ({
+    question,
+    answer,
+    memoryStatus: "found",
+    worker: null,
+    model: null,
+    searchCount: 0,
+    expandCount: 0,
+    candidateCount: 0,
+    failure: null,
+    evidence: [],
+    citations: [],
+    contentTruncated: false,
+    usage: {
+      ...question.usage,
+      provenance: "unavailable",
+      truncated: false,
+      ambiguous: false,
+      attempts: []
+    }
+  }));
+  const adapters = { openExternal: vi.fn(), writeClipboard: vi.fn() };
+  function Harness() {
+    const [selection, setSelection] = useState<typeof task | undefined>(task);
+    return (
+      <RecallActivityPage
+        api={api}
+        liveTask={selection}
+        onCloseLiveTask={() => setSelection(undefined)}
+        adapters={adapters}
+      />
+    );
+  }
+  await act(async () => root!.render(<Harness />));
+  const dialog = () => document.querySelector('[role="dialog"]');
+  expect(dialog()?.textContent).toContain(answer);
+  expect(dialog()?.querySelector('[aria-label="Copy answer"]')).toBeTruthy();
+
+  list.mockRejectedValueOnce(
+    Object.assign(new Error("Access changed"), {
+      code: "conflict",
+      retryable: false
+    })
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(container.textContent).toContain("your access has changed");
+  expect(dialog()).toBeNull();
+  expect(document.body.textContent).not.toContain(answer);
+
+  await click("Refresh activity");
+  expect(container.textContent).toContain(question.query);
+  expect(dialog()).toBeNull();
+  expect(api.liveRecall).toHaveBeenCalledOnce();
+});
 
 it("withholds incomplete Project totals and charts until history is ready", async () => {
   const { api, list } = fixture();

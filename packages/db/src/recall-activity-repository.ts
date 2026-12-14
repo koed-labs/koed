@@ -3,6 +3,7 @@ import {
   recallScopeSql
 } from "./recall-activity-scope.js";
 import { projectRecallExecution } from "./recall-activity-execution.js";
+import { createLiveRecallReader } from "./live-recall.js";
 import {
   personalRecallPredicate,
   recallActivityFilter,
@@ -43,6 +44,7 @@ import {
 } from "./recall-activity-usage.js";
 
 export interface RecallActivityRepository {
+  liveRecall: ReturnType<typeof createLiveRecallReader>;
   getRecallActivityOverview(
     actor: ActorContext,
     input: RecallActivityOverviewInput
@@ -72,6 +74,7 @@ const recallActivityRepository = (
   options: { envelopeEncryptionProvider?: EnvelopeEncryptionProvider },
   repairScope: ReturnType<typeof createRecallScopeRepair>
 ): RecallActivityRepository => ({
+  liveRecall: createLiveRecallReader(pool, options.envelopeEncryptionProvider),
   async getRecallActivityOverview(actor, rawInput) {
     const input = recallActivityOverviewInputSchema.parse(rawInput);
     const projectScopeStatus = await repairScope(actor);

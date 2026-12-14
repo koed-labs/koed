@@ -1,4 +1,6 @@
 import {
+  liveRecallSchema,
+  type LiveRecall,
   recallActivityOverviewInputSchema,
   recallActivityOverviewSchema,
   type RecallActivityOverviewInput,
@@ -81,7 +83,7 @@ import { repositoryAssignmentSchema } from "./repository-assignment.js";
 import { repositoryIdentitySchema } from "./repository-identity.js";
 import { conversationPresentationDecisionSchema } from "./conversation-presentation-policy.js";
 
-export const PERSONAL_DESKTOP_CONTRACT_VERSION = 35;
+export const PERSONAL_DESKTOP_CONTRACT_VERSION = 36;
 export const personalDesktopFolderHintInputSchema =
   personalFolderHintRequestSchema.extend({
     expectedScopeKey: z.string().regex(/^[0-9a-f]{64}$/u)
@@ -908,6 +910,18 @@ export const personalDesktopRequestSchema = z.discriminatedUnion("operation", [
   z
     .object({
       contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
+      operation: z.literal("personal.recall.live"),
+      input: z
+        .object({
+          expectedScopeKey: z.string().regex(/^[0-9a-f]{64}$/u),
+          taskId: z.string().uuid().optional()
+        })
+        .strict()
+    })
+    .strict(),
+  z
+    .object({
+      contractVersion: z.literal(PERSONAL_DESKTOP_CONTRACT_VERSION),
       operation: z.literal("personal.recall.list"),
       input: recallActivityListInputSchema
     })
@@ -1176,7 +1190,8 @@ export const personalDesktopErrorSchema = z
       "invalid_response"
     ]),
     message: z.string().min(1).max(256),
-    retryable: z.boolean()
+    retryable: z.boolean(),
+    retryAfterMs: z.number().int().min(1000).max(86_400_000).optional()
   })
   .strict();
 
@@ -1222,6 +1237,15 @@ export const personalDesktopResultSchema = z.union([
     })
     .strict(),
   failedResult("personal.recall.detail"),
+  z
+    .object({
+      ...resultBase,
+      operation: z.literal("personal.recall.live"),
+      ok: z.literal(true),
+      data: liveRecallSchema
+    })
+    .strict(),
+  failedResult("personal.recall.live"),
   z
     .object({
       ...resultBase,
@@ -1606,6 +1630,10 @@ export interface PersonalDesktopApi {
   loadRecallActivity?: (input: {
     questionId: string;
   }) => Promise<RecallActivityDetail>;
+  liveRecall?: (
+    expectedScopeKey: string,
+    taskId?: string
+  ) => Promise<LiveRecall | { retryAfterMs: number }>;
   listRecallActivity?: (
     input: RecallActivityListInput
   ) => Promise<RecallActivityPage>;
