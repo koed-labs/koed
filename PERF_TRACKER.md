@@ -443,3 +443,109 @@ The 12,000-token ceiling forced trimming.
 The prompt bytes, final token count and citations matched within each
 scenario. The savings apply to local prompt preparation. No connected AI
 Client or database latency was included.
+
+## 14 December 2026 local commit-by-commit benchmark
+
+The comparison used a private copy of this machine's Personal Memory database,
+PostgreSQL 17, and the saved GDPR Stage 2 and Phase 1 questions. The Project
+hinted case added one semantic reformulation to the Stage 2 question. Each
+revision supplied its own first-pass planner and retrieval code. The planner
+called the database repository in process. Query vectors came from the local
+Qwen Embedding Service and were reused after the first request for each query.
+This isolates retrieval and evidence preparation from the AI Client and the
+live MCP transport. The early revisions ran without the approval index, which
+was enabled on the copy for the later revisions.
+
+### Headline retrieval timings
+
+Each anchor has two observations in opposite revision order. The earlier
+anchor on this machine, `cc312114`, uses the same product code as `056f5b8f`.
+The final revision tested was `bbc63ff2`.
+
+| First pass                  | Before initial fix `31821b88` | Initial fix `000acbe7` | Previous local `cc312114` | Final `bbc63ff2` | Saved since initial fix | Saved since previous local |
+| --------------------------- | ----------------------------- | ---------------------- | ------------------------- | ---------------- | ----------------------- | -------------------------- |
+| Global Stage 2              | 12.44 s                       | 12.33 s                | 4.15 s                    | 4.06 s           | 8.27 s (67%)            | 0.09 s                     |
+| Global Phase 1              | 11.76 s                       | 11.60 s                | 4.05 s                    | 4.05 s           | 7.55 s (65%)            | <0.01 s                    |
+| Project Stage 2             | 10.20 s                       | 8.70 s                 | 4.04 s                    | 4.07 s           | 4.63 s (53%)            | 0.03 s longer              |
+| Project Phase 1             | 9.87 s                        | 8.58 s                 | 4.08 s                    | 4.03 s           | 4.55 s (53%)            | 0.06 s                     |
+| Project Stage 2 with a hint | 10.46 s                       | 9.30 s                 | 8.58 s                    | 4.48 s           | 4.82 s (52%)            | 4.11 s (48%)               |
+
+Across all 62 measured first-pass replays, each case kept its ordered
+evidence, scores, source context and citations. The final observations ranged from 4.02 s to
+4.12 s for the four unhinted cases, and 4.43 s to 4.52 s for the hinted case.
+Differences under a tenth of a second against the last local revision fall
+within the variation seen in these replays.
+
+### Each revision after the last local benchmark
+
+The table reports one observation at each intermediate commit and the median
+of two at the anchors. The hinted result used five logical search passes in
+all revisions. The physical calls also show how often retrieval would have
+requested an embedding without the replay cache.
+
+| Revision   | Change                                          | Global Stage 2 | Hinted Project Stage 2 | Physical calls for Project |
+| ---------- | ----------------------------------------------- | -------------- | ---------------------- | -------------------------- |
+| `cc312114` | Previous local benchmark                        | 4.15 s         | 8.58 s                 | 5                          |
+| `b1a0d764` | Reuse Project stages for hinted requests        | 4.18 s         | 4.52 s                 | 2                          |
+| `e8d7ebad` | Document the deferred provenance prototype      | 4.10 s         | 4.51 s                 | 2                          |
+| `38b5688d` | Start scoped leaves when rollups finish         | 4.11 s         | 4.43 s                 | 2                          |
+| `afa0aa36` | Measure raw candidate retry time                | 4.14 s         | 4.50 s                 | 2                          |
+| `f86900a3` | Keep the short interactive embedding slot       | 4.05 s         | 4.64 s                 | 2                          |
+| `b8a2002b` | Document the blocked Cloud reasoning replay     | 4.03 s         | 4.40 s                 | 2                          |
+| `b6fcbf8c` | Reuse evidence token counts during trimming     | 4.12 s         | 4.58 s                 | 2                          |
+| `91f768e9` | Restore standalone events in Global raw search  | 4.08 s         | 4.43 s                 | 2                          |
+| `70808c8c` | Let budget-reduced searches return zero matches | 4.06 s         | 4.57 s                 | 2                          |
+| `bbc63ff2` | Document follow-ups                             | 4.06 s         | 4.48 s                 | 2                          |
+
+On the saved broad Global raw request with both candidate pools active, the
+last local and final revisions took 8.10 s and 7.59 s in one replay each. All 20
+ordered hits and citations matched. The deferred provenance commit contains
+measurements of an uncommitted prototype. Its checked-in query ran in the
+revision table above.
+
+### Live AI Client samples
+
+The real answer worker used Codex GPT-6 Luna Medium after retrieval on the
+same snapshot. Each cell is one sample measuring worker time through answer
+validation. The app's request queue and MCP transport are outside this
+measurement. All six samples answered on the first attempt with one citation
+and covered the core Stage 2 tasks. The final and previous local revisions
+selected the same citation within each scope.
+
+| Stage 2             | Initial fix `000acbe7` | Previous local `cc312114` | Final `bbc63ff2` |
+| ------------------- | ---------------------- | ------------------------- | ---------------- |
+| Global              | 25.39 s                | 18.98 s                   | 23.92 s          |
+| Project with a hint | 21.93 s                | 24.12 s                   | 19.47 s          |
+
+The final hinted Project sample saved 4.65 s from the previous local sample.
+First-pass time fell from 8.49 s to 4.57 s. The final Global sample took 4.94 s
+longer than the previous local sample. Both first passes took about 4.1 s, and
+the Codex attempt durations were 14.61 s and 19.52 s, respectively. These are
+individual live observations. The headline comparisons use the paired
+retrieval benchmark.
+
+The local connection also completed the reasoning replay from `b8a2002b`.
+Two alternating Medium and Low pairs used the same initial Global Stage 2
+prompt and evidence. Medium attempts took 11.77 s and 14.22 s. Low attempts
+took 7.55 s and 9.16 s. Medium used live follow-up tools in both samples and
+spent 0.92–1.17 s waiting for them. Low answered directly. All four answers
+had a citation. The selected references differed in each pair. This
+comparison used one question. Medium is the reference in the live timings above.
+
+### Targeted benchmarks and regressions
+
+| Commit     | Fixture                                                                                                            | Before → after                                                        | Verified behavior                                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `38b5688d` | Score scan with simulated 5 ms rollup, 30 ms scoped leaf, and 60 ms raw queries. 12 runs per revision.             | 98.5 → 63.9 ms                                                        | Stage diagnostics matched. The scoped leaf request could overlap the raw count.                                                                                                                                |
+| `afa0aa36` | PostgreSQL Project raw search with two Memory Node links per source. Six runs per revision.                        | 56.4 → 61.2 ms                                                        | Two candidate queries and identical evidence and citations. The added timer reported a 30 ms median retry. A one-link fixture made one candidate query, returned 20 results in 29.4 ms, and reported no retry. |
+| `f86900a3` | A short embedding queued behind simulated background batches. 20 runs per revision.                                | Interactive wait 33.7 → 6.5 ms. Background completion 60.4 → 60.3 ms. | Tokenization and inference ran together. Vectors and token counts matched.                                                                                                                                     |
+| `b6fcbf8c` | Prompt submission with the AI Client stubbed. 12 runs per budget and revision.                                     | Forced trimming 118.0 → 80.7 ms. Standard budget 36.9 → 38.0 ms.      | Prompt bytes, token counts and citations matched.                                                                                                                                                              |
+| `91f768e9` | PostgreSQL Global raw search with a standalone Memory Event and another User's event. Six runs per revision.       | 27.5 → 30.8 ms                                                        | Owner evidence and its citation went from zero to one. The other User's event stayed outside the result.                                                                                                       |
+| `70808c8c` | A Project follow-up reduced to one result by its prompt budget. Eight runs per revision with no matching evidence. | 5.6 → 6.0 ms to submit the fixture prompt                             | The tool went from a strict-limit error to a successful empty result. The answer worker returned `not_found` in one attempt.                                                                                   |
+
+The scheduling and prompt fixtures measured individual operations.
+
+A separate two-hint Project replay compared `cc312114` with `b1a0d764`.
+Two pairs in reversed order cut the median first pass from 8.83 s to 5.69 s
+and physical calls from five to three. The five logical search passes and
+all 29 ordered sources and citations matched.
