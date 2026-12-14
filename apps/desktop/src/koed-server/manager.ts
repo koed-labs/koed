@@ -1683,7 +1683,9 @@ export const createKoedServerManager = ({
     | undefined;
   let releasePending = false;
   let restoringSource = false;
-  let recoveringLinkedStop: AbortController | undefined;
+  let updateRecovery:
+    | { controller: AbortController; linked: boolean }
+    | undefined;
   let updateFence: "open" | "preparing" | "prepared" | "restoring" = "open";
   const assertNotUpdating = () => {
     if (updateFence !== "open") throw new UpdatePreparationError("installing");
@@ -6478,7 +6480,7 @@ export const createKoedServerManager = ({
   const stop = async () => {
     if (
       restoringSource ||
-      recoveringLinkedStop ||
+      updateRecovery?.linked ||
       (updateReservation?.linkedExit &&
         (updateFence === "preparing" || releasePending))
     ) {
@@ -6507,11 +6509,8 @@ export const createKoedServerManager = ({
   // Packaged Desktop only owns the supervisor it spawned. An instance it
   // adopted (for example one started by the installed CLI) outlives Desktop.
   const shutdown = async () => {
-    if (
-      recoveringLinkedStop ||
-      (releasePending && updateReservation?.linkedExit)
-    ) {
-      recoveringLinkedStop?.abort();
+    if (updateRecovery || (releasePending && updateReservation?.linkedExit)) {
+      updateRecovery?.controller.abort();
       // Let the next Desktop verify release. Don't respawn during quit.
       releasePending = false;
       lifecycle.stop();
@@ -7468,7 +7467,9 @@ export const createKoedServerManager = ({
         (replacement.resume === "desktop" && replacement.stopEpoch))
         ? new AbortController()
         : undefined;
-    recoveringLinkedStop = recovery;
+    updateRecovery = recovery
+      ? { controller: recovery, linked: replacement.resume === "desktop" }
+      : undefined;
     try {
       return await withLifecycleOperation(
         () => restoreReservedRuntime(replacement, recovery?.signal),
@@ -7478,7 +7479,7 @@ export const createKoedServerManager = ({
       if (recovery?.signal.aborted) return { ok: false, state: "stopping" };
       throw error;
     } finally {
-      recoveringLinkedStop = undefined;
+      updateRecovery = undefined;
       restoringSource = false;
       updateFence = "open";
     }
@@ -7545,7 +7546,7 @@ export const createKoedServerManager = ({
       if (!replacementId && replacement.stopEpoch)
         await waitForLinkedRelease(replacement.stopEpoch, linkedStopSignal);
       linkedStopSignal.throwIfAborted();
-      recoveringLinkedStop = undefined;
+      updateRecovery = undefined;
     }
     const restored = runIntent().stopped ? "stopped" : replacement.resume;
     const before = observeForUpdate();
@@ -7625,6 +7626,8 @@ export const createKoedServerManager = ({
       if (
         live.state !== "running" ||
         !live.owned ||
+        !live.pid ||
+        live.pid !== before.pid ||
         live.epoch !== before.epoch ||
         (mode === "daemon"
           ? !live.desktopDaemon

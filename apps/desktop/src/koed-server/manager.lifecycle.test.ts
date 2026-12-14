@@ -800,6 +800,53 @@ describe("Desktop manager shared lifecycle", () => {
     }
   );
 
+  const manualSurvivor = (livePid: number) => {
+    const home = verifiedHome();
+    const paths = resolveKoedServerPaths({ KOED_HOME: home });
+    const source = { resourcesPath, productVersion: sourceVersion };
+    const installation = { resourcesPath, productVersion: targetVersion };
+    const target = harness(
+      home,
+      () => lifecycleReply({ ...observed.current, pid: livePid }, true),
+      { productVersion: targetVersion }
+    );
+    const { id } = target.updateGate.reserve(
+      paths,
+      source,
+      targetVersion,
+      "daemon",
+      signingTeam
+    );
+    target.updateGate.authorizeManualReplacement(
+      paths,
+      installation,
+      id,
+      () => {}
+    );
+    observed.current = { ...live(880001), desktopDaemon: true };
+    return {
+      ...target,
+      id,
+      reservation: () => target.updateGate.replacement(paths, installation)
+    };
+  };
+
+  it("rejects Stop until manual recovery verifies the surviving daemon", async () => {
+    const target = manualSurvivor(880001);
+    const resume = target.manager.resume();
+    await expect(target.manager.stop()).rejects.toThrow(/preparing to install/);
+    await expect(resume).resolves.toMatchObject({ ok: true });
+    expect(target.reservation()).toBeUndefined();
+    expect(target.starts).toEqual([]);
+  });
+
+  it("retains the reservation when live IPC reports a different PID with the same epoch", async () => {
+    const target = manualSurvivor(880002);
+    await expect(target.manager.resume()).rejects.toThrow(/could not verify/);
+    expect(target.reservation()?.id).toBe(target.id);
+    expect(target.starts).toEqual([]);
+  });
+
   it("refuses to stop a replaced supervisor after checking its children", async () => {
     observed.current = { ...live(880001), desktopDaemon: true };
     const { manager, updateGate } = harness(
