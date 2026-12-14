@@ -177,13 +177,16 @@ function PixelkinCanvas({
     };
     // A fresh object for an unchanged look must not restart the spin.
   }, [transitionKey, layer, engine, motion]);
-  const { kind, outcome, key, fromMs = 0 } = reaction ?? {};
+  const { kind, outcome, key, fromMs = 0, startedAt } = reaction ?? {};
   useEffect(() => {
     const actor = actorRef.current;
     const canvas = layer?.current;
     if (!actor || !canvas || !kind || outcome === undefined) return;
+    const now = performance.now();
+    const started = startedAt ?? now - fromMs;
+    const elapsed = now - started;
+    if (outcome !== null && elapsed >= kinReactionTiming.durationMs) return;
     actor.canvas.dataset.recalling = "true";
-    const started = performance.now() - fromMs;
     actor.reaction = {
       kind,
       outcome,
@@ -201,19 +204,22 @@ function PixelkinCanvas({
     };
     if (outcome === null) return clear;
     const resultTimer =
-      fromMs < kinReactionTiming.outcomeMs
-        ? window.setTimeout(wakePixelkins, kinReactionTiming.outcomeMs - fromMs)
+      elapsed < kinReactionTiming.outcomeMs
+        ? window.setTimeout(
+            wakePixelkins,
+            kinReactionTiming.outcomeMs - elapsed
+          )
         : undefined;
     const timer = window.setTimeout(
       clear,
-      kinReactionTiming.durationMs - fromMs
+      kinReactionTiming.durationMs - elapsed
     );
     return () => {
       window.clearTimeout(resultTimer);
       window.clearTimeout(timer);
       clear();
     };
-  }, [kind, outcome, key, fromMs, layer, engine, motion]);
+  }, [kind, outcome, key, fromMs, startedAt, layer, engine, motion]);
   const firstHop = useRef(hopKey);
   useEffect(() => {
     const actor = actorRef.current;

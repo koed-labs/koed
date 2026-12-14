@@ -44,6 +44,8 @@ export type RecallCue = {
   outcome: KinReactionOutcome | null;
   key: number | string;
   fromMs?: number;
+  // Renderer time for a cue that keeps playing across remounts.
+  startedAt?: number;
 };
 
 export type RecallTransition = {
@@ -397,7 +399,8 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
       const vacant = !swap.other && elapsed < swap.durationMs / 2 === entering;
       scene.objects = vacant ? [] : frame.objects;
       if (frame.whirl) {
-        drawKinSpin(swap.layer, frame.whirl, pixels);
+        scene.whirl = frame.whirl;
+        drawKinSpin(swap.layer, frame.whirl, pixels, { ribbonsRendered: true });
         swap.layer.hidden = false;
       }
     }

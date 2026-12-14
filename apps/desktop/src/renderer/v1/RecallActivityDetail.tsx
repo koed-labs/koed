@@ -34,6 +34,7 @@ import { RecallActivityUsage } from "./RecallActivityUsage.js";
 import { LiveRecallStatus } from "./LiveRecallStatus.js";
 import type { DesktopProject } from "../../project-memory-ui.js";
 import { retryAfterMillis } from "../../local-api-errors.js";
+import { readLiveRecallWithDeadline } from "./live-recall-read.js";
 import "./recall-detail.css";
 
 export type RecallTaskLink = { id: string; scope: string };
@@ -129,8 +130,11 @@ export function RecallActivityDetail({
     setCopyState("idle");
     const load = async () => {
       try {
-        if (!id && taskId && scope && api.liveRecall) {
-          const result = await api.liveRecall(scope, taskId);
+        const liveRecall = api.liveRecall;
+        if (!id && taskId && scope && liveRecall) {
+          const result = await readLiveRecallWithDeadline(() =>
+            liveRecall(scope, taskId)
+          );
           if (!active) return;
           if ("retryAfterMs" in result) throw result;
           const task = result.tasks.find(({ id }) => id === taskId);

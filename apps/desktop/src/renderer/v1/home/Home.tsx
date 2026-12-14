@@ -36,11 +36,7 @@ import {
 } from "../coin/ConversationCoin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
 import { useRecallVisit, useReducedMotion } from "./use-recall-visit.js";
-import {
-  useLiveRecall,
-  type HomeRecall,
-  type LiveCue
-} from "./use-live-recall.js";
+import { useLiveRecall, type HomeRecall } from "./use-live-recall.js";
 import type { PixelkinCuriosity } from "../pixelkin/stage.js";
 import { useKinSpins } from "../pixelkin/use-kin-spin.js";
 import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
@@ -605,17 +601,6 @@ const spotStyle = ({ spot }: StageLayout, top = 0) =>
     "--spot-size": `${spot.size}px`
   }) as CSSProperties;
 
-function ProjectStageKin({
-  cue,
-  children
-}: {
-  cue?: LiveCue;
-  children: (cue: LiveCue | null) => ReactNode;
-}) {
-  const visit = useRecallVisit(cue, false);
-  return children(visit?.reaction && cue ? cue : null);
-}
-
 function ProjectsStage({
   entries,
   recall,
@@ -845,96 +830,88 @@ function ProjectsStage({
         </GuestControl>
       )}
       {stageKin.map((entry) => {
-        // Keep the Project mounted while hidden so its own result cannot replay
-        // on return. Remove its drop target and navigation for the whole visit.
+        // Keep the Project in its position, with drop and navigation disabled
+        // while the Chief occupies its spot.
         const hidden = replaced?.id === entry.id;
         const rank = onStage.indexOf(entry.id);
         const front = rank < 3;
         const feed = feeds.get(entry.id);
         const ago = formatHomeAgo(entry.latestAt, now);
         const spinProps = kinSpin(entry.id);
+        const cue = reactions.get(entry.id) ?? null;
         return (
-          <ProjectStageKin key={entry.id} cue={reactions.get(entry.id)}>
-            {(cue) => (
-              <button
-                type="button"
-                className="v1-home-kin"
-                data-lead={rank === 0 || undefined}
-                hidden={hidden}
-                disabled={hidden}
-                data-coin-target={(!hidden && rank === 0) || undefined}
-                data-coin-project={hidden ? undefined : entry.id}
-                data-front={front || undefined}
-                data-drop-project={coinDrop && !hidden ? entry.id : undefined}
-                data-drop={
-                  dropTarget?.id === entry.id
-                    ? dropTarget.armed
-                      ? "ready"
-                      : "pending"
-                    : undefined
-                }
-                data-heat={homeHeat(entry.latestAt, now)}
-                style={placementStyle(layout, rank)}
-                title={
-                  front
-                    ? undefined
-                    : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
-                }
-                aria-label={
-                  cue && onOpenRecall
-                    ? `Open recall for ${entry.name}`
-                    : `Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
-                }
-                {...spinProps.handlers}
-                onClick={() => {
-                  if (cue && onOpenRecall) onOpenRecall(cue.key);
-                  else onOpenProject(entry.id);
-                }}
-              >
-                {feed && (
-                  <span
-                    key={feed.key}
-                    className="v1-home-feed"
-                    aria-hidden="true"
-                  >
-                    <i />
-                    <b>+{feed.added}</b>
-                  </span>
-                )}
-                <Pixelkin
-                  presentation="stage"
-                  look={projectKinLook(entry.id, entry.kin, entry.kinItems)}
-                  reaction={cue}
-                  size={layout.placements[rank]!.size}
-                  expression={
-                    homeHeat(entry.latestAt, now) === 3 ? "happy" : null
-                  }
-                  hopKey={
-                    (feed?.key ?? 0) +
-                    (rank === 0 ? leadHopKey : 0) +
-                    (received.get(entry.id) ?? 0)
-                  }
-                  spin={spinProps.spin}
-                  curiosity={homeCuriosity}
-                />
-                <span className="v1-home-kin-shadow" aria-hidden="true" />
-                {dropTarget?.id === entry.id && (
-                  <span className="v1-home-kin-drop" aria-hidden="true">
-                    {dropTarget.armed ? `Add to ${entry.name}` : null}
-                  </span>
-                )}
-                <span className="v1-home-kin-label">
-                  <strong>{entry.name}</strong>
-                  {/* Back-row Kin carry just a name; the rest is in the tooltip. */}
-                  {front && (
-                    <span>
-                      {entry.eventCount.toLocaleString()} events · {ago}
-                    </span>
-                  )}
-                </span>
-              </button>
+          <button
+            key={entry.id}
+            type="button"
+            className="v1-home-kin"
+            data-lead={rank === 0 || undefined}
+            hidden={hidden}
+            disabled={hidden}
+            data-coin-target={(!hidden && rank === 0) || undefined}
+            data-coin-project={hidden ? undefined : entry.id}
+            data-front={front || undefined}
+            data-drop-project={coinDrop && !hidden ? entry.id : undefined}
+            data-drop={
+              dropTarget?.id === entry.id
+                ? dropTarget.armed
+                  ? "ready"
+                  : "pending"
+                : undefined
+            }
+            data-heat={homeHeat(entry.latestAt, now)}
+            style={placementStyle(layout, rank)}
+            title={
+              front
+                ? undefined
+                : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
+            }
+            aria-label={
+              cue && onOpenRecall
+                ? `Open recall for ${entry.name}`
+                : `Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+            }
+            {...spinProps.handlers}
+            onClick={() => {
+              if (cue && onOpenRecall) onOpenRecall(cue.key);
+              else onOpenProject(entry.id);
+            }}
+          >
+            {feed && (
+              <span key={feed.key} className="v1-home-feed" aria-hidden="true">
+                <i />
+                <b>+{feed.added}</b>
+              </span>
             )}
-          </ProjectStageKin>
+            <Pixelkin
+              presentation="stage"
+              look={projectKinLook(entry.id, entry.kin, entry.kinItems)}
+              reaction={cue}
+              size={layout.placements[rank]!.size}
+              expression={homeHeat(entry.latestAt, now) === 3 ? "happy" : null}
+              hopKey={
+                (feed?.key ?? 0) +
+                (rank === 0 ? leadHopKey : 0) +
+                (received.get(entry.id) ?? 0)
+              }
+              spin={spinProps.spin}
+              curiosity={homeCuriosity}
+            />
+            <span className="v1-home-kin-shadow" aria-hidden="true" />
+            {dropTarget?.id === entry.id && (
+              <span className="v1-home-kin-drop" aria-hidden="true">
+                {dropTarget.armed ? `Add to ${entry.name}` : null}
+              </span>
+            )}
+            <span className="v1-home-kin-label">
+              <strong>{entry.name}</strong>
+              {/* Back-row Kin carry just a name; the rest is in the tooltip. */}
+              {front && (
+                <span>
+                  {entry.eventCount.toLocaleString()} events · {ago}
+                </span>
+              )}
+            </span>
+          </button>
         );
       })}
       {floorCoins && (

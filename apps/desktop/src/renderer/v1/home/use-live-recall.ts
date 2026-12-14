@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   FloatingRecall,
   RecallProject
@@ -6,6 +6,7 @@ import type {
 import { kinReactionTiming, kinReactions } from "@koed-labs/kin-engine";
 import type { RecallCue } from "../pixelkin/stage.js";
 import { retryAfterMillis } from "../../../local-api-errors.js";
+import { readLiveRecallWithDeadline } from "../live-recall-read.js";
 
 export type HomeRecall = {
   scope: string;
@@ -22,19 +23,13 @@ export type LiveCue = RecallCue & {
 // null is the Chief on Home, or the single available spot in the widget.
 type Cues = ReadonlyMap<string | null, LiveCue>;
 const idle: Cues = new Map();
-// Bound each IPC read, including any credential or origin refresh. A healthy
-// feed can keep confirming the same running task indefinitely.
-const readDeadlineMs = 10_000;
 const activePollMs = 1000;
 const idlePollMs = 3000;
-
-// Leave Reading out of live recall while the book artwork is under review.
-const recallGestures = kinReactions.filter((kind) => kind !== "reading");
 
 // Each task gets a random UUID at acceptance. Its final byte gives every
 // targeted Kin the same random choice, even after leaving and reopening Home.
 function gesture(id: string) {
-  return recallGestures[parseInt(id.slice(-2), 16) % recallGestures.length]!;
+  return kinReactions[parseInt(id.slice(-2), 16) % kinReactions.length]!;
 }
 
 export function createRecallPlayer(widget = false) {
@@ -48,6 +43,7 @@ export function createRecallPlayer(widget = false) {
       return idle;
     }
     const next = new Map<string | null, LiveCue>();
+    const now = performance.now();
     // The server orders active work first, newest first. An older result
     // cannot interrupt a running recall or replay once that recall ends.
     for (const { id, projectIds, outcome, widgetProject } of tasks) {
@@ -56,22 +52,31 @@ export function createRecallPlayer(widget = false) {
         const previous = playing.get(project);
         if (previous?.key === id && previous.outcome === outcome) {
           next.set(project, previous);
-        } else if (outcome === null || (seen && !seen.has(id))) {
+          continue;
+        }
+        let cue: LiveCue | undefined;
+        if (outcome === null || (seen && !seen.has(id))) {
           // A fast recall can arrive already finished. Play it once in full.
           // On the initial read, ignore results that predate opening Home.
-          next.set(project, {
+          cue = {
             key: id,
             kind: gesture(id),
             outcome,
             ...(widgetProject && { widgetProject })
-          });
+          };
         } else if (previous?.key === id) {
-          next.set(project, {
+          cue = {
             ...previous,
             outcome,
             fromMs: kinReactionTiming.outcomeMs
-          });
+          };
         }
+        if (!cue) continue;
+        // Project endings follow the feed's clock even when a Kin leaves the
+        // stage. The Chief and widget have their own timing for entrance spins.
+        if (project !== null && outcome !== null)
+          cue.startedAt = now - (cue.fromMs ?? 0);
+        next.set(project, cue);
       }
     }
     seen = new Set(tasks.map(({ id }) => id));
@@ -89,49 +94,58 @@ export function useLiveRecall(source?: HomeRecall): Cues {
   const [current, setCurrent] = useState<{ scope: string; cues: Cues } | null>(
     null
   );
+  const rateLimit = useRef<{ scope: string; retryAt: number } | null>(null);
   useEffect(() => {
+    if (rateLimit.current?.scope !== scope) rateLimit.current = null;
     if (!read || !scope) return;
     let timer: number | undefined;
+    let playbackTimer: number | undefined;
     let generation = 0;
+    const publish = (cues: Cues) => {
+      window.clearTimeout(playbackTimer);
+      const now = performance.now();
+      let nextEnding = Infinity;
+      const visible = new Map<string | null, LiveCue>();
+      for (const [project, cue] of cues) {
+        if (cue.startedAt !== undefined) {
+          const end = cue.startedAt + kinReactionTiming.durationMs;
+          if (end <= now) continue;
+          nextEnding = Math.min(nextEnding, end);
+        }
+        visible.set(project, cue);
+      }
+      setCurrent((old) =>
+        old?.scope === scope &&
+        old.cues.size === visible.size &&
+        [...visible].every(([project, cue]) => old.cues.get(project) === cue)
+          ? old
+          : { scope, cues: visible.size ? visible : idle }
+      );
+      if (Number.isFinite(nextEnding))
+        playbackTimer = window.setTimeout(
+          () => publish(cues),
+          Math.ceil(nextEnding - now)
+        );
+    };
     const restart = () => {
-      ++generation;
+      const currentGeneration = ++generation;
       window.clearTimeout(timer);
+      window.clearTimeout(playbackTimer);
       setCurrent(null);
       if (document.hidden) return;
       let play = createRecallPlayer(widget);
       let owner: string | undefined;
       let delay = activePollMs;
       const poll = async () => {
-        const attempt = ++generation;
-        const disconnected = (retryAfterMs = 0) => {
-          if (attempt !== generation) return;
-          ++generation; // Ignore either settlement of a timed-out IPC call.
-          window.clearTimeout(timer);
-          play(null);
-          setCurrent(null);
-          delay = Math.min(delay * 2, 30000);
-          timer = window.setTimeout(
-            () => void poll(),
-            Math.max(delay, retryAfterMs)
-          );
-        };
-        timer = window.setTimeout(disconnected, readDeadlineMs);
         try {
-          const snapshot = await read(scope);
-          if (attempt !== generation) return;
-          if (snapshot && "retryAfterMs" in snapshot) {
-            disconnected(retryAfterMillis(snapshot));
-            return;
-          }
-          window.clearTimeout(timer);
+          const snapshot = await readLiveRecallWithDeadline(() => read(scope));
+          if (currentGeneration !== generation) return;
+          if (snapshot && "retryAfterMs" in snapshot) throw snapshot;
           if (owner !== snapshot?.ownerUserId) {
             owner = snapshot?.ownerUserId;
             play = createRecallPlayer(widget);
           }
-          const cues = snapshot ? play(snapshot.tasks) : idle;
-          setCurrent((old) =>
-            old?.scope === scope && old.cues === cues ? old : { scope, cues }
-          );
+          publish(snapshot ? play(snapshot.tasks) : idle);
           delay = activePollMs;
           timer = window.setTimeout(
             () => void poll(),
@@ -139,18 +153,31 @@ export function useLiveRecall(source?: HomeRecall): Cues {
               ? activePollMs
               : idlePollMs
           );
-        } catch {
+        } catch (cause) {
+          if (currentGeneration !== generation) return;
           // Losing the connection is not a recall failure.
-          disconnected();
+          publish(play(null));
+          delay = Math.min(delay * 2, 30_000);
+          const retryAfterMs = retryAfterMillis(cause);
+          if (retryAfterMs > 0)
+            rateLimit.current = { scope, retryAt: Date.now() + retryAfterMs };
+          timer = window.setTimeout(
+            () => void poll(),
+            Math.max(delay, retryAfterMs)
+          );
         }
       };
-      void poll();
+      const remaining = (rateLimit.current?.retryAt ?? 0) - Date.now();
+      if (remaining > 0)
+        timer = window.setTimeout(() => void poll(), remaining);
+      else void poll();
     };
     restart();
     document.addEventListener("visibilitychange", restart);
     return () => {
       ++generation;
       window.clearTimeout(timer);
+      window.clearTimeout(playbackTimer);
       document.removeEventListener("visibilitychange", restart);
     };
   }, [read, scope, widget]);

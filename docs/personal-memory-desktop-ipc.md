@@ -238,8 +238,9 @@ accepted selection. The server decrypts uncached snapshots in batches. Team,
 repository, Folder, Conversation and unreadable targets stay out of the feed.
 
 The newest active recall takes precedence on each Kin. The random task UUID
-selects one gesture across Projects and retries. A completed answer with
-`memoryStatus: found` gets the pleased ending. Other completed answers and
+selects one of four gestures across Projects and retries. Reading shows a 3D
+book with a turning page. A completed answer with `memoryStatus: found` gets
+the pleased ending. Other completed answers and
 failed tasks get the sad ending. Cancellation returns the Kin to idle if
 there is no other active recall. A 15-second window of finished tasks lets
 Home play a quick recall once even when it starts and finishes between reads.
@@ -251,9 +252,9 @@ connection while collecting the answer. Each live HTTP read has an 8-second
 timeout. The renderer allows 10 seconds for the entire IPC call. If a read
 fails or times out, the Kins return to idle, any borrowed spot is restored,
 and polling retries with backoff. Rate-limited reads honor the server's
-`Retry-After` interval. Late replies are ignored. Only a confirmed
-outcome triggers an ending. A running task can keep looping as long as the
-feed confirms it.
+`Retry-After` interval even if the surface is hidden and restored. Late replies
+are ignored. Only a confirmed outcome triggers an ending. A running task can
+keep looping as long as the feed confirms it.
 
 Click an animated Project Kin or Chief of Staff to open Recall activity for
 that task. The floating widget opens the Desktop window and passes only a
@@ -268,14 +269,19 @@ The animation feed carries only the fields needed to route the animation.
 The lookup can find the task after the 15-second window. It returns the
 recorded `questionId` only if the owner can see the answer in Recall activity.
 The detail keeps Caller details visible while it loads the recorded answer.
-If the snapshot read fails temporarily, the server returns a retryable error
-and the detail view keeps polling the same task.
+Live detail reads use the same 10-second IPC deadline. On a timeout or a
+retryable snapshot error, the detail view retries the same task with backoff.
+When Recall activity reports lost access, Desktop closes the dialog and
+clears the selected task.
 A failed or expired task can have no recorded answer.
 
-Global searches bring the Chief of Staff into a free Home spot. On a full
-stage the task ID picks a temporary replacement, preferring a Kin without
-another recall. The displaced Project stays mounted with navigation and
-Conversation drops disabled until the return spin finishes.
+Global searches bring the Chief of Staff into a free Home spot with a 3D
+ribbon spin. On a full stage the task ID picks a temporary replacement,
+preferring a Kin with no recall playing. A Project spot becomes available
+when its ending finishes,
+even while the completed task remains in the feed. Projects that rejoin the
+stage use the original ending's timing. The displaced Project stays mounted
+with navigation and Conversation drops disabled until the return spin finishes.
 
 The top-left sidebar Kin keeps its usual capture and idle behaviour.
 The floating widget has an isolated renderer. The trusted Desktop window

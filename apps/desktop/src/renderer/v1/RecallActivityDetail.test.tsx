@@ -453,3 +453,89 @@ it.each(["Global search", "Design Project"])(
     }
   }
 );
+
+it("retries a stalled live IPC read and ignores its late reply after the answer loads", async () => {
+  vi.useFakeTimers();
+  try {
+    const detail = fixture();
+    const taskId = "00000000-0000-4000-8000-000000000003";
+    const running = {
+      ownerUserId: "00000000-0000-4000-8000-000000000002",
+      tasks: [
+        {
+          id: taskId,
+          projectIds: null,
+          outcome: null,
+          summary: {
+            query: detail.question.query,
+            callerName: "codex",
+            acceptedAt: new Date().toISOString(),
+            status: "running" as const
+          }
+        }
+      ]
+    };
+    let finishStalledRead!: (snapshot: typeof running) => void;
+    const liveRecall = vi
+      .fn<NonNullable<PersonalDesktopApi["liveRecall"]>>()
+      .mockResolvedValueOnce(running)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishStalledRead = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        ownerUserId: running.ownerUserId,
+        tasks: [
+          {
+            id: taskId,
+            projectIds: null,
+            outcome: "success",
+            questionId: detail.question.id
+          }
+        ]
+      });
+    const loadRecallActivity = vi.fn(async () => detail);
+    const api = {
+      liveRecall,
+      loadRecallActivity
+    } as unknown as PersonalDesktopApi;
+    await act(async () =>
+      root.render(
+        <RecallActivityDetail
+          api={api}
+          projects={[]}
+          revision=""
+          liveTask={{ id: taskId, scope: "scope" }}
+          onClose={vi.fn()}
+          adapters={{ openExternal: vi.fn(), writeClipboard: vi.fn() }}
+        />
+      )
+    );
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(
+      "Running"
+    );
+    const advance = (ms: number) =>
+      act(async () => vi.advanceTimersByTimeAsync(ms));
+    await advance(1_000);
+    expect(liveRecall).toHaveBeenCalledTimes(2);
+    await advance(10_999);
+    expect(liveRecall).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(liveRecall.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => ["scope", taskId])
+    );
+    expect(loadRecallActivity).toHaveBeenCalledExactlyOnceWith({
+      questionId: detail.question.id
+    });
+    expect(panel().textContent).toContain(detail.answer);
+
+    await act(async () => finishStalledRead(running));
+    await advance(1_000);
+    expect(liveRecall).toHaveBeenCalledTimes(3);
+    expect(panel().textContent).toContain(detail.answer);
+  } finally {
+    vi.useRealTimers();
+  }
+});

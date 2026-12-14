@@ -1290,7 +1290,7 @@ it.each([true, false])(
     } else expect(actor.transition).toBeUndefined();
     await advance(900);
     expect(actor.reaction).toMatchObject({
-      kind: "concentrating",
+      kind: "reading",
       outcome: null
     });
     outcome = "success";
