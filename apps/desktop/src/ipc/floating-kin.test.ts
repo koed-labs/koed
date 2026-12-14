@@ -5,6 +5,7 @@ import {
   createKinSurfacePreloadApi
 } from "./desktop-kin-preload.js";
 import { registerFloatingKinIpc } from "./floating-kin.js";
+import { LocalApiRateLimitError } from "../local-api-errors.js";
 import {
   floatingKinChannels as channels,
   type KinPlacement,
@@ -35,7 +36,7 @@ function pageSummaryMocks() {
   };
 }
 
-function setup(placement: KinPlacement = "desktop") {
+function setup(placement: KinPlacement = "desktop", hasDesktopWindow = true) {
   const presentation: KinPresentation = { placement, revision: 0 };
   const url = "koed://app/#floating-kin";
   const frame = { url };
@@ -81,6 +82,7 @@ function setup(placement: KinPlacement = "desktop") {
   const acknowledgeNavigation = vi.fn();
   const completeExit = vi.fn();
   const openDesktop = vi.fn();
+  const openRecall = vi.fn();
   const openAiModels = vi.fn();
   const openSummarySettings = vi.fn();
   const openConversation = vi.fn();
@@ -95,7 +97,14 @@ function setup(placement: KinPlacement = "desktop") {
     Conversation: pageSummaryMocks(),
     Project: pageSummaryMocks()
   };
+  const readRecall = vi.fn<
+    NonNullable<Parameters<typeof registerFloatingKinIpc>[0]["readRecall"]>
+  >(async () => ({
+    scope: "a".repeat(64),
+    data: { ownerUserId: "owner", tasks: [] }
+  }));
   const dismiss = registerFloatingKinIpc({
+    readRecall,
     ipcMain: {
       handle: (channel, handler) => {
         invokes.set(channel, handler);
@@ -123,6 +132,7 @@ function setup(placement: KinPlacement = "desktop") {
     presentation: () => presentation,
     completeExit,
     openDesktop,
+    openRecall,
     openAiModels,
     openSummarySettings,
     openConversation,
@@ -130,8 +140,9 @@ function setup(placement: KinPlacement = "desktop") {
     resize,
     drag,
     desktop: {
-      getWebContents: () => desktopContents,
+      getWebContents: () => (hasDesktopWindow ? desktopContents : null),
       url: desktopFrame.url,
+      isWindowHidden: () => !shellVisible,
       isShellVisible: () => shellVisible,
       setShellVisible,
       acknowledgeNavigation,
@@ -139,10 +150,12 @@ function setup(placement: KinPlacement = "desktop") {
     }
   });
   return {
+    readRecall,
     desktopEvent,
     presentation,
     completeExit,
     openDesktop,
+    openRecall,
     openAiModels,
     openSummarySettings,
     openConversation,
@@ -698,4 +711,81 @@ it("forwards only bounded, well-formed drag events from the overlay", () => {
     [{ phase: "move", x: -120, y: 60 }],
     [{ phase: "end" }]
   ]);
+});
+
+it("uses only matching Project looks and keeps recall clicks during catalog refreshes", async () => {
+  const t = setup();
+  const read = t.invokes.get(channels.liveRecall)!;
+  const publish = t.sends.get(channels.setRecallCatalog)!;
+  const scope = "a".repeat(64);
+  const project = {
+    id: "p",
+    kin: { shape: "cube", colour: "#123456", personality: "neutral" },
+    kinItems: ["bowler"]
+  };
+  const catalog = { scope, projects: [project] };
+  publish(t.event as unknown as IpcMainEvent, catalog);
+  expect(await read(t.event, 0)).toEqual({ ownerUserId: "owner", tasks: [] });
+  t.readRecall.mockClear();
+  const desktop = t.desktopEvent as unknown as IpcMainEvent;
+  publish(desktop, catalog);
+  expect(() => read(t.desktopEvent, 0)).toThrow("Untrusted");
+  expect(await read(t.event, 1)).toBeNull();
+  t.setShellVisible(true);
+  expect(await read(t.event, 0)).toBeNull();
+  t.setShellVisible(false);
+  expect(t.readRecall).not.toHaveBeenCalled();
+  const global = { id: "g", projectIds: null, outcome: null };
+  const task = { id: "t", projectIds: ["p", "q"], outcome: null };
+  t.readRecall.mockResolvedValue({
+    scope,
+    data: { ownerUserId: "owner", tasks: [task, global] }
+  });
+  expect(await read(t.event, 0)).toEqual({
+    ownerUserId: "owner",
+    tasks: [{ ...task, projectIds: ["p"], widgetProject: project }, global]
+  });
+  expect(t.readRecall).toHaveBeenCalledWith();
+  const open = t.sends.get(channels.openRecall)!;
+  const overlayEvent = t.event as unknown as IpcMainEvent;
+  open(desktop, 0, task.id);
+  open(overlayEvent, 1, task.id);
+  open(overlayEvent, 0, "another-task");
+  expect(t.openRecall).not.toHaveBeenCalled();
+  open(overlayEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledExactlyOnceWith(task.id, scope);
+  publish(desktop, null);
+  publish(desktop, { ...catalog, projects: [] });
+  open(overlayEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledTimes(2);
+  publish(desktop, { ...catalog, scope: "b".repeat(64) });
+  expect(await read(t.event, 0)).toEqual({
+    ownerUserId: "owner",
+    tasks: [{ ...task, projectIds: ["p"], widgetProject: { id: "p" } }, global]
+  });
+  const stale = read(t.event, 0);
+  t.dismiss("all");
+  expect(await stale).toBeNull();
+  open(overlayEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledTimes(2);
+});
+
+it("reads and opens the authoritative recall without a Desktop window", async () => {
+  const t = setup("desktop", false);
+  const read = t.invokes.get(channels.liveRecall)!;
+  const open = t.sends.get(channels.openRecall)!;
+  const task = { id: "t", projectIds: ["p"], outcome: null };
+  const scope = "b".repeat(64);
+  t.readRecall.mockResolvedValueOnce({
+    scope,
+    data: { ownerUserId: "owner", tasks: [task] }
+  });
+  expect(await read(t.event, 0)).toEqual({
+    ownerUserId: "owner",
+    tasks: [{ ...task, widgetProject: { id: "p" } }]
+  });
+  open(t.event as unknown as IpcMainEvent, 0, task.id);
+  expect(t.openRecall).toHaveBeenCalledExactlyOnceWith(task.id, scope);
+  t.readRecall.mockRejectedValueOnce(new LocalApiRateLimitError(15));
+  expect(await read(t.event, 0)).toEqual({ retryAfterMs: 15_000 });
 });

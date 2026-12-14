@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cpu,
   Gauge,
+  History,
   Info,
   Layers3,
   Settings2,
@@ -33,6 +34,11 @@ export const sections = {
     icon: Cpu,
     description: "Connect your AI Clients and choose a Memory Model."
   },
+  history: {
+    label: "History",
+    icon: History,
+    description: null
+  },
   summaries: {
     label: "Summaries",
     icon: Layers3,
@@ -51,6 +57,13 @@ export const sections = {
 };
 export type Section = keyof typeof sections;
 export const details = {
+  "memory-model": {
+    label: "Memory Model",
+    icon: Cpu,
+    parent: "ai",
+    description:
+      "Koed uses your Memory Model to answer questions about past work and keep your memory up to date. The model and reasoning level you save here apply to all four tasks below."
+  },
   graphics: {
     label: "Graphics",
     icon: null,
@@ -129,28 +142,36 @@ export function Row({
 export function PageLink({
   page,
   onOpen,
-  note
+  note,
+  icon,
+  ariaLabel
 }: {
   page: Detail;
   onOpen: (p: Detail) => void;
   note?: string;
+  icon?: ReactNode;
+  ariaLabel?: string;
 }) {
   const { icon: Icon, label, description } = pages[page];
+  const noteId = useId();
   return (
     <Button
       variant="ghost"
       className={Icon ? "page-link" : "page-link page-link-plain"}
       data-settings-page={page}
+      aria-label={ariaLabel}
+      aria-describedby={ariaLabel ? noteId : undefined}
       onClick={() => onOpen(page)}
     >
-      {Icon && (
-        <span className="link-icon">
-          <Icon />
-        </span>
-      )}
+      {icon ??
+        (Icon && (
+          <span className="link-icon">
+            <Icon />
+          </span>
+        ))}
       <span className="row-copy">
         <strong>{label}</strong>
-        <small>{note ?? description}</small>
+        <small id={noteId}>{note ?? description}</small>
       </span>
       <ChevronRight className="trailing-icon" />
     </Button>
@@ -178,19 +199,24 @@ export function Back({
 }
 export function PageHeading({
   page,
+  backTo,
   onBack
 }: {
   page: Page;
+  backTo?: Section;
   onBack?: () => void;
 }) {
   const detail = Object.hasOwn(details, page) ? details[page as Detail] : null;
   return (
-    <header className="page-heading">
+    <header className="page-heading" data-page={page}>
       {detail && onBack && (
-        <Back label={sections[detail.parent].label} onClick={onBack} />
+        <Back
+          label={sections[backTo ?? detail.parent].label}
+          onClick={onBack}
+        />
       )}
       <h2 tabIndex={-1}>{pages[page].label}</h2>
-      <p>{pages[page].description}</p>
+      {pages[page].description && <p>{pages[page].description}</p>}
     </header>
   );
 }

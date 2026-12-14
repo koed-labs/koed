@@ -209,6 +209,11 @@ Claude Agent SDK with the confirmed local Claude Code executable. Users do not
 run a separate worker command. `MEMORY_CODEX_APP_SERVER_BINARY` is the explicit
 override for a Codex binary in a nonstandard installation location.
 
+Koed gives the Codex app-server startup handshake up to 30 seconds. Local
+worker sessions retry a timed-out handshake once, after the failed process
+exits and before creating a thread or submitting a model turn. This does not
+retry a model turn or change its timeout.
+
 ## Transcript Watcher and Capture Hook
 
 The Transcript Watcher owns automatic-capture correctness for externally

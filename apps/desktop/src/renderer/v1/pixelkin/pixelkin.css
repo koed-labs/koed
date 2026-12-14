@@ -1,8 +1,23 @@
+.v1-kin-reaction {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+.v1-kin-reaction > canvas:last-child {
+  position: absolute;
+  left: -50%;
+  top: -50%;
+  width: 200%;
+  height: 200%;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
 .v1-pixelkin {
   display: block;
   flex: none;
   image-rendering: pixelated;
 }
+.v1-kin-reaction > .v1-pixelkin[data-kin-resolution="max"] + canvas,
 .v1-pixelkin[data-presentation="stage"][data-kin-resolution="max"] {
   image-rendering: auto;
 }

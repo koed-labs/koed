@@ -5,7 +5,7 @@ import { isPrivacyMaterializationSourceAdapter } from "@koed-labs/shared";
 import { recordAuditEventWithClient } from "./audit-repository.js";
 import {
   antigravityCompletedFrontierSql,
-  privateAntigravityHistorySql,
+  privateHistoricalPrefixSql,
   teamSourceLifecycleSql,
   teamSourceSetReadySql
 } from "./team-source-publication-frontier.js";
@@ -424,7 +424,7 @@ const listVerifiedComponents = async (
         and artifact.logical_source_id = $3
         and artifact.source_generation_id = $4
         and artifact.lifecycle = 'finalized'
-        and not ${privateAntigravityHistorySql("artifact")}
+        and not ${privateHistoricalPrefixSql("artifact")}
       order by case when artifact.source_component_role = 'primary' then 0 else 1 end,
                artifact.source_component_id`,
     [
@@ -1004,7 +1004,7 @@ export const createTeamConversationSourceRepository = (
         and segment_artifact.logical_source_id = source_grant.logical_source_id
         and segment_artifact.source_generation_id = artifact.source_generation_id
         and segment_artifact.lifecycle = 'finalized'
-        and not ${privateAntigravityHistorySql("segment_artifact")}
+        and not ${privateHistoricalPrefixSql("segment_artifact")}
        join conversation_source_segments segment
          on segment.artifact_id = segment_artifact.id
         and segment.id = $3

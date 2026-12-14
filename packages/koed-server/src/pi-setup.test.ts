@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { platformExecutableSearchDirectories } from "./ai-client-registry.js";
 import {
   parsePiModelListOutput,
   piPackageIsListed,
@@ -20,6 +21,8 @@ import {
   resolvePiSetupLauncher,
   setupPi
 } from "./pi-setup.js";
+
+vi.mock("./ai-client-registry.js", { spy: true });
 
 const temporaryDirectories: string[] = [];
 const spawnResult = (stdout = "", status = 0) =>
@@ -154,56 +157,66 @@ describe("Pi setup", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it("finds and stores Pi from a macOS fallback directory", async () => {
-    const root = mkdtempSync(resolve(tmpdir(), "koed-pi-macos-discovery-"));
-    temporaryDirectories.push(root);
-    const source = resolve(root, "packages/mcp-server/integrations/pi");
-    const executable = resolve(root, ".local/bin/pi");
-    mkdirSync(resolve(source, "extensions"), { recursive: true });
-    mkdirSync(resolve(executable, ".."), { recursive: true });
-    writeFileSync(resolve(source, "package.json"), "{}\n");
-    writeFileSync(resolve(source, "extensions/koed.mjs"), "export {};\n");
-    writeFileSync(executable, "#!/bin/sh\nexit 0\n");
-    chmodSync(executable, 0o700);
-    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  it.each([".local/bin", ".pi/agent/bin"])(
+    "finds and stores Pi from the macOS fallback directory %s",
+    async (directory) => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-pi-macos-discovery-"));
+      temporaryDirectories.push(root);
+      const source = resolve(root, "packages/mcp-server/integrations/pi");
+      const executable = resolve(root, directory, "pi");
+      mkdirSync(resolve(source, "extensions"), { recursive: true });
+      mkdirSync(resolve(executable, ".."), { recursive: true });
+      writeFileSync(resolve(source, "package.json"), "{}\n");
+      writeFileSync(resolve(source, "extensions/koed.mjs"), "export {};\n");
+      writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+      chmodSync(executable, 0o700);
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const homeDirectories = platformExecutableSearchDirectories({
+        HOME: root
+      }).filter((path) => path.startsWith(root + "/"));
+      // Ignore any Pi installed in Homebrew or another system directory.
+      vi.mocked(platformExecutableSearchDirectories)
+        .mockReturnValueOnce(homeDirectories)
+        .mockReturnValueOnce(homeDirectories);
 
-    const result = await setupPi(
-      {
-        HOME: root,
-        PATH: "/usr/bin:/bin",
-        KOED_HOME: resolve(root, "koed"),
-        KOED_REPO_ROOT: root
-      },
-      ((_command: string, args: string[]) =>
-        args[0] === "--version"
-          ? spawnResult("0.84.2\n")
-          : args[0] === "--list-models"
-            ? spawnResult("provider model\nopenai gpt-5.4\n")
-            : args[0] === "list"
-              ? spawnResult(`${resolve(root, "koed/integrations/pi")}\n`)
-              : spawnResult("installed\n")) as never
-    );
-
-    expect(result).toMatchObject({
-      ok: true,
-      executablePath: realpathSync(executable)
-    });
-    expect(
-      JSON.parse(
-        readFileSync(
-          resolve(root, "koed/config/ai-client-instances.json"),
-          "utf8"
-        )
-      )
-    ).toMatchObject({
-      instances: [
+      const result = await setupPi(
         {
-          instanceId: "pi.default",
-          executablePath: executable
-        }
-      ]
-    });
-  });
+          HOME: root,
+          PATH: "/usr/bin:/bin",
+          KOED_HOME: resolve(root, "koed"),
+          KOED_REPO_ROOT: root
+        },
+        ((_command: string, args: string[]) =>
+          args[0] === "--version"
+            ? spawnResult("0.84.2\n")
+            : args[0] === "--list-models"
+              ? spawnResult("provider model\nopenai gpt-5.4\n")
+              : args[0] === "list"
+                ? spawnResult(`${resolve(root, "koed/integrations/pi")}\n`)
+                : spawnResult("installed\n")) as never
+      );
+
+      expect(result).toMatchObject({
+        ok: true,
+        executablePath: realpathSync(executable)
+      });
+      expect(
+        JSON.parse(
+          readFileSync(
+            resolve(root, "koed/config/ai-client-instances.json"),
+            "utf8"
+          )
+        )
+      ).toMatchObject({
+        instances: [
+          {
+            instanceId: "pi.default",
+            executablePath: executable
+          }
+        ]
+      });
+    }
+  );
 
   it("canonicalizes Pi and invokes it with an authenticated, secret-free environment", async () => {
     const root = mkdtempSync(resolve(tmpdir(), "koed-pi-setup-"));

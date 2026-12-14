@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { listSubagents } from "@anthropic-ai/claude-agent-sdk";
 import type {
   Options,
   Query,
@@ -157,9 +158,16 @@ describe("ClaudeManagedConversationSession", () => {
       child
     );
     expect(await store.load(key)).toEqual(parent);
-    expect(await store.listSubkeys!(key)).toEqual([
-      "subagents/agent-child1.jsonl"
-    ]);
+    expect(await store.listSubkeys!(key)).toEqual(["subagents/agent-child1"]);
+    expect(
+      await listSubagents(key.sessionId, {
+        dir: key.projectKey,
+        sessionStore: store
+      })
+    ).toEqual(["child1"]);
+    expect(
+      await store.load({ ...key, subpath: "subagents/agent-child1" })
+    ).toEqual(child);
     expect(
       await store.load({ ...key, subpath: "subagents/agent-child1.jsonl" })
     ).toEqual(child);

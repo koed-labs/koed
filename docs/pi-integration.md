@@ -24,12 +24,16 @@ Koed canonicalizes configured executable paths and fails closed when executable,
 version, selected model, or Pi-managed authentication is unavailable. Profile
 setup and automatic capture do not require an authenticated model. Models use
 full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
-`openai/gpt-5.4`.
+`openai/gpt-5.4`. The Desktop Memory Model picker shows the provider next to
+each Pi model, for example `gpt-5.4 [openai]`.
 
-Koed first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`
-without loading interactive shell startup files. It stores the stable absolute
-launcher or verified npm package entry in the AI Client registry and resolves
+Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
+macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
+interactive shell startup files. A status check that cannot find Pi does not
+revoke its Capture connection: it has not verified the active Pi profile.
+Koed stores the stable absolute launcher or verified npm package entry in the
+AI Client registry and resolves
 the launcher's current target at execution time. Node-based Pi entries are
 invoked through Koed's trusted Node runtime rather than depending on
 `/usr/bin/env node` and an interactive-shell `PATH`.
@@ -217,15 +221,12 @@ In-place `/tree` branching remains one append-only Conversation Source Artifact.
 
 ## Historical import
 
-On first activation, Koed selects up to 50 Pi Conversations active in the
-previous 30 days. The cutoff includes Conversations active exactly 30 days
-earlier. Koed uses the last complete record with a valid timestamp in each
-session file. If the message timestamp is invalid, Koed uses the record
-timestamp when valid. It imports the most recent Conversation first.
-
-You can also select Conversations to import. Live capture starts at the
-activation boundary.
-
+Activation baseline is separate from historical import. On first activation,
+the Local AI Runtime imports Pi Conversations newest first in windows of activity
+time. Fresh profiles default to all available history in seven-day windows.
+Each window can contain multiple pages of 50 Conversations.
+Explicit User-selected import remains available through the same boundary. The
+live watcher never projects pre-activation records as fresh activity.
 Historical import uses `pi-session-v1` and `historical_import` transport through
 the canonical source journal and historical import APIs. Capture Policy,
 Capture Pause, and workload admission are evaluated before transcript artifact

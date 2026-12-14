@@ -169,6 +169,7 @@ export const startLcmSummaryService = (
     options.serviceConfig ?? resolveLcmSummaryServiceConfig();
   const fallbackWorkerConfig = options.workerConfig;
   let timer: NodeJS.Timeout | undefined;
+  let wakeScheduled = false;
   let running = false;
   let rerunRequested = false;
   let stopped = false;
@@ -204,10 +205,12 @@ export const startLcmSummaryService = (
       rerunRequested = true;
       return;
     }
+    if (wakeScheduled) return;
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
     }
+    wakeScheduled = true;
     timer = setTimeout(() => {
       void run(reason, runOptions);
     }, serviceConfig.pushDelayMs);
@@ -230,6 +233,7 @@ export const startLcmSummaryService = (
       clearTimeout(timer);
       timer = undefined;
     }
+    wakeScheduled = false;
     running = true;
     let batchWasFull = false;
     void reason;

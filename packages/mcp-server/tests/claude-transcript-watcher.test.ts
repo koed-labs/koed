@@ -277,85 +277,144 @@ describe("Claude transcript watcher", () => {
     }
   );
 
-  it("uses the earlier activation frontier of an existing live artifact", async () => {
-    const { claudeHome, sourceSessionId, transcriptPath } = fixture();
-    const activationRecord = `${JSON.stringify({
-      uuid: randomUUID(),
-      sessionId: sourceSessionId,
-      cwd: "/tmp/project",
-      timestamp: "2026-08-11T12:00:00.000Z",
-      type: "user"
-    })}\n`;
-    fs.writeFileSync(transcriptPath, activationRecord);
-    const activationFrontier = Buffer.byteLength(activationRecord);
-    fs.appendFileSync(
-      transcriptPath,
-      `${JSON.stringify({
+  it.each([false, true])(
+    "uses the earlier activation frontier of an existing live artifact (live-only: %s)",
+    async (liveOnly) => {
+      const { claudeHome, sourceSessionId, transcriptPath } = fixture();
+      const activationRecord = `${JSON.stringify({
+        uuid: randomUUID(),
+        sessionId: sourceSessionId,
+        cwd: "/tmp/project",
+        timestamp: "2026-08-11T12:00:00.000Z",
+        type: "user"
+      })}\n`;
+      fs.writeFileSync(transcriptPath, activationRecord);
+      const activationFrontier = Buffer.byteLength(activationRecord);
+      const liveRecord = `${JSON.stringify({
         uuid: randomUUID(),
         sessionId: sourceSessionId,
         cwd: "/tmp/project",
         timestamp: "2026-08-11T12:01:00.000Z",
         type: "assistant"
-      })}\n`
-    );
-    const discoveryFrontier = fs.statSync(transcriptPath).size;
-    const digest = createHash("sha256").update(activationRecord).digest("hex");
-    const appendConversationSourceSegment = vi.fn();
-    const client = {
-      lookupConversationSourceArtifact: vi.fn(async () => ({
+      })}\n`;
+      fs.appendFileSync(transcriptPath, liveRecord);
+      const discoveryFrontier = fs.statSync(transcriptPath).size;
+      const parent = {
+        id: "artifact-main",
+        sessionId: randomUUID(),
+        sourceComponentId: "main",
+        sourceFingerprint: createHash("sha256")
+          .update(
+            JSON.stringify({
+              adapter: "claude-code-transcript-v1",
+              sessionId: sourceSessionId,
+              component: "main"
+            })
+          )
+          .digest("hex"),
+        providerCursorOffset: liveOnly ? discoveryFrontier : activationFrontier,
+        providerCursorLine: liveOnly ? 2 : 1,
+        journalStartOffset: liveOnly ? activationFrontier : 0,
+        journalStartLine: liveOnly ? 1 : 0,
+        liveStartOffset: activationFrontier,
+        liveStartLine: 1
+      };
+      const historyArtifact = {
+        ...parent,
+        id: "artifact-history",
+        sourceComponentId: "history",
+        providerCursorOffset: 0,
+        providerCursorLine: 0,
+        journalStartOffset: 0,
+        journalStartLine: 0
+      };
+      const journalledRecord = liveOnly ? liveRecord : activationRecord;
+      const ensureConversationSourceArtifact = vi.fn(async () => ({
+        artifact: historyArtifact
+      }));
+      const appendConversationSourceSegment = vi.fn(async () => ({
         artifact: {
-          id: "artifact-main",
-          sessionId: randomUUID(),
-          sourceComponentId: "main",
+          ...historyArtifact,
           providerCursorOffset: activationFrontier,
-          providerCursorLine: 1,
-          journalStartOffset: 0,
-          liveStartOffset: activationFrontier,
-          liveStartLine: 1
+          providerCursorLine: 1
         }
-      })),
-      listConversationSourceSegments: vi.fn(async () => ({
-        segments: [
-          {
-            id: "segment-main",
-            sourceStartOffset: 0,
+      }));
+      const client = {
+        lookupConversationSourceArtifact: vi.fn(async () => ({
+          artifact: parent
+        })),
+        listConversationSourceSegments: vi.fn(async () => ({
+          segments: [
+            {
+              id: "segment-main",
+              sourceStartOffset: liveOnly ? activationFrontier : 0,
+              sourceStartLine: liveOnly ? 1 : 0,
+              sourceEndOffset: parent.providerCursorOffset,
+              plaintextDigest: createHash("sha256")
+                .update(journalledRecord)
+                .digest("hex"),
+              plaintextSize: Buffer.byteLength(journalledRecord)
+            }
+          ]
+        })),
+        ensureConversationSourceArtifact,
+        appendConversationSourceSegment
+      } as unknown as MemoryApiClient;
+
+      const registered = await registerClaudeHistoricalTranscriptSources(
+        client,
+        {
+          sourceSessionId,
+          transcriptPath,
+          cwd: "/tmp/project",
+          hookEventName: "HistoricalImport"
+        },
+        {
+          CLAUDE_CONFIG_DIR: claudeHome,
+          KOED_HOME: path.join(claudeHome, "koed")
+        },
+        {
+          components: [
+            {
+              componentId: "main",
+              componentRole: "primary",
+              parentComponentId: null,
+              frontierOffset: discoveryFrontier,
+              frontierLine: 2
+            }
+          ]
+        }
+      );
+
+      expect(registered[0]?.registrationFrontierOffset).toBe(
+        activationFrontier
+      );
+      if (liveOnly) {
+        expect(registered[0]?.id).toBe(historyArtifact.id);
+        expect(
+          ensureConversationSourceArtifact
+        ).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            sourceComponentId: "history",
+            parentSourceComponentId: "main",
+            journalStartOffset: 0,
+            liveStartOffset: activationFrontier
+          })
+        );
+        expect(appendConversationSourceSegment).toHaveBeenCalledExactlyOnceWith(
+          historyArtifact.id,
+          expect.objectContaining({
             sourceEndOffset: activationFrontier,
-            plaintextDigest: digest,
-            plaintextSize: activationFrontier
-          }
-        ]
-      })),
-      appendConversationSourceSegment
-    } as unknown as MemoryApiClient;
-
-    const registered = await registerClaudeHistoricalTranscriptSources(
-      client,
-      {
-        sourceSessionId,
-        transcriptPath,
-        cwd: "/tmp/project",
-        hookEventName: "HistoricalImport"
-      },
-      {
-        CLAUDE_CONFIG_DIR: claudeHome,
-        KOED_HOME: path.join(claudeHome, "koed")
-      },
-      {
-        components: [
-          {
-            componentId: "main",
-            componentRole: "primary",
-            parentComponentId: null,
-            frontierOffset: discoveryFrontier,
-            frontierLine: 2
-          }
-        ]
+            bytesBase64: Buffer.from(activationRecord).toString("base64")
+          })
+        );
+      } else {
+        expect(registered[0]?.id).toBe(parent.id);
+        expect(ensureConversationSourceArtifact).not.toHaveBeenCalled();
+        expect(appendConversationSourceSegment).not.toHaveBeenCalled();
       }
-    );
-
-    expect(registered[0]?.registrationFrontierOffset).toBe(activationFrontier);
-    expect(appendConversationSourceSegment).not.toHaveBeenCalled();
-  });
+    }
+  );
 
   it("settles an existing Claude source with an invalid CRLF boundary after restart", async () => {
     const { root, claudeHome, sourceSessionId, transcriptPath } = fixture();

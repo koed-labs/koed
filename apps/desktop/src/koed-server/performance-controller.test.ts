@@ -3,7 +3,8 @@ import {
   PerformanceChoiceRejectedError,
   type PerformanceSnapshot
 } from "@koed-labs/server";
-import { createPerformanceController } from "./performance-controller.js";
+import { createRuntimeSettingsController } from "./runtime-settings-controller.js";
+import type { PerformanceChoice } from "@koed-labs/server";
 function fixture(running = true) {
   const calls: string[] = [];
   const value = {
@@ -51,7 +52,10 @@ function fixture(running = true) {
       value.state = "running";
     })
   };
-  const controller = createPerformanceController(deps);
+  const controller = createRuntimeSettingsController<
+    PerformanceSnapshot,
+    PerformanceChoice
+  >("Performance", deps);
   const choice = {
     profile: "low" as const,
     overrides: {},
@@ -153,5 +157,38 @@ describe("performance lifecycle", () => {
     release();
     expect((await f.controller.wait()).operation?.state).toBe("failed");
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe("History service transitions", () => {
+  it("rejects a Save from an outdated stopped view before stopping a newly running service", async () => {
+    const { deps, calls, snapshot } = fixture();
+    const controller = createRuntimeSettingsController<
+      PerformanceSnapshot,
+      { expectedRevision: string; expectedRuntimeEpoch: string }
+    >("History", deps);
+    await controller.apply({
+      expectedRevision: snapshot.revision,
+      expectedRuntimeEpoch: "stopped"
+    });
+    expect((await controller.wait()).operation?.state).toBe("failed");
+    expect(calls).toEqual([]);
+  });
+  it("reports a persisted history change when restart fails", async () => {
+    const { deps, calls, snapshot } = fixture();
+    deps.start.mockRejectedValueOnce(new Error("Start failed."));
+    const controller = createRuntimeSettingsController<
+      PerformanceSnapshot,
+      { expectedRevision: string; expectedRuntimeEpoch: string }
+    >("History", deps);
+    await controller.apply({
+      expectedRevision: snapshot.revision,
+      expectedRuntimeEpoch: "one"
+    });
+    expect((await controller.wait()).operation).toMatchObject({
+      state: "failed",
+      message: "History settings were saved. Start failed."
+    });
+    expect(calls).toEqual(["stop", "save"]);
   });
 });

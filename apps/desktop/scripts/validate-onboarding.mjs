@@ -7,6 +7,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import console from "node:console";
 
+// This window stays hidden. Keep animation frames running while the checks
+// wait for Kin to settle before taking a screenshot.
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
+
 const run = async () => {
   const scratch = fileURLToPath(
     new URL("../../../scratch/onboarding/electron/", import.meta.url)
@@ -33,8 +39,8 @@ const run = async () => {
     new URL("../dist-validation/v1-validation.html", import.meta.url)
   );
   const evaluate = (code) => window.webContents.executeJavaScript(code);
-  const waitFor = async (expression) => {
-    const limit = Date.now() + 10000;
+  const waitFor = async (expression, timeout = 10_000) => {
+    const limit = Date.now() + timeout;
     while (!(await evaluate(expression))) {
       assert.ok(Date.now() < limit, `Timed out: ${expression}`);
       await delay(40);
@@ -77,10 +83,13 @@ const run = async () => {
       "document.activeElement?.getAttribute('aria-label')==='AI Client'"
     );
   };
-  const capture = async (name) => {
-    await waitFor(
-      "document.querySelector('.lp-kin-scene')?.dataset.kinState === 'fallback' || document.querySelector('.lp-kin-scene')?.dataset.kinAnimating === 'false'"
+  const waitForKin = () =>
+    waitFor(
+      "document.querySelector('.lp-kin-scene')?.dataset.kinState === 'fallback' || document.querySelector('.lp-kin-scene')?.dataset.kinAnimating === 'false'",
+      65_000
     );
+  const capture = async (name) => {
+    await waitForKin();
     await evaluate("document.fonts.ready");
     await evaluate(
       "Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(()=>{})))"
@@ -88,9 +97,7 @@ const run = async () => {
     await evaluate(
       "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))"
     );
-    await waitFor(
-      "document.querySelector('.lp-kin-scene')?.dataset.kinState === 'fallback' || document.querySelector('.lp-kin-scene')?.dataset.kinAnimating === 'false'"
-    );
+    await waitForKin();
     await writeFile(
       join(scratch, name + ".png"),
       (await window.webContents.capturePage()).toPNG()
@@ -115,6 +122,36 @@ const run = async () => {
       "!!document.querySelector('.lp-workspace') && document.querySelector('.lp-kin-scene')?.dataset.kinState !== 'loading'"
     );
     await waitFor("!document.body.innerText.includes('Checking local setup')");
+  };
+  const chooseHistory = async (screenshot) => {
+    await click("Continue");
+    await waitFor(
+      "!!document.querySelector('.lp-history input[type=radio]:enabled')"
+    );
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.lp-history .lp-primary-button').disabled"
+      ),
+      true
+    );
+    await evaluate(
+      "document.querySelectorAll('.lp-history input[type=radio]')[1].click()"
+    );
+    await waitFor("!!document.querySelector('.lp-history input[type=number]')");
+    await click("90 days");
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.lp-history input[type=number]').value"
+      ),
+      "90"
+    );
+    assert.ok(
+      await evaluate(
+        "document.querySelector('.lp-history input[type=number]').offsetWidth >= 100"
+      )
+    );
+    if (screenshot) await capture(screenshot + "-history");
+    await click("Import history");
   };
   try {
     for (const [size, width, height] of [
@@ -219,7 +256,7 @@ const run = async () => {
         await waitFor(
           "document.body.innerText.includes('Everyone’s connected.')"
         );
-        await click("Continue");
+        await chooseHistory(`${size}-${theme}`);
         await chooseMemoryModel();
         await capture(`${size}-${theme}-memory-model`);
         await click("Save and continue");
@@ -510,7 +547,7 @@ const run = async () => {
       await waitFor(
         "document.body.innerText.includes('Everyone’s connected.')"
       );
-      await click("Continue");
+      await chooseHistory();
       await chooseMemoryModel();
       await click("Save and continue");
       await waitFor("document.body.innerText.includes('You’re all set.')");
@@ -640,7 +677,7 @@ const run = async () => {
     window.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
     window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
     await waitFor(
-      "document.activeElement?.textContent.trim()==='Connect your AI Clients.'"
+      "document.activeElement?.textContent.trim()==='Choose your AI Clients.'"
     );
     await waitFor(
       "!!document.querySelector('input[aria-label=\"Enable Pi\"]:checked')"
@@ -657,7 +694,11 @@ const run = async () => {
     await waitFor(
       "document.querySelector('[data-provider=codex] input').checked"
     );
-    for (let i = 0; i < 4; i++) key("Tab");
+    const checkedClients = await evaluate(
+      "document.querySelectorAll('.lp-client-card input:enabled').length"
+    );
+    // From the first client, tab through the remaining clients and Scan again.
+    for (let i = 0; i < checkedClients + 1; i++) key("Tab");
     await waitFor("document.activeElement?.textContent.trim()==='Connect'");
     key("Return");
     await waitFor("document.body.innerText.includes('Everyone’s connected.')");
@@ -665,6 +706,19 @@ const run = async () => {
     key("Tab");
     key("Tab");
     await waitFor("document.activeElement?.textContent.trim()==='Continue'");
+    key("Return");
+    await waitFor(
+      "document.activeElement?.textContent.trim()==='What can Koed remember?'"
+    );
+    key("Tab");
+    await waitFor("document.activeElement?.matches('input[type=radio]')");
+    key("Space");
+    await waitFor("!!document.querySelector('input[type=radio]:checked')");
+    key("Tab");
+    key("Tab");
+    await waitFor(
+      "document.activeElement?.textContent.trim()==='Import history'"
+    );
     key("Return");
     await chooseMemoryModel();
     for (let i = 0; i < 4; i++) key("Tab");
@@ -708,6 +762,7 @@ const run = async () => {
           scenarios: [
             "ready",
             "clients",
+            "history",
             "partial",
             "retry",
             "memory-model",

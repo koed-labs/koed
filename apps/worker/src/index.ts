@@ -21,6 +21,7 @@ import {
   lcmCompactQueueName,
   lcmEmbedQueueName,
   memoryEmbedQueueName,
+  requestKoedLocalWork,
   workerQueueNames
 } from "@koed-labs/shared";
 import { MemoryApiClient } from "@koed-labs/mcp-server";
@@ -180,7 +181,11 @@ const handleJob = createWorkerJobWorkflow({
   embeddingDispatchKey: workerEmbeddingDispatchKey,
   embeddingWorkflow,
   lcmEmbedQueue,
-  repository: requireRepository
+  repository: requireRepository,
+  wakeHistoricalSummaries: () =>
+    requestKoedLocalWork(workerEnv.koedHome, "lcm-summary").catch((err) => {
+      logger.warn({ err }, "could not wake the LCM Summary Service");
+    })
 });
 
 const recordJobTelemetry = embeddingCapacityRepository
@@ -319,6 +324,7 @@ const rawProjectionService =
         }),
         recoverProjectedMemoryEventProcessing: projectionJobScheduler.recover,
         historicalImport: workerEnv.historicalImport,
+        logPassTimings: process.env.KOED_PROJECTION_PASS_TIMINGS === "1",
         logger,
         repository,
         wakePool: notificationPool ?? undefined

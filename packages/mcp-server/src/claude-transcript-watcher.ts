@@ -48,7 +48,7 @@ const statePath = (env: NodeJS.ProcessEnv): string =>
     "claude-transcript-watcher.json"
   );
 
-const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState => {
+const readState = (env: NodeJS.ProcessEnv): ClaudeWatcherState | undefined => {
   try {
     const value = JSON.parse(readFileSync(statePath(env), "utf8")) as
       | ClaudeWatcherState
@@ -62,8 +62,17 @@ const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState => {
   } catch {
     // A missing state file creates a new activation frontier.
   }
-  return { version: 2, activatedAt: new Date().toISOString(), cursors: {} };
 };
+
+export const readClaudeWatcherActivation = (koedHome: string) =>
+  readState({ KOED_HOME: koedHome })?.activatedAt;
+
+const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState =>
+  readState(env) ?? {
+    version: 2,
+    activatedAt: new Date().toISOString(),
+    cursors: {}
+  };
 
 const persistState = (env: NodeJS.ProcessEnv, state: ClaudeWatcherState) => {
   const target = statePath(env);

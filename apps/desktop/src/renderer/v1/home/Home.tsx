@@ -13,10 +13,6 @@ import {
   type RefObject
 } from "react";
 import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
-} from "@koed-labs/shared/historical-ingestion-progress";
-import {
   Badge,
   Button,
   Spinner,
@@ -39,23 +35,29 @@ import {
   type CoinLook
 } from "../coin/ConversationCoin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
+import { useRecallVisit, useReducedMotion } from "./use-recall-visit.js";
+import { useLiveRecall, type HomeRecall } from "./use-live-recall.js";
 import type { PixelkinCuriosity } from "../pixelkin/stage.js";
 import { useKinSpins } from "../pixelkin/use-kin-spin.js";
 import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
 import { antigravityProfileReady } from "../client-health.js";
 import type { ClientId } from "../onboarding/model.js";
-import { projectKinLook, type AgentLook } from "../pixelkin/agent-kin.js";
+import {
+  chiefOfStaffBrand,
+  projectKinLook,
+  type AgentLook
+} from "../pixelkin/agent-kin.js";
 import {
   HOME_STAGE_LIMIT,
   formatHomeAgo,
   holdHomeOrder,
+  historySummariesPending,
   homeHeat,
   rankHomeProjects,
   keycapPill,
   MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
-  type HomeIngestionClient,
   type HomeProblem,
   type HomeProjectEntry,
   type HomeView
@@ -74,21 +76,6 @@ import type { HomeOnboardingPhase } from "./use-home-startup.js";
 export const HOME_RERANK_MS = 6_000;
 // Repeated activity for one Kin within this window shares one tile.
 const FEED_COALESCE_MS = 1_200;
-
-const useReducedMotion = () => {
-  const query = useMemo(
-    () => window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null,
-    []
-  );
-  const [reduced, setReduced] = useState(query?.matches ?? false);
-  useEffect(() => {
-    if (!query) return;
-    const update = () => setReduced(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, [query]);
-  return reduced;
-};
 
 const useWindowFocused = () => {
   const [focused, setFocused] = useState(() => document.hasFocus());
@@ -616,10 +603,12 @@ const spotStyle = ({ spot }: StageLayout, top = 0) =>
 
 function ProjectsStage({
   entries,
+  recall,
   caption,
   keycaps,
   floorCoins,
   onOpenProject,
+  onOpenRecall,
   onDropConversation,
   leadHopKey = 0
 }: {
@@ -630,12 +619,17 @@ function ProjectsStage({
   // Conversations in no Project, lying on the floor.
   floorCoins?: FloorCoinsInput;
   onOpenProject: (projectId: string) => void;
+  onOpenRecall?: (taskId: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
   // Bumped when a coin lands on the lead Kin.
   leadHopKey?: number;
+  recall?: HomeRecall;
 }) {
+  const reactions = useLiveRecall(recall);
   const reduced = useReducedMotion();
+  const global = reactions.get(null);
+  const visit = useRecallVisit(global, !reduced);
   const focused = useWindowFocused();
   const now = useNow(30_000);
   const kinSpin = useKinSpins();
@@ -667,7 +661,7 @@ function ProjectsStage({
     [onDropConversation]
   );
   const [pointerOver, setPointerOver] = useState(false);
-  const held = focused && pointerOver;
+  const held = (focused && pointerOver) || !!visit;
   const ranked = useMemo(() => rankHomeProjects(entries), [entries]);
   const [shown, setShown] = useState<string[]>(ranked);
   const appliedAt = useRef(0);
@@ -724,12 +718,50 @@ function ProjectsStage({
   const captionRef = useRef<HTMLDivElement>(null);
   const topRowRef = useRef<HTMLDivElement>(null);
   const [box, settled] = useStageBox(stageRef, captionRef, topRowRef);
-  const onStage = shown.slice(0, HOME_STAGE_LIMIT);
+  // The ordering effect runs after render. Drop removed IDs immediately so
+  // a vacated spot is available even on the frame a Project disappears.
+  const onStage = useMemo(() => {
+    const available = new Set(ranked);
+    return shown.filter((id) => available.has(id)).slice(0, HOME_STAGE_LIMIT);
+  }, [shown, ranked]);
+  // Pin the borrowed spot for the whole visit, even if other recalls start.
+  // The random task UUID chooses among idle Kins before borrowing a busy spot.
+  const full = !!visit && onStage.length === HOME_STAGE_LIMIT;
+  const [borrowed, setBorrowed] = useState<{
+    key: string | number;
+    id: string;
+  } | null>(null);
+  let borrowedId = full ? borrowed?.id : undefined;
+  if (!full && borrowed) setBorrowed(null);
+  if (
+    full &&
+    global &&
+    (borrowed?.key !== global.key || !onStage.includes(borrowed.id))
+  ) {
+    const idle = onStage.filter((id) => !reactions.has(id));
+    const candidates = idle.length ? idle : onStage;
+    const random = parseInt(String(global.key).slice(0, 8), 16);
+    borrowedId = candidates[random % candidates.length]!;
+    setBorrowed({ key: global.key, id: borrowedId });
+  }
+  const replaced = full
+    ? entries.find((entry) => entry.id === borrowedId)
+    : undefined;
+  const guestRank = replaced ? onStage.indexOf(replaced.id) : onStage.length;
+  // Keep a centred pair in place and put the visitor behind them.
+  const positions =
+    onStage.length === 2
+      ? visit
+        ? [...pairSlots, { x: 0, y: 190, size: 80, label: LABEL_FRONT }]
+        : pairSlots
+      : slots.slice(0, Math.max(1, onStage.length + (visit && !full ? 1 : 0)));
   const layout = layoutStage(
     box,
     (box?.reserve ?? CAPTION_FALLBACK) + coinBand(floorCoins),
-    onStage.length === 2 ? pairSlots : slots.slice(0, onStage.length || 1)
+    positions
   );
+  const guestSpin = kinSpin("global-recall");
+  const GuestControl = onOpenRecall ? "button" : "div";
   // Kin render in a fixed order so a re-rank moves them instead of remounting.
   const stageKin = entries.filter(({ id }) => onStage.includes(id));
   return (
@@ -750,22 +782,75 @@ function ProjectsStage({
       <div className="v1-home-stage-top" ref={topRowRef}>
         {keycaps}
       </div>
+      {visit && global && (
+        <GuestControl
+          className="v1-home-kin v1-home-chief"
+          {...(onOpenRecall
+            ? {
+                type: "button" as const,
+                onClick: () => onOpenRecall(global.key)
+              }
+            : { role: "img" })}
+          aria-label={
+            onOpenRecall
+              ? "Open global recall for Chief of Staff"
+              : "Chief of Staff · Global recall"
+          }
+          data-front={guestRank < 3 || undefined}
+          style={placementStyle(layout, guestRank)}
+          {...guestSpin.handlers}
+        >
+          <Pixelkin
+            presentation="stage"
+            {...chiefOfStaffBrand}
+            size={layout.placements[guestRank]!.size}
+            expression="happy"
+            spin={guestSpin.spin}
+            reaction={visit.reaction}
+            transition={
+              visit.transition && {
+                ...visit.transition,
+                other: replaced
+                  ? {
+                      look: projectKinLook(
+                        replaced.id,
+                        replaced.kin,
+                        replaced.kinItems
+                      )
+                    }
+                  : null
+              }
+            }
+          />
+          <span className="v1-home-kin-shadow" aria-hidden="true" />
+          <span className="v1-home-kin-label">
+            <strong>Chief of Staff</strong>
+            {guestRank < 3 && <span>Global recall</span>}
+          </span>
+        </GuestControl>
+      )}
       {stageKin.map((entry) => {
+        // Keep the Project in its position, with drop and navigation disabled
+        // while the Chief occupies its spot.
+        const hidden = replaced?.id === entry.id;
         const rank = onStage.indexOf(entry.id);
         const front = rank < 3;
         const feed = feeds.get(entry.id);
         const ago = formatHomeAgo(entry.latestAt, now);
         const spinProps = kinSpin(entry.id);
+        const cue = reactions.get(entry.id) ?? null;
         return (
           <button
             key={entry.id}
             type="button"
             className="v1-home-kin"
             data-lead={rank === 0 || undefined}
-            data-coin-target={rank === 0 || undefined}
-            data-coin-project={entry.id}
+            hidden={hidden}
+            disabled={hidden}
+            data-coin-target={(!hidden && rank === 0) || undefined}
+            data-coin-project={hidden ? undefined : entry.id}
             data-front={front || undefined}
-            data-drop-project={coinDrop ? entry.id : undefined}
+            data-drop-project={coinDrop && !hidden ? entry.id : undefined}
             data-drop={
               dropTarget?.id === entry.id
                 ? dropTarget.armed
@@ -780,9 +865,16 @@ function ProjectsStage({
                 ? undefined
                 : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
             }
-            aria-label={`Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`}
+            aria-label={
+              cue && onOpenRecall
+                ? `Open recall for ${entry.name}`
+                : `Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+            }
             {...spinProps.handlers}
-            onClick={() => onOpenProject(entry.id)}
+            onClick={() => {
+              if (cue && onOpenRecall) onOpenRecall(cue.key);
+              else onOpenProject(entry.id);
+            }}
           >
             {feed && (
               <span key={feed.key} className="v1-home-feed" aria-hidden="true">
@@ -793,6 +885,7 @@ function ProjectsStage({
             <Pixelkin
               presentation="stage"
               look={projectKinLook(entry.id, entry.kin, entry.kinItems)}
+              reaction={cue}
               size={layout.placements[rank]!.size}
               expression={homeHeat(entry.latestAt, now) === 3 ? "happy" : null}
               hopKey={
@@ -836,39 +929,21 @@ function ProjectsStage({
   );
 }
 
-const ingestionLine = (client: HomeIngestionClient) => {
-  const finished = client.completed + client.skipped;
-  const of =
-    client.selected === null
-      ? `${finished}`
-      : `${finished} of ${client.selected}`;
-  switch (client.lifecycle) {
-    case "running":
-      // Nothing read and no selection yet: still finding conversations.
-      return finished === 0 && client.selected === null
-        ? "Starting"
-        : `${of} finished`;
-    case "completed":
-      return "Done";
-    case "waiting":
-      return `Waiting · ${of} finished`;
-    // A failed pass retries on its own; it is not something to act on here.
-    case "failed":
-      return client.stuck
-        ? `Stuck · ${of} finished`
-        : `Retrying · ${of} finished`;
-    case "cancelled":
-      return `Stopped · ${of} finished`;
-    default:
-      return `Waiting · ${of} finished`;
-  }
-};
+function historyIndexingLine(
+  { indexed, pendingSummaries }: NonNullable<HomeIngestion["indexing"]>,
+  total: number | null
+) {
+  const count = total === null ? `${indexed}` : `${indexed} of ${total}`;
+  return `${count} indexed${pendingSummaries ? ` · ${pendingSummaries} awaiting summaries` : ""}`;
+}
 
 // Every Home state shares one stage; without Projects the Koed Kin stands
 // alone in the spotlight above the caption.
 const soloSlots: readonly StageSlot[] = [{ x: 0, y: 0, size: 96, label: 0 }];
 
 function SoloStage({
+  recall,
+  onOpenRecall,
   agent,
   expression,
   label,
@@ -879,6 +954,8 @@ function SoloStage({
   hopKey,
   showStageHost = true
 }: {
+  recall?: HomeRecall;
+  onOpenRecall?: (taskId: string) => void;
   agent: HomeAgent;
   expression: "neutral" | "surprised" | "happy";
   label: string;
@@ -902,6 +979,13 @@ function SoloStage({
     soloSlots
   );
   const hostSpin = useKinSpins()("host");
+  const global = useLiveRecall(recall).get(null);
+  const visit = useRecallVisit(global, !useReducedMotion());
+  const openRecall =
+    visit && global && onOpenRecall
+      ? () => onOpenRecall(global.key)
+      : undefined;
+  const HostControl = openRecall ? "button" : "div";
   return (
     <section
       ref={stageRef}
@@ -917,28 +1001,50 @@ function SoloStage({
       <div className="v1-home-stage-top" ref={topRowRef}>
         {keycaps}
       </div>
-      <div
+      <HostControl
         className="v1-home-host"
+        {...(openRecall && {
+          type: "button" as const,
+          "aria-label": "Open global recall for Chief of Staff",
+          onClick: openRecall
+        })}
         data-coin-target
         style={placementStyle(layout, 0)}
-        {...(showStageHost ? hostSpin.handlers : {})}
+        {...(showStageHost || visit ? hostSpin.handlers : {})}
       >
-        {showStageHost && (
+        {visit ? (
           <Pixelkin
             presentation="stage"
-            look={agent.look}
-            gradientTop={agent.gradientTop}
+            {...chiefOfStaffBrand}
             size={layout.placements[0]!.size}
-            expression={expression}
-            hopKey={hopKey}
             spin={hostSpin.spin}
-            curiosity={homeCuriosity}
+            expression="happy"
+            reaction={visit.reaction}
+            transition={
+              visit.transition && {
+                ...visit.transition,
+                other: showStageHost ? agent : null
+              }
+            }
           />
+        ) : (
+          showStageHost && (
+            <Pixelkin
+              presentation="stage"
+              look={agent.look}
+              gradientTop={agent.gradientTop}
+              size={layout.placements[0]!.size}
+              expression={expression}
+              hopKey={hopKey}
+              spin={hostSpin.spin}
+              curiosity={homeCuriosity}
+            />
+          )
         )}
-        {showStageHost && (
+        {(showStageHost || visit) && (
           <span className="v1-home-kin-shadow" aria-hidden="true" />
         )}
-      </div>
+      </HostControl>
       {floorCoins && (
         <FloorCoins
           width={box?.width}
@@ -1932,19 +2038,13 @@ function useConversationCoins(
   );
 }
 
-function IngestionProgress({
-  ingestion,
-  compact = false
-}: {
-  ingestion: HomeIngestion;
-  // Above the AI Clients on the Projects stage: the bar and the processed
-  // line only.
-  compact?: boolean;
-}) {
+function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const [showSkipped, setShowSkipped] = useState(false);
   const total = ingestion.selected;
-  // Finished already counts completed and skipped Conversations; only the
-  // skipped part is called out, since it needs explaining.
+  const partial = ingestion.clients.reduce(
+    (sum, client) => sum + (client.partial ?? 0),
+    0
+  );
   const skipped = ingestion.clients.reduce(
     (sum, client) => sum + client.skipped,
     0
@@ -1955,13 +2055,22 @@ function IngestionProgress({
   const recordsRead = activity.reduce((sum, item) => sum + item.recordsRead, 0);
   const embedded = activity.reduce((sum, item) => sum + item.embedded, 0);
   const eligible = activity.reduce((sum, item) => sum + item.eligible, 0);
+  const { indexing } = ingestion;
+  const progressCount = indexing
+    ? indexing.indexed + partial + skipped
+    : ingestion.finished;
+  const progressLabel = indexing
+    ? historyIndexingLine(indexing, total)
+    : total === null
+      ? `${ingestion.finished} found conversations processed`
+      : `${ingestion.finished} of ${total} found conversations processed`;
   const percent =
     total && total > 0
-      ? Math.min(100, Math.round((100 * ingestion.finished) / total))
+      ? Math.min(100, Math.round((100 * progressCount) / total))
       : null;
   return (
     <div className="v1-home-progress">
-      {!compact && activity.length > 0 && (
+      {activity.length > 0 && (
         <>
           <span className="v1-home-progress-label">
             Reading history · {recordsRead.toLocaleString()} records read
@@ -1974,24 +2083,21 @@ function IngestionProgress({
       )}
       <div
         role="progressbar"
-        aria-label="Recent history processed"
+        aria-label={
+          indexing ? "Recent history indexing" : "Recent history processed"
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
-        aria-valuetext={
-          total === null
-            ? `${ingestion.finished} found conversations processed`
-            : `${ingestion.finished} of ${total} found conversations processed`
-        }
+        aria-valuetext={progressLabel}
         className="v1-home-progress-track"
         data-indeterminate={percent === null || undefined}
       >
         <span style={{ width: `${percent ?? 30}%` }} />
       </div>
       <span className="v1-home-progress-label">
-        {total === null
-          ? `${ingestion.finished} found conversations processed`
-          : `${ingestion.finished} of ${total} found conversations processed`}
+        {progressLabel}
+        {partial > 0 && ` · ${partial} partially imported`}
         {skipped > 0 ? (
           <>
             {" "}
@@ -2030,103 +2136,6 @@ function IngestionProgress({
           </>
         ) : null}
       </span>
-    </div>
-  );
-}
-
-// Live priority starts and stops with each burst of new conversation, so the
-// pill keeps the live state briefly instead of flickering between labels.
-export const LIVE_PRIORITY_HOLD_MS = 10_000;
-
-function useHeldLivePriority(livePriority: boolean): boolean {
-  const [held, setHeld] = useState(livePriority);
-  useEffect(() => {
-    if (livePriority) {
-      setHeld(true);
-      return;
-    }
-    const timer = window.setTimeout(
-      () => setHeld(false),
-      LIVE_PRIORITY_HOLD_MS
-    );
-    return () => window.clearTimeout(timer);
-  }, [livePriority]);
-  return livePriority || held;
-}
-
-function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
-  const live = useHeldLivePriority(ingestion.livePriority);
-  const id = useId();
-  const chip = useRef<HTMLButtonElement>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const open = hovered || focused || pinned;
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (root.current?.contains(document.activeElement)) chip.current?.focus();
-      setHovered(false);
-      setFocused(false);
-      setPinned(false);
-    };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [open]);
-  return (
-    <div
-      ref={root}
-      className="v1-home-top-progress"
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") setHovered(true);
-      }}
-      onPointerLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget))
-          setFocused(false);
-      }}
-    >
-      <button
-        ref={chip}
-        type="button"
-        className="v1-home-pill v1-home-history-chip"
-        data-live={live || undefined}
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => {
-          setPinned(!pinned);
-          if (pinned) {
-            setHovered(false);
-            setFocused(false);
-          }
-        }}
-      >
-        <Spinner aria-hidden="true" role={undefined} strokeWidth={2.25} />
-        {live ? "Capturing live" : "Importing history"}
-      </button>
-      <div id={id} className="v1-home-history-detail" hidden={!open}>
-        {open && (
-          <>
-            <IngestionProgress ingestion={ingestion} compact />
-            {live && (
-              <p className="v1-home-history-live">
-                New conversations are captured first. History continues when
-                they are saved.
-              </p>
-            )}
-            <ul>
-              {ingestion.clients.map((client) => (
-                <li key={client.id}>
-                  {client.name} · {ingestionLine(client)}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </div>
     </div>
   );
 }
@@ -2267,6 +2276,7 @@ export function HomeOnboarding({
 
 type HomeProps = {
   view: HomeView;
+  recall?: HomeRecall;
   statusError?: string | null;
   showStageHost?: boolean;
   clients: readonly HomeClient[];
@@ -2274,6 +2284,7 @@ type HomeProps = {
   agent: HomeAgent;
   statusStore: DesktopStatusStore;
   onOpenProject: (projectId: string) => void;
+  onOpenRecall?: (taskId: string) => void;
   onOpenAiClient?: OpenAiClient;
   looseConversations?: readonly HomeLooseConversation[];
   conversations?: readonly HomeConversation[];
@@ -2304,12 +2315,14 @@ export function Home(props: HomeProps) {
 
 function HomeContent({
   view,
+  recall,
   clients,
   entries,
   agent,
   statusStore,
   onProfile,
   onOpenProject,
+  onOpenRecall,
   onOpenAiClient,
   looseConversations = [],
   onOpenConversation,
@@ -2332,17 +2345,6 @@ function HomeContent({
           onOpen: onOpenConversation
         }
       : undefined;
-  useEffect(() => {
-    const refreshVisible = () => {
-      if (!document.hidden) void statusStore.refresh();
-    };
-    const timer = window.setInterval(refreshVisible, 15_000);
-    document.addEventListener("visibilitychange", refreshVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
-  }, [statusStore]);
   const conversationCoins = useConversationCoins(
     conversations,
     conversationScope
@@ -2373,7 +2375,7 @@ function HomeContent({
           {ingestion ? (
             <div
               className="v1-home-startup-progress"
-              title={`Up to ${AUTOMATIC_HISTORICAL_CONVERSATION_CAP} conversations per AI Client from the last ${AUTOMATIC_HISTORICAL_WINDOW_DAYS} days.`}
+              title="Historical Conversations are imported newest first."
             >
               <IngestionProgress ingestion={ingestion} />
             </div>
@@ -2445,16 +2447,15 @@ function HomeContent({
         {warnings}
         <SoloStage
           agent={agent}
+          recall={recall}
+          onOpenRecall={onOpenRecall}
           keycaps={
-            <>
-              <Keycaps
-                clients={clients}
-                statusStore={statusStore}
-                onProfile={onProfile}
-                onOpen={onOpenAiClient}
-              />
-              {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
-            </>
+            <Keycaps
+              clients={clients}
+              statusStore={statusStore}
+              onProfile={onProfile}
+              onOpen={onOpenAiClient}
+            />
           }
           expression="neutral"
           label="No Projects yet"
@@ -2465,7 +2466,9 @@ function HomeContent({
               <h1>A quiet stage, for now</h1>
               <p className="v1-home-sub">
                 {view.ingestion
-                  ? `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
+                  ? historySummariesPending(view.ingestion)
+                    ? "Your imported Conversations are searchable. LCM Summaries are still pending."
+                    : `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
                   : clients.some(({ state }) => state !== "detected")
                     ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
                     : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
@@ -2494,17 +2497,16 @@ function HomeContent({
     <section className="v1-home" data-mood="projects">
       {warnings}
       <ProjectsStage
+        recall={recall}
+        onOpenRecall={onOpenRecall}
         floorCoins={floorCoins}
         keycaps={
-          <>
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onProfile={onProfile}
-              onOpen={onOpenAiClient}
-            />
-            {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
-          </>
+          <Keycaps
+            clients={clients}
+            statusStore={statusStore}
+            onProfile={onProfile}
+            onOpen={onOpenAiClient}
+          />
         }
         entries={entries}
         onOpenProject={onOpenProject}

@@ -136,6 +136,25 @@ describe("headless future capture consent", () => {
       artifact: null,
       futureCaptureOnly: true
     };
+    // The editable Desktop range uses the same initial boundary. Only
+    // headless consent also rejects earlier, already registered artifacts.
+    await journalClaudeTranscript({
+      ...input,
+      futureCaptureOnly: false,
+      startAtActivation: true
+    });
+    expect(ensure.mock.calls[0]?.[0]).toMatchObject({
+      journalStartOffset: Buffer.byteLength(previous),
+      journalStartLine: 1
+    });
+    expect(
+      Buffer.from(
+        String(append.mock.calls[0]?.[1].bytesBase64),
+        "base64"
+      ).toString()
+    ).toBe(later);
+    ensure.mockClear();
+    append.mockClear();
     await journalClaudeTranscript(input);
     expect(ensure.mock.calls[0]?.[0]).toMatchObject({
       externalSessionId: "original-session",

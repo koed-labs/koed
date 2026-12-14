@@ -11,7 +11,12 @@ import {
 import { KinSpin } from "../onboarding/kin-spin.js";
 import * as stage from "../pixelkin/stage.js";
 import { fitRestingSpots, Home, HOME_RERANK_MS } from "./Home.js";
-import type { HomeProjectEntry, HomeView } from "./home-model.js";
+import {
+  selectHomeView,
+  type HomeProjectEntry,
+  type HomeView
+} from "./home-model.js";
+import { homeStatus } from "./home-status.fixture.js";
 
 const agent = { name: "Koed", look: DEFAULT_AGENT_LOOK };
 const projectsView: HomeView = { kind: "projects", warnings: [] };
@@ -142,6 +147,381 @@ describe("Home", () => {
     )!;
   const front = (name: string) => kin(name).hasAttribute("data-lead");
 
+  it("polls less often while idle and honors the server's retry interval", async () => {
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const idle = { ownerUserId: "owner", tasks: [] };
+    const read = vi
+      .fn<NonNullable<Parameters<typeof Home>[0]["recall"]>["read"]>()
+      .mockResolvedValue(idle)
+      .mockResolvedValueOnce(idle)
+      .mockResolvedValueOnce({ retryAfterMs: 20_000 });
+    await render({
+      entries: [entry("One", "")],
+      recall: { scope: "test", read }
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2999));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    hidden = true;
+    await act(async () =>
+      document.dispatchEvent(new Event("visibilitychange"))
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    hidden = false;
+    await act(async () =>
+      document.dispatchEvent(new Event("visibilitychange"))
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(9999));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("opens the exact task for an animated Project or Chief of Staff", async () => {
+    const active = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+      projectIds: ["One"],
+      outcome: null
+    };
+    const global = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87503",
+      projectIds: null,
+      outcome: null
+    };
+    const read = vi.fn(async () => ({
+      ownerUserId: "672daf6d-6141-47f3-98fc-a3ae9db87501",
+      tasks: [active, global]
+    }));
+    const onOpenProject = vi.fn();
+    const onOpenRecall = vi.fn();
+    await render({
+      entries: [entry("One", ""), entry("Two", "")],
+      recall: { scope: "test", read },
+      onOpenProject,
+      onOpenRecall
+    });
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open recall for One"]'
+      )!
+      .click();
+    container
+      .querySelector<HTMLButtonElement>(
+        'button[aria-label="Open global recall for Chief of Staff"]'
+      )!
+      .click();
+    kin("Two").click();
+    expect(onOpenRecall.mock.calls).toEqual([[active.id], [global.id]]);
+    expect(onOpenProject.mock.calls).toEqual([["Two"]]);
+    read.mockResolvedValue({
+      ownerUserId: "672daf6d-6141-47f3-98fc-a3ae9db87501",
+      tasks: []
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    kin("One").click();
+    expect(onOpenProject).toHaveBeenLastCalledWith("One");
+  });
+
+  it("loops only the recalled Project, resolves once, then restores its normal Kin", async () => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    const actors = vi
+      .spyOn(stage, "addPixelkin")
+      .mockImplementation(() => () => {});
+    const task = {
+      id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+      projectIds: ["One"]
+    };
+    let outcome: "success" | null = null;
+    const read = vi.fn(async () => ({
+      ownerUserId: "owner",
+      tasks: [{ ...task, outcome }]
+    }));
+    await render({
+      entries: [entry("One", "2026-11-02"), entry("Two", "2026-11-01")],
+      recall: { scope: "verified", read }
+    });
+    const actor = (name: string) =>
+      actors.mock.calls.find(([a]) => kin(name).contains(a.canvas))![0];
+    expect(read).toHaveBeenCalledWith("verified");
+    const loop = actor("One").reaction;
+    expect(loop).toMatchObject({ kind: "reading", outcome: null });
+    expect(actor("Two").reaction).toBeUndefined();
+    await render({
+      entries: [entry("One", "2026-11-02", 14), entry("Two", "2026-11-01")],
+      recall: { scope: "verified", read }
+    });
+    expect(kin("One").querySelector(".v1-home-feed b")?.textContent).toBe("+4");
+    expect(actor("One").canvas.dataset.recalling).toBe("true");
+    expect(actor("One").hopAt).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+    expect(actor("One").reaction).toBe(loop);
+    outcome = "success";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(actor("One").reaction).toMatchObject({
+      kind: "reading",
+      outcome
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(actor("One").reaction).toBeUndefined();
+    expect(actor("One").canvas.dataset.recalling).toBeUndefined();
+  });
+
+  it.each([0, 2, 7])(
+    "brings the Chief into a stage with %i Projects and restores it after the ending",
+    async (count) => {
+      vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+      const actors = vi
+        .spyOn(stage, "addPixelkin")
+        .mockImplementation(() => () => {});
+      let outcome: "failure" | null = null;
+      const read = async () => ({
+        ownerUserId: "owner",
+        tasks: [
+          {
+            id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+            projectIds: null,
+            outcome
+          }
+        ]
+      });
+      const entries = Array.from({ length: count }, (_, i) =>
+        entry(String(i), "2026-11-02")
+      );
+      await render({
+        entries,
+        showStageHost: false,
+        view: count ? projectsView : { kind: "empty", warnings: [] },
+        recall: { scope: "verified", read }
+      });
+      const visitor = actors.mock.calls.find(
+        ([actor]) => actor.transition
+      )?.[0];
+      expect(visitor?.transition?.direction).toBe("enter");
+      expect(!!visitor?.transition?.other).toBe(count === 7);
+      expect(container.querySelectorAll(".v1-home-kin[hidden]").length).toBe(
+        count === 7 ? 1 : 0
+      );
+      expect(container.querySelectorAll("[data-coin-project]").length).toBe(
+        Math.min(count, 6)
+      );
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await advance(900);
+      expect(visitor?.reaction).toMatchObject({
+        kind: "reading",
+        outcome: null
+      });
+      outcome = "failure";
+      await advance(100);
+      expect(visitor?.reaction?.outcome).toBe("failure");
+      await advance(2799);
+      expect(visitor?.transition).toBeUndefined();
+      await advance(1);
+      expect(visitor?.transition?.direction).toBe("leave");
+      await advance(700);
+      expect(container.contains(visitor!.canvas)).toBe(false);
+      expect(container.querySelectorAll("[data-coin-project]").length).toBe(
+        count
+      );
+      expect(container.querySelectorAll(".v1-home-kin[hidden]").length).toBe(0);
+      await advance(3000);
+      expect(container.querySelector(".v1-home-chief")).toBeNull();
+    }
+  );
+
+  it("restores a borrowed spot when the feed stalls and ignores the late running snapshot", async () => {
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    const running = {
+      ownerUserId: "owner",
+      tasks: [
+        {
+          id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
+          projectIds: null,
+          outcome: null
+        }
+      ]
+    };
+    const read = vi.fn(async () => running);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await render({ entries, recall: { scope: "verified", read } });
+    // A long task stays visible while the feed keeps confirming it.
+    await advance(180_000);
+    expect(container.querySelector(".v1-home-kin[hidden]")).not.toBeNull();
+    let release!: (value: typeof running) => void;
+    read.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    read.mockResolvedValue({ ownerUserId: "owner", tasks: [] });
+    await advance(11_000);
+    expect(container.querySelector(".v1-home-chief")).toBeNull();
+    expect(container.querySelector(".v1-home-kin[hidden]")).toBeNull();
+    const attempts = read.mock.calls.length;
+    await advance(2_000);
+    expect(read).toHaveBeenCalledTimes(attempts + 1);
+    await act(async () => release(running));
+    expect(container.querySelector(".v1-home-chief")).toBeNull();
+    read.mockResolvedValue(running);
+    await advance(3_000);
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+  });
+
+  it("borrows the spot whose ending finished while the other Projects are still searching", async () => {
+    reducedMotion = true;
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    let global = false;
+    let outcome: "success" | null = null;
+    const read = async () => ({
+      ownerUserId: "owner",
+      tasks: [
+        ...(global
+          ? [
+              {
+                id: "00000000-6141-47f3-98fc-a3ae9db87501",
+                projectIds: null,
+                outcome: null
+              }
+            ]
+          : []),
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87502",
+          projectIds: entries.slice(0, 6).map((e) => e.id),
+          outcome: null
+        },
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87503",
+          projectIds: ["6"],
+          outcome
+        }
+      ]
+    });
+    await render({ entries, recall: { scope: "verified", read } });
+    outcome = "success";
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    global = true;
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(kin("6").hidden).toBe(true);
+    expect(kin("6").disabled).toBe(true);
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+  });
+
+  it("does not replay a Project's retained result after it leaves and rejoins the stage", async () => {
+    const entries = [entry("One", ""), entry("Two", "")];
+    const onOpenRecall = vi.fn();
+    let outcome: "success" | null = null;
+    const read = async () => ({
+      ownerUserId: "owner",
+      tasks: [
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87502",
+          projectIds: ["One"],
+          outcome
+        }
+      ]
+    });
+    const props = { onOpenRecall, recall: { scope: "verified", read } };
+    const activeButton = () =>
+      container.querySelector('button[aria-label="Open recall for One"]');
+    await render({ ...props, entries });
+    outcome = "success";
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(activeButton()).toBeTruthy();
+
+    await render({ ...props, entries: [entries[1]!] });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    await render({ ...props, entries });
+    expect(kin("One")).toBeTruthy();
+    expect(activeButton()).toBeNull();
+  });
+
+  it("uses the newly vacant spot if the borrowed Project disappears during a global search", async () => {
+    const entries = Array.from({ length: 7 }, (_, i) =>
+      entry(String(i), "2026-11-02")
+    );
+    const recall = {
+      scope: "verified",
+      read: async () => ({
+        ownerUserId: "owner",
+        tasks: [
+          {
+            id: "00000000-6141-47f3-98fc-a3ae9db87501",
+            projectIds: null,
+            outcome: null
+          }
+        ]
+      })
+    };
+    await render({ entries, recall });
+    const removed = entries.find((entry) => kin(entry.name).hidden)!;
+    await render({
+      entries: entries.filter((entry) => entry !== removed),
+      recall
+    });
+    expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+    expect(container.querySelectorAll("[data-coin-project]").length).toBe(6);
+    expect(container.querySelector(".v1-home-kin[hidden]")).toBeNull();
+  });
+
+  it("pauses hidden Home reads and discards pending responses on scope change", async () => {
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const read = vi.fn(async () => ({ ownerUserId: "owner", tasks: [] }));
+    const entries = [entry("One", "2026-11-02")];
+    let finish!: (value: Awaited<ReturnType<typeof read>>) => void;
+    const pending = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<typeof read>>>((resolve) => {
+          finish = resolve;
+        })
+    );
+    await render({ entries, recall: { scope: "old", read: pending } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(pending).toHaveBeenCalledTimes(1);
+    await render({ entries, recall: { scope: "current", read } });
+    expect(read).toHaveBeenCalledWith("current");
+    await act(async () => {
+      finish({ ownerUserId: "old", tasks: [] });
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(pending).toHaveBeenCalledTimes(1);
+    hidden = true;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it.each<HomeView>([
     { kind: "attention", problems: [], primary: null },
     { kind: "empty", warnings: [] }
@@ -208,55 +588,6 @@ describe("Home", () => {
     expect(button.className).not.toContain("bg-primary");
     await act(async () => button.click());
     expect(run).toHaveBeenCalledWith("start", undefined);
-  });
-
-  it("refreshes status while Home remains open and stops on unmount", async () => {
-    const statusStore = new DesktopStatusStore();
-    const refresh = vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-    await render({
-      entries: [],
-      view: { kind: "empty", warnings: [] },
-      statusStore
-    });
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    await act(async () => root.unmount());
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    root = createRoot(container);
-  });
-
-  it("pauses polling while hidden and refreshes when visible again", async () => {
-    let hidden = false;
-    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
-    const statusStore = new DesktopStatusStore();
-    const refresh = vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
-    await render({
-      entries: [],
-      view: { kind: "empty", warnings: [] },
-      statusStore
-    });
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    hidden = true;
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    await act(async () => vi.advanceTimersByTime(30_000));
-    expect(refresh).toHaveBeenCalledTimes(1);
-    hidden = false;
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    expect(refresh).toHaveBeenCalledTimes(2);
-    await act(async () => vi.advanceTimersByTime(15_000));
-    expect(refresh).toHaveBeenCalledTimes(3);
-    await act(async () => root.unmount());
-    await act(async () =>
-      document.dispatchEvent(new Event("visibilitychange"))
-    );
-    expect(refresh).toHaveBeenCalledTimes(3);
-    root = createRoot(container);
   });
 
   it("lays conversations in no Project on the floor as coins", async () => {
@@ -995,7 +1326,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 4,
           selected: null,
           clients: [
@@ -1026,7 +1356,7 @@ describe("Home", () => {
       }
     });
     expect(container.querySelector("[title]")?.getAttribute("title")).toContain(
-      "Up to 50 conversations"
+      "newest first"
     );
     expect(container.querySelector(".v1-home-spinner")).not.toBeNull();
     expect(container.querySelector(".v1-pixelkin")).toBeNull();
@@ -1074,7 +1404,6 @@ describe("Home", () => {
     warnings: [],
     ingestion: {
       active: true,
-      livePriority: false,
       finished: completed,
       selected: 10,
       clients: [
@@ -1120,24 +1449,14 @@ describe("Home", () => {
     expect(container.querySelector(".v1-home-spinner")).toBeNull();
   });
 
-  it("keeps import progress separate from the window's Chief of Staff avatar", async () => {
-    const entries = [entry("koed", "2026-11-03T11:00:00Z")];
-    for (const view of [reading(2), projectReading(2)]) {
-      await render({ entries, view, showStageHost: false });
-      if (view.kind === "projects") {
-        await act(async () =>
-          container
-            .querySelector<HTMLButtonElement>(".v1-home-top-progress button")!
-            .focus()
-        );
-      }
-      expect(
-        container.querySelector('.v1-home-progress [role="progressbar"]')
-      ).not.toBeNull();
-      expect(
-        container.querySelector(".v1-home-progress .v1-pixelkin")
-      ).toBeNull();
-    }
+  it("keeps startup progress separate from the window's Chief of Staff avatar", async () => {
+    await render({ entries: [], view: reading(2), showStageHost: false });
+    expect(
+      container.querySelector('.v1-home-progress [role="progressbar"]')
+    ).not.toBeNull();
+    expect(
+      container.querySelector(".v1-home-progress .v1-pixelkin")
+    ).toBeNull();
     await render({
       entries: [],
       view: { kind: "empty", warnings: [] },
@@ -1480,55 +1799,45 @@ describe("Home", () => {
     delete (HTMLElement.prototype as { animate?: unknown }).animate;
   });
 
-  it("keeps history progress on the Projects view while it runs", async () => {
-    const view = reading(3);
+  it("leaves the Projects stage clear of floating import controls", async () => {
     await render({
       entries: [entry("koed", "2026-11-03T11:00:00Z")],
       clients: [codexClient],
-      view: {
-        kind: "projects",
-        warnings: [],
-        ingestion: view.kind === "ingesting" ? view.ingestion : undefined
-      }
+      view: projectReading(3)
     });
-    const chip = container.querySelector<HTMLButtonElement>(
-      ".v1-home-top-progress button"
-    )!;
-    const bar = () => container.querySelector('[role="progressbar"]');
-    expect(bar()).toBeNull();
-    const keycap = container.querySelector(".v1-home-keycap")!;
-    expect(
-      container.querySelector(".v1-home-keycaps .v1-home-pill")
-    ).toBeNull();
-    expect(
-      keycap.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    await act(async () =>
-      chip.dispatchEvent(
-        new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })
-      )
-    );
-    expect(bar()).not.toBeNull();
-    await act(async () =>
-      chip.dispatchEvent(
-        new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })
-      )
-    );
-    expect(bar()).toBeNull();
-    await act(async () => chip.focus());
-    expect(bar()).not.toBeNull();
-    await act(async () => chip.click());
-    await act(async () => chip.blur());
-    expect(container.textContent).toContain(
-      "3 of 10 found conversations processed"
-    );
-    await act(async () =>
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
-      )
-    );
-    expect(bar()).toBeNull();
+    expect(container.querySelector(".v1-home-keycap")).not.toBeNull();
+    expect(container.textContent).not.toContain("Importing history");
     expect(container.querySelector("[data-coin-target]")).not.toBeNull();
+  });
+  it("shows indexed history separately from pending summaries without blocking Home", async () => {
+    const view = selectHomeView(
+      homeStatus({
+        historicalIngestion: {
+          codex: {
+            lifecycle: "running",
+            selected: 3,
+            completed: 0,
+            skipped: 0,
+            updatedAt: null,
+            lastErrorCode: null,
+            failingSince: null,
+            activity: {
+              recordsRead: 32,
+              embedded: 12,
+              eligible: 12,
+              indexing: { indexed: 3, pendingSummaries: 3 }
+            }
+          }
+        }
+      }),
+      []
+    );
+    expect(view.kind).toBe("empty");
+    await render({ entries: [], clients: [codexClient], view });
+    expect(container.textContent).toContain(
+      "Your imported Conversations are searchable. LCM Summaries are still pending."
+    );
+    expect(container.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   it("keeps stalled history guidance on the shared loading screen", async () => {
@@ -1555,7 +1864,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 1,
           selected: null,
           clients: [
@@ -1823,7 +2131,6 @@ describe("Home", () => {
         warnings: [],
         ingestion: {
           active: true,
-          livePriority: false,
           finished: 14,
           selected: 50,
           clients: [
@@ -1867,61 +2174,6 @@ describe("Home", () => {
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
-  });
-
-  it("shows Capturing live in green while live capture has priority", async () => {
-    const view = (livePriority: boolean): HomeView => ({
-      kind: "projects",
-      warnings: [],
-      ingestion: {
-        active: true,
-        livePriority,
-        finished: 3,
-        selected: 50,
-        clients: [
-          {
-            id: "codex",
-            name: "Codex",
-            lifecycle: "waiting",
-            selected: 50,
-            completed: 3,
-            skipped: 0,
-            lastErrorCode: null,
-            stuck: false
-          }
-        ]
-      }
-    });
-    const chip = () =>
-      container.querySelector<HTMLButtonElement>(".v1-home-history-chip")!;
-
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(false)
-    });
-    expect(chip().textContent).toBe("Importing history");
-    expect(chip().hasAttribute("data-live")).toBe(false);
-
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(true)
-    });
-    expect(chip().textContent).toBe("Capturing live");
-    expect(chip().hasAttribute("data-live")).toBe(true);
-    await act(async () => chip().click());
-    expect(container.querySelector(".v1-home-history-live")?.textContent).toBe(
-      "New conversations are captured first. History continues when they are saved."
-    );
-
-    // A short gap between live bursts keeps the live state.
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      view: view(false)
-    });
-    expect(chip().textContent).toBe("Capturing live");
-    await act(async () => vi.advanceTimersByTime(10_000));
-    expect(chip().textContent).toBe("Importing history");
-    expect(chip().hasAttribute("data-live")).toBe(false);
   });
 
   it("keeps an unrepairable client's reason out of its pill", async () => {

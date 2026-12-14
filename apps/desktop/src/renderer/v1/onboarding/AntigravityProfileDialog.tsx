@@ -26,7 +26,6 @@ export function AntigravityProfileDialog({
   open: boolean;
   statusStore: DesktopStatusStore;
   error?: string;
-  // Only onboarding has a pending model choice to save after sign-in.
   finishSelection?: () => Promise<boolean | null>;
   onClose: () => void;
   onComplete?: () => void;

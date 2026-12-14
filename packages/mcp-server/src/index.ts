@@ -781,6 +781,17 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/historical-imports", {});
   }
 
+  async settleExcludedHistoricalSources(
+    aiClient: string,
+    candidateIds: string[]
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      "POST",
+      "/v1/historical-import-sources/settle-excluded",
+      { aiClient, candidateIds }
+    );
+  }
+
   async lookupHistoricalImportSource(
     artifactId: string
   ): Promise<Record<string, unknown>> {
@@ -1675,6 +1686,7 @@ export const memoryAccessCheck = async (
   client = new MemoryApiClient(),
   includeNotes = true,
   options: {
+    includeLcmPendingCount?: boolean;
     lcmSummaryService?: LcmSummaryServiceHandle | null;
     curatedMemoryReviewService?: {
       snapshot(): Record<string, unknown>;
@@ -1697,16 +1709,19 @@ export const memoryAccessCheck = async (
     lcmSummaryWorker.env,
     Math.max(lcmSummaryWorker.timeoutMs * lcmSummaryWorker.maxAttempts, 60_000)
   );
-  const pendingCount = await client
-    .graphOverview()
-    .then((overview) => {
-      const diagnostics = (
-        overview.overview as Record<string, unknown> | undefined
-      )?.pendingLcmDiagnostics as Record<string, unknown> | undefined;
-      const count = diagnostics?.pendingCount;
-      return typeof count === "number" ? count : null;
-    })
-    .catch(() => null);
+  const pendingCount =
+    options.includeLcmPendingCount === false
+      ? null
+      : await client
+          .graphOverview()
+          .then((overview) => {
+            const diagnostics = (
+              overview.overview as Record<string, unknown> | undefined
+            )?.pendingLcmDiagnostics as Record<string, unknown> | undefined;
+            const count = diagnostics?.pendingCount;
+            return typeof count === "number" ? count : null;
+          })
+          .catch(() => null);
   return {
     ...access,
     server: "@koed-labs/mcp-server",

@@ -43,6 +43,7 @@ export interface AiClientConnectionEntry {
   liveCaptureRevision?: number;
   historicalImport?: { id: string; grantedAt: string };
   historicalImportDisabled?: true;
+  historyPending?: true;
   antigravityUnified?: true;
 }
 
@@ -91,6 +92,7 @@ const parseEntry = (
       ? { id: history.id, grantedAt: history.grantedAt }
       : undefined;
   return typeof entry.connected === "boolean" &&
+    (entry.historyPending === undefined || entry.historyPending === true) &&
     Number.isSafeInteger(entry.revision) &&
     (entry.revision as number) >= 0 &&
     typeof entry.updatedAt === "string"
@@ -104,6 +106,9 @@ const parseEntry = (
         entry.liveCaptureRevision > 0 &&
         entry.liveCaptureRevision <= (entry.revision as number)
           ? { liveCaptureRevision: entry.liveCaptureRevision }
+          : {}),
+        ...(entry.historyPending === true
+          ? { historyPending: true as const }
           : {}),
         ...(validHistory ? { historicalImport: validHistory } : {}),
         ...(isAntigravityConnectionId(id) &&
@@ -300,7 +305,11 @@ export const grantAiClientConnection = (
   id: AiClientConnectionId,
   expectedRevision: number,
   now: Date = new Date(),
-  options?: { historicalImport?: true | "default"; antigravityUnified?: true }
+  options?: {
+    historicalImport?: true | "default";
+    antigravityUnified?: true;
+    deferHistory?: boolean;
+  }
 ): boolean => {
   const historicalImport = options?.historicalImport;
   if (historicalImport !== undefined && !isAntigravityConnectionId(id))
@@ -340,6 +349,12 @@ export const grantAiClientConnection = (
         return null;
       return {
         connected: true,
+        // Commit the hold with the grant so a watcher can never see a new
+        // onboarding connection with unrestricted history, even after a crash.
+        ...(current?.historyPending ||
+        (!current?.connected && options?.deferHistory)
+          ? { historyPending: true }
+          : {}),
         // Granting or withdrawing history must not move the live frontier.
         updatedAt:
           current?.connected && !expandsConsent ? current.updatedAt : updatedAt,
@@ -364,6 +379,31 @@ export const grantAiClientConnection = (
   return granted;
 };
 
+/** The confirmed range applies to all connected clients in this profile.
+ * Preserve independent permissions and the original live capture boundary. */
+export const confirmPendingHistory = (koedHome: string): void =>
+  withConnectionsLock(koedHome, () => {
+    const parsed = parse(koedHome);
+    if (parsed.kind === "invalid")
+      throw new Error(
+        "Koed could not read the connected clients. Check your connections and try again."
+      );
+    if (parsed.kind !== "valid") return;
+    const { record } = parsed;
+    let changed = false;
+    for (const id of AI_CLIENT_CONNECTION_IDS) {
+      const entry = record.clients[id];
+      if (!entry?.connected || !entry.historyPending) continue;
+      if (isAntigravityConnectionId(id))
+        entry.liveCaptureRevision ??= entry.revision;
+      delete entry.historyPending;
+      entry.revision++;
+      changed = true;
+    }
+    if (changed)
+      write(koedHome, { ...record, updatedAt: new Date().toISOString() });
+  });
+
 /** Withdraw history without disconnecting Capture, even if the CLI is unavailable. */
 export const revokeAntigravityHistoricalImportConsent = (
   koedHome: string,
@@ -381,6 +421,7 @@ export const revokeAntigravityHistoricalImportConsent = (
               connected: true,
               updatedAt: current.updatedAt,
               historicalImportDisabled: true,
+              ...(current.historyPending ? { historyPending: true } : {}),
               ...(current.antigravityUnified
                 ? { antigravityUnified: true }
                 : {}),

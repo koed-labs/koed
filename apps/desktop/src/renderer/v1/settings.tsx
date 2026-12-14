@@ -1,3 +1,4 @@
+import { HistorySettings } from "./HistorySettings.js";
 import { PerformanceSettings } from "./PerformanceSettings.js";
 import { GraphicsSettings } from "./GraphicsSettings.js";
 import { usePresentationPreferences } from "./use-presentation-preferences.js";
@@ -7,7 +8,8 @@ import {
   Dialog,
   DialogClose,
   DialogPopup,
-  DialogTitle
+  DialogTitle,
+  ToastProvider
 } from "@koed-labs/ui";
 import { X } from "lucide-react";
 import type { ComponentStatus, DesktopApi } from "../../types.js";
@@ -16,6 +18,7 @@ import type { ThemeStore } from "../state/theme.js";
 import { useDesktopStatus } from "../state/use-status.js";
 import { KoedLogo } from "../KoedLogo.js";
 import {
+  availableUpdateVersion,
   DesktopUpdateDot,
   DesktopUpdatePanel
 } from "../update/DesktopUpdate.js";
@@ -27,7 +30,6 @@ import {
 import { SettingsTools, SettingsToolPage } from "./settings-tools.js";
 import { GeneralPreferences } from "./settings-general.js";
 import { SettingsModels } from "./settings-ai.js";
-import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import type { ClientId } from "./onboarding/model.js";
 import {
@@ -59,6 +61,7 @@ export type V1SettingsProps = {
   onClose: () => void;
   initialTab?: V1SettingsTab | "agent";
   initialPage?: V1SettingsPage;
+  historyTarget?: { id?: string; opener: HTMLElement } | null;
   clientTarget?: { id: ClientId; opener: HTMLButtonElement } | null;
   returnFocus?: HTMLButtonElement | null;
   cliInstall?: DesktopApi["cliInstall"];
@@ -77,6 +80,7 @@ export function V1Settings({
   initialTab = "general",
   initialPage,
   clientTarget,
+  historyTarget,
   returnFocus,
   cliInstall = window.koedDesktop?.cliInstall,
   onRestartOnboarding,
@@ -94,7 +98,8 @@ export function V1Settings({
     initialPage,
     teamCollaborationEnabled
   );
-  const { tab, page, setTab, bodyRef } = navigation;
+  const { tab, page, setTab } = navigation;
+  const updateVersion = availableUpdateVersion(update);
   const presentation = usePresentationPreferences(presentationPreferences);
   const [serviceBusy, setServiceBusy] = useState<ServiceAction | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
@@ -103,12 +108,7 @@ export function V1Settings({
   const snapshot = useDesktopStatus(statusStore);
   const activeTab = useRef<HTMLButtonElement>(null);
   const aiClientRow = useRef<HTMLDivElement>(null);
-  const [jumpToMemoryModel, setJumpToMemoryModel] = useState(false);
-  useEffect(() => {
-    if (tab !== "ai" || !jumpToMemoryModel) return;
-    bodyRef.current?.querySelector<HTMLElement>("#v1-memory-model")?.focus();
-    setJumpToMemoryModel(false);
-  }, [bodyRef, jumpToMemoryModel, tab]);
+  const openMemoryModel = () => navigation.openPage("memory-model");
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -243,7 +243,9 @@ export function V1Settings({
         className="v1-settings-popup v1-app v1-project-ui"
         showCloseButton={false}
         initialFocus={() => aiClientRow.current ?? activeTab.current}
-        finalFocus={() => clientTarget?.opener ?? returnFocus ?? opener}
+        finalFocus={() =>
+          historyTarget?.opener ?? clientTarget?.opener ?? returnFocus ?? opener
+        }
       >
         <DialogTitle className="sr-only">Desktop Settings</DialogTitle>
         <nav className="settings-nav" aria-label="Settings sections">
@@ -291,6 +293,11 @@ export function V1Settings({
                 id={"v1-settings-tab-" + id}
                 aria-controls="v1-settings-panel"
                 aria-selected={tab === id}
+                aria-description={
+                  id === "about" && updateVersion
+                    ? `Koed ${updateVersion} update available`
+                    : undefined
+                }
                 tabIndex={tab === id ? 0 : -1}
                 onClick={() => setTab(id)}
               >
@@ -318,6 +325,14 @@ export function V1Settings({
           aria-labelledby={"v1-settings-tab-" + tab}
         >
           {!page && <PageHeading page={tab} />}
+          {tab === "history" && (
+            <HistorySettings
+              initialClient={historyTarget?.id}
+              statusStore={statusStore}
+              status={snapshot}
+              disabled={serviceControlsDisabled}
+            />
+          )}
           {tab === "general" &&
             (!page ? (
               <>
@@ -352,24 +367,22 @@ export function V1Settings({
               presentation={presentation}
             />
           )}
-          {tab === "ai" && (
-            <SettingsModels
-              focusClient={clientTarget?.id}
-              focusRef={aiClientRow}
-              api={localAiClients}
-              statusStore={statusStore}
-              snapshot={snapshot}
-            />
+          {page === "memory-model" && (
+            <PageHeading page={page} backTo={tab} onBack={navigation.back} />
           )}
-          {tab === "summaries" && (
-            <SummarySettings
-              refresh={summaryRefresh}
-              modelApi={localAiClients}
-              onOpenMemoryModel={() => {
-                setJumpToMemoryModel(true);
-                setTab("ai");
-              }}
-            />
+          {(tab === "ai" || tab === "summaries") && (
+            <ToastProvider>
+              <SettingsModels
+                page={page === "memory-model" ? page : tab}
+                summaryRefresh={summaryRefresh}
+                onOpenMemoryModel={openMemoryModel}
+                focusClient={clientTarget?.id}
+                focusRef={aiClientRow}
+                api={localAiClients}
+                statusStore={statusStore}
+                snapshot={snapshot}
+              />
+            </ToastProvider>
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
@@ -389,6 +402,7 @@ export function V1Settings({
                 <SettingsServicesOverview
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
+                  teamCollaborationEnabled={teamCollaborationEnabled}
                   onOpen={navigation.openPage}
                 />
               )}

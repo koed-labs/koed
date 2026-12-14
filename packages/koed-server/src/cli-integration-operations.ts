@@ -55,6 +55,7 @@ export const runIntegrationCommand = async (
       koedHome: koedHome(),
       run,
       historicalImport,
+      deferHistory: process.env.KOED_ONBOARDING_DEFER_HISTORY === "1",
       antigravityUnified: client === "antigravity" ? true : undefined,
       verify: (home) =>
         verifyAiClientIntegration(client, home, process.env, collectStatus)
@@ -147,7 +148,8 @@ export const runIntegrationCommand = async (
                 () =>
                   setupAntigravityProduct(
                     process.env,
-                    dependencies.desktopRuntimeCapability
+                    dependencies.desktopRuntimeCapability,
+                    { replaceKoedIntegration: command === "repair" }
                   ),
                 command === "setup" && options.importHistory ? true : undefined
               );

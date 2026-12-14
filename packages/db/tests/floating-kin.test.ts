@@ -9,6 +9,7 @@ import {
   buildAntigravityTurnCompletion,
   parseAntigravityTranscriptSegment
 } from "../../mcp-server/src/antigravity-transcript-adapter.js";
+import { buildCodexTranscriptConversationItems } from "../../mcp-server/src/codex-transcript-parser.js";
 import {
   createDbPool,
   createMemorySourceRepository,
@@ -139,7 +140,7 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     }
   );
 
-  it("ranks unsealed owner sessions by source time, excludes approval and historical items, and caps output", async () => {
+  it("ranks recent Conversations and excludes subagents, approval and historical items before applying the limit", async () => {
     const repo = createMemorySourceRepository(pool!);
     const owner = await repo.createUser({
       email: `kin-${randomUUID()}@example.test`
@@ -227,6 +228,22 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     const approval = await capture(owner.id, 58, { approvalReview: true });
     const historical = await capture(owner.id, 57);
     const deleted = await capture(owner.id, 56);
+    const parent = expected[1]!.session;
+    const subagents = [];
+    for (const [index, kindField] of ["threadKind", "thread_kind"].entries()) {
+      const subagent = await capture(owner.id, 55 - index);
+      await pool!.query(
+        "update sessions set metadata=metadata || $1::jsonb where id=$2",
+        [
+          JSON.stringify({
+            [kindField]: "subagent",
+            parentThreadId: parent.externalSessionId
+          }),
+          subagent.session.id
+        ]
+      );
+      subagents.push(subagent);
+    }
     await pool!.query(
       "update conversation_items set projection_work_class='historical_import_backfill' where id=$1",
       [historical.item.id]
@@ -256,7 +273,14 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
       reply: null,
       request: { text: "secret", occurredAt: timestamp(1) }
     });
-    for (const { session } of [foreign, old, approval, historical, deleted]) {
+    for (const { session } of [
+      foreign,
+      old,
+      approval,
+      historical,
+      deleted,
+      ...subagents
+    ]) {
       expect(
         await repo.getFloatingKinPreview(actor, { sessionId: session.id })
       ).toBeNull();
@@ -276,6 +300,71 @@ describe.skipIf(!databaseUrl)("Floating Kin Personal activity", () => {
     });
     expect(raw.items.map(({ kind, text }) => [kind, text])).toEqual([
       ["conversation_item", "secret"]
+    ]);
+  });
+
+  it("tracks paginated Codex messages without admitting reasoning-only Conversations", async () => {
+    const repo = createMemorySourceRepository(pool!);
+    const owner = await repo.createUser({
+      email: `kin-${randomUUID()}@example.test`
+    });
+    const actor = { userId: owner.id };
+    const now = Date.now();
+    const capture = async (
+      item: Record<string, unknown>,
+      secondsAgo: number
+    ) => {
+      const externalSessionId = randomUUID();
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId,
+        sourceRuntime: "codex-cli",
+        captureMethod: "api"
+      });
+      const timestamp = new Date(now - secondsAgo * 1000).toISOString();
+      const items = buildCodexTranscriptConversationItems({
+        sourceSessionId: externalSessionId,
+        sourceTransport: "transcript",
+        threadKind: "conversation",
+        records: [
+          {
+            type: "event_msg",
+            timestamp,
+            ordinal: 1,
+            payload: {
+              type: "item_completed",
+              thread_id: externalSessionId,
+              turn_id: "turn-1",
+              completed_at_ms: Date.parse(timestamp),
+              item: { id: randomUUID(), ...item }
+            }
+          }
+        ]
+      });
+      expect(items).toHaveLength(1);
+      await repo.createConversationItems(actor, {
+        items: items.map((entry) => ({
+          ...entry,
+          projectionStatus: "pending",
+          sessionId: session.id,
+          externalSessionId
+        }))
+      });
+      return { sessionId: session.id, lastActivityAt: timestamp };
+    };
+    const request = await capture(
+      { type: "UserMessage", content: [{ type: "text", text: "Check this" }] },
+      5
+    );
+    const reply = await capture(
+      { type: "AgentMessage", content: [{ type: "Text", text: "Done" }] },
+      60
+    );
+    await capture({ type: "Reasoning", summary_text: ["Checking"] }, 1);
+    expect(
+      (await repo.getFloatingKinActivity(actor)).conversations
+    ).toMatchObject([
+      { ...request, turn: "active" },
+      { ...reply, turn: "idle" }
     ]);
   });
 

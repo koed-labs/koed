@@ -1,3 +1,4 @@
+import { newConversationsOnly } from "./historical-ingestion-windows.js";
 import { piCaptureRegistrationContext } from "./capture-repository-context.js";
 import { createHash } from "node:crypto";
 import { conversationSourceRewriteGenerationId } from "@koed-labs/shared";
@@ -94,7 +95,7 @@ const signalDirectory = (env: NodeJS.ProcessEnv): string =>
 const wakePath = (env: NodeJS.ProcessEnv): string =>
   path.join(koedHome(env), "run", "pi-transcript-watcher.wake");
 
-const loadState = (env: NodeJS.ProcessEnv): PiWatcherState => {
+const readState = (env: NodeJS.ProcessEnv): PiWatcherState | undefined => {
   try {
     const parsed = JSON.parse(
       fs.readFileSync(statePath(env), "utf8")
@@ -102,14 +103,27 @@ const loadState = (env: NodeJS.ProcessEnv): PiWatcherState => {
     if (
       parsed.version === 1 &&
       typeof parsed.activatedAt === "string" &&
-      parsed.baselines
+      Number.isFinite(Date.parse(parsed.activatedAt)) &&
+      parsed.baselines &&
+      typeof parsed.baselines === "object" &&
+      !Array.isArray(parsed.baselines)
     )
       return parsed;
   } catch {
     /* activate below */
   }
-  return { version: 1, activatedAt: new Date().toISOString(), baselines: {} };
 };
+const loadState = (env: NodeJS.ProcessEnv): PiWatcherState =>
+  readState(env) ?? {
+    version: 1,
+    activatedAt: new Date().toISOString(),
+    baselines: {}
+  };
+export const readPiWatcherActivation = (koedHome: string) =>
+  readState({ KOED_HOME: koedHome })?.activatedAt;
+export const readPiTranscriptBaselines = (env: NodeJS.ProcessEnv) =>
+  readState(env)?.baselines ?? {};
+
 const persistState = (env: NodeJS.ProcessEnv, state: PiWatcherState): void => {
   const target = statePath(env);
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -355,7 +369,9 @@ export const processPiTranscriptSignal = async (
     throw new Error("pi_session_truncated");
   const journalStartOffset =
     artifact?.journalStartOffset ??
-    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" ? captureBaseline : 0);
+    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env)
+      ? captureBaseline
+      : 0);
   const journalStartLine =
     artifact?.journalStartLine ??
     (await countTranscriptLines(target, journalStartOffset));

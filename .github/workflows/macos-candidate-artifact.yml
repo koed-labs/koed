@@ -11,6 +11,10 @@ on:
         description: Exact full PR head commit SHA
         required: true
         type: string
+      include_background_agent:
+        description: Include the trusted Background Agent LaunchAgent for isolated testing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -109,6 +113,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CANDIDATE_PR: ${{ needs.prepare.outputs.pr }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
+          CANDIDATE_BACKGROUND_AGENT: ${{ inputs.include_background_agent }}
           DESKTOP_MACOS_APPLE_TEAM_ID: ${{ vars.DESKTOP_MACOS_APPLE_TEAM_ID }}
 
   sign:
@@ -140,6 +145,7 @@ jobs:
           CANDIDATE_PR: ${{ needs.prepare.outputs.pr }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.sha }}
           CANDIDATE_TUPLE: ${{ needs.inspect.outputs.tuple }}
+          CANDIDATE_BACKGROUND_AGENT: ${{ inputs.include_background_agent }}
           DESKTOP_MACOS_APPLE_TEAM_ID: ${{ vars.DESKTOP_MACOS_APPLE_TEAM_ID }}
           CANDIDATE_P12_BASE64: ${{ secrets.CANDIDATE_P12_BASE64 }}
           CANDIDATE_P12_PASSWORD: ${{ secrets.CANDIDATE_P12_PASSWORD }}
@@ -182,6 +188,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-signed
       - name: Verify trusted integrity and platform policy before candidate execution
         env:
+          CANDIDATE_APP: ${{ runner.temp }}/candidate-app/Koed.app
           CANDIDATE_OUTPUT_DIR: ${{ runner.temp }}/candidate-signed
           CANDIDATE_ZIP_SHA: ${{ needs.sign.outputs.zip_sha }}
           CANDIDATE_DMG_SHA: ${{ needs.sign.outputs.dmg_sha }}
@@ -191,9 +198,7 @@ jobs:
           node trusted/scripts/macos-candidate.mjs verify-hashes
           mkdir -m 700 "$RUNNER_TEMP/candidate-app"
           ditto -x -k "$CANDIDATE_OUTPUT_DIR/Koed.zip" "$RUNNER_TEMP/candidate-app"
-          VERSION="$(node -e 'process.stdout.write(JSON.parse(process.env.CANDIDATE_TUPLE).version)')"
-          TEAM="$(node -e 'process.stdout.write(JSON.parse(process.env.CANDIDATE_TUPLE).expectedTeamId)')"
-          node trusted/apps/desktop/scripts/verify-macos-package.mjs --app "$RUNNER_TEMP/candidate-app/Koed.app" --dmg "$CANDIDATE_OUTPUT_DIR/Koed.dmg" --expected-version "$VERSION" --expected-team-id "$TEAM"
+          node trusted/scripts/macos-candidate.mjs verify-package
           xcrun stapler validate "$CANDIDATE_OUTPUT_DIR/Koed.dmg"
       - name: Run trusted CLI and Desktop smoke without signing credentials
         env:

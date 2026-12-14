@@ -38,6 +38,11 @@ import {
   type PiHistoricalCandidate
 } from "../src/pi-historical-import.js";
 
+import {
+  scheduleHistoricalPages,
+  readHistoricalWindowConfig
+} from "../src/historical-ingestion-windows.js";
+
 const temporaryDirectories: string[] = [];
 
 const temporaryDirectory = (): string => {
@@ -113,10 +118,10 @@ describe("automatic historical ingestion selection", () => {
       })
     ]
   ])(
-    "applies the bounded recent-Conversation cohort to %s without persisting transcript paths",
+    "pages every eligible %s Conversation without persisting transcript paths",
     (aiClient, adapter, makeCandidate) => {
       const now = new Date("2026-08-17T12:00:00.000Z");
-      const candidates = Array.from({ length: 52 }, (_, index) =>
+      const candidates = Array.from({ length: 120 }, (_, index) =>
         makeCandidate(
           `conversation-${String(index).padStart(2, "0")}`,
           new Date(now.getTime() - index * 60_000).toISOString()
@@ -125,7 +130,16 @@ describe("automatic historical ingestion selection", () => {
 
       const selected = adapter.selectCandidates(candidates, now);
 
-      expect(selected).toHaveLength(50);
+      const planned = scheduleHistoricalPages(
+        selected,
+        now.toISOString(),
+        "all",
+        7
+      );
+      expect(
+        planned.history.pages.map((page) => page.end - page.start)
+      ).toEqual([50, 50, 20]);
+      expect(selected).toHaveLength(120);
       expect(selected.every((entry) => entry.aiClient === aiClient)).toBe(true);
       expect(selected.map((entry) => entry.latestActivityAt)).toEqual(
         [...selected]
@@ -136,7 +150,7 @@ describe("automatic historical ingestion selection", () => {
     }
   );
 
-  it("selects the newest 50 active Conversations and processes them newest first", () => {
+  it("selects every Conversation in a finite lookback newest first", () => {
     const now = new Date("2026-08-17T12:00:00.000Z");
     const entries = Array.from({ length: 52 }, (_, index) =>
       candidate({
@@ -168,9 +182,14 @@ describe("automatic historical ingestion selection", () => {
       client: {} as MemoryApiClient
     });
 
-    const selected = adapter.selectCandidates(entries, now);
+    const { selections: selected } = scheduleHistoricalPages(
+      adapter.selectCandidates(entries, now),
+      now.toISOString(),
+      30,
+      7
+    );
 
-    expect(selected).toHaveLength(50);
+    expect(selected).toHaveLength(53);
     expect(selected[0]?.candidateId).toBe("conversation-00");
     expect(selected.map((entry) => entry.latestActivityAt)).toEqual(
       [...selected]
@@ -182,6 +201,24 @@ describe("automatic historical ingestion selection", () => {
     );
     expect(selected.map((entry) => entry.candidateId)).not.toContain("future");
     expect(JSON.stringify(selected)).not.toContain("/local-only/");
+  });
+
+  it("revisits a completed legacy Codex selection with an earlier transcript prefix", () => {
+    const adapter = createCodexHistoricalProviderAdapter({
+      client: {} as MemoryApiClient
+    });
+    const completed = {
+      aiClient: "codex",
+      candidateId: "legacy",
+      latestActivityAt: "2026-08-16T00:00:00.000Z",
+      frontierOffset: 100,
+      frontierLine: 2,
+      terminalState: "completed" as const
+    };
+    expect(adapter.retryLegacyHistoricalPrefix?.(completed)).toBe(true);
+    expect(
+      adapter.retryLegacyHistoricalPrefix?.({ ...completed, frontierOffset: 0 })
+    ).toBe(false);
   });
 
   it("uses latest activity so a long-running Conversation remains eligible", () => {
@@ -226,7 +263,14 @@ describe("automatic historical ingestion selection", () => {
       now
     );
 
-    expect(selected.map((entry) => entry.candidateId)).toEqual(["at-cutoff"]);
+    expect(
+      scheduleHistoricalPages(
+        selected,
+        now.toISOString(),
+        30,
+        7
+      ).selections.map((entry) => entry.candidateId)
+    ).toEqual(["at-cutoff"]);
   });
 
   const subagentCandidate = (input: {
@@ -273,9 +317,18 @@ describe("automatic historical ingestion selection", () => {
       client: {} as MemoryApiClient
     });
 
-    const ids = adapter
-      .selectCandidates(entries, now)
+    const plan = scheduleHistoricalPages(
+      adapter.selectCandidates(entries, now),
+      now.toISOString(),
+      "all",
+      7
+    );
+    const ids = plan.selections
+      .slice(0, plan.history.pages[0]!.end)
       .map((entry) => entry.candidateId);
+    expect(plan.selections[plan.history.pages[1]!.start]?.candidateId).toBe(
+      "conversation-50"
+    );
 
     // 50 Conversations plus all 31 threads that belong to the newest one.
     expect(ids).toHaveLength(81);
@@ -346,6 +399,29 @@ describe("automatic historical ingestion selection", () => {
       "middle",
       "zeta"
     ]);
+  });
+});
+
+describe("historical window configuration", () => {
+  it("defaults to seven-day windows and rejects invalid settings", () => {
+    expect(readHistoricalWindowConfig({})).toEqual({ windowDays: 7 });
+    expect(
+      readHistoricalWindowConfig({
+        MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "all"
+      }).lookbackDays
+    ).toBe("all");
+    for (const invalid of ["-1", "0", "3.5", "none", "1e3"]) {
+      expect(() =>
+        readHistoricalWindowConfig({
+          MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: invalid
+        })
+      ).toThrow("LOOKBACK_DAYS");
+      expect(() =>
+        readHistoricalWindowConfig({
+          MEMORY_HISTORICAL_IMPORT_WINDOW_DAYS: invalid
+        })
+      ).toThrow("WINDOW_DAYS");
+    }
   });
 });
 
@@ -946,6 +1022,7 @@ describe("provider-neutral historical batch scheduling", () => {
       startHistoricalIngestionCoordinator({
         koedHome,
         batchScheduler,
+        now: () => new Date("2026-08-16T00:00:00.000Z"),
         retryMs: 60_000,
         adapter: {
           aiClient,
@@ -1833,6 +1910,9 @@ class FakeHistoricalSourceClient {
     }
     source.historicalCursorOffset = input.sourceOffset;
     source.historicalCursorLine = input.sourceLine;
+    source.rawIngestedRecordCount =
+      Number(source.rawIngestedRecordCount ?? 0) +
+      (Array.isArray(input.items) ? input.items.length : 0);
     // The API stores and returns only the resume state it knows, so the fake
     // applies the same filter instead of handing back whatever was sent.
     source.historicalCursorParserState = safeHistoricalCursorParserState(
@@ -3133,9 +3213,14 @@ describe("resumed paginated Codex history", () => {
     ]);
     expect(refused).toMatchObject({
       state: "skipped",
+      partial: true,
       diagnosticCode: "codex_transcript_invalid_ordinal"
     });
-    expect(retried.state).toBe("skipped");
+    expect(retried).toMatchObject({
+      state: "skipped",
+      partial: true,
+      diagnosticCode: "codex_transcript_invalid_ordinal"
+    });
     expect(client.ingestCalls).toHaveLength(2);
     expect(client.ingestCalls.at(-1)?.input.sourceOffset).toBe(
       cursorBeforeRefusal
@@ -3206,6 +3291,7 @@ describe("resumed paginated Codex history", () => {
         sessionId: "22222222-2222-4222-8222-222222222222",
         sourceSessionId: next.candidateId,
         historicalCursorOffset: 0,
+        rawIngestedRecordCount: 0,
         historicalCursorLine: 0,
         historicalCursorParserState: {},
         registrationFrontierOffset: bytes.byteLength,
@@ -3223,7 +3309,9 @@ describe("resumed paginated Codex history", () => {
       coordinator.offerCandidates([]);
       await vi.waitFor(() => {
         expect(coordinator.selectionFor(selection.candidateId)).toMatchObject({
-          terminalState: "skipped"
+          terminalState: "skipped",
+          terminalPartial: true,
+          terminalReason: "codex_transcript_invalid_ordinal"
         });
         expect(client.ingestCalls.at(-1)).toMatchObject({
           sourceId: "next-source",

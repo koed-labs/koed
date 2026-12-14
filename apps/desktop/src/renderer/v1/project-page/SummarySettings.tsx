@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
-  Button,
   Select,
   SelectItem,
   SelectPopup,
   SelectTrigger,
   SelectValue
 } from "@koed-labs/ui";
-import { ChevronRight, Settings } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import {
   conversationSummaryIngredients,
   conversationSummaryInstructions,
@@ -18,9 +17,8 @@ import {
   projectSummaryPrompt
 } from "@koed-labs/shared/floating-kin";
 import type { LocalAiClientReadModel } from "../../../ipc/local-ai-client-protocol.js";
-import type { DesktopApi } from "../../../types.js";
 import { assignmentFrom } from "../../views/preferences/local-ai-client-settings-helpers.js";
-import { clients } from "../onboarding/model.js";
+import { MemoryModelLink } from "../MemoryModelSettings.js";
 import { Group, Row } from "../settings-controls.js";
 import { summaryAutoRefreshEnabled } from "../summary-features.js";
 import {
@@ -54,42 +52,16 @@ const summaryDetails = [
 
 export function SummarySettings({
   refresh,
-  modelApi,
+  read,
   onOpenMemoryModel
 }: {
   refresh?: ReturnType<typeof useSummaryRefresh> | undefined;
-  modelApi?: DesktopApi["localAiClients"];
+  read: LocalAiClientReadModel | null;
   onOpenMemoryModel: () => void;
 }) {
   const [error, setError] = useState<string>();
-  const [read, setRead] = useState<LocalAiClientReadModel | null>(null);
   const portal = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!modelApi) return;
-    let active = true;
-    void modelApi.list().then(
-      (result) => {
-        if (active) setRead(result?.readModel ?? null);
-      },
-      () => {
-        if (active) setRead(null);
-      }
-    );
-    return () => {
-      active = false;
-    };
-  }, [modelApi]);
   const model = read && assignmentFrom(read, projectSummaryModelFlow);
-  const provider = model && clients.find(({ id }) => id === model.provider);
-  const modelDetail = model
-    ? [
-        provider?.label ?? model.provider,
-        model.model,
-        model.reasoning_effort === "none"
-          ? "Reasoning disabled"
-          : `${model.reasoning_effort} reasoning effort`
-      ].join(" · ")
-    : "Uses the Memory Model and reasoning effort assigned in AI models.";
   return (
     <div ref={portal}>
       <Group title="Summary generation">
@@ -135,17 +107,11 @@ export function SummarySettings({
             </Select>
           </Row>
         )}
-        <Row title="Memory Model" description={modelDetail}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Open Memory Model settings"
-            title="Open Memory Model settings"
-            onClick={onOpenMemoryModel}
-          >
-            <Settings aria-hidden="true" />
-          </Button>
-        </Row>
+        <MemoryModelLink
+          read={read}
+          assignment={model}
+          onOpen={onOpenMemoryModel}
+        />
       </Group>
       {summaryDetails.map(({ title, ingredients, prompt, instructions }) => (
         <Group key={title} title={title}>

@@ -9,13 +9,15 @@ export const teamSourceAdapterValues = [
 ] as const;
 
 // All interpolated identifiers are fixed repository aliases, never request data.
-export const privateAntigravityHistorySql = (
+export const privateHistoricalPrefixSql = (
   alias: "sibling" | "artifact" | "segment_artifact"
 ) => `(
-  ${alias}.source_kind in ('antigravity','antigravity-app')
-  and ${alias}.source_component_id='history'
+  ${alias}.source_kind in ('antigravity','antigravity-app','codex','claude-code','pi')
+  and ${alias}.source_component_id = case
+    when ${alias}.parent_source_component_id='main' then 'history'
+    else 'history.' || ${alias}.parent_source_component_id
+  end
   and ${alias}.source_component_role='auxiliary'
-  and ${alias}.parent_source_component_id='main'
   and ${alias}.journal_start_offset<${alias}.live_start_offset
   and ${alias}.journal_start_line<${alias}.live_start_line
 )`;
@@ -29,9 +31,12 @@ export const teamSourceSetReadySql = (alias: "candidate" | "artifact") => `(
        and sibling.id<>${alias}.id
        and not (
          sibling.source_kind=${alias}.source_kind
-         and ${alias}.journal_start_offset=${alias}.live_start_offset
-         and ${alias}.journal_start_line=${alias}.live_start_line
-         and ${privateAntigravityHistorySql("sibling")}
+         and ${privateHistoricalPrefixSql("sibling")}
+         and (
+           sibling.source_kind not in ('antigravity', 'antigravity-app')
+           or (${alias}.journal_start_offset=${alias}.live_start_offset
+             and ${alias}.journal_start_line=${alias}.live_start_line)
+         )
        )
   )
 )`;

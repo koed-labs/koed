@@ -187,6 +187,9 @@ Expansion can return qualifying raw evidence from a mixed summary.
 It resolves current database source links and repeats ownership, eligibility, selection, and time checks.
 Retained source-item text and its recorded context cannot authorize expansion.
 Fully selected sources retain their summaries, lineage, citations, and existing retrieval budgets.
+Session-scoped Recall starts summary candidate selection from the selected Session's
+Memory Events, Messages, and Memory Nodes, then follows parent links. Each
+candidate still goes through the full lineage and source-eligibility checks.
 For an LCM Placeholder, retrieval can return a current outline of selected raw sources.
 It rebuilds that outline from eligible source records and withholds retained placeholder text from outside the selection.
 

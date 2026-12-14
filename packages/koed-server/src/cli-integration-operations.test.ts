@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   aiClientConnectionRevision,
   aiClientConnectionsPath,
@@ -47,6 +47,30 @@ const base = (home: string) => ({
 });
 
 describe("CLI AI Client connections", () => {
+  it("records the onboarding hold when the desktop uses CLI setup", async () => {
+    const home = newHome();
+    vi.stubEnv("KOED_ONBOARDING_DEFER_HISTORY", "1");
+    try {
+      expect(
+        await runIntegrationCommand(
+          "setup",
+          { client: "codex", json: true },
+          {
+            ...base(home),
+            setupCodex: async () => ({ ok: true, koedHome: home }) as never,
+            collectStatus: async () => verifiedStatus(home)
+          }
+        )
+      ).toBe(0);
+      expect(readAiClientConnections(home)?.clients.codex).toMatchObject({
+        connected: true,
+        historyPending: true
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["codex", "claude", "pi"] as const)(
     "disconnects %s before its integration is removed",
     async (client) => {

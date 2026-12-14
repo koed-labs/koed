@@ -8,6 +8,7 @@ import {
   antigravityAppSourceAdapter,
   antigravityCliSourceAdapter,
   findAntigravitySourceAdapter,
+  isHistoricalPrefixComponent,
   safeHistoricalCursorParserState,
   type AntigravitySourceAdapter
 } from "@koed-labs/shared";
@@ -22,7 +23,7 @@ import {
   type PiSessionParserState
 } from "@koed-labs/mcp-server/pi-session-parser";
 import type { FastifyInstance } from "fastify";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { ApiRouteContext } from "../server/context.js";
 import {
   readConversationSourceSegmentBytes,
@@ -40,6 +41,7 @@ import {
   historicalImportJournalRangeSchema,
   historicalImportRunListSchema,
   historicalImportRunParamsSchema,
+  historicalImportRunDetailQuerySchema,
   historicalImportSourceLookupSchema,
   historicalImportSourceParamsSchema,
   historicalImportTransitionSchema
@@ -561,7 +563,9 @@ const journalRangeBatch = async (
       bytes: records,
       absoluteStartOffset: input.expectedSourceOffset,
       source,
-      sourceComponentId: artifact.sourceComponentId,
+      sourceComponentId: isHistoricalPrefixComponent(artifact.sourceComponentId)
+        ? (artifact.parentSourceComponentId ?? artifact.sourceComponentId)
+        : artifact.sourceComponentId,
       request: input
     });
     if (
@@ -669,6 +673,18 @@ const registerGetRunRoute = (
       requireLocalImportSurface(context);
       const user = await context.auth.authenticate(request);
       const { runId } = historicalImportRunParamsSchema.parse(request.params);
+      const query = historicalImportRunDetailQuerySchema.parse(request.query);
+      if (query.progress === "recorded") {
+        const sources = await context
+          .requireRepository()
+          .getHistoricalImportRecordedProgress({ userId: user.id }, runId);
+        if (!sources) {
+          throw Object.assign(new Error("Historical import run not found"), {
+            statusCode: 404
+          });
+        }
+        return { run: { id: runId, sources }, progressMode: "recorded" };
+      }
       const run = await context
         .requireRepository()
         .getHistoricalImportRun({ userId: user.id }, runId);
@@ -786,6 +802,33 @@ const registerSourceLookupRoute = (
       return {
         source: presentSource(source, { includeResumeState: true })
       };
+    }
+  );
+};
+
+const registerSettleExcludedSourcesRoute = (
+  app: FastifyInstance,
+  context: ApiRouteContext
+): void => {
+  const schema = z
+    .object({
+      aiClient: createHistoricalImportSourceSchema.shape.aiClient,
+      candidateIds: z.array(z.string().min(1).max(1024)).min(1).max(100)
+    })
+    .strict();
+  app.post(
+    "/v1/historical-import-sources/settle-excluded",
+    { preHandler: context.rateLimit.memoryWrite },
+    async (request) => {
+      requireLocalImportSurface(context);
+      const user = await context.auth.authenticate(request);
+      await context
+        .requireRepository()
+        .settleExcludedHistoricalSources(
+          { userId: user.id },
+          schema.parse(request.body)
+        );
+      return { ok: true };
     }
   );
 };
@@ -972,6 +1015,7 @@ export const registerHistoricalImportRoutes = (
   registerGetRunRoute(app, context);
   registerCreateSourceRoute(app, context);
   registerSourceLookupRoute(app, context);
+  registerSettleExcludedSourcesRoute(app, context);
   registerRunTransitionRoute(app, context);
   registerSourceTransitionRoute(app, context);
   registerBatchRoute(app, context);

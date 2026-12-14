@@ -20,6 +20,19 @@ import {
   probeCodexVersion
 } from "../src/ai-client-runner.js";
 
+const isolatedHomeConfigLines = [
+  "include_permissions_instructions = false",
+  "include_apps_instructions = false",
+  "include_collaboration_mode_instructions = false",
+  "include_environment_context = false",
+  "project_doc_max_bytes = 0",
+  'web_search = "disabled"',
+  "[tools.experimental_request_user_input]",
+  "enabled = false",
+  "[skills]",
+  "include_instructions = false"
+];
+
 const writeFakeAppServer = (
   directory: string,
   options: {
@@ -27,6 +40,8 @@ const writeFakeAppServer = (
     versionOutput?: string;
     versionExitCode?: number;
     versionDelayMs?: number;
+    initializeDelayMs?: number;
+    stalledStartup?: "first" | "all";
     nodeEntry?: boolean;
     modelPages?: Array<{
       expectedCursor?: string | null;
@@ -74,18 +89,7 @@ if (!process.env.CODEX_HOME || process.env.CODEX_HOME === process.env.FAKE_REAL_
   process.exit(44);
 }
 const isolatedConfig = fs.readFileSync(path.join(process.env.CODEX_HOME, "config.toml"), "utf8");
-for (const expectedLine of [
-  "include_permissions_instructions = false",
-  "include_apps_instructions = false",
-  "include_collaboration_mode_instructions = false",
-  "include_environment_context = false",
-  "project_doc_max_bytes = 0",
-  "web_search = \\"disabled\\"",
-  "[tools.experimental_request_user_input]",
-  "enabled = false",
-  "[skills]",
-  "include_instructions = false"
-]) {
+for (const expectedLine of ${JSON.stringify(isolatedHomeConfigLines)}) {
   if (!isolatedConfig.includes(expectedLine)) {
     console.error("expected isolated config.toml to include: " + expectedLine);
     process.exit(45);
@@ -110,6 +114,9 @@ const transientErrorBeforeCompletion = ${JSON.stringify(
 const childCompletedNotifications = ${JSON.stringify(
       options.childCompletedNotifications ?? 0
     )};
+const stalledStartup = ${JSON.stringify(options.stalledStartup ?? null)};
+const initializeDelayMs = ${JSON.stringify(options.initializeDelayMs ?? 0)};
+const startupTrace = path.join(process.cwd(), "startup-rpc.jsonl");
 let threadId = "thread-test";
 let turnId = "turn-test";
 let turnIndex = 0;
@@ -118,12 +125,30 @@ let modelListCalls = 0;
 lineReader.on("line", (line) => {
   if (!line.trim()) return;
   const message = JSON.parse(line);
+  const traceRpc = stalledStartup && ["initialize", "thread/start", "turn/start"].includes(message.method);
+  const previousStart = traceRpc && fs.existsSync(startupTrace)
+    ? JSON.parse(fs.readFileSync(startupTrace, "utf8").split("\\n")[0])
+    : null;
+  if (traceRpc) fs.appendFileSync(startupTrace, JSON.stringify({ method: message.method, pid: process.pid }) + "\\n");
   if (message.method === "initialize") {
+    if (stalledStartup === "all" || (stalledStartup === "first" && !previousStart))
+      return;
+    if (previousStart) {
+      try {
+        process.kill(previousStart.pid, 0);
+        send({ id: message.id, error: { message: "Previous app-server is still running" } });
+        return;
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
     if (malformedStdout) {
       process.stdout.write(malformedStdout + "\\n");
       return;
     }
-    send({ id: message.id, result: { userAgent: "fake", codexHome: process.env.CODEX_HOME, platformFamily: "unix", platformOs: "linux" } });
+    const answer = () => send({ id: message.id, result: { userAgent: "fake", codexHome: process.env.CODEX_HOME, platformFamily: "unix", platformOs: "linux" } });
+    if (initializeDelayMs) setTimeout(answer, initializeDelayMs);
+    else answer();
     return;
   }
   if (message.method === "initialized") {
@@ -237,6 +262,88 @@ reader.on("line", (line) => {
 };
 
 describe("Codex app-server runner", () => {
+  it("allows a slower handshake independently of the normal request deadline", async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), "koed-codex-startup-")
+    );
+    const home = path.join(directory, "codex-home");
+    fs.mkdirSync(home);
+    fs.writeFileSync(
+      path.join(home, "config.toml"),
+      isolatedHomeConfigLines.join("\n")
+    );
+    const client = new CodexAppServerClient(
+      writeFakeAppServer(directory, { initializeDelayMs: 175 }),
+      directory,
+      { ...process.env, CODEX_HOME: home },
+      undefined,
+      { requestTimeoutMs: 75, initializeRequestTimeoutMs: 1200 }
+    );
+    try {
+      await expect(
+        client.initialize("koed-startup-test")
+      ).resolves.toMatchObject({
+        userAgent: "fake"
+      });
+    } finally {
+      await client.closeAndWait();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["first", "all"] as const)(
+    "uses a fresh process only once when the %s app-server handshake stalls",
+    async (stalledStartup) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-codex-retry-")
+      );
+      const realHome = path.join(directory, "real-home");
+      fs.mkdirSync(realHome);
+      const session = new CodexAppServerThreadSession({
+        appServerBinary: writeFakeAppServer(directory, { stalledStartup }),
+        model: "gpt-5.4-mini",
+        cwd: directory,
+        env: {
+          ...process.env,
+          CODEX_HOME: realHome,
+          FAKE_REAL_CODEX_HOME: realHome
+        },
+        clientName: "koed-test",
+        baseInstructions: "Return the answer.",
+        initializeRequestTimeoutMs: 750
+      });
+      try {
+        const run = session.runTurn("A single turn", 3000);
+        if (stalledStartup === "first") {
+          await expect(run).resolves.toMatchObject({
+            text: "app-server answer turn-test"
+          });
+        } else {
+          await expect(run).rejects.toThrow("initialize request timed out");
+          await expect(
+            session.runTurn("Do not restart failed session", 3000)
+          ).rejects.toThrow("session is closed");
+        }
+        const calls = fs
+          .readFileSync(path.join(directory, "startup-rpc.jsonl"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { method: string; pid: number });
+        const expected =
+          stalledStartup === "first"
+            ? ["initialize", "initialize", "thread/start", "turn/start"]
+            : ["initialize", "initialize"];
+        expect(calls.map(({ method }) => method)).toEqual(expected);
+        expect(new Set(calls.map(({ pid }) => pid)).size).toBe(2);
+        expect(calls.slice(1).every(({ pid }) => pid === calls[1]!.pid)).toBe(
+          true
+        );
+      } finally {
+        await session.closeAndWait();
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
   it("uses legacy binary env names only as app-server binary aliases", () => {
     expect(
       resolveCodexAppServerBinary(
@@ -723,18 +830,7 @@ describe("Codex app-server runner", () => {
     fs.mkdirSync(isolatedCodexHome, { mode: 0o700 });
     fs.writeFileSync(
       path.join(isolatedCodexHome, "config.toml"),
-      [
-        "include_permissions_instructions = false",
-        "include_apps_instructions = false",
-        "include_collaboration_mode_instructions = false",
-        "include_environment_context = false",
-        "project_doc_max_bytes = 0",
-        'web_search = "disabled"',
-        "[tools.experimental_request_user_input]",
-        "enabled = false",
-        "[skills]",
-        "include_instructions = false"
-      ].join("\n"),
+      isolatedHomeConfigLines.join("\n"),
       { mode: 0o600 }
     );
     const durableEvents: Array<{ method: string; threadId: string }> = [];

@@ -1,3 +1,8 @@
+import * as server from "@koed-labs/server";
+import {
+  grantAiClientConnection,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
@@ -248,6 +253,7 @@ describe("Koed server desktop manager", () => {
       sessionId: null
     };
     const data = {
+      live: { ownerUserId: id, tasks: [] },
       list: { questions: [question], nextCursor: null, asOf: at },
       overview: {
         asOf: at,
@@ -296,6 +302,8 @@ describe("Koed server desktop manager", () => {
         "Bearer recall_personal_fixture"
       );
       const path = new URL(String(url)).pathname;
+      if (path === "/v1/memory/recall-activity/live")
+        return Response.json(data.live);
       return new Response(
         JSON.stringify(
           path.endsWith("overview")
@@ -374,6 +382,54 @@ describe("Koed server desktop manager", () => {
           input: { ...range, timezone: "UTC" }
         })
       ).toMatchObject({ ok: true, data: data.overview });
+      const live = (owner: string) =>
+        manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recall.live",
+          input: {
+            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner)
+          }
+        });
+      expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      expect(await live("another-owner")).toMatchObject({ ok: false });
+      expect(await manager.readLiveRecall()).toEqual({
+        scope: v1OwnerScope("http://localhost:4170", id),
+        data: data.live
+      });
+      fetcher.mockResolvedValueOnce(
+        new Response("{}", {
+          status: 429,
+          headers: { "retry-after": "17" }
+        })
+      );
+      expect(await live(id)).toMatchObject({
+        ok: false,
+        error: { retryable: true, retryAfterMs: 17_000 }
+      });
+      // A stalled live read aborts before the renderer deadline. Only the
+      // next poll should issue another request.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const started = new Promise<AbortSignal>((resolve) => {
+          fetcher.mockClear().mockImplementationOnce((_url, init) => {
+            resolve(init!.signal!);
+            return new Promise<Response>((_, reject) =>
+              init!.signal!.addEventListener("abort", () =>
+                reject(new Error("aborted"))
+              )
+            );
+          });
+        });
+        const stalled = live(id);
+        const signal = await started;
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(signal.aborted).toBe(true);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(await stalled).toMatchObject({ ok: false });
+        expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       rmSync(koedHome, { recursive: true, force: true });
     }
@@ -1637,8 +1693,16 @@ describe("Koed server desktop manager", () => {
     expect(statusRequests[0]).toMatchObject({ action: "lifecycle" });
     expect(statusRequests[1]).toMatchObject({ startup: false });
     await manager.handlers.setup_core();
-    await manager.handlers.setup_codex();
+    await manager.handlers.setup_codex({
+      operatorConsented: true,
+      deferHistory: true
+    });
     await manager.handlers.repair_codex();
+    expect(statusRequests[3]).toMatchObject({
+      action: "setup-codex",
+      deferHistory: true
+    });
+    expect(statusRequests[4]).not.toHaveProperty("deferHistory");
     await manager.handlers.doctor();
     expect(statusRequests.map((request) => request.action)).toEqual([
       "lifecycle",
@@ -2429,6 +2493,115 @@ describe("Koed server desktop manager", () => {
     });
   });
 
+  it("releases onboarding holds only for the reviewed running history settings", async () => {
+    const scratch = resolve("../../scratch");
+    mkdirSync(scratch, { recursive: true });
+    const home = mkdtempSync(resolve(scratch, "desktop-history-confirm-"));
+    try {
+      // The real settings reader inspects OS processes. Supply a running test
+      // generation while exercising the real controller and connection file.
+      const create = server.createHistoryManagement;
+      let runtimePolicyMatches = false;
+      vi.spyOn(server, "createHistoryManagement").mockImplementation(
+        (options) => {
+          const source = create(options);
+          return {
+            ...source,
+            inspect: async () => ({
+              ...(await source.inspect()),
+              runtimeState: "running" as const,
+              runtimeEpoch: "test-generation",
+              runtimePolicyMatches
+            })
+          };
+        }
+      );
+      grantAiClientConnection(home, "codex", 0, undefined, {
+        deferHistory: true
+      });
+      const unexpected = vi.fn(() => {
+        throw new Error("Unexpected service invocation");
+      });
+      const manager = createKoedServerManager({
+        repoRoot: home,
+        cliPath: "unused",
+        environment: { KOED_HOME: home, KOED_REPO_ROOT: home },
+        createCliInvocation: unexpected,
+        existsSync,
+        execFile: unexpected,
+        spawn: unexpected,
+        openExternal: unexpected
+      });
+      const { snapshot } = await manager.history.inspect();
+      const choice = {
+        expectedRevision: snapshot!.revision,
+        expectedRuntimeEpoch: snapshot!.runtimeEpoch
+      };
+      for (const invalid of [
+        { ...choice, expectedRevision: "stale" },
+        { ...choice, expectedRuntimeEpoch: "stale" }
+      ])
+        await expect(manager.history.confirm(invalid)).rejects.toThrow(
+          "History settings changed"
+        );
+      expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
+        true
+      );
+      await expect(manager.history.confirm(choice)).rejects.toThrow(
+        "The running service could not verify these History settings"
+      );
+      expect(readAiClientConnections(home)?.clients.codex?.historyPending).toBe(
+        true
+      );
+      runtimePolicyMatches = true;
+      await manager.history.confirm(choice);
+      expect(
+        readAiClientConnections(home)?.clients.codex?.historyPending
+      ).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("saves history through the stopped manager without starting services", async () => {
+    lifecycleControl.current = { ...stoppedManagedLifecycle };
+    const scratch = resolve("../../scratch");
+    mkdirSync(scratch, { recursive: true });
+    const home = mkdtempSync(resolve(scratch, "desktop-history-"));
+    try {
+      const unexpected = vi.fn(() => {
+        throw new Error("Unexpected service invocation");
+      });
+      const manager = createKoedServerManager({
+        repoRoot: home,
+        cliPath: "unused",
+        environment: { KOED_HOME: home, KOED_REPO_ROOT: home },
+        createCliInvocation: unexpected,
+        existsSync,
+        execFile: unexpected,
+        spawn: unexpected,
+        openExternal: unexpected
+      });
+      const { snapshot } = await manager.history.inspect();
+      expect(snapshot?.runtimeState).toBe("stopped");
+      await manager.history.apply({
+        lookbackDays: 45,
+        expectedRevision: snapshot!.revision,
+        expectedRuntimeEpoch: snapshot!.runtimeEpoch
+      });
+      await vi.waitFor(async () =>
+        expect((await manager.history.inspect()).operation?.state).toBe(
+          "complete"
+        )
+      );
+      expect(
+        JSON.parse(readFileSync(resolve(home, "config/server.json"), "utf8"))
+      ).toMatchObject({ historicalImportLookbackDays: 45 });
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   it("persists hardware acceleration without starting a stopped runtime", async () => {
     lifecycleControl.current = { ...stoppedManagedLifecycle };
     mkdirSync("scratch", { recursive: true });
