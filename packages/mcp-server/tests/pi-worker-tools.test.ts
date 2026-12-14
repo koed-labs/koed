@@ -31,7 +31,7 @@ const partial = {
 };
 
 describe("Pi worker retrieval and result bridge", () => {
-  it("rejects invalid results before completion and accepts a corrected partial answer", async () => {
+  it("rejects unsupported results and accepts partial answers with a stale relevance flag", async () => {
     const bridge = await startPiWorkerTools(
       config({
         validateOutput: (value) => {
@@ -48,15 +48,17 @@ describe("Pi worker retrieval and result bridge", () => {
     try {
       const invalid = await submit({
         ...partial,
-        relevant_memory_found: false
+        memory_status: "not_found"
       });
       expect(invalid.status).toBe(422);
       expect(await invalid.json()).toMatchObject({
-        error: expect.stringContaining("insufficient requires") as unknown
+        error: expect.stringContaining("not_found requires") as unknown
       });
-      const corrected = await submit(partial);
+      const stale = { ...partial, relevant_memory_found: false };
+      const corrected = await submit(stale);
       expect(corrected.status).toBe(200);
-      expect(await corrected.json()).toEqual({ value: partial });
+      expect(await corrected.json()).toEqual({ value: stale });
+      expect(parseStructuredMemoryAnswer(stale)).toEqual(partial);
     } finally {
       await bridge.close();
     }
