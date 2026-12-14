@@ -4756,7 +4756,7 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
     Math.max(1, Math.ceil(firstPassBudget / (1 + passCost)))
   );
   const scanQueries = queries.slice(0, scanCount);
-  const projectStageBudget =
+  const preparationBudget =
     options.retrievalScope === "personal" &&
     options.searchDomain === "project" &&
     !options.teamWorkspaceId &&
@@ -4769,7 +4769,10 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
     reason: "search_budget" as const
   }));
   const scans = await Promise.all(
-    scanQueries.map(async ({ query }) => {
+    scanQueries.map(async ({ query }, index) => {
+      // Routing prefers the original query for each distinct stage. Spend the
+      // shared preparation budget once. Fetch selected hint stages on demand.
+      const projectStageBudget = index === 0 ? preparationBudget : 0;
       const started = Date.now();
       try {
         const result = await beforeDeadline(() =>

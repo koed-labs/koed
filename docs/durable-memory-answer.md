@@ -73,8 +73,7 @@ prompt would lose every source, Koed can omit repeated diagnostics and carry
 one complete source or event context window that fits. For Desktop Ask
 follow-ups, the compact retry keeps a short excerpt of the last question
 and answer to identify the subject. Prior answers cannot serve as evidence.
-The AI Client still
-selects the supporting evidence, and Koed resolves the selections before
+The AI Client selects the evidence. Koed resolves each selection before
 publishing citations. For an insufficient answer, the relevance flag reflects
 whether the answer selected partial evidence.
 
@@ -87,11 +86,12 @@ when the response itself would consume the remaining prompt budget. Expansion
 still authorizes the requested node and its sources within the accepted scope.
 
 Personal Project recall can use stage results prepared by the score scan
-for each query. This applies to requests for ten results or fewer and
-allows fixed date bounds. Each scan can prepare up to the remaining
-first-pass budget after the scans have been accounted for. The database
-prepares results in the same authorized request with the same per-stage
-ranking and evidence checks. The worker keeps the same search budget and
+for the original query. This applies to requests for ten results or fewer
+and allows fixed date bounds. The worker reserves one pass for each scan.
+Only the original query can use the remaining budget to prepare results.
+Hint scans return counts. The worker fetches their selected stages on demand.
+The database applies the same authorization, ranking and evidence checks
+to prepared results. The worker keeps the same search budget and
 searches again for any stage without a matching prepared result for its
 query. Scoped leaves still check their parent nodes in a separate search.
 

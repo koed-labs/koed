@@ -219,17 +219,26 @@ describe("Memory Answer repository pass planning", () => {
       requests.length = 0;
       plannedStages.length = 0;
       const reused = await firstPass(true);
-      expect(requests.map((input) => input.retrieval_stage)).toEqual(
-        Array(scans).fill("score_scan")
+      // Both fixture stages match every query. Only the original query
+      // prepares them. A third routed task fetches the hint on demand.
+      const prepared = 2;
+      expect(
+        requests.slice(0, scans).map((input) => input.project_stage_budget)
+      ).toEqual([
+        5 - scans,
+        ...Array.from({ length: scans - 1 }, () => undefined)
+      ]);
+      expect(requests.slice(scans).map((input) => input.query)).toEqual(
+        routed > prepared ? [semantic[0]] : []
       );
-      expect(plannedStages).toHaveLength(originalQueryCount - routed);
+      expect(plannedStages).toHaveLength(originalQueryCount - prepared);
       expect(reused.errors).toEqual([]);
       expect(reused.evidence.length).toBeGreaterThan(0);
       expect(reused.evidence).toEqual(original.evidence);
       expect(reused.citations).toEqual(original.citations);
       expect(
         reused.searches.filter((search) => search.reusedScoreScan)
-      ).toHaveLength(routed);
+      ).toHaveLength(prepared);
       expect(reused.searches.map((search) => search.searchPasses)).toEqual(
         original.searches.map((search) => search.searchPasses)
       );
