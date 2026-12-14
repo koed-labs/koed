@@ -1,9 +1,28 @@
+import { createHash } from "node:crypto";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type pg from "pg";
-import { readRecommendationStorageSnapshot } from "@koed-labs/db";
+import {
+  conversationSemanticProjectionSourceHash,
+  currentRecommendationLeafLineage,
+  embeddingTextHash,
+  lcmSummaryEmbeddingSourceHash,
+  readRecommendationStorageSnapshot
+} from "@koed-labs/db";
 import { describe, expect, it, vi } from "vitest";
 import {
   defaultComparisonSettings,
-  phase0bComparison,
+  phase0cComparison,
+  preflightComparison,
   reviewSplit,
   scoreFrozenComparison
 } from "./comparison.js";
@@ -28,6 +47,66 @@ const observe = (fixture: ReturnType<typeof recommendationStorageFixture>) =>
   adaptStorageSnapshot(fixture.snapshot, fixture.scope, fixtureStorageContract);
 
 describe("Personal Memory snapshot bindings", () => {
+  it("preserves existing Projection and embedding hashes, including rebuilt inputs", () => {
+    const { snapshot } = recommendationStorageFixture();
+    const event = snapshot.events[0]!;
+    const metadata = event.payload.metadata as Record<string, unknown>;
+    const projected = {
+      projectionVersion: String(metadata.projectionVersion),
+      unitType: "user_turn" as const,
+      sourceHashes: (
+        metadata.semanticItemManifest as { sourceHash: string }[]
+      ).map(({ sourceHash }) => sourceHash),
+      content: String(event.payload.content),
+      embeddingContent: String(metadata.embeddingContent),
+      lcmContent: String(metadata.lcmContent),
+      includeInEmbedding: event.include_in_embedding,
+      includeInLcm: event.include_in_lcm,
+      chunkIndex: Number(metadata.sourceChunkIndex)
+    };
+    expect(conversationSemanticProjectionSourceHash(projected)).toBe(
+      event.source_hash
+    );
+    const { projectionVersion, ...rest } = projected;
+    const rebuiltFromMemoryEventId = "synthetic-rebuilt-event";
+    expect(
+      conversationSemanticProjectionSourceHash({
+        ...projected,
+        rebuiltFromMemoryEventId
+      })
+    ).toBe(
+      `projection:rebuild:user_turn:${fixtureHash(JSON.stringify({ projectionVersion, rebuiltFromMemoryEventId, ...rest }))}`
+    );
+    expect(embeddingTextHash(" A☃\n")).toBe(fixtureHash(" A☃\n", "base64url"));
+    const node = snapshot.nodes[0]!;
+    expect(
+      lcmSummaryEmbeddingSourceHash(node.source_hash, node.id, node.revision)
+    ).toBe(snapshot.leafEmbeddings[0]!.source_hash);
+    expect(lcmSummaryEmbeddingSourceHash(null, node.id, node.revision)).toBe(
+      fixtureHash(
+        `${node.id}:lcm-summary-embedding-anchors-v1:${node.revision}`
+      )
+    );
+  });
+
+  it("shares the exact span check between storage and adaptation", () => {
+    const fixture = recommendationStorageFixture();
+    const node = fixture.snapshot.nodes[0]!;
+    const links = fixture.snapshot.nodeLinks.filter(
+      ({ node_id }) => node_id === node.id
+    );
+    const events = new Map(fixture.snapshot.events.map((row) => [row.id, row]));
+    const lookup = (id: string) => events.get(id);
+    expect(
+      currentRecommendationLeafLineage(node, links, lookup)?.sources
+    ).toHaveLength(links.length);
+    node.source_span_end = new Date(node.source_span_end.getTime() + 1);
+    expect(
+      currentRecommendationLeafLineage(node, links, lookup)
+    ).toBeUndefined();
+    expect(observe(fixture).exclusions.leaf_lineage_or_anchor_binding).toBe(1);
+  });
+
   it("admits the same four methods and verified coverage on one storage-shaped sample", () => {
     const { sample, exclusions } = observe(recommendationStorageFixture());
     const { runs } = discoverRecommendations(sample);
@@ -225,34 +304,88 @@ describe("Personal Memory snapshot bindings", () => {
       expect(release).toHaveBeenCalledOnce();
     }
   });
+  it("aborts and rolls back at a named snapshot limit before reading evidence", async () => {
+    const fixture = recommendationStorageFixture();
+    const calls: string[] = [];
+    const release = vi.fn();
+    const pool = {
+      connect: async () =>
+        ({
+          query: async (
+            statement: string | { text: string },
+            params?: unknown[]
+          ) => {
+            const sql =
+              typeof statement === "string" ? statement : statement.text;
+            calls.push(sql);
+            if (sql.includes('"api_tokens"'))
+              return { rows: [[fixture.scope.ownerUserId]] };
+            if (sql.includes("select p.project_id"))
+              return {
+                rows: fixture.scope.projectIds.map((project_id) => ({
+                  project_id
+                }))
+              };
+            if (sql.includes("select s.id, s.logical_session_id")) {
+              expect(params?.at(-1)).toBe(2);
+              return { rows: fixture.snapshot.sessions.slice(0, 2) };
+            }
+            return { rows: [] };
+          },
+          release
+        }) as unknown as pg.PoolClient
+    };
+    await expect(
+      readRecommendationStorageSnapshot(pool, {
+        ...fixture.scope,
+        tokenHash: fixtureHash("invented-token"),
+        contract: fixtureStorageContract,
+        limits: {
+          sessions: 1,
+          events: 20,
+          nodes: 10,
+          links: 25,
+          vectors: 10,
+          statementTimeoutMs: 1_000,
+          readTimeoutMs: 2_000
+        }
+      })
+    ).rejects.toThrow(/sessions, limit 1.*narrow the approved window/);
+    expect(calls[0]).toBe("begin isolation level repeatable read read only");
+    expect(calls.at(-1)).toBe("rollback");
+    expect(calls.some((sql) => sql.includes("select e.id, e.session_id"))).toBe(
+      false
+    );
+    expect(release).toHaveBeenCalledOnce();
+  });
 });
 
-describe("Phase 0B comparison and review", () => {
+describe("Phase 0C comparison and review", () => {
   it("compares full, common and held-out samples with unlabelled review metrics unknown", () => {
     const { sample } = observe(recommendationStorageFixture());
-    const { report, packet } = phase0bComparison(
+    const { report, packet } = phase0cComparison(
       sample,
       fixtureSettings,
       "synthetic",
       true
     );
-    expect(report.cohorts.full.coverage).toMatchObject({
+    expect(report.cohorts.full!.coverage).toMatchObject({
       eligibleSessions: 9,
       sessionsWithPromptVectors: { sessions: 6 },
       sessionsWithBoth: { sessions: 6 }
     });
-    expect(report.cohorts.common.coverage.eligibleSessions).toBe(6);
-    expect(report.cohorts.partition.coverage.eligibleSessions).toBe(7);
+    expect(report.cohorts.common!.coverage.eligibleSessions).toBe(6);
+    expect(report.cohorts.partition!.coverage.eligibleSessions).toBe(7);
     expect(
-      report.cohorts.partition.cost.runs.D.elapsedMs
-    ).toBeGreaterThanOrEqual(report.cohorts.partition.cost.runs.B.elapsedMs);
+      report.cohorts.partition!.cost.runs.D.elapsedMs
+    ).toBeGreaterThanOrEqual(report.cohorts.partition!.cost.runs.B.elapsedMs);
     expect(report.modelCalls).toEqual({
       newEmbeddings: 0,
       newSummaries: 0,
       aiClientCalls: 0
     });
     expect(report.unmeasured.interactiveRecallImpact).toBeNull();
-    expect(report.reviewMetrics.partition.comparison.netGain).toBeNull();
+    expect(report.reviewMetrics.partition!.comparison.netGain).toBeNull();
     expect(packet.review.labels.length).toBeGreaterThan(0);
     expect(packet.candidates[0]?.evidence.length).toBeGreaterThan(0);
     const reportJson = JSON.stringify(report);
@@ -271,13 +404,13 @@ describe("Phase 0B comparison and review", () => {
 
   it("scores only matching frozen labels and retains methods' original ranks", () => {
     const { sample } = observe(recommendationStorageFixture());
-    const result = phase0bComparison(
+    const result = phase0cComparison(
       sample,
       fixtureSettings,
       "synthetic",
       true
     );
-    const other = phase0bComparison(
+    const other = phase0cComparison(
       sample,
       fixtureSettings,
       "synthetic",
@@ -298,17 +431,237 @@ describe("Phase 0B comparison and review", () => {
     const scored = scoreFrozenComparison(result.report, result.packet);
     expect(scored.provenance).toBe("synthetic");
     expect(
-      scored.reviewMetrics.partition.runs.D.reviewedList.evidencePrecision
+      scored.reviewMetrics.partition!.runs.D.reviewedList.evidencePrecision
     ).toBe(1);
-    expect(scored.reviewMetrics.partition.comparison.netGain).toBeGreaterThan(
+    expect(scored.reviewMetrics.partition!.comparison.netGain).toBeGreaterThan(
       0
     );
-    expect(scored.reviewMetrics.full.comparison.netGain).toBeNull();
+    expect(scored.reviewMetrics.full!.comparison.netGain).toBeNull();
     expect(JSON.stringify(scored)).not.toContain("opp-");
-    result.report.reviewManifest.ranking.partition.D.reverse();
+    result.report.reviewManifest.ranking.partition!.D.reverse();
     expect(() => scoreFrozenComparison(result.report, result.packet)).toThrow(
       /frozen ranking/
     );
+  });
+
+  it("scores full-history findings as exploratory when held-out evidence is too sparse", () => {
+    const { sample } = observe(recommendationStorageFixture());
+    const sparseSeed = Array.from(
+      { length: 20 },
+      (_, i) => `synthetic-split-${i}`
+    ).find(
+      (splitSeed) =>
+        preflightComparison(
+          sample,
+          { ...fixtureSettings, splitSeed },
+          "synthetic"
+        ).cohorts.partition?.support.eligibleLeafActionBuckets === 0
+    )!;
+    expect(sparseSeed).toBeDefined();
+    const heldOut = phase0cComparison(
+      sample,
+      { ...fixtureSettings, splitSeed: sparseSeed },
+      "synthetic",
+      false
+    );
+    const full = phase0cComparison(
+      sample,
+      { ...fixtureSettings, partition: "full-exploratory" },
+      "synthetic",
+      true
+    );
+    expect(full.report.cohorts.full!.runLengths.D.totalCandidates).toBe(3);
+    expect(full.report.cohorts.common!.coverage.eligibleSessions).toBe(6);
+    expect(full.report.cohorts.partition).toBeNull();
+    expect(full.report.split).toBeNull();
+    expect(full.report.reviewCohorts).toEqual(["full", "common"]);
+    expect(full.report.exploratory).toBe(true);
+    expect(full.packet.review.labels.length).toBeGreaterThan(0);
+    expect(heldOut.report.exploratory).toBe(false);
+    expect(
+      heldOut.report.cohorts.partition!.runLengths.D.totalCandidates
+    ).toBeLessThan(3);
+    for (const [index, label] of full.packet.review.labels.entries())
+      Object.assign(label, {
+        coherentClaim: true,
+        sourceSupport: true,
+        useful: true,
+        commonOpportunityId: `full-${index}`
+      });
+    const scored = scoreFrozenComparison(full.report, full.packet);
+    expect(scored).toMatchObject({
+      partition: "full-exploratory",
+      exploratory: true,
+      decision: "exploratory_only"
+    });
+    expect(
+      scored.reviewMetrics.full!.runs.D.reviewedList.evidencePrecision
+    ).toBe(1);
+    expect(
+      scored.reviewMetrics.common!.runs.D.reviewedList.evidencePrecision
+    ).toBe(1);
+    expect(scored.reviewMetrics.partition).toBeNull();
+    expect(JSON.stringify(scored)).not.toContain("full-0");
+    expect(() => scoreFrozenComparison(heldOut.report, full.packet)).toThrow(
+      /frozen ranking or review purpose/
+    );
+    expect(() =>
+      scoreFrozenComparison(full.report, {
+        review: { ...full.packet.review, partition: "held-out" }
+      })
+    ).toThrow(/review purpose/);
+    const tampered = {
+      ...full.report,
+      reviewManifest: {
+        ...full.report.reviewManifest,
+        matching: { ...full.report.reviewManifest.matching, promptCosine: 0.95 }
+      }
+    };
+    expect(() => scoreFrozenComparison(tampered, full.packet)).toThrow(
+      /frozen ranking/
+    );
+  });
+
+  it("scores matching Phase 0B files with the legacy digest and output version", () => {
+    const result = phase0cComparison(
+      recommendationFixture(),
+      fixtureSettings,
+      "synthetic",
+      false
+    );
+    const { runId, ranking, displayBudget, provenance } =
+      result.report.reviewManifest;
+    const version = "koed-recommendations-review-v1";
+    const frozen = {
+      version,
+      runId,
+      provenance,
+      partition: "held-out",
+      displayBudget,
+      ranking
+    };
+    const digest = createHash("sha256")
+      .update(JSON.stringify(frozen))
+      .digest("hex");
+    const report = { reviewManifest: { ...frozen, digest } };
+    const packet = {
+      review: { version, runId, digest, labels: result.packet.review.labels }
+    };
+    expect(scoreFrozenComparison(report, packet)).toMatchObject({
+      version: "koed-recommendations-phase-0b-v1",
+      provenance: "synthetic",
+      partition: "held-out",
+      decision: "human_decision_required"
+    });
+  });
+
+  it("reports aggregate preflight coverage and a conservative comparison budget without reviewing", async () => {
+    const write = vi.fn();
+    await runRecommendationSnapshotCli(
+      ["synthetic", "--preflight", "--max-comparisons", "1"],
+      {},
+      write
+    );
+    const output = String(write.mock.calls[0]![0]);
+    expect(JSON.parse(output)).toMatchObject({
+      operation: "resource_and_coverage_preflight",
+      provenance: "synthetic",
+      work: {
+        similarityDotProductsExecuted: 0,
+        withinDotProductBudget: false,
+        estimatedDiscoveryElapsedMs: null
+      },
+      limits: { dotProducts: 1 },
+      storageSnapshot: {
+        limits: { sessions: 500, links: 28_000 },
+        usage: { sessions: 9 }
+      }
+    });
+    expect(output).toMatch(/narrow the approved window/i);
+    for (const prohibited of [
+      "fixture-owner",
+      "fixture-slate",
+      "fixture-holdout",
+      "migration",
+      "reviewManifest",
+      "score",
+      "excerpt",
+      "vector_text"
+    ])
+      expect(output).not.toContain(prohibited);
+    await expect(
+      runRecommendationSnapshotCli(
+        ["synthetic", "--preflight", "--review-out", "unused"],
+        {},
+        write
+      )
+    ).rejects.toThrow(/cannot write a review packet/);
+    await expect(
+      runRecommendationSnapshotCli(
+        [
+          "synthetic",
+          "--partition",
+          "full-exploratory",
+          "--split-seed",
+          "invented"
+        ],
+        {},
+        write
+      )
+    ).rejects.toThrow(/does not use a split seed/);
+  });
+
+  it("writes a private opt-in packet, refuses to replace files, and scores without credentials", async () => {
+    const scratch = fileURLToPath(
+      new URL("../../../../scratch/", import.meta.url)
+    );
+    await mkdir(scratch, { recursive: true });
+    const dir = await mkdtemp(join(scratch, "recommendation-review-"));
+    try {
+      const packet = join(dir, "packet.json");
+      const file = join(dir, "report.json");
+      const write = vi.fn();
+      const flags = [
+        "synthetic",
+        "--partition",
+        "full-exploratory",
+        "--review-out",
+        packet
+      ];
+      await runRecommendationSnapshotCli(flags, {}, write);
+      const report = String(write.mock.calls[0]![0]);
+      await writeFile(file, report, { mode: 0o600 });
+      expect((await stat(packet)).mode & 0o777).toBe(0o600);
+      const contents = await readFile(packet, "utf8");
+      expect(report).not.toContain("excerpt");
+      expect(contents).toContain("excerpt");
+      expect(contents).not.toMatch(/"origins"|"rank"|"mode"|"coherence"/);
+      await expect(
+        runRecommendationSnapshotCli(flags, {}, write)
+      ).rejects.toThrow(/EEXIST/);
+      const linked = join(dir, "linked.json");
+      await symlink(packet, linked);
+      await expect(
+        runRecommendationSnapshotCli(
+          ["synthetic", "--review-out", linked],
+          {},
+          write
+        )
+      ).rejects.toThrow(/EEXIST/);
+      expect(await readFile(packet, "utf8")).toBe(contents);
+      write.mockClear();
+      await runRecommendationSnapshotCli(
+        ["score", "--report", file, "--labels", packet],
+        {},
+        write
+      );
+      expect(JSON.parse(String(write.mock.calls[0]![0]))).toMatchObject({
+        provenance: "synthetic",
+        decision: "exploratory_only"
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("keeps related sources together across input order and rejects overly broad comparisons", () => {
@@ -325,7 +678,7 @@ describe("Phase 0B comparison and review", () => {
       reviewSplit({ ...input, sources: [...sources].reverse() }, "split")
     ).toEqual(split);
     expect(() =>
-      phase0bComparison(
+      phase0cComparison(
         base,
         { ...fixtureSettings, maxComparisons: 1 },
         "synthetic",

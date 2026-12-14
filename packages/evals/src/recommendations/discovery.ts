@@ -12,11 +12,20 @@ import {
 } from "./input.js";
 import {
   groundedAnchors,
-  groundedProblemActions,
+  groundedProblems,
   isBoilerplate,
   requestAction,
   type Action
 } from "./evidence.js";
+
+import {
+  searchBucket,
+  searchDiagnostics,
+  searchLimits,
+  searchUpperBound,
+  type SearchItem,
+  type SearchOptions
+} from "./similarity.js";
 
 export const settings = {
   fingerprint: fingerprintVersion,
@@ -28,7 +37,9 @@ export const settings = {
   displayBudget: 10,
   reviewDepth: 50,
   combinedFirst: "prompt",
-  rankVersion: "recommendations-phase-0a-v1",
+  rankVersion: "recommendations-phase-0c-v1",
+  searchLimits,
+  minimumMergeCoverage: 0.75,
   tieBreak: "ascending_identity",
   maxSourcesPerLeafAndAction: 3,
   promptRanking: {
@@ -49,6 +60,7 @@ interface Evidence {
   occurredAt: string;
   submissionId?: string;
   nodeId?: string;
+  anchor?: string;
 }
 
 interface CandidateInput {
@@ -110,73 +122,6 @@ function withCounts(candidate: CandidateInput, sample: PreparedSample) {
 
 export type Candidate = ReturnType<typeof withCounts>;
 
-function cosine(left: readonly number[], right: readonly number[]): number {
-  const dot = left.reduce(
-    (sum, value, index) => sum + value * right[index]!,
-    0
-  );
-  return Math.max(-1, Math.min(1, dot));
-}
-
-// Each new member must pass the threshold against every admitted member.
-// This prevents a bridging pair from joining otherwise incompatible clusters.
-function cluster<T>(
-  ordered: readonly T[],
-  threshold: number,
-  similarity: (left: T, right: T) => number,
-  observeQuery?: (elapsedMs: number) => void
-): T[][] {
-  const clusters: T[][] = [];
-  for (const item of ordered) {
-    const started =
-      observeQuery && clusters.length ? performance.now() : undefined;
-    const compatible = clusters
-      .map((members) => ({
-        members,
-        minimum: Math.min(...members.map((member) => similarity(item, member)))
-      }))
-      .filter(({ minimum }) => minimum >= threshold)
-      .sort((left, right) => right.minimum - left.minimum);
-    if (started !== undefined) observeQuery?.(performance.now() - started);
-    if (compatible[0]) compatible[0].members.push(item);
-    else clusters.push([item]);
-  }
-  return clusters;
-}
-
-function medoid<T>(
-  items: readonly T[],
-  id: (item: T) => string,
-  similarity: (left: T, right: T) => number
-): T {
-  return items
-    .map((item) => ({
-      item,
-      sum: items.reduce(
-        (total, member) =>
-          total + (item === member ? 1 : similarity(item, member)),
-        0
-      )
-    }))
-    .sort(
-      (left, right) =>
-        right.sum - left.sum || compareIds(id(left.item), id(right.item))
-    )[0]!.item;
-}
-
-function minimumSimilarity<T>(
-  items: readonly T[],
-  similarity: (left: T, right: T) => number
-): number {
-  let minimum = 1;
-  for (const [index, left] of items.entries()) {
-    for (const right of items.slice(index + 1)) {
-      minimum = Math.min(minimum, similarity(left, right));
-    }
-  }
-  return minimum;
-}
-
 function evidenceForSource(
   source: SourceEvent,
   submissionId?: string
@@ -191,16 +136,6 @@ function evidenceForSource(
     occurredAt: source.occurredAt,
     submissionId
   };
-}
-
-function requestQualifies(counts: {
-  submissionIds: string[];
-  sessionIds: string[];
-}): boolean {
-  return (
-    counts.submissionIds.length >= settings.minimumRequestSubmissions &&
-    counts.sessionIds.length >= settings.minimumRequestSessions
-  );
 }
 
 function recency(latest: number, sample: PreparedSample): number {
@@ -238,10 +173,7 @@ interface ExactGroup {
   action?: Action;
 }
 
-function exactGroups(
-  sample: PreparedSample,
-  chargeComparison?: (count: number) => void
-): ExactGroup[] {
+function exactGroups(sample: PreparedSample): ExactGroup[] {
   return [
     ...groupBy(
       sample.submissions.values(),
@@ -252,17 +184,7 @@ function exactGroups(
       const submissions = members.sort((left, right) =>
         compareIds(left.id, right.id)
       );
-      const withVectors = submissions.filter(({ vector }) => vector);
-      const representative = withVectors.length
-        ? medoid(
-            withVectors,
-            ({ id }) => id,
-            (left, right) => {
-              chargeComparison?.(1);
-              return cosine(left.vector!, right.vector!);
-            }
-          )
-        : submissions[0]!;
+      const representative = submissions[0]!;
       return {
         representative,
         submissions,
@@ -274,25 +196,43 @@ function exactGroups(
     );
 }
 
-function promptSimilarity(left: ExactGroup, right: ExactGroup): number {
-  const { vector: a } = left.representative;
-  const { vector: b } = right.representative;
-  return a && b && left.action && left.action === right.action
-    ? cosine(a, b)
-    : -1;
+function vectorRepresentative(group: ExactGroup, options: SearchOptions) {
+  const withVectors = group.submissions.filter(({ vector }) => vector);
+  const first = withVectors[0]!;
+  if (withVectors.length < 3) return first;
+  // A unit-vector medoid maximizes its dot product with the vector sum.
+  // This computes the same objective without enumerating its pairwise terms.
+  const centroid = new Float64Array(first.vector!.length);
+  for (const { vector } of withVectors) {
+    options.checkpoint();
+    for (const [index, value] of vector!.entries()) centroid[index]! += value;
+  }
+  let best = first;
+  let maximum = -Infinity;
+  options.charge(withVectors.length);
+  for (const submission of withVectors) {
+    options.checkpoint();
+    let score = 0;
+    for (const [index, value] of submission.vector!.entries())
+      score += value * centroid[index]!;
+    if (score > maximum) {
+      maximum = score;
+      best = submission;
+    }
+  }
+  return best;
 }
 
 function promptCandidate(
   groups: ExactGroup[],
   sample: PreparedSample,
-  similarity = promptSimilarity
+  chosen = groups[0]!,
+  coherence = 1
 ): Candidate {
+  const { action } = chosen;
+  const representative =
+    groups.length === 1 ? groups[0]!.submissions[0]! : chosen.representative;
   const descriptions = groups.flatMap(({ submissions }) => submissions);
-  const { representative, action } = medoid(
-    groups,
-    (group) => group.representative.id,
-    similarity
-  );
   const origins: Origin[] = [];
   if (groups.some(({ submissions }) => submissions.length > 1))
     origins.push("exact");
@@ -310,7 +250,7 @@ function promptCandidate(
       action,
       evidence,
       representative: { kind: "submission", id: representative.id },
-      coherence: minimumSimilarity(groups, similarity),
+      coherence,
       leafCoherence: null,
       origins,
       estimatedRepeatedTokens: descriptions.reduce(
@@ -337,32 +277,37 @@ interface SupportedLeaf {
 
 function leafEvidence(
   leaf: EmbeddedLeaf,
-  sample: PreparedSample
+  sample: PreparedSample,
+  diagnostics: ReturnType<typeof discoveryDiagnostics>
 ): SupportedLeaf[] {
   const supported = leaf.sources.flatMap((source) => {
     const anchors = groundedAnchors(source.text, leaf.anchors);
-    if (!anchors.length) return [];
+    if (!anchors.length) {
+      diagnostics.observations.leafSourcesWithoutGroundedAnchor++;
+      return [];
+    }
     const submission = sample.submissions.get(source.logicalSubmissionId ?? "");
     const request =
       source.kind === "user_turn" && submission?.sessionId === source.sessionId
         ? requestAction(submission.text)
         : undefined;
-    const exactSourceRequest = requestAction(source.text);
-    if (
-      request &&
-      request === exactSourceRequest &&
-      anchors.some((anchor) => requestAction(anchor) === request)
-    ) {
+    const anchor =
+      request && request === requestAction(source.text)
+        ? anchors.find((value) => requestAction(value) === request)
+        : undefined;
+    if (request && anchor) {
       return [
         {
           action: request as Action,
-          evidence: evidenceForSource(source, submission?.id)
+          evidence: { ...evidenceForSource(source, submission?.id), anchor }
         }
       ];
     }
-    return groundedProblemActions(source.text, anchors).map((action) => ({
+    const problems = groundedProblems(source.text, anchors);
+    if (!problems.length) diagnostics.observations.leafSourcesWithWeakAnchors++;
+    return problems.map(({ action, anchor }) => ({
       action,
-      evidence: evidenceForSource(source)
+      evidence: { ...evidenceForSource(source), anchor }
     }));
   });
   return [...groupBy(supported, ({ action }) => action).values()].map(
@@ -378,66 +323,33 @@ function leafEvidence(
   );
 }
 
-function leafSimilarity(left: SupportedLeaf, right: SupportedLeaf): number {
-  let strongest = -1;
-  for (const a of left.leaf.vectors) {
-    for (const b of right.leaf.vectors) {
-      strongest = Math.max(strongest, cosine(a, b));
-    }
-  }
-  return strongest;
-}
-
-function summaryCandidates(
-  sample: PreparedSample,
-  threshold: number,
-  similarity: typeof leafSimilarity,
-  observeQuery?: (elapsedMs: number) => void
-): Candidate[] {
-  const supported = sample.leaves
-    .sort((left, right) => compareIds(left.id, right.id))
-    .flatMap((leaf) => {
-      const units = leafEvidence(leaf, sample);
-      if (!units.length) sample.exclusions.node_no_action_evidence++;
-      return units;
-    });
-  return [...groupBy(supported, ({ action }) => action).values()].flatMap(
-    (units) =>
-      cluster(units, threshold, similarity, observeQuery).flatMap((group) => {
-        const representative = medoid(group, ({ leaf }) => leaf.id, similarity);
-        const action = representative.action;
-        const coherence = minimumSimilarity(group, (left, right) =>
-          left.leaf.sessionId === right.leaf.sessionId
-            ? 1
-            : similarity(left, right)
-        );
-        const candidate = withCounts(
-          {
-            id: JSON.stringify([
-              "leaf",
-              action,
-              sortedUnique(group.map(({ leaf }) => leaf.id))
-            ]),
-            kind: action.startsWith("problem:") ? "problem" : "request",
-            action,
-            origins: ["lcm_leaf"],
-            evidence: group.flatMap(({ evidence }) => evidence),
-            representative: { kind: "leaf", id: representative.leaf.id },
-            coherence,
-            leafCoherence: coherence,
-            estimatedRepeatedTokens: null,
-            repeatedTokensEstimated: null,
-            score: 0,
-            boilerplate: false
-          },
-          sample
-        );
-        const qualifies =
-          candidate.kind === "request"
-            ? requestQualifies(candidate)
-            : candidate.sessionIds.length >= settings.minimumProblemSessions;
-        return qualifies ? [candidate] : [];
-      })
+function summaryCandidate(
+  group: SupportedLeaf[],
+  representative: SupportedLeaf,
+  coherence: number,
+  sample: PreparedSample
+) {
+  const { action } = representative;
+  return withCounts(
+    {
+      id: JSON.stringify([
+        "leaf",
+        action,
+        sortedUnique(group.map(({ leaf }) => leaf.id))
+      ]),
+      kind: action.startsWith("problem:") ? "problem" : "request",
+      action,
+      origins: ["lcm_leaf"],
+      evidence: group.flatMap(({ evidence }) => evidence),
+      representative: { kind: "leaf", id: representative.leaf.id },
+      coherence,
+      leafCoherence: coherence,
+      estimatedRepeatedTokens: null,
+      repeatedTokensEstimated: null,
+      score: 0,
+      boilerplate: false
+    },
+    sample
   );
 }
 
@@ -458,53 +370,90 @@ function rankLeaves(left: Candidate, right: Candidate): number {
   );
 }
 
-function mergeKey(candidate: Candidate): string | undefined {
-  return (
-    candidate.action &&
-    JSON.stringify([
-      candidate.kind,
-      candidate.action,
-      candidate.sourceIdentities
-    ])
-  );
-}
-
 function combinedCandidates(
   prompts: Candidate[],
   leaves: Candidate[],
-  sample: PreparedSample
+  sample: PreparedSample,
+  diagnostics: ReturnType<typeof discoveryDiagnostics>,
+  checkpoint: () => void
 ) {
-  const byKey = (items: Candidate[]) =>
-    groupBy(
-      items.filter((candidate) => mergeKey(candidate) !== undefined),
-      (candidate) => mergeKey(candidate)!
-    );
-  const promptGroups = byKey(prompts);
-  const leafGroups = byKey(leaves);
+  // Prompt clusters partition submissions. Index shared evidence within each
+  // action so a Leaf never scans unrelated candidates.
+  const promptsBySource = new Map<string, Map<string, Candidate>>();
+  for (const prompt of prompts) {
+    if (!prompt.action) continue;
+    let bySource = promptsBySource.get(prompt.action);
+    if (!bySource) {
+      bySource = new Map();
+      promptsBySource.set(prompt.action, bySource);
+    }
+    for (const identity of prompt.sourceIdentities)
+      bySource.set(identity, prompt);
+  }
+  const edges: { prompt: Candidate; leaf: Candidate }[] = [];
+  const promptDegree = new Map<string, number>();
+  const leafDegree = new Map<string, number>();
+  for (const leaf of leaves) {
+    checkpoint();
+    const bySource = leaf.action && promptsBySource.get(leaf.action);
+    if (!bySource) continue;
+    const overlap = new Map<Candidate, number>();
+    for (const identity of leaf.sourceIdentities) {
+      const prompt = bySource.get(identity);
+      if (prompt) overlap.set(prompt, (overlap.get(prompt) ?? 0) + 1);
+    }
+    if (!overlap.size) diagnostics.merges.leavesWithoutSharedSources++;
+    for (const [prompt, shared] of overlap) {
+      if (
+        prompt.projectIds.length !== leaf.projectIds.length ||
+        !prompt.projectIds.every(
+          (project, index) => project === leaf.projectIds[index]
+        )
+      ) {
+        diagnostics.merges.incompatibleScope++;
+        continue;
+      }
+      if (
+        shared < settings.minimumRequestSubmissions ||
+        shared /
+          Math.max(
+            prompt.sourceIdentities.length,
+            leaf.sourceIdentities.length
+          ) <
+          settings.minimumMergeCoverage
+      ) {
+        diagnostics.merges.weakOverlap++;
+        continue;
+      }
+      edges.push({ prompt, leaf });
+      promptDegree.set(prompt.id, (promptDegree.get(prompt.id) ?? 0) + 1);
+      leafDegree.set(leaf.id, (leafDegree.get(leaf.id) ?? 0) + 1);
+    }
+  }
+  const ambiguousKeys = [
+    ...promptDegree.values(),
+    ...leafDegree.values()
+  ].filter((degree) => degree > 1).length;
   const replacements = new Map<string, Candidate>();
   let mergedPairs = 0;
-  let ambiguousKeys = 0;
-  for (const [key, promptGroup] of promptGroups) {
-    const leafGroup = leafGroups.get(key);
-    if (!leafGroup) continue;
-    if (promptGroup.length !== 1 || leafGroup.length !== 1) {
-      ambiguousKeys++;
+  for (const { prompt, leaf } of edges) {
+    checkpoint();
+    if (promptDegree.get(prompt.id) !== 1 || leafDegree.get(leaf.id) !== 1) {
+      diagnostics.merges.ambiguousPairs++;
       continue;
     }
-    const [prompt] = promptGroup;
-    const [leaf] = leafGroup;
     const combined = withCounts(
       {
-        ...prompt!,
-        id: JSON.stringify(["combined", prompt!.id, leaf!.id]),
-        origins: [...prompt!.origins, ...leaf!.origins],
-        leafCoherence: leaf!.leafCoherence,
-        evidence: [...prompt!.evidence, ...leaf!.evidence]
+        ...prompt,
+        id: JSON.stringify(["combined", prompt.id, leaf.id]),
+        origins: [...prompt.origins, ...leaf.origins],
+        leafCoherence: leaf.leafCoherence,
+        evidence: [...prompt.evidence, ...leaf.evidence]
       },
       sample
     );
-    replacements.set(prompt!.id, combined);
-    replacements.set(leaf!.id, combined);
+    replacements.set(prompt.id, combined);
+    replacements.set(leaf.id, combined);
     mergedPairs++;
   }
 
@@ -533,14 +482,243 @@ function combinedCandidates(
   };
 }
 
-type Stage = "prepare" | "exactGroups" | "A" | "B" | "C" | "merge";
+type Stage =
+  | "prepare"
+  | "exactGroups"
+  | "promptInputs"
+  | "leafInputs"
+  | "A"
+  | "B"
+  | "C"
+  | "merge";
 
 interface DiscoveryOptions {
   promptCosine?: number;
   leafCosine?: number;
+  reference?: boolean;
   measureStage?: <T>(name: Stage, work: () => T) => T;
   observeQuery?: (mode: "B" | "C", elapsedMs: number) => void;
-  chargeComparison?: (pairCount: number) => void;
+  budget?: ReturnType<typeof analysisBudget>;
+}
+
+function discoveryDiagnostics() {
+  return {
+    observations: {
+      exactGroups: 0,
+      promptGroupsWithoutVector: 0,
+      promptGroupsWithoutRecognizedAction: 0,
+      promptGroupsSearchable: 0,
+      leafSourcesWithoutGroundedAnchor: 0,
+      leafSourcesWithWeakAnchors: 0,
+      leafActionObservations: 0
+    },
+    support: {
+      exactGroupsRejected: 0,
+      promptBucketsRejected: 0,
+      promptGroupsRejected: 0,
+      leafBucketsRejected: 0,
+      leafGroupsRejected: 0
+    },
+    search: {
+      exactRepresentativeComparisons: 0,
+      prompt: searchDiagnostics(),
+      leaf: searchDiagnostics()
+    },
+    merges: {
+      leavesWithoutSharedSources: 0,
+      incompatibleScope: 0,
+      weakOverlap: 0,
+      ambiguousPairs: 0
+    }
+  };
+}
+
+function promptSupport(submissions: readonly Submission[]) {
+  return (
+    submissions.length >= settings.minimumRequestSubmissions &&
+    new Set(submissions.map(({ sessionId }) => sessionId)).size >=
+      settings.minimumRequestSessions
+  );
+}
+
+function leafSupport(units: SupportedLeaf[]) {
+  const evidence = units.flatMap(({ evidence }) => evidence);
+  const sessions = new Set(evidence.map(({ sessionId }) => sessionId)).size;
+  return units[0]!.action.startsWith("problem:")
+    ? sessions >= settings.minimumProblemSessions
+    : sessions >= settings.minimumRequestSessions &&
+        new Set(
+          evidence.flatMap(({ submissionId }) =>
+            submissionId ? [submissionId] : []
+          )
+        ).size >= settings.minimumRequestSubmissions;
+}
+
+function leafSearchItem(value: SupportedLeaf): SearchItem<SupportedLeaf> {
+  return {
+    value,
+    id: value.leaf.id,
+    vectors: value.leaf.vectors,
+    sessionId: value.leaf.sessionId
+  };
+}
+
+function promptInputs(
+  groups: ExactGroup[],
+  diagnostics: ReturnType<typeof discoveryDiagnostics>,
+  checkpoint: () => void
+) {
+  const exactOnly: ExactGroup[] = [];
+  const searchable: ExactGroup[] = [];
+  diagnostics.observations.exactGroups = groups.length;
+  for (const group of groups) {
+    checkpoint();
+    const vector = group.submissions.some((submission) => submission.vector);
+    if (!vector) diagnostics.observations.promptGroupsWithoutVector++;
+    if (!group.action)
+      diagnostics.observations.promptGroupsWithoutRecognizedAction++;
+    if (group.action && vector) searchable.push(group);
+    else exactOnly.push(group);
+  }
+  diagnostics.observations.promptGroupsSearchable = searchable.length;
+  // prepareSample admits exactly the frozen prompt and Leaf contracts,
+  // respectively. Split each representation further by compatible action.
+  const promptBuckets = [
+    ...groupBy(searchable, ({ action }) => action!).values()
+  ].filter((bucket) => {
+    if (
+      bucket.length > 1 &&
+      promptSupport(bucket.flatMap(({ submissions }) => submissions))
+    )
+      return true;
+    diagnostics.support.promptBucketsRejected++;
+    exactOnly.push(...bucket);
+    return false;
+  });
+  return { exactOnly, promptBuckets };
+}
+
+function leafInputs(
+  sample: PreparedSample,
+  diagnostics: ReturnType<typeof discoveryDiagnostics>,
+  checkpoint: () => void
+) {
+  const supported = [...sample.leaves]
+    .sort((left, right) => compareIds(left.id, right.id))
+    .flatMap((leaf) => {
+      checkpoint();
+      const units = leafEvidence(leaf, sample, diagnostics);
+      if (!units.length) sample.exclusions.node_no_action_evidence++;
+      return units;
+    });
+  diagnostics.observations.leafActionObservations = supported.length;
+  const leafBuckets = [
+    ...groupBy(supported, ({ action }) => action).values()
+  ].filter((units) => {
+    if (leafSupport(units)) return true;
+    diagnostics.support.leafBucketsRejected++;
+    return false;
+  });
+  return leafBuckets;
+}
+
+export function inspectDiscoveryInput(
+  sample: PreparedSample,
+  checkpoint: () => void
+) {
+  const groups = exactGroups(sample);
+  const diagnostics = discoveryDiagnostics();
+  const { promptBuckets } = promptInputs(groups, diagnostics, checkpoint);
+  const leafBuckets = leafInputs(sample, diagnostics, checkpoint);
+  let representativeDotProducts = 0;
+  let promptDotProducts = 0;
+  let leafDotProducts = 0;
+  for (const bucket of promptBuckets) {
+    const items = bucket.map((value) => {
+      const submissions = value.submissions.filter(({ vector }) => vector);
+      if (submissions.length >= 3)
+        representativeDotProducts += submissions.length;
+      const first = submissions[0]!;
+      return {
+        value,
+        id: first.id,
+        vectors: [first.vector!],
+        sessionId: first.sessionId
+      };
+    });
+    promptDotProducts += searchUpperBound(items, false);
+  }
+  for (const bucket of leafBuckets)
+    leafDotProducts += searchUpperBound(bucket.map(leafSearchItem), false);
+  return {
+    observations: diagnostics.observations,
+    support: {
+      ...diagnostics.support,
+      qualifyingExactGroups: groups.filter(({ submissions }) =>
+        promptSupport(submissions)
+      ).length,
+      eligiblePromptActionBuckets: promptBuckets.length,
+      eligibleLeafActionBuckets: leafBuckets.length,
+      largestPromptActionBucket: promptBuckets.reduce(
+        (max, bucket) => Math.max(max, bucket.length),
+        0
+      ),
+      largestLeafActionBucket: leafBuckets.reduce(
+        (max, bucket) => Math.max(max, bucket.length),
+        0
+      )
+    },
+    upperBound: {
+      representativeDotProducts,
+      promptDotProducts,
+      leafDotProducts,
+      totalDotProducts:
+        representativeDotProducts + promptDotProducts + leafDotProducts
+    }
+  };
+}
+
+export const defaultAnalysisLimits = {
+  maxComparisons: 1_000_000,
+  maxAnalysisMs: 60_000
+};
+
+export class AnalysisLimitError extends Error {
+  constructor(
+    readonly resource: "vector_dot_products" | "analysis_milliseconds",
+    readonly limit: number
+  ) {
+    super(
+      `Analysis exceeds a resource limit (${resource}, limit ${limit}); narrow the approved window or Project selection`
+    );
+  }
+}
+
+export function analysisBudget(limits = defaultAnalysisLimits) {
+  let comparisons = 0;
+  const started = performance.now();
+  const checkpoint = () => {
+    if (performance.now() - started > limits.maxAnalysisMs)
+      throw new AnalysisLimitError(
+        "analysis_milliseconds",
+        limits.maxAnalysisMs
+      );
+  };
+  return {
+    checkpoint,
+    charge(count: number) {
+      checkpoint();
+      if (comparisons + count > limits.maxComparisons)
+        throw new AnalysisLimitError(
+          "vector_dot_products",
+          limits.maxComparisons
+        );
+      comparisons += count;
+    },
+    get comparisons() {
+      return comparisons;
+    }
+  };
 }
 
 export function discoverRecommendations(
@@ -548,50 +726,103 @@ export function discoverRecommendations(
   options: DiscoveryOptions = {}
 ) {
   const measure = options.measureStage ?? ((_name, work) => work());
+  const budget = options.budget ?? analysisBudget();
+  const { checkpoint, charge } = budget;
+  const searchOptions = (mode: "B" | "C"): SearchOptions => ({
+    checkpoint,
+    charge,
+    reference: options.reference,
+    observeQuery:
+      options.observeQuery &&
+      ((elapsedMs) => options.observeQuery?.(mode, elapsedMs))
+  });
   const sample = measure("prepare", () => prepareSample(input));
-  const groups = measure("exactGroups", () =>
-    exactGroups(sample, options.chargeComparison)
-  );
-  const comparePrompts: typeof promptSimilarity = (left, right) => {
-    options.chargeComparison?.(1);
-    return promptSimilarity(left, right);
-  };
-  const compareLeaves: typeof leafSimilarity = (left, right) => {
-    options.chargeComparison?.(
-      left.leaf.vectors.length * right.leaf.vectors.length
-    );
-    return leafSimilarity(left, right);
-  };
+  checkpoint();
+  const groups = measure("exactGroups", () => exactGroups(sample));
+  const diagnostics = discoveryDiagnostics();
   const exact = measure("A", () =>
     groups
-      .map((group) => promptCandidate([group], sample))
-      .filter(requestQualifies)
+      .flatMap((group) => {
+        checkpoint();
+        if (promptSupport(group.submissions))
+          return [promptCandidate([group], sample)];
+        diagnostics.support.exactGroupsRejected++;
+        return [];
+      })
       .sort(rankPrompts)
   );
-  const prompts = measure("B", () =>
-    cluster(
-      groups,
-      options.promptCosine ?? settings.promptCosine,
-      comparePrompts,
-      options.observeQuery &&
-        ((elapsedMs) => options.observeQuery?.("B", elapsedMs))
-    )
-      .map((members) => promptCandidate(members, sample, comparePrompts))
-      .filter(requestQualifies)
-      .sort(rankPrompts)
+  const inputs = measure("promptInputs", () =>
+    promptInputs(groups, diagnostics, checkpoint)
   );
+  const leafBuckets = measure("leafInputs", () =>
+    leafInputs(sample, diagnostics, checkpoint)
+  );
+  const prompts = measure("B", () => {
+    const search = searchOptions("B");
+    const singleton = inputs.exactOnly.map((group) => ({
+      members: [group],
+      representative: group,
+      coherence: 1
+    }));
+    const matched = inputs.promptBuckets.flatMap((bucket) => {
+      const items = bucket.map((value) => {
+        const representative = vectorRepresentative(value, {
+          ...search,
+          charge(count) {
+            charge(count);
+            diagnostics.search.exactRepresentativeComparisons += count;
+          }
+        });
+        return {
+          value: { ...value, representative },
+          id: representative.id,
+          vectors: [representative.vector!],
+          sessionId: representative.sessionId
+        };
+      });
+      return searchBucket(
+        items,
+        options.promptCosine ?? settings.promptCosine,
+        false,
+        search,
+        diagnostics.search.prompt
+      );
+    });
+    return [...singleton, ...matched]
+      .flatMap(({ members, representative, coherence }) => {
+        checkpoint();
+        if (promptSupport(members.flatMap(({ submissions }) => submissions)))
+          return [promptCandidate(members, sample, representative, coherence)];
+        diagnostics.support.promptGroupsRejected++;
+        return [];
+      })
+      .sort(rankPrompts);
+  });
   const leaves = measure("C", () =>
-    summaryCandidates(
-      sample,
-      options.leafCosine ?? settings.leafCosine,
-      compareLeaves,
-      options.observeQuery &&
-        ((elapsedMs) => options.observeQuery?.("C", elapsedMs))
-    ).sort(rankLeaves)
+    leafBuckets
+      .flatMap((bucket) =>
+        searchBucket(
+          bucket.map(leafSearchItem),
+          options.leafCosine ?? settings.leafCosine,
+          true,
+          searchOptions("C"),
+          diagnostics.search.leaf
+        ).flatMap(({ members, representative, coherence }) => {
+          checkpoint();
+          if (leafSupport(members))
+            return [
+              summaryCandidate(members, representative, coherence, sample)
+            ];
+          diagnostics.support.leafGroupsRejected++;
+          return [];
+        })
+      )
+      .sort(rankLeaves)
   );
   const combined = measure("merge", () =>
-    combinedCandidates(prompts, leaves, sample)
+    combinedCandidates(prompts, leaves, sample, diagnostics, checkpoint)
   );
+  checkpoint();
   return {
     sample,
     runs: { A: exact, B: prompts, C: leaves, D: combined.ranked },
@@ -599,6 +830,7 @@ export function discoverRecommendations(
     overlap: {
       mergedPairs: combined.mergedPairs,
       ambiguousKeys: combined.ambiguousKeys
-    }
+    },
+    diagnostics
   };
 }

@@ -138,11 +138,22 @@ export interface RecommendationStorageSnapshot {
 
 export class RecommendationSnapshotError extends Error {}
 
-function bounded<T>(rows: T[], limit: number): T[] {
-  if (rows.length > limit)
-    throw new RecommendationSnapshotError(
-      "Snapshot exceeds a resource limit; narrow the approved scope"
+class RecommendationSnapshotLimitError extends RecommendationSnapshotError {
+  constructor(resource: keyof RecommendationSnapshotLimits, limit: number) {
+    super(
+      `Snapshot exceeds a resource limit (${resource}, limit ${limit}); narrow the approved window or Project selection`
     );
+  }
+}
+
+function bounded<T>(
+  rows: T[],
+  resource: keyof RecommendationSnapshotLimits,
+  limit: number,
+  alreadyRead = 0
+): T[] {
+  if (alreadyRead + rows.length > limit)
+    throw new RecommendationSnapshotLimitError(resource, limit);
   return rows;
 }
 
@@ -157,19 +168,29 @@ interface PendingNode extends Omit<
   eligible: boolean;
 }
 
-function nodeHasCurrentSourceRows(
-  node: PendingNode,
+export function currentRecommendationLeafLineage(
+  node: Pick<
+    SnapshotNode,
+    | "source_span_start"
+    | "source_span_end"
+    | "source_event_count"
+    | "session_id"
+    | "context_event_id"
+  >,
   links: readonly SnapshotNodeLink[],
-  events: ReadonlyMap<string, SnapshotEvent>
+  eventForId: (id: string) => SnapshotEvent | undefined
 ) {
-  const sourceIds = new Set<string>();
   if (
     !(node.source_span_start instanceof Date) ||
-    !(node.source_span_end instanceof Date)
+    !(node.source_span_end instanceof Date) ||
+    !links.length ||
+    links.length !== node.source_event_count
   )
-    return false;
-  const inSpan = links.every((link, order) => {
-    const source = link.event_id && events.get(link.event_id);
+    return undefined;
+  const sourceIds = new Set<string>();
+  const sources: SnapshotEvent[] = [];
+  for (const [order, link] of links.entries()) {
+    const source = link.event_id ? eventForId(link.event_id) : undefined;
     if (
       !source ||
       link.source_order !== order ||
@@ -180,31 +201,28 @@ function nodeHasCurrentSourceRows(
       source.captured_at > node.source_span_end ||
       sourceIds.has(source.id)
     )
-      return false;
+      return undefined;
     sourceIds.add(source.id);
-    return true;
-  });
-  const first = links[0]?.event_id;
-  const last = links.at(-1)?.event_id;
+    sources.push(source);
+  }
   if (
-    !inSpan ||
-    !first ||
-    !last ||
-    links.length !== node.source_event_count ||
-    events.get(first)?.captured_at.getTime() !==
-      node.source_span_start.getTime() ||
-    events.get(last)?.captured_at.getTime() !== node.source_span_end.getTime()
+    sources[0]!.captured_at.getTime() !== node.source_span_start.getTime() ||
+    sources.at(-1)!.captured_at.getTime() !== node.source_span_end.getTime()
   )
-    return false;
-  if (!node.context_event_id) return true;
-  const context = events.get(node.context_event_id);
-  return Boolean(
-    context &&
-    context.include_in_lcm &&
-    context.session_id === node.session_id &&
-    context.captured_at >= node.source_span_end &&
-    !sourceIds.has(context.id)
-  );
+    return undefined;
+  const context = node.context_event_id
+    ? eventForId(node.context_event_id)
+    : undefined;
+  if (
+    node.context_event_id &&
+    (!context ||
+      !context.include_in_lcm ||
+      context.session_id !== node.session_id ||
+      !(context.captured_at >= node.source_span_end) ||
+      sourceIds.has(context.id))
+  )
+    return undefined;
+  return { sources, context };
 }
 
 /**
@@ -221,14 +239,18 @@ export async function readRecommendationStorageSnapshot(
   const startedAt = Date.now();
   const { ownerUserId, projectIds, from, until, contract, limits } = request;
   const actor = { userId: ownerUserId };
+  const checkReadDeadline = () => {
+    if (Date.now() - startedAt > limits.readTimeoutMs)
+      throw new RecommendationSnapshotLimitError(
+        "readTimeoutMs",
+        limits.readTimeoutMs
+      );
+  };
   const query = async <T extends pg.QueryResultRow>(
     sql: string,
     values: unknown[] = []
   ) => {
-    if (Date.now() - startedAt > limits.readTimeoutMs)
-      throw new RecommendationSnapshotError(
-        "Snapshot read exceeded its time limit"
-      );
+    checkReadDeadline();
     const start = performance.now();
     const rows = (await client.query<T>(sql, values)).rows;
     observeRead?.(performance.now() - start);
@@ -297,15 +319,13 @@ export async function readRecommendationStorageSnapshot(
           limits.sessions + 1
         ]
       ),
+      "sessions",
       limits.sessions
     );
     const settings = createSettingsRepository(db);
     const sessions: SnapshotSession[] = [];
     for (const row of candidates) {
-      if (Date.now() - startedAt > limits.readTimeoutMs)
-        throw new RecommendationSnapshotError(
-          "Snapshot read exceeded its time limit"
-        );
+      checkReadDeadline();
       const policy = await settings.getEffectiveCapturePolicy(
         actor,
         { sessionId: row.id },
@@ -353,6 +373,7 @@ export async function readRecommendationStorageSnapshot(
           limits.events + 1
         ]
       ),
+      "events",
       limits.events
     );
     const eligibleEvents = activeRows(eventCandidates);
@@ -385,6 +406,7 @@ export async function readRecommendationStorageSnapshot(
           limits.links + 1
         ]
       ),
+      "links",
       limits.links
     );
     const eventsWithDeniedLinks = new Set(
@@ -402,10 +424,7 @@ export async function readRecommendationStorageSnapshot(
       sourceColumn: string;
     }) => {
       if (!provider) return null;
-      if (Date.now() - startedAt > limits.readTimeoutMs)
-        throw new RecommendationSnapshotError(
-          "Snapshot read exceeded its time limit"
-        );
+      checkReadDeadline();
       const value = await decryptAuthorizedEncryptedFieldPayloadWithClient(
         client,
         actor,
@@ -481,6 +500,7 @@ export async function readRecommendationStorageSnapshot(
           limits.nodes + 1
         ]
       ),
+      "nodes",
       limits.nodes
     );
     const eligibleNodes = activeRows(candidateNodes);
@@ -490,9 +510,14 @@ export async function readRecommendationStorageSnapshot(
               message_id is not null or tool_event_id is not null as has_other_source
          from memory_node_sources where memory_node_id=any($1::uuid[])
          order by memory_node_id, source_order limit $2`,
-        [eligibleNodes.map(({ id }) => id), limits.links + 1]
+        [
+          eligibleNodes.map(({ id }) => id),
+          limits.links - projectionLinks.length + 1
+        ]
       ),
-      limits.links
+      "links",
+      limits.links,
+      projectionLinks.length
     );
     const linksByNode = new Map<string, SnapshotNodeLink[]>();
     for (const link of nodeLinks) {
@@ -502,7 +527,11 @@ export async function readRecommendationStorageSnapshot(
     }
     const eventMap = new Map(events.map((event) => [event.id, event]));
     const linkedNodes = eligibleNodes.filter((node) =>
-      nodeHasCurrentSourceRows(node, linksByNode.get(node.id) ?? [], eventMap)
+      currentRecommendationLeafLineage(
+        node,
+        linksByNode.get(node.id) ?? [],
+        (id) => eventMap.get(id)
+      )
     );
     const nodeContents = await query<
       Pick<
@@ -616,7 +645,9 @@ export async function readRecommendationStorageSnapshot(
             limit + 1
           ]
         ),
-        limit
+        "vectors",
+        limits.vectors,
+        limits.vectors - limit
       );
       const eligible = activeRows(rows);
       const available: SnapshotEmbedding[] = [];
@@ -665,6 +696,7 @@ export async function readRecommendationStorageSnapshot(
       nodes.map(({ id }) => id),
       limits.vectors - promptVectors.read
     );
+    checkReadDeadline();
     await client.query("rollback");
     return {
       sessions,
@@ -695,6 +727,11 @@ export async function readRecommendationStorageSnapshot(
     };
   } catch (error) {
     await client.query("rollback").catch(() => undefined);
+    if (isRecord(error) && error.code === "57014")
+      throw new RecommendationSnapshotLimitError(
+        "statementTimeoutMs",
+        limits.statementTimeoutMs
+      );
     throw error;
   } finally {
     client.release();

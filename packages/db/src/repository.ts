@@ -84,6 +84,7 @@ import {
   conversationSemanticChunkPolicyContent,
   conversationSemanticEventMetadata,
   conversationSemanticProjectionGroups,
+  conversationSemanticProjectionSourceHash,
   conversationSemanticUnitActor,
   conversationSemanticUnitChunks,
   conversationSemanticUnitTypeForActor,
@@ -95,6 +96,10 @@ import {
   type PendingAgentSemanticBundle,
   type SemanticBundleSealReason
 } from "./conversation-semantic-projection.js";
+import {
+  embeddingTextHash,
+  lcmSummaryEmbeddingHashSeparator
+} from "./embedding-provenance.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
 import { createConversationSourceJournalRepository } from "./conversation-source-journal-repository.js";
 import { createConversationPresentationRepository } from "./conversation-presentation-repository.js";
@@ -2262,7 +2267,7 @@ const assertCurrentEmbeddingSourceRevision = async (
   const current = await client.query<{ source_hash: string }>(
     `select encode(digest(
        coalesce(source_hash, id::text)
-         || ':lcm-summary-embedding-anchors-v1:'
+         || '${lcmSummaryEmbeddingHashSeparator}'
          || summary_embedding_revision::text,
        'sha256'
      ), 'hex') as source_hash
@@ -3787,22 +3792,18 @@ const rebuiltSemanticMemoryEventsFromSources = async (
         })
       )
       .digest("hex");
-    const contentHash = createHash("sha256")
-      .update(
-        JSON.stringify({
-          projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
-          rebuiltFromMemoryEventId: input.memoryEventId,
-          unitType,
-          sourceHashes: chunk.sourceHashes,
-          content: chunk.content,
-          embeddingContent,
-          lcmContent,
-          includeInEmbedding,
-          includeInLcm,
-          chunkIndex: chunk.chunkIndex
-        })
-      )
-      .digest("hex");
+    const sourceHash = conversationSemanticProjectionSourceHash({
+      projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
+      rebuiltFromMemoryEventId: input.memoryEventId,
+      unitType,
+      sourceHashes: chunk.sourceHashes,
+      content: chunk.content,
+      embeddingContent,
+      lcmContent,
+      includeInEmbedding,
+      includeInLcm,
+      chunkIndex: chunk.chunkIndex
+    });
     const event = await input.createMemoryEvent(
       { userId: input.actorUserId },
       {
@@ -3849,7 +3850,7 @@ const rebuiltSemanticMemoryEventsFromSources = async (
           sourceTransport: first.row.source_transport
         }),
         idempotencyKey: `projection:rebuild:${unitType}:${unitHash}`,
-        sourceHash: `projection:rebuild:${unitType}:${contentHash}`,
+        sourceHash,
         capturedAt: sourceCapturedAt?.toISOString(),
         sourceEventTime: chunk.sourceEventTime?.toISOString(),
         sourceSequence: chunk.sourceSequence ?? undefined,
@@ -5836,21 +5837,17 @@ export const createMemorySourceRepository = (
                 })
               )
               .digest("hex");
-            const contentHash = createHash("sha256")
-              .update(
-                JSON.stringify({
-                  projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
-                  unitType,
-                  sourceHashes: chunk.sourceHashes,
-                  content: chunk.content,
-                  embeddingContent,
-                  lcmContent,
-                  includeInEmbedding,
-                  includeInLcm,
-                  chunkIndex: chunk.chunkIndex
-                })
-              )
-              .digest("hex");
+            const sourceHash = conversationSemanticProjectionSourceHash({
+              projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
+              unitType,
+              sourceHashes: chunk.sourceHashes,
+              content: chunk.content,
+              embeddingContent,
+              lcmContent,
+              includeInEmbedding,
+              includeInLcm,
+              chunkIndex: chunk.chunkIndex
+            });
             const event = await this.createMemoryEvent(
               { userId: actor.userId },
               {
@@ -5893,7 +5890,7 @@ export const createMemorySourceRepository = (
                   sourceTransport: first.row.source_transport
                 }),
                 idempotencyKey: `projection:${unitType}:${unitHash}`,
-                sourceHash: `projection:${unitType}:${contentHash}`,
+                sourceHash,
                 capturedAt: sourceCapturedAt?.toISOString(),
                 sourceEventTime: chunk.sourceEventTime?.toISOString(),
                 sourceSequence: chunk.sourceSequence ?? undefined,
@@ -9118,7 +9115,7 @@ export const createMemorySourceRepository = (
             mn.visibility,
             encode(digest(
               coalesce(mn.source_hash, mn.id::text)
-                || ':lcm-summary-embedding-anchors-v1:'
+                || '${lcmSummaryEmbeddingHashSeparator}'
                 || mn.summary_embedding_revision::text,
               'sha256'
             ), 'hex') as source_hash,
@@ -9541,7 +9538,7 @@ export const createMemorySourceRepository = (
             mn.visibility,
             encode(digest(
               coalesce(mn.source_hash, mn.id::text)
-                || ':lcm-summary-embedding-anchors-v1:'
+                || '${lcmSummaryEmbeddingHashSeparator}'
                 || mn.summary_embedding_revision::text,
               'sha256'
             ), 'hex') as source_hash,
@@ -9934,9 +9931,7 @@ export const createMemorySourceRepository = (
           const vector = JSON.parse(row.vector_text) as unknown;
           if (
             !sourceText ||
-            createHash("sha256")
-              .update(sourceText, "utf8")
-              .digest("base64url") !== row.embedding_input_hash ||
+            embeddingTextHash(sourceText) !== row.embedding_input_hash ||
             !Array.isArray(vector) ||
             vector.length !== dimensions ||
             vector.some(
@@ -11059,10 +11054,8 @@ export const createMemorySourceRepository = (
             input.inputTransform,
             input.pooling,
             input.normalization,
-            createHash("sha256")
-              .update(input.source.text, "utf8")
-              .digest("base64url"),
-            createHash("sha256").update(sourceText, "utf8").digest("base64url")
+            embeddingTextHash(input.source.text),
+            embeddingTextHash(sourceText)
           ]
         );
 
@@ -11356,12 +11349,8 @@ export const createMemorySourceRepository = (
               input.inputTransform,
               input.pooling,
               input.normalization,
-              createHash("sha256")
-                .update(input.source.text, "utf8")
-                .digest("base64url"),
-              createHash("sha256")
-                .update(chunk.sourceText, "utf8")
-                .digest("base64url")
+              embeddingTextHash(input.source.text),
+              embeddingTextHash(chunk.sourceText)
             ]
           );
           const id = embedding.rows[0]?.id;
@@ -12604,7 +12593,7 @@ export const createMemorySourceRepository = (
                       and me.personal_deleted_at is null
                       and me.source_hash = encode(digest(
                         coalesce(mn.source_hash, mn.id::text)
-                          || ':lcm-summary-embedding-anchors-v1:'
+                          || '${lcmSummaryEmbeddingHashSeparator}'
                           || mn.summary_embedding_revision::text,
                         'sha256'
                       ), 'hex')

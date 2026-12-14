@@ -35,11 +35,12 @@ for serialization accounting, omission reporting and unchanged access limits.
 
 ## Offline recommendations evaluation
 
-Phase 0B can compare existing Personal prompt and LCM Leaf embeddings against
-one approved local snapshot. The evaluation reads through a read-only database
+The recommendation evaluator can compare existing Personal prompt and LCM
+Leaf embeddings against one approved local snapshot. It reads through a read-only database
 transaction, checks the User's Personal API Token, current Capture Policy and
 canonical named Project membership, and verifies source, lineage, revision and
 existing embedding provenance. It uses the same Leaf summary embedding input
-format as recall. See the [recommendations evaluation
-runner](../packages/evals/src/recommendations/README.md#phase-0b-snapshot-runner)
+format as recall. Phase 0C adds bounded matching, resource and coverage
+preflight, and separate held-out and full-history exploratory review. See the
+[snapshot runner](../packages/evals/src/recommendations/README.md#snapshot-runner)
 for scope, coverage limits and local review.

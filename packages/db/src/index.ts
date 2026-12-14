@@ -494,6 +494,7 @@ export type { PersonalConfigurationRepository } from "./personal-configuration-r
 export { createPersonalSelectionConsumerRepository } from "./personal-selection-consumer-repository.js";
 
 export {
+  currentRecommendationLeafLineage,
   readRecommendationStorageSnapshot,
   recommendationTokenHash,
   RecommendationSnapshotError,
@@ -502,3 +503,9 @@ export {
   type RecommendationStorageContract,
   type RecommendationStorageSnapshot
 } from "./recommendation-snapshot-repository.js";
+
+export { conversationSemanticProjectionSourceHash } from "./conversation-semantic-projection.js";
+export {
+  embeddingTextHash,
+  lcmSummaryEmbeddingSourceHash
+} from "./embedding-provenance.js";

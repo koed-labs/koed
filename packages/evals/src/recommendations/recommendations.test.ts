@@ -75,7 +75,7 @@ describe("Phase 0A recommendations fixture", () => {
       dates: 3
     });
     expect(combined.qualifications).toMatchObject({
-      compatibleActionAndSourceSet: true
+      compatibleActionScopeAndEvidence: true
     });
     expect(combined.qualifications.minimumPromptPairCosine).toBeGreaterThan(
       0.9
@@ -501,7 +501,7 @@ describe("Phase 0A recommendations fixture", () => {
     expect(new Set(combined.evidence.map(({ event }) => event)).size).toBe(4);
   });
 
-  it("keeps partially overlapping evidence separate despite a shared action", () => {
+  it("merges three Leaf-backed submissions with a prompt group containing the fourth", () => {
     const sample = fixture();
     const node = sample.nodes[0]!;
     const source = sample.sources.find(({ id }) => id === node.sourceIds[0])!;
@@ -515,8 +515,52 @@ describe("Phase 0A recommendations fixture", () => {
     });
     sample.prompts.push({ ...prompt, sourceId: "other-pr-event" });
     const result = discoverRecommendations(sample);
+    expect(result.overlap.mergedPairs).toBe(1);
+    expect(result.runs.D).toHaveLength(3);
+    const merged = result.runs.D.find(({ origins }) => origins.length === 3)!;
+    expect(merged.submissionIds).toHaveLength(4);
+    expect(merged.evidence.filter(({ nodeId }) => nodeId)).toHaveLength(3);
+    sample.sources.push({
+      ...source,
+      id: "fifth-pr-event",
+      logicalSubmissionId: "fifth-pr-submission"
+    });
+    sample.prompts.push({ ...prompt, sourceId: "fifth-pr-event" });
+    const weak = discoverRecommendations(sample);
+    expect(weak.overlap.mergedPairs).toBe(0);
+    expect(weak.diagnostics.merges.weakOverlap).toBe(1);
+    expect(weak.runs.D).toHaveLength(4);
+  });
+
+  it("does not merge strong containment across different Project scopes", () => {
+    const sample = fixture();
+    const projectId = "additional-synthetic-project";
+    sample.scope = {
+      ...sample.scope,
+      projectIds: [...sample.scope.projectIds, projectId]
+    };
+    const source = sample.sources.find(
+      ({ id }) => id === sample.nodes[0]!.sourceIds[0]
+    )!;
+    const prompt = sample.prompts.find(
+      ({ sourceId }) => sourceId === source.id
+    )!;
+    const session = sample.sessions.find(({ id }) => id === source.sessionId)!;
+    sample.sessions.push({
+      ...session,
+      id: "other-project-session",
+      projectIds: [projectId]
+    });
+    sample.sources.push({
+      ...source,
+      id: "other-project-source",
+      sessionId: "other-project-session",
+      logicalSubmissionId: "other-project-input"
+    });
+    sample.prompts.push({ ...prompt, sourceId: "other-project-source" });
+    const result = discoverRecommendations(sample);
     expect(result.overlap.mergedPairs).toBe(0);
-    expect(result.runs.D).toHaveLength(4);
+    expect(result.diagnostics.merges.incompatibleScope).toBe(1);
   });
 
   it("leaves ambiguous one-to-many duplicates separate", () => {
@@ -546,7 +590,7 @@ describe("Phase 0A recommendations fixture", () => {
     const requests = [
       "Export the audit manifest for the handoff.",
       "Please export an audit manifest with the checksums.",
-      "Can you export our audit manifest before archiving?"
+      "Can you export our audit manifest for archiving?"
     ];
     const problems = [
       "The cache warmup timed out during cold boot.",

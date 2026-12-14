@@ -1,7 +1,10 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
+  analysisBudget,
+  defaultAnalysisLimits,
   discoverRecommendations,
+  inspectDiscoveryInput,
   settings,
   type Candidate
 } from "./discovery.js";
@@ -12,9 +15,18 @@ const modes = ["A", "B", "C", "D"] as const;
 type Mode = (typeof modes)[number];
 const cohortNames = ["full", "common", "partition", "partitionCommon"] as const;
 type Cohort = (typeof cohortNames)[number];
-export type ReviewPartition = "development" | "held-out";
-export const comparisonVersion = "koed-recommendations-phase-0b-v1";
-const reviewVersion = "koed-recommendations-review-v1";
+export type ReviewPartition = "development" | "held-out" | "full-exploratory";
+type Provenance = "synthetic" | "authorized_personal_memory";
+const legacyComparisonVersion = "koed-recommendations-phase-0b-v1";
+const legacyReviewVersion = "koed-recommendations-review-v1";
+export const comparisonVersion = "koed-recommendations-phase-0c-v1";
+const reviewVersion = "koed-recommendations-review-v2";
+
+function reviewCohortNames(partition: ReviewPartition): readonly Cohort[] {
+  return partition === "full-exploratory"
+    ? ["full", "common"]
+    : ["partition", "partitionCommon"];
+}
 
 export interface ComparisonSettings {
   partition: ReviewPartition;
@@ -30,8 +42,7 @@ export const defaultComparisonSettings: ComparisonSettings = {
   splitSeed: "phase-0b-v1",
   promptCosine: settings.promptCosine,
   leafCosine: settings.leafCosine,
-  maxComparisons: 1_000_000,
-  maxAnalysisMs: 60_000
+  ...defaultAnalysisLimits
 };
 
 function byMode<T>(create: (mode: Mode) => T): Record<Mode, T> {
@@ -162,15 +173,23 @@ function experimentCosts() {
         method: "sum_of_measured_in_process_stages",
         runs: {
           A: add("prepare", "exactGroups", "A"),
-          B: add("prepare", "exactGroups", "B"),
-          C: add("prepare", "C"),
-          D: add("prepare", "exactGroups", "B", "C", "merge")
+          B: add("prepare", "exactGroups", "promptInputs", "B"),
+          C: add("prepare", "leafInputs", "C"),
+          D: add(
+            "prepare",
+            "exactGroups",
+            "promptInputs",
+            "B",
+            "leafInputs",
+            "C",
+            "merge"
+          )
         },
         semanticQueryLatency: {
           prompt: latency(searches.B),
           leaf: latency(searches.C)
         },
-        addedCostDOverB: add("C", "merge"),
+        addedCostDOverB: add("leafInputs", "C", "merge"),
         rssAtStartBytes: initialRss,
         rssAtEndBytes: process.memoryUsage.rss()
       };
@@ -237,17 +256,17 @@ function reviewEvidence(
     { session: number; actor: string; excerpt: string }
   >();
   const seen = new Set<string>();
-  const leaves = new Map(sample.leaves.map((leaf) => [leaf.id, leaf]));
   for (const link of candidate.evidence) {
     if (seen.has(link.sessionId)) continue;
     const source = sample.sources.get(link.sourceId);
     if (!source) continue;
-    const leaf = link.nodeId ? leaves.get(link.nodeId) : undefined;
-    const anchor = leaf?.anchors.find((value) => source.text.includes(value));
     const submission = link.submissionId
       ? sample.submissions.get(link.submissionId)
       : undefined;
-    const excerpt = redactedExcerpt(submission?.text ?? source.text, anchor);
+    const excerpt = redactedExcerpt(
+      submission?.text ?? source.text,
+      link.anchor
+    );
     if (!excerpt) continue;
     seen.add(link.sessionId);
     sources.set(sources.size + 1, {
@@ -274,30 +293,60 @@ const reviewCohortSchema = z.strictObject({
   C: reviewRunSchema,
   D: reviewRunSchema
 });
-const reviewManifestSchema = z.strictObject({
-  version: z.literal(reviewVersion),
+const manifestIdentity = {
   runId: z.string().regex(/^[0-9a-f]{32}$/),
   provenance: z.enum(["synthetic", "authorized_personal_memory"]),
+  displayBudget: z.literal(settings.displayBudget)
+};
+const manifestDigest = z.string().regex(/^[0-9a-f]{64}$/);
+const legacyReviewManifestSchema = z.strictObject({
+  version: z.literal(legacyReviewVersion),
+  runId: manifestIdentity.runId,
+  provenance: manifestIdentity.provenance,
   partition: z.enum(["development", "held-out"]),
-  displayBudget: z.literal(settings.displayBudget),
+  displayBudget: manifestIdentity.displayBudget,
   ranking: z.strictObject({
     full: reviewCohortSchema,
     common: reviewCohortSchema,
     partition: reviewCohortSchema,
     partitionCommon: reviewCohortSchema
   }),
-  digest: z.string().regex(/^[0-9a-f]{64}$/)
+  digest: manifestDigest
+});
+const reviewManifestSchema = z.strictObject({
+  version: z.literal(reviewVersion),
+  runId: manifestIdentity.runId,
+  provenance: manifestIdentity.provenance,
+  partition: z.enum(["development", "held-out", "full-exploratory"]),
+  displayBudget: manifestIdentity.displayBudget,
+  matching: z.strictObject({
+    rankVersion: z.literal(settings.rankVersion),
+    promptCosine: z.number().gt(0).lte(1),
+    leafCosine: z.number().gt(0).lte(1),
+    from: z.iso.datetime(),
+    untilExclusive: z.iso.datetime()
+  }),
+  ranking: z.strictObject({
+    full: reviewCohortSchema,
+    common: reviewCohortSchema,
+    partition: reviewCohortSchema.nullable(),
+    partitionCommon: reviewCohortSchema.nullable()
+  }),
+  digest: manifestDigest
 });
 
 type ReviewManifest = z.infer<typeof reviewManifestSchema>;
-type Ranked = ReviewManifest["ranking"];
+type LegacyReviewManifest = z.infer<typeof legacyReviewManifestSchema>;
+type Ranked = z.infer<typeof reviewCohortSchema>;
 
-function freezeDigest(data: Omit<ReviewManifest, "digest">) {
+function freezeDigest(
+  data: Omit<ReviewManifest, "digest"> | Omit<LegacyReviewManifest, "digest">
+) {
   // Canonicalize the parsed shape, including ranking order, before hashing.
   return createHash("sha256").update(JSON.stringify(data)).digest("hex");
 }
 
-function rankIds(ranking: Ranked[Cohort]) {
+function rankIds(ranking: Ranked) {
   return byMode((mode) => ranking[mode].map(({ id }) => id));
 }
 
@@ -312,10 +361,7 @@ function precisionInterval(precision: number | null, n: number) {
   return [Math.max(0, midpoint - radius), Math.min(1, midpoint + radius)];
 }
 
-function metricSummary(
-  ranking: Ranked[Cohort],
-  labels: readonly ReviewLabel[]
-) {
+function metricSummary(ranking: Ranked, labels: readonly ReviewLabel[]) {
   const ids = rankIds(ranking);
   const score = scoreReviews(ids, labels, settings.displayBudget);
   const byId = new Map(labels.map((label) => [label.candidateId, label]));
@@ -400,32 +446,52 @@ const labelSchema = z.strictObject({
   sourceSupport: z.boolean().nullable(),
   useful: z.boolean().nullable()
 });
-const labelsSchema = z.strictObject({
-  version: z.literal(reviewVersion),
-  runId: reviewManifestSchema.shape.runId,
-  digest: reviewManifestSchema.shape.digest,
+const labelIdentity = {
+  runId: manifestIdentity.runId,
+  digest: manifestDigest,
   labels: z.array(labelSchema).max(8 * settings.reviewDepth)
-});
+};
+const labelsSchema = z.discriminatedUnion("version", [
+  z.strictObject({ version: z.literal(legacyReviewVersion), ...labelIdentity }),
+  z.strictObject({
+    version: z.literal(reviewVersion),
+    partition: reviewManifestSchema.shape.partition,
+    ...labelIdentity
+  })
+]);
 
 export function scoreFrozenComparison(report: unknown, packet: unknown) {
-  const manifest = reviewManifestSchema.parse(
-    z.object({ reviewManifest: z.unknown() }).parse(report).reviewManifest
-  );
+  const manifest = z
+    .discriminatedUnion("version", [
+      legacyReviewManifestSchema,
+      reviewManifestSchema
+    ])
+    .parse(
+      z.object({ reviewManifest: z.unknown() }).parse(report).reviewManifest
+    );
   const { digest, ...unsigned } = manifest;
   const labels = labelsSchema.parse(
     z.object({ review: z.unknown() }).parse(packet).review
   );
+  const exploratory = manifest.partition === "full-exploratory";
   if (
     freezeDigest(unsigned) !== digest ||
+    labels.version !== manifest.version ||
     labels.digest !== digest ||
-    labels.runId !== manifest.runId
+    labels.runId !== manifest.runId ||
+    ("partition" in labels && labels.partition !== manifest.partition) ||
+    (manifest.ranking.partition === null) !== exploratory ||
+    (manifest.ranking.partitionCommon === null) !== exploratory
   )
-    throw new Error("Review labels do not match the frozen ranking");
+    throw new Error(
+      "Review labels do not match the frozen ranking or review purpose"
+    );
+  const active = reviewCohortNames(manifest.partition);
   const reviewable = new Set(
-    ["partition", "partitionCommon"].flatMap((name) =>
-      Object.values(
-        manifest.ranking[name as "partition" | "partitionCommon"]
-      ).flatMap((run) => run.map(({ id }) => id))
+    active.flatMap((name) =>
+      Object.values(manifest.ranking[name]!).flatMap((run) =>
+        run.map(({ id }) => id)
+      )
     )
   );
   if (
@@ -435,30 +501,33 @@ export function scoreFrozenComparison(report: unknown, packet: unknown) {
   )
     throw new Error("Review labels contain an unknown or duplicate candidate");
   return {
-    version: comparisonVersion,
+    version:
+      manifest.version === legacyReviewVersion
+        ? legacyComparisonVersion
+        : comparisonVersion,
     runId: manifest.runId,
     partition: manifest.partition,
     provenance: manifest.provenance,
-    reviewMetrics: byCohort((name) =>
-      metricSummary(
-        manifest.ranking[name],
-        name === "partition" || name === "partitionCommon" ? labels.labels : []
-      )
-    ),
-    decision: "human_decision_required"
+    ...(manifest.version === reviewVersion ? { exploratory } : {}),
+    reviewMetrics: byCohort((name) => {
+      const ranking = manifest.ranking[name];
+      return ranking
+        ? metricSummary(ranking, active.includes(name) ? labels.labels : [])
+        : null;
+    }),
+    decision: exploratory
+      ? "exploratory_only"
+      : manifest.version === reviewVersion &&
+          manifest.partition === "development"
+        ? "development_only"
+        : "human_decision_required"
   };
 }
 
-export function phase0bComparison(
+function comparisonCohorts(
   sample: RecommendationSample,
-  config: ComparisonSettings,
-  provenance: "synthetic" | "authorized_personal_memory",
-  includeReviewExcerpts: boolean
+  config: ComparisonSettings
 ) {
-  const idSecret = randomBytes(32);
-  const runId = randomBytes(16).toString("hex");
-  const opaque = (text: string) =>
-    createHmac("sha256", idSecret).update(text).digest("hex").slice(0, 32);
   const initial = prepareSample(sample);
   const covered = new Set(initial.leaves.map(({ sessionId }) => sessionId));
   const common = new Set(
@@ -466,19 +535,143 @@ export function phase0bComparison(
       vector && covered.has(sessionId) ? [sessionId] : []
     )
   );
-  const split = reviewSplit(sample, config.splitSeed);
+  const split =
+    config.partition === "full-exploratory"
+      ? undefined
+      : reviewSplit(sample, config.splitSeed);
   const selected =
-    config.partition === "development" ? split.development : split.heldOut;
-  const selectedCommon = new Set([...selected].filter((id) => common.has(id)));
-  const cohorts = {
-    full: { sample, nodesWithExcludedSources: 0 },
-    common: subset(sample, common),
-    partition: subset(sample, selected),
-    partitionCommon: subset(sample, selectedCommon)
+    config.partition === "development" ? split?.development : split?.heldOut;
+  const selectedCommon =
+    selected && new Set([...selected].filter((id) => common.has(id)));
+  return {
+    initial,
+    split: split
+      ? {
+          method: "seeded_logical_session_components_v1",
+          developmentSessions: split.development.size,
+          heldOutSessions: split.heldOut.size
+        }
+      : null,
+    cohorts: {
+      full: { sample, nodesWithExcludedSources: 0 },
+      common: subset(sample, common),
+      partition: selected ? subset(sample, selected) : null,
+      partitionCommon: selectedCommon ? subset(sample, selectedCommon) : null
+    }
   };
+}
 
-  let comparisons = 0;
-  const analysisStarted = performance.now();
+function sampleWindow(sample: RecommendationSample) {
+  return { from: sample.scope.from, untilExclusive: sample.scope.until };
+}
+
+export function preflightComparison(
+  sample: RecommendationSample,
+  config: ComparisonSettings,
+  provenance: Provenance
+) {
+  const budget = analysisBudget(config);
+  const started = performance.now();
+  const { initial, split, cohorts } = comparisonCohorts(sample, config);
+  let upperBoundDotProducts = 0;
+  const results = byCohort((name) => {
+    const cohort = cohorts[name];
+    if (!cohort) return null;
+    budget.checkpoint();
+    const prepared = name === "full" ? initial : prepareSample(cohort.sample);
+    const work = inspectDiscoveryInput(prepared, budget.checkpoint);
+    upperBoundDotProducts += work.upperBound.totalDotProducts;
+    return {
+      coverage: coverage(prepared),
+      exclusions: {
+        ...prepared.exclusions,
+        node_crosses_cohort_or_unresolved: cohort.nodesWithExcludedSources
+      },
+      ...work
+    };
+  });
+  budget.checkpoint();
+  const guidance: string[] = [];
+  if (!initial.sessions.size)
+    guidance.push(
+      "No eligible sessions. Verify Capture Policy and the approved Project and date scope."
+    );
+  else {
+    if (!initial.submissions.size)
+      guidance.push(
+        "No complete verified User submissions. Check Projection coverage and readable evidence."
+      );
+    if (!initial.leaves.length)
+      guidance.push(
+        "No verified current embedded Leaves. Check lineage, embedding contract and readable evidence."
+      );
+    for (const name of reviewCohortNames(config.partition)) {
+      const support = results[name]?.support;
+      if (
+        support &&
+        !support.qualifyingExactGroups &&
+        !support.eligiblePromptActionBuckets &&
+        !support.eligibleLeafActionBuckets
+      )
+        guidance.push(
+          `${name}: no action bucket or exact group has enough independent evidence. Record this coverage gap.`
+        );
+    }
+  }
+  if (upperBoundDotProducts > config.maxComparisons)
+    guidance.push(
+      "The conservative dot-product bound exceeds the analysis limit. Narrow the approved window or Project selection, or use a larger supported budget with the same approved scope."
+    );
+  if (
+    config.partition === "held-out" &&
+    !results.partition?.support.qualifyingExactGroups &&
+    !results.partition?.support.eligiblePromptActionBuckets &&
+    !results.partition?.support.eligibleLeafActionBuckets
+  )
+    guidance.push(
+      "Held-out review lacks minimum evidence. Keep the split frozen and consider a separately labelled full-history exploratory run."
+    );
+  return {
+    version: comparisonVersion,
+    operation: "resource_and_coverage_preflight",
+    provenance,
+    partition: config.partition,
+    exploratory: config.partition === "full-exploratory",
+    window: sampleWindow(sample),
+    split,
+    searchLimits: settings.searchLimits,
+    limits: {
+      dotProducts: config.maxComparisons,
+      analysisMs: config.maxAnalysisMs
+    },
+    work: {
+      similarityDotProductsExecuted: 0,
+      upperBoundDotProducts,
+      withinDotProductBudget: upperBoundDotProducts <= config.maxComparisons,
+      preflightElapsedMs: performance.now() - started,
+      estimatedDiscoveryElapsedMs: null
+    },
+    cohorts: results,
+    guidance,
+    modelCalls: { newEmbeddings: 0, newSummaries: 0, aiClientCalls: 0 }
+  };
+}
+
+export function phase0cComparison(
+  sample: RecommendationSample,
+  config: ComparisonSettings,
+  provenance: Provenance,
+  includeReviewExcerpts: boolean
+) {
+  const idSecret = randomBytes(32);
+  const runId = randomBytes(16).toString("hex");
+  const opaque = (text: string) =>
+    createHmac("sha256", idSecret).update(text).digest("hex").slice(0, 32);
+  const budget = analysisBudget(config);
+  const started = performance.now();
+  const cpu = process.cpuUsage();
+  const { split, cohorts } = comparisonCohorts(sample, config);
+  const active = reviewCohortNames(config.partition);
   const reviewCandidates = new Map<
     string,
     { candidate: Candidate; sample: ReturnType<typeof prepareSample> }
@@ -486,26 +679,19 @@ export function phase0bComparison(
   const results = byCohort((name) => {
     const cost = experimentCosts();
     const cohort = cohorts[name];
+    if (!cohort) return null;
+    const before = budget.comparisons;
     const discovered = discoverRecommendations(cohort.sample, {
       promptCosine: config.promptCosine,
       leafCosine: config.leafCosine,
       measureStage: cost.measureStage,
       observeQuery: cost.observeQuery,
-      chargeComparison: (count) => {
-        comparisons += count;
-        if (
-          comparisons > config.maxComparisons ||
-          performance.now() - analysisStarted > config.maxAnalysisMs
-        )
-          throw new Error(
-            "Analysis exceeds a resource limit; narrow the approved scope"
-          );
-      }
+      budget
     });
     const ranking = byMode((mode) =>
       discovered.runs[mode].slice(0, settings.reviewDepth).map((candidate) => {
         const id = `candidate-${opaque(candidate.id)}`;
-        if (name === "partition" || name === "partitionCommon")
+        if (active.includes(name))
           reviewCandidates.set(id, { candidate, sample: discovered.sample });
         return {
           id,
@@ -532,17 +718,26 @@ export function phase0bComparison(
         rankedForReview: ranking[mode].length
       })),
       overlap: discovered.overlap,
+      diagnostics: discovered.diagnostics,
+      similarityComparisonsCharged: budget.comparisons - before,
       cost: cost.results()
     };
   });
-  const ranking = byCohort((name) => results[name].ranking);
+  const ranking = byCohort((name) => results[name]?.ranking ?? null);
+  const window = sampleWindow(sample);
   const unsigned = {
     version: reviewVersion,
     runId,
     provenance,
     partition: config.partition,
     displayBudget: settings.displayBudget,
-    ranking
+    matching: {
+      rankVersion: settings.rankVersion,
+      promptCosine: config.promptCosine,
+      leafCosine: config.leafCosine,
+      ...window
+    },
+    ranking: { ...ranking, full: ranking.full!, common: ranking.common! }
   } as const;
   const reviewManifest = { ...unsigned, digest: freezeDigest(unsigned) };
 
@@ -558,23 +753,24 @@ export function phase0bComparison(
     report: {
       version: comparisonVersion,
       provenance,
-      window: { from: sample.scope.from, untilExclusive: sample.scope.until },
+      window,
+      exploratory: config.partition === "full-exploratory",
+      reviewCohorts: active,
       analysis: {
         ...settings,
         ...reportedConfig,
-        similarityComparisonsCharged: comparisons,
+        similarityComparisonsCharged: budget.comparisons,
+        total: elapsed(started, cpu),
         dimensions: {
           prompt: sample.contracts.prompt.dimensions,
           leaf: sample.contracts.leaf.dimensions
         }
       },
-      split: {
-        method: "seeded_logical_session_components_v1",
-        developmentSessions: split.development.size,
-        heldOutSessions: split.heldOut.size
-      },
+      split,
       cohorts: byCohort((name) => {
-        const { ranking: _ranking, ...result } = results[name];
+        const cohort = results[name];
+        if (!cohort) return null;
+        const { ranking: _ranking, ...result } = cohort;
         return result;
       }),
       modelCalls: { newEmbeddings: 0, newSummaries: 0, aiClientCalls: 0 },
@@ -585,11 +781,14 @@ export function phase0bComparison(
         queueLag: null
       },
       reviewManifest,
-      reviewMetrics: byCohort((name) => metricSummary(ranking[name], []))
+      reviewMetrics: byCohort((name) =>
+        ranking[name] ? metricSummary(ranking[name]!, []) : null
+      )
     },
     packet: {
       review: {
         version: reviewVersion,
+        partition: config.partition,
         runId,
         digest: reviewManifest.digest,
         labels: reviewable.map((id) => byCandidate.get(id)!)

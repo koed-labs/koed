@@ -14,7 +14,8 @@ function references(prefix: string, values: Iterable<string>) {
 }
 
 export function syntheticReport(input: RecommendationSample) {
-  const { sample, runs, leafFirst, overlap } = discoverRecommendations(input);
+  const { sample, runs, leafFirst, overlap, diagnostics } =
+    discoverRecommendations(input);
   const candidateRef = references(
     "candidate-",
     Object.values(runs).flatMap((list) => list.map(({ id }) => id))
@@ -60,7 +61,7 @@ export function syntheticReport(input: RecommendationSample) {
         ? candidate.coherence
         : null,
       minimumLeafPairCosine: candidate.leafCoherence,
-      compatibleActionAndSourceSet:
+      compatibleActionScopeAndEvidence:
         candidate.origins.includes("lcm_leaf") &&
         candidate.origins.some((origin) => origin !== "lcm_leaf")
     },
@@ -132,7 +133,7 @@ export function syntheticReport(input: RecommendationSample) {
     ({ origins }) => origins.length === 1 && origins[0] === "lcm_leaf"
   ).length;
   return {
-    version: "koed-recommendations-eval-v1",
+    version: "koed-recommendations-eval-v2",
     provenance: "hand_authored_synthetic_fixture",
     settings: {
       ...settings,
@@ -168,6 +169,7 @@ export function syntheticReport(input: RecommendationSample) {
       )
     },
     exclusions: sample.exclusions,
+    diagnostics,
     runs: {
       A: rows(runs.A),
       B: rows(runs.B),

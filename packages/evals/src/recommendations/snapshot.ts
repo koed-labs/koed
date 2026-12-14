@@ -1,10 +1,13 @@
-import { createHash } from "node:crypto";
 import {
   codexIdePromptUserText,
   structuredLcmSummarySchema,
   validateLcmLexicalAnchors
 } from "@koed-labs/core";
 import {
+  conversationSemanticProjectionSourceHash,
+  currentRecommendationLeafLineage,
+  embeddingTextHash,
+  lcmSummaryEmbeddingSourceHash,
   lcmSummaryEmbeddingText,
   type RecommendationStorageContract,
   type RecommendationStorageSnapshot
@@ -33,16 +36,17 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function hash(text: string, encoding: "base64url" | "hex"): string {
-  return createHash("sha256").update(text, "utf8").digest(encoding);
-}
-
 const approvalOrNonUserContext =
   /^\s*(?:<environment_context>|<system-reminder>|# AGENTS\.md instructions)/i;
 
 function verifyProjection(event: EventRow, links: ProjectionLink[]) {
   const metadata = record(event.payload.metadata);
   const content = event.payload.content;
+  const rawIds = metadata?.rawConversationItemIds;
+  const linkedIds =
+    Array.isArray(rawIds) && rawIds.length === links.length
+      ? new Set(rawIds)
+      : undefined;
   const actor = event.payload.actor;
   if (
     !metadata ||
@@ -55,15 +59,8 @@ function verifyProjection(event: EventRow, links: ProjectionLink[]) {
     metadata.includeInLcm !== event.include_in_lcm ||
     !Array.isArray(metadata.semanticItemManifest) ||
     !metadata.semanticItemManifest.length ||
-    !Array.isArray(metadata.rawConversationItemIds) ||
-    metadata.rawConversationItemIds.length !== links.length ||
-    new Set(metadata.rawConversationItemIds).size !== links.length ||
-    !links.every(
-      (link) =>
-        link.eligible &&
-        metadata.rawConversationItemIds instanceof Array &&
-        metadata.rawConversationItemIds.includes(link.source_id)
-    )
+    linkedIds?.size !== links.length ||
+    !links.every((link) => link.eligible && linkedIds.has(link.source_id))
   )
     return undefined;
   const kind = metadata.semanticUnitType;
@@ -157,28 +154,22 @@ function verifyProjection(event: EventRow, links: ProjectionLink[]) {
   )
     return undefined;
   const rebuilt = metadata.semanticBundleRebuiltFromMemoryEventId;
-  const contentHash = hash(
-    JSON.stringify({
-      projectionVersion: metadata.projectionVersion,
-      ...(typeof rebuilt === "string"
-        ? { rebuiltFromMemoryEventId: rebuilt }
-        : {}),
-      unitType: kind,
-      sourceHashes: [...new Set(manifest.map(({ item }) => item.sourceHash))],
-      content,
-      embeddingContent: embeddingText,
-      lcmContent: lcmText,
-      includeInEmbedding: event.include_in_embedding,
-      includeInLcm: event.include_in_lcm,
-      chunkIndex
-    }),
-    "hex"
-  );
-  if (
-    event.source_hash !==
-    `projection:${typeof rebuilt === "string" ? "rebuild:" : ""}${kind}:${contentHash}`
-  )
-    return undefined;
+  if (typeof metadata.projectionVersion !== "string") return undefined;
+  const sourceHash = conversationSemanticProjectionSourceHash({
+    projectionVersion: metadata.projectionVersion,
+    rebuiltFromMemoryEventId: typeof rebuilt === "string" ? rebuilt : undefined,
+    unitType: kind,
+    sourceHashes: [
+      ...new Set(manifest.map(({ item }) => String(item.sourceHash)))
+    ],
+    content,
+    embeddingContent: embeddingText,
+    lcmContent: lcmText,
+    includeInEmbedding: event.include_in_embedding,
+    includeInLcm: event.include_in_lcm,
+    chunkIndex
+  });
+  if (event.source_hash !== sourceHash) return undefined;
   const first = manifest[0]!;
   const userItem =
     kind === "user_turn" &&
@@ -234,7 +225,7 @@ function allCurrentVectors(
 ) {
   const input = text.trim();
   if (!input || input.length > maxSourceCharacters) return undefined;
-  const contentHash = hash(text, "base64url");
+  const contentHash = embeddingTextHash(text);
   const current = rows
     .filter(
       (row) =>
@@ -255,7 +246,7 @@ function allCurrentVectors(
       row.chunk_count !== current.length ||
       typeof chunk !== "string" ||
       !chunk.trim() ||
-      row.input_hash !== hash(chunk, "base64url") ||
+      row.input_hash !== embeddingTextHash(chunk) ||
       !Array.isArray(vector) ||
       vector.length !== dimensions ||
       !vector.every(
@@ -288,58 +279,42 @@ function verifyLeaf(
     { row: EventRow; proof: NonNullable<ReturnType<typeof verifyProjection>> }
   >
 ) {
+  const lineage = currentRecommendationLeafLineage(
+    node,
+    links,
+    (id) => events.get(id)?.row
+  );
   if (
     !node.revision ||
+    !lineage ||
     !Array.isArray(node.source_items_json) ||
-    !links.length ||
-    links.length !== node.source_event_count ||
-    node.source_items_json.length !== links.length ||
-    new Set(links.map(({ event_id }) => event_id)).size !== links.length
+    node.source_items_json.length !== lineage.sources.length
   )
     return undefined;
 
   const sourceIds: string[] = [];
   const grounding: string[] = [];
-  for (const [index, link] of links.entries()) {
+  for (const [index, source] of lineage.sources.entries()) {
     const saved = record(node.source_items_json[index]);
-    const event = link.event_id ? events.get(link.event_id) : undefined;
+    const proof = events.get(source.id)!.proof;
     if (
-      !event ||
       !saved ||
-      link.source_order !== index ||
-      link.has_other_source ||
-      event.row.session_id !== node.session_id ||
-      !event.row.include_in_lcm ||
-      event.row.captured_at < node.source_span_start ||
-      event.row.captured_at > node.source_span_end ||
       saved.kind !== "memory_event" ||
       saved.sourceTable !== "memory_events" ||
       saved.visibility !== "personal" ||
-      saved.sourceId !== event.row.id ||
+      saved.sourceId !== source.id ||
       saved.position !== index ||
-      saved.text !== event.proof.lcmText ||
-      (saved.actor !== event.row.payload.actor &&
-        !(
-          saved.actor === "assistant" && event.row.payload.actor === "agent"
-        )) ||
-      saved.occurredAt !== event.row.occurred_at.toISOString()
+      saved.text !== proof.lcmText ||
+      (saved.actor !== source.payload.actor &&
+        !(saved.actor === "assistant" && source.payload.actor === "agent")) ||
+      saved.occurredAt !== source.occurred_at.toISOString()
     )
       return undefined;
-    sourceIds.push(event.row.id);
-    grounding.push(event.proof.lcmTextForEvidence);
+    sourceIds.push(source.id);
+    grounding.push(proof.lcmTextForEvidence);
   }
-  if (node.context_event_id) {
-    const context = events.get(node.context_event_id);
-    if (
-      !context ||
-      context.row.session_id !== node.session_id ||
-      !context.row.include_in_lcm ||
-      context.row.captured_at < node.source_span_end ||
-      sourceIds.includes(context.row.id)
-    )
-      return undefined;
-    grounding.push(context.proof.lcmTextForEvidence);
-  }
+  if (lineage.context)
+    grounding.push(events.get(lineage.context.id)!.proof.lcmTextForEvidence);
 
   const parsed = structuredLcmSummarySchema.safeParse(
     node.summary_structured_json
@@ -359,9 +334,10 @@ function verifyLeaf(
   return {
     summary: parsed.data,
     sourceIds,
-    hash: hash(
-      `${node.source_hash ?? node.id}:lcm-summary-embedding-anchors-v1:${node.revision}`,
-      "hex"
+    hash: lcmSummaryEmbeddingSourceHash(
+      node.source_hash,
+      node.id,
+      node.revision
     ),
     embeddingText: lcmSummaryEmbeddingText(displayed, parsed.data, {
       pending: false

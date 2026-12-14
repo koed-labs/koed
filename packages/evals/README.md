@@ -14,7 +14,10 @@ a synthetic delayed runtime; reports explicitly retain that limited provenance.
 The [recommendations evaluation](src/recommendations/README.md) compares exact
 prompts, semantic prompts, LCM Leaves and their combined ranking on a built-in
 synthetic fixture. Run `pnpm --filter @koed-labs/evals run eval:recommendations`
-to print the report.
+to print the report. Run
+`pnpm --filter @koed-labs/evals run eval:recommendations:snapshot synthetic --preflight`
+to check the snapshot runner's coverage and resource preflight with synthetic
+data.
 
 ## Retrieval Arena
 

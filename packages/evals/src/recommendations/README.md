@@ -1,7 +1,9 @@
 # Recommendations evaluation
 
-Phase 0A compares recurring user submissions and completed LCM Leaves using
-hand-authored synthetic history and fixed vectors. With the workspace
+The evaluator compares recurring user submissions and completed LCM Leaves.
+The original Phase 0A fixture still uses hand-authored synthetic history and
+fixed vectors. Phase 0C adds bounded matching, preflight and full-history
+exploratory review to the Phase 0B snapshot runner. With the workspace
 development dependencies installed, run from the repository root.
 
 ```sh
@@ -57,14 +59,14 @@ content, fingerprints, vectors, contract names and account identifiers.
   logical submission and retains separate submissions with the same text.
   The input adapter supplies any reliably recovered complete text. The
   evaluator skips ambiguous records and does not stitch overlapping chunks.
-- B compares exact groups using one observed representative with a compatible
-  whole-turn vector when one is available. Exact groups with no usable vector
-  remain eligible. Each semantic group requires at least 0.90 cosine
-  similarity across all group members and compatible action evidence. A
-  deterministic grammar checks verb and target, including separate actions
-  for preparing, opening and reviewing a pull request. Detected explicit
-  negation, conditions, code literals, paths, flags and output formats
-  constrain matches. The rules can miss paraphrases or meaningful qualifiers.
+- B compares exact groups with compatible whole-turn vectors and recognized
+  actions. Exact groups remain eligible for recurrence independently. The
+  grammar recognizes commands, preferences, corrections and prohibitions. It
+  preserves detected polarity, target, conditions, sequencing, destinations,
+  tools, code literals, paths, flags and output formats. For example, a request
+  to run tests before deployment stays separate from one to run them after
+  deployment. In a positive preference, “use X instead of Y” contributes
+  evidence to use X. The grammar can miss paraphrases and qualifiers.
 - C uses completed Leaves with a structured summary, current compatible
   embeddings and fully resolved permitted source links. It takes the strongest
   current chunk match per node pair with a 0.90 cosine threshold. Session count
@@ -85,12 +87,40 @@ content, fingerprints, vectors, contract names and account identifiers.
   Recency is the fraction of the window elapsed at the latest evidence time.
   Boilerplate ranks after other candidates. C ranks by distinct sessions,
   minimum cross-session cosine and latest evidence. Equal scores use
-  ascending candidate identities. Stable representatives maximize the sum of
-  pairwise similarities, with identity breaking ties.
-- D alternates between B and C, starting with B. It merges a one-to-one pair
-  only when its action and complete set of supporting source identities match.
-  Ambiguous pairs remain separate. A merge recomputes counts from the union
-  of evidence and retains both origins.
+  ascending candidate identities. A repeated exact group uses the first
+  submission for exact-only ranking and one observed representative for
+  semantic matching. Its semantic representative maximizes the dot product
+  with the vector sum, which is linear in the number of observations. Small
+  semantic clusters use the observed medoid with identity breaking ties.
+  Large clusters with radius-certified admissions use the observed pivot.
+- D alternates between B and C, starting with B. A merge requires compatible
+  action and the same Project set. At least three identities must be shared
+  and must cover at least 75% of the larger evidence set. Three Leaf-backed
+  submissions can therefore corroborate a prompt finding with four
+  submissions. Each side must have exactly one eligible partner. A merge
+  recomputes counts from the union and retains both origins.
+
+Search stays within one frozen embedding contract and compatible action per
+representation. Buckets of up to 24 units use exhaustive complete-link
+matching. Larger buckets use a deterministic index over two signed
+projections. Each input examines a local window of eight positions in each
+direction per indexed chunk and checks at most two candidate clusters. When
+a shared observed pivot gives a sufficient angular bound, the evaluator can
+verify coherence against all members without comparing every pair. Otherwise
+it checks only clusters with fewer than 12 distinct vector signatures.
+Identical signatures are collapsed for matching, with every supporting source
+retained. The reported coherence in radius-certified clusters is a lower
+bound. The test-only exhaustive reference is capped at 64 items per bucket
+and uses the same support, action and scoring rules. The bounded search can
+miss neighbours or split loose clusters. No real-history approximate-search
+recall has been measured.
+
+Aggregate diagnostics report missing vectors, unrecognized actions, weak or
+missing anchors, action buckets and clusters below minimum support, low
+cosine, coherence rejections, saturated clusters, weaker overlap, scope
+mismatches and ambiguous merges. Search counts are calculated only for the
+work examined. For example, a rejected complete-link check can stop at its
+first below-threshold pair. No diagnostic emits action keys or source text.
 
 These settings test the evaluator's mechanics. The grammar and fixed vectors
 provide no estimate of fit on real history.
@@ -120,7 +150,7 @@ relevant displayed opportunities or judgments are missing. The separately
 labelled scorer fixture exercises three additions, two displacements and a net
 gain of one. The discovery fixture carries no usefulness labels.
 
-## Phase 0B readiness
+## Authorised read paths
 
 There are existing authorised read paths for Personal Memory evidence. The
 authenticated graph event and node reads expose owner-scoped references, times
@@ -193,17 +223,17 @@ source-hash check. See [database schema](../../../../packages/db/src/schema.ts),
 the [structured summary contract](../../../../packages/core/src/lcm-summary-contract.ts)
 and the [repository](../../../../packages/db/src/repository.ts).
 
-Before Phase 0B, agree on the User, selected Projects, time window and
-authorised reader. Verify whole-turn and Leaf coverage on that snapshot.
+Before a Personal Memory assessment, agree on the User, selected Projects,
+time window and authorised reader. Verify whole-turn and Leaf coverage on that snapshot.
 Split by session or Project before tuning, keeping related evidence in the
 same split. Freeze the thresholds, compare the full and commonly covered
 cohorts, and review the held-out results. Measure usefulness, evidence
 precision, discovery gain and D's added cost over B using that authorised
 sample. Phase 0A leaves these real-history results unknown.
 
-## Phase 0B snapshot runner
+## Snapshot runner
 
-The Phase 0B runner reads one approved Personal Memory sample from a local Koed
+The snapshot runner reads one approved Personal Memory sample from a local Koed
 PostgreSQL installation. It uses the owning User's existing Personal API Token
 and explicit named Project UUIDs. The Operator must also have database read
 access and the deployment's token pepper. The Capture Policy, Project membership,
@@ -215,6 +245,7 @@ adapter, all four methods, a synthetic held-out partition with reviewable
 candidates, and the separate challenge set.
 
 ```sh
+pnpm --filter @koed-labs/evals run eval:recommendations:snapshot synthetic --preflight
 pnpm --filter @koed-labs/evals run eval:recommendations:snapshot synthetic
 pnpm --filter @koed-labs/evals exec vitest run src/recommendations
 ```
@@ -247,6 +278,19 @@ pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot person
   --review-out '<new private review packet path>' \
   > '<private report path>.json'
 ```
+
+For preflight, use the same approval, User, explicit Projects, credentials,
+fixed window and review mode. Replace the review output option with
+`--preflight` to receive aggregate JSON without ranking, similarity
+comparisons or a review packet. The preflight takes a read-only snapshot and
+verifies the same stored evidence and vector bindings as a discovery run.
+It reports record usage and limits, verified coverage, exclusion reasons,
+support before similarity and a conservative upper bound on vector dot
+products across the cohorts. A bound above the configured budget is a
+planning signal. A bound within budget cannot predict elapsed time or
+discoverability. Review the reported reasons and keep any revised scope
+within the approved Projects and dates. Preflight and discovery read
+separate transactions, so the counts may change if the installation changes.
 
 Set the two scope variables to the approved UUIDs before invocation. The
 `--silent` pnpm option suppresses the package command echo. Omit
@@ -297,30 +341,48 @@ A missing local decryption key appears as unreadable evidence, and the report
 also counts missing vectors and incompatible contracts. The approved scope
 precedes all analysis. Session or Project records outside it do not contribute
 counts. The 500-session default is configurable with `--max-sessions` up to
-1,000. Event, node, link, vector and comparison limits are included in the
-report. An exceeded limit aborts the run rather than silently truncating it.
+1,000. Storage caps also cover events, nodes, links, vectors and read time.
+The total across evaluated cohorts is limited to 1,000,000 vector dot
+products and 60,000 ms of in-process analysis by default. Use
+`--max-comparisons` up to 5,000,000 or `--max-analysis-ms` up to 180,000 to
+configure those limits. Resource errors identify the cap and abort without a
+partial ranking or new packet. A multi-chunk Leaf comparison charges each
+computed vector dot product. The report includes the configured review-depth
+limit and total candidate counts beyond that depth.
 
 ### Review and scoring
 
 Full and common coverage are compared on the same frozen input. The common
-cohort contains sessions represented by both prompt vectors and embedded Leaves.
-The seeded split uses logical sessions and keeps duplicate logical submissions
-in the same partition. A Leaf whose sources cross a cohort boundary is
-excluded. The report also evaluates the selected partition and its common
-subset. Review rows are only drawn from those two lists. Each list preserves
-the original order of the top 50 candidates and uses the same 10 Desktop slots.
-The separate synthetic challenge covers create versus review, contradiction,
-unrelated issues on one topic, repeated logs and multi-topic Leaves.
+cohort contains sessions represented by both prompt vectors and embedded
+Leaves. Each evaluated list preserves the original order of its top 50 and
+uses the same 10 Desktop slots. The separate synthetic challenge covers
+create versus review, contradiction, unrelated issues on one topic, repeated
+logs and multi-topic Leaves.
 
-The default is a held-out review with preregistered 0.90 cosine settings. To
-tune thresholds, first use `--partition development` and keep an explicit
-window and `--split-seed`. Record the window, seed, approved scope and
-embedding artifact privately, and freeze the thresholds, ranking and display
-budget before any held-out review. Compare separately using
-`--prompt-cosine` and `--leaf-cosine`. Development and held-out calls each
-freeze their own database snapshot, so use the same unchanged approved
-installation and window when drawing conclusions across calls. The synthetic
-command uses a fixture-only seed to exercise the review loop.
+| Review mode                    | Reviewable cohorts                                    | Use                                                     |
+| ------------------------------ | ----------------------------------------------------- | ------------------------------------------------------- |
+| `--partition development`      | Development and commonly covered development sessions | Select thresholds before held-out review                |
+| `--partition held-out`         | Held-out and commonly covered held-out sessions       | Evaluate frozen settings independently                  |
+| `--partition full-exploratory` | Full history and commonly covered history             | Explore evidence that qualifies only with more sessions |
+
+The default is held-out with preregistered 0.90 cosine settings. The roughly
+half-and-half split is seeded by logical session. Related logical submissions
+stay together and any Leaf whose sources cross a cohort boundary is excluded.
+Record the exact window, split seed, approved scope and embedding artifact
+privately. Freeze the threshold, ranking and display budget before any
+held-out review. Use `--prompt-cosine` and `--leaf-cosine` during development.
+Development and held-out calls take separate snapshots. Use the same approved
+scope and stable installation when drawing conclusions across calls. The
+synthetic command uses a fixture-only seed.
+
+A small cohort can lose enough independent evidence to produce no held-out
+candidates even when full discovery has findings. Record that result and use
+a separate full-exploratory report and packet for full-history judgments.
+Full-exploratory mode uses the full and common rankings without a split, uses
+run-scoped candidate references, and marks its scores exploratory. Finish
+held-out review independently before reviewing overlapping full-history
+examples, or assign a different reviewer. Full-history scores cannot support
+a held-out rollout decision.
 
 Give the reviewer only the private packet, which shuffles the pooled rows and
 omits ranks, scores, method labels and stable source identifiers. Use the
@@ -334,9 +396,11 @@ supports them.
 
 Fill the `review.labels` entries in a copy of the packet. Score the edited copy
 or a file containing just its top-level `review` object under the key
-`review`. The report ID and ranking digest bind labels to the frozen run.
-Scoring needs no PostgreSQL access and copies no excerpts or opportunity IDs
-to the result.
+`review`. The report ID, ranking digest and review mode bind labels to the frozen run.
+Phase 0C uses the `koed-recommendations-phase-0c-v1` report format and version
+2 review manifests. The score command still accepts paired Phase 0B reports
+and version 1 labels. Scoring needs no PostgreSQL access and copies no
+excerpts or opportunity IDs to the result.
 
 ```sh
 pnpm --silent --filter @koed-labs/evals run eval:recommendations:snapshot score \
@@ -360,7 +424,8 @@ p50 and p95 times cover in-memory cluster lookup and the measured subset of
 snapshot selection statements. CPU and process RSS describe the local
 evaluation process. Server CPU, server memory, queue lag, approximate-search
 recall and interactive recall impact remain unknown. The runner requests zero
-new embeddings, summaries or AI Client calls. The implementation has been
-validated with invented data. Real-history coverage, usefulness, added cost
-and the rollout decision remain open until an authorised study is run and
-reviewed.
+new embeddings, summaries or AI Client calls. Phase 0C was validated with invented data and mock readers. The scale
+fixtures include 1,500 distinct vectorless prompts and a dense same-action
+bucket with 1,497 varied occurrences plus three rare occurrences, including
+three chunks per Leaf. Real-history coverage, usefulness, added cost and the
+rollout decision remain open until an authorised study is run and reviewed.

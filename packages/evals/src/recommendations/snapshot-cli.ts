@@ -7,7 +7,8 @@ import {
   readRecommendationStorageSnapshot,
   recommendationTokenHash,
   RecommendationSnapshotError,
-  type RecommendationSnapshotLimits
+  type RecommendationSnapshotLimits,
+  type RecommendationStorageSnapshot
 } from "@koed-labs/db";
 import {
   createEnvelopeEncryptionProviderFromEnvironment,
@@ -16,24 +17,28 @@ import {
 import {
   defaultComparisonSettings,
   latency,
-  phase0bComparison,
-  scoreFrozenComparison
+  phase0cComparison,
+  preflightComparison,
+  scoreFrozenComparison,
+  type ComparisonSettings
 } from "./comparison.js";
 import {
   fixtureStorageContract,
   recommendationStorageFixture
 } from "./snapshot-fixture.js";
 import { adaptStorageSnapshot } from "./snapshot.js";
+import { AnalysisLimitError } from "./discovery.js";
 import { recommendationChallenge } from "./snapshot-challenge.js";
 
 const usage = `Usage: eval:recommendations:snapshot <synthetic|personal-memory|score>
 
-  synthetic [--review-out NEW_PATH]
+  synthetic [--preflight | --review-out NEW_PATH] [--partition held-out|development|full-exploratory]
   personal-memory --authorize-personal-snapshot --user-id USER_UUID --project-id PROJECT_UUID
                   [--project-id PROJECT_UUID ...] [--window-days 90] [--until UTC_TIMESTAMP]
-                  [--partition held-out|development] [--split-seed LABEL]
+                  [--partition held-out|development|full-exploratory] [--split-seed LABEL]
                   [--prompt-cosine 0.90] [--leaf-cosine 0.90]
-                  [--max-sessions 500] [--review-out NEW_PRIVATE_PATH]
+                  [--max-sessions 500] [--preflight | --review-out NEW_PRIVATE_PATH]
+  Both snapshot modes accept --max-comparisons 1000000 and --max-analysis-ms 60000.
   score --report FROZEN_JSON --labels REVIEW_JSON
 
 Personal Memory requires explicit KOED_RECOMMENDATIONS_DATABASE_URL (local TCP),
@@ -162,7 +167,109 @@ async function readJson(path: string) {
   }
 }
 
-const reviewOption = { "review-out": { type: "string" } } as const;
+function storageLimits(
+  maxSessions: string | undefined
+): RecommendationSnapshotLimits {
+  return {
+    sessions: positiveInteger(maxSessions, 500, 1_000),
+    events: 12_000,
+    nodes: 2_000,
+    links: 28_000,
+    vectors: 9_000,
+    statementTimeoutMs: 10_000,
+    readTimeoutMs: 90_000
+  };
+}
+
+function storageUsage(snapshot: RecommendationStorageSnapshot) {
+  const { exclusions } = snapshot;
+  return {
+    sessions: snapshot.sessions.length + exclusions.session_capture_policy,
+    events:
+      snapshot.events.length +
+      exclusions.event_lifecycle_or_projection +
+      exclusions.event_unreadable,
+    nodes:
+      snapshot.nodes.length +
+      exclusions.node_lifecycle_or_completion +
+      exclusions.node_unresolved_lineage +
+      exclusions.node_unreadable,
+    links: snapshot.projectionLinks.length + snapshot.nodeLinks.length,
+    vectors:
+      snapshot.promptEmbeddings.length +
+      snapshot.leafEmbeddings.length +
+      exclusions.prompt_embedding_inactive_or_contract +
+      exclusions.prompt_embedding_unreadable +
+      exclusions.leaf_embedding_inactive_or_contract +
+      exclusions.leaf_embedding_unreadable
+  };
+}
+
+const analysisOptions = {
+  "review-out": { type: "string" },
+  preflight: { type: "boolean" },
+  partition: { type: "string" },
+  "split-seed": { type: "string" },
+  "prompt-cosine": { type: "string" },
+  "leaf-cosine": { type: "string" },
+  "max-comparisons": { type: "string" },
+  "max-analysis-ms": { type: "string" }
+} as const;
+
+type AnalysisValues = {
+  [
+    Key in keyof typeof analysisOptions
+  ]?: (typeof analysisOptions)[Key]["type"] extends "boolean"
+    ? boolean
+    : string;
+};
+function parseAnalysisSettings(
+  values: AnalysisValues,
+  defaultSeed: string
+): ComparisonSettings {
+  if (values.preflight && values["review-out"] !== undefined)
+    throw new UsageError(
+      "Preflight emits aggregate counts and cannot write a review packet"
+    );
+  const partition = values.partition ?? defaultComparisonSettings.partition;
+  if (
+    partition !== "held-out" &&
+    partition !== "development" &&
+    partition !== "full-exploratory"
+  )
+    throw new UsageError(
+      "Review partition must be development, held-out or full-exploratory"
+    );
+  if (partition === "full-exploratory" && values["split-seed"] !== undefined)
+    throw new UsageError(
+      "Full-history exploratory review does not use a split seed"
+    );
+  const splitSeed = values["split-seed"] ?? defaultSeed;
+  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(splitSeed))
+    throw new UsageError("Use a short alphanumeric split label");
+  return {
+    partition,
+    splitSeed,
+    promptCosine: threshold(
+      values["prompt-cosine"],
+      defaultComparisonSettings.promptCosine
+    ),
+    leafCosine: threshold(
+      values["leaf-cosine"],
+      defaultComparisonSettings.leafCosine
+    ),
+    maxComparisons: positiveInteger(
+      values["max-comparisons"],
+      defaultComparisonSettings.maxComparisons,
+      5_000_000
+    ),
+    maxAnalysisMs: positiveInteger(
+      values["max-analysis-ms"],
+      defaultComparisonSettings.maxAnalysisMs,
+      180_000
+    )
+  };
+}
 
 export async function runRecommendationSnapshotCli(
   args: string[],
@@ -197,34 +304,49 @@ export async function runRecommendationSnapshotCli(
     return;
   }
   if (mode === "synthetic") {
-    const { values } = parseArgs({ args: options, options: reviewOption });
+    const { values } = parseArgs({ args: options, options: analysisOptions });
+    const comparison = parseAnalysisSettings(values, "fixture-holdout-117");
     const { snapshot, scope } = recommendationStorageFixture();
     const { sample, exclusions } = adaptStorageSnapshot(
       snapshot,
       scope,
       fixtureStorageContract
     );
-    const { report, packet } = phase0bComparison(
-      sample,
-      {
-        ...defaultComparisonSettings,
-        splitSeed: "fixture-holdout-117"
-      },
-      "synthetic",
-      Boolean(values["review-out"])
-    );
-    if (values["review-out"]) await writeReview(values["review-out"], packet);
-    write(
-      JSON.stringify(
-        {
-          ...report,
-          storageSnapshot: { exclusions },
-          challenge: recommendationChallenge()
-        },
-        null,
-        2
-      ) + "\n"
-    );
+    if (values.preflight) {
+      write(
+        JSON.stringify(
+          {
+            ...preflightComparison(sample, comparison, "synthetic"),
+            storageSnapshot: {
+              limits: storageLimits(undefined),
+              usage: storageUsage(snapshot),
+              exclusions
+            }
+          },
+          null,
+          2
+        ) + "\n"
+      );
+    } else {
+      const { report, packet } = phase0cComparison(
+        sample,
+        comparison,
+        "synthetic",
+        Boolean(values["review-out"])
+      );
+      if (values["review-out"]) await writeReview(values["review-out"], packet);
+      write(
+        JSON.stringify(
+          {
+            ...report,
+            storageSnapshot: { exclusions },
+            challenge: recommendationChallenge()
+          },
+          null,
+          2
+        ) + "\n"
+      );
+    }
     return;
   }
   if (mode !== "personal-memory")
@@ -233,16 +355,12 @@ export async function runRecommendationSnapshotCli(
   const { values } = parseArgs({
     args: options,
     options: {
-      ...reviewOption,
+      ...analysisOptions,
       "authorize-personal-snapshot": { type: "boolean" },
       "user-id": { type: "string" },
       "project-id": { type: "string", multiple: true },
       "window-days": { type: "string" },
       until: { type: "string" },
-      partition: { type: "string" },
-      "split-seed": { type: "string" },
-      "prompt-cosine": { type: "string" },
-      "leaf-cosine": { type: "string" },
       "max-sessions": { type: "string" }
     }
   });
@@ -269,25 +387,10 @@ export async function runRecommendationSnapshotCli(
     projectIds,
     ...dateWindow(positiveInteger(values["window-days"], 90, 365), values.until)
   };
-  const partition = values.partition ?? defaultComparisonSettings.partition;
-  if (partition !== "held-out" && partition !== "development")
-    throw new UsageError("Review partition must be development or held-out");
-  const splitSeed = values["split-seed"] ?? defaultComparisonSettings.splitSeed;
-  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(splitSeed))
-    throw new UsageError("Use a short alphanumeric split label");
-  const comparison = {
-    ...defaultComparisonSettings,
-    partition,
-    splitSeed,
-    promptCosine: threshold(
-      values["prompt-cosine"],
-      defaultComparisonSettings.promptCosine
-    ),
-    leafCosine: threshold(
-      values["leaf-cosine"],
-      defaultComparisonSettings.leafCosine
-    )
-  } as const;
+  const comparison = parseAnalysisSettings(
+    values,
+    defaultComparisonSettings.splitSeed
+  );
   const token = env.KOED_RECOMMENDATIONS_API_TOKEN;
   const pepper = env.KOED_RECOMMENDATIONS_API_TOKEN_PEPPER;
   if (!token || !/^cmt_[A-Za-z0-9_-]{43}$/.test(token) || pepper === undefined)
@@ -311,15 +414,7 @@ export async function runRecommendationSnapshotCli(
     pooling: embeddingModel.pooling,
     normalization: embeddingModel.normalization
   };
-  const limits: RecommendationSnapshotLimits = {
-    sessions: positiveInteger(values["max-sessions"], 500, 1_000),
-    events: 12_000,
-    nodes: 2_000,
-    links: 28_000,
-    vectors: 9_000,
-    statementTimeoutMs: 10_000,
-    readTimeoutMs: 90_000
-  };
+  const limits = storageLimits(values["max-sessions"]);
   const provider = createEnvelopeEncryptionProviderFromEnvironment({
     environment: {
       API_DATA_ENCRYPTION_KEY: env.KOED_RECOMMENDATIONS_DATA_ENCRYPTION_KEY
@@ -358,36 +453,46 @@ export async function runRecommendationSnapshotCli(
     scope,
     contract
   );
-  const { report, packet } = phase0bComparison(
+  const { artifactHash: _artifactHash, ...publicContract } = contract;
+  const storageSnapshot = {
+    limits,
+    read,
+    exclusions,
+    usage: storageUsage(rawSnapshot),
+    selectedProjects: projectIds.length,
+    embeddingContract: {
+      ...publicContract,
+      artifact:
+        artifactHash === embeddingModel.defaultArtifactSha256
+          ? "catalog_default"
+          : "explicit_override"
+    }
+  };
+  if (values.preflight) {
+    write(
+      JSON.stringify(
+        {
+          ...preflightComparison(
+            sample,
+            comparison,
+            "authorized_personal_memory"
+          ),
+          storageSnapshot
+        },
+        null,
+        2
+      ) + "\n"
+    );
+    return;
+  }
+  const { report, packet } = phase0cComparison(
     sample,
     comparison,
     "authorized_personal_memory",
     Boolean(values["review-out"])
   );
   if (values["review-out"]) await writeReview(values["review-out"], packet);
-  const { artifactHash: _artifactHash, ...publicContract } = contract;
-  write(
-    JSON.stringify(
-      {
-        ...report,
-        storageSnapshot: {
-          limits,
-          read,
-          exclusions,
-          selectedProjects: projectIds.length,
-          embeddingContract: {
-            ...publicContract,
-            artifact:
-              artifactHash === embeddingModel.defaultArtifactSha256
-                ? "catalog_default"
-                : "explicit_override"
-          }
-        }
-      },
-      null,
-      2
-    ) + "\n"
-  );
+  write(JSON.stringify({ ...report, storageSnapshot }, null, 2) + "\n");
 }
 
 if (
@@ -399,6 +504,7 @@ if (
   ).catch((error: unknown) => {
     const safeMessage =
       error instanceof UsageError ||
+      error instanceof AnalysisLimitError ||
       error instanceof RecommendationSnapshotError
         ? error.message
         : "Recommendation evaluation failed. Check the command, approved scope, local configuration, and resource limits.";

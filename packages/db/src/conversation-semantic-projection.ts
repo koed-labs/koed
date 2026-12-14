@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chunkTextForModel, estimateTokens } from "@koed-labs/core";
 import type { MemoryActor } from "@koed-labs/core";
 import type { Visibility } from "./types.js";
@@ -6,6 +7,49 @@ import { isRecord } from "./value-helpers.js";
 export type ConversationSemanticUnitType = "user_turn" | "agent_turn";
 export const CURRENT_CONVERSATION_PROJECTION_VERSION =
   "conversation-projection-v3";
+
+export function conversationSemanticProjectionSourceHash(input: {
+  projectionVersion: string;
+  rebuiltFromMemoryEventId?: string;
+  unitType: ConversationSemanticUnitType;
+  sourceHashes: readonly string[];
+  content: string;
+  embeddingContent: string;
+  lcmContent: string;
+  includeInEmbedding: boolean;
+  includeInLcm: boolean;
+  chunkIndex: number;
+}) {
+  const {
+    projectionVersion,
+    rebuiltFromMemoryEventId,
+    unitType,
+    sourceHashes,
+    content,
+    embeddingContent,
+    lcmContent,
+    includeInEmbedding,
+    includeInLcm,
+    chunkIndex
+  } = input;
+  const contentHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        projectionVersion,
+        rebuiltFromMemoryEventId,
+        unitType,
+        sourceHashes,
+        content,
+        embeddingContent,
+        lcmContent,
+        includeInEmbedding,
+        includeInLcm,
+        chunkIndex
+      })
+    )
+    .digest("hex");
+  return `projection:${rebuiltFromMemoryEventId === undefined ? "" : "rebuild:"}${unitType}:${contentHash}`;
+}
 
 export type ConversationSemanticProjectionRow = {
   id: string;
