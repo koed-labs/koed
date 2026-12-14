@@ -339,7 +339,11 @@ it("keeps Home to one cleaned summary line until the full summary is requested",
         (b) => b.textContent === label || b.getAttribute("aria-label") === label
       )!;
     expect(bridge.refresh).not.toHaveBeenCalled();
-    await act(async () => button("Generate summary").click());
+    const generate = button("Generate summary");
+    expect(generate.title).toBe("Generate summary");
+    expect(generate.textContent).toBe("");
+    expect(generate.querySelector("svg")).not.toBeNull();
+    await act(async () => generate.click());
     expect(container.textContent).toContain("First finding.");
     expect(container.textContent).not.toMatch(
       /More detail|Up to date|Memory Question/

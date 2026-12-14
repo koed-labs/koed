@@ -265,13 +265,8 @@ export function ConversationSummaryCard({
       aria-label="Summary"
       aria-busy={pending || undefined}
     >
-      {summary && canRefresh && refreshButton}
+      {(!summary || canRefresh) && refreshButton}
       <span>{notice ?? lead ?? freshness}</span>
-      {!summary && canRefresh && (
-        <button type="button" onClick={() => void refresh()}>
-          Generate summary
-        </button>
-      )}
       {summary || quickRead.questions ? (
         <Popover.Root>
           <Popover.Trigger aria-label="Full summary">
