@@ -18,6 +18,7 @@ import type { ThemeStore } from "../state/theme.js";
 import { useDesktopStatus } from "../state/use-status.js";
 import { KoedLogo } from "../KoedLogo.js";
 import {
+  availableUpdateVersion,
   DesktopUpdateDot,
   DesktopUpdatePanel
 } from "../update/DesktopUpdate.js";
@@ -98,6 +99,7 @@ export function V1Settings({
     teamCollaborationEnabled
   );
   const { tab, page, setTab } = navigation;
+  const updateVersion = availableUpdateVersion(update);
   const presentation = usePresentationPreferences(presentationPreferences);
   const [serviceBusy, setServiceBusy] = useState<ServiceAction | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
@@ -291,6 +293,11 @@ export function V1Settings({
                 id={"v1-settings-tab-" + id}
                 aria-controls="v1-settings-panel"
                 aria-selected={tab === id}
+                aria-description={
+                  id === "about" && updateVersion
+                    ? `Koed ${updateVersion} update available`
+                    : undefined
+                }
                 tabIndex={tab === id ? 0 : -1}
                 onClick={() => setTab(id)}
               >

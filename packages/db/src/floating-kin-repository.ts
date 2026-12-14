@@ -79,7 +79,13 @@ const floatingKinRecentItemSql = `
   and ci.observed_at > now() - interval '30 minutes'
   and coalesce(s.metadata->>'threadKind', s.metadata->>'thread_kind',
     s.metadata->>'threadSource', s.metadata->>'thread_source', '') <> 'subagent'
-  and ${conversationMessageSql}
+  and (
+    ${conversationMessageSql}
+    or (ci.source_kind='codex' and ci.source_record_type='event_msg'
+      and ci.source_event_type='item_completed'
+      and ci.metadata->>'canonicalConversationItemKind'='message'
+      and ci.metadata->>'canonicalConversationItemActor' in ('user','agent','assistant'))
+  )
   and not (coalesce(ci.metadata->'encryptedConversationItemColumns', '[]'::jsonb) ? 'metadata')
   and ci.metadata->>'encryptedSourceColumn' is distinct from 'metadata'
 `;
