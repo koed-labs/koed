@@ -7686,6 +7686,8 @@ export const createKoedServerManager = ({
       // Also refuse another Koed home using this install, before asking ours to stop.
       accelerationSession?.child.kill("SIGTERM");
       accelerationSession = null;
+      // The broker uses the app executable but belongs to Desktop, not the supervisor.
+      await collaborationTransport.stop();
       await verifyBeforeRuntimeStop(before);
 
       stopGeneration++;

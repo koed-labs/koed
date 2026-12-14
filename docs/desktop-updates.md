@@ -19,7 +19,12 @@ The update replaces the app, not your Koed home, settings, or Personal Memory.
 
 If the download fails, retry it or use the manual installer in Settings → About → Updates.
 If Koed cannot verify ownership or confirm a clean shutdown, it postpones the
-restart. Follow the message before you retry. If macOS accepts the update but
+restart. Before checking for other processes using the app, Desktop shuts down
+its own collaboration broker. If another process blocks the update, local
+services keep running and Desktop can restart the broker on the next
+collaboration request. Follow the message before you retry.
+
+If macOS accepts the update but
 cannot reopen Koed, quit Koed and open it again from Applications. Do not start
 services with the bundled CLI until the update finishes. If the old version
 keeps reopening after an interruption, follow the recovery procedure below.

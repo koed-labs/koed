@@ -19,7 +19,15 @@ vi.mock("@koed-labs/server", async (importOriginal) => ({
 }));
 
 import { createDesktopRuntimeUpdateGate } from "../../../../packages/koed-server/src/desktop-runtime-update.js";
-import { resolveKoedServerPaths } from "@koed-labs/server";
+import {
+  DESKTOP_COLLABORATION_BROKER_PROTOCOL_VERSION,
+  type DesktopCollaborationBrokerParentMessage,
+  resolveKoedServerPaths
+} from "@koed-labs/server";
+import {
+  COLLABORATION_CONTRACT_VERSION,
+  collaborationSafeErrorMessages
+} from "@koed-labs/shared";
 import { createKoedServerManager } from "./manager.js";
 import { requireExclusiveMacExecutable } from "./update-preparation.js";
 
@@ -65,7 +73,51 @@ beforeEach(() => {
   observed.current = { ...stopped };
 });
 
-// Each spawned child is a private management or supervisor session.
+const fakeBroker = (sessionToken: string, onExit: () => void) => {
+  const headers = {
+    protocolVersion: DESKTOP_COLLABORATION_BROKER_PROTOCOL_VERSION,
+    contractVersion: COLLABORATION_CONTRACT_VERSION,
+    sessionToken
+  };
+  const child = Object.assign(new EventEmitter(), {
+    send(message: DesktopCollaborationBrokerParentMessage) {
+      if (message.type === "shutdown") {
+        setImmediate(() => {
+          onExit();
+          child.emit("exit", 0, null);
+        });
+      } else if (message.type === "command") {
+        const { contractVersion, requestId, command } = message.command;
+        queueMicrotask(() =>
+          child.emit("message", {
+            ...headers,
+            type: "command_result",
+            envelopeId: message.envelopeId,
+            ownerId: message.ownerId,
+            result: {
+              contractVersion,
+              requestId,
+              command,
+              ok: false,
+              error: {
+                code: "offline",
+                userMessage: collaborationSafeErrorMessages.offline,
+                retryable: true,
+                retryAfterMs: null
+              }
+            }
+          })
+        );
+      }
+      return true;
+    }
+  });
+  queueMicrotask(() =>
+    child.emit("message", { ...headers, type: "ready", brokerPid: 4242 })
+  );
+  return child;
+};
+
 const harness = (
   home: string,
   lifecycleResult: () =>
@@ -98,8 +150,19 @@ const harness = (
       resolve(home, "install-reservations"),
       () => "11111111-1111-1111-1111-111111111111"
     );
+  const brokerExited = vi.fn();
   const spawn = vi.fn(
-    (_command: string, _args: string[], _options: unknown) => {
+    (
+      _command: string,
+      args: string[],
+      childOptions: { env: NodeJS.ProcessEnv; detached?: boolean }
+    ) => {
+      if (args.includes("collaboration-broker")) {
+        return fakeBroker(
+          childOptions.env.KOED_DESKTOP_COLLABORATION_BROKER_SESSION_TOKEN!,
+          brokerExited
+        );
+      }
       const child = Object.assign(new EventEmitter(), {
         killed: false,
         connected: true,
@@ -231,6 +294,21 @@ const harness = (
     },
     spawn,
     spawned,
+    brokerExited,
+    loadCollaboration: () =>
+      manager.handlers.collaboration!(
+        {
+          contractVersion: COLLABORATION_CONTRACT_VERSION,
+          requestId: "768ae5ae-fcbe-4e17-9d83-14a97d5f92a6",
+          command: "collaboration.load",
+          input: {}
+        },
+        {
+          ownerId: "renderer-1",
+          signal: new AbortController().signal,
+          emitCollaborationEvent: () => {}
+        }
+      ),
     actions,
     starts,
     execFile,
@@ -268,9 +346,7 @@ describe("Desktop manager shared lifecycle", () => {
       mode: "daemon"
     });
     expect(
-      spawn.mock.calls.filter(
-        ([, , options]) => (options as { detached: boolean }).detached
-      )
+      spawn.mock.calls.filter(([, , options]) => options.detached)
     ).toHaveLength(1);
     expect(observed.current.pid).not.toBe(started.startedPid);
     await expect(manager.shutdown()).resolves.toMatchObject({
@@ -292,11 +368,9 @@ describe("Desktop manager shared lifecycle", () => {
     await expect(manager.enableDaemon()).rejects.toThrow(
       /separately|another|not managed/i
     );
-    expect(
-      spawn.mock.calls.every(
-        ([, , options]) => !(options as { detached: boolean }).detached
-      )
-    ).toBe(true);
+    expect(spawn.mock.calls.every(([, , options]) => !options.detached)).toBe(
+      true
+    );
     expect(execFile).not.toHaveBeenCalled();
   });
 
@@ -652,16 +726,13 @@ describe("Desktop manager shared lifecycle", () => {
       const paths = resolveKoedServerPaths({ KOED_HOME: home });
       const owner = { resourcesPath, productVersion: sourceVersion };
       const checkExecutable = vi.fn(async (_supervisorPid?: number) => {});
-      const { manager, updateGate, execFile } = harness(
-        home,
-        () => lifecycleReply(observed.current, true),
-        {
+      const { manager, updateGate, execFile, brokerExited, loadCollaboration } =
+        harness(home, () => lifecycleReply(observed.current, true), {
           verifyExclusiveUpdateExecutable: checkExecutable,
           supervisorStopped: () => {
             observed.current = { ...stopped };
           }
-        }
-      );
+        });
       const realRequestStop = updateGate.requestStop;
       const requestStop = vi
         .spyOn(updateGate, "requestStop")
@@ -689,7 +760,9 @@ describe("Desktop manager shared lifecycle", () => {
           desktopDaemon: true
         };
       }
+      await loadCollaboration();
       await manager.prepareForUpdate(targetVersion);
+      expect(brokerExited).toHaveBeenCalledBefore(checkExecutable);
       await manager.verifyUpdatePreparation();
       manager.armUpdatePreparation();
       manager.confirmUpdateHandoff("update.Abc1234");
@@ -734,9 +807,7 @@ describe("Desktop manager shared lifecycle", () => {
           expect.objectContaining({ updateId: expect.any(String) })
         ]);
         expect(
-          target.spawn.mock.calls.some(
-            ([, , options]) => (options as { detached: boolean }).detached
-          )
+          target.spawn.mock.calls.some(([, , options]) => options.detached)
         ).toBe(mode === "daemon");
         const pid = observed.current.pid;
         await expect(target.manager.shutdown()).resolves.toMatchObject({
@@ -876,10 +947,8 @@ describe("Desktop manager shared lifecycle", () => {
       processIdentity: "old-daemon",
       desktopDaemon: true
     };
-    const { manager, updateGate } = harness(
-      home,
-      () => lifecycleReply(observed.current, true),
-      {
+    const { manager, updateGate, spawn, brokerExited, loadCollaboration } =
+      harness(home, () => lifecycleReply(observed.current, true), {
         verifyExclusiveUpdateExecutable: (supervisorPid) =>
           requireExclusiveMacExecutable(
             "/Koed",
@@ -891,13 +960,20 @@ describe("Desktop manager shared lifecycle", () => {
             }),
             supervisorPid
           )
-      }
-    );
+      });
     const stop = vi.spyOn(updateGate, "requestStop");
+    await loadCollaboration();
     await expect(manager.prepareForUpdate(targetVersion)).rejects.toThrow(
       /other Koed homes/
     );
     expect(stop).not.toHaveBeenCalled();
+    expect(brokerExited).toHaveBeenCalledTimes(1);
+    await loadCollaboration();
+    expect(
+      spawn.mock.calls.filter(([, args]) =>
+        args.includes("collaboration-broker")
+      )
+    ).toHaveLength(2);
     expect(observed.current).toMatchObject({
       pid: 880001,
       desktopDaemon: true
