@@ -113,6 +113,19 @@ describe("Desktop update reservation", () => {
     expect(gate.claim(paths, undefined, undefined, () => true)).toBe(true);
   });
 
+  it("blocks a matching marker with a different home spelling", () => {
+    const { gate, paths, source } = fixture();
+    gate.reserve(paths, source, "1.8.0", "daemon", signingTeam);
+    const alias = { ...paths, koedHome: `${paths.koedHome}/` };
+    expect(() => gate.claim(alias, undefined, undefined, () => true)).toThrow(
+      /reserving local services/
+    );
+    const other = { ...source, resourcesPath: "/other/Resources" };
+    expect(() =>
+      gate.reserve(alias, other, "1.8.0", "desktop", signingTeam)
+    ).toThrow(/reserving local services/);
+  });
+
   it("recovers a dangling home pointer without authorizing another install or home", () => {
     const { gate, paths, other, source, target } = fixture();
     const update = gate.reserve(

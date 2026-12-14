@@ -196,12 +196,8 @@ export function createDesktopRuntimeUpdateGate(
     const reservation = read(path);
     // A crash before creating or after removing the authoritative record
     // leaves only a routing pointer. It cannot reserve anything by itself.
-    if (
-      !reservation ||
-      reservation.home !== paths.koedHome ||
-      reservation.id !== marker.id
-    )
-      return undefined;
+    if (!reservation || reservation.id !== marker.id) return undefined;
+    if (reservation.home !== paths.koedHome) throw blocked();
     return { path, reservation };
   };
   const match = (paths: KoedServerPaths, path: string) => {
