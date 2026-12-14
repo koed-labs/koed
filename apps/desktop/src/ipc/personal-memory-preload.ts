@@ -62,7 +62,8 @@ const requireSuccess = <Result extends PersonalDesktopResult>(
   if (!result.ok)
     throw Object.assign(new Error(result.error.message), {
       code: result.error.code,
-      retryable: result.error.retryable
+      retryable: result.error.retryable,
+      retryAfterMs: result.error.retryAfterMs
     });
   return result as Extract<Result, { ok: true }>;
 };
@@ -101,16 +102,18 @@ export const createPersonalMemoryPreloadApi = (
       return result.data;
     },
     liveRecall: async (expectedScopeKey: string, taskId?: string) => {
-      const result = requireSuccess(
-        await invokePersonalMemory(invoke, {
-          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
-          operation: "personal.recall.live",
-          input: {
-            expectedScopeKey,
-            ...(taskId === undefined ? {} : { taskId })
-          }
-        })
-      );
+      const response = await invokePersonalMemory(invoke, {
+        contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+        operation: "personal.recall.live",
+        input: {
+          expectedScopeKey,
+          ...(taskId === undefined ? {} : { taskId })
+        }
+      });
+      // Carry Retry-After as data across the context bridge.
+      if (!response.ok && response.error.retryAfterMs !== undefined)
+        return { retryAfterMs: response.error.retryAfterMs };
+      const result = requireSuccess(response);
       if (result.operation !== "personal.recall.live")
         throw new Error("Invalid live recall result.");
       return result.data;

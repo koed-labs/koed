@@ -51,6 +51,12 @@
     padding-inline: 11px;
     font-weight: 480;
   }
+  #v1-settings-tab-about > .desktop-update-dot {
+    position: static;
+    flex: none;
+    margin-inline-start: auto;
+    box-shadow: none;
+  }
   .section-link svg {
     color: var(--v1-muted);
   }

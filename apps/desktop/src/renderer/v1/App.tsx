@@ -507,8 +507,11 @@ export function V1App({
         item.lifecycle === "waiting" ||
         item.lifecycle === "failed"
     );
-    if (active) void loadInventory({ silent: true });
-  }, [loadInventory, onboardingFinished, status, statusRevision]);
+    // A newer read supersedes the current one. Polling faster than a full
+    // inventory can load would leave the sidebar on its preview indefinitely.
+    if (active && !store?.current().reading)
+      void loadInventory({ silent: true });
+  }, [loadInventory, onboardingFinished, status, statusRevision, store]);
   const claudeHistoryCompletedAt =
     status?.historicalIngestion?.claude?.lifecycle === "completed"
       ? status.historicalIngestion.claude.lastProgressAt
@@ -949,7 +952,6 @@ export function V1App({
           }
         : null
     );
-    return () => publish(null);
   }, [inventoryScope, visibleProjects]);
   const hasCapturedConversation =
     verifiedPhase === "full" && hasCapturedSidebarConversation(sidebarProjects);

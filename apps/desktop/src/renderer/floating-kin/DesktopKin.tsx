@@ -176,13 +176,26 @@ export function useDesktopKin(
       });
   }, [bridge, openAiModels, acknowledgeAfterNavigation]);
   const openRecall = navigation?.openRecall;
+  const [pendingRecall, setPendingRecall] = useState<{
+    taskId: string;
+    scope: string;
+    acknowledge: () => void;
+  } | null>(null);
   useLayoutEffect(() => {
     if (openRecall)
       return bridge?.onOpenRecall?.((taskId, scope, acknowledge) => {
-        openRecall(taskId, scope);
-        acknowledgeAfterNavigation(acknowledge);
+        setPendingRecall({ taskId, scope, acknowledge });
       });
-  }, [bridge, openRecall, acknowledgeAfterNavigation]);
+  }, [bridge, openRecall]);
+  useLayoutEffect(() => {
+    if (!pendingRecall || !openRecall || !scopeKey) return;
+    const { taskId, scope, acknowledge } = pendingRecall;
+    setPendingRecall(null);
+    if (scope === scopeKey) {
+      openRecall(taskId, scope);
+      acknowledgeAfterNavigation(acknowledge);
+    } else acknowledge();
+  }, [pendingRecall, openRecall, scopeKey, acknowledgeAfterNavigation]);
   const openSummarySettings = navigation?.openSummarySettings;
   useLayoutEffect(() => {
     if (openSummarySettings)

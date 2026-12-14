@@ -22,7 +22,7 @@ export const registerRecallActivityRoutes = (
 ) => {
   app.get(
     "/v1/memory/recall-activity/live",
-    { preHandler: context.rateLimit.memoryRead },
+    { preHandler: context.rateLimit.liveRecall },
     async (request, reply) => {
       const user = await context.auth.authenticateApiToken(request);
       if (context.auth.authenticatedCredentialKind(request) !== "api_token")

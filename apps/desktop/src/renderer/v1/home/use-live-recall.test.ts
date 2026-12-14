@@ -8,7 +8,7 @@ const task = (suffix: string, projectIds = ["one"]) => ({
   outcome: null
 });
 
-it("skips Reading and keeps the same choice across Projects, reads and reopening Home", () => {
+it("uses all four gestures and keeps the same choice across Projects, reads and reopening Home", () => {
   const kinds = kinReactions.map((_, i) => {
     const active = task("0" + i, ["one", "two"]);
     const play = createRecallPlayer();
@@ -21,13 +21,14 @@ it("skips Reading and keeps the same choice across Projects, reads and reopening
     expect(ending.get("one")).toEqual({
       ...first.get("one"),
       outcome: "success",
-      fromMs: kinReactionTiming.outcomeMs
+      fromMs: kinReactionTiming.outcomeMs,
+      startedAt: expect.any(Number)
     });
     expect(play([finished])).toBe(ending);
     return first.get("one")!.kind;
   });
   expect(new Set(kinds)).toEqual(
-    new Set(["thinking", "puzzled", "concentrating"])
+    new Set(["thinking", "puzzled", "reading", "concentrating"])
   );
 });
 
@@ -39,8 +40,9 @@ it("ignores old results, plays fast recalls once and clears cancelled or expired
   const first = play([fast, old]);
   expect(first.get("one")).toEqual({
     key: fast.id,
-    kind: "concentrating",
-    outcome: "failure"
+    kind: "reading",
+    outcome: "failure",
+    startedAt: expect.any(Number)
   });
   expect(play([fast, old])).toBe(first);
   expect(play([task("03")]).get("one")?.outcome).toBeNull();

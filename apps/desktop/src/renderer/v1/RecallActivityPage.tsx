@@ -69,6 +69,7 @@ export function RecallActivityPage({
   const { page, overview, loading, error, overviewError, accessLost, refresh } =
     useRecallActivity(api, { ...filters, cursor: cursors.at(-1) }, timezone);
   useEffect(() => {
+    if (accessLost && liveTask) onCloseLiveTask?.();
     if (
       accessLost ||
       (!loading &&
@@ -77,7 +78,7 @@ export function RecallActivityPage({
         !page.questions.some((row) => row.id === selectedId))
     )
       setSelectedId(null);
-  }, [accessLost, loading, page, selectedId]);
+  }, [accessLost, liveTask, loading, onCloseLiveTask, page, selectedId]);
   const apply = (next: RecallActivityListInput) => {
     setSelectedId(null);
     setCursors([]);
@@ -339,7 +340,7 @@ export function RecallActivityPage({
         open={coverageOpen}
         onOpenChange={setCoverageOpen}
       />
-      {liveTask && api && onCloseLiveTask && (
+      {!accessLost && liveTask && api && onCloseLiveTask && (
         <RecallActivityDetail
           key={liveTask.id}
           api={api}
@@ -354,7 +355,7 @@ export function RecallActivityPage({
           }}
         />
       )}
-      {!liveTask && selectedId && api && (
+      {!accessLost && !liveTask && selectedId && api && (
         <RecallActivityDetail
           api={api}
           projects={projects}

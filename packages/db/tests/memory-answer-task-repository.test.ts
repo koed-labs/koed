@@ -2,10 +2,20 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   repositoryScopeId,
   recallQuestionMetadataSchema,
+  personalSelectionLegacyScope,
+  type PersonalRecallTarget,
   type RepositoryIdentity,
   createLocalTestKeyEnvelopeEncryptionProvider
 } from "@koed-labs/shared";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from "vitest";
 import type pg from "pg";
 import { createDbPool } from "../src/connection.js";
 import { createMemoryAnswerTaskRepository } from "../src/memory-answer-task-repository.js";
@@ -73,6 +83,81 @@ describeDb("durable Memory Answer task repository", () => {
     };
     expect(await repository.liveRecall(actor)).toEqual(expected);
     expect(await repository.liveRecall(actor)).toEqual(expected);
+
+    const decrypt = vi.spyOn(encryptionProvider, "decrypt");
+    try {
+      decrypt.mockRejectedValueOnce(new Error("temporary decryption failure"));
+      await expect(
+        repository.liveRecall(actor, accepted.id)
+      ).rejects.toMatchObject({
+        statusCode: 503
+      });
+      expect(
+        (await repository.liveRecall(actor, accepted.id)).tasks[0]?.summary
+      ).toMatchObject({ status: "queued" });
+    } finally {
+      decrypt.mockRestore();
+    }
+  });
+
+  it("finds an eligible live task beyond a page of newer Folder recalls", async () => {
+    const { actor, repository } = await createActor("live-busy");
+    const tasks = createMemoryAnswerTaskRepository(pool, {
+      envelopeEncryptionProvider: encryptionProvider
+    });
+    const accept = (target: PersonalRecallTarget) => {
+      const selection = {
+        version: 1 as const,
+        ownerUserId: actor.userId,
+        callerRepositoryContext: null,
+        target
+      };
+      const scope = personalSelectionLegacyScope(selection);
+      return tasks.acceptMemoryAnswerTask(actor, {
+        origin: "mcp",
+        maxQueued: 120,
+        request: {
+          requestVersion: 1,
+          input: {
+            query: "Synthetic recall",
+            search_domain: scope.searchDomain,
+            project_id: scope.projectId,
+            repository_context: scope.repositoryContext
+          },
+          selection
+        }
+      });
+    };
+    const global = await accept({ kind: "global" });
+    await pool.query(
+      "update memory_answer_tasks set created_at = created_at - interval '1 minute' where id = $1",
+      [global.id]
+    );
+    const folder = {
+      ownerUserId: actor.userId,
+      folderId: "folder",
+      originatingDeploymentId: "deployment",
+      originatingDeviceId: "device",
+      originatingProfileId: "profile",
+      directoryIncarnationId: "incarnation"
+    };
+    const acceptedFolder = await accept({ kind: "folder", folder });
+    expect(
+      (await repository.liveRecall(actor, acceptedFolder.id)).tasks
+    ).toEqual([]);
+    for (let i = 0; i < 100; i++) await accept({ kind: "folder", folder });
+
+    const query = vi.spyOn(pool, "query");
+    try {
+      const expected = [{ id: global.id, projectIds: null, outcome: null }];
+      expect((await repository.liveRecall(actor)).tasks).toEqual(expected);
+      expect(query).toHaveBeenCalledTimes(4);
+      query.mockClear();
+      expect((await repository.liveRecall(actor)).tasks).toEqual(expected);
+      expect(query).toHaveBeenCalledTimes(2);
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it.each(["found", "not_found", "failed"] as const)(
@@ -108,7 +193,7 @@ describeDb("durable Memory Answer task repository", () => {
             query,
             search_domain: "project",
             project_id: projectId,
-            session_id: sessionId
+            ...(single && { session_id: sessionId })
           },
           caller: {
             cwd: "/private/project",
@@ -184,7 +269,6 @@ describeDb("durable Memory Answer task repository", () => {
               query,
               searchDomain: "project",
               projectId,
-              sessionId,
               status: "answered",
               answerMarkdown: "private",
               recallMetadata: { version: 1, memoryStatus: result }

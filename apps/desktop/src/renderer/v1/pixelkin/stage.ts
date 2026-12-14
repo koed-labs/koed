@@ -44,6 +44,8 @@ export type RecallCue = {
   outcome: KinReactionOutcome | null;
   key: number | string;
   fromMs?: number;
+  // Renderer time for a cue that keeps playing across remounts.
+  startedAt?: number;
 };
 
 export type RecallTransition = {
@@ -397,7 +399,8 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
       const vacant = !swap.other && elapsed < swap.durationMs / 2 === entering;
       scene.objects = vacant ? [] : frame.objects;
       if (frame.whirl) {
-        drawKinSpin(swap.layer, frame.whirl, pixels);
+        scene.whirl = frame.whirl;
+        drawKinSpin(swap.layer, frame.whirl, pixels, { ribbonsRendered: true });
         swap.layer.hidden = false;
       }
     }
@@ -428,6 +431,9 @@ function paint(actor: PixelkinActor, gl: CrowdGLRenderer, canMove: boolean) {
 const windowInactive = () =>
   typeof document.hasFocus === "function" && !document.hasFocus();
 
+const movesUnfocused = (actor: PixelkinActor) =>
+  actor.animateUnfocused || !!actor.reaction || !!actor.transition;
+
 function tick(now: number) {
   frame = 0;
   const inactive = windowInactive();
@@ -439,11 +445,7 @@ function tick(now: number) {
   previous = now;
   const visible = [...actors].filter((actor) => actor.visible);
   const canMove = (actor: PixelkinActor) =>
-    !actor.still &&
-    (!inactive ||
-      actor.animateUnfocused === true ||
-      !!actor.reaction ||
-      !!actor.transition);
+    !actor.still && (!inactive || movesUnfocused(actor));
   const moving = visible.filter(canMove);
   const turning = moving.some(({ spin }) => spin?.active);
   // Paint a still on wake, then redraw only actors allowed to move.
@@ -483,10 +485,7 @@ const onVisibility = () => {
 const onWindowBlur = () => {
   if (
     [...actors].some(
-      (actor) =>
-        actor.visible &&
-        (actor.animateUnfocused || actor.reaction) &&
-        !actor.still
+      (actor) => actor.visible && !actor.still && movesUnfocused(actor)
     )
   )
     return;

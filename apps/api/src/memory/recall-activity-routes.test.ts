@@ -156,7 +156,7 @@ const fixture = async (credential: "token" | "oauth" | "browser") => {
   registerRecallActivityRoutes(app, {
     requireRepository: () => repository,
     auth,
-    rateLimit: { memoryRead: async () => {} }
+    rateLimit: { memoryRead: async () => {}, liveRecall: async () => {} }
   } as unknown as ApiRouteContext);
   const headers =
     credential === "browser"

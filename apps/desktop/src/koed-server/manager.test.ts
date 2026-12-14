@@ -392,6 +392,20 @@ describe("Koed server desktop manager", () => {
         });
       expect(await live(id)).toMatchObject({ ok: true, data: data.live });
       expect(await live("another-owner")).toMatchObject({ ok: false });
+      expect(await manager.readLiveRecall()).toEqual({
+        scope: v1OwnerScope("http://localhost:4170", id),
+        data: data.live
+      });
+      fetcher.mockResolvedValueOnce(
+        new Response("{}", {
+          status: 429,
+          headers: { "retry-after": "17" }
+        })
+      );
+      expect(await live(id)).toMatchObject({
+        ok: false,
+        error: { retryable: true, retryAfterMs: 17_000 }
+      });
       // A stalled live read aborts before the renderer deadline. Only the
       // next poll should issue another request.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -147,6 +147,41 @@ describe("Home", () => {
     )!;
   const front = (name: string) => kin(name).hasAttribute("data-lead");
 
+  it("polls less often while idle and honors the server's retry interval", async () => {
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const idle = { ownerUserId: "owner", tasks: [] };
+    const read = vi
+      .fn<NonNullable<Parameters<typeof Home>[0]["recall"]>["read"]>()
+      .mockResolvedValue(idle)
+      .mockResolvedValueOnce(idle)
+      .mockResolvedValueOnce({ retryAfterMs: 20_000 });
+    await render({
+      entries: [entry("One", "")],
+      recall: { scope: "test", read }
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2999));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    hidden = true;
+    await act(async () =>
+      document.dispatchEvent(new Event("visibilitychange"))
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    hidden = false;
+    await act(async () =>
+      document.dispatchEvent(new Event("visibilitychange"))
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(9999));
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("opens the exact task for an animated Project or Chief of Staff", async () => {
     const active = {
       id: "672daf6d-6141-47f3-98fc-a3ae9db87502",
@@ -214,7 +249,7 @@ describe("Home", () => {
       actors.mock.calls.find(([a]) => kin(name).contains(a.canvas))![0];
     expect(read).toHaveBeenCalledWith("verified");
     const loop = actor("One").reaction;
-    expect(loop).toMatchObject({ kind: "concentrating", outcome: null });
+    expect(loop).toMatchObject({ kind: "reading", outcome: null });
     expect(actor("Two").reaction).toBeUndefined();
     await render({
       entries: [entry("One", "2026-11-02", 14), entry("Two", "2026-11-01")],
@@ -232,7 +267,7 @@ describe("Home", () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(actor("One").reaction).toMatchObject({
-      kind: "concentrating",
+      kind: "reading",
       outcome
     });
     await act(async () => {
@@ -286,7 +321,7 @@ describe("Home", () => {
         });
       await advance(900);
       expect(visitor?.reaction).toMatchObject({
-        kind: "concentrating",
+        kind: "reading",
         outcome: null
       });
       outcome = "failure";
@@ -347,34 +382,79 @@ describe("Home", () => {
     await act(async () => release(running));
     expect(container.querySelector(".v1-home-chief")).toBeNull();
     read.mockResolvedValue(running);
-    await advance(1_000);
+    await advance(3_000);
     expect(container.querySelector(".v1-home-chief")).not.toBeNull();
   });
 
-  it("keeps an active Project visible when borrowing a full spot and skips spins for reduced motion", async () => {
+  it("borrows the spot whose ending finished while the other Projects are still searching", async () => {
     reducedMotion = true;
     const entries = Array.from({ length: 7 }, (_, i) =>
       entry(String(i), "2026-11-02")
     );
+    let global = false;
+    let outcome: "success" | null = null;
     const read = async () => ({
       ownerUserId: "owner",
       tasks: [
-        {
-          id: "00000000-6141-47f3-98fc-a3ae9db87501",
-          projectIds: null,
-          outcome: null
-        },
+        ...(global
+          ? [
+              {
+                id: "00000000-6141-47f3-98fc-a3ae9db87501",
+                projectIds: null,
+                outcome: null
+              }
+            ]
+          : []),
         {
           id: "00000000-6141-47f3-98fc-a3ae9db87502",
           projectIds: entries.slice(0, 6).map((e) => e.id),
           outcome: null
+        },
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87503",
+          projectIds: ["6"],
+          outcome
         }
       ]
     });
     await render({ entries, recall: { scope: "verified", read } });
+    outcome = "success";
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    global = true;
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(kin("6").hidden).toBe(true);
     expect(kin("6").disabled).toBe(true);
     expect(container.querySelector(".v1-home-chief")).not.toBeNull();
+  });
+
+  it("does not replay a Project's retained result after it leaves and rejoins the stage", async () => {
+    const entries = [entry("One", ""), entry("Two", "")];
+    const onOpenRecall = vi.fn();
+    let outcome: "success" | null = null;
+    const read = async () => ({
+      ownerUserId: "owner",
+      tasks: [
+        {
+          id: "00000000-6141-47f3-98fc-a3ae9db87502",
+          projectIds: ["One"],
+          outcome
+        }
+      ]
+    });
+    const props = { onOpenRecall, recall: { scope: "verified", read } };
+    const activeButton = () =>
+      container.querySelector('button[aria-label="Open recall for One"]');
+    await render({ ...props, entries });
+    outcome = "success";
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(activeButton()).toBeTruthy();
+
+    await render({ ...props, entries: [entries[1]!] });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    await render({ ...props, entries });
+    expect(kin("One")).toBeTruthy();
+    expect(activeButton()).toBeNull();
   });
 
   it("uses the newly vacant spot if the borrowed Project disappears during a global search", async () => {
@@ -426,7 +506,7 @@ describe("Home", () => {
     expect(read).toHaveBeenCalledWith("current");
     await act(async () => {
       finish({ ownerUserId: "old", tasks: [] });
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3000);
     });
     expect(pending).toHaveBeenCalledTimes(1);
     hidden = true;

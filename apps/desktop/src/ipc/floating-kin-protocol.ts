@@ -114,7 +114,9 @@ export type DesktopKinBridge = KinSurfaceBridge & {
 };
 
 export type FloatingKinBridge = KinSurfaceBridge & {
-  liveRecall?: (revision: number) => Promise<FloatingRecall | null>;
+  liveRecall?: (
+    revision: number
+  ) => Promise<FloatingRecall | { retryAfterMs: number } | null>;
   completeExit: (revision: number) => void;
   openDesktop: (revision: number) => void;
   openRecall?: (revision: number, taskId: string) => void;

@@ -334,6 +334,10 @@ export interface KoedServerManager {
   history: DesktopHistoryBridge;
   handlers: Record<DesktopCommandName, DesktopCommandHandler>;
   personalMemory: PersonalMemoryDesktopHandler;
+  readLiveRecall: () => Promise<{
+    scope: string;
+    data: ReturnType<typeof liveRecallSchema.parse>;
+  }>;
   localAiClients: LocalAiClientDesktopHandler;
   hardwareAcceleration: {
     get: () => Promise<HardwareAccelerationState>;
@@ -5064,6 +5068,23 @@ export const createKoedServerManager = ({
     });
   };
 
+  const readLiveRecall = async (expectedScopeKey?: string, taskId?: string) => {
+    let origin = "";
+    const payload = await authenticatedPersonalMemoryRequest(
+      ({ apiOrigin }) => {
+        origin = apiOrigin;
+        const url = new URL("/v1/memory/recall-activity/live", apiOrigin);
+        if (taskId) url.searchParams.set("taskId", taskId);
+        return { url, init: { method: "GET" }, pollTimeoutMs: 8_000 };
+      },
+      512 * 1024,
+      expectedScopeKey,
+      "response-only"
+    );
+    const data = liveRecallSchema.parse(payload);
+    return { scope: v1OwnerScope(origin, data.ownerUserId), data };
+  };
+
   const dispatchPersonalMemory = (request: PersonalDesktopRequest) => {
     switch (request.operation) {
       case "personal.folders.local.list":
@@ -5129,19 +5150,10 @@ export const createKoedServerManager = ({
           8 * 1_024 * 1_024
         ).then((payload) => recallActivityDetailSchema.parse(payload));
       case "personal.recall.live":
-        // This read takes no owner-specific parameters. Check the returned
-        // owner on every attempt without a second identity request per poll.
-        return authenticatedPersonalMemoryRequest(
-          ({ apiOrigin }) => {
-            const url = new URL("/v1/memory/recall-activity/live", apiOrigin);
-            if (request.input.taskId)
-              url.searchParams.set("taskId", request.input.taskId);
-            return { url, init: { method: "GET" }, pollTimeoutMs: 8_000 };
-          },
-          512 * 1024,
+        return readLiveRecall(
           request.input.expectedScopeKey,
-          "response-only"
-        ).then((payload) => liveRecallSchema.parse(payload));
+          request.input.taskId
+        ).then(({ data }) => data);
       case "personal.recall.list":
         return listRecallActivity(request.input);
       case "personal.ask.threads.list":
@@ -5242,7 +5254,10 @@ export const createKoedServerManager = ({
                         request.operation === "personal.projects.manage"
                       ? "The Project changed. Reload it and try again."
                       : personalMemoryErrorMessage(boundaryError.code),
-          retryable: inventoryConflict || boundaryError.retryable
+          retryable: inventoryConflict || boundaryError.retryable,
+          ...(cause instanceof LocalApiRateLimitError && {
+            retryAfterMs: cause.retryAfterSeconds * 1000
+          })
         }
       });
     }
@@ -6999,6 +7014,7 @@ export const createKoedServerManager = ({
       set: setHardwareAcceleration
     },
     managedConversation,
+    readLiveRecall,
     v1StateIdentity: async () => {
       let origin = "";
       const identity = await authenticatedPersonalMemoryRequest(

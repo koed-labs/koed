@@ -307,7 +307,7 @@ describe("Kin stage rendering", () => {
         const first = sample(0);
         expect(first).toMatchObject({
           gaze: [0, 0],
-          expression: EXPRESSIONS.neutral,
+          expression: EXPRESSIONS.focused,
           blink: 1,
           hidden: true
         });
@@ -465,6 +465,59 @@ describe("Kin stage rendering", () => {
         remove();
       }
     });
+
+    it("renders the Reading book and the Spin ribbons in the WebGL scene", () => {
+      const { frames, actor, remove } = setup(true);
+      const now = vi.spyOn(performance, "now").mockReturnValue(900);
+      const layer = document.createElement("canvas");
+      try {
+        actor.reaction = { kind: "reading", outcome: null, started: 0, layer };
+        frames.at(-1)!(900);
+        const book = engine.render.mock.lastCall![0].objects[0].reactionBook;
+        expect(book).toMatchObject({ kind: "book" });
+        expect(book.amount).toBeGreaterThan(0);
+
+        delete actor.reaction;
+        actor.transition = {
+          direction: "enter",
+          started: 900,
+          durationMs: 900,
+          other: null,
+          layer
+        };
+        now.mockReturnValue(1350);
+        frames.at(-1)!(1350);
+        expect(engine.render.mock.lastCall![0].whirl?.bands).toHaveLength(4);
+
+        delete actor.transition;
+        now.mockReturnValue(1800);
+        frames.at(-1)!(1800);
+        expect(engine.render.mock.lastCall![0].whirl).toBeUndefined();
+      } finally {
+        remove();
+      }
+    });
+
+    it.each(["enter", "leave"] as const)(
+      "keeps the %s spin scheduled when Desktop blurs",
+      (direction) => {
+        const { actor, hasFocus, remove } = setup(true);
+        try {
+          actor.transition = {
+            direction,
+            started: performance.now(),
+            durationMs: 800,
+            other: null,
+            layer: document.createElement("canvas")
+          };
+          hasFocus.mockReturnValue(false);
+          window.dispatchEvent(new Event("blur"));
+          expect(cancelAnimationFrame).not.toHaveBeenCalled();
+        } finally {
+          remove();
+        }
+      }
+    );
 
     it("resumes when the window regains focus", () => {
       const { frames, hasFocus, remove } = setup(false);
