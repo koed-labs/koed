@@ -21,6 +21,7 @@ vi.mock("@koed-labs/server", async (importOriginal) => ({
 import { createDesktopRuntimeUpdateGate } from "../../../../packages/koed-server/src/desktop-runtime-update.js";
 import { resolveKoedServerPaths } from "@koed-labs/server";
 import { createKoedServerManager } from "./manager.js";
+import { requireExclusiveMacExecutable } from "./update-preparation.js";
 
 const resourcesPath = "/app/Contents/Resources";
 const sourceVersion = "1.8.0";
@@ -79,9 +80,7 @@ const harness = (
     deferSupervisorStop?: (exit: () => void) => void;
     stopExitCode?: number;
     statusReply?: (action: string) => Promise<Record<string, unknown>>;
-    verifyExclusiveUpdateExecutable?: (
-      allowed?: readonly number[]
-    ) => Promise<void>;
+    verifyExclusiveUpdateExecutable?: (supervisorPid?: number) => Promise<void>;
     daemonReady?: (pid: number) => void;
     runtimeReady?: (pid: number) => void;
     productVersion?: string;
@@ -508,7 +507,7 @@ describe("Desktop manager shared lifecycle", () => {
   });
 
   it("requires the privately owned supervisor to acknowledge its live pin, exit cleanly, and release lifecycle state", async () => {
-    const checkExecutable = vi.fn(async (_allowed?: readonly number[]) => {});
+    const checkExecutable = vi.fn(async (_supervisorPid?: number) => {});
     const { manager, spawned, execFile } = harness(
       verifiedHome(),
       () => lifecycleReply(observed.current, true),
@@ -525,7 +524,7 @@ describe("Desktop manager shared lifecycle", () => {
     await manager.handlers.start_daemon();
     observed.current = live(4001);
     await manager.prepareForUpdate(targetVersion);
-    expect(checkExecutable.mock.calls).toEqual([[[4001]], []]);
+    expect(checkExecutable.mock.calls).toEqual([[4001], []]);
     await manager.verifyUpdatePreparation();
     expect(checkExecutable).toHaveBeenCalledTimes(3);
     await expect(manager.handlers.start_daemon()).rejects.toThrow(
@@ -623,7 +622,7 @@ describe("Desktop manager shared lifecycle", () => {
       const home = verifiedHome();
       const paths = resolveKoedServerPaths({ KOED_HOME: home });
       const owner = { resourcesPath, productVersion: sourceVersion };
-      const checkExecutable = vi.fn(async (_allowed?: readonly number[]) => {});
+      const checkExecutable = vi.fn(async (_supervisorPid?: number) => {});
       const { manager, updateGate, execFile } = harness(
         home,
         () => lifecycleReply(observed.current, true),
@@ -667,7 +666,7 @@ describe("Desktop manager shared lifecycle", () => {
       manager.confirmUpdateHandoff("update.Abc1234");
       expect(requestStop).toHaveBeenCalledTimes(mode === "stopped" ? 0 : 1);
       if (mode === "daemon")
-        expect(checkExecutable).toHaveBeenNthCalledWith(1, [880001]);
+        expect(checkExecutable.mock.calls).toEqual([[880001], [], []]);
       expect(execFile).not.toHaveBeenCalled();
       expect(() => updateGate.claim(paths, owner, undefined, () => {})).toThrow(
         /update/i
@@ -765,6 +764,28 @@ describe("Desktop manager shared lifecycle", () => {
     }
   );
 
+  it("refuses to stop a replaced supervisor after checking its children", async () => {
+    observed.current = { ...live(880001), desktopDaemon: true };
+    const { manager, updateGate } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        verifyExclusiveUpdateExecutable: async () => {
+          observed.current = {
+            ...observed.current,
+            epoch: "880001:replacement"
+          };
+        }
+      }
+    );
+    const stop = vi.spyOn(updateGate, "requestStop");
+    await expect(manager.prepareForUpdate(targetVersion)).rejects.toThrow(
+      /could not verify/
+    );
+    expect(stop).not.toHaveBeenCalled();
+    expect(observed.current.epoch).toBe("880001:replacement");
+  });
+
   it("leaves our daemon untouched when another Koed home is using this executable", async () => {
     const home = verifiedHome();
     observed.current = {
@@ -776,14 +797,22 @@ describe("Desktop manager shared lifecycle", () => {
       home,
       () => lifecycleReply(observed.current, true),
       {
-        verifyExclusiveUpdateExecutable: async () => {
-          throw new Error("Other same-install executable");
-        }
+        verifyExclusiveUpdateExecutable: (supervisorPid) =>
+          requireExclusiveMacExecutable(
+            "/Koed",
+            123,
+            async () => ({
+              stdout:
+                "p123\nR1\nftxt\np880001\nR1\nftxt\np456\nR880001\nftxt\np789\nR1\nftxt\n",
+              stderr: ""
+            }),
+            supervisorPid
+          )
       }
     );
     const stop = vi.spyOn(updateGate, "requestStop");
     await expect(manager.prepareForUpdate(targetVersion)).rejects.toThrow(
-      /could not verify/
+      /other Koed homes/
     );
     expect(stop).not.toHaveBeenCalled();
     expect(observed.current).toMatchObject({

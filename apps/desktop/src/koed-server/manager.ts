@@ -346,9 +346,7 @@ export interface KoedServerManagerOptions {
   }) => Promise<boolean>;
   observeLifecycle?: () => RuntimeLifecycleObservation;
   /** Main-process only. Defaults to inspecting the macOS executable vnode. */
-  verifyExclusiveUpdateExecutable?: (
-    allowedPids?: readonly number[]
-  ) => Promise<void>;
+  verifyExclusiveUpdateExecutable?: (supervisorPid?: number) => Promise<void>;
   updateGate?: ReturnType<typeof getMacDesktopRuntimeUpdateGate>;
   verifyReplacementBundle?: (signingTeam: string) => Promise<boolean>;
   verifyNativeUpdateFinished?: (nativeStage: string) => Promise<boolean>;
@@ -1640,8 +1638,13 @@ export const createKoedServerManager = ({
   managedConversationDraftStore,
   confirmSourceControlMutation,
   observeLifecycle,
-  verifyExclusiveUpdateExecutable = (allowedPids) =>
-    requireExclusiveMacExecutable(undefined, undefined, undefined, allowedPids),
+  verifyExclusiveUpdateExecutable = (supervisorPid) =>
+    requireExclusiveMacExecutable(
+      undefined,
+      undefined,
+      undefined,
+      supervisorPid
+    ),
   updateGate,
   verifyReplacementBundle,
   verifyNativeUpdateFinished,
@@ -7251,6 +7254,8 @@ export const createKoedServerManager = ({
       "ok" in live ||
       !live.desktopDaemon ||
       live.state !== "running" ||
+      !live.pid ||
+      live.pid !== before.pid ||
       live.epoch !== before.epoch
     )
       throw new UpdatePreparationError("external");
@@ -7260,21 +7265,21 @@ export const createKoedServerManager = ({
   const verifyBeforeRuntimeStop = async (
     before: RuntimeLifecycleObservation
   ) => {
-    const approved = before.pid ? [before.pid] : [];
-    // The read-only verified management process may still be leaving. Never
-    // authorize any extra PID, even transiently.
+    const supervisorPid = before.state === "running" ? before.pid : undefined;
+    // Retry while the read-only management process exits; never exempt it.
     for (let attempt = 0; ; attempt++) {
       if (observeForUpdate().epoch !== before.epoch)
         throw new UpdatePreparationError("unknown");
       try {
-        await verifyExclusiveUpdateExecutable(approved);
-        if (observeForUpdate().epoch !== before.epoch)
-          throw new UpdatePreparationError("unknown");
-        return;
+        await verifyExclusiveUpdateExecutable(supervisorPid);
       } catch (error) {
         if (attempt >= 5) throw error;
         await sleep(200);
+        continue;
       }
+      if (observeForUpdate().epoch !== before.epoch)
+        throw new UpdatePreparationError("unknown");
+      return;
     }
   };
 

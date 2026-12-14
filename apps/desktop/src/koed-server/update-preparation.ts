@@ -55,38 +55,47 @@ const runFile = promisify(execFile);
 // The installed CLI and every packaged supervisor run the same executable as
 // the main process, even with a different KOED_HOME. Electron renderer, GPU and
 // utility helpers use their own executables. Use the executable vnode, not
-// process titles, parent PIDs or renderer-supplied home paths. A positive match
-// for our own PID is required to distinguish "all clear" from a failed probe.
+// process titles or home paths. Only before stop, use parent IDs from that
+// same inventory to recognize direct children of the verified supervisor.
 export async function requireExclusiveMacExecutable(
   executable = process.execPath,
   ownPid = process.pid,
   inspect = async () =>
-    runFile("/usr/sbin/lsof", ["-nP", "-a", "-d", "txt", "-Fp", executable], {
+    runFile("/usr/sbin/lsof", ["-nP", "-a", "-d", "txt", "-FpR", executable], {
       timeout: 5_000,
       maxBuffer: 256 * 1024,
       encoding: "utf8"
     }),
-  allowedPids: readonly number[] = []
+  supervisorPid?: number
 ): Promise<void> {
-  let pids: Set<number>;
+  const parents = new Map<number, number>();
   try {
     const { stdout, stderr } = await inspect();
     if (stderr.trim()) throw new Error();
-    if (!/^(?:p[1-9]\d*\n(?:ftxt\n)+)+$/u.test(stdout)) throw new Error();
-    const fields = stdout.trimEnd().split("\n");
-    pids = new Set(
-      fields
-        .filter((field) => field[0] === "p")
-        .map((field) => Number(field.slice(1)))
-    );
-    if (!pids.has(ownPid)) throw new Error();
+    for (const record of stdout.split(/(?=^p)/mu)) {
+      const match = /^p([1-9]\d{0,9})\nR(0|[1-9]\d{0,9})\n(?:ftxt\n)+$/u.exec(
+        record
+      );
+      if (!match) throw new Error();
+      const pid = Number(match[1]);
+      const parent = Number(match[2]);
+      if (parents.has(pid) || pid > 0x7fffffff || parent > 0x7fffffff)
+        throw new Error();
+      parents.set(pid, parent);
+    }
   } catch {
     throw new UpdatePreparationError("unknown");
   }
-  if (allowedPids.some((pid) => !pids.has(pid)))
+  if (
+    !parents.has(ownPid) ||
+    supervisorPid === ownPid ||
+    (supervisorPid !== undefined && !parents.has(supervisorPid))
+  )
     throw new UpdatePreparationError("unknown");
-  if ([...pids].some((pid) => pid !== ownPid && !allowedPids.includes(pid)))
-    throw new UpdatePreparationError("processes");
+  for (const [pid, parent] of parents) {
+    if (pid !== ownPid && pid !== supervisorPid && parent !== supervisorPid)
+      throw new UpdatePreparationError("processes");
+  }
 }
 
 // Listen before requesting stop. A signal, timeout, or nonzero exit is not

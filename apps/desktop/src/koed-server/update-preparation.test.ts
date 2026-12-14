@@ -10,21 +10,40 @@ import {
 } from "./update-preparation.js";
 
 describe("macOS update process evidence", () => {
-  const inspect = (stdout: string, stderr = "") =>
+  const inspect = (stdout: string, stderr = "", supervisorPid?: number) =>
     requireExclusiveMacExecutable(
       "/Applications/Test Koed.app/Contents/MacOS/Koed",
       123,
-      async () => ({ stdout, stderr })
+      async () => ({ stdout, stderr }),
+      supervisorPid
     );
 
   it("requires a positive reference to the installed executable by the main process", async () => {
-    await expect(inspect("p123\nftxt\n")).resolves.toBeUndefined();
+    await expect(inspect("p123\nR1\nftxt\n")).resolves.toBeUndefined();
   });
 
   it("blocks another CLI home using the same binary without signalling it", async () => {
-    await expect(inspect("p456\nftxt\np123\nftxt\n")).rejects.toThrow(
+    await expect(inspect("p456\nR123\nftxt\np123\nR1\nftxt\n")).rejects.toThrow(
       /other Koed homes/
     );
+  });
+
+  it("allows only direct children of a present supervisor before stop", async () => {
+    const main = "p123\nR1\nftxt\n";
+    const child = "p789\nR456\nftxt\n";
+    const tree = main + child + "p456\nR1\nftxt\n";
+    await expect(inspect(tree, "", 456)).resolves.toBeUndefined();
+    await expect(inspect(main, "", 123)).rejects.toThrow(/could not verify/);
+    await expect(inspect(tree + child, "", 456)).rejects.toThrow(
+      /could not verify/
+    );
+    await expect(inspect(main + child, "", 456)).rejects.toThrow(
+      /could not verify/
+    );
+    await expect(inspect(tree + "p888\nR789\nftxt\n", "", 456)).rejects.toThrow(
+      /other Koed homes/
+    );
+    await expect(inspect(tree)).rejects.toThrow(/other Koed homes/);
   });
 
   it.skipIf(process.platform !== "darwin")(
@@ -39,16 +58,26 @@ describe("macOS update process evidence", () => {
         // Compile an independent executable and require a byte from main().
         execFileSync("/usr/bin/clang", ["-x", "c", "-", "-o", executable], {
           input: `#include <unistd.h>
-int main(void) {
+#include <sys/wait.h>
+int main(int argc, char **argv) {
   char byte;
+  if (argc > 1) {
+    for (int i = 0; i < 2; i++) {
+      pid_t pid = fork();
+      if (pid < 0) return 1;
+      if (!pid) _exit(read(0, &byte, 1) < 0);
+    }
+  }
   if (write(1, "R", 1) != 1) return 1;
-  return read(0, &byte, 1) < 0;
+  if (read(0, &byte, 1) < 0) return 1;
+  while (wait(NULL) > 0) {}
+  return 0;
 }
 `,
           timeout: 10_000
         });
-        const start = async (home: string) => {
-          const child = spawn(executable, [], {
+        const start = async (home: string, args: string[] = []) => {
+          const child = spawn(executable, args, {
             env: { KOED_HOME: home }
           });
           children.push(child);
@@ -63,10 +92,17 @@ int main(void) {
         await expect(
           requireExclusiveMacExecutable(executable, ownPid)
         ).resolves.toBeUndefined();
+        const supervisor = await start(join(temp, "one"), ["supervisor"]);
+        const preflight = () =>
+          requireExclusiveMacExecutable(
+            executable,
+            ownPid,
+            undefined,
+            supervisor
+          );
+        await expect(preflight()).resolves.toBeUndefined();
         await start(join(temp, "two"));
-        await expect(
-          requireExclusiveMacExecutable(executable, ownPid)
-        ).rejects.toThrow(/other Koed homes/);
+        await expect(preflight()).rejects.toThrow(/other Koed homes/);
         expect(
           children.every((child) => child.exitCode === null && !child.killed)
         ).toBe(true);
@@ -93,10 +129,11 @@ int main(void) {
 
   it.each([
     ["", ""],
-    ["p456\nftxt\n", ""],
-    ["p123\n", ""],
-    ["p123\nftxt\n", "incomplete inventory /private/user/path"],
-    ["p123\nftxt\nmalformed\n", ""]
+    ["p456\nR1\nftxt\n", ""],
+    ["p123\nR1\n", ""],
+    ["p123\nftxt\n", ""],
+    ["p123\nR1\nftxt\n", "incomplete inventory /private/user/path"],
+    ["p123\nR1\nftxt\nmalformed\n", ""]
   ])(
     "rejects missing, partial and malformed evidence without exposing system output",
     async (stdout, stderr) => {
