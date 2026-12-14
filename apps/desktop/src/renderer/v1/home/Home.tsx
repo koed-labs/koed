@@ -290,13 +290,14 @@ function ClientAction({
       </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
-          <span className="v1-home-consent-header">
+          <span className={connect ? undefined : "pr-6"}>
             <strong>{copy.title}</strong>
             {!connect && (
               <Button
                 type="button"
                 size="icon-sm"
                 variant="ghost"
+                className="absolute top-1 right-1 size-7 border-0"
                 aria-label="Cancel repair"
                 onClick={() => {
                   setOpen(false);

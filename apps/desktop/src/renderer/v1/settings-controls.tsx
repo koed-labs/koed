@@ -348,11 +348,17 @@ export function ConnectionDetailsPopup({
       className="v1-settings-confirm v1-app v1-project-ui"
       showCloseButton={false}
     >
-      <DialogHeader className="flex-row items-start justify-between gap-3 pr-0">
+      <DialogHeader className="mb-5">
         <DialogTitle>{label} connection details</DialogTitle>
         <DialogClose
           aria-label="Close"
-          render={<Button size="icon-sm" variant="ghost" />}
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="absolute top-1.5 right-1.5 size-7 border-0"
+            />
+          }
         >
           <X />
         </DialogClose>
