@@ -114,6 +114,21 @@ describe("approved performance interactions", () => {
     expect(slider("Embedding threads").value).toBe("3");
     expect(slider("Transcript checks").value).toBe("15");
   });
+  it("prevents an update-time restart without discarding the draft", async () => {
+    await render();
+    await click("Low");
+    expect(button("Apply & restart").disabled).toBe(false);
+    await act(async () =>
+      root.render(
+        <PerformanceSettings api={api} onBack={() => {}} installingUpdate />
+      )
+    );
+    expect(button("Apply & restart").disabled).toBe(true);
+    await click("Apply & restart");
+    expect(api.apply).not.toHaveBeenCalled();
+    await render();
+    expect(button("Apply & restart").disabled).toBe(false);
+  });
   it("locks environment-controlled values and the profile independently", async () => {
     snapshot.profileManaged = true;
     snapshot.managed.embeddingThreads = "Managed by the environment";

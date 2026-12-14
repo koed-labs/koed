@@ -1717,6 +1717,46 @@ describe("V1Settings", () => {
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(refresh).toHaveBeenCalledTimes(initialRequests + 42);
   });
+  it.each(["healthy", "needs_attention"])(
+    "locks service actions only during installation when API is %s",
+    async (state) => {
+      snapshot = {
+        ...snapshot,
+        status: { api: { state }, lifecycle: { desktopDaemon: false } } as never
+      };
+      const show = (phase: "installing" | "blocked") =>
+        render("services", {
+          update: {
+            state: {
+              installedVersion: "1.0.0",
+              status: "available",
+              checkedAt: null,
+              release: { version: "1.1.0", summary: "", inApp: true },
+              transfer: { phase, percent: 100 }
+            },
+            error: null,
+            busy: false,
+            check: vi.fn(),
+            open: vi.fn(),
+            download: vi.fn(),
+            install: vi.fn()
+          }
+        });
+      const buttons = () =>
+        [...container.querySelectorAll("button")].filter((button) =>
+          ["Start Koed", "Restart Koed", "Enable daemon mode"].includes(
+            button.textContent ?? ""
+          )
+        );
+      await show("installing");
+      expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+      await show("blocked");
+      expect(buttons().map((button) => button.disabled)).toEqual([
+        false,
+        false
+      ]);
+    }
+  );
   it("starts stopped services and opens logs through existing commands", async () => {
     snapshot = {
       ...snapshot,

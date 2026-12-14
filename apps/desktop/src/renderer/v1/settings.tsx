@@ -148,8 +148,11 @@ export function V1Settings({
     snapshot.busyCommand,
     statusStore
   ]);
+  const installingUpdate = update?.state?.transfer?.phase === "installing";
+  const serviceControlsDisabled =
+    !!serviceBusy || !!snapshot.busyCommand || installingUpdate;
   const runService = async (action: ServiceAction) => {
-    if (serviceBusy || snapshot.busyCommand) return;
+    if (serviceControlsDisabled) return;
     setServiceBusy(action);
     setServiceError(null);
     setServiceNotice(null);
@@ -235,7 +238,6 @@ export function V1Settings({
     }
   };
   const status = snapshot.status;
-  const serviceControlsDisabled = !!serviceBusy || !!snapshot.busyCommand;
   return (
     <Dialog
       open
@@ -394,6 +396,7 @@ export function V1Settings({
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
+              installingUpdate={installingUpdate}
               onBack={navigation.back}
               onApplied={() => void statusStore.refresh()}
             />
@@ -408,6 +411,7 @@ export function V1Settings({
                 />
               ) : (
                 <SettingsServicesOverview
+                  installingUpdate={installingUpdate}
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
                   teamCollaborationEnabled={teamCollaborationEnabled}

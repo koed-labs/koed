@@ -47,12 +47,14 @@ function healthSummary(components: [string, ComponentStatus][]) {
     : "All services are healthy";
 }
 export function SettingsServicesOverview({
+  installingUpdate = false,
   status,
   onOpen,
   embeddingSupported,
   teamCollaborationEnabled = false
 }: {
   status: KoedServerStatus | null;
+  installingUpdate?: boolean;
   embeddingSupported?: boolean;
   teamCollaborationEnabled?: boolean;
   onOpen: (page: Detail) => void;
@@ -116,6 +118,7 @@ export function SettingsServicesOverview({
         <PageLink page="performance" onOpen={onOpen} />
       </Group>
       <AccelerationSettings
+        installingUpdate={installingUpdate}
         teamCollaborationEnabled={teamCollaborationEnabled}
       />
     </>

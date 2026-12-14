@@ -2275,7 +2275,7 @@ export function HomeOnboarding({
 }
 
 type HomeProps = {
-  view: HomeView;
+  view: HomeView | { kind: "installing" };
   recall?: HomeRecall;
   statusError?: string | null;
   showStageHost?: boolean;
@@ -2349,7 +2349,8 @@ function HomeContent({
     conversations,
     conversationScope
   );
-  if (view.kind === "loading" || view.kind === "ingesting") {
+  const installing = view.kind === "installing";
+  if (installing || view.kind === "loading" || view.kind === "ingesting") {
     const ingestion = view.kind === "ingesting" ? view.ingestion : null;
     const stalled =
       ingestion?.clients
@@ -2361,12 +2362,18 @@ function HomeContent({
           <HomeWarnings problems={view.warnings} statusStore={statusStore} />
         )}
         <div className="v1-home-stage v1-home-startup">
-          <div className="v1-home-startup-copy">
-            <h1>Making room for your Projects</h1>
+          <div className="v1-home-startup-copy" role="status">
+            <h1>
+              {installing
+                ? "Restarting Koed…"
+                : "Making room for your Projects"}
+            </h1>
             <p className="v1-home-sub">
-              {stalled.length
-                ? `${stalled.join(" and ")} history has stalled, so ${agent.name} keeps retrying. Projects still appear as they’re found.`
-                : "Your stage will be ready in a moment."}
+              {installing
+                ? "Local services are paused while the update installs."
+                : stalled.length
+                  ? `${stalled.join(" and ")} history has stalled, so ${agent.name} keeps retrying. Projects still appear as they’re found.`
+                  : "Your stage will be ready in a moment."}
             </p>
           </div>
           <div className="v1-home-startup-spinner">
