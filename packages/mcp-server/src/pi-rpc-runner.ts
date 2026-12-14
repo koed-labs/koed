@@ -12,7 +12,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   nodeCliInvocation,
-  nodeCliProcessEnvironment
+  nodeCliProcessEnvironment,
+  piExecutableSearchPath
 } from "@koed-labs/shared";
 
 import { startPiWorkerTools } from "./pi-worker-tools.js";
@@ -129,7 +130,9 @@ const executableOnPath = (
 ): string | undefined => {
   const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
   const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
+  for (const directory of (piExecutableSearchPath(env, platform) ?? "").split(
+    delimiter
+  )) {
     if (!path.isAbsolute(directory)) continue;
     for (const name of names) {
       const candidate = path.join(directory, name);
@@ -152,7 +155,7 @@ export const resolvePiExecutable = (
   if (configured && !path.isAbsolute(configured)) {
     throw new Error("KOED_PI_EXECUTABLE must be an absolute path.");
   }
-  const candidate = configured ?? executableOnPath(env, platform);
+  const candidate = configured || executableOnPath(env, platform);
   if (!candidate)
     throw new Error(
       "Pi was not found. Install and authenticate Pi, or set KOED_PI_EXECUTABLE to its absolute path."
@@ -203,7 +206,6 @@ export const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     "HOME",
     "USER",
     "LOGNAME",
-    "PATH",
     "TMPDIR",
     "TEMP",
     "TMP",
@@ -223,9 +225,13 @@ export const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     "LOCALAPPDATA",
     "PATHEXT"
   ];
-  return Object.fromEntries(
-    allowed.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
-  );
+  const searchPath = piExecutableSearchPath(env);
+  return {
+    ...Object.fromEntries(
+      allowed.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
+    ),
+    ...(searchPath ? { PATH: searchPath } : {})
+  };
 };
 
 type PiRpcResponse = {

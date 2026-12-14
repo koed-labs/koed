@@ -27,10 +27,12 @@ full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
 `openai/gpt-5.4`. The Desktop Memory Model picker shows the provider next to
 each Pi model, for example `gpt-5.4 [openai]`.
 
-Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
-`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
-interactive shell startup files. A status check that cannot find Pi does not
+Koed first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
+macOS it appends `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` to the `PATH` used
+for Pi discovery and subprocesses. This lets Pi launchers find dependencies
+such as Homebrew Node.js when Koed starts from Finder, without loading shell
+startup files. A status check that cannot find Pi does not
 revoke its Capture connection: it has not verified the active Pi profile.
 Koed stores the stable absolute launcher or verified npm package entry in the
 AI Client registry and resolves
@@ -297,6 +299,8 @@ Relevant environment:
 Common failures:
 
 - **Pi missing/incompatible**: install Pi `0.84.2+` and rerun setup.
+- **Pi version check failed**: Koed could not run `pi --version` successfully.
+  Check the launcher and its dependencies, such as Node.js, then retry.
 - **No models**: authenticate model through Pi, then use Desktop Refresh capabilities or refresh capability snapshot.
 - **Recall tool absent**: ensure package configured and extensions not disabled.
 - **Ephemeral session**: remove `--no-session` for automatic capture.

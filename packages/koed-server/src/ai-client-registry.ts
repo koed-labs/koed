@@ -14,6 +14,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { platformExecutableSearchDirectories } from "@koed-labs/shared";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
 
 export type RegisteredAiClient = "codex" | "claude" | "pi";
@@ -31,27 +32,6 @@ export interface ExecutablePathDependencies {
   statSync?: typeof statSync;
   accessSync?: typeof accessSync;
 }
-
-export const platformExecutableSearchDirectories = (
-  environment: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform
-): readonly string[] =>
-  platform === "darwin"
-    ? [
-        join(environment.HOME ?? homedir(), ".local", "bin"),
-        join(
-          environment.HOME ?? homedir(),
-          ".local",
-          "share",
-          "fnm",
-          "aliases",
-          "default",
-          "bin"
-        ),
-        "/opt/homebrew/bin",
-        "/usr/local/bin"
-      ]
-    : [];
 
 const validateExecutableCandidate = (
   candidate: string,

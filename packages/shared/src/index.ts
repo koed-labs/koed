@@ -18,6 +18,11 @@ export {
 import { createHash } from "node:crypto";
 
 export {
+  piExecutableSearchPath,
+  platformExecutableSearchDirectories
+} from "./external-executable-path.js";
+
+export {
   nodeCliInvocation,
   nodeCliProcessEnvironment,
   type NodeCliInvocation
