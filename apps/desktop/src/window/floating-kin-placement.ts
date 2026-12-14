@@ -2,14 +2,25 @@ import type { KinPlacement } from "../ipc/floating-kin-protocol.js";
 
 export const kinExitTimeoutMs = 750;
 
+type MainWindow = {
+  isVisible(): boolean;
+  isMinimized(): boolean;
+};
+
+export function isDesktopWindowShown(window: MainWindow | null): boolean {
+  return !!window && window.isVisible() && !window.isMinimized();
+}
+
 export function resolveKinPlacement({
   floatingEnabled,
-  mainFocused
+  mainWindow
 }: {
   floatingEnabled: boolean;
-  mainFocused: boolean;
+  mainWindow: MainWindow | null;
 }): KinPlacement {
-  return floatingEnabled && !mainFocused ? "desktop" : "sidebar";
+  return floatingEnabled && !isDesktopWindowShown(mainWindow)
+    ? "desktop"
+    : "sidebar";
 }
 
 export function createKinHandoff({

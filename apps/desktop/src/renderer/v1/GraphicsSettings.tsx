@@ -7,7 +7,7 @@ import {
 } from "../../ipc/presentation-preferences-protocol.js";
 import { Pixelkin } from "./pixelkin/Pixelkin.js";
 import { projectKinLook } from "./pixelkin/agent-kin.js";
-import { kinStageSize } from "./pixelkin/presentation.js";
+import { kinStageSize } from "@koed-labs/kin-engine";
 import { Group, PageHeading, Row } from "./settings-controls.js";
 import type { PresentationSettingsState } from "./use-presentation-preferences.js";
 import "./graphics-settings.css";

@@ -285,19 +285,30 @@
     left 900ms cubic-bezier(0.5, 1.5, 0.4, 1),
     bottom 900ms cubic-bezier(0.5, 1.5, 0.4, 1);
 }
+.v1-home-kin[hidden] {
+  display: none;
+}
+.v1-home-kin.v1-home-chief {
+  cursor: grab;
+  opacity: 1;
+  z-index: 3;
+}
+button.v1-home-kin.v1-home-chief {
+  cursor: pointer;
+}
 .v1-home-kin[data-front] {
   z-index: 2;
 }
 .v1-home-kin:not([data-front]) {
   opacity: 0.8;
 }
-.v1-home-kin .v1-pixelkin {
+.v1-home-kin .v1-kin-reaction {
   transition: transform 160ms ease;
 }
 .v1-home-kin:hover {
   opacity: 1;
 }
-.v1-home-kin:hover .v1-pixelkin {
+.v1-home-kin:hover .v1-kin-reaction {
   transform: translateY(-4px);
 }
 .v1-home-kin:focus-visible {
@@ -364,6 +375,10 @@
   left: 50%;
   z-index: 3;
   pointer-events: none;
+}
+/* Let the arrival finish in the background while the Kin is recalling. */
+.v1-home-kin:has([data-recalling]) .v1-home-feed {
+  visibility: hidden;
 }
 .v1-home-feed i {
   position: absolute;
@@ -457,6 +472,12 @@
 }
 .v1-app .v1-home[data-mood="attention"] .v1-kin-spot {
   --spot-light: var(--v1-heat-4);
+}
+button.v1-home-host {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
 }
 .v1-home-host {
   touch-action: none;
@@ -804,7 +825,7 @@ button.v1-home-pill[data-repair]:hover {
 
 /* A coin held over a Kin: a ring fills over the wait, then the Kin glows and
    says what letting go will do. */
-.v1-home-kin[data-drop] .v1-pixelkin {
+.v1-home-kin[data-drop] .v1-kin-reaction {
   transform: translateY(-6px) scale(1.04);
 }
 .v1-home-kin[data-drop]::before {
