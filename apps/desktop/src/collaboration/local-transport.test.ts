@@ -278,6 +278,42 @@ describe("Desktop collaboration broker transport", () => {
     );
   });
 
+  it("does not let a stopped broker's command timeout kill its replacement", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = new FakeBrokerChild();
+      const replacement = new FakeBrokerChild();
+      let child = first;
+      const transport = createCollaborationLocalTransport({
+        commandTimeoutMs: 100,
+        openExternal: vi.fn(),
+        spawnBroker: (token) => {
+          queueMicrotask(() => child.emit("message", ready(token)));
+          return child as never;
+        }
+      });
+      const pending = transport.request(command, context());
+      await vi.advanceTimersByTimeAsync(50);
+      expect(sentCommand(first).command).toEqual(command);
+      const stopping = transport.stop();
+      first.emit("exit", 0);
+      await stopping;
+
+      child = replacement;
+      const next = transport.request(command, context());
+      await vi.advanceTimersByTimeAsync(51);
+      await expect(pending).resolves.toMatchObject({
+        error: { code: "temporarily_unavailable" }
+      });
+      expect(sentCommand(replacement).command).toEqual(command);
+      expect(replacement.killed).toBe(false);
+      replacement.emit("exit", 0);
+      await next;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("restarts after a command timeout and recovers on the next request", async () => {
     const children: FakeBrokerChild[] = [];
     const transport = createCollaborationLocalTransport({
