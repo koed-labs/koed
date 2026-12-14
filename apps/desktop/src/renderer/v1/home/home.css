@@ -1271,3 +1271,18 @@ button.v1-home-pill[data-repair]:hover {
   .v1-home-keycap[aria-pressed="false"]:not(:hover, :focus-visible) {
   opacity: 0.48;
 }
+
+/* Keep the title and Quick Read on single lines even beside Roll up. */
+.v1-home-inspector .v1-project-coin-preview > .v1-project-conversation {
+  padding-block: 8px;
+}
+.v1-home-inspector .v1-project-conversation-head h3 button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.v1-home-inspector .v1-project-coin-preview .v1-project-conversation-body {
+  padding-block: 0;
+}

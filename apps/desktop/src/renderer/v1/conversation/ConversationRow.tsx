@@ -102,6 +102,7 @@ export function ConversationRow({
   indexAvailable,
   pinned,
   defaultExpanded,
+  quickReadAnchor,
   alwaysExpanded = false,
   active,
   summaryCards,
@@ -115,6 +116,7 @@ export function ConversationRow({
   indexAvailable?: boolean;
   pinned: boolean;
   defaultExpanded: boolean;
+  quickReadAnchor?: () => Element | null;
   alwaysExpanded?: boolean;
   active: boolean;
   summaryCards: ConversationSummaryCards | null | undefined;
@@ -125,6 +127,14 @@ export function ConversationRow({
     | undefined;
   actions?: ReactNode;
 }) {
+  const questions =
+    recall?.memoryQuestions.length && onOpenQuestion ? (
+      <ConversationQuestions
+        questions={recall.memoryQuestions}
+        now={now}
+        onOpen={onOpenQuestion}
+      />
+    ) : null;
   const bodyId = useId();
   const [open, setExpanded] = useState(defaultExpanded);
   const expanded = alwaysExpanded || open;
@@ -195,17 +205,16 @@ export function ConversationRow({
               visible={active}
               autoRefresh={Date.parse(row.latestAt) >= now - DAY_MS}
               variant="row"
+              quickRead={
+                quickReadAnchor
+                  ? { anchor: quickReadAnchor, questions }
+                  : undefined
+              }
             />
           )}
         </div>
       )}
-      {recall && onOpenQuestion && (
-        <ConversationQuestions
-          questions={recall.memoryQuestions}
-          now={now}
-          onOpen={onOpenQuestion}
-        />
-      )}
+      {!(quickReadAnchor && summarySessionId) && questions}
     </li>
   );
 }

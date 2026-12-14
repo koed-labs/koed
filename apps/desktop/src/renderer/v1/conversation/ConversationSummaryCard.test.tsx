@@ -275,3 +275,85 @@ it("batches eleven visible cards with auto-generation off, backs off, and checks
     vi.useRealTimers();
   }
 });
+
+it("keeps Home to one cleaned summary line until the full summary is requested", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const sessionId = "00000000-0000-4000-8000-000000000001";
+  const source = "00000000-0000-4000-8000-000000000002";
+  const asOf = "2026-12-03T09:50:00Z";
+  const bridge = {
+    read: vi.fn(async () => ({
+      summary: null,
+      hasNewEvidence: true,
+      newEvidenceCount: 1,
+      hasModelChanged: false
+    })),
+    refresh: vi.fn(
+      async () =>
+        ({
+          status: "answered",
+          captured: "- First finding [" + source + "].\n- More detail.",
+          inferred: null,
+          asOf,
+          truncated: false,
+          sources: [
+            {
+              id: source,
+              sessionId,
+              kind: "conversation_item",
+              occurredAt: asOf
+            }
+          ],
+          client: "codex",
+          model: "test-model",
+          effort: "low"
+        }) satisfies NonNullable<ConversationSummaryState["summary"]>
+    )
+  };
+  function Preview() {
+    const cards = useConversationSummaryCards(
+      bridge,
+      "scope",
+      0,
+      vi.fn(),
+      false
+    )!;
+    return (
+      <ConversationSummaryCard
+        cards={cards}
+        sessionId={sessionId}
+        variant="row"
+        quickRead={{
+          anchor: () => container,
+          questions: <button>Memory Question</button>
+        }}
+      />
+    );
+  }
+  try {
+    await act(async () => root.render(<Preview />));
+    const button = (label: string) =>
+      Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent === label || b.getAttribute("aria-label") === label
+      )!;
+    expect(bridge.refresh).not.toHaveBeenCalled();
+    await act(async () => button("Generate summary").click());
+    expect(container.textContent).toContain("First finding.");
+    expect(container.textContent).not.toMatch(
+      /More detail|Up to date|Memory Question/
+    );
+    await act(async () => button("Full summary").click());
+    const popup = document.querySelector(".v1-quick-read-popup");
+    expect(popup?.textContent).toContain("More detail.");
+    expect(popup?.textContent).toContain("Memory Question");
+    expect(popup?.textContent).toContain("Up to date");
+    expect(bridge.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => button("Close summary").click());
+    expect(button("Full summary").getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

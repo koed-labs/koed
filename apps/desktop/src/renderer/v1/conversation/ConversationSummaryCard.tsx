@@ -1,6 +1,12 @@
-import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "@koed-labs/ui";
-import { RefreshCw, Settings, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Button,
+  Popover,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger
+} from "@koed-labs/ui";
+import { ChevronUp, RefreshCw, Settings, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   useConversationSummary,
   type ConversationSummaryCards
@@ -45,12 +51,16 @@ export function ConversationSummaryCard({
   visible = true,
   autoRefresh = true,
   onCancel,
+  quickRead,
   variant = "conversation"
 }: {
   cards: ConversationSummaryCards;
   visible?: boolean;
   autoRefresh?: boolean;
   onCancel?: () => void;
+  quickRead?:
+    | { anchor: () => Element | null; questions: ReactNode }
+    | undefined;
 } & (
   | {
       sessionId: string;
@@ -62,6 +72,7 @@ export function ConversationSummaryCard({
   const project = variant === "project";
   const section = useRef<HTMLElement>(null);
   const observe =
+    !quickRead &&
     variant === "row" &&
     cards.observeRows &&
     typeof IntersectionObserver !== "undefined";
@@ -92,7 +103,7 @@ export function ConversationSummaryCard({
     ? summaryLines(summary.inferred, sourceIds).slice(0, 2 - captured.length)
     : [];
   const Heading = variant === "row" ? "h4" : "h2";
-  const popover = variant === "popover";
+  const popover = variant === "popover" || !!quickRead;
   const action = summary ? "Refresh summary" : "Generate summary";
   const canRefresh = Boolean(
     !pending && (data?.hasNewEvidence || data?.hasModelChanged)
@@ -144,12 +155,25 @@ export function ConversationSummaryCard({
         ? "Memory Model changed"
         : "Up to date"
       : `${newItems} ${newItems === 1 ? "item" : "items"} since summary`;
-  return (
+  const settingsButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      className="v1-summary-action"
+      aria-label="Summary settings"
+      title="Summary settings"
+      onClick={(event) => cards.onOpenSettings(event.currentTarget)}
+    >
+      <Settings aria-hidden="true" />
+    </Button>
+  );
+  const card = (
     <section
       ref={section}
       aria-label={project ? "Project summary" : "Summary"}
       aria-busy={pending || undefined}
-      className={`v1-conversation-summary is-${variant}`}
+      className={`v1-conversation-summary is-${quickRead ? "popover" : variant}`}
     >
       <div className="v1-conversation-summary-heading">
         <div className="v1-summary-title">
@@ -191,17 +215,15 @@ export function ConversationSummaryCard({
           )}
         </div>
         <p className="v1-summary-status">{notice ?? freshness}</p>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="v1-summary-action"
-          aria-label="Summary settings"
-          title="Summary settings"
-          onClick={(event) => cards.onOpenSettings(event.currentTarget)}
-        >
-          <Settings aria-hidden="true" />
-        </Button>
+        {settingsButton}
+        {quickRead && (
+          <Popover.Close
+            className="v1-summary-action"
+            aria-label="Close summary"
+          >
+            <X size={15} />
+          </Popover.Close>
+        )}
       </div>
       {project && summary?.empty && (
         <p className="v1-summary-overview">
@@ -227,5 +249,56 @@ export function ConversationSummaryCard({
         </>
       )}
     </section>
+  );
+
+  if (!quickRead) return card;
+  const lead =
+    captured[0] ??
+    (inferred[0] && (
+      <>
+        <strong>Inferred</strong> · {inferred[0]}
+      </>
+    ));
+  return (
+    <div
+      className="v1-quick-read"
+      aria-label="Summary"
+      aria-busy={pending || undefined}
+    >
+      {summary && canRefresh && refreshButton}
+      <span>{notice ?? lead ?? freshness}</span>
+      {!summary && canRefresh && (
+        <button type="button" onClick={() => void refresh()}>
+          Generate summary
+        </button>
+      )}
+      {summary || quickRead.questions ? (
+        <Popover.Root>
+          <Popover.Trigger aria-label="Full summary">
+            Full summary <ChevronUp size={14} />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner
+              className="v1-quick-read-positioner"
+              anchor={quickRead.anchor}
+              side="top"
+              sideOffset={18}
+              collisionPadding={12}
+              sticky
+            >
+              <Popover.Popup
+                className="v1-app v1-project-ui v1-quick-read-popup"
+                aria-label="Conversation summary"
+              >
+                {card}
+                {quickRead.questions}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+      ) : (
+        settingsButton
+      )}
+    </div>
   );
 }

@@ -35,10 +35,12 @@ export type HomePreview = {
 
 function SelectedConversation({
   row,
+  anchor,
   preview,
   onOpen
 }: {
   row: HomeLooseConversation;
+  anchor: () => Element | null;
   preview: HomePreview | undefined;
   onOpen: (key: string) => void;
 }) {
@@ -76,6 +78,7 @@ function SelectedConversation({
         }
         pinned={!!row.aliases?.some((alias) => pins.includes(alias))}
         active
+        quickReadAnchor={anchor}
         alwaysExpanded
         defaultExpanded
         summaryCards={preview?.summaryCards}
@@ -241,6 +244,7 @@ export function useHomeFloor(home: HomeProps, now: number) {
         <SelectedConversation
           key={coin.key}
           row={coin}
+          anchor={() => find({ kind: "coin", key: coin.key }) ?? null}
           preview={preview}
           onOpen={onOpen}
         />
