@@ -5,7 +5,10 @@ import {
   MacUpdateStagedError,
   type MacUpdateAsset
 } from "./mac-update-transport.js";
-import { UpdatePreparationError } from "../koed-server/update-preparation.js";
+import {
+  restoreFailureMessage,
+  UpdatePreparationError
+} from "../koed-server/update-preparation.js";
 
 type Transfer = NonNullable<DesktopUpdateState["transfer"]>;
 type Transport = {
@@ -163,7 +166,10 @@ export function createUpdateCoordinator(options: {
         if (selected !== target) return;
         const staged = error instanceof MacUpdateStagedError;
         const pending = error instanceof MacUpdatePendingError;
-        let restored = true;
+        // Preparation may already have released the reservation before restore failed.
+        let restored = !(
+          error instanceof UpdatePreparationError && error.reason === "restore"
+        );
         try {
           await options.release(staged || pending);
         } catch (releaseError) {
@@ -185,8 +191,7 @@ export function createUpdateCoordinator(options: {
           ? {
               phase: superseded ? "restart_required" : "blocked",
               percent: 100,
-              message:
-                "Koed could not restore local services after the update stopped. Reopen Koed before retrying."
+              message: restoreFailureMessage
             }
           : staged || pending
             ? {

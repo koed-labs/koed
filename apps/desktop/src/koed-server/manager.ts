@@ -7403,6 +7403,8 @@ export const createKoedServerManager = ({
             )
           );
       }, true);
+    } catch (cause) {
+      throw new UpdatePreparationError("restore", { cause });
     } finally {
       restoringSource = false;
       updateFence = "open";

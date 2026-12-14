@@ -541,6 +541,35 @@ describe("Desktop manager shared lifecycle", () => {
     expect(observed.current).toMatchObject({ state: "running", pid: 4003 });
   });
 
+  it("signals failed internal restore only on the preparation that failed", async () => {
+    const { manager } = harness(
+      verifiedHome(),
+      () => lifecycleReply(observed.current, true),
+      {
+        supervisorStopped: () => {
+          observed.current = { ...stopped };
+        },
+        verifyExclusiveUpdateExecutable: async (pid) => {
+          if (!pid) throw new Error("post-stop check failed");
+        }
+      }
+    );
+    await manager.handlers.start_daemon();
+    observed.current = live(4001);
+    // The restarted supervisor never reports a running lifecycle.
+    await expect(manager.prepareForUpdate(targetVersion)).rejects.toMatchObject(
+      {
+        reason: "restore"
+      }
+    );
+    await manager.releaseUpdatePreparation();
+    await expect(
+      manager.prepareForUpdate(targetVersion)
+    ).rejects.not.toMatchObject({
+      reason: "restore"
+    });
+  });
+
   it.each([
     ["setup_core", "setup-core"],
     ["repair_codex", "repair-codex"]

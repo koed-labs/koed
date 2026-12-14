@@ -3,7 +3,11 @@ import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
+export const restoreFailureMessage =
+  "Koed could not restore local services after the update stopped. Reopen Koed before retrying.";
+
 const messages = {
+  restore: restoreFailureMessage,
   busy: "Wait for the current Koed operation to finish and close any managed terminals, then try the update again.",
   unsettled:
     "Koed could not confirm that a setup or repair operation finished. Check its status, stop local services when it is safe, then retry the update.",
@@ -20,9 +24,11 @@ const messages = {
 
 export class UpdatePreparationError extends Error {
   readonly publicMessage: string;
+  readonly reason: keyof typeof messages;
 
   constructor(reason: keyof typeof messages, options?: ErrorOptions) {
     super(messages[reason], options);
+    this.reason = reason;
     this.publicMessage = messages[reason];
   }
 }

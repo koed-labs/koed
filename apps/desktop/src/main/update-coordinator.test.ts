@@ -139,6 +139,19 @@ describe("user-controlled Desktop update", () => {
     f.api.install();
     expect(f.prepare).toHaveBeenCalledOnce();
   });
+  it("keeps the recovery warning when superseded preparation already failed to restore", async () => {
+    const f = await readyFixture();
+    f.api.install();
+    f.replace();
+    f.prepared.reject(new UpdatePreparationError("restore"));
+    await vi.waitFor(() =>
+      expect(f.release).toHaveBeenCalledExactlyOnceWith(false)
+    );
+    expect(f.api.current().transfer).toMatchObject({
+      phase: "restart_required",
+      message: expect.stringContaining("could not restore local services")
+    });
+  });
   it("requires restart when restoring services fails after supersession", async () => {
     const f = await readyFixture();
     f.release.mockRejectedValueOnce(new Error("restore failed"));
