@@ -151,6 +151,38 @@ describe("Desktop update reservation", () => {
     gate.finish(other, source, newer.id, "cancel");
   });
 
+  it("fences the source after authorizing an unarmed manual replacement", () => {
+    const { gate, paths, source, target } = fixture();
+    const newer = { ...target, productVersion: "1.10.0" };
+    const { id } = gate.reserve(paths, source, "1.8.0", "daemon", signingTeam);
+    for (const productVersion of ["1.7.1", "1.10.0-beta.1"]) {
+      expect(() =>
+        gate.replacement(paths, { ...source, productVersion })
+      ).toThrow();
+    }
+    expect(gate.replacement(paths, newer)).toMatchObject({ id });
+    expect(() => gate.claim(paths, newer, id, () => true)).toThrow();
+    gate.requestStop(paths, source, id, "123:old");
+    expect(() =>
+      gate.authorizeManualReplacement(paths, newer, id, () => {
+        throw new Error("still owned");
+      })
+    ).toThrow("still owned");
+    expect(() => gate.claim(paths, newer, id, () => true)).toThrow();
+    gate.authorizeManualReplacement(paths, newer, id, (epoch) => {
+      expect(epoch).toBe("123:old");
+    });
+    expect(gate.replacement(paths, newer)).not.toHaveProperty("handoff");
+    expect(() => gate.replacement(paths, source)).toThrow();
+    expect(() => gate.arm(paths, source, id)).toThrow();
+    expect(() => gate.finish(paths, source, id, "cancel")).toThrow();
+    expect(
+      gate.acceptMaintenanceRequest(paths, source, "123:old")
+    ).toBeUndefined();
+    expect(gate.claim(paths, newer, id, () => true)).toBe(true);
+    gate.finish(paths, newer, id, "complete");
+  });
+
   it("recovers a newer release after reboot, even if native confirmation was lost", () => {
     const { gate, paths, other, source, target, reboot } = fixture();
     const newer = { ...target, productVersion: "1.10.0" };
@@ -163,6 +195,9 @@ describe("Desktop update reservation", () => {
       signingTeam
     );
     gate.arm(paths, source, id);
+    expect(() =>
+      gate.authorizeManualReplacement(paths, newer, id, () => {})
+    ).toThrow(/update/i);
     expect(gate.replacement(paths, newer)).toMatchObject({
       id,
       handoff: "requested"
@@ -221,7 +256,9 @@ describe("Desktop update reservation", () => {
         mode,
         signingTeam
       );
-      expect(() => gate.replacement(paths, target)).toThrow(/update/i);
+      expect(() =>
+        gate.claim(paths, target, reservation.id, () => true)
+      ).toThrow(/update/i);
       gate.arm(paths, source, reservation.id);
       expect(() => gate.replacement(paths, source)).toThrow(
         DesktopUpdateRecoveryError

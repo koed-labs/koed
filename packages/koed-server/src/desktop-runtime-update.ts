@@ -94,8 +94,7 @@ const parseReservation = (
         typeof item.nativeStage !== "string" ||
         !nativeStagePattern.test(item.nativeStage))) ||
     (item.replacementVersion !== undefined &&
-      (!item.handoff ||
-        typeof item.replacementVersion !== "string" ||
+      (typeof item.replacementVersion !== "string" ||
         !validReplacementVersion(item.replacementVersion, item.target))) ||
     (item.stopEpoch !== undefined &&
       (typeof item.stopEpoch !== "string" || item.resume === "stopped")) ||
@@ -254,7 +253,8 @@ export function createDesktopRuntimeUpdateGate(
         !reservation ||
         reservation.id !== id ||
         reservation.source !== installation.productVersion ||
-        reservation.handoff
+        reservation.handoff ||
+        reservation.replacementVersion
       )
         throw blocked();
       writePrivateDesktopRecord(path, change(reservation));
@@ -295,17 +295,18 @@ export function createDesktopRuntimeUpdateGate(
       return withInstallAndHome(paths, installation, (path) => {
         const reservation = match(paths, path);
         if (!reservation) return undefined;
+        const next = installation.productVersion;
         if (reservation.handoff) {
-          if (
-            !validReplacementVersion(
-              installation.productVersion,
-              reservation.target
-            )
-          )
+          if (!validReplacementVersion(next, reservation.target))
             throw new DesktopUpdateRecoveryError(reservation.target);
-        } else if (reservation.source !== installation.productVersion) {
+        } else if (
+          (reservation.replacementVersion || next !== reservation.source) &&
+          !validReplacementVersion(
+            next,
+            reservation.replacementVersion ?? reservation.target
+          )
+        )
           throw blocked();
-        }
         return reservation;
       });
     },
@@ -341,6 +342,29 @@ export function createDesktopRuntimeUpdateGate(
           handoff: "confirmed",
           nativeStage
         });
+      });
+    },
+    authorizeManualReplacement(
+      paths: KoedServerPaths,
+      installation: DesktopUpdateInstallation,
+      id: string,
+      confirmReleased: (epoch?: string) => void
+    ) {
+      withInstallAndHome(paths, installation, (path) => {
+        const value = match(paths, path);
+        const next = installation.productVersion;
+        if (
+          !value ||
+          value.id !== id ||
+          value.handoff ||
+          !validReplacementVersion(
+            next,
+            value.replacementVersion ?? value.target
+          )
+        )
+          throw blocked();
+        confirmReleased(value.stopEpoch);
+        writePrivateDesktopRecord(path, { ...value, replacementVersion: next });
       });
     },
     authorizeReplacement(
@@ -398,7 +422,8 @@ export function createDesktopRuntimeUpdateGate(
         value.resume !== "daemon" ||
         value.stopEpoch !== epoch ||
         value.source !== installation.productVersion ||
-        value.handoff
+        value.handoff ||
+        value.replacementVersion
       )
         return undefined;
       return withInstallAndHome(paths, installation, (lockedPath) => {
@@ -406,6 +431,7 @@ export function createDesktopRuntimeUpdateGate(
         if (
           reservation?.id !== value.id ||
           reservation.handoff ||
+          reservation.replacementVersion ||
           reservation.stopAccepted
         )
           return undefined;
@@ -430,6 +456,7 @@ export function createDesktopRuntimeUpdateGate(
           reservation.id !== id ||
           (action === "cancel"
             ? !!reservation.handoff ||
+              !!reservation.replacementVersion ||
               reservation.source !== installation.productVersion
             : reservation.replacementVersion !== installation.productVersion)
         )

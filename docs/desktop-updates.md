@@ -68,6 +68,13 @@ services are still stopping, Koed waits. Select **Stop Koed** if you want them
 to stay stopped. An interrupted shutdown alone cannot authorize the update.
 Once shutdown recovery finishes, you can retry **Restart to update**.
 
+If you already replaced Koed manually before the native handoff, open it at
+its original Applications path with the same `KOED_HOME` spelling. A matching
+reservation with a different home path blocks startup. Desktop accepts only
+the requested version or a newer stable release signed by the same Developer ID
+team. It checks that the old supervisor and runtime have released ownership
+before restoring the previous mode. An explicit **Stop Koed** stays in effect.
+
 ## Advanced: CLI-managed Koed homes
 
 If another runtime blocks the update, Desktop postpones the restart and leaves

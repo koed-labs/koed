@@ -959,6 +959,111 @@ describe("Desktop manager shared lifecycle", () => {
     }
   );
 
+  it.each([targetVersion, "1.10.0"])(
+    "resumes an interrupted unarmed update on verified manual install %s",
+    async (productVersion) => {
+      const home = verifiedHome();
+      const paths = resolveKoedServerPaths({ KOED_HOME: home });
+      const target = harness(
+        home,
+        () => lifecycleReply(observed.current, true),
+        {
+          productVersion,
+          verifyReplacementBundle: async (team) => team === signingTeam,
+          daemonReady: (pid) => {
+            observed.current = { ...live(pid), desktopDaemon: true };
+          }
+        }
+      );
+      const source = { resourcesPath, productVersion: sourceVersion };
+      const { id } = target.updateGate.reserve(
+        paths,
+        source,
+        targetVersion,
+        "daemon",
+        signingTeam
+      );
+      target.updateGate.requestStop(paths, source, id, "880001:old");
+      await expect(target.manager.resume()).resolves.toMatchObject({
+        ok: true
+      });
+      expect(target.starts).toEqual([
+        expect.objectContaining({ mode: "daemon", updateId: id })
+      ]);
+      expect(target.updateGate.replacement(paths, source)).toBeUndefined();
+    }
+  );
+
+  it("honors Stop during verification of a manual Desktop-linked replacement", async () => {
+    const home = verifiedHome();
+    const paths = resolveKoedServerPaths({ KOED_HOME: home });
+    const source = { resourcesPath, productVersion: sourceVersion };
+    const target = harness(home, () => lifecycleReply(stopped, false), {
+      productVersion: targetVersion,
+      verifyReplacementBundle: async () => {
+        await target.manager.stop();
+        return true;
+      }
+    });
+    const { id } = target.updateGate.reserve(
+      paths,
+      source,
+      targetVersion,
+      "desktop",
+      signingTeam
+    );
+    target.updateGate.requestStop(paths, source, id, "880001:old");
+    await expect(target.manager.resume()).resolves.toMatchObject({
+      state: "stopped"
+    });
+    expect(target.starts).toEqual([]);
+    expect(target.updateGate.replacement(paths, source)).toBeUndefined();
+  });
+
+  it.each(["wrong team", "active owner", "explicit Stop"])(
+    "guards unarmed manual recovery: %s",
+    async (scenario) => {
+      const home = verifiedHome();
+      const paths = resolveKoedServerPaths({ KOED_HOME: home });
+      const productVersion = "1.10.0";
+      const verify = vi.fn(
+        async (team: string) =>
+          team === signingTeam && scenario !== "wrong team"
+      );
+      const target = harness(
+        home,
+        () => lifecycleReply(observed.current, true),
+        {
+          productVersion,
+          verifyReplacementBundle: verify
+        }
+      );
+      if (scenario === "explicit Stop") await target.manager.stop();
+      const source = { resourcesPath, productVersion: sourceVersion };
+      target.updateGate.reserve(
+        paths,
+        source,
+        targetVersion,
+        "daemon",
+        signingTeam
+      );
+      if (scenario === "active owner")
+        observed.current = { ...live(880001), desktopDaemon: true };
+      if (scenario === "explicit Stop") {
+        await expect(target.manager.resume()).resolves.toMatchObject({
+          state: "stopped"
+        });
+        expect(target.updateGate.replacement(paths, source)).toBeUndefined();
+        await target.manager.resume();
+      } else {
+        await expect(target.manager.resume()).rejects.toThrow();
+        expect(target.updateGate.replacement(paths, source)).toBeDefined();
+      }
+      expect(verify).toHaveBeenCalledExactlyOnceWith(signingTeam);
+      expect(target.starts).toEqual([]);
+    }
+  );
+
   it("restores the prior mode on a newer signed app after an unconfirmed handoff and reboot", async () => {
     const home = verifiedHome();
     const paths = resolveKoedServerPaths({ KOED_HOME: home });

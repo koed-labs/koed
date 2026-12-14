@@ -7462,8 +7462,8 @@ export const createKoedServerManager = ({
     updateFence = "restoring";
     const recovery =
       !replacement.handoff &&
-      replacement.resume === "desktop" &&
-      replacement.stopEpoch
+      (replacement.source !== updateInstallation?.productVersion ||
+        (replacement.resume === "desktop" && replacement.stopEpoch))
         ? new AbortController()
         : undefined;
     recoveringLinkedStop = recovery;
@@ -7482,9 +7482,8 @@ export const createKoedServerManager = ({
     }
   };
 
-  const restoreReservedRuntime = async (
-    replacement: DesktopUpdateReservation,
-    linkedStopSignal?: AbortSignal
+  const authorizeReservedRuntime = async (
+    replacement: DesktopUpdateReservation
   ) => {
     if (
       !persistentUpdateGate ||
@@ -7505,16 +7504,40 @@ export const createKoedServerManager = ({
         replacement.id,
         nativeFinished === true
       );
-    }
-    if (linkedStopSignal && replacement.stopEpoch) {
-      await waitForLinkedRelease(replacement.stopEpoch, linkedStopSignal);
+    } else if (replacement.source !== updateInstallation.productVersion) {
+      await verifyStoppedForUpdate();
+      persistentUpdateGate.authorizeManualReplacement(
+        lifecyclePaths,
+        updateInstallation,
+        replacement.id,
+        (epoch) => {
+          if (epoch) return requireUpdateSupervisorReleased(epoch);
+          if (observeForUpdate().state !== "stopped")
+            throw new UpdatePreparationError("external");
+          requireReleasedRuntime(lifecyclePaths);
+        }
+      );
+    } else return undefined;
+    return replacement.id;
+  };
+
+  const restoreReservedRuntime = async (
+    replacement: DesktopUpdateReservation,
+    linkedStopSignal?: AbortSignal
+  ) => {
+    if (!persistentUpdateGate || !updateInstallation)
+      throw new UpdatePreparationError("unknown");
+    const replacementId = await authorizeReservedRuntime(replacement);
+    if (linkedStopSignal) {
+      if (!replacementId && replacement.stopEpoch)
+        await waitForLinkedRelease(replacement.stopEpoch, linkedStopSignal);
       linkedStopSignal.throwIfAborted();
       recoveringLinkedStop = undefined;
     }
     const restored = runIntent().stopped ? "stopped" : replacement.resume;
     const before = observeForUpdate();
     if (before.state === "stopped") requireReleasedRuntime(lifecyclePaths);
-    if (!replacement.handoff) {
+    if (!replacementId) {
       persistentUpdateGate.finish(
         lifecyclePaths,
         updateInstallation,
@@ -7533,13 +7556,10 @@ export const createKoedServerManager = ({
         throw new UpdatePreparationError("external");
       saveRunIntent({ ...runIntent(), stopped: true });
     } else {
-      ready = await restoreUpdateRuntime(
-        restored,
-        replacement.handoff ? replacement.id : undefined
-      );
+      ready = await restoreUpdateRuntime(restored, replacementId);
       if (!resultOk(ready)) return ready;
     }
-    if (replacement.handoff)
+    if (replacementId)
       persistentUpdateGate.finish(
         lifecyclePaths,
         updateInstallation,
