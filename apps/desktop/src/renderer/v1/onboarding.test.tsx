@@ -53,8 +53,22 @@ function serverStatus(
     codex: { configured: ready.includes("codex") },
     claudeCode: { configured: ready.includes("claude") },
     pi: { configured: ready.includes("pi") },
+    antigravity: {
+      configured: ready.includes("antigravity"),
+      detected: installed.includes("antigravity"),
+      details: { version: installed.includes("antigravity") ? "1.5.23" : null }
+    },
+    antigravityApp: {
+      configured: ready.includes("antigravity-app"),
+      detected: installed.includes("antigravity-app"),
+      state: ready.includes("antigravity-app") ? "healthy" : "not_configured",
+      details: {
+        captureConnected: ready.includes("antigravity-app"),
+        version: installed.includes("antigravity-app") ? "2.28.0" : null
+      }
+    },
     aiClients: Object.fromEntries(
-      ["codex", "claude", "pi"].map((id) => [
+      ["codex", "claude", "pi", "antigravity"].map((id) => [
         id,
         {
           installed: {
@@ -123,6 +137,8 @@ describe("desktop onboarding", () => {
       savedName?: string;
       strict?: boolean;
       memoryApi?: ReturnType<typeof memoryModelFixture>;
+      antigravityProfileLoginCommand?: string;
+      onAntigravityProfileCheck?: () => void;
       inspect?: () => Promise<DesktopSetupSnapshot>;
     } = {}
   ) {
@@ -149,7 +165,40 @@ describe("desktop onboarding", () => {
     };
     const invoke = vi.fn(async (command: string): Promise<unknown> => {
       if (command === "status") return currentStatus;
+      if (command === "enable_antigravity_memory_profile")
+        return {
+          ok: true,
+          loginCommand: options.antigravityProfileLoginCommand
+        };
+      if (command === "check_antigravity")
+        options.onAntigravityProfileCheck?.();
       const id = command.split("_")[1]!;
+      if (
+        id === "antigravity" &&
+        currentStatus.antigravityApp?.detected &&
+        !currentStatus.antigravity?.detected
+      ) {
+        currentStatus = {
+          ...currentStatus,
+          antigravityApp: {
+            detected: true,
+            configured: true,
+            state: "healthy",
+            details: { captureConnected: true }
+          }
+        };
+        return { ok: true };
+      }
+      if (id === "antigravity")
+        currentStatus = {
+          ...currentStatus,
+          antigravity: {
+            configured: true,
+            detected: true,
+            state: "healthy",
+            details: { captureConnected: true }
+          }
+        };
       currentStatus = {
         ...currentStatus,
         aiClients: {
@@ -166,13 +215,30 @@ describe("desktop onboarding", () => {
     const themeSet = vi.fn(async (preference: string) => ({
       resolvedDark: preference === "dark"
     }));
+    const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
         setup,
+        history: {
+          confirm: vi.fn(async () => {}),
+          inspect: vi.fn(async () => ({
+            snapshot: {
+              lookbackDays: "all",
+              enabled: true,
+              revision: "a".repeat(64),
+              runtimeState: "running",
+              runtimeEpoch: "one",
+              readOnlyReason: null
+            },
+            operation: null
+          })),
+          apply: vi.fn()
+        },
         acceleration: accelerationApiFixture(),
         localAiClients: options.memoryApi,
         invoke,
+        clipboard: { writeText },
         theme: { get: async () => "light", set: themeSet }
       }
     });
@@ -193,14 +259,22 @@ describe("desktop onboarding", () => {
     await act(async () =>
       root.render(options.strict ? <StrictMode>{view}</StrictMode> : view)
     );
-    const click = async (text: string) => {
-      const button = [...container.querySelectorAll("button")].find(
+    const click = async (text: string, scope: ParentNode = container) => {
+      const button = [...scope.querySelectorAll("button")].find(
         (b) =>
           b.textContent?.trim() === text ||
           b.getAttribute("aria-label") === text
       );
       expect(button, text).toBeTruthy();
       await act(async () => button!.click());
+    };
+    const select = async (field: string, label: string) => {
+      await click(field);
+      const option = [
+        ...container.querySelectorAll<HTMLElement>('[role="option"]')
+      ].find((option) => option.textContent === label);
+      expect(option, label).toBeDefined();
+      await act(async () => option!.click());
     };
     const emit = async (snapshot: DesktopSetupSnapshot) => {
       await act(async () => {
@@ -210,8 +284,10 @@ describe("desktop onboarding", () => {
     return {
       setup,
       invoke,
+      writeText,
       statusStore,
       click,
+      select,
       emit,
       saveAgent,
       saveDraft,
@@ -224,6 +300,265 @@ describe("desktop onboarding", () => {
     };
   }
   const text = () => container.textContent ?? "";
+  async function chooseHistory(index: number) {
+    const radio = container.querySelectorAll<HTMLInputElement>(
+      'input[name="history-scope"]'
+    )[index];
+    expect(radio).toBeDefined();
+    await act(async () => radio!.click());
+  }
+  async function importAll(click: (name: string) => Promise<void>) {
+    await click("Continue");
+    await chooseHistory(0);
+    await click("Import history");
+  }
+  const historySnapshot = {
+    lookbackDays: null,
+    enabled: true,
+    revision: "a".repeat(64),
+    runtimeState: "running" as const,
+    runtimeEpoch: "one",
+    readOnlyReason: null
+  };
+  const historyApi = () => window.koedDesktop!.history!;
+  const setupCalls = (invoke: ReturnType<typeof vi.fn>) =>
+    invoke.mock.calls.filter(([name]) => String(name).startsWith("setup_"));
+  it("requires a choice, preserves the client selection on Back and validates the exact range", async () => {
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity-app"])
+    });
+    await click("Next");
+    await click("Connect");
+    await click("Continue");
+    expect(text()).toContain("Where shall we start?");
+    expect(text()).toContain("your connected clients");
+    expect(container.querySelector("input[type=radio]:checked")).toBeNull();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        ".lp-history .lp-primary-button"
+      )?.disabled
+    ).toBe(true);
+    await chooseHistory(1);
+    await click("90 days");
+    expect(container.querySelector(".lp-history-note")?.textContent).toBe(
+      "You can change the range in Settings → History."
+    );
+    expect(text()).not.toContain("restart local services");
+    const field =
+      container.querySelector<HTMLInputElement>("input[type=number]")!;
+    expect(field.value).toBe("90");
+    const type = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value"
+        )!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    for (const invalid of ["", "0", "1.5"]) {
+      await type(invalid);
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+      expect(text()).toContain("Enter a valid number of days");
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          ".lp-history .lp-primary-button"
+        )?.disabled
+      ).toBe(true);
+    }
+    await type("65");
+    expect(text()).toContain("older messages");
+    await click("Back");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Enable Antigravity"]'
+      )?.checked
+    ).toBe(true);
+    expect(setupCalls(invoke)).toHaveLength(1);
+    expect(historyApi().confirm).not.toHaveBeenCalled();
+    expect(historyApi().apply).not.toHaveBeenCalled();
+  });
+  it("waits for its own restart and the saved range before releasing Antigravity history", async () => {
+    vi.useFakeTimers();
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity"])
+    });
+    const api = historyApi();
+    vi.mocked(api.inspect).mockResolvedValue({
+      snapshot: historySnapshot,
+      operation: null
+    });
+    vi.mocked(api.apply).mockResolvedValue({
+      snapshot: historySnapshot,
+      operation: {
+        id: "mine",
+        state: "running",
+        message: "Restarting local services…"
+      }
+    });
+    await click("Next");
+    await click("Connect");
+    await click("Continue");
+    await chooseHistory(1);
+    await click("7 days");
+    await click("Import history");
+    expect(text()).toContain("Saving your choice…");
+    expect(text()).not.toContain("Restarting local services");
+    expect(api.apply).toHaveBeenCalledWith({
+      lookbackDays: 7,
+      expectedRevision: historySnapshot.revision,
+      expectedRuntimeEpoch: "one"
+    });
+    expect(setupCalls(invoke)).toHaveLength(1);
+    expect(historyApi().confirm).not.toHaveBeenCalled();
+    vi.mocked(api.inspect).mockResolvedValue({
+      snapshot: { ...historySnapshot, lookbackDays: 7, runtimeEpoch: "two" },
+      operation: { id: "mine", state: "complete", message: "Ready" }
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(api.confirm).toHaveBeenCalledWith({
+      expectedRevision: historySnapshot.revision,
+      expectedRuntimeEpoch: "two"
+    });
+    expect(setupCalls(invoke)).toEqual([
+      ["setup_antigravity", { operatorConsented: true, deferHistory: true }]
+    ]);
+  });
+  it.each([
+    "failed",
+    "interrupted",
+    "superseded",
+    "wrong range",
+    "stopped",
+    "complete"
+  ] as const)("checks the result of a new-only save (%s)", async (result) => {
+    const { click, invoke } = await render({ status: serverStatus(["codex"]) });
+    const api = historyApi();
+    vi.mocked(api.apply).mockResolvedValue({
+      snapshot: {
+        ...historySnapshot,
+        runtimeState: result === "stopped" ? "stopped" : "running",
+        lookbackDays: result === "wrong range" ? 30 : "none"
+      },
+      operation: {
+        id: "mine",
+        state:
+          result === "failed" || result === "interrupted" ? result : "complete",
+        message: "Check services."
+      }
+    });
+    if (result === "superseded") {
+      vi.useFakeTimers();
+      vi.mocked(api.apply).mockResolvedValue({
+        snapshot: historySnapshot,
+        operation: { id: "mine", state: "running", message: "Saving" }
+      });
+      vi.mocked(api.inspect)
+        .mockResolvedValueOnce({ snapshot: historySnapshot, operation: null })
+        .mockResolvedValue({
+          snapshot: { ...historySnapshot, lookbackDays: "none" },
+          operation: { id: "other", state: "complete", message: "Ready" }
+        });
+    }
+    await click("Next");
+    await click("Connect");
+    await click("Continue");
+    await chooseHistory(2);
+    await click("Continue");
+    expect(api.apply).toHaveBeenCalledWith(
+      expect.objectContaining({ lookbackDays: "none" })
+    );
+    if (result === "superseded")
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+    expect(setupCalls(invoke)).toHaveLength(1);
+    expect(api.confirm).toHaveBeenCalledTimes(result === "complete" ? 1 : 0);
+    if (result !== "complete")
+      expect(container.querySelector("[role=alert]")).toBeTruthy();
+  });
+  it.each(["external", "unverified"] as const)(
+    "handles %s ownership without writing settings",
+    async (owner) => {
+      const { click, invoke } = await render({
+        status: serverStatus(["codex"])
+      });
+      const api = historyApi();
+      vi.mocked(api.inspect).mockResolvedValue({
+        snapshot: {
+          ...historySnapshot,
+          managedBy: owner === "external" ? "external" : null,
+          readOnlyReason: "Managed elsewhere"
+        },
+        operation: null
+      });
+      await click("Next");
+      await click("Connect");
+      await click("Continue");
+      if (owner === "external") {
+        expect(text()).toContain("may import all available history");
+        await click("Continue");
+      } else {
+        expect(
+          container.querySelector<HTMLButtonElement>(
+            ".lp-history .lp-primary-button"
+          )?.disabled
+        ).toBe(true);
+      }
+      expect(api.apply).not.toHaveBeenCalled();
+      expect(setupCalls(invoke)).toHaveLength(1);
+      expect(api.confirm).toHaveBeenCalledTimes(owner === "external" ? 1 : 0);
+    }
+  );
+  it("explains an environment override and waits for confirmation without rewriting it", async () => {
+    const { click, invoke } = await render({ status: serverStatus(["codex"]) });
+    const api = historyApi();
+    vi.mocked(api.inspect).mockResolvedValue({
+      snapshot: {
+        ...historySnapshot,
+        managedBy: "environment",
+        lookbackDays: 14,
+        readOnlyReason: "Managed"
+      },
+      operation: null
+    });
+    await click("Next");
+    await click("Connect");
+    await click("Continue");
+    expect(text()).toContain("last 14 days");
+    expect(setupCalls(invoke)).toHaveLength(1);
+    expect(historyApi().confirm).not.toHaveBeenCalled();
+    await click("Import history");
+    expect(api.apply).not.toHaveBeenCalled();
+    expect(api.confirm).toHaveBeenCalledOnce();
+    expect(setupCalls(invoke)).toHaveLength(1);
+  });
+
+  it("resumes at history without releasing imports or reconnecting clients", async () => {
+    const { click, invoke } = await render({
+      draft: {
+        version: 2,
+        step: "history",
+        selected: ["codex"],
+        selectionInitialized: true
+      },
+      status: serverStatus(["codex"], ["codex"])
+    });
+    expect(text()).toContain("What can Koed remember?");
+    expect(setupCalls(invoke)).toHaveLength(0);
+    expect(historyApi().confirm).not.toHaveBeenCalled();
+    vi.mocked(historyApi().confirm).mockRejectedValueOnce(
+      new Error("History settings changed.")
+    );
+    await chooseHistory(0);
+    await click("Import history");
+    expect(text()).toContain("History settings changed.");
+    expect(text()).toContain("What can Koed remember?");
+    await click("Import history");
+    expect(text()).toContain("Set up later");
+    expect(historyApi().confirm).toHaveBeenCalledTimes(2);
+  });
   const progress = () => {
     const value = container
       .querySelector('[role="progressbar"]')
@@ -236,7 +571,9 @@ describe("desktop onboarding", () => {
       snapshot: setupSnapshot("ready"),
       strict: true
     });
-    expect(text()).toBe("Get Started");
+    const start = container.querySelector<HTMLButtonElement>(".lp-next-button");
+    expect(start?.textContent).toBe("Get Started");
+    expect(start?.disabled).toBe(false);
     expect(container.querySelector("h1, [role=progressbar]")).toBeNull();
     expect(container.querySelector("textarea")).toBeNull();
     expect(setup.run).not.toHaveBeenCalled();
@@ -286,13 +623,112 @@ describe("desktop onboarding", () => {
       await click("Next");
       await click("Connect");
       expect(text()).toContain("Some introductions need another try.");
-      await click("Continue");
+      await importAll(click);
       await click("Set up later");
       await click("Let’s go");
       expect(complete).toHaveBeenCalledOnce();
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
+  it("connects an installed Antigravity App without requiring the CLI", async () => {
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity-app"])
+    });
+    await click("Next");
+    expect(
+      container.querySelector('[data-provider="antigravity"] small')
+        ?.textContent
+    ).toBe("v2.28.0");
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Enable Antigravity"]'
+      )?.checked
+    ).toBe(true);
+    await click("Connect");
+    expect(
+      container.querySelectorAll('[data-provider="antigravity"]')
+    ).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith("setup_antigravity", {
+      operatorConsented: true,
+      deferHistory: true
+    });
+    expect(text()).toContain("Everyone’s connected.");
+  });
+
+  it("shows one current Antigravity version when both installations are detected", async () => {
+    const { click } = await render({
+      status: serverStatus(["antigravity", "antigravity-app"])
+    });
+    await click("Next");
+    const labels = container.querySelectorAll(
+      '[data-provider="antigravity"] small'
+    );
+    expect(Array.from(labels, (label) => label.textContent)).toEqual([
+      "v1.5.23"
+    ]);
+  });
+
+  it("uses Repair during onboarding when an existing Antigravity integration needs attention", async () => {
+    const status = serverStatus(["antigravity"]);
+    status.antigravity = {
+      configured: false,
+      detected: true,
+      state: "needs_attention",
+      details: { captureConnected: false, version: "1.5.23" }
+    };
+    const { click, invoke } = await render({ status });
+    await click("Next");
+    expect(text()).not.toContain(
+      "Koed can replace another Koed installation’s hooks and MCP Server entry."
+    );
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith("repair_antigravity", {
+      operatorConsented: true,
+      deferHistory: true
+    });
+    expect(text()).toContain("Everyone’s connected.");
+  });
+
+  it("connects an independently installed Antigravity CLI only on confirmation", async () => {
+    const memory = memoryModelFixture(() => ["antigravity"]);
+    const { click, invoke } = await render({
+      status: serverStatus(["antigravity"]),
+      memoryApi: memory
+    });
+    await click("Next");
+    expect(
+      container.querySelector('[data-provider="antigravity"] small')
+        ?.textContent
+    ).toBe("v1.5.23");
+    expect(
+      container.querySelector(
+        '[data-provider="antigravity"] svg[viewBox="0 0 16 16"] path[d]'
+      )
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[aria-label="Enable Antigravity"]'
+      )?.checked
+    ).toBe(true);
+    expect(
+      invoke.mock.calls.some(([command]) => command === "setup_antigravity")
+    ).toBe(false);
+    await click("Connect");
+    expect(invoke).toHaveBeenCalledWith("setup_antigravity", {
+      operatorConsented: true,
+      deferHistory: true
+    });
+    await importAll(click);
+    expect(text()).toContain("Gemini 4 Hydrogen");
+    expect(
+      container.querySelector('[aria-label="Reasoning"]')?.textContent
+    ).toBe("Low");
+    await click("Save and continue");
+    expect(text()).toContain("You’re all set.");
+    expect(document.body.textContent).not.toContain(
+      "Sign in to use your Antigravity model"
+    );
+  });
   it("uses byte progress and ignores out-of-order and retired run events", async () => {
     const { emit } = await render({ snapshot: setupSnapshot("ready") });
     const running = setupSnapshot("running", "active");
@@ -356,6 +792,31 @@ describe("desktop onboarding", () => {
     await render({ snapshot });
     expect(progress()).not.toBe("100");
     expect(text()).not.toContain("Your Koed is ready.");
+  });
+  it("announces the initial check until Get Started is actionable", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const inspection = deferred<DesktopSetupSnapshot>();
+    const { click, setup, saveDraft } = await render({
+      inspect: () => inspection.promise,
+      draft: { version: 2, step: "clients", selected: ["codex"] }
+    });
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe("Checking this Mac…");
+    expect(text()).not.toContain("Get Started");
+    expect(
+      container.querySelector('[aria-label="Connect AI Clients"]')
+    ).toBeNull();
+    expect(saveDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ step: "clients", selected: ["codex"] })
+    );
+    await act(async () => inspection.resolve(setupSnapshot("ready")));
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    expect(status?.textContent).toBe(
+      "Choose Get Started to prepare this device."
+    );
+    await click("Get Started");
+    expect(text()).toContain("Choose how Koed processes memories");
+    expect(setup.run).not.toHaveBeenCalled();
   });
   it("does not let a late inspection overwrite live run progress", async () => {
     const inspection = deferred<DesktopSetupSnapshot>();
@@ -427,15 +888,29 @@ describe("desktop onboarding", () => {
     expect(setup.inspect).toHaveBeenCalledTimes(3);
   });
   it("recovers inspection failure without treating clients as absent", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const inspection = deferred<DesktopSetupSnapshot>();
     const { setup, click } = await render({
-      inspect: async () => {
-        throw new Error("Transient inspection failure");
-      }
+      inspect: () => inspection.promise
     });
-    expect(text()).toContain("Transient inspection failure");
-    setup.inspect.mockResolvedValueOnce(setupSnapshot());
+    await act(async () =>
+      inspection.reject(new Error("Transient inspection failure"))
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Transient inspection failure"
+    );
+    const status = container.querySelector('[role="status"]');
+    expect(text()).not.toContain("Get Started");
+    const retry = deferred<DesktopSetupSnapshot>();
+    setup.inspect.mockImplementationOnce(() => retry.promise);
     await click("Check again");
+    expect(container.querySelector('[role="status"]')).toBe(status);
+    expect(status?.textContent).toBe("Checking this device…");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => retry.resolve(setupSnapshot()));
     expect(text()).toContain("Your Koed is ready.");
+    expect(text()).not.toContain("Checking this device…");
+    expect(setup.run).not.toHaveBeenCalled();
   });
   it("shows real setup failure and suppresses it while retry is pending", async () => {
     const failed = setupSnapshot("failed");
@@ -488,6 +963,7 @@ describe("desktop onboarding", () => {
     expect(listeners.size).toBe(0);
   });
   it("detects actual clients, versions and configures only the selected client", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     const { click, invoke } = await render({ status: serverStatus(["codex"]) });
     await click("Next");
     expect(text()).toContain("v1.2.3");
@@ -495,7 +971,7 @@ describe("desktop onboarding", () => {
     expect(
       (
         container.querySelector(
-          '[aria-label="Enable Codex"]'
+          '[aria-label="Enable Codex (available in ChatGPT)"]'
         ) as HTMLInputElement
       ).checked
     ).toBe(true);
@@ -503,7 +979,9 @@ describe("desktop onboarding", () => {
     await click("Connect");
     expect(
       invoke.mock.calls.filter(([command]) => command !== "status")
-    ).toEqual([["setup_codex", { operatorConsented: true }]]);
+    ).toEqual([
+      ["setup_codex", { operatorConsented: true, deferHistory: true }]
+    ]);
     expect(text()).toContain("Continue");
     expect(invoke.mock.calls.map(([command]) => command)).toEqual([
       "status",
@@ -773,7 +1251,7 @@ describe("desktop onboarding", () => {
     expect(text()).not.toContain("old chat");
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     await click("Let’s go");
     expect(saveAgent).not.toHaveBeenCalled();
@@ -786,7 +1264,7 @@ describe("desktop onboarding", () => {
     const { click, saveAgent, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     complete.mockRejectedValueOnce(new Error("Completion could not be saved"));
     await click("Let’s go");
@@ -797,6 +1275,110 @@ describe("desktop onboarding", () => {
       expect.objectContaining({ name: "Koed" })
     );
   });
+  it.each([true, "signed_out"] as const)(
+    "asks for Antigravity sign-in when the initial private profile requirement is %s",
+    async (profileRequirement) => {
+      let authenticated = false;
+      const nativeLogin = "agy auth login";
+      const memoryApi = memoryModelFixture(
+        () => ["antigravity"],
+        () => !authenticated && profileRequirement
+      );
+      const save = vi.spyOn(memoryApi, "setMemoryModel");
+      const { click, select, invoke, writeText } = await render({
+        draft: { version: 2, step: "memory-model", selected: ["antigravity"] },
+        status: serverStatus(["antigravity"], ["antigravity"]),
+        memoryApi,
+        antigravityProfileLoginCommand: nativeLogin
+      });
+      expect(text()).toContain("Gemini 4 Hydrogen");
+      expect(text()).not.toContain("Set up private Antigravity profile");
+      await select("Model", "Orchestrator (Carbon)");
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("Default");
+      await select("Model", "Gemini 4 Hydrogen");
+      await select("Reasoning", "High");
+      await click("Save and continue");
+      expect(document.body.textContent).toContain(
+        "Sign in to use your Antigravity model"
+      );
+      await click("Cancel", document.body);
+      expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+        "enable_antigravity_memory_profile"
+      );
+      expect(save).not.toHaveBeenCalled();
+      await click("Save and continue");
+      const dialog = document.body.querySelector('[role="dialog"]')!;
+      await click("Set up private profile", document.body);
+      expect(invoke).toHaveBeenCalledWith("enable_antigravity_memory_profile", {
+        operatorConsented: true
+      });
+      expect(document.body.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(dialog.textContent).toContain(nativeLogin);
+      expect(dialog.textContent).not.toContain("Terminal command");
+      await click("Copy sign-in command", dialog);
+      expect(writeText).toHaveBeenCalledWith(nativeLogin);
+      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
+        "Sign-in command copied."
+      );
+      await click("Check Antigravity", dialog);
+      expect(dialog.textContent).toContain("Sign in from your terminal.");
+      expect(document.body.querySelector('[role="dialog"]')).toBe(dialog);
+      expect(save).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[aria-label="Reasoning"]')?.textContent
+      ).toBe("High");
+      await click("Cancel", dialog);
+      await click("Save and continue");
+      const resumed = document.body.querySelector('[role="dialog"]')!;
+      expect(resumed.textContent).toContain(nativeLogin);
+      expect(
+        invoke.mock.calls.filter(
+          ([name]) => name === "enable_antigravity_memory_profile"
+        )
+      ).toHaveLength(1);
+      authenticated = true;
+      await click("Check Antigravity", resumed);
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "antigravity",
+          model: "gemini-4-hydrogen-high",
+          reasoning_effort: "none"
+        })
+      );
+      expect(text()).toContain("You’re all set.");
+    }
+  );
+
+  it("can select Antigravity then save a different AI Client without setting up a profile", async () => {
+    const memoryApi = memoryModelFixture(
+      () => ["codex", "antigravity"],
+      () => true
+    );
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select, invoke } = await render({
+      draft: {
+        version: 2,
+        step: "memory-model",
+        selected: ["codex", "antigravity"]
+      },
+      status: serverStatus(["codex", "antigravity"], ["codex", "antigravity"]),
+      memoryApi
+    });
+    await select("AI Client", "Antigravity");
+    expect(text()).toContain("Gemini 4 Hydrogen");
+    await select("AI Client", "Codex");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "codex" })
+    );
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      "enable_antigravity_memory_profile"
+    );
+    expect(text()).toContain("You’re all set.");
+  });
+
   it("saves a connected client for all four memory tasks before advancing, even with an incomplete Pi default", async () => {
     const memoryApi = memoryModelFixture(() => ["codex", "pi"]);
     const save = vi
@@ -808,7 +1390,7 @@ describe("desktop onboarding", () => {
     });
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     expect(text()).toContain("Choose a Memory Model.");
     expect(
       container.querySelector('[aria-label="AI Client"]')?.textContent
@@ -940,6 +1522,50 @@ describe("desktop onboarding", () => {
     );
   });
 
+  it("shows progress while checking saved models and allows a retry if that check fails", async () => {
+    const memoryApi = memoryModelFixture(() => ["codex"]);
+    const ready = await memoryApi.refresh();
+    const pending = deferred<typeof ready>();
+    const refresh = vi
+      .spyOn(memoryApi, "refresh")
+      .mockImplementationOnce(() => pending.promise);
+    const { click } = await render({
+      draft: { version: 2, step: "memory-model", selected: ["codex"] },
+      memoryApi
+    });
+    expect(text()).toContain("Checking models…");
+    expect(text()).not.toContain("Try again");
+    const message = "Koed couldn’t check which models are available.";
+    const failed = { ...ready, refreshed: false, refreshError: message };
+    await act(async () => pending.resolve(failed));
+    expect(text()).toContain(message);
+    expect(text()).toContain("Codex");
+    await click("Try again");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(text()).not.toContain(message);
+    expect(text()).not.toContain("Try again");
+    await click("Save and continue");
+    expect(text()).toContain("You’re all set.");
+  });
+
+  it("shows the provider on Pi model options and the selected value", async () => {
+    const memoryApi = memoryModelFixture(() => ["pi"]);
+    const save = vi.spyOn(memoryApi, "setMemoryModel");
+    const { click, select } = await render({
+      draft: { version: 2, step: "memory-model", selected: ["pi"] },
+      memoryApi
+    });
+    const selected = () =>
+      container.querySelector('[aria-label="Model"]')?.textContent;
+    expect(selected()).toBe("GPT-5.6 Luna [openai]");
+    await select("Model", "Sonnet [anthropic]");
+    expect(selected()).toBe("Sonnet [anthropic]");
+    await click("Save and continue");
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: "pi", model: "anthropic/sonnet" })
+    );
+  });
+
   it("offers Back and Set up later when connected clients have no usable model", async () => {
     const memoryApi = memoryModelFixture(() => []);
     const save = vi.spyOn(memoryApi, "setMemoryModel");
@@ -948,9 +1574,10 @@ describe("desktop onboarding", () => {
       memoryApi
     });
     expect(text()).toContain("No models available");
-    await click("Back to AI Clients");
+    await click("Back to history");
+    await click("Back");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     expect(text()).toContain("You’re all set.");
     expect(save).not.toHaveBeenCalled();
@@ -959,7 +1586,7 @@ describe("desktop onboarding", () => {
     const { click, setup, invoke, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     const inspection = deferred<DesktopSetupSnapshot>();
     setup.inspect.mockImplementationOnce(() => inspection.promise);
@@ -974,7 +1601,7 @@ describe("desktop onboarding", () => {
     const { click, setStatus, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     setStatus(serverStatus());
     await click("Let’s go");
@@ -990,12 +1617,12 @@ describe("desktop onboarding", () => {
         selectionInitialized: true
       }
     });
-    expect(text()).toContain("Connect your AI Clients.");
+    expect(text()).toContain("Choose your AI Clients.");
     expect(text()).not.toContain("You’re all set.");
     expect(
       (
         container.querySelector(
-          '[aria-label="Enable Codex"]'
+          '[data-provider="codex"] input'
         ) as HTMLInputElement
       ).checked
     ).toBe(false);
@@ -1011,7 +1638,7 @@ describe("desktop onboarding", () => {
     const { click, saveDraft, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     saveDraft.mockRejectedValueOnce(new Error("Disk temporarily unavailable"));
     await click("Set up later");
     expect(text()).toContain("Disk temporarily unavailable");
@@ -1039,7 +1666,7 @@ describe("desktop onboarding", () => {
     const { click, setup, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     setup.inspect.mockResolvedValueOnce(setupSnapshot("ready", "changed"));
     await click("Let’s go");
@@ -1064,7 +1691,7 @@ describe("desktop onboarding", () => {
       await original("setup_codex");
       pending.resolve({ ok: true });
     });
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     const finishing = deferred<void>();
     complete.mockImplementationOnce(() => finishing.promise);
@@ -1101,7 +1728,7 @@ describe("desktop onboarding", () => {
     const { click, setup, complete } = await render();
     await click("Next");
     await click("Connect");
-    await click("Continue");
+    await importAll(click);
     await click("Set up later");
     setup.inspect.mockRejectedValueOnce(new Error("Inspection unavailable"));
     await click("Let’s go");

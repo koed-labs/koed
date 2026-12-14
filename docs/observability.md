@@ -431,6 +431,46 @@ totals use usage observation time. The overview no longer computes or returns th
 unused `tokenTimeline` series. Ordinary overview reads require
 no content decryption after the scope projection exists.
 
+Project and Conversation pages use `POST /v1/personal/conversations/recall` for
+owner-scoped inspection of up to 50 Captured Sessions. Coverage counts distinct
+visible user and assistant messages linked to a current searchable Memory
+Event or completed LCM Summary, including indexed legacy messages. The
+computed freshness reflects the latest searchable source timestamp. Capture
+may be newer because of policy or pending work. Counts describe indexed
+evidence for the active local embedding model, and the endpoint reports when
+that model cannot be verified. The same endpoint can return a bounded page of
+Memory Events and completed LCM Summaries with captured source links. Callers
+that request this evidence can include a specific eligible item within the page
+limit.
+Desktop can also request search-index coverage for up to 250 exact transcript
+message IDs in a single Conversation. This uses the same evidence links as the
+aggregate counts and does not depend on the timeline evidence page. Coverage
+omits IDs outside the authorized Conversation messages and is unavailable
+when the active index or the Session cannot be verified for Recall.
+For these exact-message requests, Koed also counts currently uncovered
+captured messages linked to eligible Memory Events with undispatched
+projection work or a pending or active local embedding job. The count covers
+the whole Conversation. Its timing describes those messages relative to the
+available captured messages. Project row requests omit this processing detail.
+The Project heading uses a separate aggregate request for the same Recall
+coverage and processing signals. Desktop supplies the representative Captured
+Session IDs for every Conversation in the list, including rows below the fold.
+The server verifies ownership and current Project membership for each ID.
+It returns counts without loading Conversation snippets or decrypting Memory
+Questions. It describes queued Conversations as recent or older based on
+their latest capture times relative to fully recallable Conversations.
+PostgreSQL bounds the coverage read to eight seconds so a read cannot keep
+occupying the connection after Desktop has moved on.
+
+The read attaches up to ten recent Memory Questions per Conversation, from
+the owner's latest 500 eligible Personal Project-union questions. It opens
+the retained encrypted selection and matches its caller Session UUID to an
+authorized requested Session. This leaves the calling Conversation out of the
+plaintext scope index and preserves the original attribution when Project
+membership changes. A Session selected as a search target and a Conversation
+cited in evidence do not identify the caller. The Question ID opens the
+existing Recall activity detail.
+
 The Local AI Runtime emits a bounded `activityExecution` snapshot inside encrypted
 retrieval metadata. The activity API validates and projects it; Desktop does not
 parse traces, estimate token costs or reconstruct admission policy. Each snapshot

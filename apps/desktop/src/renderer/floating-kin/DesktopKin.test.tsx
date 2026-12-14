@@ -10,14 +10,62 @@ import { NavigationShell } from "../v1/NavigationShell.js";
 import type { SidebarProject } from "../v1/project-sidebar-model.js";
 import { fitPanelTop, useDesktopKin } from "./DesktopKin.js";
 
+it("waits for the matching scope before opening a widget recall in a new window", async () => {
+  const mount = document.createElement("div");
+  document.body.append(mount);
+  const root = createRoot(mount);
+  const openRecall = vi.fn();
+  const acknowledge = vi.fn();
+  const onOpenRecall = vi.fn<NonNullable<DesktopKinBridge["onOpenRecall"]>>(
+    () => () => {}
+  );
+  const bridge = {
+    onOpenRecall,
+    onPresentation: () => () => {},
+    setShellVisible: vi.fn()
+  } as unknown as DesktopKinBridge;
+  const route = { kind: "home" };
+  function Harness({ scope }: { scope: string | null }) {
+    useDesktopKin(bridge, scope, true, undefined, undefined, {
+      route,
+      rowsLoaded: false,
+      openRecall
+    });
+    return null;
+  }
+  const render = (scope: string | null) =>
+    act(async () => root.render(<Harness scope={scope} />));
+  try {
+    await render(null);
+    const receive = onOpenRecall.mock.lastCall![0];
+    await act(async () => receive("task", "owner-scope", acknowledge));
+    expect(openRecall).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+    await render("owner-scope");
+    expect(openRecall).toHaveBeenCalledExactlyOnceWith("task", "owner-scope");
+    expect(acknowledge).toHaveBeenCalledOnce();
+    await act(async () => receive("other-task", "another-owner", acknowledge));
+    expect(openRecall).toHaveBeenCalledOnce();
+    expect(acknowledge).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    mount.remove();
+  }
+});
+
 it("puts the live Kin on the Home button and opens summaries from Conversation rows", async () => {
   const mount = document.createElement("div");
   document.body.append(mount);
   const root = createRoot(mount);
   let change: (state: KinPresentation) => void = () => {};
   let showAiModels: () => void = () => {};
+  let showSummarySettings: () => void = () => {};
   let showConversation: (sessionId: string) => void = () => {};
+  const acknowledgeAiModels = vi.fn();
+  const acknowledgeSummarySettings = vi.fn();
+  const acknowledgeConversation = vi.fn();
   const openAiModels = vi.fn();
+  const openSummarySettings = vi.fn();
   const openConversation = vi.fn((_sessionId: string) => true);
   const bridge: DesktopKinBridge = {
     onPresentation: (listener) => {
@@ -26,11 +74,16 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     },
     setShellVisible: vi.fn(),
     onOpenAiModels: (listener) => {
-      showAiModels = listener;
+      showAiModels = () => listener(acknowledgeAiModels);
+      return () => {};
+    },
+    onOpenSummarySettings: (listener) => {
+      showSummarySettings = () => listener(acknowledgeSummarySettings);
       return () => {};
     },
     onOpenConversation: (listener) => {
-      showConversation = listener;
+      showConversation = (sessionId) =>
+        listener(sessionId, acknowledgeConversation);
       return () => {};
     },
     confirmPresentation: vi.fn(),
@@ -81,7 +134,8 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
       null,
       true,
       openAiModels,
-      openConversation
+      openConversation,
+      { route, rowsLoaded: true, openSummarySettings }
     );
     return (
       <NavigationShell
@@ -143,7 +197,7 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     expect(avatar()).toBe(railAvatar);
     expect(bridge.setShellVisible).toHaveBeenCalledExactlyOnceWith(true);
     const toggle = mount.querySelector<HTMLButtonElement>(
-      '[aria-label="Toggle navigation"]'
+      '[aria-label="Toggle sidebar"]'
     )!;
     await act(async () => toggle.click());
     expect(mount.querySelectorAll(".fk-rail-kin")).toHaveLength(1);
@@ -216,8 +270,13 @@ it("puts the live Kin on the Home button and opens summaries from Conversation r
     expect(bridge.confirmPresentation).toHaveBeenCalledExactlyOnceWith(2);
     await act(async () => showAiModels());
     expect(openAiModels).toHaveBeenCalledTimes(2);
+    expect(acknowledgeAiModels).toHaveBeenCalledOnce();
+    await act(async () => showSummarySettings());
+    expect(openSummarySettings).toHaveBeenCalledOnce();
+    expect(acknowledgeSummarySettings).toHaveBeenCalledOnce();
     await act(async () => showConversation("session-from-overlay"));
     expect(openConversation).toHaveBeenLastCalledWith("session-from-overlay");
+    expect(acknowledgeConversation).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
     mount.remove();
@@ -229,6 +288,7 @@ it("opens a Conversation requested while Desktop is still loading once its row a
   document.body.append(mount);
   const root = createRoot(mount);
   let showConversation: (sessionId: string) => void = () => {};
+  const acknowledge = vi.fn();
   const bridge = {
     onPresentation: (listener: (state: KinPresentation) => void) => {
       listener({ placement: "sidebar", revision: 0 });
@@ -236,8 +296,10 @@ it("opens a Conversation requested while Desktop is still loading once its row a
     },
     setShellVisible: vi.fn(),
     onOpenAiModels: () => () => {},
-    onOpenConversation: (listener: (sessionId: string) => void) => {
-      showConversation = listener;
+    onOpenConversation: (
+      listener: (sessionId: string, acknowledge: () => void) => void
+    ) => {
+      showConversation = (sessionId) => listener(sessionId, acknowledge);
       return () => {};
     },
     confirmPresentation: vi.fn(),
@@ -284,8 +346,10 @@ it("opens a Conversation requested while Desktop is still loading once its row a
     await act(async () => showConversation("a"));
     await render(["other"], home);
     expect(opened).toEqual([]);
+    expect(acknowledge).not.toHaveBeenCalled();
     await render(["other", "a"], home);
     expect(opened).toEqual(["a"]);
+    expect(acknowledge).toHaveBeenCalledOnce();
     await render(["a", "again"], home);
     expect(opened).toEqual(["a"]);
 
@@ -296,6 +360,7 @@ it("opens a Conversation requested while Desktop is still loading once its row a
     await render([], chosen);
     await render(["b"], chosen, true);
     expect(opened).toEqual(["a"]);
+    expect(acknowledge).toHaveBeenCalledTimes(2);
 
     // A read can finish before the newest rows arrive: keep waiting.
     await render([], chosen, false);
@@ -344,8 +409,10 @@ it("keeps a request for a newly captured Conversation through the refresh it sta
     },
     setShellVisible: vi.fn(),
     onOpenAiModels: () => () => {},
-    onOpenConversation: (listener: (sessionId: string) => void) => {
-      showConversation = listener;
+    onOpenConversation: (
+      listener: (sessionId: string, acknowledge: () => void) => void
+    ) => {
+      showConversation = (sessionId) => listener(sessionId, () => {});
       return () => {};
     },
     confirmPresentation: vi.fn(),

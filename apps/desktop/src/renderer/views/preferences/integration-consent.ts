@@ -7,6 +7,9 @@ export type IntegrationMutationCommand =
   | "setup_pi"
   | "repair_pi"
   | "remove_pi"
+  | "setup_antigravity"
+  | "repair_antigravity"
+  | "remove_antigravity"
   | "setup_claude"
   | "repair_claude"
   | "remove_claude";
@@ -18,13 +21,13 @@ export const integrationConsentCopy: Record<
   setup_codex: {
     title: "Set up the Codex integration?",
     description:
-      "Koed will add its marked Codex integration block and Supported Capture Hook. Unrelated settings, credentials, and other clients remain untouched.",
+      "Koed will add its settings and Supported Capture Hook to Codex.",
     confirmLabel: "Set up Codex"
   },
   repair_codex: {
     title: "Repair the Codex integration?",
     description:
-      "Koed will replace only its marked Codex integration block and Supported Capture Hook. Unrelated settings and credentials remain untouched.",
+      "Koed will replace only its own Codex settings and Supported Capture Hook.",
     confirmLabel: "Repair Codex"
   },
   remove_codex: {
@@ -35,14 +38,13 @@ export const integrationConsentCopy: Record<
   },
   setup_pi: {
     title: "Set up the Pi integration?",
-    description:
-      "Koed will register its local package in your active global Pi profile. It preserves unrelated Pi settings, packages, and provider credentials.",
+    description: "Koed will add its package to your active global Pi profile.",
     confirmLabel: "Set up Pi"
   },
   repair_pi: {
     title: "Repair the Pi integration?",
     description:
-      "Koed will replace only its package in the active Pi profile. Unrelated packages, settings, and provider credentials remain untouched.",
+      "Koed will replace only its package in your active global Pi profile.",
     confirmLabel: "Repair Pi"
   },
   remove_pi: {
@@ -51,16 +53,33 @@ export const integrationConsentCopy: Record<
       "Koed will remove only its package from the active Pi profile and preserve unrelated packages, settings, and provider credentials.",
     confirmLabel: "Remove Pi"
   },
+  setup_antigravity: {
+    title: "Connect Antigravity?",
+    description: "Koed will capture Conversations from your regular profile.",
+    confirmLabel: "Connect Antigravity"
+  },
+  repair_antigravity: {
+    title: "Repair the Antigravity integration?",
+    description:
+      "Koed can replace another Koed installation’s hooks and MCP Server entry.",
+    confirmLabel: "Repair Antigravity"
+  },
+  remove_antigravity: {
+    title: "Disconnect Antigravity?",
+    description:
+      "Koed will stop Capture and Historical Import from both supported installations and remove only its own integration entries. Existing Memory and Antigravity Conversations are kept.",
+    confirmLabel: "Disconnect Antigravity"
+  },
   setup_claude: {
     title: "Set up the Claude Code integration?",
     description:
-      "Koed will add its MCP Server and Supported Capture Hook to Claude Code settings. It preserves unrelated settings, hooks, and provider credentials.",
+      "Koed will add its MCP Server entry and Supported Capture Hook.",
     confirmLabel: "Set up Claude Code"
   },
   repair_claude: {
     title: "Repair the Claude Code integration?",
     description:
-      "Koed will replace only its MCP Server and Supported Capture Hook entries in Claude Code. Unrelated settings, hooks, and provider credentials remain untouched.",
+      "Koed will repair its MCP Server entry and Supported Capture Hook.",
     confirmLabel: "Repair Claude Code"
   },
   remove_claude: {
@@ -70,3 +89,12 @@ export const integrationConsentCopy: Record<
     confirmLabel: "Remove Claude Code"
   }
 };
+
+export function integrationConsentDescription(
+  command: IntegrationMutationCommand,
+  conflictingMcpName?: string | null
+): string {
+  return command === "repair_claude" && conflictingMcpName
+    ? `Koed will replace the MCP Server entry named “${conflictingMcpName}” and update its Supported Capture Hook.`
+    : integrationConsentCopy[command].description;
+}

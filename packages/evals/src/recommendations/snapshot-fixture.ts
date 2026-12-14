@@ -43,6 +43,7 @@ export function rebindFixtureEvent(
     JSON.stringify({
       projectionVersion: metadata.projectionVersion,
       unitType,
+      sourceIdentities: metadata.logicalSourceIds,
       sourceHashes: manifest.map((item) => item.sourceHash),
       content: event.payload.content,
       embeddingContent: metadata.embeddingContent,

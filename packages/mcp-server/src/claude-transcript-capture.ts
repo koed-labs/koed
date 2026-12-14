@@ -1,3 +1,4 @@
+import { newConversationsOnly } from "./historical-ingestion-windows.js";
 import { resolveHistoricalCaptureRepositoryIdentity } from "./historical-repository-context.js";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 
@@ -35,7 +36,7 @@ export const processClaudeTranscriptSignal = async (
   signal: ClaudeTranscriptWatcherSignal,
   env: NodeJS.ProcessEnv = process.env,
   options: { managedProjection?: boolean } = {}
-): Promise<void> => {
+): Promise<"complete" | "waiting"> => {
   const transcriptPath = await verifiedTranscriptPath(
     signal.transcriptPath,
     signal.sourceSessionId,
@@ -50,7 +51,9 @@ export const processClaudeTranscriptSignal = async (
     env
   });
   const mainIndex = await transcriptIndex(transcriptPath, state.activatedAt);
-  if (mainCursor === 0 && mainIndex.activationTimestamp === null) return;
+  if (mainCursor === 0 && mainIndex.activationTimestamp === null) {
+    return mainIndex.hasUnterminatedTail ? "waiting" : "complete";
+  }
   const activation = Date.parse(state.activatedAt);
   const initialArtifacts = new Map<string, SourceArtifact | null>();
   for (const component of components) {
@@ -91,6 +94,7 @@ export const processClaudeTranscriptSignal = async (
   }> = [];
   let capturedSessionId: string | null = null;
   let mainMessages: SessionMessage[] = [];
+  let waitingForNewline = false;
   for (const component of components) {
     const cursorKey = componentCursorKey(
       signal.sourceSessionId,
@@ -101,6 +105,7 @@ export const processClaudeTranscriptSignal = async (
       component.componentId === "main"
         ? mainIndex
         : await transcriptIndex(component.transcriptPath, state.activatedAt);
+    waitingForNewline ||= index.hasUnterminatedTail;
     if (cursor === 0 && index.activationTimestamp === null) continue;
     const artifact = await journalClaudeTranscript({
       env,
@@ -113,6 +118,7 @@ export const processClaudeTranscriptSignal = async (
       componentRole: component.role,
       parentComponentId: component.parentComponentId,
       futureCaptureOnly: env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1",
+      startAtActivation: newConversationsOnly(env),
       artifact: artifactsByComponent.get(component.componentId) ?? null
     });
     if (!artifact.sessionId) {
@@ -123,10 +129,17 @@ export const processClaudeTranscriptSignal = async (
     }
     capturedSessionId = artifact.sessionId;
     artifactsByComponent.set(component.componentId, artifact);
-    if (component.messages.length > cursor) {
+    // The SDK can parse a final record before the transcript contains its newline.
+    const messages =
+      index.pendingMessageId !== null &&
+      component.messages.at(-1)?.uuid === index.pendingMessageId &&
+      !index.timestamps.has(index.pendingMessageId)
+        ? component.messages.slice(0, -1)
+        : component.messages;
+    if (messages.length > cursor) {
       allItems.push(
         ...adaptMessages({
-          messages: component.messages,
+          messages,
           sessionId: signal.sourceSessionId,
           capturedSessionId,
           cwd: signal.cwd,
@@ -141,11 +154,11 @@ export const processClaudeTranscriptSignal = async (
     cursorUpdates.push({
       key: cursorKey,
       value: {
-        messageCount: component.messages.length,
+        messageCount: messages.length,
         updatedAt: new Date().toISOString()
       }
     });
-    if (component.componentId === "main") mainMessages = component.messages;
+    if (component.componentId === "main") mainMessages = messages;
   }
   const artifacts = [...artifactsByComponent.values()].filter(
     (artifact): artifact is SourceArtifact => artifact !== null
@@ -157,6 +170,7 @@ export const processClaudeTranscriptSignal = async (
     .reverse()
     .find(isHumanUserMessage)?.uuid;
   if (
+    !waitingForNewline &&
     capturedSessionId &&
     currentTurn &&
     mainArtifact &&
@@ -205,7 +219,11 @@ export const processClaudeTranscriptSignal = async (
       );
     }
   }
-  if (signal.hookEventName === "SessionEnd" && artifacts.length > 0) {
+  if (
+    !waitingForNewline &&
+    signal.hookEventName === "SessionEnd" &&
+    artifacts.length > 0
+  ) {
     for (const artifact of artifacts) {
       await client.finalizeConversationSourceArtifact(artifact.id, {
         expectedProviderOffset: artifact.providerCursorOffset,
@@ -221,4 +239,5 @@ export const processClaudeTranscriptSignal = async (
   for (const update of cursorUpdates) {
     state.cursors[update.key] = update.value;
   }
+  return waitingForNewline ? "waiting" : "complete";
 };

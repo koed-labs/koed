@@ -12,6 +12,7 @@ export function conversationSemanticProjectionSourceHash(input: {
   projectionVersion: string;
   rebuiltFromMemoryEventId?: string;
   unitType: ConversationSemanticUnitType;
+  sourceIdentities: readonly string[];
   sourceHashes: readonly string[];
   content: string;
   embeddingContent: string;
@@ -24,6 +25,7 @@ export function conversationSemanticProjectionSourceHash(input: {
     projectionVersion,
     rebuiltFromMemoryEventId,
     unitType,
+    sourceIdentities,
     sourceHashes,
     content,
     embeddingContent,
@@ -38,6 +40,7 @@ export function conversationSemanticProjectionSourceHash(input: {
         projectionVersion,
         rebuiltFromMemoryEventId,
         unitType,
+        sourceIdentities,
         sourceHashes,
         content,
         embeddingContent,

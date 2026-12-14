@@ -1,3 +1,8 @@
+import { liveOnlyHistoryPrefix } from "@koed-labs/shared";
+import {
+  ensureHistoricalPrefix,
+  isHistoricalPrefixConflict
+} from "./historical-source-prefix.js";
 import { resolveHistoricalCaptureRepositoryIdentity } from "./historical-repository-context.js";
 import type { RepositoryIdentity } from "@koed-labs/shared";
 import {
@@ -18,7 +23,7 @@ import {
 
 import { MemoryApiClient, MemoryApiError } from "./index.js";
 import {
-  completeTranscriptBoundary,
+  newlineTerminatedTranscriptBoundary,
   countTranscriptLines
 } from "./codex-transcript-journal.js";
 import {
@@ -72,6 +77,8 @@ export type SourceArtifact = {
   providerCursorOffset: number;
   providerCursorLine: number;
   journalStartOffset: number;
+  journalStartLine?: number;
+  sourceFingerprint?: string;
   liveStartOffset?: number;
   liveStartLine?: number;
 };
@@ -149,24 +156,45 @@ const readRange = (sourcePath: string, start: number, end: number): Buffer => {
   }
 };
 
+const MAXIMUM_JOURNAL_SEGMENT_BYTES = 16 * 1024 * 1024;
+export const CLAUDE_HISTORICAL_FRONTIER_CONFLICT =
+  "claude_historical_frontier_conflict";
+export const CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED =
+  "claude_historical_frontier_unterminated";
+
+export const CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE =
+  "claude_transcript_record_too_large";
+
+type ClaudeHistoricalRegistrationFailure =
+  | typeof CLAUDE_HISTORICAL_FRONTIER_CONFLICT
+  | typeof CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED
+  | typeof CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE;
+
+class ClaudeHistoricalRegistrationError extends Error {
+  constructor(
+    readonly diagnosticCode: ClaudeHistoricalRegistrationFailure,
+    readonly artifact: SourceArtifact
+  ) {
+    super(diagnosticCode);
+  }
+}
+
 const completeSegment = (
   sourcePath: string,
   start: number,
   end: number,
-  targetBytes = 16 * 1024 * 1024
-): Buffer => {
+  targetBytes = MAXIMUM_JOURNAL_SEGMENT_BYTES
+): Buffer | null => {
   const maximum = Math.min(end, start + targetBytes);
   const bytes = readRange(sourcePath, start, maximum);
   if (maximum === end) return bytes;
   const newline = bytes.lastIndexOf(0x0a);
   if (newline >= 0) return bytes.subarray(0, newline + 1);
-  const expandedEnd = Math.min(end, start + 16 * 1024 * 1024);
-  const expanded = readRange(sourcePath, start, expandedEnd);
+  const expandedEnd = Math.min(end, start + MAXIMUM_JOURNAL_SEGMENT_BYTES);
+  const expanded =
+    expandedEnd === maximum ? bytes : readRange(sourcePath, start, expandedEnd);
   const expandedNewline = expanded.indexOf(0x0a);
-  if (expandedNewline < 0) {
-    throw new Error("claude_transcript_record_too_large");
-  }
-  return expanded.subarray(0, expandedNewline + 1);
+  return expandedNewline < 0 ? null : expanded.subarray(0, expandedNewline + 1);
 };
 
 export const journalClaudeTranscript = async (input: {
@@ -175,17 +203,24 @@ export const journalClaudeTranscript = async (input: {
   signal: ClaudeTranscriptWatcherSignal;
   repositoryIdentity?: RepositoryIdentity;
   transcriptPath: string;
-  index: ClaudeTranscriptIndex;
+  index: Pick<
+    ClaudeTranscriptIndex,
+    "activationOffset" | "activationLine" | "activationTimestamp"
+  >;
   componentId: string;
   componentRole: "primary" | "auxiliary";
   parentComponentId: string | null;
   artifact?: SourceArtifact | null;
   historicalFrontierOffset?: number;
   futureCaptureOnly?: boolean;
+  // A local preference applies to new journals. Existing journals keep their original boundaries.
+  startAtActivation?: boolean;
   maxAppendBytes?: number;
-}): Promise<SourceArtifact> => {
+}): Promise<SourceArtifact & { journalAppended: boolean }> => {
   const file = await stat(input.transcriptPath);
-  const currentBoundary = completeTranscriptBoundary(input.transcriptPath);
+  const currentBoundary = newlineTerminatedTranscriptBoundary(
+    input.transcriptPath
+  );
   let completeBoundary = input.historicalFrontierOffset ?? currentBoundary;
   if (
     !Number.isSafeInteger(completeBoundary) ||
@@ -202,77 +237,110 @@ export const journalClaudeTranscript = async (input: {
           input.componentId
         )
       : input.artifact;
-  if (!artifact) {
-    const response = await input.client.ensureConversationSourceArtifact({
-      sourceSession: {
-        externalSessionId: input.signal.sourceSessionId,
-        folderObservation: recordedCaptureFolderObservation({
-          sourceKind: "claude-code",
-          externalSessionId: input.signal.sourceSessionId,
-          env: input.env ?? process.env
-        }),
-        currentFolderObservation: currentCaptureFolderObservation({
-          sourceKind: "claude-code",
-          externalSessionId: input.signal.sourceSessionId,
-          env: input.env ?? process.env
-        }),
-        sourceRuntime: "claude-code",
-        captureMethod: "api",
-        cwd: input.signal.cwd,
-        repositoryIdentity:
-          input.repositoryIdentity ??
-          (await resolveHistoricalCaptureRepositoryIdentity({
-            sourceTime: null,
-            cwd: input.signal.cwd,
-            env: input.env ?? process.env,
-            source: {
-              sourceKind: "claude-code",
-              externalSessionId: input.signal.sourceSessionId
-            }
-          })),
-        idempotencyKey: `claude-code-session:${input.signal.sourceSessionId}`,
-        sourceHash: hash({
-          provider: "claude-code",
-          sessionId: input.signal.sourceSessionId
-        }),
-        metadata: {
-          sourceKind: "claude-code",
-          sourceAdapterVersion: "claude-code-transcript-v1"
-        }
-      },
-      sourceKind: "claude-code",
-      sourceComponentId: input.componentId,
-      sourceComponentRole: input.componentRole,
-      parentSourceComponentId: input.parentComponentId,
-      contentFraming: "jsonl",
+  const registration = async () => ({
+    sourceSession: {
       externalSessionId: input.signal.sourceSessionId,
-      sourceFingerprint: hash({
-        adapter: "claude-code-transcript-v1",
-        sessionId: input.signal.sourceSessionId,
-        component: input.componentId
+      folderObservation: recordedCaptureFolderObservation({
+        sourceKind: "claude-code",
+        externalSessionId: input.signal.sourceSessionId,
+        env: input.env ?? process.env
       }),
-      artifactFormat: "claude_session_jsonl",
-      artifactFormatVersion: 1,
-      journalStartOffset: input.futureCaptureOnly
+      currentFolderObservation: currentCaptureFolderObservation({
+        sourceKind: "claude-code",
+        externalSessionId: input.signal.sourceSessionId,
+        env: input.env ?? process.env
+      }),
+      sourceRuntime: "claude-code",
+      captureMethod: "api",
+      cwd: input.signal.cwd,
+      repositoryIdentity:
+        input.repositoryIdentity ??
+        (await resolveHistoricalCaptureRepositoryIdentity({
+          sourceTime: null,
+          cwd: input.signal.cwd,
+          env: input.env ?? process.env,
+          source: {
+            sourceKind: "claude-code",
+            externalSessionId: input.signal.sourceSessionId
+          }
+        })),
+      idempotencyKey: `claude-code-session:${input.signal.sourceSessionId}`,
+      sourceHash: hash({
+        provider: "claude-code",
+        sessionId: input.signal.sourceSessionId
+      }),
+      metadata: {
+        sourceKind: "claude-code",
+        sourceAdapterVersion: "claude-code-transcript-v1"
+      }
+    },
+    sourceKind: "claude-code",
+    sourceComponentId: input.componentId,
+    sourceComponentRole: input.componentRole,
+    parentSourceComponentId: input.parentComponentId,
+    contentFraming: "jsonl",
+    externalSessionId: input.signal.sourceSessionId,
+    sourceFingerprint: hash({
+      adapter: "claude-code-transcript-v1",
+      sessionId: input.signal.sourceSessionId,
+      component: input.componentId
+    }),
+    artifactFormat: "claude_session_jsonl",
+    artifactFormatVersion: 1,
+    journalStartOffset:
+      input.futureCaptureOnly || input.startAtActivation
         ? input.index.activationOffset
         : 0,
-      journalStartLine: input.futureCaptureOnly
+    journalStartLine:
+      input.futureCaptureOnly || input.startAtActivation
         ? input.index.activationLine
         : 0,
-      liveStartOffset: input.index.activationOffset,
-      liveStartLine: input.index.activationLine,
-      currentSourceLength: file.size,
-      sourceCreatedAt:
-        input.index.activationTimestamp ??
-        input.signal.observedAt ??
-        file.mtime.toISOString(),
-      sourceModifiedAt: file.mtime.toISOString(),
-      redactedSourceLabel:
-        input.componentId === "main"
-          ? `${input.signal.sourceSessionId}.jsonl`
-          : `${input.signal.sourceSessionId}/${input.componentId}.jsonl`
-    });
-    artifact = artifactValue(response);
+    liveStartOffset: input.index.activationOffset,
+    liveStartLine: input.index.activationLine,
+    currentSourceLength: file.size,
+    sourceCreatedAt:
+      input.index.activationTimestamp ??
+      input.signal.observedAt ??
+      file.mtime.toISOString(),
+    sourceModifiedAt: file.mtime.toISOString(),
+    redactedSourceLabel:
+      input.componentId === "main"
+        ? `${input.signal.sourceSessionId}.jsonl`
+        : `${input.signal.sourceSessionId}/${input.componentId}.jsonl`
+  });
+  if (!artifact) {
+    artifact = artifactValue(
+      await input.client.ensureConversationSourceArtifact(await registration())
+    );
+  }
+  let historicalPrefix = false;
+  if (
+    input.historicalFrontierOffset !== undefined &&
+    !artifact.priorGenerationClosure &&
+    liveOnlyHistoryPrefix(artifact)
+  ) {
+    try {
+      const prefix = await ensureHistoricalPrefix({
+        client: input.client,
+        parent: artifact,
+        parentComponentId: input.componentId,
+        registration: await registration(),
+        transcriptPath: input.transcriptPath,
+        selectedOffset: completeBoundary
+      });
+      if (prefix) {
+        artifact = artifactValue(prefix);
+        historicalPrefix = true;
+      }
+    } catch (error) {
+      if (isHistoricalPrefixConflict(error)) {
+        throw new ClaudeHistoricalRegistrationError(
+          CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+          artifact
+        );
+      }
+      throw error;
+    }
   }
   if (
     input.futureCaptureOnly &&
@@ -312,19 +380,36 @@ export const journalClaudeTranscript = async (input: {
   }
   if (
     input.historicalFrontierOffset !== undefined &&
-    typeof artifact.liveStartOffset === "number" &&
-    (!Number.isSafeInteger(artifact.liveStartOffset) ||
-      artifact.liveStartOffset < 0 ||
-      artifact.liveStartOffset > completeBoundary)
-  ) {
-    throw new Error("claude_historical_frontier_conflict");
-  }
-  if (
-    input.historicalFrontierOffset !== undefined &&
     typeof artifact.liveStartOffset === "number"
   ) {
-    completeBoundary = artifact.liveStartOffset;
+    const frontier = artifact.liveStartOffset;
+    if (
+      !Number.isSafeInteger(frontier) ||
+      frontier < 0 ||
+      frontier > file.size
+    ) {
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+        artifact
+      );
+    }
+    if (
+      newlineTerminatedTranscriptBoundary(input.transcriptPath, frontier) !==
+      frontier
+    ) {
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_UNTERMINATED,
+        artifact
+      );
+    }
+    if (frontier > completeBoundary)
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_HISTORICAL_FRONTIER_CONFLICT,
+        artifact
+      );
+    completeBoundary = frontier;
   }
+  const previousOffset = artifact.providerCursorOffset;
   while (artifact.providerCursorOffset < completeBoundary) {
     if (input.maxAppendBytes === 0) break;
     const bytes = completeSegment(
@@ -333,6 +418,11 @@ export const journalClaudeTranscript = async (input: {
       completeBoundary,
       input.maxAppendBytes
     );
+    if (!bytes)
+      throw new ClaudeHistoricalRegistrationError(
+        CLAUDE_TRANSCRIPT_RECORD_TOO_LARGE,
+        artifact
+      );
     if (bytes.length === 0 || bytes.at(-1) !== 0x0a) {
       throw new Error("claude_journal_segment_incomplete");
     }
@@ -349,13 +439,22 @@ export const journalClaudeTranscript = async (input: {
         plaintextDigest: createHash("sha256").update(bytes).digest("hex"),
         plaintextSize: bytes.length,
         bytesBase64: bytes.toString("base64"),
-        currentSourceLength: file.size,
+        currentSourceLength: historicalPrefix ? completeBoundary : file.size,
         sourceModifiedAt: file.mtime.toISOString()
       })
     );
     if (input.maxAppendBytes !== undefined) break;
   }
-  return artifact;
+  return {
+    ...artifact,
+    journalAppended: artifact.providerCursorOffset > previousOffset
+  };
+};
+
+type RegisteredClaudeHistoricalSource = SourceArtifact & {
+  sourceComponentId: string;
+  registrationFrontierOffset: number;
+  registrationFailureReason?: ClaudeHistoricalRegistrationFailure;
 };
 
 export const registerClaudeHistoricalTranscriptSources = async (
@@ -366,14 +465,7 @@ export const registerClaudeHistoricalTranscriptSources = async (
     components?: readonly ClaudeHistoricalComponentFrontier[];
     maxBytesPerPass?: number;
   } = {}
-): Promise<
-  Array<
-    SourceArtifact & {
-      sourceComponentId: string;
-      registrationFrontierOffset: number;
-    }
-  >
-> => {
+): Promise<RegisteredClaudeHistoricalSource[]> => {
   const discovered = await discoverClaudeHistoricalComponentCandidates(
     signal,
     env,
@@ -384,7 +476,8 @@ export const registerClaudeHistoricalTranscriptSources = async (
       signal.transcriptPath,
       signal.sourceSessionId,
       env
-    )
+    ),
+    true
   );
   const repositoryIdentity = await resolveHistoricalCaptureRepositoryIdentity({
     sourceTime: null,
@@ -408,60 +501,61 @@ export const registerClaudeHistoricalTranscriptSources = async (
       })
     : discovered;
   let appendConsumed = false;
-  const registered: Array<
-    SourceArtifact & {
-      sourceComponentId: string;
-      registrationFrontierOffset: number;
-    }
-  > = [];
+  const registered: RegisteredClaudeHistoricalSource[] = [];
   for (const component of components) {
+    const { size } = await stat(component.transcriptPath);
+    if (
+      !Number.isSafeInteger(component.frontierOffset) ||
+      component.frontierOffset < 0 ||
+      component.frontierOffset > size
+    )
+      throw new Error("claude_historical_frontier_unavailable");
+    const frontierOffset = newlineTerminatedTranscriptBoundary(
+      component.transcriptPath,
+      component.frontierOffset
+    );
     const frontierLine =
-      component.frontierLine >= 0
+      frontierOffset === component.frontierOffset && component.frontierLine >= 0
         ? component.frontierLine
-        : await countTranscriptLines(
-            component.transcriptPath,
-            component.frontierOffset
-          );
+        : await countTranscriptLines(component.transcriptPath, frontierOffset);
     const artifactBefore = await lookupClaudeArtifact(
       client,
       signal.sourceSessionId,
       component.componentId
     );
-    const artifact = await journalClaudeTranscript({
+    let registrationFailureReason: RegisteredClaudeHistoricalSource["registrationFailureReason"];
+    const { journalAppended, ...artifact } = await journalClaudeTranscript({
       env,
       client,
       signal,
       repositoryIdentity,
       transcriptPath: component.transcriptPath,
       index: {
-        timestamps: new Map(),
-        activationOffset: component.frontierOffset,
+        activationOffset: frontierOffset,
         activationLine: frontierLine,
-        activationTimestamp: null,
-        lineCount: frontierLine
+        activationTimestamp: null
       },
       componentId: component.componentId,
       componentRole: component.componentRole,
       parentComponentId: component.parentComponentId,
       artifact: artifactBefore,
-      historicalFrontierOffset: component.frontierOffset,
+      historicalFrontierOffset: frontierOffset,
       ...(options.maxBytesPerPass !== undefined
         ? {
             maxAppendBytes: appendConsumed ? 0 : options.maxBytesPerPass
           }
         : {})
+    }).catch((error: unknown) => {
+      if (!(error instanceof ClaudeHistoricalRegistrationError)) throw error;
+      registrationFailureReason = error.diagnosticCode;
+      return { ...error.artifact, journalAppended: false };
     });
-    if (
-      artifact.providerCursorOffset >
-      (artifactBefore?.providerCursorOffset ?? 0)
-    ) {
-      appendConsumed = true;
-    }
+    if (journalAppended) appendConsumed = true;
     registered.push({
       ...artifact,
       sourceComponentId: component.componentId,
-      registrationFrontierOffset:
-        artifact.liveStartOffset ?? component.frontierOffset
+      registrationFrontierOffset: artifact.liveStartOffset ?? frontierOffset,
+      ...(registrationFailureReason ? { registrationFailureReason } : {})
     });
   }
   return registered;
@@ -557,7 +651,7 @@ const claudeSourceComponents = async (input: {
   );
 
 export const discoverClaudeHistoricalComponentCandidates = async (
-  signal: ClaudeTranscriptWatcherSignal,
+  signal: ClaudeTranscriptWatcherSignal & { frontierOffset?: number },
   env: NodeJS.ProcessEnv = process.env,
   frontiers?: readonly ClaudeHistoricalComponentFrontier[]
 ): Promise<ClaudeHistoricalComponentCandidate[]> => {
@@ -585,7 +679,10 @@ export const discoverClaudeHistoricalComponentCandidates = async (
       );
       const frontierOffset =
         frozen?.frontierOffset ??
-        completeTranscriptBoundary(component.transcriptPath);
+        (component.componentId === "main"
+          ? signal.frontierOffset
+          : undefined) ??
+        newlineTerminatedTranscriptBoundary(component.transcriptPath);
       return {
         componentId: component.componentId,
         componentRole: component.role,
@@ -618,7 +715,7 @@ const sourceSetFingerprint = async (
           transcriptPath: component.transcriptPath,
           size: file.size,
           mtimeMs: file.mtimeMs,
-          completeBoundary: completeTranscriptBoundary(
+          completeBoundary: newlineTerminatedTranscriptBoundary(
             component.transcriptPath
           ),
           messageIds: component.messages.map((message) => message.uuid)
@@ -740,7 +837,7 @@ export const coordinateClaudeSuccessorGeneration = async (input: {
       const artifact = input.artifacts.get(component.componentId);
       return (
         !artifact ||
-        completeTranscriptBoundary(component.transcriptPath) >
+        newlineTerminatedTranscriptBoundary(component.transcriptPath) >
           artifact.providerCursorOffset
       );
     });

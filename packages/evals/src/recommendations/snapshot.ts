@@ -133,7 +133,7 @@ function verifyProjection(event: EventRow, links: ProjectionLink[]) {
   }
   if (linkById.size || offset !== content.length + 2) return undefined;
   const identities = [
-    ...new Set(manifest.map(({ item }) => item.sourceIdentity))
+    ...new Set(manifest.map(({ item }) => String(item.sourceIdentity)))
   ];
   if (
     !Array.isArray(metadata.logicalSourceIds) ||
@@ -159,6 +159,7 @@ function verifyProjection(event: EventRow, links: ProjectionLink[]) {
     projectionVersion: metadata.projectionVersion,
     rebuiltFromMemoryEventId: typeof rebuilt === "string" ? rebuilt : undefined,
     unitType: kind,
+    sourceIdentities: identities,
     sourceHashes: [
       ...new Set(manifest.map(({ item }) => String(item.sourceHash)))
     ],

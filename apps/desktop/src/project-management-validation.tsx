@@ -10,6 +10,7 @@ import { installOnboardingValidation } from "./onboarding-validation.js";
 import {
   createProjectManagementValidationApi,
   validationId,
+  validationIndependentProject,
   validationOwner
 } from "./project-management-validation-api.js";
 import type { V1Profile } from "./ipc/v1-state-protocol.js";
@@ -23,19 +24,16 @@ export function installProjectManagementValidation() {
   const bridge = window.koedDesktop!;
   const fixture = createProjectManagementValidationApi();
   const stamp = new Date().toISOString();
-  const independent = {
-    schemaVersion: 1,
-    localProjectId: "validation-chats",
-    displayName: "Chats",
-    contextKind: "independent",
-    discoveredAt: stamp,
-    lastSeenAt: stamp,
-    path: { cwd: "/validation/chats", projectRoot: null }
-  } as const;
-  fixture.api.listProjectMetadata = async () => [independent];
+  fixture.api.listProjectMetadata = async () => [validationIndependentProject];
   let profile: V1Profile = {
     agentName: "Koed",
-    onboarding: { completed: true, selections: {} }
+    onboarding: {
+      completed: true,
+      selections: {},
+      ...(new URLSearchParams(location.search).has("tour")
+        ? { homeTour: "pending" as const }
+        : {})
+    }
   };
   const originalInvoke = bridge.invoke;
   // Exercise a running supervisor whose API becomes ready on a later probe.
@@ -114,7 +112,7 @@ export function installProjectManagementValidation() {
     },
     invoke: async (command: string, args?: Record<string, unknown>) => {
       if (command === "ensure_independent_project")
-        return { project: independent };
+        return { project: validationIndependentProject };
       if (command === "status" && startupStatusReads > 0) {
         startupStatusReads--;
         const status = await originalInvoke<KoedServerStatus>("status");

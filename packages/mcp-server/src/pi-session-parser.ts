@@ -23,18 +23,21 @@ const record = (value: unknown): JsonRecord =>
     : {};
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const timestamp = (
-  entry: JsonRecord,
-  message?: JsonRecord
+const validTimestamp = (value: unknown): string | undefined => {
+  if (typeof value !== "number" && typeof value !== "string") {
+    return undefined;
+  }
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
+};
+export const piSessionRecordTimestamp = (
+  value: unknown
 ): string | undefined => {
-  const candidate = message?.timestamp ?? entry.timestamp;
-  const millis =
-    typeof candidate === "number"
-      ? candidate
-      : typeof candidate === "string"
-        ? Date.parse(candidate)
-        : NaN;
-  return Number.isFinite(millis) ? new Date(millis).toISOString() : undefined;
+  const entry = record(value);
+  return (
+    validTimestamp(record(entry.message).timestamp) ??
+    validTimestamp(entry.timestamp)
+  );
 };
 const contentText = (value: unknown): string => {
   if (typeof value === "string") return value;
@@ -94,6 +97,7 @@ export const parsePiSessionJournalBytes = (input: {
     )
       state.model = `${entry.provider}/${entry.modelId}`;
     const message = record(entry.message);
+    const timestamp = piSessionRecordTimestamp(entry);
     const role = typeof message.role === "string" ? message.role : "system";
     const blocks: unknown[] =
       type === "message" && Array.isArray(message.content)
@@ -209,8 +213,8 @@ export const parsePiSessionJournalBytes = (input: {
         sourceEventType: transcriptType,
         sourceLineNumber: lineIndex,
         sourceSequence: lineIndex * 1_000 + blockIndex,
-        eventTime: timestamp(entry, message),
-        observedAt: timestamp(entry, message),
+        eventTime: timestamp,
+        observedAt: timestamp,
         rawJson,
         ...(rawText ? { rawText } : {}),
         sourceHash: hash(rawJson),
@@ -261,5 +265,79 @@ export const parsePiSessionJournalBytes = (input: {
       lineCount: input.lineIndexOffset + lines.length
     },
     parserState: state
+  };
+};
+
+/**
+ * One Pi item in the shape the historical import batch accepts. The API
+ * stamps source kind, adapter version, transport and session provenance.
+ */
+export const piHistoricalImportItem = (item: RawConversationItemRequest) => ({
+  observationOnly: item.observationOnly,
+  sessionId: item.sessionId,
+  turnId: item.turnId,
+  externalThreadId: item.externalThreadId,
+  externalTurnId: item.externalTurnId,
+  externalItemId: item.externalItemId,
+  parentExternalItemId: item.parentExternalItemId,
+  sourceRecordType: item.sourceRecordType,
+  sourceEventType: item.sourceEventType,
+  sourceLineNumber: item.sourceLineNumber,
+  sourceSequence: item.sourceSequence,
+  eventTime: item.eventTime,
+  rawJson: item.rawJson,
+  rawText: item.rawText,
+  logicalSourceId: item.logicalSourceId,
+  transportChunkIndex: item.transportChunkIndex,
+  transportChunkCount: item.transportChunkCount,
+  transportChunkText: item.transportChunkText,
+  transportChunkEncoding: item.transportChunkEncoding,
+  sourceHash: item.sourceHash,
+  idempotencyKey: item.idempotencyKey,
+  canonicalItemKey: item.canonicalItemKey,
+  canonicalStableItemId: item.canonicalStableItemId,
+  canonicalSourcePriority: item.canonicalSourcePriority,
+  observationKind: item.observationKind,
+  observationComponent: item.observationComponent,
+  projectionStatus: item.projectionStatus,
+  projectionVersion: "pi-session-v1" as const,
+  metadata: item.metadata
+});
+
+export type PiHistoricalImportItem = ReturnType<typeof piHistoricalImportItem>;
+
+/**
+ * Builds the historical import items for complete Pi journal records the
+ * importer could not send. The items are the parsed ones, whole: transport
+ * chunks exist to fit an item into requests, and a journal range is built
+ * where the record is already stored.
+ */
+export const buildPiHistoricalJournalRange = (input: {
+  bytes: Uint8Array;
+  absoluteStartOffset: number;
+  lineIndexOffset: number;
+  prior?: PiSessionParserState;
+  sessionId: string;
+  sourceSessionId: string;
+  sourceFingerprint: string;
+}): {
+  items: PiHistoricalImportItem[];
+  sourceLine: number;
+  parserState: PiSessionParserState;
+} => {
+  const parsed = parsePiSessionJournalBytes({
+    bytes: input.bytes,
+    absoluteStartOffset: input.absoluteStartOffset,
+    lineIndexOffset: input.lineIndexOffset,
+    sessionId: input.sessionId,
+    externalSessionId: input.sourceSessionId,
+    sourceFingerprint: input.sourceFingerprint,
+    prior: input.prior,
+    sourceTransport: "historical_import"
+  });
+  return {
+    items: parsed.items.map(piHistoricalImportItem),
+    sourceLine: parsed.checkpoint.lineCount,
+    parserState: parsed.parserState
   };
 };

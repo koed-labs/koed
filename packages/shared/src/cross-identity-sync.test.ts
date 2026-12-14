@@ -135,18 +135,22 @@ describe("Cross-Identity Sync protocol", () => {
     ).toBe(false);
   });
 
-  it.each(["codex", "codex-cli", "claude-code", "pi"])(
-    "accepts V2 source runtime %s with explicit context",
-    (sourceRuntime) => {
-      const value = packageFixture();
-      expect(
-        isCapturedSessionSyncPackageV2({
-          ...value,
-          session: { ...value.session, sourceRuntime }
-        })
-      ).toBe(true);
-    }
-  );
+  it.each([
+    "codex",
+    "codex-cli",
+    "claude-code",
+    "pi",
+    "antigravity-cli",
+    "antigravity-app"
+  ])("accepts V2 source runtime %s with explicit context", (sourceRuntime) => {
+    const value = packageFixture();
+    expect(
+      isCapturedSessionSyncPackageV2({
+        ...value,
+        session: { ...value.session, sourceRuntime }
+      })
+    ).toBe(true);
+  });
 
   it("derives stable, namespace-sensitive protocol UUIDs", () => {
     const input = { relationship: "source", idempotencyKey: "retry-key" };

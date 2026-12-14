@@ -19,13 +19,20 @@ export function useKinSurfaceActivity(
   return useMemo<KinActivityBridge | undefined>(() => {
     if (!bridge || (bridge.onPresentation && revision === undefined)) return;
     if (revision === undefined) return bridge;
+    const summaries = bridge.recentConversationSummary;
     return {
       activity: () => bridge.activity(revision),
       preview: (input) => bridge.preview(input, revision),
       summarize: (input) => bridge.summarize(input, revision),
       latest: (target) => bridge.latest(target, revision),
       reopen: (target) => bridge.reopen(target, revision),
-      cancel: () => bridge.cancel(revision)
+      cancel: () => bridge.cancel(revision),
+      ...(summaries && {
+        recentConversationSummary: {
+          read: (id: string) => summaries.read(id, revision),
+          refresh: (id: string) => summaries.refresh(id, revision)
+        }
+      })
     };
   }, [bridge, revision]);
 }

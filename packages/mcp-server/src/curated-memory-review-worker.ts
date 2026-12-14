@@ -10,6 +10,7 @@ import {
   runAiClientJsonTask,
   type AiClientProvider
 } from "./ai-client-runner.js";
+import { resolveAntigravityMemoryConnection } from "./antigravity-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -111,6 +112,22 @@ const rejectedReviewSchema = z.object({
   decision_reason: z.string().trim().min(1).max(2000)
 });
 
+// Transport uses one object; the existing decision validator enforces the branch requirements.
+const nativeCuratedReviewOutputSchema = z.toJSONSchema(
+  acceptedReviewSchema
+    .partial()
+    .extend({
+      outcome: z.enum(["accepted", "rejected"]),
+      reason_category: z.enum([
+        ...acceptedReviewSchema.shape.reason_category.options,
+        ...rejectedReviewSchema.shape.reason_category.options
+      ]),
+      decision_reason: acceptedReviewSchema.shape.decision_reason
+    })
+    .strict(),
+  { io: "input", target: "draft-7" }
+);
+
 export const curatedMemoryReviewDecisionSchema = z.discriminatedUnion(
   "outcome",
   [acceptedReviewSchema, rejectedReviewSchema]
@@ -163,16 +180,23 @@ export const resolveCuratedMemoryReviewConfig = (
     overrides.provider ??
     envValue(env, "MEMORY_CURATED_REVIEW_PROVIDER")?.toLowerCase() ??
     PROVIDER;
-  if (provider !== "codex" && provider !== "claude" && provider !== "pi") {
+  if (
+    provider !== "codex" &&
+    provider !== "claude" &&
+    provider !== "pi" &&
+    provider !== "antigravity"
+  ) {
     throw new Error(`Unsupported Curated Memory review provider: ${provider}`);
   }
   if (
-    provider === "pi" &&
+    (provider === "pi" || provider === "antigravity") &&
     !overrides.model &&
     !envValue(env, "MEMORY_CURATED_REVIEW_MODEL")
   ) {
     throw new Error(
-      "Pi Curated Memory review provider requires a full provider/model ID"
+      provider === "pi"
+        ? "Pi Curated Memory review provider requires a full provider/model ID"
+        : "Antigravity Curated Memory review provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -199,7 +223,7 @@ export const resolveCuratedMemoryReviewConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       envValue(env, "MEMORY_CURATED_REVIEW_REASONING_EFFORT") ??
-      "low",
+      (provider === "antigravity" ? "none" : "low"),
     timeoutMs: Math.max(
       1_000,
       overrides.timeoutMs ??
@@ -225,13 +249,16 @@ export const resolveCuratedMemoryReviewConfig = (
         )
     ),
     executablePath:
-      overrides.executablePath ??
-      instance?.executablePath ??
-      (provider === "claude"
-        ? resolveClaudeCodeExecutable(instanceEnv)
-        : provider === "pi"
-          ? resolvePiExecutable(instanceEnv)
-          : resolveCodexAppServerBinary(instanceEnv)),
+      provider === "antigravity"
+        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+            .executablePath
+        : (overrides.executablePath ??
+          instance?.executablePath ??
+          (provider === "claude"
+            ? resolveClaudeCodeExecutable(instanceEnv)
+            : provider === "pi"
+              ? resolvePiExecutable(instanceEnv)
+              : resolveCodexAppServerBinary(instanceEnv))),
     cwd: overrides.cwd ?? process.cwd(),
     env: instanceEnv
   };
@@ -323,7 +350,10 @@ export const runCuratedMemoryReview: CuratedMemoryReviewRunner = (
       env: config.env,
       clientName: "koed-curated-memory-review-worker",
       systemPrompt:
-        "You are a private local Koed Curated Memory review worker. Return only the requested JSON object."
+        "You are a private local Koed Curated Memory review worker. Return only the requested JSON object.",
+      ...(config.provider === "antigravity"
+        ? { outputSchema: nativeCuratedReviewOutputSchema }
+        : {})
     },
     timeoutMs
   );

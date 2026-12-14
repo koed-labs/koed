@@ -31,6 +31,7 @@ describe("rate limiting", () => {
       {
         auth: { windowMs: 60_000, max: 1 },
         memoryRead: { windowMs: 60_000, max: 1 },
+        liveRecall: { windowMs: 60_000, max: 1 },
         memoryWrite: { windowMs: 60_000, max: 1 },
         memoryRecall: { windowMs: 60_000, max: 1 },
         managedConversationRead: { windowMs: 60_000, max: 1 },
@@ -78,6 +79,7 @@ describe("rate limiting", () => {
       {
         auth: { windowMs: 60_000, max: 1 },
         memoryRead: { windowMs: 60_000, max: 1 },
+        liveRecall: { windowMs: 60_000, max: 1 },
         memoryWrite: { windowMs: 60_000, max: 1 },
         memoryRecall: { windowMs: 60_000, max: 1 },
         managedConversationRead: { windowMs: 60_000, max: 1 },
@@ -131,6 +133,7 @@ describe("rate limiting", () => {
       {
         auth: { windowMs: 60_000, max: 1 },
         memoryRead: { windowMs: 60_000, max: 1 },
+        liveRecall: { windowMs: 60_000, max: 1 },
         memoryWrite: { windowMs: 60_000, max: 1 },
         memoryRecall: { windowMs: 60_000, max: 1 },
         managedConversationRead: { windowMs: 60_000, max: 1 },
@@ -148,6 +151,12 @@ describe("rate limiting", () => {
       ip: "127.0.0.1",
       headers: {}
     } as unknown as FastifyRequest;
+    await handlers.liveRecall(localRequest, reply);
+    await expect(
+      handlers.liveRecall(localRequest, reply)
+    ).rejects.toMatchObject({
+      statusCode: 429
+    });
 
     await handlers.memoryRead(localRequest, reply);
     await handlers.memoryWrite(localRequest, reply);

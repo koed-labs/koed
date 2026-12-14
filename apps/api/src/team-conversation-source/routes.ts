@@ -7,7 +7,12 @@ import type {
   PrivacySanitizedSourceManifest,
   TeamConversationSourceAccessRecord
 } from "@koed-labs/db";
-import type { EnvelopeEncryptionProvider } from "@koed-labs/shared";
+import {
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent,
+  findAntigravitySourceAdapter,
+  type EnvelopeEncryptionProvider
+} from "@koed-labs/shared";
 import { defaultFreshAuthenticationMaxAgeMs } from "@koed-labs/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -110,7 +115,10 @@ const safeManifest = (
   segments: segments.map(safeSegment)
 });
 
-const isCompletedTurnBoundary = (bytes: Uint8Array): boolean => {
+const isCompletedTurnBoundary = (
+  bytes: Uint8Array,
+  format: string
+): boolean => {
   const lines = Buffer.from(bytes)
     .toString("utf8")
     .split("\n")
@@ -127,6 +135,12 @@ const isCompletedTurnBoundary = (bytes: Uint8Array): boolean => {
       return false;
     }
     const record = records.at(-1) as Record<string, unknown>;
+    if (format === antigravitySanitizedTeamSourceFormat)
+      return (
+        record.type === antigravityTurnCompletionEvent &&
+        record.role === "system" &&
+        Object.keys(record).length === 2
+      );
     if (record.method === "turn/completed") return true;
     const payload = record.payload;
     const payloadType =
@@ -267,6 +281,40 @@ export const createTeamConversationSourceService = (options: {
       actor: { userId: viewerId },
       shareGrantId
     });
+  };
+
+  const matchAuthorizedPublication = async (
+    viewerId: string,
+    newestAccess: TeamConversationSourceAccessRecord,
+    manifest: PrivacySanitizedSourceManifest
+  ): Promise<TeamConversationSourceAccessRecord | null> => {
+    const { record } = manifest;
+    const { grant } = newestAccess;
+    if (
+      record.shareGrantId !== grant.shareGrantId ||
+      record.ownerUserId !== grant.ownerUserId ||
+      record.teamId !== grant.teamId ||
+      record.teamWorkspaceId !== grant.teamWorkspaceId
+    )
+      return null;
+    if (newestAccess.artifact.id === record.sourceArtifactId)
+      return newestAccess;
+    if (grant.mode !== "continuous") return null;
+    const access = await context
+      .requireRepository()
+      .getTeamConversationSourceAccess(
+        { userId: viewerId },
+        {
+          shareGrantId: grant.shareGrantId,
+          sourceArtifactId: record.sourceArtifactId
+        }
+      );
+    return access?.artifact.id === record.sourceArtifactId &&
+      access.grant.id === grant.id &&
+      access.grant.version === grant.version &&
+      access.grant.mode === "continuous"
+      ? access
+      : null;
   };
 
   const readSanitizedChunk = async (input: {
@@ -448,7 +496,14 @@ export const createTeamConversationSourceService = (options: {
           client.viewer.id,
           client.shareGrantId
         );
-        if (!manifest) {
+        if (
+          !manifest ||
+          !(await matchAuthorizedPublication(
+            client.viewer.id,
+            access,
+            manifest
+          ))
+        ) {
           await closeForAuthorizationLoss(client);
           return;
         }
@@ -636,13 +691,18 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
-      if (manifest.record.sourceArtifactId !== access.artifact.id) {
+      const publishedAccess = await matchAuthorizedPublication(
+        viewer.id,
+        access,
+        manifest
+      );
+      if (!publishedAccess) {
         throw conflict("Conversation Source changed before manifest read");
       }
       const segments = manifest.chunks
         .filter((chunk) => chunk.chunkIndex > query.afterSegmentIndex)
         .slice(0, query.limit);
-      return safeManifest(access, manifest, segments);
+      return safeManifest(publishedAccess, manifest, segments);
     }
   );
 
@@ -678,6 +738,8 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
+      if (!(await matchAuthorizedPublication(viewer.id, access, manifest)))
+        throw notFound();
       const sanitized = await readSanitizedChunk({
         viewerId: viewer.id,
         shareGrantId: params.shareGrantId,
@@ -737,32 +799,19 @@ export const createTeamConversationSourceService = (options: {
       const input = teamConversationSourceForkSnapshotBodySchema.parse(
         request.body
       );
-      const first = await context
+      const access = await context
         .requireRepository()
         .getTeamConversationSourceAccess(
           { userId: viewer.id },
           { shareGrantId: params.shareGrantId }
         );
-      if (!first) {
+      if (!access) {
         await auditDenied({
           viewerId: viewer.id,
           shareGrantId: params.shareGrantId,
           operation: "fork_snapshot"
         });
         throw notFound();
-      }
-      if (
-        first.artifact.sourceGenerationId !== input.expectedSourceGenerationId
-      ) {
-        throw conflict("Conversation Source generation changed before export");
-      }
-      if (
-        first.artifact.journalStartOffset !== 0 ||
-        first.artifact.journalStartLine !== 0
-      ) {
-        throw conflict(
-          "Fork snapshot requires a complete Conversation Source Artifact"
-        );
       }
       const manifest = await readSanitizedManifest(
         viewer.id,
@@ -774,8 +823,30 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
-      if (manifest.record.sourceArtifactId !== first.artifact.id) {
+      const first = await matchAuthorizedPublication(
+        viewer.id,
+        access,
+        manifest
+      );
+      if (!first) {
         throw conflict("Conversation Source changed before export");
+      }
+      const expectedPublication =
+        "expectedSanitizedArtifactId" in input
+          ? manifest.record.id === input.expectedSanitizedArtifactId
+          : first.artifact.sourceGenerationId ===
+            input.expectedSourceGenerationId;
+      if (!expectedPublication) {
+        throw conflict("Conversation Source generation changed before export");
+      }
+      if (
+        first.artifact.lifecycle !== "finalized" ||
+        first.artifact.journalStartOffset !== 0 ||
+        first.artifact.journalStartLine !== 0
+      ) {
+        throw conflict(
+          "Fork snapshot requires a complete Conversation Source Artifact"
+        );
       }
       const segments = manifest.chunks;
       if (segments.length > FORK_SNAPSHOT_MAX_SEGMENTS) {
@@ -807,7 +878,20 @@ export const createTeamConversationSourceService = (options: {
         chunks.push(bytes);
       }
       const snapshot = Buffer.concat(chunks);
-      if (!isCompletedTurnBoundary(snapshot)) {
+      const antigravity = Boolean(
+        findAntigravitySourceAdapter(first.artifact.sourceKind)
+      );
+      if (
+        antigravity !==
+          (manifest.record.format === antigravitySanitizedTeamSourceFormat) ||
+        (antigravity &&
+          segments.at(-1)?.sourceEndByte !==
+            manifest.record.sourceFrontierCursor)
+      )
+        throw conflict(
+          "Fork snapshot does not match its sanitized source frontier"
+        );
+      if (!isCompletedTurnBoundary(snapshot, manifest.record.format)) {
         throw conflict("Fork snapshot must end at a completed turn boundary");
       }
       const snapshotDigest = sha256(snapshot);
@@ -892,6 +976,8 @@ export const createTeamConversationSourceService = (options: {
           { statusCode: 503 }
         );
       }
+      if (!(await matchAuthorizedPublication(viewer.id, access, manifest)))
+        throw notFound();
       if (clients.size >= STREAM_MAX_CLIENTS) {
         throw Object.assign(new Error("Too many source stream clients"), {
           statusCode: 503

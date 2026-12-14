@@ -29,12 +29,21 @@ Koed Desktop records that Git Anchor itself when every one of these holds:
   of a local AI Client artifact, with no known copy or replica. It is not proof
   of the recording device: history can be copied into a local AI Client's files.
   The absence of a sync replica on its own is not evidence of import or origin.
-- The recorded directory and its resolved Git directory both existed before a
-  trustworthy source start. For a linked worktree this is its own Git directory,
-  not the repository's shared Git directory. Missing or newer checkout-age
-  evidence leaves an otherwise eligible remote match advisory. Import time and
-  filesystem creation time of the transcript are not source starts. Currently
-  only the native start on the initial primary Codex rollout qualifies.
+- Koed needs evidence that the recorded directory and its own Git directory
+  both existed before the Conversation started. This also applies to the Git
+  directory of a linked worktree. If either directory is newer or its age is
+  unknown, the remote match stays a suggestion.
+
+  For Codex, Koed reads the start time from the header of the original main
+  transcript. For Claude Code, Koed uses the first user record that it imported
+  from the main transcript. That record must start the Conversation. Its working
+  directory and session ID must match the Conversation. A subagent marker makes
+  the record ineligible. If the first user record fails these tests, Koed leaves
+  the Git Anchor unresolved.
+
+  Koed uses the historical observation even if live capture saved the same
+  record first. An observation records how Koed received the record.
+
 - Capture's remote-selection rules resolve the directory to one portable Git Anchor
   without a conflict (ADR 0064), and a Project already uses that Git Anchor.
 - The Conversation was imported with an unresolved Git Anchor and has no prior Git Anchor

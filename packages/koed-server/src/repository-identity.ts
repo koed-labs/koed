@@ -6,9 +6,9 @@ import {
   type NormalizedGitRemote,
   type RepositoryIdentity
 } from "@koed-labs/shared";
-import type {
-  GitProjectProbeResult,
-  readSelectedGitRemoteUrls
+import {
+  readSelectedGitRemoteUrls,
+  type GitProjectProbeResult
 } from "./git-project-probe.js";
 
 export type SelectedGitRemoteUrls = Awaited<
@@ -91,6 +91,16 @@ export const resolveRepositoryRemote = (input: {
     }
   }
   return { state: "none" };
+};
+
+export const readCurrentSelectedRemoteUrls = async (
+  input: Parameters<typeof resolveRepositoryRemote>[0],
+  read: (args: string[]) => Promise<string | null>
+): Promise<SelectedGitRemoteUrls | null> => {
+  const selected = resolveRepositoryRemote(input);
+  return selected.state === "selected"
+    ? readSelectedGitRemoteUrls(selected.remote.name, read)
+    : null;
 };
 
 export const validateSelectedRepositoryRemote = (

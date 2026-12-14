@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FloatingKinSummary } from "@koed-labs/shared";
 import type { KinPresentation } from "../../ipc/floating-kin-protocol.js";
+import * as stage from "../v1/pixelkin/stage.js";
 import * as pixelkin from "../v1/pixelkin/Pixelkin.js";
 import { FloatingKin, type FloatingKinBridge } from "./FloatingKin.js";
 
@@ -93,6 +94,19 @@ const click = (name: string) =>
     expect(button).toBeDefined();
     button?.click();
   });
+
+it("does not request widget recalls while the Chief is in the Desktop rail", async () => {
+  bridge.onPresentation = (listener) => {
+    listener({ placement: "sidebar", revision: 3 });
+    return () => {};
+  };
+  bridge.liveRecall = vi.fn(async () => null);
+  await render();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4000);
+  });
+  expect(bridge.liveRecall).not.toHaveBeenCalled();
+});
 
 it("drops captured chips and summary state even when a handoff reverses in one render", async () => {
   let publish: (state: KinPresentation) => void = () => {};
@@ -276,6 +290,8 @@ describe("Floating Kin", () => {
   it.each([
     ["Codex", "codex", "2026-11-18T12:00:17.000Z"],
     ["Claude Code", "claude-code", "2026-11-18T12:00:17.000Z"],
+    ["Antigravity", "antigravity-app", undefined],
+    ["Antigravity", "antigravity-cli", undefined],
     ["Pi", "pi", "2026-11-18T12:00:12.000Z"],
     ["Pi", "pi", undefined]
   ] as const)(
@@ -368,6 +384,61 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 
+  it("keeps the latest captured request and reply beside the shared summary during a refresh", async () => {
+    await import("../v1/conversation/ConversationSummaryCard.js");
+    bridge.onPresentation = (listener) => {
+      listener({ placement: "desktop", revision: 7 });
+      return () => {};
+    };
+    bridge.openSummarySettings = vi.fn();
+    const refresh = deferred<FloatingKinSummary>();
+    bridge.recentConversationSummary = {
+      read: vi.fn(async () => ({
+        summary: answered,
+        hasNewEvidence: true,
+        hasModelChanged: false,
+        newEvidenceCount: 1
+      })),
+      refresh: vi.fn(() => refresh.promise)
+    };
+    vi.mocked(bridge.preview).mockResolvedValue({
+      title: "Check release readiness",
+      projectName: null,
+      request: { text: "Which checks are outstanding?", occurredAt: asOf },
+      reply: { text: "The typecheck passed.", occurredAt: asOf }
+    });
+    await render();
+    await click("Conversation 1");
+    await act(async () => vi.dynamicImportSettled());
+    const panel = mount.querySelector('[role="dialog"]')!;
+    const card = panel.querySelector(".v1-conversation-summary.is-popover")!;
+    const snippets = [...panel.querySelectorAll(".fk-preview")];
+    expect(
+      snippets.map((section) => section.querySelector("p")?.textContent)
+    ).toEqual(["Which checks are outstanding?", "The typecheck passed."]);
+    expect(card.textContent).toContain(answered.captured);
+    expect(card.textContent).toContain("1 item since summary");
+    expect(
+      bridge.recentConversationSummary.read
+    ).toHaveBeenCalledExactlyOnceWith(sessionId, 7);
+    await click("Summary settings");
+    expect(bridge.openSummarySettings).toHaveBeenCalledExactlyOnceWith(7);
+    await click("Refresh summary");
+    expect(
+      bridge.recentConversationSummary.refresh
+    ).toHaveBeenCalledExactlyOnceWith(sessionId, 7);
+    expect(card.textContent).toContain("Preparing summary…");
+    expect(card.textContent).toContain(answered.captured);
+    expect([...panel.querySelectorAll(".fk-preview")]).toEqual(snippets);
+    await act(async () =>
+      refresh.resolve({ ...answered, captured: "Reviewed the latest changes." })
+    );
+    expect(card.textContent).toContain("Reviewed the latest changes.");
+    expect(card.textContent).toContain("Up to date");
+    expect([...panel.querySelectorAll(".fk-preview")]).toEqual(snippets);
+    expect(bridge.summarize).not.toHaveBeenCalled();
+  });
+
   it("doesn't show a closed panel's old excerpt while a reopened panel reads again", async () => {
     vi.mocked(bridge.preview).mockResolvedValueOnce({
       title: "Old title",
@@ -434,7 +505,9 @@ describe("Floating Kin", () => {
     expect(mount.textContent).toContain("Loading captured context…");
     await click("Summarize conversation");
     const status = mount.querySelector('[role="dialog"] [role="status"]')!;
-    expect(status.textContent).toContain("require a ready Codex or Pi");
+    expect(status.textContent).toContain(
+      "require a ready Codex, Pi or Antigravity assignment"
+    );
     expect(status.classList.contains("fk-visually-hidden")).toBe(false);
   });
 
@@ -1156,3 +1229,81 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 });
+
+it.each([true, false])(
+  "wakes for recall, completes the result and returns to the Chief (Project: %s)",
+  async (project) => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    const actors = vi
+      .spyOn(stage, "addPixelkin")
+      .mockImplementation(() => () => {});
+    bridge.onPresentation = (listener) => {
+      listener({ placement: "desktop", revision: 4 });
+      return () => {};
+    };
+    let active = false;
+    let outcome: "success" | null = null;
+    const read = vi.fn(async () => ({
+      ownerUserId: "owner",
+      tasks: active
+        ? [
+            {
+              id: "00000000-6141-47f3-98fc-a3ae9db87502",
+              projectIds: project ? ["p"] : null,
+              outcome,
+              ...(project && {
+                widgetProject: {
+                  id: "p",
+                  kin: {
+                    shape: "cube" as const,
+                    colour: "#123456",
+                    personality: "neutral" as const
+                  },
+                  kinItems: ["bowler"]
+                }
+              })
+            }
+          ]
+        : []
+    }));
+    bridge.liveRecall = read;
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await render();
+    await advance(4000);
+    await advance(1500);
+    const avatar = () => mount.querySelector<HTMLElement>(".fk-kin-avatar")!;
+    expect(avatar().dataset.phase).toBe("logo");
+    active = true;
+    await advance(500);
+    expect(read).toHaveBeenCalledWith(4);
+    expect(avatar().dataset.phase).toBe("live");
+    const actor = actors.mock.calls.find(([a]) =>
+      avatar().contains(a.canvas)
+    )![0];
+    expect(actor.kin.palette.base).toBe(project ? "#123456" : "#3083ff");
+    if (project) {
+      expect(actor.kin.face.items).toContain("bowler");
+      expect(actor.transition?.direction).toBe("enter");
+    } else expect(actor.transition).toBeUndefined();
+    await advance(900);
+    expect(actor.reaction).toMatchObject({
+      kind: "reading",
+      outcome: null
+    });
+    outcome = "success";
+    await advance(100);
+    expect(actor.reaction?.outcome).toBe("success");
+    await advance(2800);
+    if (project) expect(actor.transition?.direction).toBe("leave");
+    await advance(700);
+    expect(avatar().dataset.recall).toBeUndefined();
+    expect(
+      avatar().querySelector(".v1-pixelkin")?.getAttribute("data-kin-colour")
+    ).toBe("#3083ff");
+    await click("Open Koed Desktop");
+    expect(bridge.openDesktop).toHaveBeenCalledWith(4);
+  }
+);

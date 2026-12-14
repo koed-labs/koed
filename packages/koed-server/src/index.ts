@@ -26,7 +26,24 @@ export {
 export { restartKoedServer } from "./restart.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
+export {
+  antigravityMemoryFileTokenStorage,
+  checkAntigravityIntegration,
+  assertAntigravityMemoryProfile,
+  configureAntigravityMemoryProfile,
+  discoverConnectedAntigravityInstallations,
+  readAntigravityMemoryProfileHome,
+  readAntigravityCaptureRegistration,
+  removeAntigravity,
+  setupAntigravity,
+  setupAntigravityProduct
+} from "./antigravity-integration.js";
 export { removeClaude, setupClaude } from "./claude-setup.js";
+export { withFileLock } from "./file-lock.js";
+export {
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction
+} from "./antigravity-preferences.js";
 export { startKoedServer } from "./start.js";
 export { stopKoedServer } from "./stop.js";
 export { runPersonalSyncCommand } from "./personal-sync.js";
@@ -105,6 +122,8 @@ export {
   setProjectAssociationLookup,
   refreshProjectAssociations,
   setProjectRepositoryAnchor,
+  readProjectCheckoutSnapshot,
+  readCurrentProjectCheckoutIdentity,
   listProjectMetadata,
   listNamedProjects,
   createNamedProject,
@@ -248,6 +267,8 @@ export {
   acknowledgeRepositoryChange
 } from "./project-metadata.js";
 
+export * from "./runtime-settings-contract.js";
 export * from "./performance-contract.js";
+export * from "./history-management.js";
 export { performanceChoiceSchema } from "./performance-schema.js";
 export { createPerformanceManagement } from "./performance-management.js";

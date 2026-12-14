@@ -9,16 +9,25 @@ import {
 } from "node:crypto";
 import { canonicalize } from "json-canonicalize";
 import {
+  antigravitySourceAdapters,
   resolveAiClientSourceAdapter,
+  type AntigravityCaptureScope,
+  type AiClientSourceKind,
   type AiClientSourceRuntime
 } from "./ai-client-source-adapters.js";
+import {
+  antigravityObservedTurnSchema,
+  type AntigravityObservedTurn
+} from "./antigravity-signed-turn.js";
 import type { RecipientPublicKeyMaterial } from "./envelope-encryption.js";
 
 export interface ConversationSourceRewriteFrontier {
   kind:
     | "codex_legacy_to_paginated"
     | "codex_paginated_continuation"
-    | "pi_capture_resume";
+    | "pi_capture_resume"
+    | "antigravity_capture_resume"
+    | "antigravity_app_capture_resume";
   journalStartOffset: number;
   journalStartLine: number;
   liveStartOffset: number;
@@ -26,7 +35,37 @@ export interface ConversationSourceRewriteFrontier {
   prefixDigest: string;
   currentSourceLength: number;
   redactedSourceLabel?: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
 }
+
+export const antigravityCaptureScopeRewriteDigest = (
+  frontier: Pick<
+    ConversationSourceRewriteFrontier,
+    "kind" | "journalStartOffset" | "journalStartLine"
+  >,
+  scope: AntigravityCaptureScope
+): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        "antigravity-capture-scope-v1",
+        frontier.kind,
+        frontier.journalStartOffset,
+        frontier.journalStartLine,
+        scope.cwd,
+        scope.workspacePaths ?? []
+      ])
+    )
+    .digest("hex");
+
+export const captureResumeRewriteSourceKind = (
+  kind: ConversationSourceRewriteFrontier["kind"]
+): "pi" | "antigravity" | "antigravity-app" | null => {
+  if (kind === "pi_capture_resume") return "pi";
+  if (kind === "antigravity_capture_resume") return "antigravity";
+  if (kind === "antigravity_app_capture_resume") return "antigravity-app";
+  return null;
+};
 
 export const conversationSourceRewriteGenerationId = (
   parentGenerationId: string,
@@ -137,6 +176,7 @@ export interface ConversationSourceReplicationManifest extends ConversationSourc
   adapterVersion: string;
   sourceCreatedAt: string;
   priorGenerationClosure: ConversationSourcePriorGenerationClosure | null;
+  antigravityCompletedTurn?: AntigravityObservedTurn;
 }
 
 export interface SignedConversationSourceReplicationManifest {
@@ -228,7 +268,7 @@ export interface ConversationSourceOriginKeyRegistration extends ConversationSou
 }
 
 export type ConversationSourceReplicationSourceDescriptor = {
-  sourceKind: "codex" | "claude-code" | "pi";
+  sourceKind: AiClientSourceKind;
   sourceRuntime: AiClientSourceRuntime;
   artifactFormat: string;
   artifactFormatVersion: number;
@@ -492,7 +532,10 @@ export const parseConversationSourceReplicationManifest = (
       "sourceFormat",
       "adapterVersion",
       "sourceCreatedAt",
-      "priorGenerationClosure"
+      "priorGenerationClosure",
+      ...(Object.hasOwn(manifest, "antigravityCompletedTurn")
+        ? ["antigravityCompletedTurn"]
+        : [])
     ],
     "Conversation source replication manifest"
   );
@@ -548,8 +591,31 @@ export const parseConversationSourceReplicationManifest = (
     ),
     priorGenerationClosure: parsePriorGenerationClosure(
       manifest.priorGenerationClosure
-    )
+    ),
+    ...(Object.hasOwn(manifest, "antigravityCompletedTurn")
+      ? {
+          antigravityCompletedTurn: antigravityObservedTurnSchema.parse(
+            manifest.antigravityCompletedTurn
+          )
+        }
+      : {})
   };
+
+  if (
+    parsed.antigravityCompletedTurn &&
+    (parsed.antigravityCompletedTurn.endOffset !== parsed.endByteCursor ||
+      parsed.endByteCursor <= parsed.startByteCursor ||
+      parsed.contentFraming !== "jsonl" ||
+      parsed.sourceComponentId !== "main" ||
+      !antigravitySourceAdapters.some(
+        (source) =>
+          parsed.sourceFormat === source.artifactFormat &&
+          parsed.adapterVersion === source.sourceAdapterVersion
+      ))
+  )
+    throw new TypeError(
+      "Antigravity completion must bind to its signed native segment frontier"
+    );
 
   if (parsed.endByteCursor < parsed.startByteCursor) {
     throw new TypeError(
@@ -694,6 +760,54 @@ export const calculateConversationSourceRootDigest = (
   return createHash("sha256")
     .update(canonicalize(parsed), "utf8")
     .digest("hex");
+};
+
+export const signStoredConversationSourceClosure = (input: {
+  source: Omit<
+    ConversationSourceComponentIdentity,
+    "sourceComponentSchemaVersion"
+  > & {
+    logicalSourceId: string;
+    sourceGenerationId: string;
+    originKeyId: string;
+    providerCursorOffset: number;
+    providerCursorLine: number;
+    sourceCreatedAt: string;
+    priorGenerationClosure: unknown;
+  };
+  contentDigests: readonly string[];
+  closedAt: string;
+  sign: (payload: Buffer) => string;
+}): SignedConversationSourceClosureManifest => {
+  const { source, contentDigests } = input;
+  const manifest = parseConversationSourceClosureManifest({
+    protocol: CONVERSATION_SOURCE_REPLICATION_PROTOCOL,
+    sourceComponentSchemaVersion: 1,
+    sourceComponentId: source.sourceComponentId,
+    sourceComponentRole: source.sourceComponentRole,
+    parentSourceComponentId: source.parentSourceComponentId,
+    contentFraming: source.contentFraming,
+    logicalSourceId: source.logicalSourceId,
+    sourceGenerationId: source.sourceGenerationId,
+    originKeyId: source.originKeyId,
+    segmentCount: contentDigests.length,
+    endByteCursor: source.providerCursorOffset,
+    endItemCursor: source.providerCursorLine,
+    chainHeadDigest: contentDigests.at(-1) ?? null,
+    sourceRootDigest: calculateConversationSourceRootDigest(contentDigests),
+    sourceCreatedAt: source.sourceCreatedAt,
+    closedAt: input.closedAt,
+    priorGenerationClosure: source.priorGenerationClosure
+  });
+  return {
+    manifest,
+    signature: input.sign(
+      Buffer.from(
+        canonicalizeConversationSourceClosureManifest(manifest),
+        "utf8"
+      )
+    )
+  };
 };
 
 const parseConversationSourceSetClosureMembers = (
@@ -1533,7 +1647,7 @@ export const parseConversationSourceReplicationSourceDescriptor = (
   }
   return {
     ...componentIdentity,
-    sourceKind: descriptor.sourceKind as "codex" | "claude-code" | "pi",
+    sourceKind: descriptor.sourceKind as AiClientSourceKind,
     logicalSessionId: requireUuid(
       descriptor.logicalSessionId,
       "Descriptor logicalSessionId"

@@ -12,7 +12,10 @@ import { Pixelkin } from "./pixelkin/Pixelkin.js";
 import { chiefOfStaffBrand, type AgentLook } from "./pixelkin/agent-kin.js";
 import { useRecallActivity } from "./use-recall-activity.js";
 import { useRecallDateRollover } from "./use-recall-date-rollover.js";
-import { RecallActivityDetail } from "./RecallActivityDetail.js";
+import {
+  RecallActivityDetail,
+  type RecallTaskLink
+} from "./RecallActivityDetail.js";
 import {
   RecallActivityFilters,
   RecallSelect
@@ -40,15 +43,20 @@ export function RecallActivityPage({
   api,
   adapters,
   agent,
-  projects = noProjects
+  projects = noProjects,
+  liveTask,
+  onCloseLiveTask
 }: {
   api: PersonalDesktopApi | null;
   adapters: MarkdownPlatformAdapters;
   agent?: { name: string; look: AgentLook; gradientTop?: string };
   projects?: readonly DesktopProject[];
+  liveTask?: RecallTaskLink;
+  onCloseLiveTask?: () => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedButton = useRef<HTMLButtonElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [range, setRange] = useState<RecallRange>("7");
   const [filters, setFilters] = useState(defaultFilters);
   const [cursors, setCursors] = useState<
@@ -61,6 +69,7 @@ export function RecallActivityPage({
   const { page, overview, loading, error, overviewError, accessLost, refresh } =
     useRecallActivity(api, { ...filters, cursor: cursors.at(-1) }, timezone);
   useEffect(() => {
+    if (accessLost && liveTask) onCloseLiveTask?.();
     if (
       accessLost ||
       (!loading &&
@@ -69,7 +78,7 @@ export function RecallActivityPage({
         !page.questions.some((row) => row.id === selectedId))
     )
       setSelectedId(null);
-  }, [accessLost, loading, page, selectedId]);
+  }, [accessLost, liveTask, loading, onCloseLiveTask, page, selectedId]);
   const apply = (next: RecallActivityListInput) => {
     setSelectedId(null);
     setCursors([]);
@@ -142,7 +151,9 @@ export function RecallActivityPage({
             />
           </div>
           <div>
-            <h1 id="recall-title">Recall activity</h1>
+            <h1 id="recall-title" ref={heading} tabIndex={-1}>
+              Recall activity
+            </h1>
             <p>What your AI Clients asked. What your memory brought back.</p>
           </div>
         </div>
@@ -329,7 +340,22 @@ export function RecallActivityPage({
         open={coverageOpen}
         onOpenChange={setCoverageOpen}
       />
-      {selectedId && api && (
+      {!accessLost && liveTask && api && onCloseLiveTask && (
+        <RecallActivityDetail
+          key={liveTask.id}
+          api={api}
+          projects={projects}
+          adapters={adapters}
+          liveTask={liveTask}
+          revision=""
+          onClose={() => {
+            onCloseLiveTask();
+            refreshActivity();
+            heading.current?.focus();
+          }}
+        />
+      )}
+      {!accessLost && !liveTask && selectedId && api && (
         <RecallActivityDetail
           api={api}
           projects={projects}

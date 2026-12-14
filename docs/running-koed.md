@@ -94,7 +94,7 @@ the owner Approval Activity timeline and byte-exact Conversation Source
 Artifacts, access grants, exports, and Fork Snapshots.
 
 > [!IMPORTANT]  
-> Codex, Claude Code, and Pi are supported AI Client integrations. See client-specific integration guides for setup and limitations.
+> Codex, Claude Code, Pi, and Antigravity are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects
@@ -545,6 +545,10 @@ Use `identity rotate --json` only for explicit repair/replacement: it preserves 
 
 `stop` is idempotent. Missing/stale process IDs are reported in JSON but do not fail the command. After managed services stop, the CLI verifies the runtime PID against the supervisor lock and writes an identity-bound stop request containing the PID and supervisor start time. The matching supervisor consumes that request and exits itself; the stop path never sends signals to a supervisor based only on a recorded PID. Runtime state is removed only when its identity is unchanged, and a terminating supervisor removes the shared lock only while it still owns that lock. Standalone CLI `restart --json` runs the same stop lifecycle, starts a detached `koed start` supervisor, and returns machine-readable JSON without streaming startup logs. Packaged Desktop restarts its manager-owned inherited-IPC child instead. Stop order is Transcript Watcher, Worker, API, then native Embedding Service and native Postgres via `pg_ctl stop -D <dataDir> -m fast` in bundled-local mode. It does not stop Docker Compose. External dependency mode does not stop Operator-managed Postgres, Redis, or Embedding Service.
 
+On macOS, Desktop and its command-line launcher check the supervisor's start
+time with the system `ps`, using a fixed locale and the system time zone.
+Terminal `PATH`, locale, and `TZ` overrides do not change the owner identity.
+
 API, Worker, and the bundled-local native Embedding Service are
 essential managed children. After startup, an unexpected exit or process error
 from any one of them makes the supervisor stop the remaining managed children,
@@ -553,6 +557,9 @@ exit nonzero. The supervisor does not restart individual children in-process;
 the deployment supervisor restarts the complete service set. SIGINT, SIGTERM,
 and an identity-bound `koed stop` request use the same idempotent cleanup
 path and exit cleanly.
+
+The Local AI Runtime can exit with code `143` after a supervisor-requested
+shutdown. An exit with that code while services are running is still a failure.
 
 In a source checkout, the supervisor verifies and leases the prepared runtime.
 It then launches the built API and Worker Node entry points directly. Recorded
@@ -1495,7 +1502,7 @@ Desktop records completion of its first-run guide under the active `KOED_HOME`
 rather than browser storage, so the setup state is durable and isolated per
 local installation.
 
-Bundled-local mode is native-only. Native Postgres binaries should be available under `KOED_HOME/runtime/postgres/bin` or `KOED_POSTGRES_BIN_DIR`, including `psql`, `pg_dump`, and `pg_restore` for backup/restore operations, and the Embedding Service needs `embedding-service/dist/index.js`, `KOED_HOME/runtime/llama.cpp/llama-server`, and model assets. The llama-server launcher selects the packaged CPU, Metal, or CUDA payload according to the verified acceleration policy; it does not change the stable runtime path. When `KOED_TEAM_COLLABORATION_ENABLED=true`, the local Privacy Filter Service also requires its packaged service entry and pinned Transformers model assets under `KOED_HOME/models/privacy`. Personal-only bundled-local and Desktop startup do not start that service or require its model. Packaged native runtime assets no longer include Python standalone files or `embedding-service/.venv/bin/python`; `KOED_EMBEDDING_PYTHON_BIN` is not used by the supported bundled-local path. The README Quickstart builds the workspace, runs runtime install, and installs both the embedding and Privacy Filter models as `pnpm local:setup`. Packaged Desktop checks only the models required by its active Team collaboration setting. Source-checkout `vendor` and `apps/embedding-service` paths remain development fallbacks only; packaged mode rejects those fallbacks unless `KOED_ALLOW_PACKAGED_SOURCE_FALLBACK=1` is set for developer diagnostics. `KOED_BUNDLED_POSTGRES_MODE` and `KOED_BUNDLED_EMBEDDING_MODE` are deprecated and ignored. Missing native resources fail with setup guidance instead of falling back to Docker Compose. Docker Compose is available only as an Operator-selected external dependency starter.
+Bundled-local mode is native-only. Native Postgres binaries should be available under `KOED_HOME/runtime/postgres/bin` or `KOED_POSTGRES_BIN_DIR`, including `psql`, `pg_dump`, and `pg_restore` for backup/restore operations, and the Embedding Service needs `embedding-service/dist/index.js`, `KOED_HOME/runtime/llama.cpp/llama-server`, and model assets. The llama-server launcher selects the packaged CPU, Metal, or CUDA payload according to the verified acceleration policy; it does not change the stable runtime path. When `KOED_TEAM_COLLABORATION_ENABLED=true`, the local Privacy Filter Service also requires its packaged service entry and pinned Transformers model assets under `KOED_HOME/models/privacy`. Personal-only bundled-local and Desktop startup do not start that service or require its model. Packaged native runtime assets no longer include Python standalone files or `embedding-service/.venv/bin/python`; `KOED_EMBEDDING_PYTHON_BIN` is not used by the supported bundled-local path. `pnpm local:setup` builds the workspace, runs runtime install, and installs both the embedding and Privacy Filter models; the README Quickstart instead leaves runtime and model installation to Desktop's first launch. Packaged Desktop checks only the models required by its active Team collaboration setting. Source-checkout `vendor` and `apps/embedding-service` paths remain development fallbacks only; packaged mode rejects those fallbacks unless `KOED_ALLOW_PACKAGED_SOURCE_FALLBACK=1` is set for developer diagnostics. `KOED_BUNDLED_POSTGRES_MODE` and `KOED_BUNDLED_EMBEDDING_MODE` are deprecated and ignored. Missing native resources fail with setup guidance instead of falling back to Docker Compose. Docker Compose is available only as an Operator-selected external dependency starter.
 
 The release provider selects its native catalog by host: Linux x64 requires glibc 2.35 or later; macOS arm64 requires macOS 14 or later and uses the Metal backend. The selected target must have a separately reviewed compiled pin; a missing pin fails before download. No macOS release payload is currently qualified or pinned. CUDA options and validation are Linux-only; a forced CUDA execution policy is rejected on macOS. Authenticated payloads are verified and probed before activation under the existing lifecycle lock. On macOS, the staged Metal launcher must report a Metal device with `--list-devices`; this is not an inference or GPU-allocation test. macOS staging and admission reject empty directories and nested directories under `llama.cpp/metal`. Admission also checks frozen file paths, required PostgreSQL tools and extensions, Metal launcher, Mach-O architecture and type, scripts, timezone data, and inventory before any probe. The provider accepts the legacy Linux schema-1 catalog or schema-2 `{ schemaVersion: 2, linux, macos }`, where each target is a schema-1 catalog or null and the macOS catalog has `cuda: null`. Release packaging must separately verify both target pins against reviewed artifacts before emitting schema 2; its current pin verification remains Linux-only.
 
@@ -1562,7 +1569,7 @@ any required CPU core update. Setup runs in this order: admitted CPU runtime,
 pinned embedding model, optional CUDA installation and model-backed inference
 validation, services, AI-client integration discovery, and final verification.
 Desktop saves that verification result so the final onboarding check can confirm
-core setup after AI Client connection and Memory Model selection.
+core setup after AI Client connection, history confirmation and Memory Model selection.
 The extra acceleration step is included only after explicit opt-in. Validation
 checks offload and CPU/GPU vector agreement; device discovery alone cannot
 complete it. Automatic processing is saved only after successful installation.
@@ -1590,7 +1597,7 @@ Reopening checks persisted assets, configuration, and live service state; it
 does not resume an installation from a draft or replay an old consent. Review the
 current processing choice before an explicit retry.
 
-After core setup, detected Codex, Claude Code, and Pi installations are initially
+After core setup, detected Codex, Claude Code, Pi, and Antigravity installations are initially
 selected for connection. Selection and discovery do not configure them. **Connect**
 authorizes changes to the selected AI Clients only. Failed connections and sign-in
 requirements remain visible and can be retried independently. At least one ready,
@@ -1839,6 +1846,10 @@ networking, least-privilege credentials, encrypted storage, and restricted
 administrator access.
 
 Only `/health` and `/ready` are intended for unauthenticated infrastructure probes. They return coarse status and should not be used as operator diagnostics. `/v1/capabilities` is also unauthenticated, but it is a client discovery contract rather than a health check: clients can use it to detect the positive capabilities registered by the current backend, and should treat missing capabilities as unavailable. `status --json` and `doctor --json` use readiness gates for Postgres reachability/version, migrations, pgvector, work queue backend, Embedding Service model/dimensions, and registered upstream capability-cache state before reporting healthy; doctor output gives repair actions such as running migrations, enabling pgvector, fixing dependency URLs, refreshing upstream capabilities, or correcting model/runtime mismatch. If startup times out, the supervisor lists the required blocking checks by component and state. Use those names with `/ready` for coarse dependency readiness and `koed status --json` for detailed remediation; non-blocking AI Client diagnostics are omitted from the timeout reason. Registered upstream backends are local edge metadata only: capability caches and route-policy state live under `KOED_HOME/config/upstream-backends.json`, while reusable upstream/device credentials must stay out of ordinary config. Detailed status endpoints such as `/health/details`, `/self-host/diagnostics`, and the authenticated view of `/self-host/status` should remain behind normal API authentication. Koed Desktop packaging/signing remains tracked separately from this local runtime path.
+
+The local MCP readiness check verifies both Local AI Runtime capabilities and
+authenticated Personal Memory access. The full MCP access diagnostic also
+queries the Memory Graph for the pending LCM Summary count.
 
 ### Desktop collaboration startup recovery
 

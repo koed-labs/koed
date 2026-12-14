@@ -37,6 +37,7 @@ describe("delegated operation consent", () => {
 
   it.each([
     ["POST", "/v1/historical-imports"],
+    ["POST", "/v1/historical-import-sources/settle-excluded"],
     ["POST", "/v1/memory/ask/questions/recover-pending"],
     ["POST", "/v1/team-workspaces/workspace/members"],
     ["PUT", "/v1/memory/local-agent-settings/answer"],

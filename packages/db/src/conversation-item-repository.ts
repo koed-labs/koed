@@ -10,6 +10,8 @@ import {
   upsertEncryptedFieldPayloadWithClient
 } from "./encrypted-payload-repository.js";
 import {
+  antigravityTurnCompletionEvent,
+  findAntigravitySourceAdapter,
   combineStorageSanitizationCounts,
   codexCanonicalConversationItemKey,
   metadataWithStorageSanitization,
@@ -26,11 +28,11 @@ import type {
   ConversationItemInput,
   ConversationItemRecord,
   EffectiveCapturePolicy,
-  SourceRuntime,
   NormalizedImportAttestation,
   Visibility
 } from "./types.js";
 import { NORMALIZED_IMPORT_SOURCE_ADAPTER } from "./types.js";
+import { conversationSourceRuntime } from "./conversation-source-runtime.js";
 
 export interface ConversationItemRepository {
   createConversationItems(
@@ -509,29 +511,6 @@ const stringField = (
   return typeof field === "string" && field.trim() ? field : null;
 };
 
-const conversationSourceRuntime = (
-  sourceKind: string,
-  metadata?: Record<string, unknown> | null
-): SourceRuntime => {
-  const explicit = stringField(metadata, "sourceRuntime");
-  if (
-    explicit === "codex" ||
-    explicit === "codex-cli" ||
-    explicit === "claude-code" ||
-    explicit === "pi"
-  ) {
-    return explicit;
-  }
-  if (
-    sourceKind === "codex-cli" ||
-    sourceKind === "claude-code" ||
-    sourceKind === "pi"
-  ) {
-    return sourceKind;
-  }
-  return "codex";
-};
-
 const transcriptEventTime = (rawJson: unknown): string | undefined => {
   const raw = isRecord(rawJson) ? rawJson : null;
   const timestamp = stringField(raw, "timestamp");
@@ -654,6 +633,25 @@ const canonicalConversationKind = (
   if (sourceRole === "supporting_context" || contextKind) {
     return `context:${contextKind ?? sourceRole ?? "supporting"}`;
   }
+  if (
+    transcriptType === "subAgentActivity" &&
+    (item.sourceKind === "codex" || item.sourceKind === "codex-cli")
+  ) {
+    const nativeType = stringField(itemPayload(item), "type");
+    if (
+      ((item.sourceAdapterVersion === "codex-transcript-v1" ||
+        item.sourceAdapterVersion === "codex-transcript-v2") &&
+        item.sourceEventType === "item_completed" &&
+        nativeType === "SubAgentActivity") ||
+      (item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&
+        ["item/started", "item/completed"].includes(
+          item.sourceEventType ?? ""
+        ) &&
+        nativeType === "subAgentActivity")
+    ) {
+      return "raw";
+    }
+  }
   if (actor === "tool") {
     return /output|result/i.test(toolEventKind ?? "")
       ? "tool_result"
@@ -693,6 +691,22 @@ const isPiTerminalBlock = (item: ConversationItemInput): boolean => {
   );
 };
 
+const isAntigravityTurnCompletion = (item: ConversationItemInput): boolean => {
+  const adapter = findAntigravitySourceAdapter(item.sourceKind);
+  return (
+    adapter !== undefined &&
+    item.sourceAdapterVersion === adapter.sourceAdapterVersion &&
+    item.sourceTransport === "transcript" &&
+    item.sourceRecordType === antigravityTurnCompletionEvent &&
+    item.sourceEventType === antigravityTurnCompletionEvent &&
+    item.observationComponent === "control" &&
+    item.rawText === undefined &&
+    isRecord(item.rawJson) &&
+    item.rawJson.type === antigravityTurnCompletionEvent &&
+    item.rawJson.role === "system"
+  );
+};
+
 const withCanonicalConversationIdentity = (
   item: ConversationItemInput
 ): ConversationItemInput => {
@@ -724,9 +738,13 @@ const withCanonicalConversationIdentity = (
     }
     if (
       kind &&
-      ["message", "reasoning_summary", "tool_call", "tool_result"].includes(
-        kind
-      ) &&
+      [
+        "message",
+        "reasoning_summary",
+        "tool_call",
+        "tool_result",
+        "raw"
+      ].includes(kind) &&
       component !== kind
     ) {
       throw Object.assign(
@@ -778,6 +796,7 @@ const withCanonicalConversationIdentity = (
             }
           : {}),
         ...(isPiTerminalBlock(item) ||
+        isAntigravityTurnCompletion(item) ||
         (item.observationComponent === "control" &&
           ((item.sourceAdapterVersion === "codex-app-server-conversation-v1" &&
             item.sourceEventType === "turn/completed") ||

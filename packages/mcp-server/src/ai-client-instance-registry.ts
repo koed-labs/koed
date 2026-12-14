@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  readAntigravityCaptureRegistration,
+  resolveKoedServerPaths
+} from "@koed-labs/server";
+import {
+  isAiClientConnected,
+  readAiClientConnections
+} from "@koed-labs/shared/ai-client-connections";
 
 import {
   assertAiClientDriverId,
@@ -253,9 +261,9 @@ export const resolveLocalAiClientInstance = (input: {
 }): LocalAiClientInstanceConfiguration | null => {
   const instanceId = assertAiClientInstanceId(input.instanceId);
   const driverId = assertAiClientDriverId(input.driverId);
-  const configured = loadLocalAiClientInstanceRegistry(
-    input.env
-  ).instances.find((instance) => instance.instanceId === instanceId);
+  const configured = localAiClientInstancesFor(input.env).find(
+    (instance) => instance.instanceId === instanceId
+  );
   if (!configured) {
     if (instanceId === `${driverId}.default`) return null;
     throw new Error(`AI Client instance "${instanceId}" is not configured.`);
@@ -271,6 +279,35 @@ export const resolveLocalAiClientInstance = (input: {
     );
   }
   return configured;
+};
+
+export const localAiClientInstancesFor = (
+  env: NodeJS.ProcessEnv = process.env
+): LocalAiClientInstanceConfiguration[] => {
+  const instances = loadLocalAiClientInstanceRegistry(env).instances.filter(
+    (instance) =>
+      instance.driverId !== "antigravity" &&
+      instance.instanceId !== "antigravity.default"
+  );
+  let registration;
+  try {
+    const { koedHome } = resolveKoedServerPaths(env);
+    if (!isAiClientConnected(readAiClientConnections(koedHome), "antigravity"))
+      return instances;
+    registration = readAntigravityCaptureRegistration(koedHome);
+  } catch {
+    // A broken Antigravity registration must not disable other AI Clients.
+    return instances;
+  }
+  if (registration)
+    instances.push({
+      instanceId: "antigravity.default",
+      driverId: "antigravity",
+      displayName: "Antigravity",
+      executablePath: registration.executablePath,
+      configHome: registration.home
+    });
+  return instances;
 };
 
 export const resolveConfiguredLocalAiClientInstance = (input: {

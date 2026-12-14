@@ -7,7 +7,10 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isLoopbackHostname } from "@koed-labs/shared";
+import {
+  isLoopbackHostname,
+  personalProjectNativeRecallSourceSchema
+} from "@koed-labs/shared";
 import { z } from "zod";
 
 export const LOCAL_AI_RUNTIME_PROTOCOL_VERSION = 1 as const;
@@ -26,7 +29,7 @@ export type LocalRuntimeToolName = (typeof localRuntimeToolNames)[number];
 export type LocalRuntimeConversationBinding =
   | {
       externalSessionId: string;
-      sourceRuntime: "codex-cli" | "claude-code" | "pi";
+      sourceRuntime: z.infer<typeof personalProjectNativeRecallSourceSchema>;
     }
   | { sessionId: string };
 
@@ -43,7 +46,7 @@ export const localRuntimeConversationBindingSchema = z.union([
         .min(1)
         .max(4096)
         .refine((value) => value.trim().length > 0 && !value.includes("\0")),
-      sourceRuntime: z.enum(["codex-cli", "claude-code", "pi"])
+      sourceRuntime: personalProjectNativeRecallSourceSchema
     })
     .strict()
 ]);

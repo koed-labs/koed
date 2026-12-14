@@ -48,7 +48,7 @@ const statePath = (env: NodeJS.ProcessEnv): string =>
     "claude-transcript-watcher.json"
   );
 
-const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState => {
+const readState = (env: NodeJS.ProcessEnv): ClaudeWatcherState | undefined => {
   try {
     const value = JSON.parse(readFileSync(statePath(env), "utf8")) as
       | ClaudeWatcherState
@@ -62,8 +62,17 @@ const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState => {
   } catch {
     // A missing state file creates a new activation frontier.
   }
-  return { version: 2, activatedAt: new Date().toISOString(), cursors: {} };
 };
+
+export const readClaudeWatcherActivation = (koedHome: string) =>
+  readState({ KOED_HOME: koedHome })?.activatedAt;
+
+const loadState = (env: NodeJS.ProcessEnv): ClaudeWatcherState =>
+  readState(env) ?? {
+    version: 2,
+    activatedAt: new Date().toISOString(),
+    cursors: {}
+  };
 
 const persistState = (env: NodeJS.ProcessEnv, state: ClaudeWatcherState) => {
   const target = statePath(env);
@@ -137,7 +146,7 @@ export const startClaudeTranscriptWatcher = (
   const scan = (discover: boolean): Promise<void> => {
     discoverPending ||= discover;
     if (running) return running;
-    let failed = false;
+    let needsRetry = false;
     running = (async () => {
       do {
         const includeDiscovery = discoverPending;
@@ -179,16 +188,21 @@ export const startClaudeTranscriptWatcher = (
         }
         for (const pending of signalled) {
           try {
-            await processClaudeTranscriptSignal(
+            const result = await processClaudeTranscriptSignal(
               client,
               state,
               pending.signal,
               env
             );
             persistState(env, state);
+            if (result === "waiting") {
+              needsRetry = true;
+              retryNeedsDiscovery ||= pending.target === undefined;
+              continue;
+            }
             if (pending.target) unlinkSync(pending.target);
           } catch (error) {
-            failed = true;
+            needsRetry = true;
             retryNeedsDiscovery ||= pending.target === undefined;
             console.error(
               `Claude transcript capture failed: ${
@@ -200,7 +214,7 @@ export const startClaudeTranscriptWatcher = (
       } while (discoverPending);
     })().finally(() => {
       running = null;
-      if (failed) {
+      if (needsRetry) {
         scheduleRetry();
       } else {
         retryAttempt = 0;

@@ -24,6 +24,17 @@ Continuous mode follows later verified source generations with the same
 logical source identity. Revocation takes effect independently of semantic
 sharing.
 
+On the device that signed Antigravity App or CLI Capture, the same owner action
+can prepare an active live source once Koed has processed its verified
+completed turn. Koed signs and closes that committed frontier in the same
+transaction as the grant. It does not capture more bytes or close the native
+Conversation. The next captured turn can resume under a linked generation.
+Koed cannot prepare a new frontier from unfinished Capture, from a mixed
+Historical Import and live generation, or without the origin signing key.
+Already finalized eligible sources can still be shared up to their last
+verified, consumed completed turn. Separately imported Antigravity history stays
+Personal and is not included or required for publishing the live source.
+
 ## Member Reads
 
 Authorized Team members use:
@@ -41,10 +52,31 @@ source plaintext. Clients fetch new sanitized segments through the segment
 route.
 
 Fork snapshots require a fresh browser session and return a bounded verified,
-sanitized NDJSON snapshot through a completed turn. Parent session, sanitized
-source generation, frontier, and digest are returned as response headers. The
+sanitized NDJSON snapshot through a completed turn. Send
+`expectedSanitizedArtifactId` from the authorized manifest's `artifact.id` to
+pin the exact publication without needing a raw source generation ID. If an
+update has replaced that publication, refresh the manifest before exporting.
+Parent session, sanitized source generation, frontier, and digest are returned
+as response headers. The
 caller is responsible for asking its AI Client to create a new Conversation
 from that snapshot. A fork snapshot cannot recover the owner's original values.
+
+For Antigravity App and CLI artifacts, the filter builds
+`antigravity_sanitized_ndjson` from explicit user messages and visible model
+replies. It classifies each message's text. It does not copy native tools,
+hidden reasoning, system messages, or the harness's request metadata into the
+derivative. The Worker verifies the exact bytes of a signed Antigravity Stop
+range before writing a contentless completion marker. An existing continuous
+grant can publish completed turns from a linked, active live-only generation
+without closing it. The origin backend waits for its canonical consumer, and
+a hosted Personal replica waits for its remote processing consumer. An
+unfinished or unprocessed tail cannot move the published frontier. The marker
+contains no raw bytes, native metadata, or range digest. Fork export still
+requires a finalized, complete generation starting at byte and line zero and
+ending at that verified marker.
+Without a verified completed turn, an Antigravity source cannot be published
+or read through a Team transcript grant. Finalizing a source does not make an
+unfinished tail eligible. The raw Personal journal is not changed.
 
 ## Authorization
 
@@ -77,8 +109,11 @@ mismatched resources return no source content.
   digest.
 - Snapshot mode pins one sanitized frontier. Continuous mode classifies only
   newly committed immutable records and publishes a new sanitized generation
-  atomically. Classification or policy failure preserves the prior committed
-  frontier and leaves new Team material pending.
+  atomically. A prior ready derivative remains readable while a newer
+  generation is being prepared or a classification attempt fails, but only
+  while the same grant, source lineage, current classifier and privacy policy
+  still authorize it. Once a replacement is ready, an old artifact or chunk ID
+  cannot reopen the prior derivative.
 - The versioned content policy covers `account_number`, `private_address`,
   `private_email`, `private_person`, `private_phone`, `private_url`,
   `private_date`, and `secret`. Model spans are unioned with deterministic

@@ -2,8 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { details, type Detail, type Section } from "./settings-controls.js";
 
 export type V1SettingsPage = Detail;
-export const settingsPageParent = (page: V1SettingsPage): Section =>
-  details[page].parent;
+export const settingsPageParent = (
+  page: V1SettingsPage,
+  from?: Section
+): Section =>
+  page === "memory-model" && from === "summaries" ? from : details[page].parent;
 
 const currentSettingsTab = (tab: Section | "agent"): Section =>
   tab === "agent" ? "general" : tab;
@@ -17,7 +20,7 @@ export function useSettingsNavigation(
   const owner = useId();
   const [tab, updateTab] = useState(
     initialPage
-      ? settingsPageParent(initialPage)
+      ? settingsPageParent(initialPage, currentSettingsTab(initialTab))
       : currentSettingsTab(initialTab)
   );
   const [requestedPage, updatePage] = useState<V1SettingsPage | null>(
@@ -64,18 +67,28 @@ export function useSettingsNavigation(
       : body.querySelector<HTMLButtonElement>(
           `[data-settings-page="${origin.current.page}"]`
         );
-    target?.focus({ preventScroll: true });
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    // Dismissing a focused toast can move focus back to the dialog on the
+    // next frame. Respect any control the user has focused in the meantime.
+    const dialog = body.closest('[role="dialog"]');
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === dialog)
+        target.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [page, tab]);
   const openPage = (next: V1SettingsPage) => {
+    const parent = settingsPageParent(next, tab);
     origin.current = { page: next, scroll: bodyRef.current?.scrollTop ?? 0 };
     history.pushState(
       {
         ...history.state,
-        koedSettings: { owner, tab: settingsPageParent(next), page: next }
+        koedSettings: { owner, tab: parent, page: next }
       },
       ""
     );
-    updateTab(settingsPageParent(next));
+    updateTab(parent);
     updatePage(next);
   };
   const back = () => {

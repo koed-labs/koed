@@ -21,7 +21,9 @@ export const sourceAiClientSchema = z.enum([
   "codex",
   "codex-cli",
   "claude-code",
-  "pi"
+  "pi",
+  "antigravity-cli",
+  "antigravity-app"
 ]);
 
 export const graphThreadIndexResponseSchema = z.object({
@@ -68,6 +70,7 @@ export const graphThreadIndexResponseSchema = z.object({
             .nullable(),
           capturedProjectProvenance: z.record(z.string(), z.unknown()),
           repositoryAssignment: repositoryAssignmentSchema.optional(),
+          historicalEvidenceRevision: z.number().int().nonnegative().optional(),
           eventCount: z.number(),
           invalidatedCount: z.number(),
           latestAt: z.string().datetime({ offset: true }),

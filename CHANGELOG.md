@@ -1,5 +1,85 @@
 # Koed
 
+## 1.7.0
+
+### Minor Changes
+
+- de9f93b: Choose all history, a number of days, or new Conversations only in setup or in Settings → History. Historical Import waits for your choice during setup. Upgrades keep 30 days unless you saved another range. Antigravity CLI and App use the same range. Koed removes their 50-Conversation cap. The sidebar and History settings show searchable Conversations and pending summaries. Shorter ranges keep earlier imports. Existing permissions still apply.
+
+- 05ff37a: AI models and Summaries now share one Memory Model page. Screen readers can announce the saved model and reasoning level. Koed saves your Antigravity reasoning level. If you need a private profile, Koed asks you to sign in when you save. Repair can replace old Koed entries in Antigravity. If a custom hook blocks repair, Koed keeps the existing connection. Desktop no longer focuses the main pane at startup. If Team is off and Privacy Filter is absent, Hardware Acceleration hides its row.
+
+### Patch Changes
+
+- 8512ce8: Keep Koed Desktop’s startup screen centered while the local profile loads. Find Pi in `~/.pi/agent/bin` during macOS setup and show providers in the Memory Model picker. Preserve Pi Capture when status cannot verify its executable. On Home, show indexed history separately from pending LCM Summaries.
+
+- 7fcda40: Keep integration-supplied Conversation context out of the Memory Answer tool schema. A partial context hint no longer blocks recall when the integration already identifies the Conversation; conflicting identities still fail.
+
+- 8c9983f: Give the Codex app-server more time to start and retry a timed-out handshake once before submitting any model work. This helps local workers recover from slow startup without retrying model turns.
+
+- 7592128: Preserve Git Anchor assignment when the Codex Capture Hook finishes after the Transcript Watcher first sees a new Conversation. Keep subagent Captured Sessions out of the Chief of Staff Conversation chips. Resume Codex history import past copied parent headers and keep live capture moving when Codex records subagent activity.
+
+- 9e5dd11: Fix macOS supervisor ownership checks so the Desktop command-line launcher recognizes the same running Koed instance across different terminal locales, time zones, and `PATH` settings.
+
+## 1.6.0
+
+### Minor Changes
+
+- 06c26c7: Koed imports the most recent ready Conversations across Claude Code, Codex, and
+  Pi. You can keep using Codex while Koed imports its history. Koed skips Claude
+  Code request snapshots when it builds Conversation Items. Eligible Claude Code
+  Conversations move from No anchor to their Git Anchor when the Project rule is
+  ready.
+
+- 228d43b: After setup, the Koed Desktop tour shows how to find Conversations, create a Project, and customize it. The tour shows how to add an Anchor or drag one Conversation into a Project. To replay the tour, choose **Run setup again** in Settings and finish setup. New Projects appear as soon as they are saved. Drag the sidebar edge to give Conversation titles more room. During a Conversation drag, its icon and title follow the pointer and the destination Project lights up.
+
+- 36b6fe2: Close the Desktop window to hide it when the Koed icon is available. Open it again from the icon to see the same Projects and Conversations while Desktop loads updates.
+
+- 77751a6: Connect Antigravity once on Linux, WSL, or macOS for Capture and Recall in the App and CLI. Koed detects either installation if you add it later. New connections import eligible history by default. Pending imports can finish without further activity.
+
+  To use the CLI as a Memory Model, sign in to a private profile during onboarding, from Home, or in Settings. Antigravity still runs the Conversation.
+
+  Personal Device Sync stops retrying long replies after it publishes them.
+
+- cbc7f7c: Open a Project for its summary, Recall status, and scrolling Conversation list with pinned rows first. Use the chips to manage memberships or expand the Anchor map to preview Conversations and unroll coins. Select Projects in the sidebar to return to the Kin overview. Conversation pages show a newest-first transcript with sticky timestamps and Recall coverage details. Active Conversations share their summaries with the floating Kin. Choose Generate or Refresh to run the Memory Model.
+
+### Patch Changes
+
+- 59fb829: Keep Claude historical import moving when a record exceeds the journal's 16 MiB segment limit or the API cannot import it from the journal. Koed skips that source component, logs the reason, and continues importing the Conversation's other components and later Conversations. The Conversation stays open until its other components finish. If Koed stops during the skip, the next import pass resumes it.
+
+- 59fb829: Include older parent and subagent transcripts when they belong to a recently active Codex Conversation. Koed finishes discovery before freezing the selection so those transcripts can be included.
+
+- 59fb829: Capture Codex Conversations whose first message has a large inline image. The history metadata check accepts an oversized first page after Codex sends the complete response. If the helper stops partway through the response, the check fails.
+
+- 59fb829: Codex historical import retries smaller batches when an upload is too large and uses a journal range if the smallest batch still fails. If the API also rejects the range, Koed logs `historical_record_exceeds_batch_limit`, skips the source, and continues with later Conversations. Interrupted skips resume on the next pass. A slow initial journal read leaves time to parse the first record, and further look-ahead shares one deadline.
+
+- 9d482f0: Correct documentation that disagreed with the code: `AGENTS.md` now lists Pi as a supported AI Client and names the Transcript Watcher as the automatic capture path, the database guide describes the migrations after the baseline, and two guides use `koed upstream refresh` instead of the removed `koed-server` command.
+
+- 12766e6: Speed up Recall by checking summary sources and repository details once per Memory Node. Fix searches that failed when text quoted an encryption placeholder. Give new matches priority and keep earlier evidence available when an overlapping result exceeds the limit.
+
+- 59fb829: Keep historical import moving while a captured AI Client turn is still open. Koed schedules a follow-up pass when it first marks a historical turn as waiting for its end signal. A later user prompt can close a waiting assistant turn in the same Conversation while unrelated Conversations continue to make progress.
+
+- 59fb829: Home's history pill reads Capturing live and turns green while new conversations are captured ahead of history.
+
+- 59fb829: Home no longer offers Repair for every AI Client while Koed restarts. The clients stay dimmed until Koed reports their status.
+
+- afcdaba: Fix Claude Code history import getting stuck on a large transcript record, such as a message with pasted screenshots. Koed now imports that record from the verified Conversation Source Journal and continues with later Conversations.
+
+- 005a958: Import large Codex and Pi transcript records from the verified Conversation Source Journal during automatic history import. Codex imports such a record instead of skipping the rest of the Conversation, and no longer stalls when a pending assistant event and the record that resolves it fall into different journal segments. Pi imports the record instead of leaving a gap, unless the API cannot import it.
+
+- 59fb829: Import historical Conversations newest first, so recent work becomes recallable soonest. Codex subagent threads now come in with their parent Conversation and no longer take places in the 50-Conversation limit, which before could leave only a few real Conversations selected.
+
+- 052bcbc: Fix Codex history import losing track of a paginated history after its first batch. A subagent's inherited parent messages no longer become new Memory, and its approval reviews stay marked as reviews.
+
+- 59fb829: Keep summary rollups in conversation order. Leaf summaries created in the same compaction share a creation time, so a rollup could take non-adjacent leaves and present them out of order. Rollups now select and order their leaves by the source time each leaf covers. This mostly affected historical import, which compacts a long conversation into many leaves at once.
+
+- bb01350: Fix Project Kin in the sidebar stretching across the row when graphics acceleration is off. Each Kin keeps its size and the Project name gets its space back.
+
+## 1.5.1
+
+### Patch Changes
+
+- 602a282: Koed now finds Codex inside the ChatGPT Mac app during setup, even without a separate Codex installation.
+
 ## 1.5.0
 
 ### Minor Changes

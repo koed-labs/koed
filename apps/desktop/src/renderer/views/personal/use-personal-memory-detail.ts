@@ -1,9 +1,16 @@
 import type { PersonalDesktopProjectThread } from "@koed-labs/shared/personal-desktop";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useSyncExternalStore
+} from "react";
 
 import {
   type PersonalMemoryDetail,
-  type PersonalMemoryStore
+  type PersonalMemoryStore,
+  personalMemoryThreadKey
 } from "../../state/personal-memory.js";
 
 type DetailRevisionAdapter = {
@@ -37,6 +44,13 @@ export const usePersonalMemoryDetail = (
   const adapter = useMemo(() => createDetailRevisionAdapter(store), [store]);
   useSyncExternalStore(adapter.subscribe, adapter.current, adapter.current);
 
+  const threadKey = personalMemoryThreadKey(thread);
+  const revalidateSelection = useEffectEvent(() =>
+    store.revalidateSelected(thread)
+  );
+  useEffect(() => {
+    if (enabled) revalidateSelection();
+  }, [enabled, store, threadKey]);
   useEffect(() => {
     if (enabled) void store.loadInitial(thread);
   }, [enabled, store, thread]);

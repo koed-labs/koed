@@ -5,6 +5,7 @@ import {
   CAPTURED_SESSION_SYNC_MAX_CHUNK_BYTES,
   CAPTURED_SESSION_SYNC_MAX_CHUNKS,
   CAPTURED_SESSION_SYNC_MAX_PACKAGE_BYTES,
+  capturedSessionSyncSourceRuntimeSchema,
   capturedSessionSyncUploadPackageManifestSchema
 } from "@koed-labs/shared";
 
@@ -207,7 +208,7 @@ export const createTargetSyncRelationshipSchema = z
       .object({
         originSessionId: uuidSchema,
         externalSessionId: z.string().max(500).nullable(),
-        sourceRuntime: z.enum(["codex", "codex-cli", "claude-code", "pi"]),
+        sourceRuntime: capturedSessionSyncSourceRuntimeSchema,
         captureMethod: z.enum(["transcript", "mcp", "web", "api"]),
         capturedAt: z.iso.datetime(),
         title: z.string().max(500).nullable(),

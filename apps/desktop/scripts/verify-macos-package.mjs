@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyCandidateBackgroundAgent } from "./candidate-background-agent.mjs";
 
 function commandRunner(runCommand) {
   return (command, args) => {
@@ -58,10 +59,16 @@ export function verifyMacosPackage({
   dmgPath,
   expectedVersion,
   expectedTeamId,
+  candidateBackgroundAgent,
   runCommand = spawnSync
 }) {
   const run = commandRunner(runCommand);
-  verifyApp(resolve(appPath), expectedVersion, expectedTeamId, run);
+  const verifyCopy = (path) => {
+    verifyApp(path, expectedVersion, expectedTeamId, run);
+    if (candidateBackgroundAgent !== undefined)
+      verifyCandidateBackgroundAgent(path, candidateBackgroundAgent);
+  };
+  verifyCopy(resolve(appPath));
   if (!dmgPath) return;
   const mountPath = mkdtempSync(join(tmpdir(), "koed-desktop-dmg-"));
   let mounted = false;
@@ -78,7 +85,7 @@ export function verifyMacosPackage({
     const apps = readdirSync(mountPath).filter((name) => name.endsWith(".app"));
     if (apps.length !== 1)
       throw new Error(`Expected one .app bundle in ${basename(dmgPath)}.`);
-    verifyApp(join(mountPath, apps[0]), expectedVersion, expectedTeamId, run);
+    verifyCopy(join(mountPath, apps[0]));
   } finally {
     // Never recursively delete a mount point while the image is still mounted.
     if (mounted) run("hdiutil", ["detach", mountPath]);

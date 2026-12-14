@@ -31,6 +31,7 @@ it("boots the Floating Kin hash route without initializing Desktop services", as
   try {
     await act(async () => {
       await import("../main.js");
+      await vi.dynamicImportSettled();
     });
     await vi.waitFor(() =>
       expect(stage.textContent).toContain("Local runtime stopped")

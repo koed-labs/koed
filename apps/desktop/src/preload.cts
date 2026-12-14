@@ -1,5 +1,6 @@
 import { createAccountPreloadApi } from "./ipc/account-preload.js";
 import { createDesktopKinPreloadApi } from "./ipc/desktop-kin-preload.js";
+import { historyChannel } from "./ipc/history-channel.js";
 import { performanceChannel } from "./ipc/performance-channel.js";
 import {
   presentationPreferencesGetChannel,
@@ -26,7 +27,10 @@ import { createLocalAiClientPreloadApi } from "./ipc/local-ai-client-preload.js"
 import { createManagedProjectPreloadApi } from "./ipc/managed-project-preload.js";
 import { createPersonalDevicePairingPreloadApi } from "./ipc/personal-device-pairing-preload.js";
 import { createDesktopUpdatePreloadApi } from "./ipc/update-preload.js";
-import { desktopFeatureFlagsFromEnvironment } from "./ipc/desktop-feature-flags.js";
+import {
+  desktopFeatureFlagsFromEnvironment,
+  desktopTourPreviewArgument
+} from "./ipc/desktop-feature-flags.js";
 import {
   cliInstallCommandChannel,
   cliInstallProgressChannel
@@ -39,22 +43,32 @@ import {
   launchAtStartupGetChannel,
   launchAtStartupSetChannel,
   desktopStatusChangedChannel,
+  desktopRendererProbeChannel,
   setupCommandChannel,
   setupProgressEventChannel,
   themePreferenceGetChannel,
   themePreferenceSetChannel
 } from "./ipc/protocol.js";
 
+// The preload can respond while the page still loads its resources.
+ipcRenderer.on(desktopRendererProbeChannel, ({ ports }) => {
+  const port = ports[0];
+  port?.postMessage(null);
+  port?.close();
+});
+
 const invokeChannel = "koed:invoke";
 const collaborationCommandChannel = "koed:collaboration:command";
 const collaborationEventChannel = "koed:collaboration:event";
 const allowedDesktopCommandNames = new Set<string>(desktopCommandNames);
 contextBridge.exposeInMainWorld("koedDesktop", {
+  macTitleBar: process.platform === "darwin",
   account: createAccountPreloadApi(
     (channel, value) => ipcRenderer.invoke(channel, value),
     ipcRenderer
   ),
   featureFlags: desktopFeatureFlagsFromEnvironment(process.env),
+  previewSidebarTour: process.argv.includes(desktopTourPreviewArgument),
   kin: createDesktopKinPreloadApi(ipcRenderer),
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (!allowedDesktopCommandNames.has(command)) {
@@ -115,6 +129,13 @@ contextBridge.exposeInMainWorld("koedDesktop", {
   presentationPreferences: Object.freeze<PresentationPreferencesApi>({
     get: () => ipcRenderer.invoke(presentationPreferencesGetChannel),
     set: (value) => ipcRenderer.invoke(presentationPreferencesSetChannel, value)
+  }),
+  history: Object.freeze({
+    confirm: (choice: import("./ipc/history-channel.js").HistoryConfirmation) =>
+      ipcRenderer.invoke(historyChannel, { operation: "confirm", choice }),
+    inspect: () => ipcRenderer.invoke(historyChannel, { operation: "inspect" }),
+    apply: (choice: import("@koed-labs/server").HistoryChoice) =>
+      ipcRenderer.invoke(historyChannel, { operation: "apply", choice })
   }),
   performance: Object.freeze({
     inspect: () =>

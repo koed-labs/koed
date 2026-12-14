@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type pg from "pg";
+import { antigravitySourceAdapters } from "@koed-labs/shared";
 import {
   createDbPool,
   createMemorySourceRepository,
   runDbMigrations
 } from "../src/index.js";
+import { parseAntigravityTranscriptSegment } from "../../mcp-server/src/antigravity-transcript-adapter.js";
 
 const databaseUrl =
   process.env.CONVERSATION_INSPECTION_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -21,6 +23,94 @@ describe.skipIf(!databaseUrl)(
     afterAll(async () => {
       await pool?.end();
     });
+
+    it.each(antigravitySourceAdapters)(
+      "preserves $sourceRuntime on captured Turns and projected Conversation messages",
+      async (source) => {
+        const repo = createMemorySourceRepository(pool);
+        const owner = await repo.createUser({
+          email: `inspector-${randomUUID()}@example.test`
+        });
+        const actor = { userId: owner.id };
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceKind: source.sourceKind,
+          sourceRuntime: source.sourceRuntime,
+          metadata: { sourceAdapterVersion: source.sourceAdapterVersion }
+        });
+        const records = [
+          {
+            step_index: 0,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: "<USER_REQUEST>\nSynthetic request\n</USER_REQUEST>"
+          },
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            source: "MODEL",
+            content: "Synthetic reply"
+          }
+        ];
+        const bytes = Buffer.from(
+          records
+            .map(
+              (record) =>
+                JSON.stringify({
+                  ...record,
+                  created_at: `2026-12-01T10:00:0${record.step_index}Z`,
+                  status: "DONE"
+                }) + "\n"
+            )
+            .join("")
+        );
+        const parsed = parseAntigravityTranscriptSegment({
+          bytes,
+          absoluteStartOffset: 0,
+          lineIndexOffset: 0,
+          capturedSessionId: session.id,
+          externalSessionId,
+          sourceFingerprint: "1".repeat(64),
+          source
+        });
+        await repo.createConversationItems(actor, {
+          items: parsed.items.map((item) => ({
+            ...item,
+            projectionStatus: "pending"
+          }))
+        });
+        await repo.projectPendingConversationItems(actor, { limit: 10 });
+        const persisted = await pool.query(
+          "select external_turn_id, source_runtime, source_kind from turns where session_id=$1 and owner_user_id=$2",
+          [session.id, owner.id]
+        );
+        expect(persisted.rows).toEqual([
+          {
+            external_turn_id: "step:0",
+            source_runtime: source.sourceRuntime,
+            source_kind: source.sourceKind
+          }
+        ]);
+        const events = await repo.listLcmGraphEvents(actor, {
+          sessionId: session.id,
+          threadId: externalSessionId,
+          includeContent: true
+        });
+        expect(events).toMatchObject([
+          {
+            content: "Synthetic reply",
+            sourceRuntime: source.sourceRuntime,
+            metadata: { providerTurnId: "step:0", providerItemId: "step:1" }
+          },
+          {
+            content: "Synthetic request",
+            sourceRuntime: source.sourceRuntime,
+            metadata: { providerTurnId: "step:0", providerItemId: "step:0" }
+          }
+        ]);
+      }
+    );
 
     it("preserves source identities across pages and ignores another owner's matching source key", async () => {
       const repo = createMemorySourceRepository(pool);

@@ -22,105 +22,108 @@ describe.skipIf(!databaseUrl)(
     afterAll(async () => {
       await pool?.end();
     });
-    it("uses background default organization and the same durable rule for future native Conversations without UI calls", async () => {
-      const repository = createMemorySourceRepository(pool);
-      const actor = {
-        userId: (
-          await repository.createUser({
-            email: `headless-${randomUUID()}@example.test`
+    it.each(["codex-cli", "antigravity-cli", "antigravity-app"] as const)(
+      "uses the same durable Project rule for current and future %s Conversations without UI calls",
+      async (sourceRuntime) => {
+        const repository = createMemorySourceRepository(pool);
+        const actor = {
+          userId: (
+            await repository.createUser({
+              email: `headless-${randomUUID()}@example.test`
+            })
+          ).id
+        };
+        const git: PersonalGitContext = {
+          kind: "portable_repository",
+          key: `gr_${randomUUID()}`,
+          root: "/recorded/headless",
+          branch: "main",
+          checkoutId: "initial_checkout",
+          originatingDeviceId: "capture_device",
+          selectedRemote: "origin",
+          anchorDisplay: "example.test/headless",
+          reason: "origin"
+        };
+        const initial = await repository.createCapturedSession(actor, {
+          externalSessionId: randomUUID(),
+          sourceRuntime,
+          repositoryIdentity: git
+        });
+        expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
+          reconciliationPending: true
+        });
+        await expect(
+          repository.resolvePersonalProjectRecall(actor, {
+            sessionId: initial.id
           })
-        ).id
-      };
-      const git: PersonalGitContext = {
-        kind: "portable_repository",
-        key: `gr_${randomUUID()}`,
-        root: "/recorded/headless",
-        branch: "main",
-        checkoutId: "initial_checkout",
-        originatingDeviceId: "capture_device",
-        selectedRemote: "origin",
-        anchorDisplay: "example.test/headless",
-        reason: "origin"
-      };
-      const initial = await repository.createCapturedSession(actor, {
-        externalSessionId: randomUUID(),
-        sourceRuntime: "codex-cli",
-        repositoryIdentity: git
-      });
-      expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
-        reconciliationPending: true
-      });
-      await expect(
-        repository.resolvePersonalProjectRecall(actor, {
-          sessionId: initial.id
-        })
-      ).rejects.toMatchObject({
-        statusCode: 409,
-        code: "personal_project_membership_pending",
-        retryable: true
-      });
-      const service = createPersonalProjectDefaultService({
-        repository: {
-          ...repository,
-          nextPersonalProjectDefaultOwner: async () =>
-            (await repository.personalProjectDefaultStatus(actor))
-              .reconciliationPending
-              ? actor.userId
-              : null
-        },
-        wakePool: pool,
-        logger: { error: () => undefined }
-      });
-      expect(await service.processOnce()).toEqual({ processed: true });
-      expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
-        reconciliationPending: false
-      });
-      const resolved = await repository.resolvePersonalProjectRecall(actor, {
-        externalSessionId: initial.externalSessionId!,
-        sourceRuntime: "codex-cli"
-      });
-      const expectedProjectId = personalProjectDefaultIdentity({
-        kind: "repository",
-        repository: git
-      }).projectIdentity;
-      expect(resolved.target.projects).toEqual([
-        { ownerUserId: actor.userId, projectId: expectedProjectId }
-      ]);
-      const future = await repository.createCapturedSession(actor, {
-        externalSessionId: randomUUID(),
-        sourceRuntime: "codex-cli",
-        repositoryIdentity: {
-          ...git,
-          root: "/recorded/second-checkout",
-          checkoutId: "future_checkout"
-        }
-      });
-      expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
-        reconciliationPending: true
-      });
-      expect(
-        (
-          await repository.resolvePersonalProjectRecall(actor, {
-            externalSessionId: future.externalSessionId!,
-            sourceRuntime: "codex-cli"
-          })
-        ).target.projects
-      ).toEqual(resolved.target.projects);
-      expect(await service.processOnce()).toEqual({ processed: true });
-      expect(
-        (
-          await repository.resolvePersonalProjectRecall(actor, {
-            sessionId: future.id
-          })
-        ).target.projects
-      ).toEqual(resolved.target.projects);
-      expect(
-        await pool.query(
-          "select 1 from personal_project_inclusions where owner_user_id=$1 and project_id=$2",
-          [actor.userId, expectedProjectId]
-        )
-      ).toMatchObject({ rows: [] });
-    });
+        ).rejects.toMatchObject({
+          statusCode: 409,
+          code: "personal_project_membership_pending",
+          retryable: true
+        });
+        const service = createPersonalProjectDefaultService({
+          repository: {
+            ...repository,
+            nextPersonalProjectDefaultOwner: async () =>
+              (await repository.personalProjectDefaultStatus(actor))
+                .reconciliationPending
+                ? actor.userId
+                : null
+          },
+          wakePool: pool,
+          logger: { error: () => undefined }
+        });
+        expect(await service.processOnce()).toEqual({ processed: true });
+        expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
+          reconciliationPending: false
+        });
+        const resolved = await repository.resolvePersonalProjectRecall(actor, {
+          externalSessionId: initial.externalSessionId!,
+          sourceRuntime
+        });
+        const expectedProjectId = personalProjectDefaultIdentity({
+          kind: "repository",
+          repository: git
+        }).projectIdentity;
+        expect(resolved.target.projects).toEqual([
+          { ownerUserId: actor.userId, projectId: expectedProjectId }
+        ]);
+        const future = await repository.createCapturedSession(actor, {
+          externalSessionId: randomUUID(),
+          sourceRuntime,
+          repositoryIdentity: {
+            ...git,
+            root: "/recorded/second-checkout",
+            checkoutId: "future_checkout"
+          }
+        });
+        expect(await repository.personalProjectDefaultStatus(actor)).toEqual({
+          reconciliationPending: true
+        });
+        expect(
+          (
+            await repository.resolvePersonalProjectRecall(actor, {
+              externalSessionId: future.externalSessionId!,
+              sourceRuntime
+            })
+          ).target.projects
+        ).toEqual(resolved.target.projects);
+        expect(await service.processOnce()).toEqual({ processed: true });
+        expect(
+          (
+            await repository.resolvePersonalProjectRecall(actor, {
+              sessionId: future.id
+            })
+          ).target.projects
+        ).toEqual(resolved.target.projects);
+        expect(
+          await pool.query(
+            "select 1 from personal_project_inclusions where owner_user_id=$1 and project_id=$2",
+            [actor.userId, expectedProjectId]
+          )
+        ).toMatchObject({ rows: [] });
+      }
+    );
     it("distinguishes explicit pending source verification from absent, foreign, deleted and settled zero-membership Conversations", async () => {
       const repository = createMemorySourceRepository(pool);
       const actor = {

@@ -71,13 +71,13 @@ state stay local and are not stored by the Koed backend.
 
 ## Configure Claude Code
 
-In Koed Desktop, open **Preferences → Agents** and choose **Set up Claude Code
-integration**. Desktop verifies the independently installed Claude Code
-executable, then configures the Koed-owned MCP and Hook entries after explicit
-confirmation. Profile setup succeeds while Claude Code is signed out and reports
-**Configured — sign in required**. The same screen reports capability health,
-provides an idempotent repair action, and explains how to copy `claude auth
-login` and refresh capabilities.
+In Koed Desktop, open **Settings → AI models**. Choose **Connect** next to
+Claude Code. Confirm to let Koed set up its MCP Server and Capture Hook.
+Koed can capture Claude Code Conversations while Claude Code is signed out.
+
+To use Claude Code for Memory Model tasks, open **Memory Model**. If Claude Code
+requires sign-in, copy `claude auth login` and run it in your terminal. Return
+to **Memory Model** and choose **Check Claude Code again**.
 
 From a contributor checkout after building the MCP Server, the equivalent Local
 Operator Script is:
@@ -213,17 +213,41 @@ On first activation the watcher records an activation time and does not import
 older messages as live capture. Historical import is a separate concern.
 Capture creates Personal Memory only and grants no Team or Workspace authority.
 
-On first activation, the Local AI Runtime automatically considers Claude
-Conversations active in the inclusive previous 30 days, selects at most the
-newest 50, and imports them oldest-first through the provider-neutral
-historical-ingestion coordinator. Transcript discovery and historical import do
+On first activation, the Local AI Runtime considers Claude Conversations within
+the configured lookback, newest first in pages of 50. Activity is the latest
+valid timestamp in a complete record of the main transcript or a discovered
+component. A copied transcript keeps its source time. A Conversation without
+a usable timestamp is omitted from automatic selection and can still be selected
+explicitly. Transcript discovery and historical import do
 not require Claude Code execution authentication and continue while Claude Code
 is signed out. The import includes the main transcript and
-its discovered source components. Explicit User-selected import continues to
+its discovered source components. The managed SessionStore exposes each
+subagent to the SDK by its extensionless key and reads its existing JSONL file.
+Explicit User-selected import continues to
 use the same historical-import orchestration boundary. Import registers the
 complete signed source journal, then processes only the range before the live
 activation frontier. It never treats pre-activation history as live capture and
 cannot write Team Memory.
+
+A transcript record can be too large to send as an import batch, for example a
+message with pasted screenshots. The Local AI Runtime then names the record's
+range in the Conversation Source Journal instead of sending its content, and the
+local API imports the complete record from the stored journal segment. Batches
+of several records that exceed the batch limits together are split at a record
+boundary. One record contributes at most 1,000 content blocks.
+
+The Conversation Source Journal keeps the `api-request-blob` records from Claude
+Code. These records contain API request snapshots. Koed skips them when it
+builds Conversation Items and Memory Events. Any duplicates from earlier imports
+remain in Personal Memory.
+
+The Local AI Runtime skips a source component and logs the reason if a record
+exceeds the journal's 16 MiB segment limit or the API rejects a journal record
+as invalid or finds too many items. Koed leaves the original transcript intact
+and the journal cursor stops at the oversized record. The Conversation's other
+components and later Conversations still import. If Koed stops during the skip,
+the next import pass resumes it. If Koed skips the main transcript, the
+Conversation stays open until its other components finish.
 
 ## Recall
 
@@ -421,9 +445,13 @@ final statuses, dependency ordering, and waiter interruption. See
 
 ### Repository assignments
 
-Claude Code transcripts can supply a recorded working directory but no native
-source-time Git Anchor. Live and historical registration use trustworthy pinned
-context when available; neither today's Git state nor a recorded path alone
-establishes an original Git Anchor or exact Folder. Replay and continued capture
-preserve existing assignments and User corrections. See
-[Source-Time Attribution](source-time-attribution.md).
+Claude Code transcripts can supply a recorded working directory. Koed uses Git
+Anchor and Folder records from the time of capture when available. Replay and
+continued capture preserve existing assignments and User corrections.
+See [Source-Time Attribution](source-time-attribution.md).
+
+For imported Claude Code Conversations with an unresolved Git Anchor, Desktop
+can infer the Git Anchor from evidence about the local import and checkout.
+The first user record must establish when the Conversation started. The Git
+Anchor must match a rule in a Project. See
+[Organizing Conversations](organizing-conversations.md).

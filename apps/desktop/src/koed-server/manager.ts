@@ -1,6 +1,13 @@
-import { createPerformanceController } from "./performance-controller.js";
+import { confirmPendingHistory } from "@koed-labs/shared/ai-client-connections";
+import type { DesktopHistoryBridge } from "../ipc/history-channel.js";
+import { createRuntimeSettingsController } from "./runtime-settings-controller.js";
 import {
   createPerformanceManagement,
+  createHistoryManagement,
+  type HistoryChoice,
+  type HistorySnapshot,
+  type PerformanceChoice,
+  type RuntimeSettingsSnapshot,
   type PerformanceSnapshot,
   type DesktopPerformanceApi
 } from "@koed-labs/server";
@@ -30,6 +37,7 @@ import {
 import {
   loadPersonalInventory,
   loadNamedPersonalInventory,
+  loadNamedPersonalProjectCatalog,
   personalProjectsData
 } from "./personal-inventory.js";
 import { v1OwnerScope } from "../v1-state.js";
@@ -95,6 +103,7 @@ import {
   PERSONAL_DESKTOP_CONTRACT_VERSION,
   recallActivityPageSchema,
   recallActivityOverviewSchema,
+  liveRecallSchema,
   recallActivityDetailSchema,
   MEMORY_ANSWER_HARD_TIMEOUT_MAX_MS,
   MEMORY_ANSWER_TRANSPORT_OVERHEAD_MS,
@@ -118,8 +127,11 @@ import {
   type PersonalDesktopRequest,
   type PersonalDesktopResult
 } from "@koed-labs/shared";
+import { personalDesktopConversationRecallDataSchema } from "@koed-labs/shared/personal-desktop";
 import {
   discoverProjectMetadata,
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction,
   listProjectMetadata,
   loadRepoEnv,
   resolveKoedHome,
@@ -319,8 +331,13 @@ export interface KoedServerManagerOptions {
 export interface KoedServerManager {
   acceleration: DesktopAccelerationApi;
   performance: DesktopPerformanceApi;
+  history: DesktopHistoryBridge;
   handlers: Record<DesktopCommandName, DesktopCommandHandler>;
   personalMemory: PersonalMemoryDesktopHandler;
+  readLiveRecall: () => Promise<{
+    scope: string;
+    data: ReturnType<typeof liveRecallSchema.parse>;
+  }>;
   localAiClients: LocalAiClientDesktopHandler;
   hardwareAcceleration: {
     get: () => Promise<HardwareAccelerationState>;
@@ -405,6 +422,7 @@ const diagnosticStatus = ({
   return {
     ok: false,
     state,
+    diagnostic: true,
     error: message,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
@@ -675,6 +693,7 @@ const diagnosticStartupStatus = (message: string): KoedServerStartupStatus => {
   return {
     ok: false,
     state: "needs_attention",
+    diagnostic: true,
     koedHome: "not available",
     generatedAt: new Date().toISOString(),
     runtimeMode: "developer",
@@ -1754,7 +1773,8 @@ export const createKoedServerManager = ({
   const runJson = (
     args: string[],
     timeout = 30_000,
-    onProgress?: (value: ModelProgress) => void
+    onProgress?: (value: ModelProgress) => void,
+    deferHistory = false
   ) =>
     new Promise<unknown>((resolvePromise) => {
       if (!existsSync(cliPath)) {
@@ -1769,7 +1789,9 @@ export const createKoedServerManager = ({
         invocation.args,
         {
           cwd: repoRoot,
-          env: invocation.env,
+          env: deferHistory
+            ? { ...invocation.env, KOED_ONBOARDING_DEFER_HISTORY: "1" }
+            : invocation.env,
           timeout
         },
         (error, stdout, stderr) => {
@@ -3051,7 +3073,8 @@ export const createKoedServerManager = ({
     apiToken: string,
     url: URL,
     init: RequestInit,
-    maxBytes: number
+    maxBytes: number,
+    timeoutMs = 30_000
   ) =>
     fetchBoundedJsonObject(
       personalMemoryFetch,
@@ -3065,7 +3088,7 @@ export const createKoedServerManager = ({
           ...init.headers
         }
       },
-      { timeoutMs: 30_000, maxBytes }
+      { timeoutMs, maxBytes }
     );
 
   const requirePersonalScope = (
@@ -3086,10 +3109,11 @@ export const createKoedServerManager = ({
     request: (access: { apiOrigin: string; apiToken: string }) => {
       url: URL;
       init: RequestInit;
+      pollTimeoutMs?: number;
     },
     maximumResponseBytes: number,
     expectedScopeKey?: string,
-    requireResponseOwner = false,
+    requireResponseOwner: boolean | "response-only" = false,
     retry = true
   ): Promise<Record<string, unknown>> => {
     const perform = async (options?: {
@@ -3099,7 +3123,7 @@ export const createKoedServerManager = ({
       const access = await personalMemoryAccess(options);
       const exactRequest = request(access);
       try {
-        if (expectedScopeKey) {
+        if (expectedScopeKey && requireResponseOwner !== "response-only") {
           // Verify the same origin and token used for this attempt, including retries.
           const identity = await fetchPersonalMemoryWithToken(
             access.apiToken,
@@ -3118,7 +3142,8 @@ export const createKoedServerManager = ({
           access.apiToken,
           exactRequest.url,
           exactRequest.init,
-          maximumResponseBytes
+          maximumResponseBytes,
+          exactRequest.pollTimeoutMs
         );
         // Evidence carries an owner; source-context responses do not. Writes only
         // use the preflight, so an ownerless receipt cannot fail after commit.
@@ -3131,6 +3156,13 @@ export const createKoedServerManager = ({
         return remote;
       } catch (cause) {
         if (cause instanceof PersonalMemoryBoundaryError) throw cause;
+        // The next poll will retry. Avoid starting another slow request while
+        // the renderer is already waiting to refresh its snapshot.
+        if (
+          exactRequest.pollTimeoutMs &&
+          cause instanceof RemoteRequestTimeoutError
+        )
+          throw new PersonalMemoryBoundaryError("request_failed", true);
         if (retry && !options?.refreshOrigin) {
           return perform({ ...options, refreshOrigin: true });
         }
@@ -4945,7 +4977,7 @@ export const createKoedServerManager = ({
           koedHome: resolveKoedHome(environment)
         }));
       } catch {
-        refreshError = "Capability refresh could not be completed.";
+        refreshError = "Koed couldn’t check which models are available.";
       }
     } else if (
       request.operation === "set" ||
@@ -5036,6 +5068,23 @@ export const createKoedServerManager = ({
     });
   };
 
+  const readLiveRecall = async (expectedScopeKey?: string, taskId?: string) => {
+    let origin = "";
+    const payload = await authenticatedPersonalMemoryRequest(
+      ({ apiOrigin }) => {
+        origin = apiOrigin;
+        const url = new URL("/v1/memory/recall-activity/live", apiOrigin);
+        if (taskId) url.searchParams.set("taskId", taskId);
+        return { url, init: { method: "GET" }, pollTimeoutMs: 8_000 };
+      },
+      512 * 1024,
+      expectedScopeKey,
+      "response-only"
+    );
+    const data = liveRecallSchema.parse(payload);
+    return { scope: v1OwnerScope(origin, data.ownerUserId), data };
+  };
+
   const dispatchPersonalMemory = (request: PersonalDesktopRequest) => {
     switch (request.operation) {
       case "personal.folders.local.list":
@@ -5100,6 +5149,11 @@ export const createKoedServerManager = ({
           }),
           8 * 1_024 * 1_024
         ).then((payload) => recallActivityDetailSchema.parse(payload));
+      case "personal.recall.live":
+        return readLiveRecall(
+          request.input.expectedScopeKey,
+          request.input.taskId
+        ).then(({ data }) => data);
       case "personal.recall.list":
         return listRecallActivity(request.input);
       case "personal.ask.threads.list":
@@ -5119,11 +5173,27 @@ export const createKoedServerManager = ({
       case "personal.notes.update":
         return updatePersonalNote(request.input);
       case "personal.projects.named.list":
-        return listNamedPersonalProjects();
+        return request.input.catalogOnly
+          ? loadNamedPersonalProjectCatalog(requestPersonalInventory)
+          : listNamedPersonalProjects();
       case "personal.projects.list":
         return listPersonalProjects();
       case "personal.conversations.recent.list":
         return listRecentPersonalConversations(request.input);
+      case "personal.conversations.recall":
+        return authenticatedPersonalMemoryRequest(
+          ({ apiOrigin }) => ({
+            url: new URL("/v1/personal/conversations/recall", apiOrigin),
+            init: {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(request.input)
+            }
+          }),
+          8 * 1_024 * 1_024
+        ).then((payload) =>
+          personalDesktopConversationRecallDataSchema.parse(payload)
+        );
       case "personal.projects.metadata.list":
         return localProjectMetadataData(environment);
       case "personal.events.load_page":
@@ -5184,7 +5254,10 @@ export const createKoedServerManager = ({
                         request.operation === "personal.projects.manage"
                       ? "The Project changed. Reload it and try again."
                       : personalMemoryErrorMessage(boundaryError.code),
-          retryable: inventoryConflict || boundaryError.retryable
+          retryable: inventoryConflict || boundaryError.retryable,
+          ...(cause instanceof LocalApiRateLimitError && {
+            retryAfterMs: cause.retryAfterSeconds * 1000
+          })
         }
       });
     }
@@ -5262,8 +5335,12 @@ export const createKoedServerManager = ({
       | "setup-claude"
       | "repair-claude"
       | "setup-pi"
-      | "repair-pi",
-    startup = false
+      | "repair-pi"
+      | "setup-antigravity"
+      | "repair-antigravity"
+      | AntigravityPreferenceAction,
+    startup = false,
+    deferHistory = false
   ): Promise<unknown> => {
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
       return Promise.reject(
@@ -5273,7 +5350,7 @@ export const createKoedServerManager = ({
       { child: desktopSupervisorProcess, nonce: desktopSupervisorNonce },
       "status",
       action,
-      { startup },
+      { startup, ...(deferHistory ? { deferHistory: true } : {}) },
       action.startsWith("setup-") || action.startsWith("repair-")
         ? 330_000
         : statusCommandTimeoutMs
@@ -5653,7 +5730,7 @@ export const createKoedServerManager = ({
     generation = captureStartGeneration(),
     explicitStopAtStart = explicitStopGeneration
   ) => {
-    if (acceleration.isRunning() || performance.isRunning())
+    if (acceleration.isRunning() || settingsRunning())
       return Promise.resolve({
         ok: false,
         error: "Wait for the processing change to finish before starting Koed."
@@ -6368,7 +6445,7 @@ export const createKoedServerManager = ({
       nativeMutationActive ||
       setupPreparing ||
       acceleration.isRunning() ||
-      performance.isRunning() ||
+      settingsRunning() ||
       setupWorkflow.isRunning()
     )
       throw new Error(
@@ -6404,7 +6481,7 @@ export const createKoedServerManager = ({
     explicitStopGeneration: () => explicitStopGeneration,
     assertAvailable: (origin) => {
       if (
-        performance.isRunning() ||
+        settingsRunning() ||
         nativeMutationActive ||
         (setupPreparing && origin !== "setup") ||
         (setupWorkflow.isRunning() && origin !== "setup") ||
@@ -6448,86 +6525,112 @@ export const createKoedServerManager = ({
         );
     }
   });
-  const sourcePerformance = createSupervisorInvocation
-    ? null
-    : createPerformanceManagement({
-        paths: { ...resolveKoedServerPaths(environment), repoRoot },
-        environment: () => environment
-      });
-  const performanceRpc = async (
-    action: "inspect" | "save",
-    args: Record<string, unknown> = {}
-  ): Promise<PerformanceSnapshot> => {
-    if (sourcePerformance)
-      return action === "inspect"
-        ? sourcePerformance.inspect()
-        : sourcePerformance.save(args);
-    return requestSupervisor<PerformanceSnapshot>(
-      await accelerationRpcSession(),
-      "performance",
-      action,
-      args
-    );
-  };
-  const performance = createPerformanceController({
-    receipt: createOperationReceipt(
-      resolve(
-        resolveKoedHome(environment),
-        "cache",
-        "desktop-performance-operation.json"
-      )
-    ),
-    inspect: () => performanceRpc("inspect"),
-    save: (choice) => performanceRpc("save", { ...choice }),
-    exclusive: withLifecycleOperation,
-    observe: () => observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
-    explicitStopGeneration: () => explicitStopGeneration,
-    assertAvailable: () => {
-      if (
-        acceleration.isRunning() ||
-        nativeMutationActive ||
-        setupPreparing ||
-        setupWorkflow.isRunning() ||
-        stoppedPrivacyOperation ||
-        queuedPrivacyInstalls.size
-      )
-        throw new Error(
-          "Wait for the current setup or service operation to finish before changing performance."
-        );
+  const settingsRunning = (): boolean =>
+    performance.isRunning() || history.isRunning();
+  function runtimeSettings<
+    S extends RuntimeSettingsSnapshot,
+    C extends { expectedRevision: string; expectedRuntimeEpoch?: string }
+  >(
+    section: "Performance" | "History",
+    create: (options: Parameters<typeof createHistoryManagement>[0]) => {
+      inspect: () => Promise<S>;
+      save: (choice: unknown) => Promise<S>;
     },
-    stop: async () => {
-      const result = await stopRuntime(false);
-      if (!resultOk(result))
-        throw new Error(
-          resultMessage(
-            result,
-            "Local services did not stop. Performance settings were not saved."
-          )
-        );
-    },
-    start: async () => {
-      const generation = captureStartGeneration();
-      const result = await requestDaemonStartUnlocked(
-        generation,
-        explicitStopGeneration
+    otherRunning: () => boolean
+  ) {
+    const channel = section === "History" ? "history" : "performance";
+    const source = createSupervisorInvocation
+      ? null
+      : create({
+          paths: { ...resolveKoedServerPaths(environment), repoRoot },
+          environment: () => environment
+        });
+    const rpc = async (
+      action: "inspect" | "save",
+      args: Record<string, unknown> = {}
+    ): Promise<S> => {
+      if (source)
+        return action === "inspect" ? source.inspect() : source.save(args);
+      return requestSupervisor<S>(
+        await accelerationRpcSession(),
+        channel,
+        action,
+        args
       );
-      if (!resultOk(result))
-        throw new Error(
-          resultMessage(
-            result,
-            "Performance settings were saved, but local services could not restart. Check service status."
-          )
+    };
+    return createRuntimeSettingsController<S, C>(section, {
+      receipt: createOperationReceipt(
+        resolve(
+          resolveKoedHome(environment),
+          "cache",
+          `desktop-${channel}-operation.json`
+        )
+      ),
+      inspect: () => rpc("inspect"),
+      save: ({ expectedRuntimeEpoch: _epoch, ...choice }) =>
+        rpc("save", choice),
+      exclusive: withLifecycleOperation,
+      observe: () =>
+        observeRuntimeLifecycle(resolveKoedServerPaths(environment)),
+      explicitStopGeneration: () => explicitStopGeneration,
+      assertAvailable: () => {
+        if (
+          otherRunning() ||
+          acceleration.isRunning() ||
+          nativeMutationActive ||
+          setupPreparing ||
+          setupWorkflow.isRunning() ||
+          stoppedPrivacyOperation ||
+          queuedPrivacyInstalls.size
+        )
+          throw new Error(
+            `Wait for the current setup or service operation to finish before changing ${channel}.`
+          );
+      },
+      stop: async () => {
+        const result = await stopRuntime(false);
+        if (!resultOk(result))
+          throw new Error(
+            resultMessage(
+              result,
+              `Local services did not stop. ${section} settings were not saved.`
+            )
+          );
+      },
+      start: async () => {
+        const generation = captureStartGeneration();
+        const result = await requestDaemonStartUnlocked(
+          generation,
+          explicitStopGeneration
         );
-      const ready = await pollUntilReady(60, generation);
-      if (!resultOk(ready))
-        throw new Error(
-          resultMessage(
-            ready,
-            "Performance settings were saved, but local services are not ready. Check service status."
-          )
-        );
-    }
-  });
+        if (!resultOk(result))
+          throw new Error(
+            resultMessage(
+              result,
+              "Local services could not restart. Check service status."
+            )
+          );
+        const ready = await pollUntilReady(60, generation);
+        if (!resultOk(ready))
+          throw new Error(
+            resultMessage(
+              ready,
+              "Local services are not ready. Check service status."
+            )
+          );
+      }
+    });
+  }
+  const performance = runtimeSettings<PerformanceSnapshot, PerformanceChoice>(
+    "Performance",
+    createPerformanceManagement,
+    (): boolean => history.isRunning()
+  );
+  const history = runtimeSettings<HistorySnapshot, HistoryChoice>(
+    "History",
+    createHistoryManagement,
+    (): boolean => performance.isRunning()
+  );
   const setHardwareAcceleration = async (
     enabled: boolean
   ): Promise<HardwareAccelerationState> => {
@@ -6551,9 +6654,64 @@ export const createKoedServerManager = ({
     return hardwareAccelerationState();
   };
 
+  const runPrivateAiClientAction = (
+    action: Parameters<typeof requestDesktopStatusRpc>[0],
+    deferHistory = false
+  ): Promise<unknown> =>
+    desktopSupervisorNonce
+      ? requestDesktopStatusRpc(action, false, deferHistory)
+      : withLifecycleOperation(async () => {
+          if (desktopSupervisorNonce)
+            return requestDesktopStatusRpc(action, false, deferHistory);
+          const session = await openStoppedManagementSession();
+          try {
+            return await requestSupervisor(
+              session,
+              "status",
+              action,
+              {
+                startup: false,
+                ...(deferHistory ? { deferHistory: true } : {})
+              },
+              330_000
+            );
+          } finally {
+            session.child.kill("SIGTERM");
+          }
+        });
+
+  const runAntigravityPreference = async (
+    action: AntigravityPreferenceAction
+  ) => {
+    const result = createSupervisorInvocation
+      ? await runPrivateAiClientAction(action)
+      : changeAntigravityPreference(
+          resolveKoedHome(environment),
+          action,
+          environment
+        );
+    if (!resultOk(result))
+      throw new Error(
+        resultMessage(result, "The Antigravity setting could not be updated.")
+      );
+    pendingStatus = null;
+    if (action.endsWith("memory-profile"))
+      await refreshLocalAiRuntime({
+        fetch: personalMemoryFetch,
+        koedHome: resolveKoedHome(environment),
+        driverId: "antigravity"
+      }).catch(() => undefined);
+    pendingStatus = null;
+    return result;
+  };
+
   const runMutatingAiClient = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["setup" | "repair" | "remove", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: [
+      "setup" | "repair" | "remove",
+      "codex" | "claude" | "pi" | "antigravity"
+    ],
+    deferHistory = false
   ) => {
     let result: unknown;
     if (createSupervisorInvocation && args[0] !== "remove") {
@@ -6563,33 +6721,18 @@ export const createKoedServerManager = ({
         | "setup-claude"
         | "repair-claude"
         | "setup-pi"
-        | "repair-pi";
-      if (desktopSupervisorNonce)
-        result = await requestDesktopStatusRpc(action);
-      else
-        result = await withLifecycleOperation(async () => {
-          if (desktopSupervisorNonce) return requestDesktopStatusRpc(action);
-          const session = await openStoppedManagementSession();
-          try {
-            return await requestSupervisor(
-              session,
-              "status",
-              action,
-              { startup: false },
-              330_000
-            );
-          } finally {
-            session.child.kill("SIGTERM");
-          }
-        });
-    } else result = await runJson(args, 120_000);
+        | "repair-pi"
+        | "setup-antigravity"
+        | "repair-antigravity";
+      result = await runPrivateAiClientAction(action, deferHistory);
+    } else result = await runJson(args, 120_000, undefined, deferHistory);
     if (!resultOk(result)) {
       throw new Error(
         resultMessage(result, `${client} integration operation failed.`)
       );
     }
     pendingStatus = null;
-    if (args[0] === "remove") return result;
+    if (args[0] === "remove" && args[1] !== "antigravity") return result;
     try {
       const capabilityRefresh = await refreshLocalAiRuntime({
         fetch: personalMemoryFetch,
@@ -6613,8 +6756,8 @@ export const createKoedServerManager = ({
   };
 
   const runAiClientCheck = async (
-    client: "Codex" | "Claude Code" | "Pi",
-    args: ["check", "codex" | "claude" | "pi"]
+    client: "Codex" | "Claude Code" | "Pi" | "Antigravity",
+    args: ["check", "codex" | "claude" | "pi" | "antigravity"]
   ) => {
     const refreshStartedAt = new Date().toISOString();
     let capabilitiesRefreshed = false;
@@ -6640,7 +6783,7 @@ export const createKoedServerManager = ({
       refreshError =
         "Koed could not confirm that AI Client capability discovery completed. Try again shortly.";
     }
-    if (refreshError) {
+    if (refreshError && args[1] !== "antigravity") {
       return {
         ok: false,
         client: args[1],
@@ -6841,11 +6984,37 @@ export const createKoedServerManager = ({
     localAiClients,
     acceleration,
     performance,
+    history: {
+      ...history,
+      async confirm(choice) {
+        // A saved range is not an acknowledgement. Release holds only after
+        // rechecking the running generation, including environment overrides.
+        const { snapshot, operation } = await history.inspect();
+        if (
+          !snapshot ||
+          operation?.state === "running" ||
+          history.isRunning() ||
+          snapshot.runtimeState !== "running" ||
+          snapshot.runtimeEpoch !== choice.expectedRuntimeEpoch ||
+          snapshot.revision !== choice.expectedRevision ||
+          (snapshot.readOnlyReason && !snapshot.managedBy)
+        )
+          throw new Error(
+            "History settings changed. Review your choice and try again."
+          );
+        if (snapshot.runtimePolicyMatches !== true)
+          throw new Error(
+            "The running service could not verify these History settings. Restart local services and try again."
+          );
+        confirmPendingHistory(resolveKoedHome(environment));
+      }
+    },
     hardwareAcceleration: {
       get: hardwareAccelerationState,
       set: setHardwareAcceleration
     },
     managedConversation,
+    readLiveRecall,
     v1StateIdentity: async () => {
       let origin = "";
       const identity = await authenticatedPersonalMemoryRequest(
@@ -6958,19 +7127,67 @@ export const createKoedServerManager = ({
         }
         return result;
       },
-      setup_codex: () => runMutatingAiClient("Codex", ["setup", "codex"]),
+      setup_codex: (args) =>
+        runMutatingAiClient(
+          "Codex",
+          ["setup", "codex"],
+          args?.deferHistory === true
+        ),
       check_codex: () => runAiClientCheck("Codex", ["check", "codex"]),
-      repair_codex: () => runMutatingAiClient("Codex", ["repair", "codex"]),
+      repair_codex: (args) =>
+        runMutatingAiClient(
+          "Codex",
+          ["repair", "codex"],
+          args?.deferHistory === true
+        ),
       remove_codex: () => runMutatingAiClient("Codex", ["remove", "codex"]),
-      setup_pi: () => runMutatingAiClient("Pi", ["setup", "pi"]),
+      setup_pi: (args) =>
+        runMutatingAiClient("Pi", ["setup", "pi"], args?.deferHistory === true),
       check_pi: () => runAiClientCheck("Pi", ["check", "pi"]),
-      repair_pi: () => runMutatingAiClient("Pi", ["repair", "pi"]),
+      repair_pi: (args) =>
+        runMutatingAiClient(
+          "Pi",
+          ["repair", "pi"],
+          args?.deferHistory === true
+        ),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
-      setup_claude: () =>
-        runMutatingAiClient("Claude Code", ["setup", "claude"]),
+      setup_antigravity: (args) =>
+        runMutatingAiClient(
+          "Antigravity",
+          ["setup", "antigravity"],
+          args?.deferHistory === true
+        ),
+      check_antigravity: () =>
+        runAiClientCheck("Antigravity", ["check", "antigravity"]),
+      repair_antigravity: (args) =>
+        runMutatingAiClient(
+          "Antigravity",
+          ["repair", "antigravity"],
+          args?.deferHistory === true
+        ),
+      remove_antigravity: () =>
+        runMutatingAiClient("Antigravity", ["remove", "antigravity"]),
+      enable_antigravity_history: () =>
+        runAntigravityPreference("enable-antigravity-history"),
+      disable_antigravity_history: () =>
+        runAntigravityPreference("disable-antigravity-history"),
+      enable_antigravity_memory_profile: () =>
+        runAntigravityPreference("enable-antigravity-memory-profile"),
+      disable_antigravity_memory_profile: () =>
+        runAntigravityPreference("disable-antigravity-memory-profile"),
+      setup_claude: (args) =>
+        runMutatingAiClient(
+          "Claude Code",
+          ["setup", "claude"],
+          args?.deferHistory === true
+        ),
       check_claude: () => runAiClientCheck("Claude Code", ["check", "claude"]),
-      repair_claude: () =>
-        runMutatingAiClient("Claude Code", ["repair", "claude"]),
+      repair_claude: (args) =>
+        runMutatingAiClient(
+          "Claude Code",
+          ["repair", "claude"],
+          args?.deferHistory === true
+        ),
       remove_claude: () =>
         runMutatingAiClient("Claude Code", ["remove", "claude"]),
       runtime_status: () => runRuntimeStatusJson(),
@@ -7304,7 +7521,7 @@ export const createKoedServerManager = ({
       setup_run: async (args, context) => {
         if (
           acceleration.isRunning() ||
-          performance.isRunning() ||
+          settingsRunning() ||
           nativeMutationActive ||
           setupPreparing
         )

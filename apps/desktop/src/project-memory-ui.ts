@@ -20,7 +20,7 @@ export type DesktopThreadGroup = {
   sourceProject?: PersonalDesktopProjectThread["sourceProject"];
   membershipReasons?: PersonalDesktopProjectThread["membershipReasons"];
   sourceReferences?: PersonalDesktopProjectThread["sourceReferences"];
-  sourceAiClient?: "codex" | "codex-cli" | "claude-code" | "pi" | null;
+  sourceAiClient?: PersonalDesktopProjectThread["sourceAiClient"];
   projectId: string;
   projectName: string;
   projectPath?: string | null;

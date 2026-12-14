@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -14,6 +20,14 @@ import {
   createMemorySourceRepository,
   runDbMigrations
 } from "@koed-labs/db";
+import {
+  ensureDeviceIdentity,
+  resolveKoedServerPaths
+} from "@koed-labs/server";
+import {
+  grantAiClientConnection,
+  readAntigravityLiveCaptureConsent
+} from "@koed-labs/shared/ai-client-connections";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
@@ -30,7 +44,12 @@ import { registerPersonalSourceContextRoutes } from "../../../apps/api/src/memor
 import { registerRecallRoutes } from "../../../apps/api/src/memory/recall-routes.js";
 import { registerQuestionRoutes } from "../../../apps/api/src/memory/questions-routes.js";
 import { registerCaptureRoutes } from "../../../apps/api/src/memory/capture-routes.js";
+import { registerConversationSourceJournalRoutes } from "../../../apps/api/src/memory/conversation-source-journal-routes.js";
+import { recordAntigravityCapture } from "../src/antigravity-capture-signals.js";
+import * as antigravitySessionList from "../src/antigravity-session-list.js";
+import { antigravityCaptureRegistrationContext } from "../src/capture-repository-context.js";
 import { MemoryApiClient } from "../src/index.js";
+import { LocalRecallMemoryApiClient } from "../src/local-recall-client.js";
 import { createKoedMcpServer } from "../src/mcp-server-factory.js";
 import {
   MemoryToolExecutor,
@@ -67,6 +86,7 @@ describe.skipIf(!databaseUrl)(
         Buffer.alloc(32, 117).toString("base64")
       )
     };
+    let scratchRoot: string;
     let home: string;
     let app: ReturnType<typeof Fastify>;
     let base: string;
@@ -78,7 +98,15 @@ describe.skipIf(!databaseUrl)(
     vector[0] = 1;
 
     beforeAll(async () => {
-      home = mkdtempSync(join(tmpdir(), "koed-project-recall-e2e-"));
+      scratchRoot = realpathSync(
+        mkdtempSync(join(tmpdir(), "koed-project-recall-e2e-"))
+      );
+      home = join(scratchRoot, "koed");
+      mkdirSync(home, { mode: 0o700 });
+      vi.stubEnv(
+        "KOED_DEVICE_PROOF_DIR",
+        join(scratchRoot, "koed-proof-root", "proof")
+      );
       vi.stubEnv("DATABASE_URL", databaseUrl!);
       vi.stubEnv("KOED_HOME", home);
       vi.stubEnv("KOED_DEPLOYMENT_PROFILE", "developer");
@@ -120,10 +148,10 @@ describe.skipIf(!databaseUrl)(
         return payload;
       });
       app.setErrorHandler((error, _request, reply) => {
-        const failure = error as Error & { statusCode?: number };
+        const failure = error as Error & { statusCode?: number; code?: string };
         return reply
           .status(failure.statusCode ?? 500)
-          .send({ error: failure.message });
+          .send({ error: failure.message, code: failure.code });
       });
       await app.register(cookie);
       const context = {
@@ -133,16 +161,26 @@ describe.skipIf(!databaseUrl)(
           cookieSecure: false
         }),
         config: {
+          deploymentProfile: "developer",
+          koedHome: home,
           embeddingModel: "qwen3-0.6b",
           apiTokenPepper: pepper,
           teamCollaborationEnabled: false
         },
-        capture: {},
+        capture: {
+          resolveCapturePolicyForRequest: (
+            repository: typeof repo,
+            actor: { userId: string },
+            input: Parameters<typeof repo.getEffectiveCapturePolicy>[1]
+          ) => repository.getEffectiveCapturePolicy(actor, input),
+          rejectUnsupportedCapturePolicy: () => {}
+        },
         internalServices: { fetch: globalThis.fetch },
         rateLimit: {
           memoryRead: async () => {},
           memoryWrite: async () => {},
           memoryRecall: async () => {},
+          sourceJournal: async () => {},
           aiClientControl: async () => {}
         }
       } as unknown as ApiRouteContext;
@@ -151,6 +189,7 @@ describe.skipIf(!databaseUrl)(
       registerRecallRoutes(app, context);
       registerQuestionRoutes(app, context);
       registerCaptureRoutes(app, context);
+      registerConversationSourceJournalRoutes(app, context);
       app.get("/v1/memory/local-agent-settings", async (request) => {
         await context.auth.authenticateApiToken(request);
         return { settings: [] };
@@ -167,12 +206,206 @@ describe.skipIf(!databaseUrl)(
       await pool.end();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
-      if (home) rmSync(home, { recursive: true, force: true });
+      if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
     });
 
-    it.each(["missing", "reused"] as const)(
-      "recovers %s-folder history through organization, recalls a nonrecursive union, and retains exclusions and original facts",
-      async (folderLifetime) => {
+    it.skipIf(process.platform === "win32").each([
+      {
+        surface: "app",
+        sourceKind: "antigravity-app",
+        sourceRuntime: "antigravity-app"
+      },
+      {
+        surface: "cli",
+        sourceKind: "antigravity",
+        sourceRuntime: "antigravity-cli"
+      }
+    ] as const)(
+      "resolves a new Antigravity $surface Conversation's Project without retaining its unfinished messages",
+      async ({ surface, sourceKind, sourceRuntime }) => {
+        const repo = createMemorySourceRepository(pool, repositoryOptions);
+        const user = await repo.createUser({
+          email: `first-turn-${randomUUID()}@example.test`
+        });
+        const actor = { userId: user.id };
+        const apiToken = `fixture-${randomUUID()}`;
+        await repo.createApiToken({
+          ownerUserId: user.id,
+          name: "New Antigravity Conversation",
+          tokenHash: createHashSecret(pepper)(apiToken),
+          tokenPrefix: apiToken.slice(0, 12)
+        });
+        const nativeHome = join(home, `antigravity-${surface}-profile`);
+        const cwd = join(nativeHome, "active-folder");
+        const nativeId = randomUUID();
+        const logs = join(
+          nativeHome,
+          ".gemini",
+          surface === "app" ? "antigravity" : "antigravity-cli",
+          "brain",
+          nativeId,
+          ".system_generated",
+          "logs"
+        );
+        mkdirSync(logs, { recursive: true });
+        mkdirSync(cwd);
+        const environment = {
+          HOME: nativeHome,
+          KOED_HOME: home,
+          NODE_ENV: "test",
+          PATH: process.env.PATH
+        };
+        const device = await ensureDeviceIdentity(
+          resolveKoedServerPaths(environment),
+          { environment }
+        );
+        expect(device.remoteOperationsAllowed, device.health).toBe(true);
+        writeFileSync(
+          join(home, "config", `antigravity-${surface}.json`),
+          JSON.stringify({
+            version: 1,
+            surface,
+            koedHome: home,
+            home: nativeHome,
+            executablePath: process.execPath,
+            invocationScopeHook: true,
+            startupFolderHook: true,
+            node: process.execPath,
+            electronAsNode: false,
+            mcp: process.execPath,
+            hook: process.execPath
+          })
+        );
+        expect(
+          grantAiClientConnection(
+            home,
+            sourceKind,
+            0,
+            new Date(Date.now() - 5000)
+          )
+        ).toBe(true);
+        const consent = readAntigravityLiveCaptureConsent(home, sourceKind)!;
+        const transcriptPath = join(logs, "transcript.jsonl");
+        const payload = {
+          conversationId: nativeId,
+          cwd,
+          workspacePaths: [cwd],
+          transcriptPath
+        };
+        const hook = (extra: Record<string, unknown>) =>
+          recordAntigravityCapture(
+            home,
+            nativeHome,
+            consent.revision,
+            { ...payload, ...extra },
+            surface,
+            environment
+          );
+        expect(await hook({ hookEventName: "SessionStart" })).toBe(true);
+        const folderObservation = antigravityCaptureRegistrationContext(
+          home,
+          sourceKind,
+          nativeId,
+          cwd
+        ).folderObservation;
+        expect(folderObservation).toBeDefined();
+        const prior = await repo.createCapturedSession(actor, {
+          externalSessionId: randomUUID(),
+          sourceRuntime,
+          cwd,
+          folderObservation
+        });
+        const { context: priorContext } = await repo.getPersonalSourceContext(
+          actor,
+          prior.id
+        );
+        if (priorContext.folder.original.state !== "known")
+          throw new Error("Original Folder is unavailable");
+        const project = await repo.createNamedPersonalProject(actor, {
+          name: "Existing folder rule"
+        });
+        await repo.addPersonalProjectFolderRule(actor, project.projectId, {
+          expectedVersion: project.version,
+          folder: priorContext.folder.original.value.reference
+        });
+        const turn = {
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: new Date().toISOString(),
+          content: "<USER_REQUEST>\nSynthetic first request\n</USER_REQUEST>"
+        };
+        writeFileSync(transcriptPath, JSON.stringify(turn) + "\n");
+        expect(
+          await hook({ hookEventName: "PreInvocation", invocationNum: 0 })
+        ).toBe(true);
+        const client = new LocalRecallMemoryApiClient(
+          { apiUrl: base, apiToken },
+          home,
+          environment
+        );
+        const binding = {
+          externalSessionId: nativeId,
+          sourceRuntime
+        } as const;
+        await expect(
+          client.resolvePersonalProjectRecall(binding)
+        ).rejects.toMatchObject({ status: 404 });
+        expect(await hook({ hookEventName: "PreToolUse" })).toBe(true);
+        const list =
+          surface === "cli"
+            ? vi
+                .spyOn(
+                  antigravitySessionList,
+                  "listAntigravitySessionFolderMetadata"
+                )
+                .mockResolvedValueOnce(
+                  new Map([
+                    [nativeId, { cwd: join(nativeHome, "different-folder") }]
+                  ])
+                )
+                .mockResolvedValueOnce(new Map([[nativeId, { cwd }]]))
+            : undefined;
+        const resolution = await (async () => {
+          try {
+            if (list)
+              await expect(
+                client.resolvePersonalProjectRecall(binding)
+              ).rejects.toMatchObject({ status: 404 });
+            return await client.resolvePersonalProjectRecall(binding);
+          } finally {
+            list?.mockRestore();
+          }
+        })();
+        const { artifact } = await client.lookupConversationSourceArtifact({
+          sourceKind,
+          externalSessionId: nativeId
+        });
+        expect(artifact).toMatchObject({
+          sessionId: resolution.sessionId,
+          providerCursorOffset: 0,
+          providerCursorLine: 0
+        });
+        expect(resolution.target.projects).toEqual([
+          { ownerUserId: user.id, projectId: project.projectId }
+        ]);
+        const captured = await pool.query<{ count: number }>(
+          "select count(*)::int count from memory_events where session_id=$1",
+          [resolution.sessionId]
+        );
+        expect(captured.rows[0]?.count).toBe(0);
+      }
+    );
+
+    it.each([
+      ["missing", "codex-cli"],
+      ["reused", "codex-cli"],
+      ["missing", "antigravity-cli"],
+      ["reused", "antigravity-app"]
+    ] as const)(
+      "recovers %s-folder history and recalls an owner-checked Project union for %s",
+      async (folderLifetime, sourceRuntime) => {
         const repo = createMemorySourceRepository(pool, repositoryOptions);
         const capturedPath = join(home, randomUUID(), "original-checkout");
         const identity = async () => {
@@ -230,7 +463,7 @@ describe.skipIf(!databaseUrl)(
         ) => {
           const session = await repo.createCapturedSession(actor, {
             externalSessionId,
-            sourceRuntime: "codex-cli",
+            sourceRuntime,
             importObservedAt: new Date().toISOString(),
             cwd: capturedPath
           });
@@ -357,7 +590,7 @@ describe.skipIf(!databaseUrl)(
         });
         const resolution = await client.resolvePersonalProjectRecall({
           externalSessionId: nativeId,
-          sourceRuntime: "codex-cli"
+          sourceRuntime
         });
         expect(resolution.sessionId).toBe(caller.session.id);
         expect(
@@ -387,7 +620,7 @@ describe.skipIf(!databaseUrl)(
             await request(
               "POST",
               "/v1/personal/projects/resolve-recall",
-              { externalSessionId: nativeId, sourceRuntime: "codex-cli" },
+              { externalSessionId: nativeId, sourceRuntime },
               foreign.token
             )
           ).statusCode
@@ -433,17 +666,21 @@ describe.skipIf(!databaseUrl)(
           {},
           { answerWithMemoryWorker: synthesize }
         );
-        let activeSessionId = caller.session.id;
+        let activeSession = caller.session;
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
         const mcpServer = serveStdio(
           (context) =>
             createKoedMcpServer(context, {
               environment: {},
-              callerContextResolver: () => ({
-                cwd: home,
-                conversation: { sessionId: activeSessionId }
-              }),
+              ...(sourceRuntime === "codex-cli"
+                ? {
+                    callerContextResolver: () => ({
+                      cwd: home,
+                      conversation: { sessionId: activeSession.id }
+                    })
+                  }
+                : {}),
               runtimeClient: {
                 capabilities: async () => ({
                   protocolVersion: 1,
@@ -480,7 +717,14 @@ describe.skipIf(!databaseUrl)(
             arguments: {
               query: "decision",
               search_domain: "project",
-              response_detail: "with_evidence"
+              response_detail: "with_evidence",
+              ...(sourceRuntime === "codex-cli"
+                ? {}
+                : {
+                    conversation_id: activeSession.externalSessionId,
+                    conversation_source: sourceRuntime,
+                    conversation_cwd: null
+                  })
             }
           });
         const answer = await ask();
@@ -528,16 +772,13 @@ describe.skipIf(!databaseUrl)(
             }
           }
         });
-        for (const unavailable of [
-          empty.session.id,
-          foreignSource.session.id
-        ]) {
-          activeSessionId = unavailable;
+        for (const unavailable of [empty.session, foreignSource.session]) {
+          activeSession = unavailable;
           const searchesBefore = observed.length;
           expect((await ask()).isError).toBe(true);
           expect(observed).toHaveLength(searchesBefore);
         }
-        activeSessionId = caller.session.id;
+        activeSession = caller.session;
 
         await organize(intended.session.id, [
           { projectId: a!.projectId, direct: false, excluded: true },

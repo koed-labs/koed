@@ -150,7 +150,7 @@ function PresentationSettings({
       {navigator.platform.startsWith("Mac") && (
         <Row
           title="Chief of Staff"
-          description="Let the Kin float outside the Koed window."
+          description="Show the Kin on your desktop when you minimise, hide or close the Koed window."
         >
           <Switch
             aria-label="Chief of Staff"

@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import type { KoedServerCliDependencies } from "./cli-contract.js";
 import type {
   RemoteOperation,
@@ -103,7 +104,7 @@ export const registerRemoteCommands = (
       .command(operation)
       .description(`${operation} a remote AI Client integration`);
     group.action(() => group.outputHelp());
-    for (const client of ["codex", "claude", "pi"] as const) {
+    for (const client of AI_CLIENT_CONNECTION_IDS) {
       const command = group
         .command(client)
         .description(`${operation} the ${client} remote integration`);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { aiClientSourceAdapterRegistry } from "./ai-client-source-adapters.js";
 import { canonicalJsonStringify } from "./canonical-json.js";
 import {
   teamRepositorySnapshotSchema,
@@ -21,6 +22,12 @@ export const CAPTURED_SESSION_SYNC_MAX_CHUNKS = Math.ceil(
   CAPTURED_SESSION_SYNC_MAX_PACKAGE_BYTES /
     CAPTURED_SESSION_SYNC_MAX_CHUNK_BYTES
 );
+
+export const capturedSessionSyncSourceRuntimeSchema = z.enum([
+  ...new Set(
+    aiClientSourceAdapterRegistry.map(({ sourceRuntime }) => sourceRuntime)
+  )
+]);
 
 export const capturedSessionSyncUploadPackageManifestSchema = z
   .object({
@@ -435,9 +442,8 @@ const validateCapturedSessionSyncPackageV2 = (
     ]) &&
     uuid(session?.originSessionId) &&
     nullableString(session?.externalSessionId, 500) &&
-    ["codex", "codex-cli", "claude-code", "pi"].includes(
-      session?.sourceRuntime ?? ""
-    ) &&
+    capturedSessionSyncSourceRuntimeSchema.safeParse(session?.sourceRuntime)
+      .success &&
     ["transcript", "mcp", "web", "api"].includes(
       session?.captureMethod ?? ""
     ) &&

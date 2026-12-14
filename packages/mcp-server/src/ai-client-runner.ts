@@ -8,14 +8,15 @@ import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import {
   aiClientCapabilityIds,
-  defaultAiClientInstanceId,
+  antigravityCliSourceAdapter,
   nodeCliInvocation,
   nodeCliProcessEnvironment,
   sanitizeAiClientDiagnostics,
   type AiClientCapabilityDescriptor,
   type AiClientDiagnostic,
   type AiClientModelCapability,
-  type AiClientRecoveryActionId
+  type AiClientRecoveryActionId,
+  type SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
 import {
   query,
@@ -42,8 +43,19 @@ import {
   type CodexThreadTokenUsage
 } from "./codex-app-server-runner.js";
 import { runCodexSummary } from "./codex-summary-runner.js";
+import {
+  discoverAntigravityMemoryModels,
+  resolveAntigravityMemoryConnection,
+  runAntigravityMemoryTask
+} from "./antigravity-memory-runner.js";
+import { AiClientUsageError } from "./ai-client-usage-error.js";
 
-export type AiClientProvider = "codex" | "claude" | "pi";
+export type AiClientProvider = SupportedMemoryModelDriverId;
+export type AiClientTransport =
+  | "app_server"
+  | "agent_sdk"
+  | "pi_rpc"
+  | "antigravity_cli";
 
 export interface AiClientRunConfig {
   provider: AiClientProvider;
@@ -75,7 +87,7 @@ export interface AiClientRunResult {
   tokenUsage?: CodexThreadTokenUsage;
   provider?: AiClientProvider;
   aiClientInstanceId?: string;
-  transport?: "app_server" | "agent_sdk" | "pi_rpc";
+  transport?: AiClientTransport;
   threadId?: string;
   turnId?: string;
   rawEvents?: CodexAppServerRawEvent[];
@@ -88,23 +100,39 @@ export interface AiClientExecutionIdentity {
   aiClientInstanceId: string;
   modelProvider?: string;
   modelId?: string;
-  transport: "app_server" | "agent_sdk" | "pi_rpc";
-  sourceRuntime: "codex" | "claude-code" | "pi";
-  sourceKind: "codex" | "claude-code" | "pi";
+  transport: AiClientTransport;
+  sourceRuntime: "codex" | "claude-code" | "pi" | "antigravity-cli";
+  sourceKind: "codex" | "claude-code" | "pi" | "antigravity";
   sourceAdapterVersion:
     | "codex-app-server-v1"
     | "claude-agent-sdk-v1"
-    | "pi-rpc-v1";
+    | "pi-rpc-v1"
+    | "antigravity-cli-transcript-v1";
   usageSource: "app_server" | "connector_native";
-  connectorClient: "codex" | "claude" | "pi";
+  connectorClient: AiClientProvider;
 }
 
 export const aiClientExecutionIdentity = (
   provider: AiClientProvider,
   aiClientInstanceId = `${provider}.default`,
   model?: { provider?: string; id?: string }
-): AiClientExecutionIdentity =>
-  provider === "pi"
+): AiClientExecutionIdentity => {
+  if (provider === "antigravity") {
+    return {
+      provider,
+      driverId: provider,
+      aiClientInstanceId,
+      ...(model?.provider ? { modelProvider: model.provider } : {}),
+      ...(model?.id ? { modelId: model.id } : {}),
+      transport: "antigravity_cli",
+      sourceRuntime: antigravityCliSourceAdapter.sourceRuntime,
+      sourceKind: antigravityCliSourceAdapter.sourceKind,
+      sourceAdapterVersion: antigravityCliSourceAdapter.sourceAdapterVersion,
+      usageSource: "connector_native",
+      connectorClient: provider
+    };
+  }
+  return provider === "pi"
     ? {
         provider,
         driverId: provider,
@@ -145,6 +173,7 @@ export const aiClientExecutionIdentity = (
           usageSource: "app_server",
           connectorClient: "codex"
         };
+};
 
 export interface AiClientTaskDriver {
   id: AiClientProvider;
@@ -942,6 +971,20 @@ const capabilitySupportFor = (
   id: (typeof aiClientCapabilityIds)[keyof typeof aiClientCapabilityIds],
   driver: AiClientProvider
 ): AiClientCapabilityDescriptor["support"] => {
+  if (driver === "antigravity") {
+    return new Set<string>([
+      aiClientCapabilityIds.setup,
+      aiClientCapabilityIds.check,
+      aiClientCapabilityIds.repair,
+      aiClientCapabilityIds.remove,
+      aiClientCapabilityIds.automaticCapture,
+      aiClientCapabilityIds.mcpRecall,
+      aiClientCapabilityIds.localSynthesis,
+      aiClientCapabilityIds.durableMemoryAnswer
+    ]).has(id)
+      ? "supported"
+      : "unsupported";
+  }
   if (id === aiClientCapabilityIds.hostTaskNotifications) {
     return driver === "claude" ? "unsupported" : "requires_bridge";
   }
@@ -1362,8 +1405,132 @@ const piDriver: AiClientDriver = {
   }
 };
 
+const antigravityDriver: AiClientDriver = {
+  id: "antigravity",
+  displayName: "Antigravity",
+  async runJsonTask(prompt, config, timeoutMs) {
+    if (
+      !config.outputSchema ||
+      Boolean(config.dynamicTools?.length) !==
+        Boolean(config.dynamicToolHandler)
+    )
+      throw new Error(
+        "Antigravity Memory Models require structured output and paired tool definitions and handler."
+      );
+    const connection = resolveAntigravityMemoryConnection(
+      config.env,
+      config.aiClientInstanceId
+    );
+    const result = await runAntigravityMemoryTask({
+      ...connection,
+      verifyProfile: () => {
+        const active = resolveAntigravityMemoryConnection(
+          config.env,
+          config.aiClientInstanceId
+        );
+        if (
+          active.home !== connection.home ||
+          active.executablePath !== connection.executablePath ||
+          active.isolated !== connection.isolated
+        )
+          throw new Error("antigravity_memory_connection_changed");
+      },
+      model: config.model,
+      instructions: [config.systemPrompt, config.developerInstructions]
+        .filter(Boolean)
+        .join("\n\n"),
+      schema: config.outputSchema,
+      prompt,
+      env: config.env,
+      signal: config.signal,
+      timeoutMs,
+      ...(config.dynamicTools?.length && config.dynamicToolHandler
+        ? {
+            tools: {
+              specs: config.dynamicTools,
+              invoke: config.dynamicToolHandler
+            }
+          }
+        : {})
+    });
+    try {
+      config.validateOutput?.(JSON.parse(result.text));
+    } catch (error) {
+      throw new AiClientUsageError(error, result);
+    }
+    return { ...result, modelProvider: "google" };
+  },
+  async discover(input) {
+    try {
+      if (input.instanceId !== "antigravity.default")
+        throw new Error(
+          "Only the connected Antigravity CLI profile is supported."
+        );
+      const {
+        executablePath,
+        clientVersion,
+        isolated,
+        models,
+        synthesisReady,
+        privateProfileSignInRequired
+      } = await discoverAntigravityMemoryModels(input.environment);
+      const profileDiagnostic = privateProfileSignInRequired
+        ? {
+            code: "antigravity_private_profile_sign_in_required",
+            message: "Sign in to the private Antigravity Memory Model profile."
+          }
+        : isolated
+          ? {
+              code: "antigravity_profile_customized",
+              message:
+                "Antigravity synthesis requires a clean signed-in CLI profile."
+            }
+          : {
+              code: "antigravity_private_profile_required",
+              message:
+                "Set up a private Antigravity Memory Model profile first."
+            };
+      return {
+        installationIdentityHash: installationIdentityHash(executablePath),
+        clientVersion: clientVersion ?? null,
+        authenticationState: privateProfileSignInRequired
+          ? "unauthenticated"
+          : "authenticated",
+        healthState: "healthy",
+        models: [...models].map(([id, displayName]) => ({
+          ...normalizedModelCapability({ id, provider: "google", displayName }),
+          fullId: id,
+          supportedReasoningEfforts: ["none"]
+        })),
+        capabilities: capabilitiesFor("antigravity", synthesisReady, false).map(
+          (descriptor) =>
+            synthesisReady ||
+            (descriptor.id !== aiClientCapabilityIds.localSynthesis &&
+              descriptor.id !== aiClientCapabilityIds.durableMemoryAnswer)
+              ? descriptor
+              : {
+                  ...descriptor,
+                  diagnostics: [
+                    {
+                      ...profileDiagnostic,
+                      severity: "warning"
+                    }
+                  ]
+                }
+        ),
+        diagnostics: []
+      };
+    } catch (error) {
+      return aiClientDiscoveryError(input, "antigravity", error);
+    }
+  }
+};
+
 export const aiClientDriverRegistry = new Map<AiClientProvider, AiClientDriver>(
-  [codexDriver, claudeDriver, piDriver].map((driver) => [driver.id, driver])
+  [codexDriver, claudeDriver, piDriver, antigravityDriver].map((driver) => [
+    driver.id,
+    driver
+  ])
 );
 
 export const aiClientDriverFor = (driverId: string): AiClientDriver => {
@@ -1431,7 +1598,7 @@ export const runAiClientJsonTask = async (
     ...result,
     ...aiClientExecutionIdentity(
       config.provider,
-      config.aiClientInstanceId ?? defaultAiClientInstanceId(config.provider),
+      config.aiClientInstanceId ?? `${config.provider}.default`,
       {
         provider: result.modelProvider ?? config.modelProvider,
         id: result.model

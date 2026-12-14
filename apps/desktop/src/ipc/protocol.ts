@@ -12,6 +12,14 @@ export const desktopCommandNames = [
   "check_pi",
   "repair_pi",
   "remove_pi",
+  "setup_antigravity",
+  "check_antigravity",
+  "repair_antigravity",
+  "remove_antigravity",
+  "enable_antigravity_history",
+  "disable_antigravity_history",
+  "enable_antigravity_memory_profile",
+  "disable_antigravity_memory_profile",
   "setup_claude",
   "check_claude",
   "repair_claude",
@@ -105,6 +113,7 @@ export {
 export const setupCommandChannel = "koed:setup:command";
 export const setupProgressEventChannel = "koed:setup:progress";
 export const desktopStatusChangedChannel = "koed:status:changed";
+export const desktopRendererProbeChannel = "koed:desktop:renderer-probe";
 
 export const presentationPreferencesGetChannel =
   "koed:presentation-preferences:get";

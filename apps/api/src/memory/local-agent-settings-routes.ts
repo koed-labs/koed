@@ -2,6 +2,7 @@ import {
   aiClientCapabilityIds,
   codeDefaultAssignmentFor,
   documentDefault,
+  isSupportedAiClientDriverId,
   localAiClientFlowKeys
 } from "@koed-labs/shared";
 import type { MemorySourceRepository } from "@koed-labs/db";
@@ -84,6 +85,11 @@ const validateAssignment = (
   input: AssignmentInput,
   conversations: boolean
 ) => {
+  if (conversations && !isSupportedAiClientDriverId(input.provider)) {
+    throw assignmentUnavailable(
+      "This AI Client does not run managed Conversations."
+    );
+  }
   const instance = instances.find(
     (candidate) => candidate.instanceId === input.ai_client_instance_id
   );

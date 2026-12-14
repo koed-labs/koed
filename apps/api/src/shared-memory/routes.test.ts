@@ -1351,6 +1351,7 @@ const buildTestServer = async (
     sessionCreatedAt?: Date;
     replayReceipts?: boolean;
     reportDiagnostic?: SharedMemoryRouteContext["reportDiagnostic"];
+    signAntigravityClosure?: SharedMemoryRouteContext["signAntigravityClosure"];
   } = {}
 ) => {
   const app = Fastify({ logger: false });
@@ -1568,6 +1569,7 @@ const buildTestServer = async (
   registerSharedMemoryRoutes(app, {
     requireSharedMemoryRepository: () => fixture.repository,
     requireTeamConversationSourceRepository: () => fixture.sourceRepository,
+    signAntigravityClosure: options.signAntigravityClosure,
     requireCollaborationRepository: () => collaborationRepository,
     requireHighRiskRepository: () => highRiskRepository,
     authenticateSession: sessionUser,
@@ -3609,7 +3611,18 @@ describe("Shared Memory HTTP routes", () => {
 
   it("grants and revokes independent Team Conversation source access", async () => {
     const fixture = createFixture();
-    const app = await buildTestServer(fixture);
+    const grant = vi.spyOn(
+      fixture.sourceRepository,
+      "putTeamConversationSourceGrant"
+    );
+    const revokeGrant = vi.spyOn(
+      fixture.sourceRepository,
+      "revokeTeamConversationSourceGrant"
+    );
+    const signAntigravityClosure = vi.fn((): never => {
+      throw new Error("The repository owns source selection and signature use");
+    });
+    const app = await buildTestServer(fixture, { signAntigravityClosure });
     const put = await app.inject({
       method: "PUT",
       url: `/v1/shared-memory/share-grants/${fixture.ids.grant}/transcript-access`,
@@ -3663,6 +3676,14 @@ describe("Shared Memory HTTP routes", () => {
         lifecycle: "revoked"
       }
     });
+    expect(grant).toHaveBeenCalledWith(
+      { userId: fixture.ids.alice },
+      expect.objectContaining({ signAntigravityClosure })
+    );
+    expect(revokeGrant.mock.calls[0]?.[1]).not.toHaveProperty(
+      "signAntigravityClosure"
+    );
+    expect(signAntigravityClosure).not.toHaveBeenCalled();
     expect(put.body).not.toContain(fixture.ids.sourceArtifact);
     expect(revoke.body).not.toContain("creatorAuthority");
     await app.close();

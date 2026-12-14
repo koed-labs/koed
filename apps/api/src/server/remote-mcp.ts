@@ -1,29 +1,15 @@
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { z } from "zod";
 import { MemoryApiClient } from "@koed-labs/mcp-server";
 import {
   createRemoteKoedMcpHandler,
+  discoverRemoteTeamWorkspaces,
   LocalAiRuntimeError,
+  remoteTeamBackendId,
   RemoteBackendRuntimeClient,
   REMOTE_MCP_MAX_BODY_BYTES
 } from "@koed-labs/mcp-server/runtime-contracts";
 import type { AuthHelpers } from "../auth/index.js";
-
-const remoteBackendId = "remote";
-const workspaceContextsSchema = z.object({
-  workspaces: z
-    .array(
-      z.object({
-        teamId: z.string().uuid(),
-        teamName: z.string(),
-        teamWorkspaceId: z.string().uuid(),
-        teamWorkspaceName: z.string(),
-        access: z.enum(["read", "write"])
-      })
-    )
-    .max(2000)
-});
 
 /** This adapter dispatches only existing API methods, never arbitrary URLs. */
 class RequestBoundMemoryApiClient extends MemoryApiClient {
@@ -93,10 +79,6 @@ class RequestBoundMemoryApiClient extends MemoryApiClient {
       }
     };
   }
-
-  teamContexts(signal?: AbortSignal): Promise<unknown> {
-    return this.request("GET", "/v1/team-context", undefined, { signal });
-  }
 }
 
 export const registerRemoteMcpRoutes = (
@@ -142,42 +124,16 @@ export const registerRemoteMcpRoutes = (
           client,
           supportedTaskScopes: {
             personal: true,
-            ...(teamAllowed ? { team: { backendId: remoteBackendId } } : {})
+            ...(teamAllowed ? { team: { backendId: remoteTeamBackendId } } : {})
           },
           ...(teamAllowed
             ? {
-                discoverWorkspaces: async (
-                  input: { team_backend_id?: string },
-                  signal?: AbortSignal
-                ) => {
-                  if (
-                    input.team_backend_id &&
-                    input.team_backend_id !== remoteBackendId
+                discoverWorkspaces: (input, signal) =>
+                  discoverRemoteTeamWorkspaces(
+                    client,
+                    input.team_backend_id,
+                    signal
                   )
-                    return {
-                      workspaces: [],
-                      unavailable_backends: [
-                        {
-                          team_backend_id: input.team_backend_id,
-                          reason: "backend_not_registered"
-                        }
-                      ]
-                    };
-                  const contexts = workspaceContextsSchema.parse(
-                    await client.teamContexts(signal)
-                  );
-                  return {
-                    workspaces: contexts.workspaces.map((workspace) => ({
-                      team_backend_id: remoteBackendId,
-                      team_id: workspace.teamId,
-                      team_name: workspace.teamName,
-                      team_workspace_id: workspace.teamWorkspaceId,
-                      team_workspace_name: workspace.teamWorkspaceName,
-                      access: workspace.access
-                    })),
-                    unavailable_backends: []
-                  };
-                }
               }
             : {})
         })

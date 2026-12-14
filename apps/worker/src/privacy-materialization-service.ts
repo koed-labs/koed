@@ -17,24 +17,34 @@ import type {
 import { privacySourceFrontierHash } from "@koed-labs/db";
 import {
   allPrivacyLabelsPolicy,
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent,
   assertConversationSourceReplicationJsonlSegment,
   calculateConversationSourceReplicationContentDigest,
   calculateConversationSourceReplicationManifestDigest,
   decryptEnvelopeToUtf8,
+  findAntigravitySourceAdapter,
   isPrivacyMaterializationSourceAdapter,
   parseConversationSourceReplicationSegmentEnvelope,
+  parseSignedConversationSourceReplicationManifest,
   PINNED_PRIVACY_CLASSIFIER_GENERATION,
   PINNED_PRIVACY_CLASSIFIER_HASH,
+  prepareAntigravityTeamSourceRecord,
   prepareCodexTeamSourceRecord,
-  reconstructCodexTeamSourceRecord,
+  readAttestedAntigravityTurn,
+  reconstructPrivacyTextFields,
   sanitizeTextWithPrivacySpans,
-  serializeCodexTeamSourceRecord,
+  verifyConversationSourceReplicationManifestSignature,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider,
   type PrivacyClassifiedField,
   type PrivacyLabelPolicy,
   type PrivacyServiceClient
 } from "@koed-labs/shared";
+import {
+  buildAntigravityTurnCompletion,
+  parseAntigravityTranscriptSegment
+} from "@koed-labs/mcp-server/antigravity-transcript-adapter";
 import {
   createNotificationDrainController,
   type NotificationDrainPool
@@ -65,7 +75,7 @@ export interface PrivacyMaterializationServiceOptions {
   privacyRepository: PrivacyClassificationRepository;
   sourceRepository: Pick<
     MemorySourceRepository,
-    "listConversationSourceSegmentsByIndex"
+    "listConversationSourceSegmentsByIndex" | "getConversationSourceArtifact"
   >;
   privacyService: PrivacyServiceClient;
   sourceEnvelopeEncryptionProvider?: EnvelopeEncryptionProvider;
@@ -410,6 +420,7 @@ const materializeTarget = async (
       "PrivacySourceFormatUnsupportedError"
     );
   }
+  const antigravity = findAntigravitySourceAdapter(target.sourceKind);
   const policy = await options.privacyRepository.resolveEffectiveContentPolicy({
     deploymentIdentityId,
     sourceOwnerUserId: target.ownerUserId,
@@ -523,10 +534,12 @@ const materializeTarget = async (
       if (recordCount > options.maxRecords) {
         throw new PrivacyMaterializationError("PrivacySourceRecordBoundsError");
       }
-      const prepared = prepareCodexTeamSourceRecord({
-        record: sourceRecord.record,
-        decodedSource: sourceRecord.decodedSource
-      });
+      const prepared = antigravity
+        ? prepareAntigravityTeamSourceRecord(sourceRecord.record)
+        : prepareCodexTeamSourceRecord({
+            record: sourceRecord.record,
+            decodedSource: sourceRecord.decodedSource
+          });
       if (prepared.disposition === "drop") {
         droppedRecordCount += 1;
         continue;
@@ -535,7 +548,7 @@ const materializeTarget = async (
         pendingStructural.push({
           sourceStartByte: sourceRecord.sourceStartByte,
           sourceEndByte: sourceRecord.sourceEndByte,
-          text: serializeCodexTeamSourceRecord(prepared.source)
+          text: `${JSON.stringify(prepared.source)}\n`
         });
         continue;
       }
@@ -545,21 +558,101 @@ const materializeTarget = async (
         prepared.fields,
         policy.labels
       );
-      const sanitized = serializeCodexTeamSourceRecord(
-        reconstructCodexTeamSourceRecord({
-          prepared,
-          fields: classified.fields
-        })
-      );
+      const sanitized = reconstructPrivacyTextFields({
+        source: prepared.source,
+        schema: prepared.schema,
+        fields: classified.fields
+      });
       chunks.push({
         classificationResultId: classified.resultId,
         sourceStartByte:
           pendingStructural[0]?.sourceStartByte ?? sourceRecord.sourceStartByte,
         sourceEndByte: sourceRecord.sourceEndByte,
-        text: `${pendingStructural.map((record) => record.text).join("")}${sanitized}`
+        text: `${pendingStructural.map((record) => record.text).join("")}${JSON.stringify(sanitized)}\n`
       });
       pendingStructural.length = 0;
     }
+  }
+  const frontier = segments.at(-1)!;
+  if (antigravity) {
+    const artifact =
+      await options.sourceRepository.getConversationSourceArtifact(
+        { userId: target.ownerUserId },
+        target.sourceArtifactId
+      );
+    const signed = parseSignedConversationSourceReplicationManifest({
+      manifest: frontier.signedManifest,
+      signature: frontier.originSignature
+    });
+    const proof = signed.manifest.antigravityCompletedTurn;
+    const invalidCompletion = () =>
+      new PrivacyMaterializationError("PrivacySourceCompletionBindingError");
+    if (
+      !artifact ||
+      !proof ||
+      (artifact.lifecycle !== "finalized" && artifact.lifecycle !== "active") ||
+      artifact.sourceKind !== target.sourceKind ||
+      artifact.journalStartOffset !== artifact.liveStartOffset ||
+      artifact.journalStartLine !== artifact.liveStartLine ||
+      segments[0]?.sourceStartOffset !== artifact.liveStartOffset ||
+      segments[0]?.sourceStartLine !== artifact.liveStartLine ||
+      (target.sourceClosureHash &&
+        (artifact.lifecycle !== "finalized" ||
+          artifact.closureHash !== target.sourceClosureHash)) ||
+      proof.startOffset < artifact.liveStartOffset ||
+      proof.endOffset !== target.sourceFrontierCursor ||
+      signed.manifest.endByteCursor !== frontier.sourceEndOffset ||
+      signed.manifest.endItemCursor !== frontier.sourceEndLine ||
+      signed.manifest.segmentIndex !== frontier.segmentIndex ||
+      signed.manifest.sourceFormat !== artifact.artifactFormat ||
+      signed.manifest.adapterVersion !== artifact.sourceAdapterVersion ||
+      signed.manifest.logicalSourceId !== artifact.logicalSourceId ||
+      signed.manifest.sourceGenerationId !== artifact.sourceGenerationId ||
+      signed.manifest.originKeyId !== artifact.originKeyId ||
+      calculateConversationSourceReplicationContentDigest(signed) !==
+        frontier.contentDigest ||
+      !verifyConversationSourceReplicationManifestSignature(
+        signed,
+        artifact.originPublicKey
+      )
+    )
+      throw invalidCompletion();
+    const bytes = await readAttestedAntigravityTurn(proof, async (offset) => {
+      const segment = segments.find(
+        (entry) =>
+          entry.sourceStartOffset <= offset && entry.sourceEndOffset > offset
+      );
+      return segment
+        ? {
+            startOffset: segment.sourceStartOffset,
+            endOffset: segment.sourceEndOffset,
+            bytes: await readSourceSegment(options, target, segment)
+          }
+        : null;
+    });
+    if (!bytes) throw invalidCompletion();
+    const turn = {
+      bytes,
+      capturedSessionId: artifact.sessionId,
+      externalSessionId: artifact.externalSessionId,
+      source: antigravity
+    };
+    const { parserState } = parseAntigravityTranscriptSegment({
+      ...turn,
+      absoluteStartOffset: proof.startOffset,
+      lineIndexOffset: 0,
+      sourceFingerprint: artifact.sourceFingerprint
+    });
+    if (
+      !buildAntigravityTurnCompletion({ ...turn, rawCursorState: parserState })
+    )
+      throw invalidCompletion();
+    if (chunks.length > 0)
+      pendingStructural.push({
+        sourceStartByte: frontier.sourceEndOffset,
+        sourceEndByte: frontier.sourceEndOffset,
+        text: `${JSON.stringify({ type: antigravityTurnCompletionEvent, role: "system" })}\n`
+      });
   }
   if (pendingStructural.length > 0 && chunks.length > 0) {
     const trailing = chunks.at(-1)!;
@@ -599,7 +692,9 @@ const materializeTarget = async (
     sourceFrontierCursor: target.sourceFrontierCursor,
     sourceSegmentCount: target.sourceSegmentCount,
     sourceClosureHash: target.sourceClosureHash,
-    format: "codex_sanitized_ndjson",
+    format: antigravity
+      ? antigravitySanitizedTeamSourceFormat
+      : "codex_sanitized_ndjson",
     formatVersion: 1,
     metadata: {
       version: 1,

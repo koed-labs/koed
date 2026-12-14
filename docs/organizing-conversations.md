@@ -83,4 +83,11 @@ suggestions remain available for review. Neither inference nor correction rewrit
 the original. See
 [ADR 0070](adr/0070-inferred-git-anchors-for-unresolved-history.md).
 
+An imported Conversation can appear under “No anchor” at startup. When Koed
+has both the evidence and a matching Project rule, Desktop assigns the inferred
+Git Anchor and moves the Conversation to that Anchor.
+Desktop checks again when Koed saves more Claude Code history for the
+Conversation. If Desktop finds no hint, it also checks again when more events
+appear.
+
 See [Desktop IPC](personal-memory-desktop-ipc.md) for the review contract.

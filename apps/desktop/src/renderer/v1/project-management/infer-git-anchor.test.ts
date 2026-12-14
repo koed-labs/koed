@@ -1,21 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PersonalFolderHint } from "@koed-labs/shared";
+import type { PersonalFolderHint, PersonalGitContext } from "@koed-labs/shared";
 import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
-import type { DesktopProject } from "../../../project-memory-ui.js";
 import {
   INFERRED_GIT_ANCHOR_CHECKS,
   inferredGitAnchorKey,
   recordInferredGitAnchors
 } from "./infer-git-anchor.js";
 
-const { KEY, repository } = vi.hoisted(() => ({
-  KEY: "gr_lyons",
-  repository: { key: "gr_lyons", kind: "portable_repository" }
-}));
-vi.mock("./repository-project.js", () => ({
-  repositoryTargetFor: (_: unknown, key: string) =>
-    key === KEY ? { sourceId: "s", repository } : undefined
-}));
+const KEY = "gr_lyons";
+const repository = {
+  key: KEY,
+  kind: "portable_repository"
+} as PersonalGitContext;
 const hint = (
   overrides: Partial<PersonalFolderHint> = {},
   outcomes: Record<string, string> = {}
@@ -102,15 +98,7 @@ describe("inferredGitAnchorKey", () => {
 });
 
 describe("recordInferredGitAnchors", () => {
-  const projects = [
-    {
-      id: "repo",
-      name: "github.com/diffhq/lyons-mouth",
-      threads: [],
-      repository: { key: KEY },
-      sources: []
-    }
-  ] as unknown as DesktopProject[];
+  const targets = new Map([[KEY, repository]]);
 
   const api = (
     git: { original: object; correction: object; revision?: number },
@@ -148,7 +136,7 @@ describe("recordInferredGitAnchors", () => {
       original: { state: "unresolved", reason: "historical_unresolved" },
       correction: { state: "original" }
     });
-    const result = await recordInferredGitAnchors(a, projects, hints);
+    const result = await recordInferredGitAnchors(a, targets, hints);
     expect(result).toEqual({ recorded: ["session-1"], failed: 0 });
     expect(a.manageSourceContext).toHaveBeenCalledWith({
       action: "preview",
@@ -178,19 +166,14 @@ describe("recordInferredGitAnchors", () => {
       "assumed-local-import"
     );
     const assumedLocal = new Map([["session-1", [assumedLocalHint()]]]);
-    expect(await recordInferredGitAnchors(a, projects, assumedLocal)).toEqual({
+    expect(await recordInferredGitAnchors(a, targets, assumedLocal)).toEqual({
       recorded: [],
       failed: 0
     });
     expect(a.manageSourceContext).not.toHaveBeenCalled();
     const expectedScopeKey = "a".repeat(64);
     expect(
-      await recordInferredGitAnchors(
-        a,
-        projects,
-        assumedLocal,
-        expectedScopeKey
-      )
+      await recordInferredGitAnchors(a, targets, assumedLocal, expectedScopeKey)
     ).toEqual({
       recorded: ["session-1"],
       failed: 0
@@ -224,7 +207,7 @@ describe("recordInferredGitAnchors", () => {
       null
     );
     expect(
-      (await recordInferredGitAnchors(a, projects, hints)).recorded
+      (await recordInferredGitAnchors(a, targets, hints)).recorded
     ).toEqual([]);
     expect(
       a.manageSourceContext.mock.calls.map(([call]) => call.action)
@@ -238,7 +221,7 @@ describe("recordInferredGitAnchors", () => {
       revision: 2
     });
     expect(
-      (await recordInferredGitAnchors(a, projects, hints)).recorded
+      (await recordInferredGitAnchors(a, targets, hints)).recorded
     ).toEqual([]);
     expect(
       a.manageSourceContext.mock.calls.map(([call]) => call.action)
@@ -257,7 +240,7 @@ describe("recordInferredGitAnchors", () => {
       }
     ]) {
       const a = api(git);
-      const result = await recordInferredGitAnchors(a, projects, hints);
+      const result = await recordInferredGitAnchors(a, targets, hints);
       expect(result.recorded).toEqual([]);
       expect(a.manageSourceContext).toHaveBeenCalledTimes(1);
     }
@@ -275,10 +258,10 @@ describe("recordInferredGitAnchors", () => {
       ["session-1", [hint(), hint({ repositoryKey: "gr_other" })]]
     ]);
     expect(
-      (await recordInferredGitAnchors(a, projects, unknown)).recorded
+      (await recordInferredGitAnchors(a, targets, unknown)).recorded
     ).toEqual([]);
     expect(
-      (await recordInferredGitAnchors(a, projects, conflicting)).recorded
+      (await recordInferredGitAnchors(a, targets, conflicting)).recorded
     ).toEqual([]);
     expect(a.manageSourceContext).not.toHaveBeenCalled();
   });

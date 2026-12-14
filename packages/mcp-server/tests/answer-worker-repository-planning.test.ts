@@ -63,7 +63,7 @@ const repositoryFixture = (candidateCount = 3) => {
   const stageIds = ["rollup_search", "leaf_search"];
   const pool = {
     async query(sql: string, args: unknown[]) {
-      if (sql.includes("with candidates as")) {
+      if (sql.includes("as candidate_key")) {
         const stage = String(args[7]);
         plannedStages.push({
           stage,
@@ -88,6 +88,7 @@ const repositoryFixture = (candidateCount = 3) => {
               has_out_of_window_sources: false,
               filtered_source_items: null,
               visibility: "personal",
+              encrypted_text_source: null,
               summary_text: `Release guidance ${stage} ${index}`,
               summary_structured_json: null,
               lexical_anchors: [],

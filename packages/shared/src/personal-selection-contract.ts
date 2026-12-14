@@ -15,6 +15,13 @@ import {
 import type { PersonalMembershipReason } from "./personal-membership-contract.js";
 
 export const PERSONAL_SELECTION_CONTRACT_VERSION = 1;
+export const personalProjectNativeRecallSourceSchema = z.enum([
+  "codex-cli",
+  "claude-code",
+  "pi",
+  "antigravity-cli",
+  "antigravity-app"
+]);
 export const personalProjectsRecallTargetSchema = z
   .object({
     kind: z.literal("projects"),
@@ -38,7 +45,7 @@ export const personalProjectRecallResolutionInputSchema = z.union([
   z
     .object({
       externalSessionId: z.string().min(1).max(512),
-      sourceRuntime: z.enum(["codex-cli", "claude-code", "pi"])
+      sourceRuntime: personalProjectNativeRecallSourceSchema
     })
     .strict()
 ]);

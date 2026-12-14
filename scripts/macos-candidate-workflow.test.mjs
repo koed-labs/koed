@@ -57,6 +57,38 @@ test("candidate workflow is manual, least privilege and separated across jobs", 
   );
 });
 
+test("Background Agent opt-in stays off by default and is verified before smoke", () => {
+  const { on, jobs } = workflow();
+  assert.equal(
+    on.workflow_dispatch.inputs.include_background_agent.type,
+    "boolean"
+  );
+  assert.equal(
+    on.workflow_dispatch.inputs.include_background_agent.default,
+    false
+  );
+  const optIn = "${{ inputs.include_background_agent }}";
+  assert.doesNotMatch(JSON.stringify(jobs.build), /include_background_agent/);
+  for (const id of ["inspect", "sign"]) {
+    const step = jobs[id].steps.find(({ run }) =>
+      run?.includes(`scripts/macos-candidate.mjs ${id}`)
+    );
+    assert.equal(step.env.CANDIDATE_BACKGROUND_AGENT, optIn);
+  }
+  const { steps } = jobs.smoke;
+  const verify = steps.findIndex(({ run }) =>
+    run?.includes("macos-candidate.mjs verify-package")
+  );
+  const execute = steps.findIndex(({ run }) =>
+    run?.includes("smoke-candidate-trusted.mjs")
+  );
+  assert.ok(verify >= 0 && verify < execute);
+  assert.equal(
+    steps[verify].env.CANDIDATE_TUPLE,
+    "${{ needs.inspect.outputs.tuple }}"
+  );
+});
+
 test("candidate execution cannot read or poison shared caches", () => {
   const yaml = workflow();
   assert.equal(yaml["cache-mode"], "none");

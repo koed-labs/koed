@@ -102,7 +102,10 @@ koed remote check codex
 koed remote start
 ```
 
-Use `claude` or `pi` in place of `codex` for those harnesses. `remote start` is
+Use `claude`, `pi`, `antigravity` or `antigravity-app` in place of `codex`.
+The App and CLI are connected and disconnected independently. The App can
+capture and call MCP; configure a separate supported Memory Model for
+synthesis if only the App is connected. `remote start` is
 a foreground persistent helper; keep it running while capture and local memory
 work are needed. A service manager may supervise that command. SIGINT or SIGTERM
 closes the shared Local AI Runtime. This command does not start local backend
@@ -114,6 +117,9 @@ the flag explicitly requests the capture and local-execution scopes needed by
 this helper. Add `--team-read` only when Team recall is wanted. Team execution
 also requires the backend to advertise version 2 of `memory.answerTasks` with
 Team support. Missing support fails explicitly rather than changing executors.
+With the Team grant, `memory_workspaces` lists Workspaces authorized by the
+connected backend and returns `remote` as their backend ID for Recall. It
+does not use Desktop enrollment or fall back to credentials from it.
 Deploy the backend and local helper from compatible releases: version 2 task
 completion sends a prepared final question, not a previously persisted question
 ID. Older helpers cannot service this completion contract.
@@ -168,6 +174,12 @@ persisted cursor marks activity excluded by Capture Pause. Resuming closes the
 previous source generation and creates a linked successor beginning after the
 excluded interval. Paused bytes are not uploaded, and already retained source
 bytes are not rewritten. Restarting uses the same frontiers and generation chain.
+
+For Antigravity App and CLI, Capture requires a verified native completed turn
+after consent. The hosted journal rechecks the Conversation and every mounted
+Folder before accepting an append. It rejects historical journal prefixes and
+Historical Import grants. Native Google sign-in and approval of MCP tools remain
+separate from the backend's OAuth grant.
 
 Retain the dedicated profile when resuming the same backend and User. Backend
 or User changes cannot reuse its credentials or capture state silently. A

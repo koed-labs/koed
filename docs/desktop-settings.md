@@ -1,6 +1,8 @@
 # Desktop settings
 
-Open Settings with the gear button at the bottom of the Desktop sidebar. Choose General, AI models, Services, or About in the Settings sidebar. In a narrow window, these sections appear across the top.
+Open Settings with the gear button at the bottom of the Desktop sidebar. Choose
+General, AI models, History, Summaries, Services, or About in the Settings sidebar.
+In a narrow window, these sections appear across the top.
 
 ## General
 
@@ -57,21 +59,79 @@ succeeds. Missing capture consent or a confirmed Codex Capture Hook configuratio
 fault can be resolved with **Repair integration**, which asks for consent before
 making changes.
 
-During onboarding, you choose a Memory Model after connecting your AI Clients.
+During onboarding, you choose a Memory Model after you confirm the history range.
+If local services restart, Koed waits up to ten seconds for the Local AI Runtime
+to accept the model check. If the check fails, select **Try again** to refresh
+the list.
 This client, model, and reasoning level apply to Memory Answer synthesis, LCM
 summaries, captured-session titles, and Curated Memory reviews. To change your
-choice later, open **Settings → AI models**, choose the new model, and select
-**Save Memory Model**. The selector lists clients with a current, authenticated Local Synthesis
-capability and a reported model and reasoning level.
+choice later, open **Settings → AI models → Memory Model** or
+**Settings → Summaries → Memory Model**. Choose the AI Client, model and
+reasoning level, then select **Save**. A notification confirms the change.
+Back returns to the section you opened the page from.
+
+The selector lists clients that report available models and support Local
+Synthesis. If Antigravity needs a private profile, Koed prompts you to sign in
+when you save an Antigravity model.
 
 When earlier assignments differ, Settings asks you to choose a shared model.
 Opening Settings preserves the existing assignments, even when a saved choice
-can no longer run. A confirmed failure is shown in the Memory Model section
+can no longer run. A confirmed failure is shown on the Memory Model page
 and on the matching Home square; unconfirmed availability does not trigger a
 warning. A confirmed missing local registration for the saved default AI Client
 also offers **Repair integration** without changing the **Connected** badge.
 Koed does not switch models automatically. Each task keeps its own
 execution timeout and retry limit when you save.
+
+## History
+
+Select the progress ring in the sidebar, then **Show more** to open
+**History**. Select an AI Client to see how many Conversations are searchable
+and how many remain. **Awaiting summaries** counts searchable Conversations
+that still need at least one summary. Partially imported and skipped
+Conversations appear separately and do not count toward either progress
+figure. Open **View details** or **View reasons** for the import window and
+any recorded reasons. When services are stopped, Koed shows saved progress.
+
+If you upgrade from the 30-day version, Koed keeps **30 days** for all clients,
+including any you connect later. If you already saved a range, Koed keeps it.
+You can change the range here.
+
+During setup, select your AI Clients and choose **Connect**. Check the
+connection results, then choose **Continue** to set the history range.
+Koed can save new Conversations from newly connected clients right away.
+It waits for you to confirm the range before importing earlier Conversations,
+even if you close and reopen setup. Clients you already connected keep their
+existing permissions.
+
+If the environment sets the range, Koed shows it for confirmation. If an
+external runtime manages history, check its settings before you continue.
+
+- **All available history** imports eligible Conversations as far back as possible.
+- **Recent conversations** counts back from each client's first scan. A Conversation
+  with activity in that range can include older messages. Choose 7, 30, or 90
+  days, or enter an exact number.
+- **New conversations only** skips the history import and keeps live Capture on.
+
+The choice applies to all connected clients, including Antigravity CLI and App.
+It respects each client's permissions and your Capture Policy. When the range
+changes, Koed saves it and restarts local services before starting the import.
+You can change it later with the History slider or the day field. Select **New**
+to stop automatic imports. Shortening the range keeps earlier imports.
+See [configuration](configuration.md) for environment overrides and restart behavior.
+
+## Summaries
+
+Project and Conversation summaries are generated on demand. Koed still checks
+visible cards for newer eligible evidence or a changed Memory Model. These
+checks do not run the Memory Model. Use **Generate** or **Refresh** on the card
+when new evidence or a changed Memory Model is available.
+
+Both summary types use the Memory Model shown under **Summary generation**.
+Expand **Ingredients** or **Prompt** for either type to see the evidence, task
+prompt, and synthesis instructions. Both start collapsed. Select the
+**Memory Model** row to open the shared selector. The cog on a summary card
+opens **Summaries** directly.
 
 ## Services
 
@@ -127,8 +187,9 @@ include only the existing allowlisted service states and timestamp.
 
 Hardware Acceleration appears below Service details. Its processing selector
 shows the saved preference; the model row reports the backend verified by the
-Embedding Service. Privacy Filter reports its own verified provider in a
-separate row.
+Embedding Service. The Privacy Filter row appears when Team collaboration is
+enabled or Privacy Filter is installed. It reports the verified provider or
+the current status.
 CPU, CUDA, and Metal are processing backends; they are separate from the AI
 Client's Memory Model. A saved automatic preference does not establish that a
 GPU is active. Stopped services and unavailable observations are shown explicitly.

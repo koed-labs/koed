@@ -1,28 +1,17 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { cpus } from "node:os";
-import { z } from "zod";
 import {
-  resolveKoedAppRuntimeExecution,
-  resolveKoedRuntimeOwner
-} from "./app-runtime.js";
+  createSettingsContext,
+  createSettingsRpc,
+  type SettingsOptions
+} from "./runtime-settings.js";
 import {
   resolveKoedServerConfig,
   writePerformancePreference
 } from "./config.js";
+import { withStoppedRuntime } from "./generation-lifecycle.js";
 import {
-  resolveDesktopRuntimeOwner,
-  type DesktopRuntimeCapability
-} from "./desktop-runtime-capability.js";
-import { resolveEffectiveRuntimeConfig } from "./effective-runtime-config.js";
-import {
-  readCurrentRuntimeOwner,
-  withStoppedRuntime
-} from "./generation-lifecycle.js";
-import { isPackagedRuntimeMode } from "./runtime-artifact-source.js";
-import { observeRuntimeLifecycle } from "./runtime-lifecycle.js";
-import {
-  isPerformanceChoiceRejection,
   PerformanceChoiceRejectedError,
   resourceProfileValues,
   type PerformanceSnapshot,
@@ -30,7 +19,6 @@ import {
 } from "./performance-contract.js";
 import { performanceChoiceSchema } from "./performance-schema.js";
 import { resourceVariables } from "./resource-profile.js";
-import type { KoedServerPaths } from "./paths.js";
 
 // Read each variable the way its component does. null means the component
 // ignores the value and uses its own default, which matches Balanced.
@@ -51,57 +39,13 @@ const readers: Record<keyof ResourceValues, (raw: string) => number | null> = {
   }
 };
 
-export function createPerformanceManagement(options: {
-  paths: KoedServerPaths;
-  environment: () => NodeJS.ProcessEnv;
-  capability?: DesktopRuntimeCapability;
-  cpuCount?: number;
-}) {
+export function createPerformanceManagement(
+  options: SettingsOptions & { cpuCount?: number }
+) {
   const { paths } = options;
-  const owner = options.capability
-    ? resolveDesktopRuntimeOwner(options.capability, paths.koedHome)
-    : resolveKoedRuntimeOwner();
+  const { read, owner } = createSettingsContext(options, "performance");
   const inspect = async (): Promise<PerformanceSnapshot> => {
-    const requested = options.environment();
-    const execution =
-      options.capability || isPackagedRuntimeMode(requested)
-        ? "packaged"
-        : resolveKoedAppRuntimeExecution();
-    const { environment } = resolveEffectiveRuntimeConfig(
-      paths,
-      requested,
-      execution
-    );
-    const config = resolveKoedServerConfig(paths, environment, {
-      strict: true
-    });
-    const lifecycle = observeRuntimeLifecycle(paths);
-    let readOnlyReason: string | null =
-      config.runtimeMode === "external"
-        ? "Performance is managed by the external runtime."
-        : null;
-    try {
-      const current =
-        lifecycle.state === "stopped"
-          ? await readCurrentRuntimeOwner(paths)
-          : lifecycle.owner;
-      if (
-        lifecycle.state === "unavailable" ||
-        (lifecycle.state !== "stopped" && !current)
-      )
-        readOnlyReason =
-          "Runtime ownership could not be verified. Check service status before changing performance.";
-      else if (
-        current &&
-        (current.kind !== owner.kind ||
-          current.installationId !== owner.installationId)
-      )
-        readOnlyReason =
-          "Another Koed installation owns this runtime. Change performance from that installation.";
-    } catch {
-      readOnlyReason =
-        "Runtime ownership could not be verified. Check service status before changing performance.";
-    }
+    const { environment, config, lifecycle, readOnlyReason } = await read();
     const cpuCount = Math.max(1, options.cpuCount ?? cpus().length);
     const overrides = config.resourceOverrides ?? {};
     const effective = {
@@ -214,77 +158,10 @@ export function createPerformanceManagement(options: {
   };
 }
 
-const requestSchema = z.discriminatedUnion("action", [
-  z
-    .object({
-      type: z.literal("koed.desktop.performance.request"),
-      nonce: z.string(),
-      requestId: z.string().uuid(),
-      action: z.literal("inspect")
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("koed.desktop.performance.request"),
-      nonce: z.string(),
-      requestId: z.string().uuid(),
-      action: z.literal("save"),
-      ...performanceChoiceSchema.shape
-    })
-    .strict()
-]);
 export function createDesktopPerformanceRpcHandler(options: {
   manager: ReturnType<typeof createPerformanceManagement>;
   nonce: string;
   send: (value: Record<string, unknown>) => void;
 }) {
-  const pending = new Map<string, Promise<unknown>>();
-  let closing = false;
-  const handle = (value: unknown): boolean => {
-    if (closing) return false;
-    const parsed = requestSchema.safeParse(value);
-    if (!parsed.success || parsed.data.nonce !== options.nonce) return false;
-    const request = parsed.data;
-    if (pending.has(request.requestId)) return true;
-    const task =
-      request.action === "inspect"
-        ? options.manager.inspect()
-        : options.manager.save({
-            profile: request.profile,
-            overrides: request.overrides,
-            expectedRevision: request.expectedRevision
-          });
-    pending.set(request.requestId, task);
-    const response = {
-      type: "koed.desktop.performance.response",
-      nonce: options.nonce,
-      requestId: request.requestId,
-      action: request.action
-    };
-    void task
-      .then(
-        (result) => {
-          if (!closing) options.send({ ...response, result });
-        },
-        (error: unknown) => {
-          if (!closing)
-            options.send({
-              ...response,
-              error:
-                error instanceof Error
-                  ? error.message
-                  : "Performance settings could not be saved.",
-              ...(isPerformanceChoiceRejection(error) && { rejected: true })
-            });
-        }
-      )
-      .finally(() => pending.delete(request.requestId));
-    return true;
-  };
-  return Object.assign(handle, {
-    async close() {
-      closing = true;
-      await Promise.allSettled(pending.values());
-    }
-  });
+  return createSettingsRpc("performance", performanceChoiceSchema, options);
 }

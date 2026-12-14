@@ -12,6 +12,14 @@ export type DesktopCommand =
   | "check_pi"
   | "repair_pi"
   | "remove_pi"
+  | "setup_antigravity"
+  | "check_antigravity"
+  | "repair_antigravity"
+  | "remove_antigravity"
+  | "enable_antigravity_history"
+  | "disable_antigravity_history"
+  | "enable_antigravity_memory_profile"
+  | "disable_antigravity_memory_profile"
   | "setup_claude"
   | "check_claude"
   | "repair_claude"
@@ -42,6 +50,14 @@ const defaultTimeoutMs: Record<DesktopCommand, number> = {
   check_pi: 90_000,
   repair_pi: 120_000,
   remove_pi: 120_000,
+  setup_antigravity: 120_000,
+  check_antigravity: 90_000,
+  repair_antigravity: 120_000,
+  remove_antigravity: 120_000,
+  enable_antigravity_history: 120_000,
+  disable_antigravity_history: 120_000,
+  enable_antigravity_memory_profile: 120_000,
+  disable_antigravity_memory_profile: 120_000,
   setup_claude: 120_000,
   check_claude: 90_000,
   repair_claude: 120_000,
@@ -129,12 +145,14 @@ export class DesktopStatusStore {
   // A lifecycle change makes any response still in flight describe an older
   // supervisor epoch: it is discarded and collected again.
   invalidate(): void {
-    if (this.#refresh) this.#stale = true;
-    else void this.refresh();
+    void this.refresh({ fresh: true });
   }
 
-  async refresh(): Promise<KoedServerStatus | null> {
-    if (this.#refresh) return this.#refresh;
+  async refresh({ fresh = false } = {}): Promise<KoedServerStatus | null> {
+    if (this.#refresh) {
+      if (fresh) this.#stale = true;
+      return this.#refresh;
+    }
     this.#refresh = this.#runRefresh();
     try {
       return await this.#refresh;
@@ -194,8 +212,7 @@ export class DesktopStatusStore {
         });
       } else if (refreshStatus && !capabilityRefreshFailed) {
         // An already-running probe may predate the configuration change.
-        if (this.#refresh) this.#stale = true;
-        status = await this.refresh();
+        status = await this.refresh({ fresh: true });
       }
       return { result, status };
     } catch (cause) {
@@ -209,36 +226,37 @@ export class DesktopStatusStore {
   }
 
   async #runRefresh(): Promise<KoedServerStatus | null> {
-    try {
-      let status: KoedServerStatus;
-      do {
-        this.#stale = false;
-        status = await invokeDesktop<KoedServerStatus>("status");
-      } while (this.#stale);
-      this.#replace({
-        busyCommand: this.#snapshot.busyCommand,
-        error: null,
-        revision: this.#snapshot.revision + 1,
-        status
-      });
-      return status;
-    } catch (cause) {
-      const previous = this.#snapshot.status;
-      this.#replace({
-        ...this.#snapshot,
-        // Never leave the last successful status looking current.
-        status: previous
-          ? {
-              ...previous,
-              lifecycle: {
-                state: "unavailable",
-                message: "Koed status could not be refreshed."
+    while (true) {
+      this.#stale = false;
+      try {
+        const status = await invokeDesktop<KoedServerStatus>("status");
+        if (this.#stale) continue;
+        this.#replace({
+          busyCommand: this.#snapshot.busyCommand,
+          error: null,
+          revision: this.#snapshot.revision + 1,
+          status
+        });
+        return status;
+      } catch (cause) {
+        if (this.#stale) continue;
+        const previous = this.#snapshot.status;
+        this.#replace({
+          ...this.#snapshot,
+          // Never leave the last successful status looking current.
+          status: previous
+            ? {
+                ...previous,
+                lifecycle: {
+                  state: "unavailable",
+                  message: "Koed status could not be refreshed."
+                }
               }
-            }
-          : previous,
-        error: cause instanceof Error ? cause.message : String(cause)
-      });
-      return null;
+            : previous,
+          error: cause instanceof Error ? cause.message : String(cause)
+        });
+        return null;
+      }
     }
   }
 

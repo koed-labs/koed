@@ -81,7 +81,8 @@ export const snapshotFor = (readModel: ReadModel, instanceId: string) =>
 export const statusFor = (
   readModel: ReadModel,
   instanceId: string,
-  flowKey?: LocalAiClientFlowKey
+  flowKey?: LocalAiClientFlowKey,
+  allowPrivateProfileSetup = false
 ) => {
   const instance = readModel.instances.find(
     (candidate) => candidate.instanceId === instanceId
@@ -104,16 +105,27 @@ export const statusFor = (
         : "invalid capability snapshot"
     };
   }
+  const capability =
+    flowKey === "conversations"
+      ? snapshot.managedConversationStart
+      : snapshot.localSynthesis;
+  if (
+    allowPrivateProfileSetup &&
+    flowKey !== "conversations" &&
+    instance.driverId === "antigravity" &&
+    snapshot.healthState === "healthy" &&
+    snapshot.requiresAntigravityPrivateProfile &&
+    capability?.support === "supported" &&
+    capability.readiness === "not_ready"
+  ) {
+    return { available: true, text: "private profile required" };
+  }
   if (snapshot.authenticationState !== "authenticated") {
     return { available: false, text: `auth ${snapshot.authenticationState}` };
   }
   if (snapshot.healthState !== "healthy") {
     return { available: false, text: `health ${snapshot.healthState}` };
   }
-  const capability =
-    flowKey === "conversations"
-      ? snapshot.managedConversationStart
-      : snapshot.localSynthesis;
   if (capability?.support !== "supported" || capability.readiness !== "ready") {
     return {
       available: false,

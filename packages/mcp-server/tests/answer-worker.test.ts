@@ -44,6 +44,8 @@ import {
   persistedAnswerResponse
 } from "../src/memory-question-answer-persistence.js";
 import { loadPrompt } from "../src/prompt-loader.js";
+import { aiClientDriverFor } from "../src/ai-client-runner.js";
+import { AntigravityMemoryProviderError } from "../src/antigravity-memory-runner.js";
 
 afterEach(() => {
   sdk.query.mockReset();
@@ -122,6 +124,7 @@ const writeFakeDynamicMemoryAnswerAppServer = (
       | "expandBudget"
       | "emptySearchNotFound"
       | "partialStageNotFound"
+      | "answerAfterSearch"
       | "refineSearch"
       | "scanLoop"
       | "scanOnlyNotFound"
@@ -278,12 +281,12 @@ lineReader.on("line", (line) => {
       sendFinal(notFoundAnswer);
       return;
     }
-    if (mode === "partialStageNotFound") {
+    if (mode === "partialStageNotFound" || mode === "answerAfterSearch") {
       if (!text.includes("search_result")) {
         console.error("expected search_result tool response, got " + text.slice(0, 200));
         process.exit(66);
       }
-      sendFinal(notFoundAnswer);
+      sendFinal(mode === "answerAfterSearch" ? answer : notFoundAnswer);
       return;
     }
     if (mode === "refineSearch") {
@@ -491,6 +494,137 @@ const runPromptBudgetRegression = (
   );
 
 describe("memory answer worker", () => {
+  it("returns a sanitized Antigravity provider failure without publishing a citation", async () => {
+    const diagnostic = "private native error payload";
+    const failure = new AntigravityMemoryProviderError(
+      `AGY_ERROR: ${JSON.stringify({
+        status: "RESOURCE_EXHAUSTED",
+        error_code: 429,
+        code_kind: "http",
+        short_error: diagnostic
+      })}`
+    );
+    const run = vi
+      .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
+      .mockRejectedValue(failure);
+    try {
+      const response = await answerWithMemoryWorker(payload, {
+        client: {
+          search: async () => ({ hits: [] }),
+          expand: async () => ({})
+        },
+        searchDomain: "session",
+        sessionId: "1fbd6e1a-0594-4928-be6c-deca3499a874",
+        responseDetail: "internal",
+        config: {
+          ...resolveMemoryAnswerWorkerConfig({}),
+          provider: "antigravity",
+          aiClientInstanceId: "antigravity.default",
+          model: "gemini-4-hydrogen-low",
+          maxAttempts: 1
+        }
+      });
+      expect(run).toHaveBeenCalledOnce();
+      expect(response.markdown).toBe(
+        "Antigravity is rate limited or has exhausted its quota."
+      );
+      expect(response.localMemoryWorker).toMatchObject({
+        provider: "antigravity",
+        usedFallback: true
+      });
+      expect(response.evidenceBundle?.evidence).toEqual([]);
+      expect(JSON.stringify(response)).not.toContain(diagnostic);
+    } finally {
+      run.mockRestore();
+    }
+  });
+
+  it.each([1, 900])(
+    "uses Koed's existing follow-up retrieval and validates native citation index %i",
+    async (index) => {
+      const model = "gemini-4-hydrogen-low";
+      const run = vi
+        .spyOn(aiClientDriverFor("antigravity"), "runJsonTask")
+        .mockImplementation(async (prompt, config) => {
+          expect(prompt).toContain("Gemini embeddings are acceptable");
+          expect(prompt).not.toContain("Follow-up approval code");
+          expect(config.dynamicTools?.map(({ name }) => name)).toEqual([
+            "scan",
+            "search",
+            "expand"
+          ]);
+          const observed = await config.dynamicToolHandler!({
+            threadId: "antigravity-fixture",
+            turnId: "antigravity-fixture",
+            callId: "search",
+            namespace: config.dynamicTools![1]!.namespace,
+            tool: "search",
+            arguments: { stage: "leaf_search", query: "approval code" }
+          });
+          expect(observed.success).toBe(true);
+          expect(observed.text).toContain("Follow-up approval code");
+          return {
+            model,
+            text: JSON.stringify({
+              ...answerObject("Follow-up approval code is FIXTURE-938."),
+              evidence: [{ evidence_index: index }]
+            })
+          };
+        });
+      try {
+        const response = await answerWithMemoryWorker(payload, {
+          client: {
+            search: async (input) => ({
+              hits:
+                input.query === "approval code"
+                  ? [
+                      {
+                        nodeId: "follow-up-node",
+                        sourceId: "follow-up-source",
+                        visibility: "personal",
+                        summaryText: "Follow-up approval code is FIXTURE-938.",
+                        citation: {
+                          nodeId: "follow-up-node",
+                          visibility: "personal"
+                        }
+                      }
+                    ]
+                  : []
+            }),
+            expand: async () => ({})
+          },
+          searchDomain: "session",
+          sessionId: "1fbd6e1a-0594-4928-be6c-deca3499a874",
+          responseDetail: "internal",
+          config: {
+            ...resolveMemoryAnswerWorkerConfig({}),
+            provider: "antigravity",
+            aiClientInstanceId: "antigravity.default",
+            model,
+            maxAttempts: 1,
+            maxExpansions: 0
+          }
+        });
+        expect(run).toHaveBeenCalledOnce();
+        expect(response.localMemoryWorker).toMatchObject({
+          provider: "antigravity",
+          transport: "antigravity_cli",
+          usedFallback: index !== 1
+        });
+        expect(response.evidenceBundle?.evidence).toHaveLength(
+          index === 1 ? 1 : 0
+        );
+        expect(response.evidenceBundle?.retrieval).toMatchObject({
+          mode:
+            index === 1
+              ? "scripted_first_pass_with_worker_follow_up"
+              : "scripted_first_pass_with_worker_follow_up_failed"
+        });
+      } finally {
+        run.mockRestore();
+      }
+    }
+  );
   const eventWindow = (matched = "event-b") => ({
     sourceType: "memory_event",
     sourceId: matched,
@@ -1422,6 +1556,209 @@ describe("memory answer worker", () => {
           "complete event context window"
         );
         expect(response.evidenceBundle?.evidence).toEqual([]);
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each([
+    {
+      limit: "evidence_tokens",
+      evidence: "5000",
+      prompt: "32000",
+      items: "10"
+    },
+    { limit: "evidence_items", evidence: "16000", prompt: "32000", items: "3" },
+    { limit: "prompt_tokens", evidence: "16000", prompt: "11000", items: "10" },
+    { limit: "none", evidence: "16000", prompt: "32000", items: "10" }
+  ])(
+    "keeps complete support across overlapping searches (limit: $limit)",
+    async ({ limit, evidence, prompt, items }) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-overlap-followup-")
+      );
+      try {
+        const capture = path.join(directory, "search.jsonl");
+        const earlier = eventWindow();
+        const next = {
+          ...eventWindow("event-d"),
+          sourceItems: [
+            earlier.sourceItems[2]!,
+            ...["event-d", "event-e", "event-f"].map((sourceId, index) => ({
+              ...earlier.sourceItems[1]!,
+              sourceId,
+              position: index + 3,
+              text: sourceId + " more context".repeat(1100)
+            }))
+          ]
+        };
+        const response = await answerWithMemoryWorker(
+          {
+            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
+          },
+          {
+            evaluationController: { scriptedFirstPass: false },
+            responseDetail: "internal",
+            client: {
+              async search(input) {
+                return input.retrieval_stage === "score_scan"
+                  ? {
+                      retrieval: {
+                        stages: [
+                          {
+                            name: "leaf_search",
+                            countAboveThreshold: 1,
+                            maxAllowed: 1
+                          }
+                        ]
+                      }
+                    }
+                  : { hits: [next] };
+              },
+              async expand() {
+                return {};
+              }
+            },
+            config: resolveMemoryAnswerWorkerTestConfig(directory, {
+              MEMORY_ANSWER_PROVIDER: "codex",
+              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+              MEMORY_ANSWER_MAX_EVIDENCE_ITEMS: items,
+              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
+              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
+              MEMORY_CODEX_APP_SERVER_BINARY:
+                writeFakeDynamicMemoryAnswerAppServer(directory, {
+                  mode: "answerAfterSearch",
+                  requiredPromptSnippets: ["EXACT_EVENT_END_event-a"],
+                  captureToolResponsesPath: capture,
+                  answer: {
+                    ...answerObject("The earlier event supports the answer."),
+                    evidence: [{ evidence_index: 0, support: "event-a" }]
+                  }
+                })
+            })
+          }
+        );
+        expect(
+          response.localMemoryWorker.usedFallback,
+          response.localMemoryWorker.errorMessage
+        ).toBe(false);
+        expect(response.localMemoryWorker.memoryStatus).toBe("found");
+        expect(response.evidenceBundle?.evidence).toEqual([
+          expect.objectContaining({ sourceId: "event-a" })
+        ]);
+        const observation = JSON.parse(
+          fs.readFileSync(capture, "utf8").trim()
+        ) as {
+          hits: Array<{ item: { summaryText: string } }>;
+          state: { evidenceCount: number; omittedSources: unknown[] };
+        };
+        expect(observation.state.evidenceCount).toBe(limit === "none" ? 4 : 3);
+        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
+          limit === "none" ? next.sourceItems.map((item) => item.text) : []
+        );
+        if (limit !== "none")
+          expect(observation.state.omittedSources).toContainEqual(
+            expect.objectContaining({ reason: limit })
+          );
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each([
+    { budget: "evidence_tokens", evidence: "5000", prompt: "24000", extra: 0 },
+    { budget: "prompt_tokens", evidence: "12000", prompt: "9000", extra: 0 },
+    { budget: "evidence_tokens", evidence: "5000", prompt: "9000", extra: 42 }
+  ])(
+    "keeps the top follow-up window ahead of repeated evidence under $budget with $extra additional hits",
+    async ({ budget, evidence, prompt, extra }) => {
+      const directory = fs.mkdtempSync(
+        path.join(os.tmpdir(), "koed-search-priority-")
+      );
+      try {
+        const capture = path.join(directory, "observations.jsonl");
+        const earlier = completeSummary();
+        const window = eventWindow();
+        // These independent windows have no expansion target. Their omission
+        // details alone would crowd the best match out of the prompt.
+        const additional = Array.from({ length: extra }, (_, index) => ({
+          ...window,
+          sourceItems: [
+            {
+              ...window.sourceItems[1]!,
+              sourceId: `other-${index}`,
+              text: "Lower ranked full event. ".repeat(450)
+            }
+          ]
+        }));
+        await answerWithMemoryWorker(
+          {
+            evidenceBundle: { query: "What was decided?", evidence: [earlier] }
+          },
+          {
+            evaluationController: { scriptedFirstPass: false },
+            responseDetail: "internal",
+            client: {
+              async search(input) {
+                return input.retrieval_stage === "score_scan"
+                  ? {
+                      retrieval: {
+                        stages: [
+                          {
+                            name: "leaf_search",
+                            countAboveThreshold: 2,
+                            maxAllowed: 2
+                          }
+                        ]
+                      }
+                    }
+                  : { hits: [window, earlier, ...additional] };
+              },
+              async expand() {
+                return {};
+              }
+            },
+            config: resolveMemoryAnswerWorkerTestConfig(directory, {
+              MEMORY_ANSWER_PROVIDER: "codex",
+              MEMORY_ANSWER_MAX_ATTEMPTS: "1",
+              MEMORY_ANSWER_MAX_EVIDENCE_TOKENS: evidence,
+              MEMORY_ANSWER_MAX_PROMPT_TOKENS: prompt,
+              MEMORY_CODEX_APP_SERVER_BINARY:
+                writeFakeDynamicMemoryAnswerAppServer(directory, {
+                  mode: "partialStageNotFound",
+                  searchArguments: { limit: 2 + extra },
+                  requiredPromptSnippets: ["EXACT_SUMMARY_END"],
+                  captureToolResponsesPath: capture
+                })
+            })
+          }
+        );
+        const observation = JSON.parse(
+          fs.readFileSync(capture, "utf8").trim()
+        ) as {
+          hits: Array<{ item: { summaryText: string } }>;
+          state: { omittedSources: unknown[] };
+        };
+        expect(observation.hits.map((hit) => hit.item.summaryText)).toEqual(
+          window.sourceItems.map((item) => item.text)
+        );
+        if (extra) {
+          expect(observation.state).toMatchObject({
+            omittedSourceCount: extra + 1,
+            omittedSourcesTruncated: true
+          });
+          expect(observation.state.omittedSources).toHaveLength(2);
+        }
+        expect(observation.state.omittedSources).toContainEqual(
+          expect.objectContaining({
+            reason: budget,
+            source: expect.objectContaining({
+              source_id: earlier.sourceId
+            }) as unknown
+          })
+        );
       } finally {
         fs.rmSync(directory, { recursive: true, force: true });
       }
@@ -2797,8 +3134,8 @@ process.stdin.once("data", () => {
       const prompt = JSON.parse(
         fs.readFileSync(capture, "utf8").trim()
       ) as string;
-      expect(prompt).toContain('"source_id": "complete-summary"');
-      expect(prompt).toContain('"reason": "evidence_tokens"');
+      expect(prompt).toMatch(/"source_id":\s*"complete-summary"/);
+      expect(prompt).toMatch(/"reason":\s*"evidence_tokens"/);
       expect(prompt).not.toContain("EXACT_SUMMARY_END");
       expect(response.evidenceBundle?.evidence).toEqual([]);
       expect(response.localMemoryWorker.memoryStatus).toBe("insufficient");

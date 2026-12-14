@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
+  AI_CLIENT_CONNECTION_IDS,
   grantAiClientConnection,
+  isAntigravityConnectionId,
+  type AiClientConnectionId,
   revokeAiClientConnection
 } from "@koed-labs/shared/ai-client-connections";
+import {
+  checkAntigravityIntegration,
+  removeAntigravity,
+  setupAntigravity
+} from "./antigravity-integration.js";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -41,7 +49,7 @@ import {
 
 export const HEADLESS_REMOTE_CREDENTIAL_REF =
   "config/remote-mcp-credentials.json";
-export type HeadlessRemoteHarness = "codex" | "claude" | "pi";
+export type HeadlessRemoteHarness = AiClientConnectionId;
 
 const backendUrlSchema = z.string().transform((value, context) => {
   try {
@@ -71,7 +79,7 @@ const descriptorSchema = z
     version: z.literal(1),
     backendUrl: backendUrlSchema,
     credentialRef: z.literal(HEADLESS_REMOTE_CREDENTIAL_REF),
-    harnesses: z.array(z.enum(["codex", "claude", "pi"])).min(1),
+    harnesses: z.array(z.enum(AI_CLIENT_CONNECTION_IDS)).min(1),
     futureCaptureOnly: z.literal(true)
   })
   .strict();
@@ -229,6 +237,11 @@ const inspectHarness = async (
   environment: NodeJS.ProcessEnv
 ): Promise<boolean> => {
   const paths = resolveKoedServerPaths(environment);
+  if (isAntigravityConnectionId(harness))
+    return checkAntigravityIntegration(
+      paths.koedHome,
+      harness === "antigravity-app" ? "app" : "cli"
+    ).ok;
   const dependencies: Required<KoedServerStatusDependencies> = {
     appRuntime: null,
     desktopRuntimeCapability: null,
@@ -307,16 +320,22 @@ export const setupHeadlessRemoteIntegration = async (
     const childEnvironment = harnessEnvironment(environment, descriptor);
     const configured = await (options.setupHarness
       ? options.setupHarness(options.harness, childEnvironment)
-      : options.harness === "codex"
-        ? configureCodexIntegrationForRemoteBackend({
-            ...options.codexOptions,
-            environment: childEnvironment,
-            apiUrl: descriptor.backendUrl,
-            credentialAvailable: () => true
-          })
-        : options.harness === "claude"
-          ? setupClaude(childEnvironment)
-          : setupPi(childEnvironment));
+      : isAntigravityConnectionId(options.harness)
+        ? setupAntigravity(
+            childEnvironment,
+            undefined,
+            options.harness === "antigravity-app" ? "app" : "cli"
+          )
+        : options.harness === "codex"
+          ? configureCodexIntegrationForRemoteBackend({
+              ...options.codexOptions,
+              environment: childEnvironment,
+              apiUrl: descriptor.backendUrl,
+              credentialAvailable: () => true
+            })
+          : options.harness === "claude"
+            ? setupClaude(childEnvironment)
+            : setupPi(childEnvironment));
     if (!configured.ok) {
       return result(
         options.harness,
@@ -418,14 +437,19 @@ export const removeHeadlessRemoteIntegration = (
     const childEnvironment = harnessEnvironment(environment, descriptor);
     const removed = options.removeHarness
       ? options.removeHarness(options.harness, childEnvironment)
-      : options.harness === "codex"
-        ? removeCodexIntegration({
-            ...options.codexOptions,
-            environment: childEnvironment
-          })
-        : options.harness === "claude"
-          ? removeClaude(childEnvironment)
-          : removePi(childEnvironment);
+      : isAntigravityConnectionId(options.harness)
+        ? removeAntigravity(
+            resolveKoedServerPaths(environment).koedHome,
+            options.harness === "antigravity-app" ? "app" : "cli"
+          )
+        : options.harness === "codex"
+          ? removeCodexIntegration({
+              ...options.codexOptions,
+              environment: childEnvironment
+            })
+          : options.harness === "claude"
+            ? removeClaude(childEnvironment)
+            : removePi(childEnvironment);
     if (!removed.ok)
       return result(
         options.harness,

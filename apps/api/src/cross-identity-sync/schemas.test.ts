@@ -1,4 +1,5 @@
 import {
+  antigravitySourceAdapters,
   crossIdentitySyncDigest,
   unresolvedTeamRepositorySnapshot
 } from "@koed-labs/shared";
@@ -194,6 +195,21 @@ describe("Cross-Identity Sync response schemas", () => {
     expect(
       createTargetSyncRelationshipSchema.safeParse(relationship).success
     ).toBe(true);
+    for (const {
+      sourceRuntime,
+      sourceAdapterVersion
+    } of antigravitySourceAdapters) {
+      expect(
+        createTargetSyncRelationshipSchema.parse({
+          ...relationship,
+          session: {
+            ...relationship.session,
+            sourceRuntime,
+            sourceAdapterVersion
+          }
+        }).session
+      ).toMatchObject({ sourceRuntime, sourceAdapterVersion });
+    }
     expect(
       createTargetSyncRelationshipSchema.safeParse({
         ...relationship,

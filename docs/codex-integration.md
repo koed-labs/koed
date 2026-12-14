@@ -14,6 +14,13 @@ answer; collect it again after continuing useful work. Use
 
 ## Memory Answer Setup
 
+If you downloaded ChatGPT for Mac from OpenAI, place `ChatGPT.app` in your
+Applications folder. In Koed onboarding, select **Codex (available in ChatGPT)**
+and click **Connect**. If you moved the app after opening onboarding, click
+**Scan again** first. This connects Codex conversations on this Mac. OpenAI
+describes the separate Chat, Work, and Codex experiences in its
+[desktop app guide](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
+
 For an explicit Personal Project or exact Folder, pass `recall_target` to
 `memory_answer`. Project targets contain `kind: "project"` and
 `project: {ownerUserId, projectId}`. Folder targets contain `kind: "folder"` and
@@ -84,7 +91,9 @@ entries contain custom edits, setup reports the marker error for manual review.
 
 Koed first uses a non-empty `MEMORY_CODEX_APP_SERVER_BINARY` override, then
 searches the inherited `PATH`. On macOS it also searches `~/.local/bin`,
-`/opt/homebrew/bin`, and `/usr/local/bin`, in that order. This supports packaged
+the default fnm alias, `/opt/homebrew/bin`, and `/usr/local/bin`, then looks
+for the bundled Codex launcher in `/Applications/ChatGPT.app` and
+`~/Applications/ChatGPT.app`, in that order. This supports packaged
 Koed apps started from Finder without running an interactive shell or loading
 shell startup files. Set `MEMORY_CODEX_APP_SERVER_BINARY` to the executable's
 absolute path for installations in other locations. Koed stores the stable
@@ -199,6 +208,11 @@ Codex-backed work uses app-server mode; Claude-backed work uses the pinned
 Claude Agent SDK with the confirmed local Claude Code executable. Users do not
 run a separate worker command. `MEMORY_CODEX_APP_SERVER_BINARY` is the explicit
 override for a Codex binary in a nonstandard installation location.
+
+Koed gives the Codex app-server startup handshake up to 30 seconds. Local
+worker sessions retry a timed-out handshake once, after the failed process
+exits and before creating a thread or submitting a model turn. This does not
+retry a model turn or change its timeout.
 
 ## Transcript Watcher and Capture Hook
 

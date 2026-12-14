@@ -27,7 +27,6 @@ import {
   type EmbeddingStateSnapshot,
   type EnvelopeEncryptionProvider,
   type EnvelopeEncryptionProviderStatus,
-  type HistoricalAdmissionDecision,
   type KoedJobQueue,
   type RealtimeTransportOffer
 } from "@koed-labs/shared";
@@ -522,8 +521,13 @@ const collectEmbeddingState = async (input: {
   embeddingQueue: KoedJobQueue<unknown> | null;
   lcmEmbeddingQueue: KoedJobQueue<unknown> | null;
   embeddingModel: string | undefined;
-  admission: () => Promise<HistoricalAdmissionDecision>;
+  admission: ApiRouteContext["historicalImport"]["admission"];
 }): Promise<EmbeddingStateSnapshot> => {
+  // The live providers and the decision to pause history must describe the
+  // same rows, even when the live queue drains during this request.
+  const backlog = input.repository
+    .getConversationProjectionBacklog()
+    .catch(() => null);
   const [embedding, capacity, memoryQueue, lcmQueue, projection, admission] =
     await Promise.all([
       input.repository.getLocalEmbeddingStatus().catch(() => null),
@@ -533,8 +537,8 @@ const collectEmbeddingState = async (input: {
       ),
       queueCountsOrNull(input.embeddingQueue),
       queueCountsOrNull(input.lcmEmbeddingQueue),
-      input.repository.getConversationProjectionBacklog().catch(() => null),
-      input.admission().catch(() => null)
+      backlog,
+      backlog.then(input.admission).catch(() => null)
     ]);
   const expected = resolveSupportedEmbeddingModelConfig(
     input.embeddingModel ?? embedding?.model ?? undefined
@@ -590,6 +594,7 @@ const collectEmbeddingState = async (input: {
     projection: projection
       ? {
           liveRows: projection.liveProjectionRows,
+          liveClients: projection.liveClients,
           waitingForAgentTurnRows: projection.parkedLiveProjectionRows,
           historicalRows: projection.historicalImportRows,
           historicalBytes: projection.historicalImportBytes

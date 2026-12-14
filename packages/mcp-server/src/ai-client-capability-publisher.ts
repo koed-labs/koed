@@ -2,10 +2,13 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { resolveKoedServerPaths } from "@koed-labs/server";
+import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
 
 import {
   sanitizeAiClientDiagnostics,
-  type AiClientCapabilityDescriptor
+  type AiClientCapabilityDescriptor,
+  type SupportedMemoryModelDriverId
 } from "@koed-labs/shared";
 import {
   aiClientDiscoveryError,
@@ -16,7 +19,7 @@ import {
 } from "./ai-client-runner.js";
 import {
   environmentForLocalAiClientInstance,
-  loadLocalAiClientInstanceRegistry,
+  localAiClientInstancesFor,
   localAiClientInstanceConfigIdentity,
   type LocalAiClientInstanceConfiguration
 } from "./ai-client-instance-registry.js";
@@ -43,7 +46,7 @@ export interface AiClientCapabilityPublication {
 
 export interface AiClientCapabilityPublisherHandle {
   refresh(
-    driverId?: "codex" | "claude" | "pi"
+    driverId?: SupportedMemoryModelDriverId
   ): Promise<AiClientCapabilityPublication[]>;
   stop(): void;
 }
@@ -51,7 +54,7 @@ export interface AiClientCapabilityPublisherHandle {
 const instancesFor = (
   environment: NodeJS.ProcessEnv
 ): LocalAiClientInstanceConfiguration[] =>
-  loadLocalAiClientInstanceRegistry(environment).instances;
+  localAiClientInstancesFor(environment);
 
 const capabilitiesRecord = (
   capabilities: AiClientCapabilityDescriptor[]
@@ -71,6 +74,13 @@ export const localAiClientLaunchBinding = (
     driverId: instance.driverId,
     env: environment
   });
+  if (instance.driverId === "antigravity") {
+    return {
+      executablePath: instance.executablePath,
+      env,
+      localConfigIdentityHash: localAiClientInstanceConfigIdentity(instance)
+    };
+  }
   if (instance.driverId === "codex") {
     const profile = resolveCodexHome(env);
     const configHome = existsSync(profile) ? realpathSync(profile) : profile;
@@ -183,7 +193,8 @@ const publishDiscovery = async (
   await apiClient.upsertAiClientInstance(instance.instanceId, {
     driver_id: instance.driverId,
     display_name: instance.displayName,
-    config_identity_hash: identityHash
+    config_identity_hash: identityHash,
+    ...(instance.driverId === "antigravity" ? { enabled: true } : {})
   });
   await apiClient.recordAiClientCapabilitySnapshot(instance.instanceId, {
     installation_identity_hash: identityHash,
@@ -241,7 +252,7 @@ export const publishAiClientCapabilities = async (
   apiClient: MemoryApiClient,
   environment: NodeJS.ProcessEnv = process.env,
   options: {
-    driverId?: "codex" | "claude" | "pi";
+    driverId?: SupportedMemoryModelDriverId;
     now?: () => Date;
     snapshotTtlMs?: number;
     isActive?: () => boolean;
@@ -304,6 +315,45 @@ export const publishAiClientCapabilities = async (
   const instances = instancesFor(environment).filter(
     (instance) => !options.driverId || instance.driverId === options.driverId
   );
+  if (
+    (!options.driverId || options.driverId === "antigravity") &&
+    !instances.some(({ instanceId }) => instanceId === "antigravity.default")
+  ) {
+    const { koedHome } = resolveKoedServerPaths(environment);
+    const disconnected = () =>
+      readAiClientConnections(koedHome)?.clients.antigravity?.connected ===
+      false;
+    if (disconnected() && (!options.isActive || options.isActive())) {
+      try {
+        const { instances: saved } = await apiClient.listAiClientInstances();
+        const previous = saved.find(
+          ({ instanceId, driverId, enabled }) =>
+            instanceId === "antigravity.default" &&
+            driverId === "antigravity" &&
+            enabled
+        );
+        if (
+          previous &&
+          disconnected() &&
+          (!options.isActive || options.isActive())
+        ) {
+          await apiClient.upsertAiClientInstance(previous.instanceId, {
+            driver_id: previous.driverId,
+            display_name: "Antigravity CLI",
+            config_identity_hash: previous.configIdentityHash,
+            enabled: false
+          });
+        }
+      } catch {
+        results.push({
+          instanceId: "antigravity.default",
+          driverId: "antigravity",
+          published: false,
+          error: "Could not refresh disconnected Antigravity capabilities."
+        });
+      }
+    }
+  }
   // Limit concurrent CLI discovery while keeping independent clients off each other's critical path.
   for (let offset = 0; offset < instances.length; offset += 3) {
     if (options.isActive && !options.isActive()) break;
@@ -325,9 +375,9 @@ export const startAiClientCapabilityPublisher = (
   );
   let stopped = false;
   let refreshing: Promise<AiClientCapabilityPublication[]> | undefined;
-  let refreshingDriver: "codex" | "claude" | "pi" | undefined;
+  let refreshingDriver: SupportedMemoryModelDriverId | undefined;
   const refresh = (
-    driverId?: "codex" | "claude" | "pi"
+    driverId?: SupportedMemoryModelDriverId
   ): Promise<AiClientCapabilityPublication[]> => {
     if (stopped) return Promise.resolve([]);
     // A manual, targeted refresh must observe the configuration just written,

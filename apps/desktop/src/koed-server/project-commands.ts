@@ -203,9 +203,8 @@ export const createProjectCommands = (deps: ProjectCommandsDeps) => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input)
     });
-    return {
-      projectId: personalNamedProjectSchema.parse(payload.project).projectId
-    };
+    const project = personalNamedProjectSchema.parse(payload.project);
+    return { projectId: project.projectId, project };
   };
   const manageMembershipSync = async (raw: unknown) => {
     const input = personalMembershipSyncCommandSchema.parse(raw);

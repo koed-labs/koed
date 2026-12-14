@@ -104,6 +104,7 @@ import {
   type ConversationSourceSignerFactory
 } from "../memory/index.js";
 import {
+  createDeviceBoundSourceSigner,
   createEnvelopeEncryptionProviderFromEnvironment,
   createNotificationDrainController,
   crossIdentitySyncDeterministicUuid,
@@ -2005,6 +2006,13 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   registerSharedMemoryRoutes(app, {
     requireSharedMemoryRepository: requireRepository,
     requireTeamConversationSourceRepository: requireRepository,
+    signAntigravityClosure: (identity) =>
+      (
+        options.conversationSourceSignerFactory ?? createDeviceBoundSourceSigner
+      )({
+        ...identity,
+        koedHome: config.koedHome
+      }),
     requireCollaborationRepository,
     requireHighRiskRepository: requireRepository,
     authenticateSession: authHelpers.authenticateSession,

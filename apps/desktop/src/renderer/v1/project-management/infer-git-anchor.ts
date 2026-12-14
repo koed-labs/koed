@@ -1,7 +1,5 @@
-import type { PersonalFolderHint } from "@koed-labs/shared";
+import type { PersonalFolderHint, PersonalGitContext } from "@koed-labs/shared";
 import type { PersonalDesktopApi } from "@koed-labs/shared/personal-desktop";
-import type { DesktopProject } from "../../../project-memory-ui.js";
-import { repositoryTargetFor } from "./repository-project.js";
 
 /** Required checks. An assumed-local import leaves recording origin unavailable. */
 export const INFERRED_GIT_ANCHOR_CHECKS = [
@@ -50,7 +48,7 @@ export function inferredGitAnchorKey(
  * are skipped, never retried in a loop: the next refresh asks again. */
 export async function recordInferredGitAnchors(
   api: PersonalDesktopApi,
-  projects: readonly DesktopProject[],
+  targets: ReadonlyMap<string, PersonalGitContext>,
   hints: ReadonlyMap<string, readonly PersonalFolderHint[]>,
   scopeKey?: string,
   check: () => void = () => {}
@@ -79,8 +77,8 @@ export async function recordInferredGitAnchors(
       inferenceIntent === "assumed-local-import"
         ? { expectedScopeKey: scopeKey }
         : {};
-    const target = repositoryTargetFor(projects, key);
-    if (!target) continue;
+    const repository = targets.get(key);
+    if (!repository) continue;
     try {
       check();
       const { context } = await api.manageSourceContext({
@@ -88,18 +86,25 @@ export async function recordInferredGitAnchors(
         sessionId,
         ...scope
       });
+      if (context.git.original.state !== "unresolved") continue;
+      const { reason } = context.git.original;
+      // An unbound import can have a missing original before its source context
+      // is published. Preview and Apply recheck its scoped import evidence.
+      const missingImportOriginal =
+        inferenceIntent === "assumed-local-import" &&
+        reason === "missing" &&
+        !context.sync;
       const signedMissingHistory =
         inferenceIntent === "assumed-local-import" &&
+        reason === "unreliable" &&
         context.sync?.availability === "available" &&
         context.sync.git.state === "available" &&
         context.sync.git.frontier.length === 1 &&
         context.sync.folder.state !== "conflict";
       if (
-        context.git.original.state !== "unresolved" ||
-        (context.git.original.reason !== "historical_unresolved" &&
-          !(
-            context.git.original.reason === "unreliable" && signedMissingHistory
-          )) ||
+        (reason !== "historical_unresolved" &&
+          !missingImportOriginal &&
+          !signedMissingHistory) ||
         context.git.correction.state !== "original" ||
         context.git.revision !== version
       )
@@ -112,7 +117,7 @@ export async function recordInferredGitAnchors(
         correction: {
           axis: "git",
           action: "set",
-          repository: target.repository,
+          repository,
           expectedVersion: version,
           inferenceIntent
         }

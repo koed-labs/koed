@@ -13,6 +13,7 @@ import {
   personalDesktopAskListInputSchema,
   personalDesktopAskSubmitInputSchema,
   personalDesktopAskThreadInputSchema,
+  personalDesktopConversationRecallInputSchema,
   personalDesktopConversationRecentListInputSchema,
   personalDesktopEventPageInputSchema,
   personalDesktopNoteCreateInputSchema,
@@ -61,7 +62,8 @@ const requireSuccess = <Result extends PersonalDesktopResult>(
   if (!result.ok)
     throw Object.assign(new Error(result.error.message), {
       code: result.error.code,
-      retryable: result.error.retryable
+      retryable: result.error.retryable,
+      retryAfterMs: result.error.retryAfterMs
     });
   return result as Extract<Result, { ok: true }>;
 };
@@ -97,6 +99,23 @@ export const createPersonalMemoryPreloadApi = (
       );
       if (result.operation !== "personal.recall.detail")
         throw new Error("Invalid Recall detail result.");
+      return result.data;
+    },
+    liveRecall: async (expectedScopeKey: string, taskId?: string) => {
+      const response = await invokePersonalMemory(invoke, {
+        contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+        operation: "personal.recall.live",
+        input: {
+          expectedScopeKey,
+          ...(taskId === undefined ? {} : { taskId })
+        }
+      });
+      // Carry Retry-After as data across the context bridge.
+      if (!response.ok && response.error.retryAfterMs !== undefined)
+        return { retryAfterMs: response.error.retryAfterMs };
+      const result = requireSuccess(response);
+      if (result.operation !== "personal.recall.live")
+        throw new Error("Invalid live recall result.");
       return result.data;
     },
     listRecallActivity: async (
@@ -251,6 +270,22 @@ export const createPersonalMemoryPreloadApi = (
       }
       return result.data;
     },
+    loadConversationRecall: async (
+      value: Parameters<
+        NonNullable<PersonalDesktopApi["loadConversationRecall"]>
+      >[0]
+    ) => {
+      const result = requireSuccess(
+        await invokePersonalMemory(invoke, {
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.conversations.recall",
+          input: personalDesktopConversationRecallInputSchema.parse(value)
+        })
+      );
+      if (result.operation !== "personal.conversations.recall")
+        throw new Error("Invalid Conversation Recall result.");
+      return result.data;
+    },
     listAskThreads: async (
       value: Parameters<NonNullable<PersonalDesktopApi["listAskThreads"]>>[0]
     ) => {
@@ -394,12 +429,16 @@ export const createPersonalMemoryPreloadApi = (
         throw new Error("Invalid Project creation result.");
       return result.data;
     },
-    listNamedProjects: async () => {
+    listNamedProjects: async (
+      options?: Parameters<
+        NonNullable<PersonalDesktopApi["listNamedProjects"]>
+      >[0]
+    ) => {
       const result = requireSuccess(
         await invokePersonalMemory(invoke, {
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
           operation: "personal.projects.named.list",
-          input: {}
+          input: options ?? {}
         })
       );
       if (result.operation !== "personal.projects.named.list")

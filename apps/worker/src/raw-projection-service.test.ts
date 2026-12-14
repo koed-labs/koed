@@ -1,4 +1,7 @@
-import type { MemorySourceRepository } from "@koed-labs/db";
+import type {
+  ConversationProjectionResult,
+  MemorySourceRepository
+} from "@koed-labs/db";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createRawProjectionService } from "./raw-projection-service.js";
@@ -29,7 +32,9 @@ type MemoryEventScope = Awaited<
   ReturnType<MemorySourceRepository["projectPendingConversationItems"]>
 >["memoryEventScopes"][number];
 
-const projectionResult = (memoryEventScopes: MemoryEventScope[]) => ({
+const projectionResult = (
+  memoryEventScopes: MemoryEventScope[]
+): ConversationProjectionResult => ({
   rawItemsScanned: memoryEventScopes.length,
   rawItemsProjected: memoryEventScopes.length,
   rawItemsWaitingForAgentSeal: 0,
@@ -81,19 +86,56 @@ const withProjectionDefaults = (repository: Record<string, unknown>) =>
     getConversationProjectionBacklog: vi.fn().mockResolvedValue(emptyBacklog),
     getNextSemanticMemoryRebuildDueAt: vi.fn().mockResolvedValue(null),
     listPendingLcmDispatchScopes: vi.fn().mockResolvedValue([]),
-    listHistoricalImportSourcesNeedingLcmFinalization: vi
-      .fn()
-      .mockResolvedValue([]),
-    reconcileHistoricalImportCompletion: vi.fn().mockResolvedValue({
+    reconcileHistoricalImportProgress: vi.fn().mockResolvedValue({
       sourcesCompleted: 0,
-      runsCompleted: 0
+      runsCompleted: 0,
+      finalizations: [],
+      nextRecoverySourceId: null
     }),
     listSourcesNeedingEmbeddings: vi.fn().mockResolvedValue([]),
     ...repository
   }) as unknown as MemorySourceRepository;
 
 describe("raw projection service", () => {
-  it("runs on startup and database notifications without interval polling", async () => {
+  it("attributes pass timings and records the last attempted stage on failure", async () => {
+    const repository = withProjectionDefaults({
+      listConversationProjectionActors: vi.fn().mockResolvedValue([]),
+      listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([])
+    });
+    const options = { ...serviceOptions(repository), logPassTimings: true };
+    options.getHistoricalAdmissionHealth.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new Error("synthetic admission error");
+    });
+    const service = createRawProjectionService(options);
+    await expect(service.run()).rejects.toThrow("synthetic admission error");
+    expect(options.logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timing: expect.objectContaining({
+          outcome: "failed",
+          stages: expect.objectContaining({
+            admissionHealth: expect.any(Number)
+          })
+        })
+      }),
+      "raw Projection pass timing"
+    );
+    const [logged] = options.logger.info.mock.calls.at(-1)!;
+    expect(logged.timing.stages.admissionHealth).toBeGreaterThanOrEqual(10);
+    expect(logged.timing.stages).not.toHaveProperty("historicalProjection");
+    await service.run();
+    expect(options.logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timing: expect.objectContaining({
+          outcome: "completed",
+          idleMs: expect.any(Number)
+        })
+      }),
+      "raw Projection pass timing"
+    );
+  });
+
+  it("runs on startup and responds to database notifications", async () => {
     const repository = withProjectionDefaults({
       listConversationProjectionActors: vi.fn().mockResolvedValue([]),
       listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([])
@@ -123,6 +165,107 @@ describe("raw projection service", () => {
     await service.stop();
     expect(client.query).toHaveBeenCalledWith("unlisten koed_projection_work");
     expect(client.release).toHaveBeenCalledOnce();
+  });
+
+  it("reconnects after a failed LISTEN and reconciles the notified session", async () => {
+    vi.useFakeTimers();
+    const repository = withProjectionDefaults({
+      listConversationProjectionActors: vi.fn().mockResolvedValue([]),
+      listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([])
+    });
+    const failed = Object.assign(new EventEmitter(), {
+      query: vi.fn().mockRejectedValue(new Error("LISTEN failed")),
+      release: vi.fn()
+    });
+    const connected = Object.assign(new EventEmitter(), {
+      query: vi.fn().mockResolvedValue({}),
+      release: vi.fn()
+    });
+    const options = serviceOptions(repository);
+    options.wakePool = {
+      connect: vi
+        .fn()
+        .mockResolvedValueOnce(failed)
+        .mockResolvedValue(connected)
+    };
+    const service = createRawProjectionService(options);
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failed.release).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(connected.query).toHaveBeenCalledWith(
+        "listen koed_projection_work"
+      );
+      const sessionId = "00000000-0000-4000-8000-000000000001";
+      connected.emit("notification", {
+        channel: "koed_projection_work",
+        payload: `history-session:${sessionId}`
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        repository.reconcileHistoricalImportProgress
+      ).toHaveBeenLastCalledWith({
+        sessionIds: [sessionId],
+        recoveryAfterSourceId: undefined
+      });
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("pages through missed Historical Import updates without scanning idle downstream queues", async () => {
+    vi.useFakeTimers();
+    const progress = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sourcesCompleted: 0,
+        runsCompleted: 0,
+        finalizations: [],
+        nextRecoverySourceId: "source-16"
+      })
+      .mockResolvedValue({
+        sourcesCompleted: 0,
+        runsCompleted: 0,
+        finalizations: [],
+        nextRecoverySourceId: null
+      });
+    const recoveryScan = vi.fn().mockResolvedValue([]);
+    const repository = withProjectionDefaults({
+      reconcileHistoricalImportProgress: progress,
+      listConversationProjectionActors: vi.fn().mockResolvedValue([]),
+      listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([]),
+      listSourcesNeedingEmbeddings: recoveryScan
+    });
+    const service = createRawProjectionService(serviceOptions(repository));
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(progress).toHaveBeenCalledWith({
+        sessionIds: [],
+        recoveryAfterSourceId: null
+      });
+      expect(recoveryScan).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(progress).toHaveBeenLastCalledWith({
+        sessionIds: [],
+        recoveryAfterSourceId: "source-16"
+      });
+      expect(recoveryScan).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(progress).toHaveBeenLastCalledWith({
+        sessionIds: [],
+        recoveryAfterSourceId: null
+      });
+      expect(recoveryScan).toHaveBeenCalledOnce();
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
   });
 
   it("enqueues independent jobs according to projection flags", async () => {
@@ -277,15 +420,18 @@ describe("raw projection service", () => {
     const repository = withProjectionDefaults({
       listConversationProjectionActors: vi.fn().mockResolvedValue([]),
       listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([]),
-      listHistoricalImportSourcesNeedingLcmFinalization: vi
-        .fn()
-        .mockResolvedValue([
+      reconcileHistoricalImportProgress: vi.fn().mockResolvedValue({
+        sourcesCompleted: 0,
+        runsCompleted: 0,
+        nextRecoverySourceId: null,
+        finalizations: [
           {
             sourceId: "source-1",
             ownerUserId: "user-1",
             sessionId: "session-uuid-1"
           }
-        ])
+        ]
+      })
     });
     const options = serviceOptions(repository);
     const service = createRawProjectionService(options);
@@ -383,9 +529,11 @@ const createHistoricalRepository = () => ({
   ),
   listSemanticMemoryRebuildActors: vi.fn().mockResolvedValue([]),
   listPendingLcmDispatchScopes: vi.fn().mockResolvedValue([]),
-  reconcileHistoricalImportCompletion: vi.fn().mockResolvedValue({
+  reconcileHistoricalImportProgress: vi.fn().mockResolvedValue({
     sourcesCompleted: 0,
-    runsCompleted: 0
+    runsCompleted: 0,
+    finalizations: [],
+    nextRecoverySourceId: null
   }),
   listSourcesNeedingEmbeddings: vi.fn().mockResolvedValue([]),
   processDueSemanticMemoryRebuilds: vi.fn(),
@@ -411,6 +559,94 @@ const createHistoricalService = (
 };
 
 describe("raw Projection historical priority", () => {
+  it("wakes a quiet Worker at the first pending agent seal deadline", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = createHistoricalService();
+    repository.listConversationProjectionActors.mockImplementation(
+      async ({ workClass }) =>
+        workClass === "historical_import_backfill"
+          ? [{ userId: "historical-user" }]
+          : []
+    );
+    repository.projectPendingConversationItems
+      .mockResolvedValueOnce({
+        ...projectionResult([]),
+        rawItemsScanned: 1,
+        rawItemsWaitingForAgentSeal: 1,
+        nextAgentSealAtMs: Date.now() + 10_000
+      })
+      .mockResolvedValueOnce(
+        historicalProjectionResult("historical_import_backfill")
+      )
+      .mockResolvedValue(projectionResult([]));
+
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(repository.projectPendingConversationItems).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledWith({ userId: "historical-user" }, [
+        expect.objectContaining({
+          eventId: "historical_import_backfill-event"
+        })
+      ]);
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("continues historical Projection after a turn first starts waiting for its seal", async () => {
+    const { service, repository, options } = createHistoricalService();
+    repository.listConversationProjectionActors.mockImplementation(
+      async ({ workClass }) =>
+        workClass === "historical_import_backfill"
+          ? [{ userId: "historical-user" }]
+          : []
+    );
+    const waiting = {
+      ...projectionResult([]),
+      rawItemsScanned: 1,
+      rawItemsWaitingForAgentSeal: 1
+    };
+    repository.projectPendingConversationItems
+      .mockResolvedValueOnce({
+        ...waiting,
+        rawItemsNewlyWaitingForAgentSeal: 1
+      })
+      .mockResolvedValueOnce(
+        historicalProjectionResult("historical_import_backfill")
+      )
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValue(projectionResult([]));
+
+    try {
+      service.start();
+      await vi.waitFor(() => {
+        expect(
+          options.enqueueProjectedMemoryEventProcessing
+        ).toHaveBeenCalledWith({ userId: "historical-user" }, [
+          expect.objectContaining({
+            eventId: "historical_import_backfill-event"
+          })
+        ]);
+        expect(
+          repository.projectPendingConversationItems
+        ).toHaveBeenCalledTimes(3);
+      });
+      // Let work queued by the third pass run before checking for an extra pass.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(repository.projectPendingConversationItems).toHaveBeenCalledTimes(
+        3
+      );
+    } finally {
+      await service.stop();
+    }
+  });
+
   it("runs newly available live Projection before queued historical work", async () => {
     const { service, repository, options } = createHistoricalService();
 
@@ -457,7 +693,8 @@ describe("raw Projection historical priority", () => {
       expect.objectContaining({
         limit: 100,
         maxBytes: 1_000_000,
-        maxRuntimeMs: 15_000
+        maxRuntimeMs: 15_000,
+        includeProgressedSessionIds: true
       }),
       expect.objectContaining({
         limit: 100,

@@ -1,27 +1,117 @@
+import { antigravitySourceAdapters } from "@koed-labs/shared";
+
+const antigravityArtifacts = antigravitySourceAdapters
+  .map(
+    ({ sourceKind, artifactFormat, sourceAdapterVersion }) =>
+      `(a.source_kind = '${sourceKind}' and a.artifact_format = '${artifactFormat}'
+        and a.source_adapter_version = '${sourceAdapterVersion}')`
+  )
+  .join(" or ");
+
 // These SQL fragments share the eligibility rule between advisory evidence and
 // the restricted correction's write predicate. Both use the owned session (s).
 export const personalGitInferenceEvidenceJoins = `
   left join lateral (
-    select case when min(a.source_created_at) = max(a.source_created_at)
-                then min(a.source_created_at) end as first_at,
+    select case when min(evidence.started_at) = max(evidence.started_at)
+                then min(evidence.started_at) end as first_at,
            coalesce(bool_or(h.id is not null), false) as imported,
            array_agg(jsonb_build_object(
              'artifactId', a.id, 'importSourceId', h.id,
              'deploymentId', a.origin_deployment_id, 'deviceId', a.origin_device_id,
-             'startedAt', to_char(a.source_created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-           )) filter (where h.id is not null and a.replica_role = 'origin_local') as local_imports
+             'startedAt', to_char(evidence.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+           )) filter (where h.id is not null and a.replica_role = 'origin_local'
+                       and evidence.started_at is not null) as local_imports
     from conversation_source_artifacts a
     left join historical_import_sources h on h.artifact_id = a.id
-      and h.owner_user_id = a.owner_user_id and h.ai_client = 'codex'
+      and h.owner_user_id = a.owner_user_id
+      and h.ai_client = case a.source_kind when 'claude-code' then 'claude' else a.source_kind end
       and a.live_start_offset > 0 and h.raw_ingested_record_count > 0
+    left join conversation_source_consumer_cursors history_cursor on history_cursor.artifact_id = a.id
+      and history_cursor.consumer_kind = 'canonical_historical'
+    left join lateral (
+      -- Test the first raw user record. A later match cannot prove the start.
+      select case when
+        i.id is not null
+        and i.personal_deleted_at is null
+        and o.ingestion_status = 'persisted'
+        and o.source_event_type = 'user_message'
+        and o.raw_json #>> '{sourceRecord,message,role}' = 'user'
+        and o.raw_json #>> '{sourceRecord,sessionId}' = a.external_session_id
+        and o.raw_json #> '{sourceRecord,parentUuid}' = 'null'::jsonb
+        and o.raw_json #> '{sourceRecord,isSidechain}' = 'false'::jsonb
+        and jsonb_typeof(o.raw_json #> '{sourceRecord,agentId}') is distinct from 'string'
+        and jsonb_typeof(o.raw_json #> '{sourceRecord,parentAgentId}') is distinct from 'string'
+        and coalesce(o.raw_json #>> '{sourceRecord,origin,kind}', 'human') = 'human'
+        and o.raw_json #>> '{sourceRecord,cwd}' = s.cwd
+        and (case
+          when raw.timestamp ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+            and pg_input_is_valid(raw.timestamp, 'timestamp with time zone')
+          then raw.timestamp::timestamptz
+        end) = o.event_time
+        then o.event_time end as started_at
+      from conversation_item_observations o
+      left join conversation_items i on i.id = o.conversation_item_id
+        and i.owner_user_id = o.owner_user_id and i.session_id = o.session_id
+        and i.visibility = o.visibility
+      cross join lateral (select o.raw_json #>> '{sourceRecord,timestamp}' as timestamp) raw
+      where a.source_kind = 'claude-code' and h.id is not null
+        and o.owner_user_id = s.owner_user_id and o.session_id = s.id
+        and o.visibility = 'personal'
+        and o.source_kind = 'claude-code' and o.source_transport = 'historical_import'
+        and o.source_adapter_version = 'claude-code-transcript-v1'
+        and o.source_line_number >= 0 and o.source_line_number < history_cursor.source_line
+        and o.metadata->>'historicalImportSourceId' = h.id::text
+        and o.metadata->>'conversationSourceArtifactId' = a.id::text
+        and o.raw_json #>> '{sourceRecord,type}' = 'user'
+      order by o.source_line_number, o.source_sequence nulls last, o.id
+      limit 1
+    ) claude on true
+    left join lateral (
+      -- The Antigravity decoder takes event_time from the native user record.
+      -- ACP supplies the working directory separately, at source registration.
+      select case when i.id is not null and i.personal_deleted_at is null
+        and o.ingestion_status = 'persisted'
+        and o.source_event_type = 'user_message'
+        then o.event_time end as started_at
+      from conversation_item_observations o
+      left join conversation_items i on i.id = o.conversation_item_id
+        and i.owner_user_id = o.owner_user_id and i.session_id = o.session_id
+        and i.visibility = o.visibility
+      where a.source_kind in ('antigravity', 'antigravity-app') and h.id is not null
+        and s.cwd <> '' and a.antigravity_capture_scope->>'cwd' = s.cwd
+        and o.owner_user_id = s.owner_user_id and o.session_id = s.id
+        and o.visibility = 'personal' and o.source_kind = a.source_kind
+        and o.source_transport = 'historical_import'
+        and o.source_adapter_version = a.source_adapter_version
+        and o.external_session_id = a.external_session_id
+        and o.source_line_number >= 0 and o.source_line_number < history_cursor.source_line
+        and o.source_line_number < a.live_start_line
+        and o.metadata->>'historicalImportSourceId' = h.id::text
+        and o.metadata->>'conversationSourceArtifactId' = a.id::text
+        and o.metadata->>'sourceFingerprint' = a.source_fingerprint
+        and o.source_record_type = 'user_message'
+      order by o.source_line_number, o.source_sequence nulls last, o.id
+      limit 1
+    ) antigravity on true
+    cross join lateral (
+      select case a.source_kind when 'codex' then a.source_created_at
+                                when 'claude-code' then claude.started_at
+                                else antigravity.started_at end as started_at
+    ) evidence
     where a.session_id = s.id and a.owner_user_id = s.owner_user_id
       and a.external_session_id = s.external_session_id
-      and a.source_kind = 'codex' and a.artifact_format = 'codex_rollout_jsonl'
-      and a.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2')
+      and ((a.source_kind = 'codex' and a.artifact_format = 'codex_rollout_jsonl'
+        and a.source_adapter_version in ('codex-transcript-v1', 'codex-transcript-v2'))
+        or (a.source_kind = 'claude-code' and a.artifact_format = 'claude_session_jsonl'
+          and a.source_adapter_version = 'claude-code-transcript-v1')
+        or ${antigravityArtifacts})
       and a.artifact_format_version = 1
-      and a.source_component_id = 'main' and a.source_component_role = 'primary'
+      and ((a.source_component_id = 'main' and a.source_component_role = 'primary')
+        or (a.source_kind in ('antigravity', 'antigravity-app')
+          and a.source_component_id = 'history' and a.source_component_role = 'auxiliary'
+          and a.parent_source_component_id = 'main'))
       and a.journal_start_offset = 0 and a.journal_start_line = 0
-      and a.prior_generation_closure is null and isfinite(a.source_created_at)
+      and a.prior_generation_closure is null and isfinite(evidence.started_at)
       and a.lifecycle in ('active', 'finalizing', 'finalized')
   ) native on true
   cross join lateral (
@@ -35,9 +125,9 @@ export const personalGitInferenceEvidenceJoins = `
     ) as known_copy
   ) provenance`;
 
-// Codex's initial rollout artifact uses the native session header timestamp.
-// Rewrite generations and other clients can populate creation time with a
-// fallback. Registration, even origin_local, only proves the importing device.
+// Codex uses its initial rollout header. Claude and Antigravity use their first
+// user record from the committed historical prefix. File time can be a fallback.
+// Registration, even origin_local, only proves the importing device.
 // The imported prefix identifies historical ingestion, not where it was recorded.
 export const personalGitHistoricalImportProvenance = `native.imported and native.first_at is not null and not provenance.known_copy`;
 
@@ -60,7 +150,7 @@ const legacyBoundImport = `(
   and b.originating_device_id = (${personalGitInferenceLocalImport})->>'deviceId'
 )`;
 
-// Preserve actual source pins; the Codex watcher's missing-history sentinel is not one.
+// Preserve actual source pins. The missing-history sentinel allows inference.
 const inferenceEligible = (allowLegacyBoundImport: boolean) => `(
   ${personalGitHistoricalImportProvenance}
   and (s.repository_automatic_identity is null or ${personalGitMissingHistoryMarker})

@@ -12,6 +12,10 @@ import type {
   TeamConversationSourceGrantRecord,
   UserRecord
 } from "@koed-labs/db";
+import {
+  antigravitySanitizedTeamSourceFormat,
+  antigravityTurnCompletionEvent
+} from "@koed-labs/shared";
 import Fastify, { type FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -29,10 +33,13 @@ const buildFixture = async (options?: {
   completeArtifact?: boolean;
   streaming?: boolean;
   successfulFork?: boolean;
+  antigravityFork?: boolean;
   forkRecords?: string[];
   listenerConnectGate?: Promise<void>;
   authorizationRecheckMs?: number;
   mismatchedSanitizedArtifact?: boolean;
+  pendingSuccessor?: boolean;
+  activeSuccessor?: boolean;
 }) => {
   const ids = {
     owner: randomUUID(),
@@ -90,14 +97,14 @@ const buildFixture = async (options?: {
     parentSourceComponentId: null,
     contentFraming: "jsonl",
     replicaRole: "origin_local",
-    sourceKind: "codex",
-    sourceRuntime: "codex",
+    sourceKind: options?.antigravityFork ? "antigravity" : "codex",
+    sourceRuntime: options?.antigravityFork ? "antigravity-cli" : "codex",
     externalSessionId: "redacted-external-session",
     sourceFingerprint: "a".repeat(64),
     artifactFormat: "jsonl",
     artifactFormatVersion: 1,
     sourceAdapterVersion: "codex-transcript-v1",
-    lifecycle: "active",
+    lifecycle: "finalized",
     journalStartOffset: options?.completeArtifact === false ? 128 : 0,
     journalStartLine: options?.completeArtifact === false ? 2 : 0,
     liveStartOffset: 0,
@@ -128,6 +135,16 @@ const buildFixture = async (options?: {
     updatedAt: iso,
     finalizedAt: null
   };
+  const successor = options?.pendingSuccessor
+    ? {
+        ...artifact,
+        id: randomUUID(),
+        sourceGenerationId: randomUUID(),
+        lifecycle: options.activeSuccessor
+          ? ("active" as const)
+          : ("finalized" as const)
+      }
+    : null;
   const koedHome = mkdtempSync(join(tmpdir(), "koed-team-source-route-"));
   const forkRecords = options?.forkRecords ?? [
     JSON.stringify({
@@ -182,7 +199,9 @@ const buildFixture = async (options?: {
     artifactBindingHash: "6".repeat(64),
     chunkCount: 1,
     sanitizedByteCount: forkBytes.byteLength,
-    format: "codex_sanitized_ndjson",
+    format: options?.antigravityFork
+      ? antigravitySanitizedTeamSourceFormat
+      : "codex_sanitized_ndjson",
     formatVersion: 1,
     status: "ready",
     failureCode: null,
@@ -221,9 +240,18 @@ const buildFixture = async (options?: {
   let accessReads = 0;
   let manifestReads = 0;
   const repository = {
-    async getTeamConversationSourceAccess() {
+    async getTeamConversationSourceAccess(
+      _actor: unknown,
+      input: { sourceArtifactId?: string }
+    ) {
       accessReads += 1;
-      return authorized && consentActive ? { grant, artifact } : null;
+      if (!authorized || !consentActive) return null;
+      const selected = input.sourceArtifactId
+        ? [artifact, successor].find(
+            (entry) => entry?.id === input.sourceArtifactId
+          )
+        : (successor ?? artifact);
+      return selected ? { grant, artifact: selected } : null;
     },
     async getTeamConversationSourceManifest(
       _actor: unknown,
@@ -473,6 +501,15 @@ const buildFixture = async (options?: {
     rotatePrivacyGeneration() {
       sanitizedArtifact.classifierHash = "b".repeat(64);
     },
+    publishSuccessor() {
+      if (!successor) throw new Error("No pending successor");
+      sanitizedArtifact.id = randomUUID();
+      sanitizedArtifact.sourceArtifactId = successor.id;
+      for (const chunk of sanitizedChunks) {
+        chunk.record.id = randomUUID();
+        chunk.record.artifactId = sanitizedArtifact.id;
+      }
+    },
     revoke() {
       authorized = false;
     },
@@ -519,53 +556,62 @@ describe("Team Conversation source routes", () => {
     fixture.cleanup();
   });
 
-  it("replays, pushes, and revokes a durable source stream without polling", async () => {
-    const fixture = await buildFixture({ streaming: true });
-    const baseUrl = await fixture.app.listen({ host: "127.0.0.1", port: 0 });
-    const controller = new AbortController();
-    const response = await fetch(
-      `${baseUrl}/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript/stream`,
-      { signal: controller.signal }
-    );
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let received = "";
-    const readUntil = async (needle: string) => {
-      const deadline = Date.now() + 2_000;
-      while (!received.includes(needle)) {
-        if (Date.now() > deadline) {
-          throw new Error(
-            `Timed out waiting for source stream event: ${needle}`
-          );
+  it.each([false, true])(
+    "pushes publications and revokes source streams without polling (pending successor: %s)",
+    async (pendingSuccessor) => {
+      const fixture = await buildFixture({ streaming: true, pendingSuccessor });
+      const baseUrl = await fixture.app.listen({ host: "127.0.0.1", port: 0 });
+      const controller = new AbortController();
+      const response = await fetch(
+        `${baseUrl}/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript/stream`,
+        { signal: controller.signal }
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let received = "";
+      const readUntil = async (needle: string) => {
+        const deadline = Date.now() + 2_000;
+        while (!received.includes(needle)) {
+          if (Date.now() > deadline) {
+            throw new Error(
+              `Timed out waiting for source stream event: ${needle}`
+            );
+          }
+          const read = await reader.read();
+          if (read.done) break;
+          received += decoder.decode(read.value, { stream: true });
         }
-        const read = await reader.read();
-        if (read.done) break;
-        received += decoder.decode(read.value, { stream: true });
+        expect(received).toContain(needle);
+      };
+
+      await readUntil('"segmentIndex":0');
+      if (pendingSuccessor) {
+        fixture.publishSuccessor();
+        fixture.notify();
+        await readUntil("event: generation_changed");
+      } else {
+        fixture.appendSegment();
+        fixture.notify();
+        await readUntil('"segmentIndex":1');
       }
-      expect(received).toContain(needle);
-    };
+      fixture.revoke();
+      fixture.notifyTeam();
+      await readUntil('"reason":"access_revoked"');
+      expect(received).toContain("event: ready");
+      expect(received).toContain("event: segment_available");
+      expect(received).toContain("event: closed");
+      expect(fixture.auditActions).toEqual([
+        "team_conversation_source.stream_opened",
+        "team_conversation_source.stream_authorization_lost"
+      ]);
 
-    await readUntil('"segmentIndex":0');
-    fixture.appendSegment();
-    fixture.notify();
-    await readUntil('"segmentIndex":1');
-    fixture.revoke();
-    fixture.notifyTeam();
-    await readUntil('"reason":"access_revoked"');
-    expect(received).toContain("event: ready");
-    expect(received).toContain("event: segment_available");
-    expect(received).toContain("event: closed");
-    expect(fixture.auditActions).toEqual([
-      "team_conversation_source.stream_opened",
-      "team_conversation_source.stream_authorization_lost"
-    ]);
-
-    controller.abort();
-    await fixture.service.close();
-    await fixture.app.close();
-    fixture.cleanup();
-  });
+      controller.abort();
+      await fixture.service.close();
+      await fixture.app.close();
+      fixture.cleanup();
+    }
+  );
 
   it.each(["session", "device_credential"] as const)(
     "closes an idle source stream when its %s is revoked",
@@ -982,6 +1028,56 @@ describe("Team Conversation source routes", () => {
     fixture.cleanup();
   });
 
+  it.each([
+    {
+      ending: { type: antigravityTurnCompletionEvent, role: "system" },
+      status: 200
+    },
+    {
+      ending: { type: "message", actor: "assistant", text: "Done." },
+      status: 409
+    },
+    {
+      ending: { type: "event_msg", payload: { type: "task_complete" } },
+      status: 409
+    },
+    {
+      ending: {
+        type: antigravityTurnCompletionEvent,
+        role: "system",
+        note: "arbitrary"
+      },
+      status: 409
+    }
+  ])(
+    "forks only an Antigravity derivative ending in the verified structural marker ($status)",
+    async ({ ending, status }) => {
+      const fixture = await buildFixture({
+        successfulFork: true,
+        antigravityFork: true,
+        forkRecords: [
+          JSON.stringify({ type: "message", actor: "user", text: "Question." }),
+          JSON.stringify(ending)
+        ]
+      });
+      try {
+        const response = await fixture.app.inject({
+          method: "POST",
+          url: `/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript/fork-snapshot`,
+          payload: { expectedSourceGenerationId: fixture.ids.generation }
+        });
+        expect(response.statusCode, response.body).toBe(status);
+        if (status === 200)
+          expect(response.rawPayload).toEqual(fixture.forkBytes);
+        else expect(fixture.auditActions).toEqual([]);
+      } finally {
+        await fixture.service.close();
+        await fixture.app.close();
+        fixture.cleanup();
+      }
+    }
+  );
+
   it("rejects a fork manifest from a different source artifact", async () => {
     const fixture = await buildFixture({
       successfulFork: true,
@@ -998,6 +1094,64 @@ describe("Team Conversation source routes", () => {
     await fixture.service.close();
     await fixture.app.close();
     fixture.cleanup();
+  });
+
+  it("keeps the authorized completed publication during successor classification", async () => {
+    const fixture = await buildFixture({
+      successfulFork: true,
+      pendingSuccessor: true,
+      activeSuccessor: true
+    });
+    const url = `/v1/shared-memory/share-grants/${fixture.ids.shareGrant}/transcript`;
+    try {
+      const pending = await fixture.app.inject({
+        method: "GET",
+        url: `${url}/manifest`
+      });
+      expect(pending.statusCode, pending.body).toBe(200);
+      const { id: expectedSanitizedArtifactId } = pending.json().artifact;
+      expect(expectedSanitizedArtifactId).toBe(fixture.ids.sanitizedArtifact);
+      expect(pending.body).not.toContain(fixture.ids.generation);
+      const chunk = await fixture.app.inject({
+        method: "GET",
+        url: `${url}/segments/${fixture.ids.sanitizedChunk}`
+      });
+      expect(chunk.statusCode, chunk.body).toBe(200);
+      expect(chunk.rawPayload).toEqual(fixture.forkBytes);
+      const fork = () =>
+        fixture.app.inject({
+          method: "POST",
+          url: `${url}/fork-snapshot`,
+          payload: { expectedSanitizedArtifactId }
+        });
+      expect((await fork()).statusCode).toBe(200);
+
+      fixture.publishSuccessor();
+      const published = await fixture.app.inject({
+        method: "GET",
+        url: `${url}/manifest`
+      });
+      expect(published.statusCode, published.body).toBe(200);
+      expect(published.json().artifact.id).not.toBe(
+        fixture.ids.sanitizedArtifact
+      );
+      expect((await fork()).statusCode).toBe(409);
+      const activeFork = await fixture.app.inject({
+        method: "POST",
+        url: `${url}/fork-snapshot`,
+        payload: { expectedSanitizedArtifactId: published.json().artifact.id }
+      });
+      expect(activeFork.statusCode).toBe(409);
+      const stale = await fixture.app.inject({
+        method: "GET",
+        url: `${url}/segments/${fixture.ids.sanitizedChunk}`
+      });
+      expect(stale.statusCode).toBe(404);
+    } finally {
+      await fixture.service.close();
+      await fixture.app.close();
+      fixture.cleanup();
+    }
   });
 
   it("rejects malformed sanitized JSONL and incomplete sanitized snapshots", async () => {

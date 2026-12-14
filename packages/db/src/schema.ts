@@ -35,6 +35,10 @@ import type {
   PersonalFolderObservation,
   SyncProfileTransitionReceipt
 } from "@koed-labs/shared";
+import {
+  approvalConversationItemSql,
+  approvalMessageKeyHashSql
+} from "./approval-activity-sql.js";
 
 const privacyLabelPolicyCheck = (column: AnyPgColumn) => {
   const keys = sql.raw(
@@ -65,7 +69,9 @@ export const sourceRuntime = pgEnum("source_runtime", [
   "codex",
   "codex-cli",
   "claude-code",
-  "pi"
+  "pi",
+  "antigravity-cli",
+  "antigravity-app"
 ]);
 export const captureMethod = pgEnum("capture_method", [
   "transcript",
@@ -1155,6 +1161,7 @@ export const conversationSourceArtifacts = pgTable(
     artifactFormat: text("artifact_format").notNull(),
     artifactFormatVersion: integer("artifact_format_version").notNull(),
     sourceAdapterVersion: text("source_adapter_version").notNull(),
+    antigravityCaptureScope: jsonb("antigravity_capture_scope"),
     lifecycle: conversationSourceArtifactLifecycle("lifecycle")
       .notNull()
       .default("active"),
@@ -6022,6 +6029,9 @@ export const conversationItems = pgTable(
       table.observedAt,
       table.id
     ),
+    index("conversation_items_approval_message_key_idx")
+      .on(table.ownerUserId, sql.raw(approvalMessageKeyHashSql()))
+      .where(sql.raw(approvalConversationItemSql())),
     index("conversation_items_session_turn_observed_idx").on(
       table.sessionId,
       table.turnId,

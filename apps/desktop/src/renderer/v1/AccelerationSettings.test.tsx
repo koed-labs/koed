@@ -61,14 +61,22 @@ describe("local processing Settings", () => {
   });
   const render = async (
     value = snapshot(),
-    operation: DesktopAccelerationState["operation"] = null
+    operation: DesktopAccelerationState["operation"] = null,
+    teamCollaborationEnabled = false
   ) => {
     const api: DesktopAccelerationApi = {
       inspect: vi.fn(async () => ({ snapshot: value, operation })),
       apply: vi.fn(async () => ({ snapshot: value, operation: null })),
       cancel: vi.fn(async () => ({ snapshot: value, operation: null }))
     };
-    await act(async () => root.render(<AccelerationSettings api={api} />));
+    await act(async () =>
+      root.render(
+        <AccelerationSettings
+          api={api}
+          teamCollaborationEnabled={teamCollaborationEnabled}
+        />
+      )
+    );
     return api;
   };
   const button = (label: string) =>
@@ -92,11 +100,32 @@ describe("local processing Settings", () => {
     expect(container.textContent).toContain("Qwen3 Embedding · 0.6B");
     expect(container.textContent).toContain("Services stopped");
     expect(container.textContent).not.toContain("Using CUDA");
+    expect(api.apply).not.toHaveBeenCalled();
+  });
+  it("hides an uninstalled Privacy Filter when Team collaboration is disabled", async () => {
+    await render();
+    expect(container.querySelector(".acceleration-privacy")).toBeNull();
+  });
+  it("shows an uninstalled Privacy Filter when Team collaboration is enabled", async () => {
+    await render(snapshot(), null, true);
     expect(
       container.querySelector(".acceleration-privacy")?.textContent
     ).toContain("Not installed");
-    expect(api.apply).not.toHaveBeenCalled();
   });
+  it.each([
+    ["stopped", "Services stopped"],
+    ["unavailable", "Unavailable"]
+  ] as const)(
+    "keeps the %s Privacy Filter visible with Team disabled",
+    async (state, label) => {
+      const value = snapshot();
+      value.privacy.state = state;
+      await render(value);
+      expect(
+        container.querySelector(".acceleration-privacy")?.textContent
+      ).toContain(label);
+    }
+  );
   it("only changes policy after explicit Apply and does not request another download", async () => {
     const api = await render();
     await chooseGpu();

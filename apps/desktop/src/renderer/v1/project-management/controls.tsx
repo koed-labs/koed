@@ -19,6 +19,7 @@ import { X } from "lucide-react";
 import "./project-management.css";
 
 export function ProjectChoice({
+  leading,
   label,
   value,
   options,
@@ -27,6 +28,7 @@ export function ProjectChoice({
   portalContainer,
   disabled
 }: {
+  leading?: ReactNode;
   label: string;
   value: string | null;
   placeholder?: string;
@@ -48,7 +50,7 @@ export function ProjectChoice({
           className="v1-pm-row-kin"
           motion="still"
         />
-        {option.label}
+        <span className="v1-pm-select-label">{option.label}</span>
       </span>
     ) : (
       option.label
@@ -63,6 +65,7 @@ export function ProjectChoice({
       disabled={disabled}
     >
       <SelectTrigger aria-label={label}>
+        {leading}
         {withKins ? (
           <SelectValue placeholder={placeholder}>
             {(current: string | null) => {
@@ -98,6 +101,8 @@ export function ProjectPopup({
   description,
   settings = false,
   busy = false,
+  opener,
+  withTour = false,
   children,
   onClose
 }: {
@@ -105,6 +110,8 @@ export function ProjectPopup({
   description?: string;
   settings?: boolean;
   busy?: boolean;
+  opener?: HTMLElement | undefined;
+  withTour?: boolean;
   children: ReactNode;
   onClose: () => void;
 }) {
@@ -116,8 +123,12 @@ export function ProjectPopup({
       }}
     >
       <DialogPopup
+        data-home-tour-dialog={withTour ? "" : undefined}
         className={`v1-app v1-project-ui v1-pm-dialog ${settings ? "v1-pm-settings" : "v1-pm-action"}`}
         showCloseButton={false}
+        finalFocus={
+          opener ? () => (opener.isConnected ? opener : undefined) : undefined
+        }
       >
         {settings ? (
           <DialogTitle className="sr-only">{title}</DialogTitle>

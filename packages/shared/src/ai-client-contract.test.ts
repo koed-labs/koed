@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  codeDefaultAssignmentFor,
+  documentDefault,
+  environmentDefaultFor
+} from "./ai-client-flow-defaults.js";
 
 import {
   aiClientCapabilityIds,
@@ -43,6 +48,38 @@ describe("AI Client identifiers", () => {
       model: { provider: "anthropic", model: "claude-sonnet-4" }
     });
     expect(target.model).not.toHaveProperty("driverId");
+  });
+
+  it("allows an exact Antigravity model for Recall, not for managed Conversations", () => {
+    const memory = documentDefault(
+      codeDefaultAssignmentFor("mcp_memory_answer")
+    );
+    const conversations = documentDefault(
+      codeDefaultAssignmentFor("conversations")
+    );
+    const model = "gemini-4-hydrogen-low";
+    expect(
+      environmentDefaultFor("mcp_memory_answer", memory, {
+        MEMORY_ANSWER_PROVIDER: "antigravity"
+      }).available
+    ).toBe(false);
+    expect(
+      environmentDefaultFor("mcp_memory_answer", memory, {
+        MEMORY_ANSWER_PROVIDER: "antigravity",
+        MEMORY_ANSWER_MODEL: model
+      }).assignment
+    ).toMatchObject({
+      provider: "antigravity",
+      ai_client_instance_id: "antigravity.default",
+      model,
+      reasoning_effort: "none"
+    });
+    expect(
+      environmentDefaultFor("conversations", conversations, {
+        KOED_CONVERSATIONS_PROVIDER: "antigravity",
+        KOED_CONVERSATIONS_MODEL: model
+      }).available
+    ).toBe(false);
   });
 
   it.each(["", "../claude", "Claude", "claude/default", "claude default"])(

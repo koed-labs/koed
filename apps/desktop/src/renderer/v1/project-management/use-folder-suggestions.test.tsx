@@ -18,12 +18,18 @@ function harness(count = 1) {
   const ids = Array.from({ length: count }, (_, index) =>
     validationId(1000 + index)
   );
-  const inventory = (sessions: string[]) => [
+  const inventory = (
+    sessions: string[],
+    eventCount: number,
+    historicalEvidenceRevision: number
+  ) => [
     {
       ...project,
       threads: sessions.map((sessionId) => ({
         ...fixture.threads[0]!,
-        sessionId
+        sessionId,
+        eventCount,
+        historicalEvidenceRevision
       }))
     }
   ];
@@ -55,7 +61,9 @@ function harness(count = 1) {
       api: PersonalDesktopApi,
       scopeKey = "owner-a",
       enabled = true,
-      sessions = ids
+      sessions = ids,
+      eventCount = fixture.threads[0]!.eventCount,
+      historicalEvidenceRevision = 0
     ) =>
       act(async () =>
         root.render(
@@ -63,7 +71,11 @@ function harness(count = 1) {
             api={api}
             scopeKey={scopeKey}
             enabled={enabled}
-            projects={inventory(sessions)}
+            projects={inventory(
+              sessions,
+              eventCount,
+              historicalEvidenceRevision
+            )}
           />
         )
       ),
@@ -207,6 +219,109 @@ it("keeps its original start time through inventory churn", async () => {
     await ui.close();
   }
 });
+
+it("checks a historical Conversation after its first projected event", async () => {
+  const ui = harness();
+  const [id] = ui.ids;
+  const expected = hint(id!, 1);
+  const folderHints = vi.fn(async () => [expected]);
+  const api = apiWith(folderHints);
+  try {
+    await ui.render(api, "owner-a", true, ui.ids, 0);
+    await tick(10);
+    expect(folderHints).not.toHaveBeenCalled();
+
+    await ui.render(api, "owner-a", true, ui.ids, 1);
+    await tick(1);
+    expect(folderHints).toHaveBeenCalledExactlyOnceWith({
+      sessionIds: [id],
+      expectedScopeKey: "owner-a"
+    });
+    expect(ui.current().hints.get(id!)).toEqual([expected]);
+  } finally {
+    await ui.close();
+  }
+});
+
+it.each([false, true])(
+  "retries a missing hint when more events appear (request pending: %s)",
+  async (inFlight) => {
+    const ui = harness();
+    const [id] = ui.ids;
+    const first = pendingHints();
+    const found: PersonalFolderHint = {
+      ...hint(id!, 4),
+      kind: "repository",
+      tier: "medium",
+      repositoryKey: "gr_koed"
+    };
+    const folderHints = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue([found]);
+    const api = apiWith(folderHints);
+    try {
+      await ui.render(api, "owner-a", true, ui.ids, 1);
+      await tick(10);
+      if (!inFlight) await act(async () => first.resolve([hint(id!, 0)]));
+      await ui.render(api, "owner-a", true, ui.ids, 2);
+      if (inFlight) await act(async () => first.resolve([]));
+      await tick(30);
+      expect(folderHints).toHaveBeenCalledTimes(2);
+      expect(ui.current().hints.get(id!)).toEqual([found]);
+
+      await ui.render(api, "owner-a", true, ui.ids, 3);
+      await tick(30);
+      expect(folderHints).toHaveBeenCalledTimes(2);
+    } finally {
+      await ui.close();
+    }
+  }
+);
+
+it.each(["mounted", "in flight", "reopened", "reopened with new events"])(
+  "refreshes a missing hint when committed evidence changes (%s)",
+  async (scenario) => {
+    let ui = harness();
+    const [id] = ui.ids;
+    const first = pendingHints();
+    const found: PersonalFolderHint = {
+      ...hint(id!, 4),
+      kind: "repository",
+      tier: "medium",
+      repositoryKey: "gr_koed"
+    };
+    const folderHints = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue([found]);
+    const api = apiWith(folderHints);
+    try {
+      await ui.render(api, "owner-a", true, ui.ids, 1, 0);
+      await tick(10);
+      if (scenario !== "in flight") await act(async () => first.resolve([]));
+      if (scenario.startsWith("reopened")) {
+        await ui.close();
+        ui = harness();
+      }
+      const newEvents = scenario === "reopened with new events";
+      await ui.render(
+        api,
+        "owner-a",
+        true,
+        ui.ids,
+        newEvents ? 2 : 1,
+        newEvents ? 0 : 5
+      );
+      if (scenario === "in flight") await act(async () => first.resolve([]));
+      await tick(30);
+      expect(folderHints).toHaveBeenCalledTimes(2);
+      expect(ui.current().hints.get(id!)).toEqual([found]);
+    } finally {
+      await ui.close();
+    }
+  }
+);
 
 it("reconciles pending work without replaying retained in-flight work", async () => {
   const ui = harness(52);

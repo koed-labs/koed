@@ -26,7 +26,9 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
   gap: 8px;
   width: max-content;
   max-height: 100vh;
-  padding: 10px 12px;
+  /* The native window is anchored at its bottom right. Keep the side
+     clearance constant so waking a thought bubble never moves the button. */
+  padding: 10px 44px 14px 20px;
   pointer-events: none;
   box-sizing: border-box;
   font:
@@ -455,7 +457,12 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
   width: 56px;
   height: 56px;
 }
-.fk-kin-avatar .v1-pixelkin,
+.fk-surface[data-fk-placement="desktop"]:has(.fk-kin-avatar[data-recall]) {
+  /* Leave room above the hat, including when Conversation chips are present. */
+  padding-top: 58px;
+  row-gap: 56px;
+}
+.fk-kin-avatar .v1-kin-reaction,
 .fk-kin-avatar::after {
   transform: rotate(-10deg);
 }
@@ -615,4 +622,31 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
 }
 .fk-body button:not(:disabled):hover {
   border-color: var(--fk-accent);
+}
+.fk-body .v1-conversation-summary {
+  --v1-field: var(--fk-bg);
+  --v1-fg: var(--fk-text);
+  --v1-muted: var(--fk-muted);
+  --v1-border: var(--fk-line);
+  --v1-surface: var(--fk-subtle);
+  --radius: 6px;
+}
+.fk-body .v1-summary-action {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+}
+.fk-body .v1-summary-action svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+.fk-body .v1-summary-action:disabled {
+  opacity: 0.55;
+}
+.fk-previous-summary {
+  display: grid;
+  gap: 8px;
 }

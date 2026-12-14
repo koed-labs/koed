@@ -30,13 +30,17 @@ const artifact = {
 } as const;
 
 describe("conversation source journal component schemas", () => {
-  it("accepts only a non-backfilled Pi Capture Pause resume frontier", () => {
+  it.each([
+    "pi_capture_resume",
+    "antigravity_capture_resume",
+    "antigravity_app_capture_resume"
+  ])("accepts only a non-backfilled %s frontier", (kind) => {
     const input = {
       expectedParentClosureHash: "a".repeat(64),
       sourceGenerationId: "11111111-1111-4111-8111-111111111111",
       originKeyId: "22222222-2222-4222-8222-222222222222",
       sourceRewrite: {
-        kind: "pi_capture_resume",
+        kind,
         journalStartOffset: 200,
         journalStartLine: 4,
         liveStartOffset: 200,
@@ -123,6 +127,107 @@ describe("conversation source journal component schemas", () => {
       artifactFormat: "pi_session_jsonl"
     });
   });
+
+  it.each([
+    ["antigravity", "antigravity-cli", "antigravity_cli_transcript_jsonl"],
+    ["antigravity-app", "antigravity-app", "antigravity_app_transcript_jsonl"]
+  ])(
+    "binds a %s transcript to a native Conversation and Folder",
+    (sourceKind, sourceRuntime, artifactFormat) => {
+      const externalSessionId = "39bdf04f-2008-4129-a62b-256e1a05ac52";
+      const input = {
+        ...artifact,
+        sourceKind,
+        artifactFormat,
+        externalSessionId,
+        sourceSession: {
+          ...artifact.sourceSession,
+          externalSessionId,
+          sourceRuntime,
+          cwd: "/projects/synthetic"
+        }
+      };
+      expect(conversationSourceArtifactSchema.parse(input)).toMatchObject({
+        sourceKind,
+        contentFraming: "jsonl",
+        sourceSession: {
+          sourceRuntime,
+          cwd: "/projects/synthetic"
+        }
+      });
+      expect(
+        conversationSourceArtifactLookupSchema.parse({
+          source_kind: sourceKind,
+          external_session_id: externalSessionId
+        })
+      ).toMatchObject({ source_kind: sourceKind });
+      const withoutFolder = {
+        ...input,
+        sourceSession: { ...input.sourceSession, cwd: undefined }
+      };
+      expect(
+        conversationSourceArtifactSchema.safeParse(withoutFolder).success
+      ).toBe(sourceKind === "antigravity-app");
+      const mounted = (antigravityWorkspacePaths: string[]) =>
+        conversationSourceArtifactSchema.safeParse({
+          ...input,
+          sourceSession: {
+            ...input.sourceSession,
+            metadata: {
+              ...input.sourceSession.metadata,
+              antigravityWorkspacePaths
+            }
+          }
+        });
+      expect(
+        mounted(["/projects/secondary", "/projects/synthetic"]).success
+      ).toBe(true);
+      expect(mounted(["/projects/other", "/projects/secondary"]).success).toBe(
+        false
+      );
+      const history = {
+        ...input,
+        antigravityHistoryConsentId: "e2577a7e-5481-452f-bc57-8f4c2f9eae60",
+        liveStartOffset: 50,
+        liveStartLine: 1,
+        currentSourceLength: 100
+      };
+      expect(conversationSourceArtifactSchema.parse(history)).toMatchObject({
+        journalStartOffset: 0,
+        liveStartOffset: 50,
+        antigravityHistoryConsentId: history.antigravityHistoryConsentId
+      });
+      for (const bad of [
+        { ...input, sourceKind: "pi" },
+        { ...input, contentFraming: "immutable_blob" },
+        { ...input, liveStartOffset: 50, currentSourceLength: 100 },
+        { ...input, liveStartLine: 1 },
+        { ...input, artifactFormat: "pi_session_jsonl" },
+        {
+          ...input,
+          sourceSession: {
+            ...input.sourceSession,
+            sourceRuntime:
+              sourceRuntime === "antigravity-cli"
+                ? "antigravity-app"
+                : "antigravity-cli"
+          }
+        },
+        {
+          ...input,
+          sourceSession: { ...input.sourceSession, cwd: "relative" }
+        },
+        {
+          ...input,
+          sourceSession: { ...input.sourceSession, sourceRuntime: "codex" }
+        }
+      ]) {
+        expect(conversationSourceArtifactSchema.safeParse(bad).success).toBe(
+          false
+        );
+      }
+    }
+  );
 
   it("accepts a parented immutable auxiliary component and rejects bad topology", () => {
     expect(

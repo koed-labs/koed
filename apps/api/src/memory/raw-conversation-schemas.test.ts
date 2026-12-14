@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createConversationItemsSchema } from "./raw-conversation-schemas.js";
+import {
+  createConversationItemsSchema,
+  tokenUsageSchema
+} from "./raw-conversation-schemas.js";
 
 const piItem = {
   sessionId: "12345678-1234-4234-8234-123456789abc",
@@ -11,6 +14,53 @@ const piItem = {
   sourceHash: "fixture-hash",
   idempotencyKey: "fixture-item"
 };
+
+describe("Antigravity transcript item ingestion", () => {
+  const item = {
+    ...piItem,
+    sourceKind: "antigravity",
+    sourceAdapterVersion: "antigravity-cli-transcript-v1",
+    sourceRecordType: "user_message",
+    rawText: "Synthetic Antigravity request"
+  };
+
+  it("accepts the native transcript tuple and rejects mixed source provenance", () => {
+    expect(
+      createConversationItemsSchema.parse({ items: [item] }).items[0]
+    ).toMatchObject(item);
+    for (const candidate of [
+      { ...item, sourceKind: "codex" },
+      { ...item, sourceAdapterVersion: "pi-session-v1" },
+      { ...item, sourceTransport: "hook_signal" }
+    ]) {
+      expect(
+        createConversationItemsSchema.safeParse({ items: [candidate] }).success
+      ).toBe(false);
+    }
+  });
+});
+
+describe("Antigravity Memory workflow token usage", () => {
+  it("accepts provider-reported LCM call usage with its native identity", () => {
+    const usage = {
+      workflowType: "lcm_summary",
+      lcmNodeId: "12345678-1234-4234-8234-123456789abc",
+      sourceRuntime: "antigravity-cli",
+      sourceKind: "antigravity",
+      sourceAdapterVersion: "antigravity-cli-transcript-v1",
+      usageSource: "connector_native",
+      usageKind: "turn_delta",
+      usageAccuracy: "provider_reported",
+      connectorClient: "antigravity",
+      model: "fixture-native-model",
+      inputTokens: 120,
+      outputTokens: 35,
+      totalTokens: 155
+    };
+
+    expect(tokenUsageSchema.parse(usage)).toMatchObject(usage);
+  });
+});
 
 describe("Pi transcript item ingestion", () => {
   it.each(["call_abc", "call_abc|fc_def", "call_abc|ctc_def"])(

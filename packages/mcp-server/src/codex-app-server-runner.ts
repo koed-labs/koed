@@ -126,6 +126,7 @@ export interface CodexAppServerRunConfig {
   cwd: string;
   env: NodeJS.ProcessEnv;
   clientName: string;
+  initializeRequestTimeoutMs?: number;
   baseInstructions: string;
   developerInstructions?: string;
   outputSchema?: Record<string, unknown>;
@@ -225,6 +226,7 @@ interface JsonRpcMessage {
 export interface CodexAppServerClientOptions {
   configOverrides?: string[];
   requestTimeoutMs?: number;
+  initializeRequestTimeoutMs?: number;
   interruptRequestTimeoutMs?: number;
   serverRequestTimeoutMs?: number;
   closeGraceMs?: number;
@@ -269,8 +271,8 @@ export class CodexAppServerResponseError extends Error {
   }
 }
 
-// The response exceeded the stdout line capacity and was discarded unread; the
-// connection itself remains usable.
+// The complete response line exceeded the stdout capacity and was discarded
+// unread. The connection remains usable.
 export class CodexAppServerOversizedResponseError extends Error {
   constructor(message: string) {
     super(message);
@@ -279,6 +281,9 @@ export class CodexAppServerOversizedResponseError extends Error {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_INITIALIZE_REQUEST_TIMEOUT_MS = 30_000;
+
+class CodexAppServerInitializeTimeoutError extends Error {}
 const DEFAULT_INTERRUPT_REQUEST_TIMEOUT_MS = 2_000;
 const DEFAULT_SERVER_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_CLOSE_GRACE_MS = 1_000;
@@ -588,8 +593,7 @@ export class CodexAppServerClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly childClosed: Promise<void>;
   private stdoutBuffer = Buffer.alloc(0);
-  // Bytes dropped so far from an oversized response line awaiting its newline.
-  private discardedLineBytes: number | null = null;
+  private discardedResponse: { id: number; bytes: number } | null = null;
   private readonly stderrChunks: string[] = [];
   private readonly rawEvents: CodexAppServerRawEvent[] = [];
   private readonly rawEventByteLengths: number[] = [];
@@ -608,6 +612,7 @@ export class CodexAppServerClient {
   private processMetricsValue: CodexAppServerProcessMetrics | undefined;
   private processMetricsTimer: NodeJS.Timeout | undefined;
   private readonly requestTimeoutMs: number;
+  private readonly initializeRequestTimeoutMs: number;
   private readonly interruptRequestTimeoutMs: number;
   private readonly serverRequestTimeoutMs: number;
   private readonly closeGraceMs: number;
@@ -664,6 +669,10 @@ export class CodexAppServerClient {
     this.requestTimeoutMs = positiveFiniteInteger(
       options.requestTimeoutMs,
       DEFAULT_REQUEST_TIMEOUT_MS
+    );
+    this.initializeRequestTimeoutMs = positiveFiniteInteger(
+      options.initializeRequestTimeoutMs ?? options.requestTimeoutMs,
+      DEFAULT_INITIALIZE_REQUEST_TIMEOUT_MS
     );
     this.interruptRequestTimeoutMs = positiveFiniteInteger(
       options.interruptRequestTimeoutMs,
@@ -789,15 +798,19 @@ export class CodexAppServerClient {
   }
 
   async initialize(clientName: string): Promise<Record<string, unknown>> {
-    const response = await this.request("initialize", {
-      clientInfo: {
-        name: clientName,
-        version: "0.1.0"
+    const response = await this.request(
+      "initialize",
+      {
+        clientInfo: {
+          name: clientName,
+          version: "0.1.0"
+        },
+        capabilities: {
+          experimentalApi: true
+        }
       },
-      capabilities: {
-        experimentalApi: true
-      }
-    });
+      this.initializeRequestTimeoutMs
+    );
     this.notify("initialized");
     return asRecord(response.result);
   }
@@ -1128,6 +1141,12 @@ export class CodexAppServerClient {
     return this.closed;
   }
 
+  hasExited(): boolean {
+    return (
+      typeof this.child.exitCode === "number" || Boolean(this.child.signalCode)
+    );
+  }
+
   terminalFailure(): Error | null {
     return this.terminalError;
   }
@@ -1192,12 +1211,17 @@ export class CodexAppServerClient {
     const payload = JSON.stringify({ id, method, params });
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
+        const message = `Codex app-server ${method} request timed out after ${timeoutMs}ms`;
+        const error =
+          method === "initialize"
+            ? new CodexAppServerInitializeTimeoutError(message)
+            : new Error(message);
+        if (this.discardedResponse?.id === id) {
+          this.failTerminal(error);
+          return;
+        }
         if (this.pending.delete(id)) {
-          reject(
-            new Error(
-              `Codex app-server ${method} request timed out after ${timeoutMs}ms`
-            )
-          );
+          reject(error);
         }
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout, method, params });
@@ -1267,21 +1291,20 @@ export class CodexAppServerClient {
       return;
     }
     let input: Buffer;
-    if (this.discardedLineBytes !== null) {
+    if (this.discardedResponse) {
       const newline = chunk.indexOf(0x0a);
-      this.discardedLineBytes += newline === -1 ? chunk.length : newline;
-      if (this.discardedLineBytes > this.maxDiscardedLineBytes) {
-        this.failTerminal(
-          new CodexAppServerCapacityError(
-            `Codex app-server discarded stdout line byte capacity exceeded (${this.maxDiscardedLineBytes} bytes)`
-          )
-        );
+      if (
+        !this.discardOversizedResponseBytes(
+          this.discardedResponse,
+          newline === -1 ? chunk.length : newline,
+          newline !== -1
+        )
+      ) {
         return;
       }
       if (newline === -1) {
         return;
       }
-      this.discardedLineBytes = null;
       input = chunk.subarray(newline + 1);
     } else {
       input =
@@ -1296,7 +1319,12 @@ export class CodexAppServerClient {
         break;
       }
       if (newline - start > this.maxLineBytes) {
-        if (!this.rejectOversizedResponse(input.subarray(start, newline))) {
+        if (
+          !this.startDiscardingOversizedResponse(
+            input.subarray(start, newline),
+            true
+          )
+        ) {
           return;
         }
         start = newline + 1;
@@ -1311,19 +1339,19 @@ export class CodexAppServerClient {
     }
     const remainder = input.subarray(start);
     if (remainder.length > this.maxLineBytes) {
-      if (!this.rejectOversizedResponse(remainder)) {
-        return;
-      }
       this.stdoutBuffer = Buffer.alloc(0);
-      this.discardedLineBytes = remainder.length;
+      this.startDiscardingOversizedResponse(remainder, false);
       return;
     }
     this.stdoutBuffer = Buffer.from(remainder);
   }
 
-  // Rejects the pending request that owns an oversized response line, so the
-  // caller can discard the line. Returns false after failing the client.
-  private rejectOversizedResponse(line: Buffer): boolean {
+  // Find the owning request before discarding bytes. A request stays pending
+  // until the line ends so an interrupted response cannot look successful.
+  private startDiscardingOversizedResponse(
+    line: Buffer,
+    complete: boolean
+  ): boolean {
     const match =
       this.oversizedResponsePolicy === "reject_request"
         ? responseLinePrefix.exec(
@@ -1331,8 +1359,7 @@ export class CodexAppServerClient {
           )
         : null;
     const id = match ? Number(match[1]) : undefined;
-    const pending = id === undefined ? undefined : this.pending.get(id);
-    if (id === undefined || !pending) {
+    if (id === undefined || !this.pending.has(id)) {
       this.failTerminal(
         new CodexAppServerCapacityError(
           `Codex app-server stdout line byte capacity exceeded (${this.maxLineBytes} bytes)`
@@ -1340,7 +1367,33 @@ export class CodexAppServerClient {
       );
       return false;
     }
-    this.pending.delete(id);
+    return this.discardOversizedResponseBytes(
+      { id, bytes: 0 },
+      line.length,
+      complete
+    );
+  }
+
+  private discardOversizedResponseBytes(
+    response: { id: number; bytes: number },
+    length: number,
+    complete: boolean
+  ): boolean {
+    response.bytes += length;
+    if (response.bytes > this.maxDiscardedLineBytes) {
+      this.failTerminal(
+        new CodexAppServerCapacityError(
+          `Codex app-server discarded stdout line byte capacity exceeded (${this.maxDiscardedLineBytes} bytes)`
+        )
+      );
+      return false;
+    }
+    this.discardedResponse = complete ? null : response;
+    if (!complete) return true;
+
+    const pending = this.pending.get(response.id);
+    if (!pending) return true;
+    this.pending.delete(response.id);
     clearTimeout(pending.timeout);
     pending.reject(
       new CodexAppServerOversizedResponseError(
@@ -1351,7 +1404,14 @@ export class CodexAppServerClient {
   }
 
   private handleStdoutEnd(): void {
-    this.discardedLineBytes = null;
+    if (this.discardedResponse) {
+      this.failTerminal(
+        new Error(
+          "Codex app-server ended stdout before completing an oversized response"
+        )
+      );
+      return;
+    }
     if (this.terminalError || this.stdoutBuffer.length === 0) {
       this.stdoutBuffer = Buffer.alloc(0);
       return;
@@ -1782,6 +1842,7 @@ export class CodexAppServerClient {
     this.rawEventHandlerError = error;
     this.closed = true;
     this.stdoutBuffer = Buffer.alloc(0);
+    this.discardedResponse = null;
     this.failAll(error);
     if (this.child.exitCode === null && this.child.signalCode === null) {
       this.child.kill("SIGTERM");
@@ -1941,7 +2002,7 @@ export class CodexAppServerClient {
 export class CodexAppServerThreadSession {
   private readonly isolatedHome: string;
   private readonly env: NodeJS.ProcessEnv;
-  private readonly client: CodexAppServerClient;
+  private client: CodexAppServerClient;
   private initialized = false;
   private threadId: string | null = null;
   private turnQueue: Promise<void> = Promise.resolve();
@@ -1953,7 +2014,12 @@ export class CodexAppServerThreadSession {
       ...config.env,
       CODEX_HOME: this.isolatedHome
     };
-    this.client = new CodexAppServerClient(
+    this.client = this.createClient();
+  }
+
+  private createClient(): CodexAppServerClient {
+    const { config } = this;
+    return new CodexAppServerClient(
       config.appServerBinary,
       config.cwd,
       this.env,
@@ -1968,7 +2034,10 @@ export class CodexAppServerThreadSession {
             }
           }
         : undefined,
-      { captureProcessMetrics: config.captureProcessMetrics }
+      {
+        captureProcessMetrics: config.captureProcessMetrics,
+        initializeRequestTimeoutMs: config.initializeRequestTimeoutMs
+      }
     );
   }
 
@@ -1998,8 +2067,11 @@ export class CodexAppServerThreadSession {
       throw new Error("Codex app-server thread session is closed");
     }
 
-    const rawEventStartIndex = this.client.rawEventCount();
+    const initialClient = this.client;
+    const initialEventCount = initialClient.rawEventCount();
     const threadId = await this.ensureThread();
+    const rawEventStartIndex =
+      this.client === initialClient ? initialEventCount : 0;
     let turnId: string | null = null;
     let timedOut = false;
     let timeout: NodeJS.Timeout | undefined;
@@ -2116,13 +2188,32 @@ export class CodexAppServerThreadSession {
 
   private async ensureThread(): Promise<string> {
     if (!this.initialized) {
-      await this.client.initialize(this.config.clientName);
+      await this.initializeClient();
       this.initialized = true;
     }
     if (!this.threadId) {
       this.threadId = (await this.client.startThread(this.config)).id;
     }
     return this.threadId;
+  }
+
+  private async initializeClient(): Promise<void> {
+    try {
+      await this.client.initialize(this.config.clientName);
+      return;
+    } catch (error) {
+      if (!(error instanceof CodexAppServerInitializeTimeoutError)) throw error;
+      // No thread or model turn has been submitted. Do not reuse an uncertain handshake.
+      await this.client.closeAndWait();
+      if (this.closed || !this.client.hasExited()) throw error;
+    }
+    this.client = this.createClient();
+    try {
+      await this.client.initialize(this.config.clientName);
+    } catch (error) {
+      await this.closeAndWait();
+      throw error;
+    }
   }
 
   private modelLabel(): string {

@@ -48,8 +48,10 @@ async function setup() {
     },
     setShellVisible: vi.fn(),
     onOpenAiModels: () => () => {},
-    onOpenConversation: (listener: (sessionId: string) => void) => {
-      showConversation = listener;
+    onOpenConversation: (
+      listener: (sessionId: string, acknowledge: () => void) => void
+    ) => {
+      showConversation = (sessionId) => listener(sessionId, () => {});
       return () => {};
     },
     confirmPresentation: vi.fn(),

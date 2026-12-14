@@ -944,36 +944,77 @@ describe("Koed MCP 2026-07-28 protocol", () => {
     expect(result.structuredContent).toBeUndefined();
   });
 
-  it("preserves overlapping same-folder native Conversations per invocation", async () => {
-    const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
-    const { client } = await connect({ callTool });
-    await Promise.all(
-      ["first", "second"].map((conversation_id) =>
-        client.callTool({
-          name: "memory_answer",
-          arguments: {
-            query: conversation_id,
-            conversation_cwd: "/shared/folder",
-            conversation_id,
-            conversation_source: "claude-code"
+  it.each(["claude-code", "antigravity-cli", "antigravity-app"] as const)(
+    "preserves overlapping same-folder %s native Conversations per invocation",
+    async (sourceRuntime) => {
+      const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
+      const { client } = await connect({ callTool });
+      await Promise.all(
+        ["first", "second"].map((conversation_id) =>
+          client.callTool({
+            name: "memory_answer",
+            arguments: {
+              query: conversation_id,
+              conversation_cwd: "/shared/folder",
+              conversation_id,
+              conversation_source: sourceRuntime
+            }
+          })
+        )
+      );
+      expect(callTool).toHaveBeenCalledTimes(2);
+      for (const [, input, caller] of vi.mocked(
+        callTool as LocalAiRuntimeClient["callTool"]
+      ).mock.calls) {
+        expect(caller).toMatchObject({
+          cwd: "/shared/folder",
+          conversation: {
+            externalSessionId: input.query,
+            sourceRuntime
           }
-        })
-      )
-    );
-    expect(callTool).toHaveBeenCalledTimes(2);
-    for (const [, input, caller] of vi.mocked(
-      callTool as LocalAiRuntimeClient["callTool"]
-    ).mock.calls) {
-      expect(caller).toMatchObject({
-        cwd: "/shared/folder",
-        conversation: {
-          externalSessionId: input.query,
-          sourceRuntime: "claude-code"
-        }
-      });
-      expect(input).not.toHaveProperty("conversation_id");
-      expect(input).not.toHaveProperty("conversation_source");
+        });
+        expect(input).not.toHaveProperty("conversation_id");
+        expect(input).not.toHaveProperty("conversation_source");
+      }
     }
+  );
+
+  it("keeps Conversation context off the tool schema and recalls with the trusted binding", async () => {
+    const callTool = vi.fn(async () => ({ markdown: "Recall completed." }));
+    const conversation = { sessionId: "e19cf47b-a553-4043-9bb5-c02134392c4a" };
+    const { client } = await connect({
+      callTool,
+      callerContextResolver: ({ defaultContext }) => ({
+        ...defaultContext,
+        conversation
+      })
+    });
+    const answer = (await client.listTools()).tools.find(
+      (tool) => tool.name === "memory_answer"
+    );
+    expect(answer?.inputSchema.properties).toHaveProperty("query");
+    for (const field of [
+      "conversation_id",
+      "conversation_source",
+      "conversation_cwd"
+    ]) {
+      expect(answer?.inputSchema.properties).not.toHaveProperty(field);
+    }
+    const result = await client.callTool({
+      name: "memory_answer",
+      arguments: {
+        query: "Recall the Project decision.",
+        conversation_source: "codex-cli"
+      }
+    });
+    expect(result.isError).not.toBe(true);
+    expect(callTool).toHaveBeenCalledWith(
+      "memory_answer",
+      expect.objectContaining({ query: "Recall the Project decision." }),
+      expect.objectContaining({ conversation }),
+      expect.any(AbortSignal),
+      expect.any(String)
+    );
   });
 
   it("rejects a native binding that conflicts with trusted caller context", async () => {

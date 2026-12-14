@@ -5,6 +5,11 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { setupAntigravityProduct } from "./antigravity-integration.js";
+import {
+  changeAntigravityPreference,
+  type AntigravityPreferenceAction
+} from "./antigravity-preferences.js";
 import { persistDoctorVerification } from "./cli-service-output.js";
 import {
   resolveDesktopRuntimeOwner,
@@ -30,14 +35,25 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const antigravityPreference = (action: AntigravityPreferenceAction) =>
+    Promise.resolve().then(() =>
+      changeAntigravityPreference(
+        resolveKoedServerPaths(options.environment).koedHome,
+        action,
+        options.environment
+      )
+    );
   // Setup and repair connect the AI Client only once verified for this
   // KOED_HOME; status checks never connect one.
   const connect = <R extends { ok: boolean; koedHome: string }>(
+    deferHistory: boolean,
     client: AiClientConnectionId,
     run: () => Promise<R>
   ) =>
     connectAiClientAfterSetup({
       client,
+      deferHistory,
+      antigravityUnified: client === "antigravity" ? true : undefined,
       koedHome: resolveKoedServerPaths(options.environment).koedHome,
       run,
       verify: (koedHome) =>
@@ -78,23 +94,46 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
-    "setup-codex": () => connect("codex", () => setupCodex(setupOptions)),
-    "repair-codex": () =>
-      connect("codex", () => repairCodexIntegration(setupOptions)),
-    "setup-claude": () =>
-      connect("claude", () =>
+    "setup-codex": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "codex", () => setupCodex(setupOptions)),
+    "repair-codex": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "codex", () =>
+        repairCodexIntegration(setupOptions)
+      ),
+    "setup-claude": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "claude", () =>
         setupClaude(options.environment, undefined, dependencies)
       ),
-    "repair-claude": () =>
-      connect("claude", () =>
+    "repair-claude": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "claude", () =>
         setupClaude(options.environment, undefined, dependencies)
       ),
-    "setup-pi": () =>
-      connect("pi", () =>
+    "setup-pi": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "pi", () =>
         setupPi(options.environment, undefined, dependencies)
       ),
-    "repair-pi": () =>
-      connect("pi", () => setupPi(options.environment, undefined, dependencies))
+    "repair-pi": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "pi", () =>
+        setupPi(options.environment, undefined, dependencies)
+      ),
+    "setup-antigravity": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "antigravity", () =>
+        setupAntigravityProduct(options.environment, options.capability)
+      ),
+    "repair-antigravity": (_startup: boolean, deferHistory: boolean) =>
+      connect(deferHistory, "antigravity", () =>
+        setupAntigravityProduct(options.environment, options.capability, {
+          replaceKoedIntegration: true
+        })
+      ),
+    "enable-antigravity-history": () =>
+      antigravityPreference("enable-antigravity-history"),
+    "disable-antigravity-history": () =>
+      antigravityPreference("disable-antigravity-history"),
+    "enable-antigravity-memory-profile": () =>
+      antigravityPreference("enable-antigravity-memory-profile"),
+    "disable-antigravity-memory-profile": () =>
+      antigravityPreference("disable-antigravity-memory-profile")
   };
   return (message) => {
     if (!message || typeof message !== "object" || Array.isArray(message))
@@ -108,7 +147,12 @@ export const createDesktopStatusRpcHandler = (options: {
       typeof item.action !== "string" ||
       !Object.hasOwn(actions, item.action) ||
       typeof item.startup !== "boolean" ||
-      Object.keys(item).length !== 5
+      (item.deferHistory !== undefined &&
+        (item.deferHistory !== true ||
+          !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
+            item.action
+          ))) ||
+      Object.keys(item).length !== (item.deferHistory === true ? 6 : 5)
     )
       return false;
     const response = {
@@ -117,7 +161,10 @@ export const createDesktopStatusRpcHandler = (options: {
       requestId: item.requestId,
       action: item.action
     };
-    void actions[item.action as keyof typeof actions](item.startup).then(
+    void actions[item.action as keyof typeof actions](
+      item.startup,
+      item.deferHistory === true
+    ).then(
       (result) => options.send({ ...response, result }),
       (error: unknown) =>
         options.send({

@@ -38,6 +38,23 @@ describe("per-call Conversation identity", () => {
     ).toEqual(binding);
   });
 
+  it("uses Codex metadata when the request supplies only a matching source", () => {
+    expect(
+      resolveMcpConversationBinding({
+        conversationSource: "codex-cli",
+        clientName: "codex",
+        metadata: { threadId: "native" }
+      })
+    ).toEqual({ externalSessionId: "native", sourceRuntime: "codex-cli" });
+    expect(() =>
+      resolveMcpConversationBinding({
+        conversationId: "different",
+        clientName: "codex",
+        metadata: { threadId: "native" }
+      })
+    ).toThrow("conflicting Conversation");
+  });
+
   it.each([
     { conversationId: "native" },
     { conversationSource: "pi" },

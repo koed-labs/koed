@@ -68,7 +68,11 @@ describe("separated source inventory", () => {
       b = identity("gr_z");
     const rows = [
       ...Array.from({ length: 600 }, (_, n) => row(n, a)),
-      row(600, b)
+      {
+        ...row(600, b),
+        sourceAiClient: "claude-code" as const,
+        historicalEvidenceRevision: 6
+      }
     ];
     const replica = {
       ...row(601, a),
@@ -202,6 +206,11 @@ describe("separated source inventory", () => {
       expect(snapshot.error).toBeNull();
       expect(snapshot.inventory.projects).toHaveLength(0);
       expect(snapshot.inventory.gitSources).toHaveLength(2);
+      expect(
+        snapshot.inventory.gitSources.find(
+          (group) => group.id === repositoryScopeId(b)
+        )?.threads[0]?.historicalEvidenceRevision
+      ).toBe(6);
       expect(snapshot.inventory.localCheckouts).toEqual([]);
       expect(snapshot.threadsByKey.size).toBe(601);
       const linked = snapshot.inventory.gitSources

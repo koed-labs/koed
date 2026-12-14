@@ -136,7 +136,8 @@ async function assertChipOpensSummary(window) {
     webContents.executeJavaScript(`
     (() => {
       const text = document.querySelector('#floating-kin-summary')?.textContent;
-      return text?.includes('Summarize conversation') && text.includes('Check build status');
+      const refresh = document.querySelector('.v1-conversation-summary [aria-label="Generate summary"]');
+      return refresh && !refresh.disabled && text?.includes('Check build status');
     })()
   `)
   );
@@ -151,9 +152,9 @@ async function assertPreviewLayout(webContents) {
     layout = await webContents.executeJavaScript(`(() => {
       const header = document.querySelector('.fk-header');
       const body = document.querySelector('.fk-body');
-      const action = document.querySelector('.fk-actions button');
-      const text = [...header.querySelectorAll('[title]')];
-      body.scrollTop = body.scrollHeight;
+      const action = document.querySelector('.v1-conversation-summary [aria-label="Generate summary"]');
+      const text = [header.querySelector('.fk-title-link') ?? header.querySelector('h2'), header.querySelector('.fk-meta')];
+      action.scrollIntoView({ block: 'nearest' });
       const button = action.getBoundingClientRect();
       const pane = body.getBoundingClientRect();
       return {
@@ -182,7 +183,7 @@ async function assertPreviewLayout(webContents) {
 async function clickPackagedAvatar(window) {
   const { webContents } = window;
   await webContents.executeJavaScript(
-    `void document.querySelector('#floating-kin-summary button').click()`
+    `void document.querySelector('#floating-kin-summary button[aria-label="Close summary"]').click()`
   );
   // The summary unmounts before the resize IPC reaches both the panel and Chromium.
   const { x, y } = await waitFor(async () => {
@@ -265,6 +266,12 @@ async function testPackagedExit() {
         }))
       }),
       summarize: async () => ({ status: "unavailable" }),
+      readConversationSummary: async () => ({
+        summary: null,
+        hasNewEvidence: true,
+        hasModelChanged: false,
+        newEvidenceCount: 2
+      }),
       preview: async () => ({
         title: "Release checks ".repeat(16).trim(),
         projectName: "Project rollout ".repeat(15).trim(),
@@ -291,6 +298,7 @@ async function testPackagedExit() {
     },
     openDesktop: () => void openDesktop(),
     openAiModels: () => {},
+    openConversation: () => void openDesktop(),
     interactive: overlay.setInteractive,
     resize: overlay.setSize,
     drag: overlay.drag

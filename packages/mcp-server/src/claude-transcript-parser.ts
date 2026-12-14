@@ -36,11 +36,16 @@ const text = (block: JsonRecord): string => {
     .join("\n");
 };
 
-const eventTime = (entry: JsonRecord): string | undefined =>
-  typeof entry.timestamp === "string" &&
-  Number.isFinite(Date.parse(entry.timestamp))
-    ? new Date(entry.timestamp).toISOString()
-    : undefined;
+export const claudeTranscriptRecordTimestamp = (
+  value: unknown
+): string | undefined => {
+  const { type, timestamp } = record(value);
+  if (type === "api-request-blob" || typeof timestamp !== "string") {
+    return undefined;
+  }
+  const time = Date.parse(timestamp);
+  return Number.isFinite(time) ? new Date(time).toISOString() : undefined;
+};
 
 export const parseClaudeTranscriptJournalBytes = (input: {
   bytes: Uint8Array;
@@ -52,6 +57,8 @@ export const parseClaudeTranscriptJournalBytes = (input: {
   sourceComponentId?: string;
   prior?: ClaudeTranscriptParserState;
   sourceTransport?: "transcript" | "historical_import";
+  /** Refuse the range before building more items than this. */
+  maximumItems?: number;
 }): ClaudeTranscriptParseResult => {
   const bytes = Buffer.from(input.bytes);
   if (bytes.length > 0 && bytes.at(-1) !== 0x0a) {
@@ -71,12 +78,16 @@ export const parseClaudeTranscriptJournalBytes = (input: {
     } catch {
       throw new Error("claude_transcript_malformed_record");
     }
+    const type = typeof entry.type === "string" ? entry.type : "unknown";
+    // Claude stores API request snapshots alongside the original transcript
+    // messages. The source journal already retains the bytes of each snapshot.
+    if (type === "api-request-blob") return;
     const lineIndex = input.lineIndexOffset + localLineIndex;
     const uuid =
       typeof entry.uuid === "string" && entry.uuid.length > 0
         ? entry.uuid
         : `line:${lineIndex}`;
-    const type = typeof entry.type === "string" ? entry.type : "unknown";
+    const timestamp = claudeTranscriptRecordTimestamp(entry);
     const message = record(entry.message);
     const role = typeof message.role === "string" ? message.role : type;
     const content: unknown[] = Array.isArray(message.content)
@@ -97,6 +108,12 @@ export const parseClaudeTranscriptJournalBytes = (input: {
       typeof entry.agentId === "string" ||
       typeof entry.parentAgentId === "string";
     const blocks = content.length > 0 ? content : [entry];
+    if (
+      input.maximumItems !== undefined &&
+      items.length + blocks.length > input.maximumItems
+    ) {
+      throw new Error("claude_transcript_too_many_items");
+    }
     blocks.forEach((rawBlock, blockIndex) => {
       const block = record(rawBlock);
       const blockType =
@@ -179,8 +196,8 @@ export const parseClaudeTranscriptJournalBytes = (input: {
         sourceEventType: transcriptType,
         sourceLineNumber: lineIndex,
         sourceSequence: lineIndex * 1_000 + blockIndex,
-        eventTime: eventTime(entry),
-        observedAt: eventTime(entry),
+        eventTime: timestamp,
+        observedAt: timestamp,
         rawJson,
         ...(rawText ? { rawText } : {}),
         sourceHash: sha256(rawJson),
@@ -215,4 +232,64 @@ export const parseClaudeTranscriptJournalBytes = (input: {
     },
     parserState: { currentTurnId }
   };
+};
+
+/**
+ * One parsed item in the shape the historical import batch accepts. The API
+ * stamps source kind, adapter version, transport and session provenance, so
+ * those fields stay out. The API builds journal range batches with this same
+ * mapping, which keeps both paths byte-identical.
+ */
+export const claudeHistoricalImportItem = (
+  item: RawConversationItemRequest
+) => ({
+  observationOnly: item.observationOnly,
+  sessionId: item.sessionId,
+  turnId: item.turnId,
+  externalThreadId: item.externalThreadId,
+  externalTurnId: item.externalTurnId,
+  externalItemId: item.externalItemId,
+  parentExternalItemId: item.parentExternalItemId,
+  sourceRecordType: item.sourceRecordType,
+  sourceEventType: item.sourceEventType,
+  sourceLineNumber: item.sourceLineNumber,
+  sourceSequence: item.sourceSequence,
+  eventTime: item.eventTime,
+  rawJson: item.rawJson,
+  rawText: item.rawText,
+  logicalSourceId: item.logicalSourceId,
+  transportChunkIndex: item.transportChunkIndex,
+  transportChunkCount: item.transportChunkCount,
+  transportChunkText: item.transportChunkText,
+  transportChunkEncoding: item.transportChunkEncoding,
+  sourceHash: item.sourceHash,
+  idempotencyKey: item.idempotencyKey,
+  canonicalItemKey: item.canonicalItemKey,
+  canonicalStableItemId: item.canonicalStableItemId,
+  canonicalSourcePriority: item.canonicalSourcePriority,
+  observationKind: item.observationKind,
+  observationComponent: item.observationComponent,
+  projectionStatus: item.projectionStatus,
+  projectionVersion: "claude-code-transcript-v1" as const,
+  metadata: item.metadata ?? {}
+});
+
+export type ClaudeHistoricalImportItem = ReturnType<
+  typeof claudeHistoricalImportItem
+>;
+
+/** Parses complete journal records into historical import batch items. */
+export const parseClaudeHistoricalImportBytes = (
+  input: Omit<
+    Parameters<typeof parseClaudeTranscriptJournalBytes>[0],
+    "sourceTransport"
+  >
+): Omit<ClaudeTranscriptParseResult, "items"> & {
+  items: ClaudeHistoricalImportItem[];
+} => {
+  const parsed = parseClaudeTranscriptJournalBytes({
+    ...input,
+    sourceTransport: "historical_import"
+  });
+  return { ...parsed, items: parsed.items.map(claudeHistoricalImportItem) };
 };

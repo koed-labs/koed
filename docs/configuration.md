@@ -266,7 +266,7 @@ process, MCP artifacts, and its local Personal API Token. In `external` runtime
 mode, core does not own a Local AI Runtime and does not require
 `MEMORY_API_TOKEN`; a missing, invalid, or revoked Personal API Token remains
 visible as Diagnostic Status without making the server unhealthy. Zero
-configured AI Clients is healthy core state. Codex, Claude Code, and Pi
+configured AI Clients is healthy core state. Codex, Claude Code, Pi, and Antigravity CLI
 configuration, authentication, Capture Hook, Transcript Watcher, and synthesis
 readiness remain client diagnostics. LCM Summary Service process health is
 reported separately from any assigned AI Client/model. Doctor prints all client
@@ -788,7 +788,7 @@ Packaged Desktop, headless local-personal startup, and repair commands all read 
   Team collaboration broker. It remains required for non-external runtimes when
   Team collaboration is disabled because Personal broker commands and
   subscriptions remain available.
-- `MEMORY_CURATED_REVIEW_PROVIDER`: local Curated Memory review provider. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_CURATED_REVIEW_PROVIDER`: local Curated Memory review provider. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_CURATED_REVIEW_AI_CLIENT_INSTANCE`: selected local AI Client instance for Curated Memory Review. Default `<provider>.default`.
 - `MEMORY_CURATED_REVIEW_MODEL`: model for the separate local Curated Memory reviewer. Default `gpt-5.6-luna` for Codex; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_CURATED_REVIEW_REASONING_EFFORT`: reasoning effort for Curated Memory review. Default `low` for Codex; `none` for Claude's default `haiku` model, which does not support an explicit reasoning-effort level.
@@ -1118,9 +1118,11 @@ policy, or full URLs containing customer content.
 - `WORKER_NODE_ENV`: runtime environment for the worker service.
 - `MEMORY_RAW_PROJECTION_BATCH_LIMIT`: maximum raw rows projected per actor on each worker catch-up pass. Default `1000`.
 - `MEMORY_RAW_PROJECTION_ACTOR_LIMIT`: maximum memory owner scopes checked on each worker catch-up pass. Default `10`.
-- `MEMORY_HISTORICAL_IMPORT_BATCH_ROWS`: maximum raw rows selected for one historical Projection batch. Segments stay atomic: if the oldest pending segment alone is larger than this cap, Koed projects that segment by itself in its own batch, so it cannot block later segments. Default `100`; valid range `1`–`1000`.
+- `KOED_PROJECTION_PASS_TIMINGS=1` enables an info-level Worker event for each Projection pass. It reports elapsed time, time between passes, stage durations, projected row counts and admission waits. These events exclude source content and identities. Enable it for a bounded investigation and unset it afterwards.
+
+- `MEMORY_HISTORICAL_IMPORT_BATCH_ROWS`: maximum raw rows selected for one historical Projection batch. Segments stay atomic: if the oldest pending segment alone is larger than this cap, Koed projects that segment by itself in its own batch, so it cannot block later segments. The same applies to the first segment after one still waiting for an agent seal. Default `100`; valid range `1`–`1000`.
 - `MEMORY_HISTORICAL_IMPORT_BATCH_BYTES`: maximum raw payload bytes selected for one historical Projection batch. An oldest segment larger than this cap is projected by itself, as for the row cap. Default `1000000`; valid range `1`–`10000000`.
-- `MEMORY_HISTORICAL_IMPORT_BATCH_RUNTIME_MS`: maximum historical Projection runtime before yielding at next Projection boundary. Default `15000`; valid range `100`–`60000`.
+- `MEMORY_HISTORICAL_IMPORT_BATCH_RUNTIME_MS`: historical Projection runtime budget. Koed yields between segments after this budget expires. If segments waiting for an agent seal use up the budget, Koed still processes the first actionable segment before yielding. Default `15000`; valid range `100`–`60000`.
 - `MEMORY_HISTORICAL_IMPORT_CONCURRENCY`: historical Projection worker slots. Must remain `1`; values outside `1`–`1` fail configuration validation.
 - `MEMORY_HISTORICAL_IMPORT_LIVE_BACKLOG_MAX`: live raw-Projection rows permitted before historical admission pauses. Default `0`; valid range `0`–`10000`. Rows that a Projection pass left waiting for an agent seal do not count while their turn stays open. An open turn has no completion signal and activity within `MEMORY_AGENT_TURN_STALE_MS`. Rows that Projection has not scanned yet, including user, system and raw-only rows, still count. Diagnostics report these rows as `parkedLiveProjectionRows`. Once a turn completes or goes stale, its rows count again.
 - `MEMORY_HISTORICAL_IMPORT_API_READY_URL`: optional worker-visible API readiness override for historical admission. When omitted, Koed derives `/ready` from `MEMORY_API_URL`; if neither URL is configured, historical batches fail closed.
@@ -1132,11 +1134,21 @@ policy, or full URLs containing customer content.
   block another. Candidate discovery retries transient failures before freezing
   a cohort. Raw production is nevertheless serialized by one shared runtime
   lease so separate providers cannot pass advisory admission concurrently.
+- `MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS` accepts `all`, a positive whole number of days before the first scan, or `none` for live Capture only. A non-empty value takes precedence over Desktop and makes the control read-only. With no environment override, Koed uses `historicalImportLookbackDays` in `$KOED_HOME/config/server.json` when set.
+- On the first local start after an upgrade, Koed saves **30 days** for existing profiles with no saved range. This covers clients you connect later. Koed recognises a previously used profile by its client connections, watcher or import files, saved local ports, initialised local database, or successful setup verification. Koed records the check in `$KOED_HOME/config/history-range-migration-v1` so it runs only once.
+- New Desktop installations ask you to choose a range before importing history. If neither the environment nor the profile sets a range, each importer keeps its recorded depth and a new import defaults to all available history.
+- In **Settings → History**, use the slider or enter an exact day count for all connected AI Clients, including Antigravity CLI and App. If their inherited ranges differ, the field shows **Varies** until you choose a shared range. **Apply and restart** stops running local services, saves the preference, then restarts them. When services are stopped, **Save** leaves them stopped. A shorter range keeps previously imported Conversations. Choose **New** to stop automatic history imports while keeping live Capture. The shared range respects Capture Policy and any existing refusal to import Antigravity history.
+- `MEMORY_HISTORICAL_IMPORT_WINDOW_DAYS` sets the width of each window in whole days, default 7. Each window can span several pages of 50 Conversations. Empty weeks advance immediately. Restart the Local AI Runtime to apply a change. Completed sources keep their outcomes and ongoing sources keep their registered frontiers.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_ROWS`: maximum canonical raw items in
   one Local AI Runtime historical upload. Default `100`; valid range `1`–`500`.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_BYTES`: maximum serialized canonical
   raw-item bytes in one Local AI Runtime historical upload. Default `1000000`;
-  valid range `1024`–`3800000`.
+  valid range `1024`–`3800000`. Codex historical import sends a single record
+  that exceeds the row or byte limit in an upload of its own, up to the 1,000
+  items and 4,000,000 bytes the API accepts. Codex writes such records, for
+  example a subagent's compacted parent history. A larger record skips its
+  Conversation with `historical_record_exceeds_batch_limit`, which the Local AI
+  Runtime logs.
 - `MEMORY_HISTORICAL_IMPORT_SOURCE_BATCH_RUNTIME_MS`: maximum parser runtime
   before the Local AI Runtime yields at a complete record. Default `15000`;
   valid range `100`–`60000`.
@@ -1297,7 +1309,9 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_EXPOSE_LOW_LEVEL_MEMORY_TOOLS`: when `true`, exposes low-level diagnostic MCP retrieval tools such as `memory_search` and `memory_expand`. Default `false`; normal recall should use `memory_answer`.
 - `MEMORY_CODEX_APP_SERVER_BINARY`: explicit Codex executable override for nonstandard installations. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 - `KOED_CLAUDE_CODE_EXECUTABLE`: optional absolute path to a separately installed Claude Code executable. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed validates the local installation; it never accepts an Anthropic API key or bundles Claude Code.
-- `KOED_PI_EXECUTABLE`: optional absolute path to separately installed Pi `0.84.2+`. When unset or blank, Koed searches `PATH` and, on macOS, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. Koed canonicalizes and validates the installation, resolves Windows npm shims to a verified Node entry point, and reuses Pi-managed authentication; it never accepts Pi provider credentials or bundles Pi.
+- `KOED_PI_EXECUTABLE`: optional absolute path to separately installed Pi `0.84.2+`. When unset or blank, Pi setup searches `PATH` and the [default macOS Pi search directories](pi-integration.md#requirements), including `~/.pi/agent/bin`. Koed canonicalizes and validates the installation, resolves Windows npm shims to a verified Node entry point, and reuses Pi-managed authentication; it never accepts Pi provider credentials or bundles Pi.
+- `KOED_ANTIGRAVITY_EXECUTABLE`: optional absolute path to separately installed Antigravity CLI `1.5.21+`. Otherwise Koed searches the absolute entries in `PATH`, `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. The integration runs natively on Linux/WSL or macOS and uses sign-in through the CLI. See [Antigravity CLI integration](antigravity-cli-integration.md).
+- `KOED_ANTIGRAVITY_APP_EXECUTABLE`: optional absolute path to the separately installed Antigravity App executable. Use this for custom locations such as a Linux tarball extracted outside the searched directories. The same Antigravity connection covers the App and CLI on the same system and profile. See [Antigravity App integration](antigravity-app-integration.md).
 - `KOED_CLAUDE_CODE_DISCOVERY_CACHE`: optional absolute local path for the owner-only confirmed installation record. Default `KOED_HOME/state/claude-code-installation.json`.
 - `KOED_AI_CLIENT_INSTANCE_REGISTRY`: optional absolute path to the owner-only
   local AI Client instance registry. Default
@@ -1309,7 +1323,7 @@ These values are copied into the AI Client configuration and are not consumed au
   executable paths, configuration homes, and account details are never exposed
   through browser-visible instance descriptors.
 - `KOED_MANAGED_CONVERSATION_CLAUDE_MODEL`: model used for Koed-managed Claude Conversations. Default `claude-haiku-4-5-20251001`.
-- `MEMORY_ANSWER_PROVIDER`: AI Client provider for MCP Memory Answer synthesis. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_ANSWER_PROVIDER`: AI Client provider for MCP Memory Answer synthesis. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_ANSWER_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_ANSWER_MODEL`: provider model for MCP Memory Answer synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_ANSWER_REASONING_EFFORT`: provider-supported reasoning effort. Default `low`.
@@ -1335,7 +1349,7 @@ These values are copied into the AI Client configuration and are not consumed au
 - `MEMORY_ANSWER_MAX_EVIDENCE_ITEMS`: maximum evidence items admitted to one Memory Answer prompt. Default `50`; valid range `1`–`200`.
 - `MEMORY_ANSWER_MAX_EVIDENCE_TOKENS`: local tokenizer limit for one helper-visible evidence working set, and independently for final selected support with its full reference metadata. Default `24000`; valid range `256`–`100000`. Compact observations do not relax the final support limit. Complete sources and event-context windows are omitted with navigation information rather than clipped.
 - `MEMORY_ANSWER_MAX_PROMPT_TOKENS`: shared local tokenizer budget for rendered Memory Answer prompts and complete-evidence tool observations across attempts. Default `48000`; valid range `512`–`200000`. This is an application budget, not the provider's native context limit or billing counter. See [evidence admission](durable-memory-answer.md#complete-evidence-admission).
-- `MEMORY_LCM_SUMMARY_PROVIDER`: AI Client provider for LCM Summary and session-title synthesis. Supported values are `codex`, `claude`, and `pi`; default `codex`. Pi requires full provider/model ID.
+- `MEMORY_LCM_SUMMARY_PROVIDER`: AI Client provider for LCM Summary and session-title synthesis. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_LCM_SUMMARY_AI_CLIENT_INSTANCE`: selected local AI Client instance. Default `<provider>.default`.
 - `MEMORY_LCM_SUMMARY_MODEL`: provider model for LCM Summary synthesis. The Codex default is `gpt-5.6-luna`; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.
 - `MEMORY_LCM_SUMMARY_REASONING_EFFORT`: provider-supported reasoning effort. Default `low`.
@@ -1353,7 +1367,7 @@ These values are copied into the AI Client configuration and are not consumed au
 
 `koed-server` supervises one Local AI Runtime after its startup readiness check
 and local API Token resolution, and stops it before the API. The runtime owns
-Codex, Claude, and Pi Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
+Codex, Claude Code, Pi, and Antigravity CLI Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
 Memory Answer workers. If the API is still recovering, bounded watcher rescans
 keep retrying. Configure each supported AI Client to run its Supported Capture Hook for
 `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SubagentStart`, and
@@ -1363,7 +1377,8 @@ so the matching transcript frontier can release a page-ending fallback
 assistant record. Missing signals may delay that fallback but cannot create a
 permanent gap; repeated signals do not duplicate capture. The watcher discovers
 parent and child transcripts independently and preserves their provider
-identities and linkage from journaled JSONL.
+identities and linkage from journaled JSONL. [Antigravity CLI](antigravity-cli-integration.md)
+uses content-free wake hints and resolves each Conversation's Folder using its native ACP session list.
 
 Koed relies on the connected AI Client for Synthesis; backend LLM provider configuration and server-side synthesis are unsupported in this build.
 The Local AI Runtime is enabled by default in this build. It generates
@@ -1412,8 +1427,8 @@ priority; KOE-355 owns that scheduler work.
 
 A provider-neutral Local AI Runtime coordinator reuses the Transcript Watcher's
 bounded discovery and current Project metadata. It selects by latest activity
-inside the fixed 30-day window, caps the cohort at 50, processes selected
-sources chronologically, and registers each with immutable fingerprint,
+within the configured lookback, pages through windows newest first,
+processes the records within each selected source in order, and registers each with immutable fingerprint,
 source-session identity, complete-record frontier offset, and bounded prefix sentinel hash.
 Pre-frontier rows receive the historical class. Post-frontier rows, including
 downtime catch-up, receive the live class. A source created after registration

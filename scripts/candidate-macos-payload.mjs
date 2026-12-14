@@ -23,6 +23,11 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import plist from "plist";
 import yauzl from "yauzl";
+import {
+  requireCandidateBackgroundAgentBridge,
+  stageCandidateBackgroundAgent,
+  validateCandidateLaunchAgentSlot
+} from "../apps/desktop/scripts/candidate-background-agent.mjs";
 import { signMacosRuntime } from "../apps/desktop/scripts/sign-macos-runtime.mjs";
 
 const validatedArchives = new WeakSet();
@@ -415,7 +420,10 @@ export const readCandidateVersion = (validated) => {
   return value;
 };
 
-export const validateCandidateBundle = (validated, { expectedVersion }) => {
+export const validateCandidateBundle = (
+  validated,
+  { expectedVersion, backgroundAgent = false }
+) => {
   if (!validatedArchives.has(validated))
     throw new Error("Candidate archive must be validated first");
   if (
@@ -423,6 +431,8 @@ export const validateCandidateBundle = (validated, { expectedVersion }) => {
     !/^[0-9A-Za-z.+-]{1,128}$/.test(expectedVersion)
   )
     throw new Error("Invalid expected version");
+  if (typeof backgroundAgent !== "boolean")
+    throw new Error("Invalid candidate Background Agent option");
   const app = validated.appPath;
   const info = plist.parse(
     readBoundedFile(join(app, "Contents/Info.plist"), 1024 * 1024)
@@ -441,6 +451,8 @@ export const validateCandidateBundle = (validated, { expectedVersion }) => {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
+  validateCandidateLaunchAgentSlot(app);
+  if (backgroundAgent) requireCandidateBackgroundAgentBridge(app);
   validateSignerTraversal(app);
   const runtimeRoot = join(app, "Contents/Resources/koed-runtime");
   if (!lstatSync(runtimeRoot).isDirectory())
@@ -480,7 +492,8 @@ export const validateCandidateBundle = (validated, { expectedVersion }) => {
   const result = Object.freeze({
     appPath: app,
     runtimeRoot,
-    version: expectedVersion
+    version: expectedVersion,
+    backgroundAgent
   });
   validatedBundles.set(result, hashCandidateTree(app));
   return result;
@@ -503,6 +516,8 @@ export const signCandidateBundle = async (
     keychain.includes("\0")
   )
     throw new Error("Invalid signing keychain");
+  // Only trusted files may be added after the approved tree passes its check.
+  if (bundle.backgroundAgent) stageCandidateBackgroundAgent(bundle.appPath);
   await sign({
     app: bundle.appPath,
     platform: "darwin",

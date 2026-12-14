@@ -3,7 +3,7 @@ import {
   aiClientDriverIdMaxLength,
   aiClientIdentifierPattern,
   aiClientInstanceIdMaxLength,
-  supportedAiClientDriverIds,
+  supportedMemoryModelDriverIds,
   type AiClientCapabilityId
 } from "@koed-labs/shared";
 import { z } from "zod";
@@ -21,7 +21,7 @@ const aiClientInstanceIdSchema = z
   .min(1)
   .max(aiClientInstanceIdMaxLength)
   .regex(aiClientIdentifierPattern);
-const supportedAiClientDriverSchema = z.enum(supportedAiClientDriverIds);
+const supportedMemoryModelDriverSchema = z.enum(supportedMemoryModelDriverIds);
 const aiClientCapabilityIdValues = Object.values(aiClientCapabilityIds) as [
   AiClientCapabilityId,
   ...AiClientCapabilityId[]
@@ -164,7 +164,7 @@ export const localMemoryAgentSettingsParamsSchema = z.object({
 
 const assignmentFields = z
   .object({
-    provider: supportedAiClientDriverSchema,
+    provider: supportedMemoryModelDriverSchema,
     ai_client_instance_id: aiClientInstanceIdSchema.optional(),
     model: z.string().trim().min(1),
     reasoning_effort: z.string().trim().min(1)

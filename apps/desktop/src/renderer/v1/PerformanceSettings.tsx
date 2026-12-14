@@ -24,7 +24,7 @@ import {
 } from "@koed-labs/server/performance";
 import type { DesktopPerformanceApi } from "@koed-labs/server";
 import { PageHeading } from "./settings-controls.js";
-import { usePerformance } from "./use-performance.js";
+import { useRuntimeSettings } from "./use-runtime-settings.js";
 import "./performance-settings.css";
 
 const profiles = [
@@ -87,7 +87,7 @@ export function PerformanceSettings({
   onApplied?: () => void;
 }) {
   const { snapshot, operation, error, busy, available, inspect, apply } =
-    usePerformance(api);
+    useRuntimeSettings(api ?? window.koedDesktop?.performance);
   const [draft, setDraft] = useState<{
     preference: PerformancePreference;
     revision: string;

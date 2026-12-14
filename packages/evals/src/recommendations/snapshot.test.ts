@@ -54,6 +54,7 @@ describe("Personal Memory snapshot bindings", () => {
     const projected = {
       projectionVersion: String(metadata.projectionVersion),
       unitType: "user_turn" as const,
+      sourceIdentities: metadata.logicalSourceIds as string[],
       sourceHashes: (
         metadata.semanticItemManifest as { sourceHash: string }[]
       ).map(({ sourceHash }) => sourceHash),
@@ -87,6 +88,20 @@ describe("Personal Memory snapshot bindings", () => {
         `${node.id}:lcm-summary-embedding-anchors-v1:${node.revision}`
       )
     );
+  });
+
+  it("rejects a Projection hash borrowed from an identical submission in another Conversation", () => {
+    const fixture = recommendationStorageFixture();
+    const [first, repeated] = fixture.snapshot.events.filter(
+      (event) =>
+        event.payload.content === fixture.snapshot.events[0]!.payload.content
+    );
+    expect(first!.session_id).not.toBe(repeated!.session_id);
+    expect(first!.source_hash).not.toBe(repeated!.source_hash);
+    repeated!.source_hash = first!.source_hash;
+    const { sample, exclusions } = observe(fixture);
+    expect(exclusions.event_projection_binding).toBe(1);
+    expect(discoverRecommendations(sample).runs.A).toHaveLength(0);
   });
 
   it("shares the exact span check between storage and adaptation", () => {

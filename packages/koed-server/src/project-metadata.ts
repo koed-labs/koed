@@ -9,6 +9,7 @@ import {
   statSync,
   rmSync
 } from "node:fs";
+import { stat } from "node:fs/promises";
 import path, { dirname, relative, resolve } from "node:path";
 import {
   repositoryIdentityMatches,
@@ -28,12 +29,11 @@ import {
   createGitProjectProbe,
   probeGitProject,
   readGitProjectCommand,
-  readSelectedGitRemoteUrls,
   type GitProjectProbeResult
 } from "./git-project-probe.js";
 import {
-  resolveRepositoryIdentity,
-  resolveRepositoryRemote
+  readCurrentSelectedRemoteUrls,
+  resolveRepositoryIdentity
 } from "./repository-identity.js";
 import { lookupAcceptedProjectSelection } from "./project-associated-selection.js";
 import { withProjectMetadataLock } from "./project-metadata-lock.js";
@@ -143,6 +143,120 @@ export const historicalFolderRepositoryIdentity = (
   };
 };
 
+const isStoredCheckout = (
+  value: unknown
+): value is ProjectMetadataStore["checkouts"][number] => {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Partial<ProjectMetadataStore["checkouts"][number]>;
+  return (
+    typeof entry.id === "string" &&
+    typeof entry.root === "string" &&
+    typeof entry.marker === "string" &&
+    (entry.selectedRemote === undefined ||
+      typeof entry.selectedRemote === "string") &&
+    (entry.associationLookupRequired === undefined ||
+      typeof entry.associationLookupRequired === "boolean")
+  );
+};
+
+export function readProjectCheckoutSnapshot(paths: KoedServerPaths) {
+  try {
+    const parsed = JSON.parse(
+      readFileSync(paths.projectMetadataPath, "utf8")
+    ) as Partial<ProjectMetadataStore>;
+    if (
+      parsed.schemaVersion !== 3 ||
+      typeof parsed.deviceSaltId !== "string" ||
+      !parsed.deviceSaltId.trim()
+    )
+      return null;
+    return {
+      deviceSaltId: parsed.deviceSaltId.trim(),
+      checkouts: Array.isArray(parsed.checkouts)
+        ? parsed.checkouts.filter(isStoredCheckout)
+        : [],
+      projects: Array.isArray(parsed.projects)
+        ? parsed.projects
+            .filter(isProjectMetadata)
+            .map(normalizeProjectMetadata)
+        : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+const probeCurrentCheckout = createGitProjectProbe({ ttlMs: 0 });
+const gitDirectoryMarker = async (directory: string) => {
+  const { dev, ino, birthtimeMs } = await stat(directory);
+  return JSON.stringify([dev, ino, birthtimeMs]);
+};
+
+export async function readCurrentProjectCheckoutIdentity(
+  paths: KoedServerPaths,
+  snapshot: NonNullable<ReturnType<typeof readProjectCheckoutSnapshot>>,
+  root: string,
+  checkoutId: string | null | undefined,
+  environment: NodeJS.ProcessEnv,
+  signal: AbortSignal
+) {
+  const checkout = snapshot.checkouts.find(
+    (entry) => entry.root === root && entry.id === checkoutId
+  );
+  if (!checkout) return null;
+  const { deviceSaltId: deviceSalt } = snapshot;
+  const localSelection = checkout.selectedRemote;
+  const associatedSelection =
+    checkout.associationLookupRequired && localSelection === undefined
+      ? await lookupAcceptedProjectSelection(
+          paths,
+          { originatingDeviceId: deviceSalt, checkoutId: checkout.id },
+          { environment, signal }
+        )
+      : undefined;
+  signal.throwIfAborted();
+  const observation = await probeCurrentCheckout({
+    cwd: root,
+    profile: paths.projectMetadataPath,
+    deviceSalt
+  });
+  if (
+    observation.root !== root ||
+    !observation.gitDir ||
+    (await gitDirectoryMarker(observation.gitDir)) !== checkout.marker
+  )
+    return null;
+  const selection = { observation, localSelection, associatedSelection };
+  const selectedRemoteUrls = await readCurrentSelectedRemoteUrls(
+    selection,
+    (args) => readGitProjectCommand(nodeExecFile, root, args)
+  );
+  const commonDirMarker = observation.commonDir
+    ? await gitDirectoryMarker(observation.commonDir)
+    : null;
+  signal.throwIfAborted();
+  const latest = readProjectCheckoutSnapshot(paths);
+  const current = latest?.checkouts.find(
+    (entry) => entry.id === checkout.id && entry.root === root
+  );
+  if (
+    latest?.deviceSaltId !== deviceSalt ||
+    !current ||
+    current.marker !== checkout.marker ||
+    current.selectedRemote !== localSelection ||
+    current.associationLookupRequired !== checkout.associationLookupRequired
+  )
+    return null;
+  return resolveRepositoryIdentity({
+    ...selection,
+    cwd: root,
+    deviceSalt,
+    checkoutId: checkout.id,
+    selectedRemoteUrls,
+    commonDirMarker
+  });
+}
+
 const readStoreUnlocked = (
   paths: KoedServerPaths,
   deps: Required<ProjectMetadataDeps>
@@ -168,16 +282,7 @@ const readStoreUnlocked = (
           )
         : [],
       checkouts: Array.isArray(parsed.checkouts)
-        ? parsed.checkouts.filter(
-            (entry) =>
-              typeof entry.id === "string" &&
-              typeof entry.root === "string" &&
-              typeof entry.marker === "string" &&
-              (entry.selectedRemote === undefined ||
-                typeof entry.selectedRemote === "string") &&
-              (entry.associationLookupRequired === undefined ||
-                typeof entry.associationLookupRequired === "boolean")
-          )
+        ? parsed.checkouts.filter(isStoredCheckout)
         : [],
       projects: Array.isArray(parsed.projects)
         ? parsed.projects
@@ -418,19 +523,18 @@ export const discoverProjectMetadata = async (
       checkoutId: observedCheckout!.id
     });
   }
-  const pendingSelection = resolveRepositoryRemote({
-    observation,
-    localSelection: observedCheckout?.selectedRemote,
-    associatedSelection
-  });
-  // Keep Git I/O outside the store lock. Identity resolution under the lock
-  // checks that the selected remote is still the one whose URLs were read.
-  const selectedRemoteUrls =
-    gitRoot && pendingSelection.state === "selected"
-      ? await readSelectedGitRemoteUrls(pendingSelection.remote.name, (args) =>
-          readGitProjectCommand(deps.execFile, gitRoot, args)
-        )
-      : null;
+  // Resolve and read the selected URLs outside the lock, then verify that
+  // the same selection still applies while building the identity under it.
+  const selectedRemoteUrls = gitRoot
+    ? await readCurrentSelectedRemoteUrls(
+        {
+          observation,
+          localSelection: observedCheckout?.selectedRemote,
+          associatedSelection
+        },
+        (args) => readGitProjectCommand(deps.execFile, gitRoot, args)
+      )
+    : null;
   return updateStore(paths, deps, (store): ProjectMetadataResult => {
     const checkout = store.checkouts.find(
       (entry) => entry.id === observedCheckout?.id

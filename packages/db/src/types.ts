@@ -1,4 +1,7 @@
+import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import type {
+  AiClientSourceRuntime,
+  AntigravityCaptureScope,
   FloatingKinActivity,
   FloatingKinEvidence,
   FloatingKinEvidenceRequest,
@@ -6,6 +9,10 @@ import type {
   FloatingKinPreviewRequest
 } from "@koed-labs/shared";
 import type { RecallActivityRepository } from "./recall-activity-repository.js";
+import type {
+  PersonalDesktopConversationRecallData,
+  PersonalDesktopConversationRecallInput
+} from "@koed-labs/shared/personal-desktop";
 import type { MemoryModelFlowKey } from "@koed-labs/shared/ai-client-flow-defaults";
 import type {
   PersonalSelectionConsumerRepository,
@@ -71,7 +78,7 @@ export type Visibility = "personal";
 
 export type CaptureMethod = "transcript" | "mcp" | "web" | "api";
 
-export type SourceRuntime = "codex" | "codex-cli" | "claude-code" | "pi";
+export type SourceRuntime = AiClientSourceRuntime;
 
 export type SourceAiClient = SourceRuntime;
 
@@ -725,6 +732,8 @@ export interface EffectiveCapturePolicy {
   pauseUntil: string | null;
   source: "default" | CapturePolicyTarget;
   policy: CapturePolicyRecord | null;
+  /** Conservative lower bound for recovering journal writes after inactivity. */
+  captureNotBefore?: string | null;
 }
 
 export type HistoricalImportState =
@@ -894,6 +903,7 @@ export interface ConversationSourceArtifactRecord {
   sourceRuntime: SourceRuntime;
   externalSessionId: string;
   sourceFingerprint: string;
+  antigravityCaptureScope?: AntigravityCaptureScope;
   artifactFormat: string;
   artifactFormatVersion: number;
   sourceAdapterVersion: string;
@@ -1227,6 +1237,7 @@ export interface LcmGraphEvent {
 }
 
 export interface LcmGraphThread {
+  historicalEvidenceRevision?: number;
   sourceReferences?: Array<{
     sessionId: string;
     logicalSessionId: string;
@@ -1614,10 +1625,47 @@ export interface WorkflowTokenUsageRollupRecord {
   totalTokens: number;
 }
 
+export interface HistoricalImportRecordedProgress {
+  id: string;
+  artifactId: string;
+  aiClient: string;
+  sourceSessionId: string;
+  sourceComponentId: string;
+  state: HistoricalImportState;
+  rawIngestedRecordCount: number;
+  embeddedEventCount: number;
+  embeddingEligibleEventCount: number;
+  semanticReady: boolean;
+  lcmComplete: boolean;
+}
+
+export interface HistoricalImportProgressScope {
+  sessionIds: string[];
+  /** undefined disables the recovery scan, null starts a new scan. */
+  recoveryAfterSourceId?: string | null;
+}
+
+export interface HistoricalImportProgressResult {
+  sourcesCompleted: number;
+  runsCompleted: number;
+  finalizations: Array<{
+    sourceId: string;
+    ownerUserId: string;
+    sessionId: string;
+  }>;
+  nextRecoverySourceId: string | null;
+}
+
 export interface ConversationProjectionResult {
+  /** Internal wake hints for sessions whose Projection advanced. */
+  progressedSessionIds?: string[];
   rawItemsScanned: number;
   rawItemsProjected: number;
   rawItemsWaitingForAgentSeal: number;
+  /** Historical rows that this pass first marked as waiting for a seal. */
+  rawItemsNewlyWaitingForAgentSeal?: number;
+  /** Earliest stale-seal deadline for an agent bundle left pending by this pass. */
+  nextAgentSealAtMs?: number;
   messagesCreated: number;
   toolEventsCreated: number;
   memoryEventsCreated: number;
@@ -1650,6 +1698,7 @@ export interface HistoricalProjectionLease {
 export interface ConversationProjectionBacklog {
   // Live rows the Worker can project now; these pause historical admission.
   liveProjectionRows: number;
+  liveClients?: AiClientConnectionId[];
   // Live rows in an open agent turn that are waiting for its seal.
   parkedLiveProjectionRows: number;
   historicalImportRows: number;
@@ -1672,6 +1721,7 @@ interface ConversationProjectionInput {
   conversationItemIds?: string[];
   visibility?: Visibility;
   workClass?: "live_capture_projection" | "historical_import_backfill";
+  includeProgressedSessionIds?: boolean;
   presentationOnly?: boolean;
   expectedPresentationPolicyRevision?: number;
 }
@@ -2038,6 +2088,10 @@ export interface MemorySourceRepository
     SharedMemoryRepository,
     TeamConversationSourceRepository,
     WorkflowTokenUsageRepository {
+  getConversationRecall(
+    actor: ActorContext,
+    input: PersonalDesktopConversationRecallInput
+  ): Promise<PersonalDesktopConversationRecallData>;
   getFloatingKinActivity(actor: ActorContext): Promise<FloatingKinActivity>;
   getFloatingKinPreview(
     actor: ActorContext,
@@ -2513,6 +2567,9 @@ export interface MemorySourceRepository
     ownerUserId?: string;
     workClass?: KoedWorkClass;
   }): Promise<LcmDispatchReconciliationScope[]>;
+  reconcileHistoricalImportProgress(
+    input: HistoricalImportProgressScope
+  ): Promise<HistoricalImportProgressResult>;
   listHistoricalImportSourcesNeedingLcmFinalization(): Promise<
     Array<{ sourceId: string; ownerUserId: string; sessionId: string }>
   >;
@@ -2589,6 +2646,14 @@ export interface MemorySourceRepository
     actor: ActorContext,
     input?: { limit?: number }
   ): Promise<HistoricalImportRunRecord[]>;
+  getHistoricalImportRecordedProgress(
+    actor: ActorContext,
+    runId: string
+  ): Promise<HistoricalImportRecordedProgress[] | null>;
+  settleExcludedHistoricalSources(
+    actor: ActorContext,
+    input: { aiClient: string; candidateIds: string[] }
+  ): Promise<void>;
   getHistoricalImportRun(
     actor: ActorContext,
     runId: string
@@ -2639,7 +2704,13 @@ export interface MemorySourceRepository
   ): Promise<HistoricalImportSourceRecord | null>;
   getEffectiveCapturePolicy(
     actor: ActorContext,
-    input?: { projectId?: string; threadId?: string; sessionId?: string }
+    input?: {
+      projectId?: string;
+      threadId?: string;
+      sessionId?: string;
+      includeCaptureBoundary?: boolean;
+      requireUniformProjectCapture?: boolean;
+    }
   ): Promise<EffectiveCapturePolicy>;
   listCapturePolicies(
     actor: ActorContext,

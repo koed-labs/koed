@@ -23,9 +23,13 @@ import {
   Plus,
   Trash2
 } from "lucide-react";
-import type { SupportedAiClientDriverId } from "@koed-labs/shared/ai-client-contract";
+import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 import { personalFolderScopeId } from "@koed-labs/shared/personal-desktop";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import {
+  HomeSidebarTour,
+  type HomeSidebarTourState
+} from "../home/HomeSidebarTour.js";
 import { conversationActivity } from "../ProjectSidebar.js";
 import {
   directMembership,
@@ -50,7 +54,7 @@ import type { SuggestionRow } from "./use-folder-suggestions.js";
 
 export type ConversationFacts = ReadonlyMap<
   string,
-  { client?: SupportedAiClientDriverId; latestAt?: string }
+  { client?: SupportedMemoryModelDriverId; latestAt?: string }
 >;
 
 const inProject = (draft: ProjectSettingsDraft, c: SettingsConversation) =>
@@ -266,7 +270,7 @@ export function suggestionGroups(
   return [...groups.values()].sort((a, b) => b.rows.length - a.rows.length);
 }
 
-function ClientMark({ client }: { client?: SupportedAiClientDriverId }) {
+function ClientMark({ client }: { client?: SupportedMemoryModelDriverId }) {
   return (
     <span className={`v1-nav-client-mark ${client ?? ""}`} aria-hidden="true">
       {client ? <AiClientLogo id={client} /> : <MessageCircle />}
@@ -302,7 +306,7 @@ export function Row({
   className?: string | undefined;
   /** Keep room for a menu so actions line up with rows that have one. */
   menuSlot?: boolean;
-  client?: SupportedAiClientDriverId | undefined;
+  client?: SupportedMemoryModelDriverId | undefined;
   latestAt?: string | undefined;
   now?: number;
   detail: string;
@@ -410,7 +414,11 @@ export function RowMenu({
   );
 }
 
-/** A collapsible group of Conversations, closed until the User opens it. */
+const focusGroupToggle = (element: HTMLButtonElement | null) => {
+  element?.focus();
+};
+
+/** A collapsible group of Conversations. */
 function Group({
   id,
   icon,
@@ -419,6 +427,7 @@ function Group({
   detail,
   pending,
   open,
+  initialFocus,
   onToggle,
   actions,
   children
@@ -431,6 +440,7 @@ function Group({
   count: string;
   pending?: string | undefined;
   open: boolean;
+  initialFocus?: boolean;
   onToggle: () => void;
   actions?: ReactNode;
   children: ReactNode;
@@ -445,6 +455,7 @@ function Group({
         <button
           type="button"
           className="v1-pm-group-toggle"
+          ref={initialFocus ? focusGroupToggle : undefined}
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={onToggle}
@@ -471,7 +482,9 @@ function Group({
 }
 
 export function ConversationsPanel({
+  homeTour,
   draft,
+  anchorId,
   busy,
   query,
   onQuery,
@@ -486,7 +499,9 @@ export function ConversationsPanel({
   onMembership,
   onRule
 }: {
+  homeTour?: HomeSidebarTourState;
   draft: ProjectSettingsDraft;
+  anchorId?: string | null;
   busy: boolean;
   query: string;
   onQuery: (query: string) => void;
@@ -504,8 +519,16 @@ export function ConversationsPanel({
   /** Stage adding or removing a Folder or Git Anchor rule. */
   onRule: (sourceId: string, selected: boolean) => void;
 }) {
-  // Every group starts closed each time the page opens.
-  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set());
+  // A direct membership has no Anchor ID. An omitted target leaves all groups closed.
+  const anchorGroup =
+    anchorId === null
+      ? "direct"
+      : anchorId
+        ? draft.sources.find(({ inclusionId }) => inclusionId === anchorId)?.id
+        : undefined;
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(
+    () => new Set(anchorGroup ? [anchorGroup] : [])
+  );
   const bulkWarningId = useId();
   const toggle = (key: string) =>
     setOpenGroups((old) => {
@@ -709,6 +732,7 @@ export function ConversationsPanel({
               : undefined
         }
         open={isOpen(group.key)}
+        initialFocus={group.key === anchorGroup}
         onToggle={() => toggle(group.key)}
         actions={
           rule &&
@@ -855,10 +879,11 @@ export function ConversationsPanel({
       </div>
       <div className="v1-pm-group-heading">
         <h3>Anchors</h3>
-        {unusedRules.length > 0 && (
+        {(unusedRules.length > 0 || homeTour) && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              disabled={busy}
+              disabled={busy || unusedRules.length === 0}
+              data-home-tour-highlight={homeTour ? true : undefined}
               render={<Button variant="ghost" size="xs" />}
             >
               <Plus />
@@ -900,6 +925,14 @@ export function ConversationsPanel({
           </DropdownMenu>
         )}
       </div>
+      {homeTour && (
+        <HomeSidebarTour
+          tour={homeTour}
+          inDialog
+          busy={busy}
+          canAddAnchor={unusedRules.length > 0}
+        />
+      )}
       <div className="v1-pm-groups">{memberSection}</div>
       {groups.length === 0 && (
         <div className="v1-pm-empty">

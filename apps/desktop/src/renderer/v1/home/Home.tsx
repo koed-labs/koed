@@ -1,4 +1,5 @@
 import {
+  cloneElement,
   useCallback,
   useEffect,
   useId,
@@ -7,21 +8,27 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject
 } from "react";
 import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
-} from "@koed-labs/shared/historical-ingestion-progress";
-import { Button, Spinner } from "@koed-labs/ui";
-import { Power } from "lucide-react";
+  Badge,
+  Button,
+  Dialog,
+  DialogTrigger,
+  Spinner,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger
+} from "@koed-labs/ui";
+import { Power, X } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
+import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
+  integrationConsentDescription,
   type IntegrationMutationCommand
 } from "../../views/preferences/integration-consent.js";
 import { coinAge } from "../coin/coin-age.js";
@@ -31,19 +38,34 @@ import {
   type CoinLook
 } from "../coin/ConversationCoin.js";
 import { Pixelkin } from "../pixelkin/Pixelkin.js";
-import { wakePixelkins, type PixelkinCuriosity } from "../pixelkin/stage.js";
-import { KinSpin } from "../onboarding/kin-spin.js";
+import { useRecallVisit, useReducedMotion } from "./use-recall-visit.js";
+import { useLiveRecall, type HomeRecall } from "./use-live-recall.js";
+import type { PixelkinCuriosity } from "../pixelkin/stage.js";
+import { useKinSpins } from "../pixelkin/use-kin-spin.js";
+import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
+import { antigravityProfileReady } from "../client-health.js";
+import {
+  ConnectionDetailsPopup,
+  DiagnosticDisclosure,
+  SettingsErrorNotice
+} from "../settings-controls.js";
 import type { ClientId } from "../onboarding/model.js";
-import { projectKinLook, type AgentLook } from "../pixelkin/agent-kin.js";
+import {
+  chiefOfStaffBrand,
+  projectKinLook,
+  type AgentLook
+} from "../pixelkin/agent-kin.js";
 import {
   HOME_STAGE_LIMIT,
   formatHomeAgo,
   holdHomeOrder,
+  historySummariesPending,
   homeHeat,
   rankHomeProjects,
+  keycapPill,
+  MODEL_UNAVAILABLE,
   type HomeClient,
   type HomeIngestion,
-  type HomeIngestionClient,
   type HomeProblem,
   type HomeProjectEntry,
   type HomeView
@@ -55,129 +77,13 @@ import {
   type StageSlot
 } from "./stage-layout.js";
 import "./home.css";
+import "./home-onboarding.css";
+import type { HomeOnboardingPhase } from "./use-home-startup.js";
 
 // Re-ranking waits at least this long between moves so Kin don't jostle.
 export const HOME_RERANK_MS = 6_000;
 // Repeated activity for one Kin within this window shares one tile.
 const FEED_COALESCE_MS = 1_200;
-
-// Drag a Kin sideways to spin it, as with the onboarding Kin; it springs back
-// to face front. A drag doesn't count as a click, so it doesn't open anything.
-function useKinSpins() {
-  const spins = useRef(new Map<string, KinSpin>());
-  const pointer = useRef<number | null>(null);
-  const frame = useRef(0);
-  const captured = useRef<HTMLElement | null>(null);
-  const stopWindow = useRef<(() => void) | null>(null);
-  useEffect(
-    () => () => {
-      cancelAnimationFrame(frame.current);
-      stopWindow.current?.();
-    },
-    []
-  );
-  return (id: string) => {
-    let spin = spins.current.get(id);
-    if (!spin) {
-      spin = new KinSpin();
-      spins.current.set(id, spin);
-    }
-    const current = spin;
-    // Anything that ends a drag (button up, the browser cancelling it, or the
-    // pointer capture being taken away by a re-render) is a release: the Kin
-    // keeps the momentum it was given rather than snapping back to the front.
-    const finish = (pointerId: number, timeStamp: number) => {
-      if (pointer.current !== pointerId) return;
-      pointer.current = null;
-      stopWindow.current?.();
-      cancelAnimationFrame(frame.current);
-      current.end(timeStamp, reducedMotion());
-      const control = captured.current;
-      captured.current = null;
-      if (control?.hasPointerCapture?.(pointerId))
-        control.releasePointerCapture(pointerId);
-      wakePixelkins();
-    };
-    const handlers = {
-      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
-        if (event.button !== 0 || !event.isPrimary || pointer.current !== null)
-          return;
-        pointer.current = event.pointerId;
-        const width = event.currentTarget.getBoundingClientRect().width;
-        current.begin(event.clientX, event.timeStamp, width, current.angle);
-        const control = event.currentTarget;
-        captured.current = control;
-        const pointerId = event.pointerId;
-        control.setPointerCapture?.(pointerId);
-        // A release anywhere in the window counts, even if the element lost
-        // the pointer (re-render, re-rank) mid-drag.
-        stopWindow.current?.();
-        const onWindowEnd = (windowEvent: PointerEvent) => {
-          if (windowEvent.pointerId === pointerId)
-            finish(pointerId, windowEvent.timeStamp);
-        };
-        window.addEventListener("pointerup", onWindowEnd);
-        window.addEventListener("pointercancel", onWindowEnd);
-        stopWindow.current = () => {
-          window.removeEventListener("pointerup", onWindowEnd);
-          window.removeEventListener("pointercancel", onWindowEnd);
-          stopWindow.current = null;
-        };
-        const checkDrag = () => {
-          if (pointer.current !== pointerId) return;
-          if (current.dragging) {
-            frame.current = requestAnimationFrame(checkDrag);
-          } else {
-            pointer.current = null;
-            stopWindow.current?.();
-            if (control.hasPointerCapture?.(pointerId))
-              control.releasePointerCapture(pointerId);
-          }
-        };
-        frame.current = requestAnimationFrame(checkDrag);
-        wakePixelkins();
-      },
-      onPointerMove: (event: ReactPointerEvent<HTMLElement>) => {
-        if (pointer.current !== event.pointerId) return;
-        // Every hardware sample since the last frame, for a truer velocity.
-        for (const sample of coalesced(event.nativeEvent))
-          current.move(sample.clientX, sample.timeStamp);
-        wakePixelkins();
-      },
-      onPointerUp: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onPointerCancel: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onLostPointerCapture: (event: ReactPointerEvent<HTMLElement>) =>
-        finish(event.pointerId, event.timeStamp),
-      onClickCapture: (event: ReactMouseEvent<HTMLElement>) => {
-        if (!current.moved) return;
-        current.moved = false;
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    return { spin: current, handlers };
-  };
-}
-
-const reducedMotion = () =>
-  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-
-const useReducedMotion = () => {
-  const query = useMemo(
-    () => window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null,
-    []
-  );
-  const [reduced, setReduced] = useState(query?.matches ?? false);
-  useEffect(() => {
-    if (!query) return;
-    const update = () => setReduced(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, [query]);
-  return reduced;
-};
 
 const useWindowFocused = () => {
   const [focused, setFocused] = useState(() => document.hasFocus());
@@ -231,8 +137,50 @@ const useDismiss = (
   }, [open, root]);
 };
 
-// A detected client can be connected and a client needing attention
-// repaired, with the same consent step as Settings.
+// Long enough that sweeping the pointer across the keycaps doesn't flash
+// reasons, short enough that a deliberate hover still finds them.
+const HINT_DELAY_MS = 600;
+
+// A keycap pill only ever names its action or a short state; the reason
+// behind it waits for a deliberate hover or keyboard focus.
+function Hinted({
+  reasons,
+  disabled,
+  trigger,
+  children
+}: {
+  reasons: readonly string[];
+  disabled?: boolean;
+  trigger: ReactElement<{ children?: ReactNode }>;
+  children: ReactNode;
+}) {
+  const descriptionId = useId();
+  if (!reasons.length) return cloneElement(trigger, undefined, children);
+  return (
+    <Tooltip disabled={disabled}>
+      <TooltipTrigger
+        delay={HINT_DELAY_MS}
+        render={trigger}
+        aria-describedby={descriptionId}
+      >
+        {children}
+      </TooltipTrigger>
+      {/* The popup mounts only while open; this keeps the reason announced. */}
+      <span id={descriptionId} hidden>
+        {reasons.join(" ")}
+      </span>
+      <TooltipPopup className="max-w-72">
+        <span className="grid gap-1">
+          {reasons.map((reason) => (
+            <span key={reason}>{reason}</span>
+          ))}
+        </span>
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+// A detected client can be connected and a client needing attention repaired.
 const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
   client.state === "detected"
     ? `setup_${client.id}`
@@ -243,32 +191,58 @@ const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
 function ClientAction({
   client,
   statusStore,
+  onProfile,
   variant,
-  label
+  label,
+  reasons = []
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
-  // A pill under a keycap, a link in its small line, or a caption button.
-  variant: "pill" | "link" | "primary" | "secondary";
+  onProfile: () => void;
+  // A pill under a keycap or a caption button.
+  variant: "pill" | "primary" | "secondary";
   label?: string;
+  // Why the action is offered, shown on hover or focus.
+  reasons?: readonly string[];
 }) {
   const command = clientCommand(client);
   const [open, setOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const root = useRef<HTMLSpanElement>(null);
-  useDismiss(root, open || error !== null, () => {
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useDismiss(root, (open && !detailsOpen) || error !== null, () => {
     setOpen(false);
     setError(null);
   });
   if (!command) return null;
   const connect = client.state === "detected";
+  const direct = command === "setup_antigravity";
   const copy = integrationConsentCopy[command];
   const run = async () => {
     setOpen(false);
     setBusy(true);
     setError(null);
     try {
+      if (direct) {
+        const { result, status } = await statusStore.runWithStatus<{
+          ok: boolean;
+          error?: string;
+          message?: string;
+          clientVersion?: string;
+        }>("setup_antigravity", { operatorConsented: true });
+        if (!result.ok)
+          throw new Error(
+            result.error ??
+              result.message ??
+              "Koed could not connect Antigravity."
+          );
+        // Only the CLI can run a Memory Model. The standalone App can capture on its own.
+        const cli = status?.antigravity?.configured ?? !!result.clientVersion;
+        if (cli && !antigravityProfileReady(status)) onProfile();
+        return;
+      }
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
         command,
         { operatorConsented: true }
@@ -279,36 +253,64 @@ function ClientAction({
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
-      void statusStore.refresh();
+      if (!direct) void statusStore.refresh();
     }
   };
   return (
-    <span className="v1-home-client-action" ref={root}>
-      <button
-        type="button"
-        className={`v1-home-${variant}`}
-        data-repair={!connect || undefined}
-        disabled={busy}
-        aria-expanded={open}
-        aria-label={
-          label ? undefined : `${connect ? "Connect" : "Repair"} ${client.name}`
+    <div className="v1-home-client-action" ref={root}>
+      <Hinted
+        reasons={reasons}
+        disabled={open || error !== null}
+        trigger={
+          <button
+            type="button"
+            className={`v1-home-${variant}`}
+            ref={trigger}
+            data-repair={!connect || undefined}
+            disabled={busy}
+            aria-expanded={direct ? undefined : open}
+            aria-label={
+              label
+                ? undefined
+                : `${connect ? "Connect" : "Repair"} ${client.name}`
+            }
+            onClick={() => {
+              if (direct) return void run();
+              setError(null);
+              setOpen((value) => !value);
+            }}
+          />
         }
-        title={connect ? undefined : client.label}
-        onClick={() => {
-          setError(null);
-          setOpen((value) => !value);
-        }}
       >
         {busy
           ? connect
             ? "Connecting…"
             : "Repairing…"
           : (label ?? (connect ? "Connect" : "Repair"))}
-      </button>
+      </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
-          <strong>{copy.title}</strong>
-          <span>{copy.description}</span>
+          <span className={connect ? undefined : "pr-6"}>
+            <strong>{copy.title}</strong>
+            {!connect && (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="absolute top-1 right-1 size-7 border-0"
+                aria-label="Cancel repair"
+                onClick={() => {
+                  setOpen(false);
+                  trigger.current?.focus();
+                }}
+              >
+                <X />
+              </Button>
+            )}
+          </span>
+          <span>
+            {integrationConsentDescription(command, client.conflictingMcpName)}
+          </span>
           <span className="v1-home-consent-actions">
             <button
               type="button"
@@ -316,25 +318,39 @@ function ClientAction({
               autoFocus
               onClick={() => void run()}
             >
-              {copy.confirmLabel}
+              {connect ? copy.confirmLabel : "Repair"}
             </button>
-            <button type="button" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
+            {connect ? (
+              <button type="button" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            ) : (
+              client.detail && (
+                <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+                  <DialogTrigger>View Details</DialogTrigger>
+                  <ConnectionDetailsPopup
+                    label={client.name}
+                    diagnostic={client.detail}
+                    action={client.detailAction}
+                  />
+                </Dialog>
+              )
+            )}
           </span>
         </span>
       )}
       {error !== null && (
-        <span className="v1-home-consent" role="alert">
-          <strong>
+        <div className="v1-home-consent">
+          <strong role="alert">
             Couldn’t {connect ? "connect" : "repair"} {client.name}
           </strong>
-          <span>{error}</span>
+          <DiagnosticDisclosure key={error} detail={error} />
           <span className="v1-home-consent-actions">
             <button
               type="button"
               className="v1-home-primary"
               onClick={() => {
+                if (direct) return void run();
                 setError(null);
                 setOpen(true);
               }}
@@ -345,21 +361,59 @@ function ClientAction({
               Close
             </button>
           </span>
-        </span>
+        </div>
       )}
-    </span>
+    </div>
   );
 }
 
 type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
 
+function KeycapPill({
+  client,
+  statusStore,
+  onProfile
+}: {
+  client: HomeClient;
+  statusStore: DesktopStatusStore;
+  onProfile: () => void;
+}) {
+  const { action, text, reasons } = keycapPill(client);
+  if (action)
+    return (
+      <ClientAction
+        client={client}
+        statusStore={statusStore}
+        onProfile={onProfile}
+        variant="pill"
+        reasons={reasons}
+      />
+    );
+  if (!text) return null;
+  return (
+    <Hinted
+      reasons={reasons}
+      trigger={
+        <span
+          className="v1-home-pill"
+          tabIndex={reasons.length ? 0 : undefined}
+        />
+      }
+    >
+      {text}
+    </Hinted>
+  );
+}
+
 function Keycaps({
   clients,
   statusStore,
+  onProfile,
   onOpen
 }: {
   clients: readonly HomeClient[];
   statusStore: DesktopStatusStore;
+  onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
   if (!clients.length) return null;
@@ -376,39 +430,31 @@ function Keycaps({
             className="v1-home-keycap"
             data-client={client.id}
             aria-label={`Open ${client.name} in AI models`}
-            title={`${client.name} · ${client.label}${client.modelProblem ? " · Memory Model unavailable" : ""}`}
+            title={`${client.name} · ${client.label}${client.modelProblem ? ` · ${MODEL_UNAVAILABLE}` : ""}`}
             onClick={(event) => onOpen?.(client.id, event.currentTarget)}
           >
             <AiClientLogo id={client.id} />
           </button>
-          {client.state === "detected" ? (
-            <ClientAction
-              client={client}
-              statusStore={statusStore}
-              variant="pill"
-            />
-          ) : (
-            (client.state === "attention" || client.modelProblem) && (
-              <span className="v1-home-pill">
-                {client.state === "attention"
-                  ? client.label
-                  : "Memory Model unavailable"}
-              </span>
-            )
-          )}
-          {client.repairable && (
-            <small>
-              <ClientAction
-                client={client}
-                statusStore={statusStore}
-                variant="link"
+          <KeycapPill
+            client={client}
+            statusStore={statusStore}
+            onProfile={onProfile}
+          />
+          {client.detail && !client.repairable && (
+            <Dialog>
+              <DialogTrigger
+                render={<Button size="sm" variant="ghost" />}
+                aria-label={`View details for ${client.name}`}
+              >
+                View details
+              </DialogTrigger>
+              <ConnectionDetailsPopup
+                label={client.name}
+                diagnostic={client.detail}
+                action={client.detailAction}
               />
-            </small>
+            </Dialog>
           )}
-          {client.modelProblem &&
-            (client.state === "attention" || client.state === "detected") && (
-              <small>Memory Model unavailable</small>
-            )}
         </li>
       ))}
     </ul>
@@ -448,7 +494,14 @@ function ProblemAction({
     <div className="v1-home-action">
       {confirming ? (
         <>
-          <span>This changes software on this Mac. Continue?</span>
+          <span>
+            {action.command === "repair_claude" && problem.conflictingMcpName
+              ? integrationConsentDescription(
+                  action.command,
+                  problem.conflictingMcpName
+                )
+              : "This changes software on this Mac. Continue?"}
+          </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
             Continue
           </Button>
@@ -474,7 +527,12 @@ function ProblemAction({
           {busy ? "Working…" : action.label}
         </Button>
       )}
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <SettingsErrorNotice
+          message="Could not complete the action."
+          detail={error}
+        />
+      )}
     </div>
   );
 }
@@ -499,7 +557,13 @@ function ProblemList({
           <span className="v1-home-dot" aria-hidden="true" />
           <div>
             <strong>{problem.title}</strong>
-            <span title={problem.detail}>{problem.message}</span>
+            <span>{problem.message}</span>
+            {problem.detail && (
+              <DiagnosticDisclosure
+                key={problem.detail}
+                detail={problem.detail}
+              />
+            )}
           </div>
           <ProblemAction
             problem={problem}
@@ -615,10 +679,12 @@ const spotStyle = ({ spot }: StageLayout, top = 0) =>
 
 function ProjectsStage({
   entries,
+  recall,
   caption,
   keycaps,
   floorCoins,
   onOpenProject,
+  onOpenRecall,
   onDropConversation,
   leadHopKey = 0
 }: {
@@ -629,12 +695,17 @@ function ProjectsStage({
   // Conversations in no Project, lying on the floor.
   floorCoins?: FloorCoinsInput;
   onOpenProject: (projectId: string) => void;
+  onOpenRecall?: (taskId: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
   // Bumped when a coin lands on the lead Kin.
   leadHopKey?: number;
+  recall?: HomeRecall;
 }) {
+  const reactions = useLiveRecall(recall);
   const reduced = useReducedMotion();
+  const global = reactions.get(null);
+  const visit = useRecallVisit(global, !reduced);
   const focused = useWindowFocused();
   const now = useNow(30_000);
   const kinSpin = useKinSpins();
@@ -666,7 +737,7 @@ function ProjectsStage({
     [onDropConversation]
   );
   const [pointerOver, setPointerOver] = useState(false);
-  const held = focused && pointerOver;
+  const held = (focused && pointerOver) || !!visit;
   const ranked = useMemo(() => rankHomeProjects(entries), [entries]);
   const [shown, setShown] = useState<string[]>(ranked);
   const appliedAt = useRef(0);
@@ -723,12 +794,50 @@ function ProjectsStage({
   const captionRef = useRef<HTMLDivElement>(null);
   const topRowRef = useRef<HTMLDivElement>(null);
   const [box, settled] = useStageBox(stageRef, captionRef, topRowRef);
-  const onStage = shown.slice(0, HOME_STAGE_LIMIT);
+  // The ordering effect runs after render. Drop removed IDs immediately so
+  // a vacated spot is available even on the frame a Project disappears.
+  const onStage = useMemo(() => {
+    const available = new Set(ranked);
+    return shown.filter((id) => available.has(id)).slice(0, HOME_STAGE_LIMIT);
+  }, [shown, ranked]);
+  // Pin the borrowed spot for the whole visit, even if other recalls start.
+  // The random task UUID chooses among idle Kins before borrowing a busy spot.
+  const full = !!visit && onStage.length === HOME_STAGE_LIMIT;
+  const [borrowed, setBorrowed] = useState<{
+    key: string | number;
+    id: string;
+  } | null>(null);
+  let borrowedId = full ? borrowed?.id : undefined;
+  if (!full && borrowed) setBorrowed(null);
+  if (
+    full &&
+    global &&
+    (borrowed?.key !== global.key || !onStage.includes(borrowed.id))
+  ) {
+    const idle = onStage.filter((id) => !reactions.has(id));
+    const candidates = idle.length ? idle : onStage;
+    const random = parseInt(String(global.key).slice(0, 8), 16);
+    borrowedId = candidates[random % candidates.length]!;
+    setBorrowed({ key: global.key, id: borrowedId });
+  }
+  const replaced = full
+    ? entries.find((entry) => entry.id === borrowedId)
+    : undefined;
+  const guestRank = replaced ? onStage.indexOf(replaced.id) : onStage.length;
+  // Keep a centred pair in place and put the visitor behind them.
+  const positions =
+    onStage.length === 2
+      ? visit
+        ? [...pairSlots, { x: 0, y: 190, size: 80, label: LABEL_FRONT }]
+        : pairSlots
+      : slots.slice(0, Math.max(1, onStage.length + (visit && !full ? 1 : 0)));
   const layout = layoutStage(
     box,
     (box?.reserve ?? CAPTION_FALLBACK) + coinBand(floorCoins),
-    onStage.length === 2 ? pairSlots : slots.slice(0, onStage.length || 1)
+    positions
   );
+  const guestSpin = kinSpin("global-recall");
+  const GuestControl = onOpenRecall ? "button" : "div";
   // Kin render in a fixed order so a re-rank moves them instead of remounting.
   const stageKin = entries.filter(({ id }) => onStage.includes(id));
   return (
@@ -749,22 +858,75 @@ function ProjectsStage({
       <div className="v1-home-stage-top" ref={topRowRef}>
         {keycaps}
       </div>
+      {visit && global && (
+        <GuestControl
+          className="v1-home-kin v1-home-chief"
+          {...(onOpenRecall
+            ? {
+                type: "button" as const,
+                onClick: () => onOpenRecall(global.key)
+              }
+            : { role: "img" })}
+          aria-label={
+            onOpenRecall
+              ? "Open global recall for Chief of Staff"
+              : "Chief of Staff · Global recall"
+          }
+          data-front={guestRank < 3 || undefined}
+          style={placementStyle(layout, guestRank)}
+          {...guestSpin.handlers}
+        >
+          <Pixelkin
+            presentation="stage"
+            {...chiefOfStaffBrand}
+            size={layout.placements[guestRank]!.size}
+            expression="happy"
+            spin={guestSpin.spin}
+            reaction={visit.reaction}
+            transition={
+              visit.transition && {
+                ...visit.transition,
+                other: replaced
+                  ? {
+                      look: projectKinLook(
+                        replaced.id,
+                        replaced.kin,
+                        replaced.kinItems
+                      )
+                    }
+                  : null
+              }
+            }
+          />
+          <span className="v1-home-kin-shadow" aria-hidden="true" />
+          <span className="v1-home-kin-label">
+            <strong>Chief of Staff</strong>
+            {guestRank < 3 && <span>Global recall</span>}
+          </span>
+        </GuestControl>
+      )}
       {stageKin.map((entry) => {
+        // Keep the Project in its position, with drop and navigation disabled
+        // while the Chief occupies its spot.
+        const hidden = replaced?.id === entry.id;
         const rank = onStage.indexOf(entry.id);
         const front = rank < 3;
         const feed = feeds.get(entry.id);
         const ago = formatHomeAgo(entry.latestAt, now);
         const spinProps = kinSpin(entry.id);
+        const cue = reactions.get(entry.id) ?? null;
         return (
           <button
             key={entry.id}
             type="button"
             className="v1-home-kin"
             data-lead={rank === 0 || undefined}
-            data-coin-target={rank === 0 || undefined}
-            data-coin-project={entry.id}
+            hidden={hidden}
+            disabled={hidden}
+            data-coin-target={(!hidden && rank === 0) || undefined}
+            data-coin-project={hidden ? undefined : entry.id}
             data-front={front || undefined}
-            data-drop-project={coinDrop ? entry.id : undefined}
+            data-drop-project={coinDrop && !hidden ? entry.id : undefined}
             data-drop={
               dropTarget?.id === entry.id
                 ? dropTarget.armed
@@ -779,9 +941,16 @@ function ProjectsStage({
                 ? undefined
                 : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
             }
-            aria-label={`Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`}
+            aria-label={
+              cue && onOpenRecall
+                ? `Open recall for ${entry.name}`
+                : `Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+            }
             {...spinProps.handlers}
-            onClick={() => onOpenProject(entry.id)}
+            onClick={() => {
+              if (cue && onOpenRecall) onOpenRecall(cue.key);
+              else onOpenProject(entry.id);
+            }}
           >
             {feed && (
               <span key={feed.key} className="v1-home-feed" aria-hidden="true">
@@ -792,6 +961,7 @@ function ProjectsStage({
             <Pixelkin
               presentation="stage"
               look={projectKinLook(entry.id, entry.kin, entry.kinItems)}
+              reaction={cue}
               size={layout.placements[rank]!.size}
               expression={homeHeat(entry.latestAt, now) === 3 ? "happy" : null}
               hopKey={
@@ -835,39 +1005,21 @@ function ProjectsStage({
   );
 }
 
-const ingestionLine = (client: HomeIngestionClient) => {
-  const finished = client.completed + client.skipped;
-  const of =
-    client.selected === null
-      ? `${finished}`
-      : `${finished} of ${client.selected}`;
-  switch (client.lifecycle) {
-    case "running":
-      // Nothing read and no selection yet: still finding conversations.
-      return finished === 0 && client.selected === null
-        ? "Starting"
-        : `${of} finished`;
-    case "completed":
-      return "Done";
-    case "waiting":
-      return `Waiting · ${of} finished`;
-    // A failed pass retries on its own; it is not something to act on here.
-    case "failed":
-      return client.stuck
-        ? `Stuck · ${of} finished`
-        : `Retrying · ${of} finished`;
-    case "cancelled":
-      return `Stopped · ${of} finished`;
-    default:
-      return `Waiting · ${of} finished`;
-  }
-};
+function historyIndexingLine(
+  { indexed, pendingSummaries }: NonNullable<HomeIngestion["indexing"]>,
+  total: number | null
+) {
+  const count = total === null ? `${indexed}` : `${indexed} of ${total}`;
+  return `${count} indexed${pendingSummaries ? ` · ${pendingSummaries} awaiting summaries` : ""}`;
+}
 
 // Every Home state shares one stage; without Projects the Koed Kin stands
 // alone in the spotlight above the caption.
 const soloSlots: readonly StageSlot[] = [{ x: 0, y: 0, size: 96, label: 0 }];
 
 function SoloStage({
+  recall,
+  onOpenRecall,
   agent,
   expression,
   label,
@@ -878,6 +1030,8 @@ function SoloStage({
   hopKey,
   showStageHost = true
 }: {
+  recall?: HomeRecall;
+  onOpenRecall?: (taskId: string) => void;
   agent: HomeAgent;
   expression: "neutral" | "surprised" | "happy";
   label: string;
@@ -901,6 +1055,13 @@ function SoloStage({
     soloSlots
   );
   const hostSpin = useKinSpins()("host");
+  const global = useLiveRecall(recall).get(null);
+  const visit = useRecallVisit(global, !useReducedMotion());
+  const openRecall =
+    visit && global && onOpenRecall
+      ? () => onOpenRecall(global.key)
+      : undefined;
+  const HostControl = openRecall ? "button" : "div";
   return (
     <section
       ref={stageRef}
@@ -916,28 +1077,50 @@ function SoloStage({
       <div className="v1-home-stage-top" ref={topRowRef}>
         {keycaps}
       </div>
-      <div
+      <HostControl
         className="v1-home-host"
+        {...(openRecall && {
+          type: "button" as const,
+          "aria-label": "Open global recall for Chief of Staff",
+          onClick: openRecall
+        })}
         data-coin-target
         style={placementStyle(layout, 0)}
-        {...(showStageHost ? hostSpin.handlers : {})}
+        {...(showStageHost || visit ? hostSpin.handlers : {})}
       >
-        {showStageHost && (
+        {visit ? (
           <Pixelkin
             presentation="stage"
-            look={agent.look}
-            gradientTop={agent.gradientTop}
+            {...chiefOfStaffBrand}
             size={layout.placements[0]!.size}
-            expression={expression}
-            hopKey={hopKey}
             spin={hostSpin.spin}
-            curiosity={homeCuriosity}
+            expression="happy"
+            reaction={visit.reaction}
+            transition={
+              visit.transition && {
+                ...visit.transition,
+                other: showStageHost ? agent : null
+              }
+            }
           />
+        ) : (
+          showStageHost && (
+            <Pixelkin
+              presentation="stage"
+              look={agent.look}
+              gradientTop={agent.gradientTop}
+              size={layout.placements[0]!.size}
+              expression={expression}
+              hopKey={hopKey}
+              spin={hostSpin.spin}
+              curiosity={homeCuriosity}
+            />
+          )
         )}
-        {showStageHost && (
+        {(showStageHost || visit) && (
           <span className="v1-home-kin-shadow" aria-hidden="true" />
         )}
-      </div>
+      </HostControl>
       {floorCoins && (
         <FloorCoins
           width={box?.width}
@@ -970,7 +1153,7 @@ type Coin = {
 export type HomeConversation = {
   key: string;
   aliases: readonly string[];
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
   projectIds: readonly string[];
 };
 
@@ -1065,7 +1248,7 @@ export type HomeLooseConversation = {
   aliases?: readonly string[];
   title: string;
   latestAt: string;
-  client: "codex" | "claude" | "pi" | null;
+  client: ConversationClient["id"];
 };
 // A dragged coin must stay over a Kin this long before letting go adds its
 // conversation, so one flung across the stage doesn't add by accident.
@@ -1931,19 +2114,13 @@ function useConversationCoins(
   );
 }
 
-function IngestionProgress({
-  ingestion,
-  compact = false
-}: {
-  ingestion: HomeIngestion;
-  // Above the AI Clients on the Projects stage: the bar and the processed
-  // line only.
-  compact?: boolean;
-}) {
+function IngestionProgress({ ingestion }: { ingestion: HomeIngestion }) {
   const [showSkipped, setShowSkipped] = useState(false);
   const total = ingestion.selected;
-  // Finished already counts completed and skipped Conversations; only the
-  // skipped part is called out, since it needs explaining.
+  const partial = ingestion.clients.reduce(
+    (sum, client) => sum + (client.partial ?? 0),
+    0
+  );
   const skipped = ingestion.clients.reduce(
     (sum, client) => sum + client.skipped,
     0
@@ -1954,13 +2131,22 @@ function IngestionProgress({
   const recordsRead = activity.reduce((sum, item) => sum + item.recordsRead, 0);
   const embedded = activity.reduce((sum, item) => sum + item.embedded, 0);
   const eligible = activity.reduce((sum, item) => sum + item.eligible, 0);
+  const { indexing } = ingestion;
+  const progressCount = indexing
+    ? indexing.indexed + partial + skipped
+    : ingestion.finished;
+  const progressLabel = indexing
+    ? historyIndexingLine(indexing, total)
+    : total === null
+      ? `${ingestion.finished} found conversations processed`
+      : `${ingestion.finished} of ${total} found conversations processed`;
   const percent =
     total && total > 0
-      ? Math.min(100, Math.round((100 * ingestion.finished) / total))
+      ? Math.min(100, Math.round((100 * progressCount) / total))
       : null;
   return (
     <div className="v1-home-progress">
-      {!compact && activity.length > 0 && (
+      {activity.length > 0 && (
         <>
           <span className="v1-home-progress-label">
             Reading history · {recordsRead.toLocaleString()} records read
@@ -1973,24 +2159,21 @@ function IngestionProgress({
       )}
       <div
         role="progressbar"
-        aria-label="Recent history processed"
+        aria-label={
+          indexing ? "Recent history indexing" : "Recent history processed"
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
-        aria-valuetext={
-          total === null
-            ? `${ingestion.finished} found conversations processed`
-            : `${ingestion.finished} of ${total} found conversations processed`
-        }
+        aria-valuetext={progressLabel}
         className="v1-home-progress-track"
         data-indeterminate={percent === null || undefined}
       >
         <span style={{ width: `${percent ?? 30}%` }} />
       </div>
       <span className="v1-home-progress-label">
-        {total === null
-          ? `${ingestion.finished} found conversations processed`
-          : `${ingestion.finished} of ${total} found conversations processed`}
+        {progressLabel}
+        {partial > 0 && ` · ${partial} partially imported`}
         {skipped > 0 ? (
           <>
             {" "}
@@ -2029,74 +2212,6 @@ function IngestionProgress({
           </>
         ) : null}
       </span>
-    </div>
-  );
-}
-
-function HistoryImport({ ingestion }: { ingestion: HomeIngestion }) {
-  const id = useId();
-  const chip = useRef<HTMLButtonElement>(null);
-  const root = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const open = hovered || focused || pinned;
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (root.current?.contains(document.activeElement)) chip.current?.focus();
-      setHovered(false);
-      setFocused(false);
-      setPinned(false);
-    };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [open]);
-  return (
-    <div
-      ref={root}
-      className="v1-home-top-progress"
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") setHovered(true);
-      }}
-      onPointerLeave={() => setHovered(false)}
-      onFocus={() => setFocused(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget))
-          setFocused(false);
-      }}
-    >
-      <button
-        ref={chip}
-        type="button"
-        className="v1-home-pill v1-home-history-chip"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => {
-          setPinned(!pinned);
-          if (pinned) {
-            setHovered(false);
-            setFocused(false);
-          }
-        }}
-      >
-        Importing history
-      </button>
-      <div id={id} className="v1-home-history-detail" hidden={!open}>
-        {open && (
-          <>
-            <IngestionProgress ingestion={ingestion} compact />
-            <ul>
-              {ingestion.clients.map((client) => (
-                <li key={client.id}>
-                  {client.name} · {ingestionLine(client)}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </div>
     </div>
   );
 }
@@ -2141,13 +2256,149 @@ function HomeWarnings({
 
 type HomeAgent = { name: string; look: AgentLook; gradientTop?: string };
 
-export function Home({
+export function HomeOnboarding({
+  agent,
+  phase,
+  outgoing,
+  warnings,
+  statusStore,
+  onStartTour,
+  onSkipTour,
+  skipError
+}: {
+  agent: HomeAgent;
+  phase: HomeOnboardingPhase;
+  outgoing: boolean;
+  warnings: readonly HomeProblem[];
+  statusStore: DesktopStatusStore;
+  onStartTour: () => void;
+  onSkipTour: () => Promise<void>;
+  skipError: boolean;
+}) {
+  const { spin, handlers } = useKinSpins()("onboarding");
+  const [hop, setHop] = useState(0);
+  const ready = phase === "ready";
+  return (
+    <section
+      className="v1-home-onboarding"
+      data-phase={phase}
+      data-outgoing={outgoing || undefined}
+      inert={outgoing || undefined}
+    >
+      <HomeWarnings problems={warnings} statusStore={statusStore} />
+      <div className="v1-kin-spot" aria-hidden="true" />
+      <Button
+        className="v1-home-onboarding-kin"
+        variant="ghost"
+        aria-label={`Make ${agent.name} hop. Drag sideways to spin.`}
+        title="Click to hop or drag to spin"
+        {...handlers}
+        onClickCapture={(event) => {
+          if (event.detail) handlers.onClickCapture(event);
+        }}
+        onClick={() => setHop((value) => value + 1)}
+      >
+        <Pixelkin
+          {...agent}
+          size={280}
+          fit={0.86}
+          presentation="stage"
+          motion="unfocused"
+          expression="happy"
+          spin={spin}
+          hopKey={hop}
+        />
+      </Button>
+      <h1 aria-live="polite">
+        {ready ? "Home is ready" : "Getting Home ready"}
+      </h1>
+      <p>
+        {ready
+          ? "Take a quick tour to find and organize your conversations."
+          : "I’ll show you around when your first Conversation is ready."}
+      </p>
+      {ready ? (
+        <div className="v1-home-onboarding-actions">
+          <Button size="sm" onClick={onStartTour}>
+            Start tour
+          </Button>
+          <Button
+            className="v1-home-onboarding-skip"
+            size="xs"
+            variant="link"
+            onClick={() => void onSkipTour()}
+          >
+            skip tour
+          </Button>
+          {skipError && (
+            <p role="alert">Koed couldn’t save your choice. Try again.</p>
+          )}
+        </div>
+      ) : (
+        <Badge
+          className="v1-home-onboarding-status"
+          variant="outline"
+          role="status"
+        >
+          <Spinner aria-hidden="true" role={undefined} strokeWidth={1.75} />
+          {phase === "preparing"
+            ? "Looking for past Conversations"
+            : "Making conversations searchable"}
+        </Badge>
+      )}
+    </section>
+  );
+}
+
+type HomeProps = {
+  view: HomeView;
+  recall?: HomeRecall;
+  statusError?: string | null;
+  showStageHost?: boolean;
+  clients: readonly HomeClient[];
+  entries: readonly HomeProjectEntry[];
+  agent: HomeAgent;
+  statusStore: DesktopStatusStore;
+  onOpenProject: (projectId: string) => void;
+  onOpenRecall?: (taskId: string) => void;
+  onOpenAiClient?: OpenAiClient;
+  looseConversations?: readonly HomeLooseConversation[];
+  conversations?: readonly HomeConversation[];
+  conversationScope?: string | null;
+  onOpenConversation?: (key: string) => void;
+  // Adds a floor coin's conversation to a Project; true once it is added.
+  onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
+};
+
+// Connecting removes the action and can switch Home to the import screen.
+// Keep the sign-in dialog mounted across both changes.
+export function Home(props: HomeProps) {
+  const [profileOpen, setProfileOpen] = useState(false);
+  const close = () => setProfileOpen(false);
+  return (
+    <>
+      <HomeContent {...props} onProfile={() => setProfileOpen(true)} />
+      {profileOpen && (
+        <AntigravityProfileDialog
+          open
+          statusStore={props.statusStore}
+          onClose={close}
+        />
+      )}
+    </>
+  );
+}
+
+function HomeContent({
   view,
+  recall,
   clients,
   entries,
   agent,
   statusStore,
+  onProfile,
   onOpenProject,
+  onOpenRecall,
   onOpenAiClient,
   looseConversations = [],
   onOpenConversation,
@@ -2156,23 +2407,7 @@ export function Home({
   conversationScope = "home",
   statusError = null,
   showStageHost = true
-}: {
-  view: HomeView;
-  statusError?: string | null;
-  showStageHost?: boolean;
-  clients: readonly HomeClient[];
-  entries: readonly HomeProjectEntry[];
-  agent: HomeAgent;
-  statusStore: DesktopStatusStore;
-  onOpenProject: (projectId: string) => void;
-  onOpenAiClient?: OpenAiClient;
-  looseConversations?: readonly HomeLooseConversation[];
-  conversations?: readonly HomeConversation[];
-  conversationScope?: string | null;
-  onOpenConversation?: (key: string) => void;
-  // Adds a floor coin's conversation to a Project; true once it is added.
-  onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
-}) {
+}: HomeProps & { onProfile: () => void }) {
   const arrivals = useLooseArrivals(
     looseConversations,
     conversations !== undefined,
@@ -2186,17 +2421,6 @@ export function Home({
           onOpen: onOpenConversation
         }
       : undefined;
-  useEffect(() => {
-    const refreshVisible = () => {
-      if (!document.hidden) void statusStore.refresh();
-    };
-    const timer = window.setInterval(refreshVisible, 15_000);
-    document.addEventListener("visibilitychange", refreshVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
-  }, [statusStore]);
   const conversationCoins = useConversationCoins(
     conversations,
     conversationScope
@@ -2227,7 +2451,7 @@ export function Home({
           {ingestion ? (
             <div
               className="v1-home-startup-progress"
-              title={`Up to ${AUTOMATIC_HISTORICAL_CONVERSATION_CAP} conversations per AI Client from the last ${AUTOMATIC_HISTORICAL_WINDOW_DAYS} days.`}
+              title="Historical Conversations are imported newest first."
             >
               <IngestionProgress ingestion={ingestion} />
             </div>
@@ -2299,10 +2523,13 @@ export function Home({
         {warnings}
         <SoloStage
           agent={agent}
+          recall={recall}
+          onOpenRecall={onOpenRecall}
           keycaps={
             <Keycaps
               clients={clients}
               statusStore={statusStore}
+              onProfile={onProfile}
               onOpen={onOpenAiClient}
             />
           }
@@ -2314,9 +2541,13 @@ export function Home({
             <>
               <h1>A quiet stage, for now</h1>
               <p className="v1-home-sub">
-                {clients.some(({ state }) => state !== "detected")
-                  ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
-                  : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
+                {view.ingestion
+                  ? historySummariesPending(view.ingestion)
+                    ? "Your imported Conversations are searchable. LCM Summaries are still pending."
+                    : `${agent.name} is making your Conversations searchable. You can find them in the sidebar as they’re ready.`
+                  : clients.some(({ state }) => state !== "detected")
+                    ? `${agent.name} is ready, but there’s no history to learn from yet. Projects appear here as you work with your AI Clients.`
+                    : `${agent.name} is ready. Connect an AI Client and your Projects appear here as you work.`}
               </p>
               {connectable.length > 0 && (
                 <div className="v1-home-actions">
@@ -2325,6 +2556,7 @@ export function Home({
                       key={client.id}
                       client={client}
                       statusStore={statusStore}
+                      onProfile={onProfile}
                       variant={index === 0 ? "primary" : "secondary"}
                       label={`Connect ${client.name}`}
                     />
@@ -2341,16 +2573,16 @@ export function Home({
     <section className="v1-home" data-mood="projects">
       {warnings}
       <ProjectsStage
+        recall={recall}
+        onOpenRecall={onOpenRecall}
         floorCoins={floorCoins}
         keycaps={
-          <>
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onOpen={onOpenAiClient}
-            />
-            {view.ingestion && <HistoryImport ingestion={view.ingestion} />}
-          </>
+          <Keycaps
+            clients={clients}
+            statusStore={statusStore}
+            onProfile={onProfile}
+            onOpen={onOpenAiClient}
+          />
         }
         entries={entries}
         onOpenProject={onOpenProject}

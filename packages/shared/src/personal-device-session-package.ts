@@ -33,6 +33,7 @@ import {
 } from "./personal-device-sync.js";
 import {
   aiClientSourceAdapterRegistry,
+  findAntigravitySourceAdapter,
   type AiClientSourceRuntime
 } from "./ai-client-source-adapters.js";
 import {
@@ -965,13 +966,16 @@ const validateCheckpointSourceSession = (
       );
     else requireId(session[field], field);
   }
+  const antigravity = findAntigravitySourceAdapter(session.sourceAdapter);
   if (
     typeof session.sourceRuntime !== "string" ||
     !aiClientSourceAdapterRegistry.some(
       (adapter) =>
         adapter.sourceKind === session.sourceAdapter &&
         adapter.sourceRuntime === session.sourceRuntime
-    )
+    ) ||
+    (antigravity &&
+      session.sourceAdapterVersion !== antigravity.sourceAdapterVersion)
   ) {
     throw new TypeError("PDS checkpoint source runtime is unsupported");
   }

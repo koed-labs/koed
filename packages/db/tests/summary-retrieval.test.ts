@@ -4,6 +4,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -37,32 +38,45 @@ const vector = (score: number) =>
     index === 0 ? score : index === 1 ? Math.sqrt(1 - score * score) : 0
   );
 
+interface QueryPlan {
+  "Subplan Name"?: string;
+  "Actual Loops": number;
+  Plans?: QueryPlan[];
+}
+
+function lineageEvaluations(plan: QueryPlan, name: string): number {
+  const loops =
+    plan["Subplan Name"] === `CTE ${name}` ? plan["Actual Loops"] : 0;
+  return (plan.Plans ?? []).reduce(
+    (total, child) => total + lineageEvaluations(child, name),
+    loops
+  );
+}
+
 describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
+  // The embedding queue spans all owners. Give each encryption mode its own
+  // database so the queue cannot read fixtures that use a different key.
+  let admin: pg.Pool;
+  let name: string;
   let pool: pg.Pool;
-  const fixtureOwners: string[] = [];
-  beforeAll(async () => {
-    pool = createDbPool({ connectionString: databaseUrl });
-    await runDbMigrations(pool);
+  beforeAll(() => {
+    admin = createDbPool({ connectionString: databaseUrl });
   });
+  beforeEach(async () => {
+    name = `summary_retrieval_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`create database "${name}"`);
+    const url = new URL(databaseUrl!);
+    url.pathname = `/${name}`;
+    pool = createDbPool({ connectionString: url.toString() });
+    await runDbMigrations(pool);
+  }, 60_000);
   afterEach(async () => {
-    // Embedding inventory is deployment-wide, so retire encrypted fixture work.
-    if (fixtureOwners.length > 0) {
-      await pool.query(
-        "update memory_nodes set invalidated_at=now() where owner_user_id=any($1::uuid[])",
-        [fixtureOwners]
-      );
-      await pool.query(
-        "update memory_events set include_in_embedding=false where owner_user_id=any($1::uuid[])",
-        [fixtureOwners]
-      );
-      fixtureOwners.length = 0;
-    }
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-  });
-  afterAll(async () => {
     await pool?.end();
-  });
+    await admin.query(`drop database if exists "${name}"`);
+  }, 60_000);
+  afterAll(() => admin?.end());
 
   it.each([false, true])(
     "admits each summary generation once before quotas (encrypted=%s)",
@@ -85,12 +99,12 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       const owner = await repo.createUser({
         email: `${randomUUID()}@summary.test`
       });
-      fixtureOwners.push(owner.id);
       const actor = { userId: owner.id };
       const current = identity(randomUUID()),
         foreign = identity(randomUUID());
       const body =
-        "Complete authorized summary. " +
+        // A captured code discussion may quote both storage placeholders.
+        "Complete authorized summary. [koed encrypted embedding source] and [koed encrypted memory node] are examples. " +
         "Detailed retained context. ".repeat(180) +
         "End of complete summary.";
       vi.stubEnv("EMBEDDING_SERVICE_URL", "http://summary.fixture");
@@ -167,6 +181,11 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
           "memory_node",
           node.id
         ))!;
+        expect(source.text).toContain(body);
+        const queued = await repo.listSourcesNeedingEmbeddings(100);
+        expect(
+          queued.find((item) => item.sourceId === node.id)?.text
+        ).toContain(body);
         for (let index = 0; index < chunks; index++)
           await repo.upsertSourceEmbedding({
             source,
@@ -199,13 +218,33 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
           retrievalStage: "leaf_search",
           limit: 3
         });
+      const queries = vi.spyOn(pool, "query");
       const global = await search("global");
+      const calls: unknown[][] = queries.mock.calls;
+      queries.mockRestore();
+      // A per-chunk regression returns identical answers. Measure the work
+      // on the actual search SQL without depending on machine speed.
+      const [sql, parameters] =
+        calls.find(
+          ([text]) =>
+            typeof text === "string" && text.includes("as candidate_key")
+        ) ?? [];
+      if (typeof sql !== "string" || !Array.isArray(parameters))
+        throw new Error("Missing summary candidate query");
+      const explained = await pool.query<{
+        "QUERY PLAN": { Plan: QueryPlan }[];
+      }>(`explain (analyze, timing off, format json) ${sql}`, parameters);
+      const plan = explained.rows[0]!["QUERY PLAN"][0]!.Plan;
+      // Three eligible nodes share five chunks across both candidate pools.
+      expect(lineageEvaluations(plan, "selection_nodes")).toBe(3);
+      expect(lineageEvaluations(plan, "repo_nodes")).toBe(3);
       expect(global.results.map((result) => result.sourceId)).toEqual([
         first.id,
         second.id,
         third.id
       ]);
       expect(global.metadata).toMatchObject({
+        semanticRetrievalComplete: true,
         globalCandidateCount: 2,
         currentRepositoryCandidateCount: 1,
         hydrationCount: 3
@@ -225,6 +264,14 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       ).toEqual(new Set([0, 1, 2]));
       expect(global.results[0]!.observedReferences).toHaveLength(6);
       expect(global.results[0]!.sourceChunkIndex).toBe(0);
+      expect(global.results[0]!.provenance).toMatchObject({
+        project: { classification: "current", branch: "main" },
+        lineageSessionIds: [session.id]
+      });
+      expect(global.results[2]!.provenance).toMatchObject({
+        project: { classification: "other" },
+        lineageSessionIds: [foreignSession.id]
+      });
       const scan = await repo.searchMemoryNodes(actor, {
         query: "authorized summary",
         scope: "personal",
@@ -249,6 +296,20 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
         expect(scoped.metadata.hydrationCount).toBe(2);
         expect(scoped.results[0]!.observedReferences).toHaveLength(3);
       }
+      const defaultSession = await repo.searchMemoryNodes(actor, {
+        query: "authorized summary",
+        scope: "personal",
+        searchDomain: "session",
+        sessionId: session.id,
+        limit: 3
+      });
+      expect(defaultSession.results.map((result) => result.sourceId)).toEqual([
+        first.id,
+        second.id
+      ]);
+      expect(defaultSession.metadata.stages).toContainEqual(
+        expect.objectContaining({ name: "leaf_search", selectedCount: 2 })
+      );
       // A revised summary must not inherit matches from its old embedding chunks.
       await repo.updateLcmNodeSummary({
         nodeId: first.id,
@@ -291,6 +352,13 @@ describe.skipIf(!databaseUrl)("authorized full-summary retrieval", () => {
       )!;
       expect(full.summaryRepresentation).toBe("complete_summary");
       expect(full.summaryText).toBe(body);
+      expect(full.provenance?.project).toMatchObject({
+        classification: "unknown",
+        branch: null
+      });
+      expect(full.provenance?.lineageSessionIds).toEqual(
+        expect.arrayContaining([session.id, foreignSession.id])
+      );
     }
   );
 });

@@ -15,6 +15,8 @@ import {
   CAPTURED_SESSION_SYNC_FORMAT_VERSION,
   CAPTURED_SESSION_SYNC_MAX_CHUNK_BYTES,
   CAPTURED_SESSION_SYNC_POLICY_VERSION,
+  antigravityAppSourceAdapter,
+  antigravityCliSourceAdapter,
   createEncryptedJsonPackage,
   createLocalTestKeyEnvelopeEncryptionProvider,
   createRecipientPrivateKeyEnvelopeEncryptionProvider,
@@ -978,9 +980,15 @@ describe("Cross-Identity Sync processing handshake", () => {
 });
 
 describe("Cross-Identity Sync summary transport", () => {
-  it.each([false, true])(
-    "encrypts summary or assignment-only updates without changing the capture cursor (assignment only: %s)",
-    async (contextOnly) => {
+  const codex = { sourceRuntime: "codex", sourceAdapterVersion: "1" };
+  it.each([
+    { contextOnly: false, source: codex },
+    { contextOnly: true, source: codex },
+    { contextOnly: false, source: antigravityAppSourceAdapter },
+    { contextOnly: true, source: antigravityCliSourceAdapter }
+  ])(
+    "encrypts $source.sourceRuntime updates without changing the capture cursor (assignment only: $contextOnly)",
+    async ({ contextOnly, source }) => {
       const koedHome = mkdtempSync(join(tmpdir(), "koed-sync-summary-source-"));
       temporaryHomes.push(koedHome);
       const root = createLocalTestKeyEnvelopeEncryptionProvider(
@@ -1103,11 +1111,11 @@ describe("Cross-Identity Sync summary transport", () => {
           session: {
             originSessionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
             externalSessionId: "thread-summary-only",
-            sourceRuntime: "codex",
+            sourceRuntime: source.sourceRuntime,
             captureMethod: "transcript",
             capturedAt: "2026-07-13T00:00:00.000Z",
             title: "Summary-only transport",
-            sourceAdapterVersion: "1",
+            sourceAdapterVersion: source.sourceAdapterVersion,
             repositorySnapshot: {
               version: 1,
               classification: "portable_repository",
@@ -1226,6 +1234,10 @@ describe("Cross-Identity Sync summary transport", () => {
         summaryRevisionHash: crossIdentitySyncDigest(mergedSummaryNodes)
       };
       expect(merged.changes).toEqual([]);
+      expect(merged.session).toMatchObject({
+        sourceRuntime: source.sourceRuntime,
+        sourceAdapterVersion: source.sourceAdapterVersion
+      });
       expect(merged.summaryNodes.map((node) => node.originNodeId)).toEqual(
         summaryNodes.map((node) => node.originNodeId)
       );

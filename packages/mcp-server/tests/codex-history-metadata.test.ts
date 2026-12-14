@@ -18,12 +18,15 @@ const fixture = (
     hydrated?: boolean;
     invalidPage?: "missing-id" | "empty-cursor" | "oversized";
     failingThread?: string;
+    largeRead?: { threadId: string; bytes: number };
     largePage?: {
       threadId: string;
       bytes: number;
       shape: "response" | "notification" | "error";
+      interrupt?: "exit" | "stall";
     };
     idleMs?: number;
+    requestTimeoutMs?: number;
   } = {}
 ) => {
   const root = mkdtempSync(path.join(tmpdir(), "koed-history-metadata-"));
@@ -50,11 +53,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     // Real app-server error responses serialize id after error.
     if (large.shape === "error") return process.stdout.write('{"error":{"code":-32000,"message":"' + blob + '"},"id":' + message.id + "}\\n");
     if (large.shape === "notification") send({ method: "thread/status/changed", params: { blob } });
-    else return send({ id: message.id, result: { data: [{ id: "turn-1", items: [{ type: "userMessage", content: [{ type: "image", url: "data:image/png;base64," + blob }] }] }], nextCursor: null } });
+    else {
+      const response = { id: message.id, result: { data: [{ id: "turn-1", items: [{ type: "userMessage", content: [{ type: "image", url: "data:image/png;base64," + blob }] }] }], nextCursor: null } };
+      if (large.interrupt) {
+        return process.stdout.write(JSON.stringify(response).slice(0, -50), () => {
+          if (large.interrupt === "exit") process.exit(0);
+        });
+      }
+      return send(response);
+    }
   }
   if (message.method === "thread/turns/list" && message.params.limit === 1 && message.params.itemsView === "summary") return send({ id: message.id, result: { data: options.invalidPage === "missing-id" ? [{}] : options.invalidPage === "oversized" ? [{id: "one"}, {id: "two"}] : [], nextCursor: options.invalidPage === "empty-cursor" ? "" : null } });
   if (message.method !== "thread/read" || message.params.includeTurns !== false) return send({ id: message.id, error: { message: "Unexpected operation" } });
   if (message.params.threadId === options.failingThread) return send({ id: message.id, error: { message: "Thread lineage unavailable" } });
+  if (message.params.threadId === options.largeRead?.threadId) return send({ id: message.id, result: { thread: { id: message.params.threadId, path: process.env.CODEX_HOME + "/sessions/rollout-current.jsonl", name: "A".repeat(options.largeRead.bytes), turns: [] } } });
   send({ id: message.id, result: { thread: { id: options.wrongIdentity ? "another-thread" : message.params.threadId, path: process.env.CODEX_HOME + "/sessions/rollout-current.jsonl", turns: options.hydrated ? [{ id: "unexpected-turn" }] : [] } } });
 });
 `
@@ -63,7 +75,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     binary,
     codexHome: home,
     env: { ...process.env, CODEX_HOME: "/unused/status-check-home" },
-    requestTimeoutMs: 5000,
+    requestTimeoutMs: options.requestTimeoutMs ?? 5000,
     ...(options.idleMs ? { idleMs: options.idleMs } : {})
   });
   return {
@@ -168,13 +180,63 @@ describe("native history metadata connection", () => {
       rmSync(f.root, { recursive: true, force: true });
     }
   });
-  it("rejects only the thread whose native page exceeds the line capacity", async () => {
+  it("accepts a thread whose successful native page exceeds the line capacity", async () => {
     const f = fixture({
       largePage: {
-        threadId: "thread-oversized",
+        threadId: "thread-images",
         bytes: 2 * 1024 * 1024,
         shape: "response"
       }
+    });
+    try {
+      const [images, healthy] = await Promise.allSettled([
+        f.reader.readThread("thread-images"),
+        f.reader.readThread("thread-healthy")
+      ]);
+      expect(images).toMatchObject({
+        status: "fulfilled",
+        value: {
+          id: "thread-images",
+          path: expect.stringContaining("rollout-current.jsonl") as unknown
+        }
+      });
+      expect(healthy).toMatchObject({
+        status: "fulfilled",
+        value: { id: "thread-healthy" }
+      });
+      expect(
+        f.requests().filter((value) => value.method === "initialize")
+      ).toHaveLength(1);
+    } finally {
+      await f.reader.close();
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  });
+  it.each(["exit", "stall"] as const)(
+    "rejects a thread when an oversized native page is incomplete after helper %s",
+    async (interrupt) => {
+      const f = fixture({
+        largePage: {
+          threadId: "thread-images",
+          bytes: 2 * 1024 * 1024,
+          shape: "response",
+          interrupt
+        },
+        requestTimeoutMs: 1_500
+      });
+      try {
+        await expect(f.reader.readThread("thread-images")).rejects.toThrow(
+          "codex_history_metadata_unavailable"
+        );
+      } finally {
+        await f.reader.close();
+        rmSync(f.root, { recursive: true, force: true });
+      }
+    }
+  );
+  it("rejects only the thread whose thread read exceeds the line capacity", async () => {
+    const f = fixture({
+      largeRead: { threadId: "thread-oversized", bytes: 2 * 1024 * 1024 }
     });
     try {
       const [oversized, healthy] = await Promise.allSettled([
@@ -238,7 +300,7 @@ describe("native history metadata connection", () => {
       await client.initialize("fixture-owner");
       await expect(
         client.readThreadTurnsPage("thread-1", { limit: 1 })
-      ).rejects.toThrow("response exceeded stdout line byte capacity");
+      ).rejects.toThrow("discarded stdout line byte capacity exceeded");
       await vi.waitFor(() => expect(client.isClosed()).toBe(true));
       await expect(client.readThread("thread-2")).rejects.toThrow(
         "discarded stdout line byte capacity exceeded"

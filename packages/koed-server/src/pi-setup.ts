@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
 import {
   nodeCliInvocation,
@@ -173,7 +174,10 @@ export const resolvePiSetupLauncher = (
     const pathDelimiter = platform === "win32" ? ";" : delimiter;
     const directories = [
       ...(environment.PATH ?? "").split(pathDelimiter),
-      ...platformExecutableSearchDirectories(environment, platform)
+      ...platformExecutableSearchDirectories(environment, platform),
+      ...(platform === "darwin"
+        ? [join(environment.HOME ?? homedir(), ".pi", "agent", "bin")]
+        : [])
     ];
     for (const directory of directories) {
       if (!isAbsolute(directory)) continue;

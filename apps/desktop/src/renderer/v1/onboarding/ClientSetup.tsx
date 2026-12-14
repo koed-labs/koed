@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
+import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
+  antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
   clientDetected,
@@ -93,6 +95,7 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
+  const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
@@ -141,7 +144,6 @@ export function ClientSetup({
   }
   useEffect(() => {
     mounted.current = true;
-    heading.current?.focus();
     void scan();
     return () => {
       mounted.current = false;
@@ -156,7 +158,7 @@ export function ClientSetup({
     });
   }, [detected.length, scanned, hasFailure, scanError, onFeedback]);
   useEffect(() => {
-    if (phase === "results") heading.current?.focus();
+    heading.current?.focus();
   }, [phase]);
 
   async function connect(ids: ClientId[]) {
@@ -176,13 +178,16 @@ export function ClientSetup({
         [id]: { state: "connecting" }
       }));
       try {
-        const command = clientCommand(id, statusStore.current().status);
+        const command = clientCommand(
+          id,
+          id === "antigravity" ? status : statusStore.current().status
+        );
         const { result, status: fresh } =
           await statusStore.runWithStatus<unknown>(
             command,
             command.startsWith("check_")
               ? undefined
-              : { operatorConsented: true }
+              : { operatorConsented: true, deferHistory: true }
           );
         const failure = operationError(result);
         if (failure) throw new Error(failure);
@@ -219,26 +224,30 @@ export function ClientSetup({
           ? successful.length
             ? "Some introductions need another try. You can continue with the rest."
             : "We couldn’t connect just yet. Connect at least one AI Client to continue."
-          : "Everyone’s connected. You’re ready to go."
+          : "Everyone’s connected. Next, choose how much history to import."
         : scanning
           ? "Kin’s finding your AI Clients. We’ll tick each one as it appears."
           : scanError
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
-              ? clients.every(
-                  (c) =>
-                    status?.aiClients?.[c.id]?.installed.state ===
-                    "not_configured"
+              ? clients.every((c) =>
+                  c.id === "antigravity"
+                    ? !clientDetected(c.id, status)
+                    : status?.aiClients?.[c.id]?.installed.state ===
+                      "not_configured"
                 )
-                ? "No AI Clients found. Install Codex, Claude Code, or Pi, then scan again."
+                ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
-                ? "Found your familiar faces. Keep the ones you want to connect."
+                ? "Koed will save new conversations from the clients you connect. You can choose how much history to import next."
                 : "Choose at least one AI Client to continue.";
+  const chosen = selected.filter((id) => detected.some((c) => c.id === id));
   return (
     <div className="lp-client-panel">
       <h1 ref={heading} tabIndex={-1}>
-        Connect your AI Clients.
+        {phase === "choose"
+          ? "Choose your AI Clients."
+          : "Connect your AI Clients."}
       </h1>
       <p className="lp-client-intro">{intro}</p>
       {scanError && (
@@ -248,6 +257,10 @@ export function ClientSetup({
       )}
       <div className="lp-client-list" aria-label="Available AI Clients">
         {clients.map((client) => {
+          const label =
+            client.id === "codex" && navigator.platform.startsWith("Mac")
+              ? "Codex (available in ChatGPT)"
+              : client.label;
           const observed = status?.aiClients?.[client.id];
           const found = scanned && clientDetected(client.id, status);
           const choosing = phase === "choose";
@@ -269,19 +282,25 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : !scanned ||
-                !observed ||
-                observed.snapshotState === "stale" ||
-                (observed.snapshotState === "unknown" &&
-                  observed.installed.state !== "healthy")
-              ? "Availability unknown"
-              : observed.installed.state === "not_configured"
-                ? "Not found on this device"
-                : observed.installed.state !== "healthy"
-                  ? (observed.installed.message ?? "Check availability")
-                  : observed.version
-                    ? `v${observed.version}`
-                    : "Installed";
+            : client.id === "antigravity" && scanned && status
+              ? found
+                ? antigravityVersion
+                  ? `v${antigravityVersion}`
+                  : "Installed"
+                : "Not found on this device"
+              : !scanned ||
+                  !observed ||
+                  observed.snapshotState === "stale" ||
+                  (observed.snapshotState === "unknown" &&
+                    observed.installed.state !== "healthy")
+                ? "Availability unknown"
+                : observed.installed.state === "not_configured"
+                  ? "Not found on this device"
+                  : observed.installed.state !== "healthy"
+                    ? (observed.installed.message ?? "Check availability")
+                    : observed.version
+                      ? `v${observed.version}`
+                      : "Installed";
           return (
             <div
               key={client.id}
@@ -290,19 +309,26 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                <span
-                  className={`lp-client-icon lp-client-icon-${client.id}`}
-                  style={{ maskImage: `url("${icons[client.id]}")` }}
-                  aria-hidden="true"
-                />
+                {client.id === "antigravity" ? (
+                  <AiClientLogo
+                    id={client.id}
+                    className="lp-client-icon lp-client-icon-antigravity"
+                  />
+                ) : (
+                  <span
+                    className={`lp-client-icon lp-client-icon-${client.id}`}
+                    style={{ maskImage: `url("${icons[client.id]}")` }}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="lp-client-name">
-                  <strong>{client.label}</strong>
+                  <strong>{label}</strong>
                   <small>{message ?? availability}</small>
                 </span>
                 {choosing ? (
                   <input
                     type="checkbox"
-                    aria-label={`Enable ${client.label}`}
+                    aria-label={`Enable ${label}`}
                     checked={selected.includes(client.id)}
                     disabled={busy || !found}
                     onChange={() =>
@@ -317,7 +343,7 @@ export function ClientSetup({
                   <span
                     className={`lp-connection-result is-${resultState ?? "skipped"}`}
                     role="img"
-                    aria-label={`${client.label}: ${success ? "connected" : failed ? "needs attention" : (resultState ?? "not selected")}`}
+                    aria-label={`${label}: ${success ? "connected" : failed ? "needs attention" : (resultState ?? "not selected")}`}
                   >
                     {result?.state === "connecting" ? (
                       <Spinner />
@@ -333,7 +359,7 @@ export function ClientSetup({
               </label>
               {detail && (
                 <details className="lp-client-details" key={detail}>
-                  <summary aria-label={`${client.label} connection details`}>
+                  <summary aria-label={`${label} connection details`}>
                     Details
                   </summary>
                   <p>{detail}</p>
@@ -357,17 +383,11 @@ export function ClientSetup({
             <button
               type="button"
               className="lp-primary-button lp-connect-button"
-              disabled={
-                busy ||
-                !scanned ||
-                !!scanError ||
-                !selected.some((id) => detected.some((c) => c.id === id))
-              }
-              onClick={() =>
-                void connect(
-                  selected.filter((id) => detected.some((c) => c.id === id))
-                )
-              }
+              disabled={busy || !scanned || !!scanError || !chosen.length}
+              onClick={() => {
+                setResults({});
+                void connect(chosen);
+              }}
             >
               Connect <Arrow />
             </button>

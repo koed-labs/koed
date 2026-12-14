@@ -1,6 +1,7 @@
 import type { PdsConfigurationCapabilityRecord } from "@koed-labs/shared";
 import type { PdsClosureSource } from "@koed-labs/db";
 import {
+  aiClientSourceAdapterRegistry,
   PdsRelayClient,
   requirePdsConfigurationCapability,
   createPdsRepositoryAssignmentFromSourceContext
@@ -346,10 +347,9 @@ export const serializePdsCheckpointSourceForEncryptedStorage = (input: {
 const isAiClientSourceRuntime = (
   value: unknown
 ): value is AiClientSourceRuntime =>
-  value === "codex" ||
-  value === "codex-cli" ||
-  value === "claude-code" ||
-  value === "pi";
+  aiClientSourceAdapterRegistry.some(
+    ({ sourceRuntime }) => sourceRuntime === value
+  );
 
 const sourceRepositoryAssignment = (
   source: PdsClosureSource,

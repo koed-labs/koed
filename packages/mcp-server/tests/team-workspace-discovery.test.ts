@@ -403,6 +403,35 @@ describe("authorized Team Workspace discovery", () => {
     }
   );
 
+  it("requires the headless grant for Team Recall even with local-edge enrollment", async () => {
+    const env: NodeJS.ProcessEnv = {
+      ...enrollment(["team-backend"], true),
+      KOED_HEADLESS_FUTURE_CAPTURE_ONLY: "1"
+    };
+    const client = new MemoryApiClient({
+      apiUrl: "https://memory.example",
+      authorizationProvider: async () => "Bearer personal-only"
+    });
+    const coordinator = createMemoryAnswerTaskCoordinator(client, env);
+    const fetch = vi.spyOn(globalThis, "fetch");
+    await expect(
+      coordinator.acceptMemoryAnswerTask({
+        origin: "mcp",
+        max_queued: 16,
+        request: {
+          input: {
+            query: "Local decision",
+            search_domain: "global",
+            team_workspace_id: workspaceId,
+            team_backend_id: "team-backend"
+          },
+          caller: { cwd: env.KOED_HOME }
+        }
+      })
+    ).rejects.toThrow("Team Workspace access is not granted");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("rejects a nonportable Team Project before sending it to the task queue", async () => {
     const env = enrollment(["team-backend"], true);
     const cwd = path.join(env.KOED_HOME!, "local-folder");

@@ -1,5 +1,6 @@
 import {
   EMBEDDING_CAPACITY_CONTRACT_REVISION,
+  type ConversationProjectionBacklog,
   type EmbeddingCapacityRepository,
   type MemorySourceRepository
 } from "@koed-labs/db";
@@ -70,17 +71,18 @@ const usableCapacityProfile = async (
  * Worker health or embedding-capacity policy itself.
  */
 export const createHistoricalRawAdmission =
-  (
-    dependencies: HistoricalRawAdmissionDependencies
-  ): (() => Promise<HistoricalAdmissionDecision>) =>
-  async () => {
-    let backlog: Awaited<
-      ReturnType<MemorySourceRepository["getConversationProjectionBacklog"]>
-    >;
-    try {
-      backlog =
-        await dependencies.repository.getConversationProjectionBacklog();
-    } catch {
+  (dependencies: HistoricalRawAdmissionDependencies) =>
+  async (
+    sample?: ConversationProjectionBacklog | null
+  ): Promise<HistoricalAdmissionDecision> => {
+    // Status supplies its sample (null when unavailable). A batch requests a fresh one.
+    const backlog =
+      sample === undefined
+        ? await dependencies.repository
+            .getConversationProjectionBacklog()
+            .catch(() => null)
+        : sample;
+    if (!backlog) {
       return { admitted: false, reason: "api_degraded" };
     }
     const [queueHealthy, embeddingServiceHealthy, capacityProfileHealthy] =

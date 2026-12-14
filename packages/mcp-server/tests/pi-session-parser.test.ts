@@ -14,6 +14,21 @@ const parse = (records: unknown[]) =>
   });
 
 describe("Pi session parser", () => {
+  it.each(["", "invalid", {}, 9e15])(
+    "uses the record timestamp when the message timestamp is invalid (%j)",
+    (timestamp) => {
+      const result = parse([
+        {
+          type: "message",
+          id: "question",
+          timestamp: "2026-01-01T00:00:01Z",
+          message: { role: "user", content: "hello", timestamp }
+        }
+      ]);
+      expect(result.items[0]?.eventTime).toBe("2026-01-01T00:00:01.000Z");
+    }
+  );
+
   it("projects user, assistant, tool, result, and direct bash records", () => {
     const result = parse([
       {

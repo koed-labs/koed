@@ -1,17 +1,10 @@
-import {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
-  type HistoricalAdmissionDecision
-} from "@koed-labs/shared";
-
-import type { HistoricalCandidateSelection } from "./historical-ingestion-coordinator.js";
+import type { HistoricalAdmissionDecision } from "@koed-labs/shared";
+import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
+import type {
+  HistoricalCandidateSelection,
+  HistoricalProviderBatchResult
+} from "./historical-ingestion-coordinator.js";
 import { MemoryApiClient, MemoryApiError } from "./index.js";
-
-// Shared so Desktop can describe the same limits.
-export {
-  AUTOMATIC_HISTORICAL_CONVERSATION_CAP,
-  AUTOMATIC_HISTORICAL_WINDOW_DAYS
-};
 
 export const resolveAutomaticHistoricalJournalBatchBytes = (
   env: NodeJS.ProcessEnv = process.env
@@ -34,7 +27,7 @@ export interface AutomaticHistoricalCandidate {
   frontierLine?: number;
 }
 
-export const selectRecentHistoricalCandidates = <
+export const selectHistoricalCandidates = <
   Candidate extends AutomaticHistoricalCandidate
 >(input: {
   aiClient: string;
@@ -42,17 +35,10 @@ export const selectRecentHistoricalCandidates = <
   now: Date;
   adapterState(candidate: Candidate): Record<string, unknown>;
 }): HistoricalCandidateSelection[] => {
-  const cutoff =
-    input.now.getTime() -
-    AUTOMATIC_HISTORICAL_WINDOW_DAYS * 24 * 60 * 60 * 1_000;
   const byConversation = new Map<string, Candidate>();
   for (const candidate of input.candidates) {
     const activity = Date.parse(candidate.latestActivityAt);
-    if (
-      !Number.isFinite(activity) ||
-      activity < cutoff ||
-      activity > input.now.getTime()
-    ) {
+    if (!Number.isFinite(activity) || activity > input.now.getTime()) {
       continue;
     }
     const existing = byConversation.get(candidate.sourceSessionId);
@@ -60,16 +46,11 @@ export const selectRecentHistoricalCandidates = <
       byConversation.set(candidate.sourceSessionId, candidate);
     }
   }
+  // Newest first: recent Conversations become recallable soonest.
   return [...byConversation.values()]
     .sort(
       (left, right) =>
         right.latestActivityAt.localeCompare(left.latestActivityAt) ||
-        left.sourceSessionId.localeCompare(right.sourceSessionId)
-    )
-    .slice(0, AUTOMATIC_HISTORICAL_CONVERSATION_CAP)
-    .sort(
-      (left, right) =>
-        left.latestActivityAt.localeCompare(right.latestActivityAt) ||
         left.sourceSessionId.localeCompare(right.sourceSessionId)
     )
     .map((candidate) => ({
@@ -95,16 +76,25 @@ const objectValue = <T>(
 };
 
 export const historicalObjectValue = objectValue;
+export const HISTORICAL_CAPTURE_POLICY_EXCLUDED =
+  "historical_capture_policy_excluded";
 
 export const automaticHistoricalPolicyAdmits = async (
   client: MemoryApiClient,
-  selection: HistoricalCandidateSelection
+  selection: HistoricalCandidateSelection,
+  sessionId?: string,
+  requireUniformProjectCapture = false
 ): Promise<boolean> => {
   const response = await client.effectiveCapturePolicy({
-    ...(typeof selection.adapterState?.projectId === "string"
-      ? { projectId: selection.adapterState.projectId }
-      : {}),
-    threadId: selection.candidateId
+    ...(sessionId
+      ? { sessionId }
+      : typeof selection.adapterState?.projectId === "string"
+        ? { projectId: selection.adapterState.projectId }
+        : {}),
+    threadId: selection.candidateId,
+    ...(requireUniformProjectCapture
+      ? { requireUniformProjectCapture: "1" }
+      : {})
   });
   const policy = objectValue<Record<string, unknown>>(
     response,
@@ -116,6 +106,46 @@ export const automaticHistoricalPolicyAdmits = async (
     policy.captureState === "enabled" &&
     policy.paused !== true
   );
+};
+
+export const historicalBatchGate = async (
+  client: MemoryApiClient,
+  selection: HistoricalCandidateSelection,
+  runId?: string,
+  sessionId?: string
+): Promise<HistoricalProviderBatchResult | undefined> => {
+  const response = await client.effectiveCapturePolicy({
+    ...(sessionId
+      ? { sessionId }
+      : typeof selection.adapterState?.projectId === "string"
+        ? { projectId: selection.adapterState.projectId }
+        : {}),
+    threadId: selection.candidateId
+  });
+  const policy = objectValue<Record<string, unknown>>(
+    response,
+    "policy",
+    "historical_policy_response_missing"
+  );
+  if (policy.captureState === "disabled" || policy.captureState === "ask") {
+    return {
+      state: "skipped",
+      selection,
+      runId,
+      diagnosticCode: HISTORICAL_CAPTURE_POLICY_EXCLUDED
+    };
+  }
+  if (
+    policy.visibility !== "personal" ||
+    policy.captureState !== "enabled" ||
+    policy.paused === true
+  ) {
+    return { state: "waiting", selection, runId, waitReason: "capture_policy" };
+  }
+  const admission = await automaticHistoricalAdmission(client);
+  if (!admission.admitted) {
+    return { state: "waiting", selection, runId, waitReason: admission.reason };
+  }
 };
 
 export const automaticHistoricalAdmission = async (
@@ -207,6 +237,11 @@ export const isHistoricalRunClosed = (error: unknown): boolean =>
   error.status === 409 &&
   errorCode(error) === "historical_import_run_not_found";
 
+export const isHistoricalSourceFrontierConflict = (error: unknown): boolean =>
+  error instanceof MemoryApiError &&
+  error.status === 409 &&
+  errorCode(error) === "historical_import_frontier_conflict";
+
 export const createHistoricalSourceInOpenRun = async (
   client: MemoryApiClient,
   runId: string | undefined,
@@ -230,13 +265,19 @@ export const createHistoricalSourceInOpenRun = async (
 
 export type HistoricalCompletionResult =
   | { completed: true }
-  | { completed: false; diagnosticCode?: string };
+  | { completed: false; diagnosticCode?: string; waitReason?: "lcm_summary" };
+
+type HistoricalCompletionProgress = {
+  semanticReady?: boolean;
+  lcmComplete?: boolean;
+};
 
 // Classifies a rejected completion transition, or returns null for any other
 // error. A 409 without a code comes from an API that predates the codes and
 // keeps the earlier pending-completion behavior.
 export const historicalCompletionOutcome = (
-  error: unknown
+  error: unknown,
+  progress?: HistoricalCompletionProgress
 ): HistoricalCompletionResult | null => {
   if (!(error instanceof MemoryApiError) || error.status !== 409) return null;
   const payload = error.payload;
@@ -250,26 +291,109 @@ export const historicalCompletionOutcome = (
   if (code === "historical_import_transition_already_applied")
     return { completed: true };
   if (code === undefined || code === "historical_import_completion_pending")
-    return { completed: false };
+    return {
+      completed: false,
+      ...(progress?.semanticReady === true && progress.lcmComplete === false
+        ? { waitReason: "lcm_summary" }
+        : {})
+    };
   return { completed: false, diagnosticCode: code };
 };
 
 export const completeAutomaticHistoricalSource = async (
   client: MemoryApiClient,
-  sourceId: string
+  source: HistoricalCompletionProgress & { id: string }
 ): Promise<HistoricalCompletionResult> => {
   try {
-    await client.transitionHistoricalImportSource(sourceId, {
+    await client.transitionHistoricalImportSource(source.id, {
       expectedState: "importing",
       state: "completed"
     });
     return { completed: true };
   } catch (error) {
-    const outcome = historicalCompletionOutcome(error);
+    const outcome = historicalCompletionOutcome(error, source);
     if (!outcome) throw error;
     return outcome;
   }
 };
+
+// The transitions commit separately. Retry from the stored source state after
+// an interruption or conflict.
+export const skipAutomaticHistoricalSource = async (
+  client: MemoryApiClient,
+  source: { id: string; state: string },
+  failureReason: string
+): Promise<void> => {
+  if (source.state === "completed" || source.state === "skipped") return;
+  if (source.state === "importing") {
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: "importing",
+      state: "failed",
+      failureReason
+    });
+  }
+  await client.transitionHistoricalImportSource(source.id, {
+    expectedState: source.state === "importing" ? "failed" : source.state,
+    state: "skipped",
+    failureReason
+  });
+};
+
+export const settleExcludedHistoricalSources = async (
+  client: MemoryApiClient,
+  aiClient: string,
+  candidateIds: ReadonlySet<string>
+): Promise<void> => {
+  const ids = [...candidateIds];
+  for (let start = 0; start < ids.length; start += 100) {
+    const response = await client.settleExcludedHistoricalSources(
+      aiClient,
+      ids.slice(start, start + 100)
+    );
+    if (response.ok !== true)
+      throw new Error("historical_range_settlement_failed");
+  }
+};
+
+export const historicalSourceExcludedByRange = (source: {
+  state: string;
+  failureReason?: string | null;
+}): boolean =>
+  (source.state === "skipped" || source.state === "failed") &&
+  source.failureReason === HISTORICAL_RANGE_EXCLUDED;
+
+export const resumeHistoricalSourceExcludedByRange = async <
+  Source extends { id: string; state: string; failureReason?: string | null }
+>(
+  client: MemoryApiClient,
+  source: Source
+): Promise<Source> => {
+  if (!historicalSourceExcludedByRange(source)) return source;
+  return objectValue<Source>(
+    await client.transitionHistoricalImportSource(source.id, {
+      expectedState: source.state,
+      state: source.state === "failed" ? "queued" : "eligible"
+    }),
+    "source",
+    "historical_source_transition_response_missing"
+  );
+};
+
+export const skippedHistoricalSourceResult = (
+  source: {
+    runId: string;
+    failureReason?: string | null;
+    rawIngestedRecordCount?: number;
+  },
+  selection: HistoricalCandidateSelection,
+  diagnosticCode = source.failureReason ?? undefined
+): HistoricalProviderBatchResult => ({
+  state: "skipped",
+  selection,
+  runId: source.runId,
+  ...(diagnosticCode ? { diagnosticCode } : {}),
+  ...((source.rawIngestedRecordCount ?? 0) > 0 ? { partial: true } : {})
+});
 
 export const completeAutomaticHistoricalRun = async (
   client: MemoryApiClient,

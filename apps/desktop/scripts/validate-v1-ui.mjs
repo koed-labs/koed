@@ -5,6 +5,7 @@ import { fileURLToPath, URL } from "node:url";
 import { join } from "node:path";
 import console from "node:console";
 import { setTimeout } from "node:timers";
+import { validateSidebarTour } from "./validate-sidebar-tour.mjs";
 const run = async () => {
   const scratch = fileURLToPath(
     new URL("../../../scratch/v1-ui-validation/", import.meta.url)
@@ -17,7 +18,11 @@ const run = async () => {
     width: 1440,
     height: 1000,
     show: false,
-    webPreferences: { contextIsolation: true, sandbox: true }
+    webPreferences: {
+      contextIsolation: true,
+      sandbox: true,
+      backgroundThrottling: false
+    }
   });
   const errors = [];
   window.webContents.on("console-message", (event) => {
@@ -81,14 +86,61 @@ const run = async () => {
       await evaluate("!!document.querySelector('.v1-nav-conversations')"),
       false
     );
+    const sidebarColumns = (section) =>
+      evaluate(`(() => {
+      const disclosure = document.querySelector('.v1-nav-${section} :is(.v1-nav-project, .v1-nav-project-disclosure)[aria-expanded="true"]');
+      const group = disclosure?.closest('.v1-pm-project-row')?.querySelector('.v1-nav-project');
+      const conversation = group?.closest('li')?.querySelector('.v1-nav-conversation');
+      if (!conversation) return null;
+      const center = (element) => {
+        const { left, width } = element.getBoundingClientRect();
+        return left + width / 2;
+      };
+      return {
+        icon: center(group.querySelector('.v1-nav-group-icon').firstElementChild),
+        title: group.lastElementChild.getBoundingClientRect().left,
+        conversationIcon: center(conversation.querySelector('.v1-nav-client-mark svg')),
+        conversationTitle: conversation.querySelector('.v1-nav-copy').getBoundingClientRect().left
+      };
+    })()`);
+    const projectColumns = await sidebarColumns("projects");
+    assert.ok(projectColumns, "an expanded Project has a conversation");
     await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
     await click(".v1-nav-anchors .v1-nav-project", "No anchor");
+    const anchorColumns = await sidebarColumns("anchors");
+    assert.deepEqual(
+      anchorColumns,
+      projectColumns,
+      "Projects and Anchors share icon and title columns"
+    );
+    assert.equal(
+      anchorColumns.conversationIcon,
+      anchorColumns.icon,
+      "conversation icons align with their parent icons"
+    );
+    assert.equal(
+      anchorColumns.conversationTitle,
+      anchorColumns.title,
+      "conversation titles align with their parent titles"
+    );
     await click(".v1-nav-anchors .v1-nav-load-more", "Load More");
     await click(".v1-nav-anchors .v1-nav-conversation", "The second notebook");
     assert.equal(
       await evaluate(`document.querySelector('.v1-nav-anchors [aria-current="page"]')
       ?.textContent.includes('The second notebook')`),
       true
+    );
+    await paint();
+    assert.ok(
+      await evaluate(`(() => {
+        const code = document.querySelector('.v1-conversation-message.is-user pre');
+        if (!code) return false;
+        const bubble = code.closest('[data-slot="bubble"]').getBoundingClientRect();
+        const column = code.closest('[data-slot="message-content"]').getBoundingClientRect();
+        code.scrollLeft = code.scrollWidth;
+        return bubble.left >= column.left - 1 && bubble.right <= column.right + 1 && code.scrollLeft > 0;
+      })()`),
+      "Wide code scrolls inside the user message without pushing the bubble outside its column"
     );
     // Hovering a tracked row swaps its live marker for the Actions button in
     // the same place, as a row's time does.
@@ -210,6 +262,16 @@ const run = async () => {
       "a pointer click on Summarize starts one summary"
     );
     window.setContentSize(1440, 1000);
+    await validateSidebarTour({
+      window,
+      page,
+      evaluate,
+      waitFor,
+      paint,
+      click,
+      pointerClick,
+      capture
+    });
     await window.loadFile(page, { query: { onboarding: "1" } });
     await paint();
     assert.ok(await evaluate("!!document.querySelector('.lp-workspace')"));
