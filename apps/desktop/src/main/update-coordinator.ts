@@ -174,14 +174,16 @@ export function createUpdateCoordinator(options: {
           );
         }
         if (selected !== target) return;
-        if (target.controller.signal.aborted && !staged && !pending) {
+        const superseded =
+          target.controller.signal.aborted && !staged && !pending;
+        if (superseded && restored) {
           selected = null;
           publish();
           return;
         }
         target.transfer = !restored
           ? {
-              phase: "blocked",
+              phase: superseded ? "restart_required" : "blocked",
               percent: 100,
               message:
                 "Koed could not restore local services after the update stopped. Reopen Koed before retrying."

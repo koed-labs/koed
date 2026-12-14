@@ -139,6 +139,28 @@ describe("user-controlled Desktop update", () => {
     f.api.install();
     expect(f.prepare).toHaveBeenCalledOnce();
   });
+  it("requires restart when restoring services fails after supersession", async () => {
+    const f = await readyFixture();
+    f.release.mockRejectedValueOnce(new Error("restore failed"));
+    f.api.install();
+    f.replace();
+    f.prepared.resolve();
+    await vi.waitFor(() =>
+      expect(f.api.current().transfer).toMatchObject({
+        phase: "restart_required",
+        message: expect.stringContaining("could not restore local services")
+      })
+    );
+    expect(f.release).toHaveBeenCalledExactlyOnceWith(false);
+    expect(f.transport.download.mock.calls[0]![2].aborted).toBe(true);
+    f.replace();
+    f.api.install();
+    f.api.download();
+    expect(f.api.current().transfer?.phase).toBe("restart_required");
+    expect(f.prepare).toHaveBeenCalledOnce();
+    expect(f.transport.install).not.toHaveBeenCalled();
+    expect(f.transport.download).toHaveBeenCalledOnce();
+  });
   it("cancels superseded last-mile verification before native ownership", async () => {
     const f = await readyFixture();
     f.transport.install.mockImplementationOnce(async (_, signal) => {
