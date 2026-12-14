@@ -288,6 +288,17 @@ packaging, signing, runtime distribution, or packaged smoke support.
 - Update the Kin engine by changing the pinned `@koed-labs/kin-engine` version
   in Desktop's package manifest and refreshing the workspace lockfile. Vite
   bundles the engine, its mesh assets, and its license with the renderer.
+- Run `pnpm start` in [Pixelkin Lab](https://github.com/koed-labs/pixelkin-lab#preview-kin-reactions)
+  and choose **Animation** below Personality in
+  [Create your Kin](http://127.0.0.1:4323/kin-generator.html#animationSelect)
+  to preview each gesture or result on a loop. **Resolution** works independently.
+  Desktop picks Thinking, Puzzled, or Concentrating for each recall and plays
+  Success or Failure when the result arrives. For a global search the Chief of
+  Staff spins into an open spot on Home, or briefly takes a Project’s place on a
+  full stage.
+  With Desktop minimised, the floating widget shows the Chief for global searches
+  and spins into the first targeted Kin for Project searches. The original Kin
+  returns after the ending. Choose **Spin** in the Lab to preview the transition.
 
 ### Privacy asset management before startup
 

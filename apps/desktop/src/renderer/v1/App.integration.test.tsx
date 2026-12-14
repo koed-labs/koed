@@ -13,6 +13,7 @@ import {
   type PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../project-memory-ui.js";
+import { createProjectSourceFixture } from "../../project-source-fixture.js";
 import type { KoedServerStatus } from "../../types.js";
 import { DesktopStatusStore } from "../services/desktop-commands.js";
 import type {
@@ -792,9 +793,17 @@ describe("V1App launch integration", () => {
           "Claude Code · Haiku 5.5 · Medium reasoning"
         );
         expect(model.querySelector('[role="alert"]')?.textContent).toContain(
-          missingRegistration ? "no longer registered" : "claude auth login"
+          missingRegistration
+            ? "no longer registered"
+            : "sign in to Claude Code"
         );
       } else expect(model.querySelector('[role="alert"]')).toBeNull();
+      if (!missingRegistration) {
+        expect(model.querySelector("code")?.textContent).toBe(
+          "claude auth login"
+        );
+        expect(model.textContent).toContain("Copy command");
+      }
       await act(async () =>
         document
           .querySelector<HTMLButtonElement>(
@@ -1251,6 +1260,55 @@ describe("V1App launch integration", () => {
     await render();
     return render;
   };
+
+  it("lets slow inventory finish while history status keeps refreshing", async () => {
+    const { groups } = createProjectSourceFixture();
+    const slow = deferred<PersonalDesktopProject[]>();
+    const listProjects = vi.fn(() => slow.promise);
+    inventoryLoad.realApi = {
+      listProjects,
+      listNamedProjects: async () =>
+        groups.filter((group) => group.namedProject),
+      loadEventPage: async () => [],
+      updateSessionTitle: async ({ title }) => ({ title }),
+      updateSessionPresentation: async () => {
+        throw new Error("not used");
+      },
+      subscribe: () => () => undefined
+    };
+    const history = (completed: number) =>
+      homeStatus({
+        historicalIngestion: {
+          codex: {
+            lifecycle: "running",
+            selected: 10,
+            completed,
+            skipped: 0,
+            updatedAt: null,
+            lastErrorCode: null,
+            failingSince: null
+          }
+        }
+      });
+    desktopStatus.status = history(0);
+    const render = await renderOwner();
+    expect(container!.textContent).toContain("Loading conversations…");
+    // A replacement read would still be pending when the initial one resolves.
+    const next = deferred<PersonalDesktopProject[]>();
+    listProjects.mockReturnValue(next.promise);
+    listProjects.mockClear();
+    for (const completed of [1, 2, 3]) {
+      desktopStatus.status = history(completed);
+      await render();
+    }
+    await act(async () => slow.resolve(groups));
+    expect(container!.textContent).not.toContain("Loading conversations…");
+    expect(listProjects).not.toHaveBeenCalled();
+    desktopStatus.status = history(4);
+    await render();
+    expect(listProjects).toHaveBeenCalledOnce();
+    await act(async () => next.resolve(groups));
+  });
 
   it("opens History settings on a visible client via Show more and restores sidebar focus", async () => {
     const progress = {
