@@ -4670,6 +4670,7 @@ process.stdin.once("data", () => {
         )
       ).toEqual(["failed", "succeeded"]);
       expect(compactRetry).toContain("PROMPT_BUDGET_EVIDENCE_B");
+      expect(compactRetry).toContain('"omittedSourceCount":1');
       expect(compactRetry).not.toContain("PRIOR_TURN_CONTEXT_");
       expect(count(compactRetry!)).toBeLessThanOrEqual(3_500);
       expect(response.evidence).toEqual([

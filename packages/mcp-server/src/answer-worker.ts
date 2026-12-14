@@ -3734,16 +3734,19 @@ const buildDynamicMemoryAnswerPrompt = (
       if (bounded.evidence.length !== groupEvidence.length) continue;
       state.evidence = bounded.evidence;
       state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
+      // Count only sources still missing from this candidate prompt.
+      const priorOmissions = state.admissionOmissions;
+      retainAdmissionOmissions(state, []);
       const retryPrompt = render(true);
       const retryTokens = countTokensForModel(retryPrompt, {
         model: config.model
       });
       if (retryTokens.tokens <= promptTokenLimit) {
-        retainAdmissionOmissions(state, []);
         if (!priorOperationalPromptFailure)
           state.ledger.eventContextPromptAdmissionOnly = true;
         return { prompt: retryPrompt, promptTokens: retryTokens };
       }
+      state.admissionOmissions = priorOmissions;
     }
     state.evidence = [];
     state.ledger.evidenceTokenEstimate = 0;
