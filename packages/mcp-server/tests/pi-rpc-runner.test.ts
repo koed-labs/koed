@@ -61,7 +61,12 @@ describe("Pi RPC runtime boundaries", () => {
         });
         writeFileSync(
           join(inherited, "koed-test-pi"),
-          '#!/bin/sh\n[ "$1" = --version ] && echo 1.10.0\n',
+          `#!/bin/sh
+if [ "$1" = --version ]; then echo 1.10.0; exit 0; fi
+IFS= read -r request
+id=$(printf '%s' "$request" | cut -d '"' -f 4)
+printf '{"id":"%s","type":"response","success":true,"data":{"models":[]}}\\n' "$id"
+`,
           { mode: 0o700 }
         );
         writeFileSync(
@@ -80,7 +85,8 @@ describe("Pi RPC runtime boundaries", () => {
           expect(await checkPiAvailability(env)).toMatchObject({
             available: true,
             executablePath: realpathSync(launcher),
-            version: "1.10.0"
+            version: "1.10.0",
+            authenticationState: "unauthenticated"
           });
           expect(piRpcEnvironment(env).PATH?.split(":")).toEqual([
             inherited,
@@ -97,6 +103,35 @@ describe("Pi RPC runtime boundaries", () => {
         } finally {
           platform.mockRestore();
         }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "handles Pi closing stdin before the next capability request",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-closed-input-"));
+      const executable = join(root, "pi");
+      try {
+        writeFileSync(
+          executable,
+          `#!/bin/sh
+IFS= read -r request
+exec 0<&-
+id=$(printf '%s' "$request" | cut -d '"' -f 4)
+printf '{"id":"%s","type":"response","success":true,"data":{"models":[{"provider":"local","id":"test"}]}}\\n' "$id"
+sleep 2
+`,
+          { mode: 0o700 }
+        );
+        expect(
+          await listPiModels({
+            KOED_PI_EXECUTABLE: executable,
+            PATH: "/usr/bin:/bin"
+          })
+        ).toEqual([]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

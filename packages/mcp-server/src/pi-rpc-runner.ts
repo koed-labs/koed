@@ -348,7 +348,8 @@ const queryPiModelCapabilities = async (
         );
     }
   });
-  child.once("error", (error) => fail(error));
+  child.stdin.on("error", fail);
+  child.once("error", fail);
   child.once("exit", (code) => {
     if (!fatalError && pending.size > 0)
       fail(
