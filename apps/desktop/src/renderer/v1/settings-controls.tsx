@@ -10,12 +10,14 @@ import {
   Layers3,
   Settings2,
   ShieldCheck,
-  Terminal
+  Terminal,
+  X
 } from "lucide-react";
 import {
   Button,
   Card,
   Dialog,
+  DialogClose,
   DialogPopup,
   DialogHeader,
   DialogTitle,
@@ -284,9 +286,9 @@ export function SettingsErrorNotice({
     <div className="grid min-w-0 gap-2">
       <p role={role}>{message}</p>
       {detail ? (
-        <ErrorDetails key={detail} detail={detail}>
+        <DiagnosticDisclosure key={detail} detail={detail}>
           {children}
-        </ErrorDetails>
+        </DiagnosticDisclosure>
       ) : (
         children
       )}
@@ -294,7 +296,7 @@ export function SettingsErrorNotice({
   );
 }
 
-function ErrorDetails({
+export function DiagnosticDisclosure({
   detail,
   children
 }: {
@@ -329,5 +331,36 @@ export function DiagnosticBlock({ children }: { children: string }) {
     <pre className="m-0 max-h-40 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
       <code>{children}</code>
     </pre>
+  );
+}
+
+export function ConnectionDetailsPopup({
+  label,
+  diagnostic,
+  action
+}: {
+  label: string;
+  diagnostic: string;
+  action?: string | null;
+}) {
+  return (
+    <DialogPopup
+      className="v1-settings-confirm v1-app v1-project-ui"
+      showCloseButton={false}
+    >
+      <DialogHeader className="flex-row items-start justify-between gap-3 pr-0">
+        <DialogTitle>{label} connection details</DialogTitle>
+        <DialogClose
+          aria-label="Close"
+          render={<Button size="icon-sm" variant="ghost" />}
+        >
+          <X />
+        </DialogClose>
+      </DialogHeader>
+      <DialogDescription render={<div />}>
+        <DiagnosticBlock>{diagnostic}</DiagnosticBlock>
+      </DialogDescription>
+      {action && <p className="mt-3">{action}</p>}
+    </DialogPopup>
   );
 }

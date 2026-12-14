@@ -147,7 +147,8 @@ describe("selectHomeView", () => {
         {
           id: "capture-hook",
           title: "Capture Hook",
-          message: "Hook is quiet.",
+          message: "Capture Hook issue",
+          detail: "Hook is quiet.",
           action: null
         }
       ]
@@ -459,7 +460,10 @@ describe("homeClients", () => {
         id: "codex",
         name: "Codex",
         state: "attention",
-        label: "Codex Koed integration points at a different Local AI Runtime.",
+        label: "Integration issue",
+        detail:
+          "Codex Koed integration points at a different Local AI Runtime.",
+        conflictingMcpName: "old-entry",
         version: null,
         repairable: true,
         modelProblem: true
@@ -476,6 +480,8 @@ describe("homeClients", () => {
       ["codex", "unsure"],
       ["claude", "unsure"]
     ]);
+    expect(settling[0]?.detail).toBeUndefined();
+    expect(settling[0]?.conflictingMcpName).toBeUndefined();
     expect(settling.map(keycapPill)).toEqual([
       { action: false, text: null, reasons: [] },
       { action: false, text: null, reasons: [] }
@@ -559,7 +565,8 @@ describe("homeClients", () => {
       expect.objectContaining({
         id: "claude",
         state: "attention",
-        label: "The transcript watcher stopped."
+        label: "Capture unavailable",
+        detail: "The transcript watcher stopped."
       })
     ]);
     // The keycap carries the Repair action, so the warnings chip doesn't

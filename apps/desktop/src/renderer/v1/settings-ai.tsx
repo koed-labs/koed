@@ -7,14 +7,9 @@ import {
   DropdownMenuTrigger,
   DropdownMenuPopup,
   DropdownMenuItem,
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle
+  Dialog
 } from "@koed-labs/ui";
-import { CircleCheck, Ellipsis, X } from "lucide-react";
+import { CircleCheck, Ellipsis } from "lucide-react";
 import {
   antigravityIntegrationStatus,
   clients,
@@ -33,10 +28,10 @@ import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
-import { integrationConsentCopy } from "../views/preferences/integration-consent.js";
+import { integrationConsentDescription } from "../views/preferences/integration-consent.js";
 import {
   ConfirmAction,
-  DiagnosticBlock,
+  ConnectionDetailsPopup,
   Group,
   SettingsErrorNotice,
   type SettingsError
@@ -203,7 +198,7 @@ export function SettingsModels({
     setActionError(null);
     setNotice(null);
     try {
-      const checked = await statusStore.refresh();
+      const checked = await statusStore.refresh({ fresh: true });
       if (checked) {
         const state = aiClientHealth(id, checked).state;
         setNotice(`${label} · ${clientConnectionLabels[state]}`);
@@ -522,28 +517,7 @@ export function SettingsModels({
             if (!open) setConnectionDetails(null);
           }}
         >
-          <DialogPopup
-            className="v1-settings-confirm v1-app v1-project-ui"
-            showCloseButton={false}
-          >
-            <DialogHeader className="flex-row items-start justify-between gap-3 pr-0">
-              <DialogTitle>
-                {connectionDetails.label} connection details
-              </DialogTitle>
-              <DialogClose
-                aria-label="Close"
-                render={<Button size="icon-sm" variant="ghost" />}
-              >
-                <X />
-              </DialogClose>
-            </DialogHeader>
-            <DialogDescription render={<div />}>
-              <DiagnosticBlock>{connectionDetails.diagnostic}</DiagnosticBlock>
-            </DialogDescription>
-            {connectionDetails.action && (
-              <p className="mt-3">{connectionDetails.action}</p>
-            )}
-          </DialogPopup>
+          <ConnectionDetailsPopup {...connectionDetails} />
         </Dialog>
       )}
       {profileDialog && (
@@ -564,13 +538,10 @@ export function SettingsModels({
           title={`${pending.action} ${pending.label}?`}
           label={pending.action}
           destructive={pending.action === "Disconnect"}
-          description={
-            pending.action === "Repair" && pending.conflictingMcpName
-              ? `Koed will replace the MCP Server entry named “${pending.conflictingMcpName}” and update its Supported Capture Hook.`
-              : integrationConsentCopy[
-                  `${mutationCommands[pending.action]}_${pending.id}`
-                ].description
-          }
+          description={integrationConsentDescription(
+            `${mutationCommands[pending.action]}_${pending.id}`,
+            pending.conflictingMcpName
+          )}
           close={() => setPending(null)}
           confirm={() => void runMutation()}
         />

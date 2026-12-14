@@ -15,6 +15,8 @@ import {
 import {
   Badge,
   Button,
+  Dialog,
+  DialogTrigger,
   Spinner,
   Tooltip,
   TooltipPopup,
@@ -26,6 +28,7 @@ import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
+  integrationConsentDescription,
   type IntegrationMutationCommand
 } from "../../views/preferences/integration-consent.js";
 import { coinAge } from "../coin/coin-age.js";
@@ -39,6 +42,11 @@ import type { PixelkinCuriosity } from "../pixelkin/stage.js";
 import { useKinSpins } from "../pixelkin/use-kin-spin.js";
 import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
 import { antigravityProfileReady } from "../client-health.js";
+import {
+  ConnectionDetailsPopup,
+  DiagnosticDisclosure,
+  SettingsErrorNotice
+} from "../settings-controls.js";
 import type { ClientId } from "../onboarding/model.js";
 import { projectKinLook, type AgentLook } from "../pixelkin/agent-kin.js";
 import {
@@ -210,7 +218,7 @@ function ClientAction({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const root = useRef<HTMLSpanElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   useDismiss(root, open || error !== null, () => {
     setOpen(false);
     setError(null);
@@ -256,7 +264,7 @@ function ClientAction({
     }
   };
   return (
-    <span className="v1-home-client-action" ref={root}>
+    <div className="v1-home-client-action" ref={root}>
       <Hinted
         reasons={reasons}
         disabled={open || error !== null}
@@ -289,7 +297,9 @@ function ClientAction({
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
           <strong>{copy.title}</strong>
-          <span>{copy.description}</span>
+          <span>
+            {integrationConsentDescription(command, client.conflictingMcpName)}
+          </span>
           <span className="v1-home-consent-actions">
             <button
               type="button"
@@ -306,11 +316,11 @@ function ClientAction({
         </span>
       )}
       {error !== null && (
-        <span className="v1-home-consent" role="alert">
-          <strong>
+        <div className="v1-home-consent">
+          <strong role="alert">
             Couldn’t {connect ? "connect" : "repair"} {client.name}
           </strong>
-          <span>{error}</span>
+          <DiagnosticDisclosure key={error} detail={error} />
           <span className="v1-home-consent-actions">
             <button
               type="button"
@@ -327,9 +337,9 @@ function ClientAction({
               Close
             </button>
           </span>
-        </span>
+        </div>
       )}
-    </span>
+    </div>
   );
 }
 
@@ -406,6 +416,21 @@ function Keycaps({
             statusStore={statusStore}
             onProfile={onProfile}
           />
+          {client.detail && (
+            <Dialog>
+              <DialogTrigger
+                render={<Button size="sm" variant="ghost" />}
+                aria-label={`View details for ${client.name}`}
+              >
+                View details
+              </DialogTrigger>
+              <ConnectionDetailsPopup
+                label={client.name}
+                diagnostic={client.detail}
+                action={client.detailAction}
+              />
+            </Dialog>
+          )}
         </li>
       ))}
     </ul>
@@ -445,7 +470,14 @@ function ProblemAction({
     <div className="v1-home-action">
       {confirming ? (
         <>
-          <span>This changes software on this Mac. Continue?</span>
+          <span>
+            {action.command === "repair_claude" && problem.conflictingMcpName
+              ? integrationConsentDescription(
+                  action.command,
+                  problem.conflictingMcpName
+                )
+              : "This changes software on this Mac. Continue?"}
+          </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
             Continue
           </Button>
@@ -471,7 +503,12 @@ function ProblemAction({
           {busy ? "Working…" : action.label}
         </Button>
       )}
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <SettingsErrorNotice
+          message="Could not complete the action."
+          detail={error}
+        />
+      )}
     </div>
   );
 }
@@ -496,7 +533,13 @@ function ProblemList({
           <span className="v1-home-dot" aria-hidden="true" />
           <div>
             <strong>{problem.title}</strong>
-            <span title={problem.detail}>{problem.message}</span>
+            <span>{problem.message}</span>
+            {problem.detail && (
+              <DiagnosticDisclosure
+                key={problem.detail}
+                detail={problem.detail}
+              />
+            )}
           </div>
           <ProblemAction
             problem={problem}

@@ -1624,7 +1624,7 @@ describe("V1Settings", () => {
       codex: { configured: true, detected: true, state: "healthy" }
     } as never);
     await clickButton("Check Codex connection again");
-    expect(refresh).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ fresh: true });
     expect(run).not.toHaveBeenCalled();
     expect(container.querySelector('[role="status"]')?.textContent).toContain(
       "Codex · Connected"

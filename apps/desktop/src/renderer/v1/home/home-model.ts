@@ -30,8 +30,8 @@ export type HomeProblem = {
   // Only an existing command that applies to this problem; null means the
   // message is the guidance.
   action: SetupStep["action"];
-  // The raw status message, for an Operator, when the message is plainer.
   detail?: string;
+  conflictingMcpName?: string | null;
 };
 
 export type HomeView =
@@ -72,8 +72,9 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
     problems.push({
       id: `client-${id}`,
       title: label,
-      message:
-        health.diagnostic ?? reason ?? clientConnectionLabels.needs_attention,
+      message: reason ?? clientConnectionLabels.needs_attention,
+      detail: health.diagnostic ?? undefined,
+      conflictingMcpName: health.conflictingMcpName,
       action: health.repairable
         ? {
             command: `repair_${id}`,
@@ -93,9 +94,8 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
     problems.push({
       id: "capture-hook",
       title: "Capture Hook",
-      message:
-        status.captureHook.message ??
-        "New conversations may not be remembered until the Capture Hook is working.",
+      message: clientConnectionReasons.hook_fault,
+      detail: status.captureHook.message,
       action: null
     });
   return problems;
@@ -359,6 +359,9 @@ export type HomeClient = {
   version: string | null;
   repairable?: boolean;
   modelProblem?: boolean;
+  detail?: string;
+  detailAction?: string;
+  conflictingMcpName?: string | null;
 };
 
 const clientLabels: Record<HomeClient["state"], string> = {
@@ -425,8 +428,11 @@ export function homeClients(
         repairable: health.repairable,
         label:
           state === "attention"
-            ? (health.diagnostic ?? reason ?? clientLabels[state])
+            ? (reason ?? clientLabels[state])
             : clientLabels[state],
+        detail: health.diagnostic ?? undefined,
+        detailAction: health.diagnosticAction ?? undefined,
+        conflictingMcpName: health.conflictingMcpName,
         version: state === "detected" ? health.version : null
       }
     ];
@@ -444,6 +450,9 @@ export const settlingHomeClients = (
     label: clientLabels.unsure,
     repairable: false,
     modelProblem: false,
+    detail: undefined,
+    detailAction: undefined,
+    conflictingMcpName: undefined,
     version: null
   }));
 

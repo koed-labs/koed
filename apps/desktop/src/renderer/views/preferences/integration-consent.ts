@@ -89,3 +89,12 @@ export const integrationConsentCopy: Record<
     confirmLabel: "Remove Claude Code"
   }
 };
+
+export function integrationConsentDescription(
+  command: IntegrationMutationCommand,
+  conflictingMcpName?: string | null
+): string {
+  return command === "repair_claude" && conflictingMcpName
+    ? `Koed will replace the MCP Server entry named “${conflictingMcpName}” and update its Supported Capture Hook.`
+    : integrationConsentCopy[command].description;
+}
