@@ -264,6 +264,14 @@
   min-width: 122px;
   animation: lp-message-in 0.4s ease-out both;
 }
+.lp-inspection-status {
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+  margin: 28px 0 0;
+  color: var(--lp-secondary);
+  font: 500 13px var(--lp-font);
+}
 .lp-finish-button {
   margin-top: 14px;
 }
