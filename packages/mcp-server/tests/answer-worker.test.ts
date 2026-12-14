@@ -467,7 +467,9 @@ const runPromptBudgetRegression = (
   answerWithMemoryWorker(
     {
       evidenceBundle: {
-        query: "What deployment did we choose?",
+        query: crowdedRetry
+          ? "When did we ship it?"
+          : "What deployment did we choose?",
         evidence: [],
         retrieval: { mode: "app_server_dynamic_tools" }
       }
@@ -480,7 +482,7 @@ const runPromptBudgetRegression = (
       conversationContext: crowdedRetry
         ? Array.from({ length: 12 }, (_, index) => ({
             question: `PRIOR_TURN_CONTEXT_${index} ${"older context ".repeat(400)}`,
-            answer: "unrelated conversation history ".repeat(300)
+            answer: `Release_${index} ${"unrelated conversation history ".repeat(300)}`
           }))
         : undefined,
       responseDetail: "internal",
@@ -4671,7 +4673,10 @@ process.stdin.once("data", () => {
       ).toEqual(["failed", "succeeded"]);
       expect(compactRetry).toContain("PROMPT_BUDGET_EVIDENCE_B");
       expect(compactRetry).toContain('"omittedSourceCount":1');
-      expect(compactRetry).not.toContain("PRIOR_TURN_CONTEXT_");
+      expect(compactRetry).toContain("When did we ship it?");
+      expect(compactRetry).toContain("PRIOR_TURN_CONTEXT_11");
+      expect(compactRetry).toContain("Release_11");
+      expect(compactRetry).not.toContain("PRIOR_TURN_CONTEXT_10");
       expect(count(compactRetry!)).toBeLessThanOrEqual(3_500);
       expect(response.evidence).toEqual([
         expect.objectContaining({

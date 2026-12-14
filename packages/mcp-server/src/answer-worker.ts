@@ -3548,7 +3548,8 @@ const buildDynamicMemoryAnswerPrompt = (
       evidenceTokenCounts.set(text, tokens);
     return tokens;
   };
-  const render = (compactRetry = false): string => {
+  const render = (retryContextLimit?: number): string => {
+    const compactRetry = retryContextLimit !== undefined;
     const observations = indexedEvidenceObservation(
       mergeObservedEvidence(state.observedEvidence, state.evidence),
       state.evidence,
@@ -3565,7 +3566,9 @@ const buildDynamicMemoryAnswerPrompt = (
             : state.retrievals.map(workerRetrievalDiagnostic),
           retrievalHints: state.retrievalHints,
           conversationContext: compactRetry
-            ? undefined
+            ? boundedUnknown(state.conversationContext?.slice(-1), {
+                maxStringLength: retryContextLimit
+              })
             : state.conversationContext,
           evaluationController: isDefaultMemoryAnswerEvaluation(
             state.evaluation
@@ -3737,14 +3740,19 @@ const buildDynamicMemoryAnswerPrompt = (
       // Count only sources still missing from this candidate prompt.
       const priorOmissions = state.admissionOmissions;
       retainAdmissionOmissions(state, []);
-      const retryPrompt = render(true);
-      const retryTokens = countTokensForModel(retryPrompt, {
-        model: config.model
-      });
-      if (retryTokens.tokens <= promptTokenLimit) {
-        if (!priorOperationalPromptFailure)
-          state.ledger.eventContextPromptAdmissionOnly = true;
-        return { prompt: retryPrompt, promptTokens: retryTokens };
+      // A fresh session needs the last exchange to resolve follow-up questions.
+      for (const limit of state.conversationContext?.length
+        ? [512, 128]
+        : [0]) {
+        const retryPrompt = render(limit);
+        const retryTokens = countTokensForModel(retryPrompt, {
+          model: config.model
+        });
+        if (retryTokens.tokens <= promptTokenLimit) {
+          if (!priorOperationalPromptFailure)
+            state.ledger.eventContextPromptAdmissionOnly = true;
+          return { prompt: retryPrompt, promptTokens: retryTokens };
+        }
       }
       state.admissionOmissions = priorOmissions;
     }

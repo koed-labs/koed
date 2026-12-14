@@ -70,7 +70,10 @@ visibility to pass validation. Retrieval authorization boundaries are unchanged.
 
 A validation retry shares the execution's prompt-token budget. If its full
 prompt would lose every source, Koed can omit repeated diagnostics and carry
-one complete source or event context window that fits. The AI Client still
+one complete source or event context window that fits. For Desktop Ask
+follow-ups, the compact retry keeps a short excerpt of the last question
+and answer to identify the subject. Prior answers cannot serve as evidence.
+The AI Client still
 selects the supporting evidence, and Koed resolves the selections before
 publishing citations. For an insufficient answer, the relevance flag reflects
 whether the answer selected partial evidence.
