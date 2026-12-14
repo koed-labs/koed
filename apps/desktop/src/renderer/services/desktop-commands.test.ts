@@ -159,6 +159,49 @@ describe("DesktopStatusStore", () => {
     expect(store.current()).toMatchObject({ status: current, revision: 1 });
   });
 
+  it.each([false, true])(
+    "replaces an in-flight probe after an explicit refresh (old probe fails: %s)",
+    async (rejectOldProbe) => {
+      const stale = status(false);
+      const current = status();
+      let settleOldProbe!: () => void;
+      const invoke = vi
+        .fn<DesktopApi["invoke"]>()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              settleOldProbe = () =>
+                rejectOldProbe
+                  ? reject(new Error("Old status request failed"))
+                  : resolve(stale);
+            })
+        )
+        .mockResolvedValueOnce(current);
+      window.koedDesktop = { invoke } as DesktopApi;
+      const store = new DesktopStatusStore();
+      const published = vi.fn(() => store.current());
+      store.subscribe(published);
+
+      const background = store.refresh();
+      const manual = store.refresh({ fresh: true });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      settleOldProbe();
+
+      await expect(background).resolves.toEqual(current);
+      await expect(manual).resolves.toEqual(current);
+      expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+        "status",
+        "status"
+      ]);
+      expect(published).toHaveBeenCalledTimes(1);
+      expect(store.current()).toMatchObject({
+        status: current,
+        error: null,
+        revision: 1
+      });
+    }
+  );
+
   it("does not leave the last healthy status looking current after a failed refresh", async () => {
     const invoke = vi
       .fn<DesktopApi["invoke"]>()
