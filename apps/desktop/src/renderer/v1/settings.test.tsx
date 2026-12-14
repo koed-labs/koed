@@ -106,7 +106,9 @@ describe("V1Settings", () => {
       error: null,
       busy: false,
       check: async () => undefined,
-      open: async () => undefined
+      open: async () => undefined,
+      download: async () => undefined,
+      install: async () => undefined
     };
     await render("general", { update });
     const about = container.querySelector<HTMLButtonElement>(
