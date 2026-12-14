@@ -22,7 +22,7 @@ import {
   TooltipPopup,
   TooltipTrigger
 } from "@koed-labs/ui";
-import { Power } from "lucide-react";
+import { Power, X } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
@@ -207,10 +207,12 @@ function ClientAction({
 }) {
   const command = clientCommand(client);
   const [open, setOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  useDismiss(root, open || error !== null, () => {
+  const trigger = useRef<HTMLButtonElement>(null);
+  useDismiss(root, (open && !detailsOpen) || error !== null, () => {
     setOpen(false);
     setError(null);
   });
@@ -263,6 +265,7 @@ function ClientAction({
           <button
             type="button"
             className={`v1-home-${variant}`}
+            ref={trigger}
             data-repair={!connect || undefined}
             disabled={busy}
             aria-expanded={direct ? undefined : open}
@@ -287,7 +290,23 @@ function ClientAction({
       </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
-          <strong>{copy.title}</strong>
+          <span className="v1-home-consent-header">
+            <strong>{copy.title}</strong>
+            {!connect && (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Cancel repair"
+                onClick={() => {
+                  setOpen(false);
+                  trigger.current?.focus();
+                }}
+              >
+                <X />
+              </Button>
+            )}
+          </span>
           <span>
             {integrationConsentDescription(command, client.conflictingMcpName)}
           </span>
@@ -298,11 +317,24 @@ function ClientAction({
               autoFocus
               onClick={() => void run()}
             >
-              {copy.confirmLabel}
+              {connect ? copy.confirmLabel : "Repair"}
             </button>
-            <button type="button" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
+            {connect ? (
+              <button type="button" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            ) : (
+              client.detail && (
+                <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+                  <DialogTrigger>View Details</DialogTrigger>
+                  <ConnectionDetailsPopup
+                    label={client.name}
+                    diagnostic={client.detail}
+                    action={client.detailAction}
+                  />
+                </Dialog>
+              )
+            )}
           </span>
         </span>
       )}
@@ -407,7 +439,7 @@ function Keycaps({
             statusStore={statusStore}
             onProfile={onProfile}
           />
-          {client.detail && (
+          {client.detail && !client.repairable && (
             <Dialog>
               <DialogTrigger
                 render={<Button size="sm" variant="ghost" />}

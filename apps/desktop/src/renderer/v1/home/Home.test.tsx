@@ -2177,6 +2177,7 @@ describe("Home", () => {
     const confirm = container.querySelector<HTMLButtonElement>(
       '.v1-home-consent[role="dialog"] .v1-home-primary'
     )!;
+    expect(confirm.textContent).toBe("Repair");
     await act(async () => confirm.click());
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
@@ -2227,12 +2228,33 @@ describe("Home", () => {
       expect(container.textContent).toContain(
         "replace the MCP Server entry named “custom-koed”"
       );
+      const popup = () =>
+        container.querySelector<HTMLElement>(".v1-home-consent");
+      if (surface === "keycap") {
+        expect(
+          container.querySelector('[aria-label="View details for Claude Code"]')
+        ).toBeNull();
+        expect(popup()?.textContent).not.toContain(diagnostic);
+        await click("View Details", popup()!);
+        const details = document.querySelector<HTMLElement>(
+          '[data-slot="dialog-popup"]'
+        )!;
+        expect(details.querySelector("pre > code")?.textContent).toBe(
+          diagnostic
+        );
+        await click("Close", details);
+        await click("Cancel repair", popup()!);
+        expect(popup()).toBeNull();
+        expect(document.activeElement).toBe(repair);
+        expect(run).not.toHaveBeenCalled();
+        await act(async () => repair.click());
+      }
       const confirm = [
-        ...container.querySelectorAll<HTMLButtonElement>("button")
+        ...(popup() ?? container).querySelectorAll<HTMLButtonElement>("button")
       ].find(
         (button) =>
           button.textContent ===
-          (surface === "recovery" ? "Continue" : "Repair Claude Code")
+          (surface === "recovery" ? "Continue" : "Repair")
       )!;
       await act(async () => confirm.click());
       expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
