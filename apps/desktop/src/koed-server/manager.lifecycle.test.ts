@@ -719,18 +719,18 @@ describe("Desktop manager shared lifecycle", () => {
     }
   );
 
-  it.each([false, true])(
-    "reconnects via private IPC if a daemon survived an interrupted update (armed: %s)",
-    async (armed) => {
+  it.each(["source", "native", "manual"])(
+    "reconnects via private IPC if a daemon survived an interrupted update (%s)",
+    async (recovery) => {
+      const productVersion =
+        recovery === "source" ? sourceVersion : targetVersion;
       const home = verifiedHome();
       const paths = resolveKoedServerPaths({ KOED_HOME: home });
       const source = { resourcesPath, productVersion: sourceVersion };
       const target = harness(
         home,
         () => lifecycleReply(observed.current, true),
-        {
-          productVersion: armed ? targetVersion : sourceVersion
-        }
+        { productVersion }
       );
       const reservation = target.updateGate.reserve(
         paths,
@@ -739,7 +739,14 @@ describe("Desktop manager shared lifecycle", () => {
         "daemon",
         signingTeam
       );
-      if (armed) {
+      if (recovery === "manual") {
+        target.updateGate.authorizeManualReplacement(
+          paths,
+          { resourcesPath, productVersion },
+          reservation.id,
+          () => {}
+        );
+      } else if (recovery === "native") {
         target.updateGate.arm(paths, source, reservation.id);
         target.updateGate.confirmHandoff(
           paths,
@@ -758,7 +765,7 @@ describe("Desktop manager shared lifecycle", () => {
       expect(
         target.updateGate.replacement(paths, {
           ...source,
-          productVersion: armed ? targetVersion : sourceVersion
+          productVersion
         })
       ).toBeUndefined();
     }

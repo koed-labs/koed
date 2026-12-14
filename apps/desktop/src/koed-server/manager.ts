@@ -7505,6 +7505,17 @@ export const createKoedServerManager = ({
         nativeFinished === true
       );
     } else if (replacement.source !== updateInstallation.productVersion) {
+      if (
+        replacement.replacementVersion === updateInstallation.productVersion &&
+        replacement.resume === "daemon"
+      ) {
+        const before = observeForUpdate();
+        if (before.state === "running" && before.desktopDaemon) {
+          // Release was proven before authorization. Restore verifies the survivor via IPC.
+          await verifyBeforeRuntimeStop(before);
+          return replacement.id;
+        }
+      }
       await verifyStoppedForUpdate();
       persistentUpdateGate.authorizeManualReplacement(
         lifecyclePaths,
