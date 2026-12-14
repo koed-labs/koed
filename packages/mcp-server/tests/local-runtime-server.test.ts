@@ -40,6 +40,7 @@ import {
   type LocalAiRuntimeToolExecutor
 } from "../src/local-runtime-server.js";
 import { MemoryApiClient, MemoryApiError } from "../src/index.js";
+import { MemoryToolExecutor } from "../src/memory-tool-executor.js";
 
 const roots: string[] = [];
 const tempHome = (): string => {
@@ -1132,9 +1133,63 @@ describe("Local AI Runtime", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it.each([undefined, "false"])(
+    "disables Team discovery when the local Team flag is %s",
+    async (teamFlag) => {
+      const environment = {
+        KOED_HOME: tempHome(),
+        KOED_TEAM_COLLABORATION_ENABLED: teamFlag
+      };
+      const runtime = await startLocalAiRuntime({
+        environment,
+        serviceFactory: async ({ apiClient, teamRecallAvailable }) => {
+          vi.spyOn(apiClient, "capabilities").mockResolvedValue({});
+          vi.spyOn(apiClient, "accessCheck").mockResolvedValue({
+            ok: true,
+            auth: "bearer_api_token",
+            user: {
+              id: "user-1",
+              email: "solo@example.com",
+              displayName: null
+            },
+            canWritePersonal: true
+          });
+          return {
+            executor: new MemoryToolExecutor(apiClient, environment, {
+              teamRecallAvailable
+            }),
+            close: async () => {}
+          };
+        }
+      });
+      try {
+        const client = new LocalAiRuntimeClient(environment);
+        const capabilities = await client.capabilities();
+        expect(capabilities.memoryAnswerTeamBackendAvailable).toBe(false);
+        expect(capabilities.supportedTools).toContain("memory_answer");
+        expect(capabilities.supportedTools).not.toContain("memory_workspaces");
+        await expect(
+          client.callTool("memory_workspaces", {}, { cwd: "/work" })
+        ).rejects.toMatchObject({ statusCode: 403 });
+        const diagnostics = await client.callTool(
+          "memory_access_check",
+          { include_lcm_pending_count: false },
+          { cwd: "/work" }
+        );
+        expect(diagnostics.exposedTools).toContain("memory_answer");
+        expect(diagnostics.exposedTools).not.toContain("memory_workspaces");
+      } finally {
+        await runtime.close();
+      }
+    }
+  );
+
   it("publishes an owner-only registration and authenticates adapter calls", async () => {
     const koedHome = tempHome();
-    const environment = { KOED_HOME: koedHome };
+    const environment = {
+      KOED_HOME: koedHome,
+      KOED_TEAM_COLLABORATION_ENABLED: "true"
+    };
     const execute = vi.fn(defaultExecutor().execute);
     const executeDesktopAsk = vi.fn(defaultExecutor().executeDesktopAsk);
     const services = fixture({
