@@ -10,7 +10,8 @@ import {
 } from "../pixelkin/agent-kin.js";
 import { KinSpin } from "../onboarding/kin-spin.js";
 import * as stage from "../pixelkin/stage.js";
-import { fitRestingSpots, Home, HOME_RERANK_MS } from "./Home.js";
+import { fitRestingSpots, placeRear, rollKey } from "./home-floor-layout.js";
+import { Home, HOME_RERANK_MS } from "./Home.js";
 import {
   homeClients,
   selectHomeView,
@@ -26,6 +27,27 @@ const entry = (
   latestAt: string,
   eventCount = 10
 ): HomeProjectEntry => ({ id, name: id, eventCount, latestAt });
+
+it("keeps rolls close to the coins in a shallower strip when the floor is resized", () => {
+  const rolls = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i),
+    kind: "roll" as const
+  }));
+  const floor = {
+    rolls,
+    conversations: [{ key: "new" }],
+    rear: new Set(rolls.map(({ id }) => rollKey(id))),
+    released: undefined
+  };
+  // A narrow stage needs a second row. On widening, bring those rolls back in.
+  const narrow = placeRear(floor, 240, new Map());
+  expect([...narrow.values()].some(({ lane }) => lane > 33)).toBe(true);
+  const wide = placeRear(floor, 900, narrow);
+  for (const { lane } of wide.values()) {
+    expect(lane).toBeGreaterThanOrEqual(18);
+    expect(lane).toBeLessThanOrEqual(33);
+  }
+});
 
 it("stops exhaustive resize searches after the first miss in each pass", () => {
   // At zero half-width, these two anchors cover the entire floor band.
@@ -144,8 +166,12 @@ describe("Home", () => {
     );
   const kin = (name: string) =>
     container.querySelector<HTMLButtonElement>(
-      `button[aria-label^="Open Project ${name},"]`
+      `button[aria-label^="Select Project ${name},"]`
     )!;
+  const previewAction = () =>
+    container.querySelector<HTMLButtonElement>(".v1-home-overview button")!;
+  const secondClick = (button: HTMLElement) =>
+    button.dispatchEvent(new MouseEvent("click", { detail: 2, bubbles: true }));
   const front = (name: string) => kin(name).hasAttribute("data-lead");
 
   it("polls less often while idle and honors the server's retry interval", async () => {
@@ -216,7 +242,9 @@ describe("Home", () => {
         'button[aria-label="Open global recall for Chief of Staff"]'
       )!
       .click();
-    kin("Two").click();
+    await act(async () => kin("Two").click());
+    expect(onOpenProject).not.toHaveBeenCalled();
+    await act(async () => previewAction().click());
     expect(onOpenRecall.mock.calls).toEqual([[active.id], [global.id]]);
     expect(onOpenProject.mock.calls).toEqual([["Two"]]);
     read.mockResolvedValue({
@@ -224,7 +252,8 @@ describe("Home", () => {
       tasks: []
     });
     await act(async () => vi.advanceTimersByTimeAsync(1000));
-    kin("One").click();
+    await act(async () => kin("One").click());
+    await act(async () => previewAction().click());
     expect(onOpenProject).toHaveBeenLastCalledWith("One");
   });
 
@@ -617,8 +646,8 @@ describe("Home", () => {
     // Newest first; the tooltip names it, with its client's logo and how
     // long ago it was active.
     expect(coins.map((coin) => coin.getAttribute("aria-label"))).toEqual([
-      "Open Pi OAuth and Extension Repair",
-      "Open Older loose chat"
+      "Select Pi OAuth and Extension Repair",
+      "Select Older loose chat"
     ]);
     expect(coins[0]!.querySelector(".v1-home-floor-title")?.textContent).toBe(
       "Pi OAuth and Extension Repair"
@@ -632,7 +661,134 @@ describe("Home", () => {
     expect(coins[0]!.querySelector(".v1-home-floor-client")).not.toBeNull();
     expect(coins[1]!.querySelector(".v1-home-floor-client")).toBeNull();
     await act(async () => coins[0]!.click());
+    expect(coins[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(onOpenConversation).not.toHaveBeenCalled();
+    const preview = () =>
+      container.querySelector<HTMLButtonElement>(
+        ".v1-home-stage > .v1-home-inspector h3 button"
+      );
+    expect(preview()?.textContent).toBe("Pi OAuth and Extension Repair");
+    await act(async () => coins[1]!.click());
+    expect(preview()?.textContent).toBe("Older loose chat");
+    expect(coins[0]!.hasAttribute("data-selected")).toBe(false);
+    await act(async () => {
+      coins[1]!.focus();
+      coins[1]!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Tab",
+          bubbles: true,
+          cancelable: true
+        })
+      );
+      expect(document.activeElement).toBe(preview());
+      preview()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+      );
+    });
+    expect(document.activeElement).toBe(coins[1]);
+    expect(preview()).toBeNull();
+    await act(async () => coins[0]!.click());
+    await act(async () => preview()!.click());
     expect(onOpenConversation.mock.calls).toEqual([["newer"]]);
+  });
+
+  it("opens a Home chest directly into rolls and restores focus on repacking", async () => {
+    reducedMotion = true;
+    const onOpenConversation = vi.fn();
+    const looseConversations = Array.from({ length: 304 }, (_, i) => ({
+      key: String(i),
+      title: `Loose ${i}`,
+      latestAt: new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString(),
+      client: null
+    }));
+    await render({
+      entries: [],
+      view: { kind: "empty", warnings: [] },
+      onOpenConversation,
+      looseConversations
+    });
+    const groups = () => [
+      ...container.querySelectorAll<HTMLButtonElement>("[data-coin-group]")
+    ];
+    const coins = () => [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        "[data-coin-conversation]"
+      )
+    ];
+    const action = (name: string) =>
+      [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          ".v1-home-stage > .v1-home-inspector button"
+        )
+      ].find((b) => b.textContent?.trim() === name)!;
+    expect(coins()).toHaveLength(24);
+    expect(groups()).toHaveLength(5);
+    expect(groups()[4]?.getAttribute("aria-label")).toBe(
+      "Treasure chest of 200 Conversations"
+    );
+    await act(async () => groups()[4]!.click());
+    expect(
+      container.querySelector(".v1-project-roll-info")?.textContent
+    ).toContain("Last active");
+    await act(async () => action("Open chest").click());
+    expect(groups().map((g) => g.getAttribute("aria-label"))).toEqual(
+      Array(14).fill("Roll of 20 Conversations")
+    );
+    expect(document.activeElement).toBe(groups()[4]);
+    await act(async () => groups()[6]!.click());
+    await act(async () => action("Unroll coins").click());
+    expect(groups()).toHaveLength(13);
+    expect(coins()).toHaveLength(44);
+    expect(document.activeElement).toBe(coins()[24]);
+    expect(action("Roll up")).toBeUndefined();
+    await act(async () => groups()[4]!.click());
+    expect(action("Unroll coins")).toBeTruthy();
+    expect(action("Roll up")).toBeUndefined();
+    await act(async () => coins()[0]!.click());
+    expect(action("Roll up")).toBeUndefined();
+    await act(async () => coins()[24]!.click());
+    expect(action("Loose 159")).toBeTruthy();
+    await act(async () => action("Roll up").click());
+    expect(document.activeElement).toBe(groups()[6]);
+    expect(coins()).toHaveLength(24);
+    await act(async () => action("Close chest").click());
+    expect(document.activeElement).toBe(groups()[4]);
+    expect(groups()).toHaveLength(5);
+    expect(container.querySelector(".v1-home-today")?.textContent).toContain(
+      "0 recent conversations loose"
+    );
+    expect(onOpenConversation).not.toHaveBeenCalled();
+  });
+
+  it("restores Today on deselection, background click and assignment", async () => {
+    const row = {
+      key: "a",
+      title: "First",
+      latestAt: "2026-11-02",
+      client: null
+    };
+    const props = {
+      entries: [entry("koed", "2026-11-01")],
+      onOpenConversation: vi.fn(),
+      looseConversations: [row]
+    };
+    await render(props);
+    const click = (selector: string) =>
+      act(async () => container.querySelector<HTMLElement>(selector)!.click());
+    const coin = "[data-coin-conversation]";
+    const today = () => container.querySelector(".v1-home-today");
+    await click(coin);
+    expect(today()).toBeNull();
+    await click(coin);
+    expect(today()).not.toBeNull();
+    await click(coin);
+    await click(".v1-home-stage");
+    expect(today()).not.toBeNull();
+    await click(coin);
+    await render({ ...props, looseConversations: [] });
+    expect(today()).not.toBeNull();
+    await render(props);
+    expect(today()).not.toBeNull();
   });
 
   it("keeps Home mounted with SVG coins when the first WebGL draw throws", async () => {
@@ -670,6 +826,12 @@ describe("Home", () => {
     )!;
     expect(coin.querySelectorAll(".v1-coin-vector > svg")).toHaveLength(2);
     await act(async () => coin.click());
+    expect(coin.hasAttribute("data-selected")).toBe(true);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(".v1-home-inspector h3 button")!
+        .click()
+    );
     expect(onOpenConversation).toHaveBeenCalledWith("loose");
   });
 
@@ -768,10 +930,11 @@ describe("Home", () => {
     );
     expect(onOpenConversation).not.toHaveBeenCalled();
     await act(async () => (coin as HTMLElement).click());
-    expect(onOpenConversation.mock.calls).toEqual([["loose"]]);
+    expect(coin.hasAttribute("data-selected")).toBe(true);
+    expect(onOpenConversation).not.toHaveBeenCalled();
   });
 
-  it("lets a thrown coin fly, bounce and settle flat", async () => {
+  it("keeps a selected coin highlighted through a throw, bounce and landing", async () => {
     await render({
       entries: [entry("koed", "2026-11-03T11:59:00Z")],
       looseConversations: [
@@ -787,19 +950,26 @@ describe("Home", () => {
     const coin = container.querySelector<HTMLElement>(".v1-home-floor-coin")!;
     const height = () => parseFloat(coin.style.getPropertyValue("--coin-y"));
     const resting = height();
+    await act(async () => coin.click());
     await act(async () => {
       pointer(coin, "pointerdown", 0, 0);
       for (let step = 1; step <= 4; step += 1) {
         vi.advanceTimersByTime(16);
         pointer(coin, "pointermove", step * 10, -step * 30);
       }
+    });
+    expect(coin.dataset.motion).toBe("held");
+    expect(coin.hasAttribute("data-selected")).toBe(true);
+    await act(async () => {
       pointer(coin, "pointerup", 40, -120);
+      coin.click();
     });
     const heights: number[] = [];
     const modes = new Set<string>();
     for (let frame = 0; frame < 400; frame += 1) {
       await act(async () => vi.advanceTimersByTime(16));
       heights.push(height());
+      expect(coin.hasAttribute("data-selected")).toBe(true);
       modes.add(coin.dataset.motion!);
     }
     expect(modes.has("flying")).toBe(true);
@@ -956,6 +1126,208 @@ describe("Home", () => {
       };
     };
 
+    const bottom = (button: HTMLElement) =>
+      parseFloat(button.style.getPropertyValue("--coin-y"));
+
+    it.each([false, true])(
+      "keeps rolls and released coins on their overlapping plane after throws (reduced motion: %s)",
+      async (reduced) => {
+        reducedMotion = reduced;
+        const resize = measureStage(900);
+        const onDropConversation = vi.fn(async () => true);
+        const rows = Array.from({ length: 84 }, (_, i) => ({
+          ...item(String(i).padStart(3, "0")),
+          latestAt: i < 24 ? "2026-11-03" : "2026-09-01"
+        }));
+        await render({ ...looseProps(rows), onDropConversation });
+        const rollButtons = () =>
+          Array.from(
+            container.querySelectorAll<HTMLButtonElement>(".v1-home-roll")
+          );
+        const front = rows.slice(0, 24).map((row) => coinFor(row.key));
+        const backmost = front.reduce((a, b) =>
+          bottom(a) > bottom(b) ? a : b
+        );
+        const floor =
+          bottom(backmost) - spotOf(backmost.dataset.coinConversation!).lane;
+        expect(backmost.hasAttribute("data-back")).toBe(false);
+        const rolls = rollButtons();
+        expect(rolls).toHaveLength(3);
+        expect(new Set(rolls.map(bottom)).size).toBeGreaterThan(1);
+        expect(rolls.some((roll) => bottom(roll) < bottom(backmost))).toBe(
+          true
+        );
+        expect(rolls.every((roll) => roll.hasAttribute("data-back"))).toBe(
+          true
+        );
+        for (const roll of rolls) {
+          for (const coin of front) {
+            expect(
+              bottom(roll) - bottom(coin) >= 12 ||
+                bottom(coin) - bottom(roll) >= 22 ||
+                Math.abs(offsetOf(coin) - offsetOf(roll)) >= 26
+            ).toBe(true);
+          }
+        }
+        const roll = rolls[0]!;
+        const initialX = offsetOf(roll),
+          lane = bottom(roll);
+        const toss = async (button: HTMLElement) => {
+          const x = 450 + offsetOf(button);
+          const direction = x < 450 ? 1 : -1;
+          await act(async () => {
+            pointer(button, "pointerdown", x, 300);
+            for (let i = 1; i <= 5; i++) {
+              vi.advanceTimersByTime(16);
+              pointer(
+                button,
+                "pointermove",
+                x + direction * i * 22,
+                300 - i * 20
+              );
+            }
+          });
+          expect(button.dataset.motion).toBe("held");
+          await act(async () => {
+            pointer(button, "pointerup", x + direction * 110, 200);
+            button.click();
+          });
+          if (!reduced) {
+            await act(async () => vi.advanceTimersByTime(32));
+            expect(button.dataset.motion).toBe("flying");
+            await act(async () => vi.advanceTimersByTime(3000));
+          }
+          expect(button.dataset.motion).toBe("rest");
+        };
+        await act(async () => roll.click());
+        await toss(roll);
+        expect(roll.getAttribute("aria-pressed")).toBe("true");
+        expect(bottom(roll)).toBe(lane);
+        const landed = offsetOf(roll);
+        expect(landed).not.toBe(initialX);
+        const action = (text: string) =>
+          Array.from(
+            container.querySelectorAll<HTMLButtonElement>(
+              ".v1-home-inspector button"
+            )
+          ).find((button) => button.textContent?.trim() === text)!;
+        await act(async () => action("Unroll coins").click());
+        await act(async () => vi.advanceTimersByTime(3000));
+        const released = rows.slice(24, 44).map((row) => coinFor(row.key));
+        expect(
+          released.every(
+            (coin) =>
+              coin.dataset.motion === "rest" &&
+              coin.hasAttribute("data-back") &&
+              bottom(coin) >= floor + 18
+          )
+        ).toBe(true);
+        const releasedLane = bottom(released[0]!);
+        await toss(released[0]!);
+        expect(bottom(released[0]!)).toBe(releasedLane);
+        expect(container.querySelector(".v1-home-today")).not.toBeNull();
+        expect(action("Roll up")).toBeUndefined();
+        await act(async () => rollButtons()[0]!.click());
+        expect(action("Unroll coins")).toBeTruthy();
+        expect(action("Roll up")).toBeUndefined();
+        await act(async () => released[0]!.click());
+        await act(async () => action("Roll up").click());
+        expect(offsetOf(rollButtons()[0]!)).toBe(landed);
+        await resize(450);
+        for (const group of rollButtons()) {
+          expect(Math.abs(offsetOf(group))).toBeLessThanOrEqual(185);
+          expect(bottom(group)).toBeGreaterThanOrEqual(floor + 18);
+        }
+        expect(onDropConversation).not.toHaveBeenCalled();
+      }
+    );
+
+    it("keeps every untarnished coin in front and packs only complete rolls behind them", async () => {
+      measureStage(900);
+      const rows = Array.from({ length: 65 }, (_, i) => ({
+        ...item(String(i).padStart(2, "0")),
+        latestAt: i < 26 ? "2026-11-01" : "2026-09-01"
+      }));
+      await render(looseProps(rows));
+      expect(
+        container.querySelectorAll(".v1-home-floor-coin:not([data-back])")
+      ).toHaveLength(26);
+      expect(
+        container.querySelectorAll(".v1-home-floor-coin[data-back]")
+      ).toHaveLength(19);
+      expect(coinFor("24").hasAttribute("data-back")).toBe(false);
+      expect(coinFor("44").hasAttribute("data-back")).toBe(true);
+      expect(container.querySelectorAll(".v1-home-roll")).toHaveLength(1);
+      expect(
+        container
+          .querySelector(".v1-home-roll")
+          ?.getAttribute("data-coin-group")
+      ).toBe("45");
+    });
+
+    it("moves a loose coin back at 30 days and forward on new activity without a rank change", async () => {
+      measureStage(900);
+      const old = { ...item("old"), latestAt: "2026-10-04T12:00:15Z" };
+      const newer = item("new");
+      await render(looseProps([old, newer]));
+      const recent = () =>
+        container.querySelector(".v1-home-unassigned")?.textContent;
+      expect(recent()).toContain("2 recent conversations loose");
+      const original = bottom(coinFor("old"));
+      expect(coinFor("old").hasAttribute("data-back")).toBe(false);
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(recent()).toContain("1 recent conversation loose");
+      expect(bottom(coinFor("old"))).toBeGreaterThan(bottom(coinFor("new")));
+      expect(coinFor("old").hasAttribute("data-back")).toBe(true);
+      await render(looseProps([{ ...old, latestAt: "2026-11-02" }, newer]));
+      expect(coinFor("old").hasAttribute("data-back")).toBe(false);
+      expect(recent()).toContain("2 recent conversations loose");
+      expect(bottom(coinFor("old"))).toBe(original);
+    });
+
+    it("measures inspector space when coins arrive after the Project preview", async () => {
+      let captionResized: (() => void) | undefined;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private measure: () => void) {}
+          observe(element: Element, options?: ResizeObserverOptions) {
+            // Adding the floor changes only the caption padding.
+            if (
+              element.matches(".v1-home-caption") &&
+              options?.box === "border-box"
+            )
+              captionResized = this.measure;
+          }
+          disconnect() {}
+        }
+      );
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect"
+      ).mockImplementation(function (this: HTMLElement) {
+        if (this.matches(".v1-home-stage")) return new DOMRect(0, 0, 900, 800);
+        if (
+          this.matches(".v1-home-caption") &&
+          this.previousElementSibling?.matches(".v1-home-floor")
+        )
+          return new DOMRect(0, 0, 460, 100);
+        return new DOMRect();
+      });
+      await render({ ...looseProps([]), conversationScope: null });
+      await render(looseProps([item("first")]));
+      await act(async () => captionResized?.());
+      const coin = coinFor("first");
+      const bottom = () => parseFloat(coin.style.getPropertyValue("--coin-y"));
+      const before = bottom();
+      expect(before).toBeGreaterThan(100);
+      await act(async () => coin.click());
+      expect(
+        container.querySelector(".v1-home-stage > .v1-home-inspector")
+      ).not.toBeNull();
+      expect(bottom()).toBe(before);
+    });
+
     it("keeps a preview coin still when a new coin lands beside it", async () => {
       measureStage(900);
       // This key starts near the center and shares a lane with the new coin.
@@ -1103,8 +1475,10 @@ describe("Home", () => {
       kin("koed").click();
     });
     expect(onOpenProject).not.toHaveBeenCalled();
+    expect(kin("koed").getAttribute("aria-pressed")).toBe("false");
     await act(async () => kin("koed").click());
-    expect(onOpenProject.mock.calls).toEqual([["koed"]]);
+    expect(kin("koed").getAttribute("aria-pressed")).toBe("true");
+    expect(onOpenProject).not.toHaveBeenCalled();
   });
 
   it("accepts a new Kin drag after pointer capture is lost", async () => {
@@ -1224,29 +1598,186 @@ describe("Home", () => {
       kin("b").querySelector(".v1-pixelkin")!.getAttribute("data-kin-colour")
     ).toBe(otherColour);
     await act(async () => {
-      kin("Renamed").click();
-      kin("b").click();
+      secondClick(kin("Renamed"));
+      secondClick(kin("b"));
     });
     expect(onOpenProject.mock.calls).toEqual([["a"], ["b"]]);
   });
 
-  it("opens a Project from its Kin", async () => {
+  it("opens a Project from its preview or a double click on its Kin", async () => {
     const onOpenProject = vi.fn();
     await render({
       entries: [entry("koed", "2026-11-03T11:59:00Z")],
       onOpenProject
     });
     await act(async () => kin("koed").click());
-    expect(onOpenProject.mock.calls).toEqual([["koed"]]);
+    expect(onOpenProject).not.toHaveBeenCalled();
+    expect(previewAction().textContent?.trim()).toBe("Open Project");
+    await act(async () => previewAction().click());
+    await act(async () => {
+      secondClick(kin("koed"));
+    });
+    expect(onOpenProject.mock.calls).toEqual([["koed"], ["koed"]]);
   });
 
-  it("shows the Projects stage without a heading or Project count", async () => {
+  it("shows a plain count of recent unassigned Conversations, excluding rolls, chests and older loose coins", async () => {
+    const looseConversations = Array.from({ length: 314 }, (_, i) => ({
+      key: String(i),
+      title: String(i),
+      client: null,
+      latestAt: i < 27 ? "2026-11-01" : "2026-01-01"
+    }));
+    await render({
+      entries: [entry("Koed", "2026-11-01")],
+      looseConversations,
+      onOpenConversation: vi.fn()
+    });
+    const total = container.querySelector(".v1-home-unassigned")!;
+    expect(total.textContent).toBe("27 recent conversations loose");
+    expect(total.closest("button, [role=button]")).toBeNull();
+    expect(total.hasAttribute("aria-expanded")).toBe(false);
+  });
+
+  it("counts local calendar days and keeps recently active unassigned Conversations across midnight", async () => {
+    const time = new Date(2026, 6, 30, 23, 59, 45);
+    vi.setSystemTime(time);
+    const latestAt = time.toISOString();
+    const older = new Date(2026, 6, 29, 23, 59, 59).toISOString();
+    const shared = {
+      key: "multi",
+      aliases: [],
+      title: "Shared",
+      client: "pi" as const,
+      latestAt,
+      projectIds: ["one", "two"]
+    };
+    const loose = {
+      key: "free",
+      aliases: [],
+      title: "Free",
+      client: null,
+      latestAt: older,
+      projectIds: []
+    };
+    const props = {
+      entries: [
+        entry("one", latestAt),
+        entry("two", latestAt),
+        entry("old", older)
+      ],
+      conversations: [shared, loose],
+      looseConversations: [loose],
+      onOpenConversation: vi.fn()
+    };
+    const today = () => container.querySelector(".v1-home-today")?.textContent;
+    await render({ ...props, activityReady: false });
+    expect(today()).toContain("Loading");
+    expect(today()).not.toContain("loose");
+    await render(props);
+    expect(today()).toContain("Today");
+    expect(today()).toContain("1 Conversation");
+    expect(today()).toContain("2 Projects");
+    expect(today()).toContain("1 recent conversation loose");
+    await act(async () => vi.advanceTimersByTime(30_000));
+    expect(today()).toContain("0 Conversations");
+    expect(today()).toContain("0 Projects");
+    expect(today()).toContain("1 recent conversation loose");
+  });
+
+  it("switches one inspector between Projects, clients and coins, with keyboard access to actions", async () => {
+    const latestAt = "2026-11-03T11:59:00Z";
+    const assigned = {
+      key: "a",
+      title: "Recent chat",
+      client: "pi" as const,
+      aliases: [],
+      projectIds: ["koed"],
+      latestAt
+    };
+    const free = { ...assigned, key: "b", projectIds: [], title: "Unassigned" };
+    const other = { ...free, key: "c", client: "codex" as const };
+    const onOpenAiClient = vi.fn();
+    const onOpenConversation = vi.fn();
+    const props = {
+      entries: [{ ...entry("koed", latestAt), anchorCount: 2 }],
+      clients: [
+        {
+          id: "pi" as const,
+          name: "Pi",
+          state: "connected" as const,
+          label: "Connected",
+          version: null
+        }
+      ],
+      conversations: [assigned, free, other],
+      looseConversations: [free, other],
+      onOpenAiClient,
+      onOpenConversation
+    };
+    await render(props);
+    const bar = () => container.querySelector(".v1-home-inspector")!;
+    const client =
+      container.querySelector<HTMLButtonElement>(".v1-home-keycap")!;
+    const coin = container.querySelector<HTMLButtonElement>(
+      '[data-coin-conversation="b"]'
+    )!;
+    await act(async () => kin("koed").click());
+    expect(bar().textContent).toContain("1 Conversation · 2 Anchors");
+    expect(bar().textContent).toContain("Latest · Recent chat");
+    await act(async () => {
+      client.focus();
+      client.click();
+    });
+    expect(kin("koed").getAttribute("aria-pressed")).toBe("false");
+    expect(onOpenAiClient).not.toHaveBeenCalled();
+    expect(bar().textContent).toContain("2 Conversations · 1 unassigned");
+    expect(bar().textContent).toContain("Last active 1m ago");
+    expect(container.querySelectorAll("[data-client-match]")).toHaveLength(1);
+    expect(coin.hasAttribute("data-client-match")).toBe(true);
+    const press = (key: string) =>
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+      );
+    await act(async () => {
+      press("Tab");
+    });
+    expect(document.activeElement).toBe(previewAction());
+    await act(async () => {
+      press("Escape");
+    });
+    expect(document.activeElement).toBe(client);
+    expect(container.querySelector(".v1-home-today")).not.toBeNull();
+    await act(async () => client.click());
+    await act(async () => {
+      secondClick(client);
+    });
+    expect(onOpenAiClient).toHaveBeenCalledWith("pi", client);
+    await act(async () => coin.click());
+    expect(client.getAttribute("aria-pressed")).toBe("false");
+    expect(bar().querySelector("h3")?.textContent).toBe("Unassigned");
+    expect(container.querySelector("[data-client-match]")).toBeNull();
+    await act(async () => {
+      secondClick(coin);
+    });
+    expect(onOpenConversation).toHaveBeenCalledWith("b");
+    await act(async () => client.click());
+    await render({ ...props, clients: [] });
+    expect(container.querySelector(".v1-home-today")).not.toBeNull();
+  });
+
+  it("shows the Projects stage without a separate heading or total Project count", async () => {
     await render({
       entries: Array.from({ length: 10 }, (_, i) =>
-        entry(`p${i}`, `2026-11-03T1${i % 10}:00:00Z`)
+        entry(
+          `p${i}`,
+          new Date(Date.now() - (i < 3 ? 0 : 172_800_000)).toISOString()
+        )
       )
     });
     expect(container.textContent).not.toContain("Your Projects");
+    expect(container.querySelector(".v1-home-today")?.textContent).toContain(
+      "3 Projects"
+    );
     expect(container.textContent).not.toContain("10 Projects");
     expect(container.textContent).not.toContain("captured events");
     expect(container.querySelector(".v1-home-caption")?.textContent).toBe("");
@@ -1717,8 +2248,12 @@ describe("Home", () => {
       })),
       looseConversations: [loose("old"), ...many]
     });
-    // No cap on floor coins, and none fly along an arc to a landing spot.
+    // Recent arrivals all share the front plane.
     expect(container.querySelectorAll(".v1-home-floor-coin")).toHaveLength(31);
+    expect(
+      container.querySelectorAll(".v1-home-floor-coin[data-back]")
+    ).toHaveLength(0);
+    expect(container.querySelector(".v1-home-roll")).toBeNull();
     expect(frames).toHaveLength(0);
     delete (HTMLElement.prototype as { animate?: unknown }).animate;
   });

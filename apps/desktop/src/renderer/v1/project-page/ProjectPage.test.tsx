@@ -550,13 +550,13 @@ it("keeps the Anchor controls and expanded map together below the Project title"
   expect(panel.hidden).toBe(false);
 });
 
-it("unrolls only the selected roll and previews a released Conversation in its expanded row", async () => {
-  const threads = Array.from({ length: 70 }, (_, index) => ({
+async function renderPackedMap(count: number) {
+  const threads = Array.from({ length: count }, (_, index) => ({
     ...project.threads[0]!,
     id: `thread-${index}`,
     sessionId: `session-${index}`,
     name: `Conversation ${index}`,
-    latestAt: new Date(Date.UTC(2026, 10, 30 - index)).toISOString()
+    latestAt: new Date(Date.UTC(2026, 10, 26 - index)).toISOString()
   }));
   const largerProject = { ...project, threads };
   const conversations = threads.map((thread) => ({
@@ -591,6 +591,48 @@ it("unrolls only the selected roll and previews a released Conversation in its e
       .click()
   );
   const map = container.querySelector(".v1-project-anchor-map")!;
+  return { map, largerProject, conversations, onOpenConversation };
+}
+
+it("opens a treasure chest into rolls and closes it from a released coin", async () => {
+  const { map } = await renderPackedMap(304);
+  const packed = () =>
+    Array.from(
+      map.querySelectorAll<HTMLButtonElement>("button.v1-project-roll")
+    );
+  const loose = () => map.querySelectorAll("button.v1-project-coin").length;
+  const action = (name: string) =>
+    Array.from(map.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === name
+    )!;
+  const chest = packed()[4]!;
+  expect(chest.getAttribute("aria-label")).toBe(
+    "Treasure chest of 200 Conversations"
+  );
+  expect(chest.querySelector("svg")).toBeTruthy();
+  await act(async () => chest.click());
+  await act(async () => action("Open chest").click());
+  expect(packed().map((button) => button.getAttribute("aria-label"))).toEqual(
+    Array(14).fill("Roll of 20 Conversations")
+  );
+  expect(document.activeElement).toBe(packed()[4]);
+  expect(loose()).toBe(24);
+  await act(async () => packed()[6]!.click());
+  await act(async () => action("Unroll coins").click());
+  expect(packed()).toHaveLength(13);
+  expect(loose()).toBe(44);
+  await act(async () => action("Close chest").click());
+  expect(document.activeElement).toBe(packed()[4]);
+  expect(packed()).toHaveLength(5);
+  expect(packed()[4]?.getAttribute("aria-label")).toBe(
+    "Treasure chest of 200 Conversations"
+  );
+  expect(loose()).toBe(24);
+});
+
+it("unrolls only the selected roll and previews a released Conversation in its expanded row", async () => {
+  const { map, largerProject, conversations, onOpenConversation } =
+    await renderPackedMap(84);
   const rolls = map.querySelectorAll<HTMLButtonElement>(
     "button.v1-project-roll"
   );

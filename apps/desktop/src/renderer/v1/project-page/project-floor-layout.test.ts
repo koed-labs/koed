@@ -121,15 +121,56 @@ describe("the Project floor", () => {
     expect(right).toBeLessThanOrEqual(640);
   });
 
+  it("fits all rolls from an open chest inside a narrow Anchor area", () => {
+    const project = stageProject(
+      Array.from({ length: 304 }, (_, i) =>
+        stageThread(`c-${i}`, [{ kind: "repository", inclusionId: "git" }], {
+          latestAt: "2026-09-01"
+        })
+      )
+    );
+    const chest = buildProjectStage(project, now).clusters[0]!.rolls[4]!;
+    const layout = layoutFloor(
+      buildProjectStage(project, now, new Set(), chest.id),
+      640
+    );
+    expect(layout.rolls).toHaveLength(14);
+    for (const [index, roll] of layout.rolls.entries()) {
+      expect(layout.containsRoll("git", roll.x, roll.y)).toBe(true);
+      for (const other of layout.rolls.slice(0, index))
+        expect(
+          Math.abs(other.x - roll.x) >= 32 || Math.abs(other.y - roll.y) >= 22
+        ).toBe(true);
+    }
+  });
+
   it("packs large direct-only Projects and reveals a bounded batch of older Conversations", () => {
     const direct = { kind: "session" as const, inclusionId: "direct" };
     const threads = Array.from({ length: 2_000 }, (_, i) =>
-      stageThread(`conversation-${i}`, [direct])
+      stageThread(`conversation-${i}`, [direct], { latestAt: "2026-09-01" })
     );
     const project = stageProject(threads, []);
     const packed = layoutFloor(buildProjectStage(project, now), 900);
-    expect(packed.coins.length).toBeLessThan(30);
-    expect(packed.rolls.length).toBeGreaterThan(0);
+    expect(packed.coins).toHaveLength(40);
+    expect(packed.rolls.filter((roll) => roll.kind === "chest")).toHaveLength(
+      9
+    );
+    const chests = packed.rolls.filter((r) => r.kind === "chest");
+    for (const [index, chest] of chests.entries())
+      for (const other of chests.slice(index + 1))
+        expect(
+          Math.abs(chest.x - other.x) >= 40 || Math.abs(chest.y - other.y) >= 30
+        ).toBe(true);
+    const first = chests[0]!;
+    const opened = layoutFloor(
+      buildProjectStage(project, now, new Set(), first.coins[0]!.sessionId),
+      900
+    );
+    expect(opened.rolls[8]?.id).toBe(first.id);
+    expect(opened.rolls.slice(8, 18).map((roll) => roll.kind)).toEqual(
+      Array(10).fill("roll")
+    );
+    expect(opened.coins).toHaveLength(packed.coins.length);
     for (const roll of packed.rolls) {
       expect(roll.x).toBeGreaterThan(0);
       expect(roll.x).toBeLessThan(900);
@@ -137,7 +178,7 @@ describe("the Project floor", () => {
       expect(packed.containsRoll(null, roll.x, roll.y)).toBe(true);
     }
     expect(packed.containsRoll(null, packed.kin.x, packed.kin.y)).toBe(false);
-    const oldestRoll = packed.rolls.at(-1)!;
+    const oldestRoll = packed.rolls[7]!;
     const expandedIds = new Set(oldestRoll.coins.map((coin) => coin.sessionId));
     const expanded = layoutFloor(
       buildProjectStage(project, now, expandedIds),

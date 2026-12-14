@@ -27,7 +27,7 @@ import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.
 import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
-import { AiClientLogo } from "../views/personal/AiClientLogo.js";
+import { ClientIcon } from "./ClientIcon.js";
 import { integrationConsentDescription } from "../views/preferences/integration-consent.js";
 import {
   ConfirmAction,
@@ -345,9 +345,7 @@ export function SettingsModels({
               tabIndex={-1}
               ref={id === focusClient ? focusRef : undefined}
             >
-              <span className={"client-icon " + id}>
-                <AiClientLogo id={id} />
-              </span>
+              <ClientIcon id={id} />
               <div className="row-copy">
                 <strong>{label}</strong>
                 {subline && <small>{subline}</small>}

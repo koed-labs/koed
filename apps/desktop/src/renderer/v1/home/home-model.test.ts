@@ -369,6 +369,7 @@ describe("ingestion", () => {
         id: "mixed",
         name: "mixed",
         eventCount: 5,
+        anchorCount: 0,
         latestAt: "2026-11-01T00:00:00Z"
       }
     ]);

@@ -77,6 +77,7 @@ import {
   matchesSidebarConversation,
   namedMemberships,
   NO_ANCHOR_ID,
+  NO_PROJECT_ID,
   openSidebarConversation,
   showSidebarDrops,
   resolveConversationByKey,
@@ -200,7 +201,7 @@ export function V1App({
   const [recallTask, setRecallTask] = useState<RecallTaskLink | null>(null);
   const [question, setQuestion] = useState<{
     scopeKey: string;
-    projectId: string;
+    projectId: string | null;
     id: string;
     opener: HTMLElement;
   } | null>(null);
@@ -1004,6 +1005,8 @@ export function V1App({
         key: string;
         aliases: string[];
         client: SidebarConversation["client"];
+        latestAt: string;
+        title: string;
         projectIds: string[];
       }
     >();
@@ -1013,10 +1016,20 @@ export function V1App({
           key: row.key,
           aliases: [],
           client: row.client,
+          latestAt: row.latestAt,
+          title: row.title,
           projectIds: []
         };
+        // The same Conversation can also appear under another Project or Anchor.
+        if (
+          row.latestAt !== conversation.latestAt &&
+          Date.parse(row.latestAt) > (Date.parse(conversation.latestAt) || 0)
+        ) {
+          conversation.latestAt = row.latestAt;
+          conversation.title = row.title;
+        }
         conversation.aliases.push(...row.aliases);
-        if (project.id !== "no-project")
+        if (project.id !== NO_PROJECT_ID)
           conversation.projectIds.push(project.id);
         conversations.set(row.key, conversation);
       }
@@ -1024,33 +1037,18 @@ export function V1App({
     return [...conversations.values()];
   }, [sidebarProjects]);
   // Conversations in no Project lie on Home's floor as coins.
-  const looseConversations = useMemo(
-    () =>
-      (
-        sidebarProjects.find((project) => project.id === "no-project")
-          ?.conversations ?? []
-      ).map(({ key, title, latestAt, client, aliases }) => ({
-        key,
-        aliases,
-        title,
-        latestAt,
-        client
-      })),
-    [sidebarProjects]
-  );
+  const looseConversations = sidebarProjects.find(
+    (project) => project.id === NO_PROJECT_ID
+  )?.conversations;
   const openLooseConversation = (key: string) => {
-    const conversation = sidebarProjects
-      .find((project) => project.id === "no-project")
-      ?.conversations.find((item) => item.key === key);
+    const conversation = looseConversations?.find((item) => item.key === key);
     if (!conversation) return;
     setRoute(openSidebarConversation(conversation, NO_ANCHOR_ID));
     revealSidebarProject(NO_ANCHOR_ID);
   };
   // A floor coin let go over a Project's Kin adds its conversation there.
   const dropLooseConversation = (key: string, projectId: string) => {
-    const row = sidebarProjects
-      .find((project) => project.id === "no-project")
-      ?.conversations.find((item) => item.key === key);
+    const row = looseConversations?.find((item) => item.key === key);
     return row && projectManagement.management
       ? projectManagement.management.onDrop(row, projectId).then(Boolean)
       : Promise.resolve(false);
@@ -1231,10 +1229,11 @@ export function V1App({
     };
   }, [loadRecall, scopeKey, recallSessionId]);
   const selectedQuestion =
-    route.kind === "project" &&
     question &&
     question.scopeKey === scopeKey &&
-    question.projectId === route.projectId
+    (route.kind === "project"
+      ? question.projectId === route.projectId
+      : route.kind === "home" && question.projectId === null)
       ? question
       : null;
   useEffect(() => {
@@ -1772,8 +1771,25 @@ export function V1App({
                       ? (id) => openRecallTask(id, inventoryScope)
                       : undefined
                   }
-                  looseConversations={looseConversations}
+                  key={scopeKey}
+                  looseConversations={looseConversations ?? []}
+                  preview={{
+                    load: loadRecall,
+                    revision: `${dataRevision}:${recallRefresh}`,
+                    summaryCards,
+                    actions: (key) => {
+                      const row = looseConversations?.find(
+                        (item) => item.key === key
+                      );
+                      return row && renderConversationActions(row);
+                    },
+                    onOpenQuestion: (id, opener) => {
+                      if (scopeKey)
+                        setQuestion({ scopeKey, projectId: null, id, opener });
+                    }
+                  }}
                   conversations={homeConversations}
+                  activityReady={verifiedPhase === "full"}
                   conversationScope={
                     inventoryReady &&
                     verifiedPhase === "full" &&

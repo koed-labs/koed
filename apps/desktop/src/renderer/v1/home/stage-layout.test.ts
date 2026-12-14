@@ -53,6 +53,13 @@ describe("layoutStage", () => {
     expect(large.scale).toBe(STAGE_MAX_SCALE);
   });
 
+  it("keeps the Kin close to the coin band on tall stages", () => {
+    for (const height of [820, 1200]) {
+      const layout = layoutStage({ width: 900, height }, 199, slots, true);
+      expect(layout.placements[0]!.bottom).toBe(208);
+    }
+  });
+
   it("lands the spotlight on the lead Kin", () => {
     const layout = layoutStage({ width: 1080, height: 536 }, 100, [
       { x: -110, y: 0, size: 144, label: 38 },

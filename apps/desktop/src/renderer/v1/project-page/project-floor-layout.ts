@@ -1,5 +1,6 @@
 import {
   clusterCoins,
+  type CoinRoll,
   type ProjectStage,
   type StageCoin
 } from "./project-stage-model.js";
@@ -33,7 +34,7 @@ export type FloorCoin = {
 export type FloorRoll = {
   id: string;
   magnetId: string | null;
-  kind: "roll" | "ingot";
+  kind: CoinRoll["kind"];
   coins: readonly StageCoin[];
   x: number;
   y: number;
@@ -76,7 +77,15 @@ const LABEL_ROOM = 80;
 const MIN_HEIGHT = 300;
 /** A roll takes about as much floor as this many loose coins. */
 const ROLL_LOAD = 3;
-const ROLL_STEP = 34;
+// Allow for the larger chest hit target only in areas containing one.
+function rollGrid(rolls: readonly CoinRoll[]) {
+  const chests = rolls.some((roll) => roll.kind === "chest");
+  const step = chests ? 42 : 34;
+  const rowHeight = chests ? 32 : 26;
+  // At half depth, keep each row inside the Anchor's curved boundary.
+  const across = (rx: number) => Math.max(1, Math.floor((1.2 * rx) / step));
+  return { step, rowHeight, across, count: rolls.length };
+}
 const LABEL_GAP = 10;
 const LABEL_GUTTER = 12;
 
@@ -198,6 +207,9 @@ export function layoutFloor(
 
   // How much each area holds: its own loose coins, half of each shared one,
   // and its rolls.
+  const grids = new Map(
+    stage.clusters.map(({ magnet, rolls }) => [magnet.id, rollGrid(rolls)])
+  );
   const load = new Map(ids.map((id) => [id, 0]));
   for (const coin of loose) {
     const [first, second] = coin.magnets;
@@ -229,7 +241,8 @@ export function layoutFloor(
     size: KIN_SIZE
   };
   const kinLabel = { x: kinArea.cx, y: kinArea.cy + kinArea.ry + 8 };
-  const kinRollAcross = Math.max(1, Math.floor((width - 2 * SIDE) / ROLL_STEP));
+  const kinStep = rollGrid(stage.kinPile.rolls).step;
+  const kinRollAcross = Math.max(1, Math.floor((width - 2 * SIDE) / kinStep));
   const kinRollRows = Math.ceil(stage.kinPile.rolls.length / kinRollAcross);
   const kinRolls: FloorRoll[] = stage.kinPile.rolls.map((roll, index) => {
     const rowStart = Math.floor(index / kinRollAcross) * kinRollAcross;
@@ -242,8 +255,8 @@ export function layoutFloor(
       magnetId: null,
       kind: roll.kind,
       coins: roll.coins,
-      x: kin.x + (index - rowStart - (rowSize - 1) / 2) * ROLL_STEP,
-      y: kinLabel.y + LABEL_ROOM + Math.floor(index / kinRollAcross) * ROLL_STEP
+      x: kin.x + (index - rowStart - (rowSize - 1) / 2) * kinStep,
+      y: kinLabel.y + LABEL_ROOM + Math.floor(index / kinRollAcross) * kinStep
     };
   });
 
@@ -279,13 +292,15 @@ export function layoutFloor(
         x -= joins[i - 1]! * scale;
         if (joins[i - 1]! > 0) overlaps.add(pairKey(row[i - 1]!, id));
       }
+      const grid = grids.get(id)!;
+      const rollRows = Math.ceil(grid.count / grid.across(rx));
       const area = {
         magnetId: id,
         row: rowIndex,
         cx: x + rx,
         cy: 0,
         rx,
-        ry: rx * FLATTEN
+        ry: Math.max(rx * FLATTEN, rollRows * grid.rowHeight)
       };
       x += 2 * rx;
       return area;
@@ -295,7 +310,7 @@ export function layoutFloor(
   // Back rows first, under the Kin's label.
   const areas = new Map<string, FloorArea>();
   const labels: FloorLayout["labels"] = new Map();
-  let cursor = kinLabel.y + LABEL_ROOM + kinRollRows * ROLL_STEP;
+  let cursor = kinLabel.y + LABEL_ROOM + kinRollRows * kinStep;
   for (const row of [...placedRows].reverse()) {
     const deepest = Math.max(...row.map((area) => area.ry));
     const cy = cursor + deepest;
@@ -311,21 +326,26 @@ export function layoutFloor(
   }
   const height = Math.max(MIN_HEIGHT, Math.round(cursor));
 
-  // Anchor rolls lie along the back of their area, from the middle rightwards.
+  // Fill centred rows from the back, keeping a clear gap between hit targets.
   const rolls: FloorRoll[] = [...kinRolls];
   for (const cluster of stage.clusters) {
     const area = areas.get(cluster.magnet.id)!;
-    const across = Math.max(1, Math.floor((area.rx * 0.75) / ROLL_STEP));
-    cluster.rolls.forEach((roll, index) =>
+    const grid = grids.get(cluster.magnet.id)!;
+    const across = grid.across(area.rx);
+    cluster.rolls.forEach((roll, index) => {
+      const row = Math.floor(index / across);
+      const columns = Math.min(across, cluster.rolls.length - row * across);
       rolls.push({
         id: `roll:${cluster.magnet.id}:${roll.id}`,
         magnetId: cluster.magnet.id,
         kind: roll.kind,
         coins: roll.coins,
-        x: Math.round(area.cx + area.rx * 0.12 + (index % across) * ROLL_STEP),
-        y: Math.round(area.cy - area.ry * 0.5 + Math.floor(index / across) * 14)
-      })
-    );
+        x: Math.round(
+          area.cx + ((index % across) - (columns - 1) / 2) * grid.step
+        ),
+        y: Math.round(area.cy - area.ry * 0.5 + row * grid.rowHeight)
+      });
+    });
   }
 
   const regionFor = (
@@ -367,9 +387,12 @@ export function layoutFloor(
     return (x: number, y: number) =>
       insideEllipse(x, y, area, 0.86) &&
       others.every((other) => !insideEllipse(x, y, other, 1.04)) &&
-      own.every(
-        (roll) => Math.abs(roll.x - x) > 26 || Math.abs(roll.y - y) > 14
-      );
+      own.every((roll) => {
+        const extra = roll.kind === "chest" ? 4 : 0;
+        return (
+          Math.abs(roll.x - x) > 26 + extra || Math.abs(roll.y - y) > 14 + extra
+        );
+      });
   };
   const bounds = (region: FloorRegion): Ellipse => {
     if (region.kind === "kin") return kinArea;
@@ -453,8 +476,8 @@ export function layoutFloor(
         return (
           x >= SIDE &&
           x <= width - SIDE &&
-          y >= start - ROLL_STEP / 2 &&
-          y < start + (kinRollRows - 0.5) * ROLL_STEP
+          y >= start - kinStep / 2 &&
+          y < start + (kinRollRows - 0.5) * kinStep
         );
       }
       const area = areas.get(id);

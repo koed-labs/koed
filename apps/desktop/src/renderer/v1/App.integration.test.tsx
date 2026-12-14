@@ -6,6 +6,7 @@ import { homeStatus } from "./home/home-status.fixture.js";
 import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import {
   PERSONAL_DESKTOP_CONTRACT_VERSION,
+  personalInventoryConversationKey,
   type PersonalDesktopApi,
   type PersonalDesktopChange,
   type PersonalDesktopConversationEvent,
@@ -668,7 +669,7 @@ describe("V1App launch integration", () => {
     "signed out with saved model",
     "missing registration"
   ])(
-    "opens AI models from a Claude square and restores focus (%s)",
+    "previews Claude, opens AI models and restores focus (%s)",
     async (scenario) => {
       const saved = scenario !== "signed out";
       const missingRegistration = scenario === "missing registration";
@@ -770,6 +771,16 @@ describe("V1App launch integration", () => {
         square.focus();
         square.click();
       });
+      expect(square.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".v1-settings-popup")).toBeNull();
+      const settings = container.querySelector<HTMLButtonElement>(
+        ".v1-home-overview button"
+      )!;
+      expect(settings.textContent).toBe("Client settings");
+      await act(async () => {
+        settings.focus();
+        settings.click();
+      });
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
@@ -814,7 +825,7 @@ describe("V1App launch integration", () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
-      expect(document.activeElement).toBe(square);
+      expect(document.activeElement).toBe(settings);
     }
   );
 
@@ -830,7 +841,7 @@ describe("V1App launch integration", () => {
   );
 
   async function checkNamedPreview(outcome: (typeof previewCases)[number]) {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: Date.parse("2026-07-24T12:00:00Z") });
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     let ready = false;
     const listeners = new Set<() => void>();
@@ -1028,6 +1039,17 @@ describe("V1App launch integration", () => {
     const coin = () =>
       container!.querySelector<HTMLElement>("[data-coin-conversation]");
     expect(coin()?.dataset.motion).toBe("rest");
+    expect(container.querySelector(".v1-home-today")?.textContent).toContain(
+      "1 recent conversation loose"
+    );
+    const projectKin = container.querySelector<HTMLButtonElement>(
+      ".v1-home-kin[data-coin-project]"
+    )!;
+    await act(async () => projectKin.click());
+    expect(container.querySelector(".v1-home-overview")?.textContent).toContain(
+      "Latest · Project Conversation"
+    );
+    await act(async () => projectKin.click());
 
     const newer = {
       ...loose,
@@ -1262,7 +1284,10 @@ describe("V1App launch integration", () => {
   };
 
   it("lets slow inventory finish while history status keeps refreshing", async () => {
-    const { groups } = createProjectSourceFixture();
+    const { groups, threads } = createProjectSourceFixture();
+    const key = personalInventoryConversationKey(threads.unresolved);
+    const coin = () =>
+      container!.querySelector(`[data-coin-conversation="${key}"]`);
     const slow = deferred<PersonalDesktopProject[]>();
     const listProjects = vi.fn(() => slow.promise);
     inventoryLoad.realApi = {
@@ -1293,6 +1318,7 @@ describe("V1App launch integration", () => {
     desktopStatus.status = history(0);
     const render = await renderOwner();
     expect(container!.textContent).toContain("Loading conversations…");
+    expect(coin()).toBeNull();
     // A replacement read would still be pending when the initial one resolves.
     const next = deferred<PersonalDesktopProject[]>();
     listProjects.mockReturnValue(next.promise);
@@ -1302,6 +1328,7 @@ describe("V1App launch integration", () => {
       await render();
     }
     await act(async () => slow.resolve(groups));
+    expect(coin()).not.toBeNull();
     expect(container!.textContent).not.toContain("Loading conversations…");
     expect(listProjects).not.toHaveBeenCalled();
     desktopStatus.status = history(4);
@@ -1723,7 +1750,15 @@ describe("V1App launch integration", () => {
       const conversation = () =>
         container!.querySelector<HTMLButtonElement>("[data-coin-conversation]");
       await vi.waitFor(() => expect(conversation()).not.toBeNull());
-      await act(async () => conversation()!.click());
+      const openCoin = async () => {
+        await act(async () => conversation()!.click());
+        const preview = container!.querySelector<HTMLButtonElement>(
+          ".v1-home-inspector h3 button"
+        );
+        expect(preview?.textContent).toBe(initialThread.name);
+        await act(async () => preview!.click());
+      };
+      await openCoin();
       expect(container!.textContent).toContain(first.content);
       expect(loadEventPage).toHaveBeenCalledOnce();
 
@@ -1741,7 +1776,7 @@ describe("V1App launch integration", () => {
       await act(async () => window.dispatchEvent(new Event("focus")));
       if (trigger === "on selection") {
         expect(loadEventPage).toHaveBeenCalledOnce();
-        await act(async () => conversation()!.click());
+        await openCoin();
       }
       expect(inventoryLoad.conversationProps?.thread).toMatchObject({
         eventCount: 2

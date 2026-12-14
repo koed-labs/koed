@@ -1,4 +1,15 @@
 import {
+  LIGHT,
+  HEAVY,
+  GRAVITY,
+  WALL_BOUNCE,
+  BOUNCE_SPEED,
+  STOP_SPEED,
+  SAMPLE_WINDOW_MS,
+  DRAG_START,
+  throwVelocity
+} from "../coin/coin-physics.js";
+import {
   cloneElement,
   useCallback,
   useEffect,
@@ -31,9 +42,22 @@ import {
   integrationConsentDescription,
   type IntegrationMutationCommand
 } from "../../views/preferences/integration-consent.js";
-import { coinAge } from "../coin/coin-age.js";
+import {
+  COIN_BAND,
+  COIN_LANE_DEPTH,
+  coinBand,
+  fitRestingSpots,
+  placeRear,
+  restingSpot,
+  nearestLanding,
+  rollKey,
+  type CoinSpot
+} from "./home-floor-layout.js";
+import { useHomeFloor, type HomePreview } from "./use-home-floor.js";
+import { rollLabel, rollLook } from "../coin/RollDetails.js";
 import {
   CoinFace,
+  CoinTip,
   RestingCoin,
   type CoinLook
 } from "../coin/ConversationCoin.js";
@@ -409,8 +433,10 @@ function Keycaps({
   clients,
   statusStore,
   onProfile,
+  floor,
   onOpen
 }: {
+  floor: Pick<FloorCoinsInput, "selection" | "select">;
   clients: readonly HomeClient[];
   statusStore: DesktopStatusStore;
   onProfile: () => void;
@@ -429,9 +455,17 @@ function Keycaps({
             type="button"
             className="v1-home-keycap"
             data-client={client.id}
-            aria-label={`Open ${client.name} in AI models`}
+            aria-label={`Select ${client.name}`}
+            aria-pressed={
+              floor.selection?.kind === "client" &&
+              floor.selection.key === client.id
+            }
             title={`${client.name} · ${client.label}${client.modelProblem ? ` · ${MODEL_UNAVAILABLE}` : ""}`}
-            onClick={(event) => onOpen?.(client.id, event.currentTarget)}
+            onClick={(event) => {
+              if (event.detail === 2 && onOpen)
+                onOpen(client.id, event.currentTarget);
+              else floor.select("client", client.id);
+            }}
           >
             <AiClientLogo id={client.id} />
           </button>
@@ -647,7 +681,10 @@ function useStageBox(
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    if (caption.current) observer.observe(caption.current);
+    // The floor can arrive after the Project preview. Its inspector adds
+    // caption padding without changing the caption's content size.
+    if (caption.current)
+      observer.observe(caption.current, { box: "border-box" });
     if (topRow.current) observer.observe(topRow.current);
     return () => observer.disconnect();
   }, [stage, caption, topRow]);
@@ -683,6 +720,7 @@ function ProjectsStage({
   caption,
   keycaps,
   floorCoins,
+  now,
   onOpenProject,
   onOpenRecall,
   onDropConversation,
@@ -693,7 +731,8 @@ function ProjectsStage({
   // The AI Client keycap row along the top of the stage.
   keycaps?: ReactNode;
   // Conversations in no Project, lying on the floor.
-  floorCoins?: FloorCoinsInput;
+  floorCoins: FloorCoinsInput;
+  now: number;
   onOpenProject: (projectId: string) => void;
   onOpenRecall?: (taskId: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
@@ -707,7 +746,6 @@ function ProjectsStage({
   const global = reactions.get(null);
   const visit = useRecallVisit(global, !reduced);
   const focused = useWindowFocused();
-  const now = useNow(30_000);
   const kinSpin = useKinSpins();
   // The Kin a dragged coin is over, and whether it has stayed long enough
   // for letting go to add the conversation.
@@ -831,10 +869,12 @@ function ProjectsStage({
         ? [...pairSlots, { x: 0, y: 190, size: 80, label: LABEL_FRONT }]
         : pairSlots
       : slots.slice(0, Math.max(1, onStage.length + (visit && !full ? 1 : 0)));
+  const band = coinBand(floorCoins, box?.width);
   const layout = layoutStage(
     box,
-    (box?.reserve ?? CAPTION_FALLBACK) + coinBand(floorCoins),
-    positions
+    (box?.reserve ?? CAPTION_FALLBACK) + band,
+    positions,
+    band > 0
   );
   const guestSpin = kinSpin("global-recall");
   const GuestControl = onOpenRecall ? "button" : "div";
@@ -843,6 +883,14 @@ function ProjectsStage({
   return (
     <section
       ref={stageRef}
+      style={
+        band > COIN_BAND
+          ? {
+              minHeight:
+                340 + band + (box?.reserve ?? CAPTION_INSET) - CAPTION_INSET
+            }
+          : undefined
+      }
       className="v1-home-stage v1-home-stage-projects"
       data-settling={!settled || undefined}
       aria-label="Most active Projects"
@@ -944,12 +992,19 @@ function ProjectsStage({
             aria-label={
               cue && onOpenRecall
                 ? `Open recall for ${entry.name}`
-                : `Open Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+                : `Select Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+            }
+            aria-pressed={
+              cue && onOpenRecall
+                ? undefined
+                : floorCoins.selection?.kind === "project" &&
+                  floorCoins.selection.key === entry.id
             }
             {...spinProps.handlers}
-            onClick={() => {
+            onClick={(event) => {
               if (cue && onOpenRecall) onOpenRecall(cue.key);
-              else onOpenProject(entry.id);
+              else if (event.detail === 2) onOpenProject(entry.id);
+              else floorCoins.select("project", entry.id);
             }}
           >
             {feed && (
@@ -990,7 +1045,7 @@ function ProjectsStage({
           </button>
         );
       })}
-      {floorCoins && (
+      {floorCoins.onOpen && floorCoins.conversations.length > 0 && (
         <FloorCoins
           width={box?.width}
           floor={box?.reserve ?? CAPTION_FALLBACK}
@@ -1001,6 +1056,7 @@ function ProjectsStage({
       <div className="v1-home-caption" ref={captionRef}>
         {caption}
       </div>
+      {floorCoins.bar}
     </section>
   );
 }
@@ -1039,7 +1095,7 @@ function SoloStage({
   // The AI Client keycap row along the top of the stage.
   keycaps?: ReactNode;
   // Conversations in no Project, lying on the floor.
-  floorCoins?: FloorCoinsInput;
+  floorCoins: FloorCoinsInput;
   wide?: boolean;
   // Bumped when a coin lands on the Koed Kin.
   hopKey?: number;
@@ -1049,10 +1105,12 @@ function SoloStage({
   const captionRef = useRef<HTMLDivElement>(null);
   const topRowRef = useRef<HTMLDivElement>(null);
   const [box, settled] = useStageBox(stageRef, captionRef, topRowRef);
+  const band = coinBand(floorCoins, box?.width);
   const layout = layoutStage(
     box,
-    (box?.reserve ?? CAPTION_FALLBACK) + coinBand(floorCoins),
-    soloSlots
+    (box?.reserve ?? CAPTION_FALLBACK) + band,
+    soloSlots,
+    band > 0
   );
   const hostSpin = useKinSpins()("host");
   const global = useLiveRecall(recall).get(null);
@@ -1065,6 +1123,14 @@ function SoloStage({
   return (
     <section
       ref={stageRef}
+      style={
+        band > COIN_BAND
+          ? {
+              minHeight:
+                340 + band + (box?.reserve ?? CAPTION_INSET) - CAPTION_INSET
+            }
+          : undefined
+      }
       className="v1-home-stage"
       data-settling={!settled || undefined}
       aria-label={label}
@@ -1121,7 +1187,7 @@ function SoloStage({
           <span className="v1-home-kin-shadow" aria-hidden="true" />
         )}
       </HostControl>
-      {floorCoins && (
+      {floorCoins.onOpen && floorCoins.conversations.length > 0 && (
         <FloorCoins
           width={box?.width}
           floor={box?.reserve ?? CAPTION_FALLBACK}
@@ -1135,6 +1201,7 @@ function SoloStage({
       >
         {caption}
       </div>
+      {floorCoins.bar}
     </section>
   );
 }
@@ -1153,6 +1220,8 @@ type Coin = {
 export type HomeConversation = {
   key: string;
   aliases: readonly string[];
+  title?: string;
+  latestAt?: string;
   client: ConversationClient["id"];
   projectIds: readonly string[];
 };
@@ -1170,7 +1239,9 @@ const homeCuriosity: PixelkinCuriosity = {
     let latest: { element: Element; flown: number } | null = null;
     for (const coin of kin
       .closest(".v1-home-stage")
-      ?.querySelectorAll('.v1-home-floor-coin[data-motion="flying"]') ?? []) {
+      ?.querySelectorAll(
+        '.v1-home-floor > .v1-coin-host[data-motion="flying"]'
+      ) ?? []) {
       const flown = Number((coin as HTMLElement).dataset.flown ?? 0);
       if (!latest || flown > latest.flown) latest = { element: coin, flown };
     }
@@ -1181,7 +1252,7 @@ const homeCuriosity: PixelkinCuriosity = {
       ...(kin
         .closest(".v1-home-stage")
         ?.querySelectorAll(
-          '.v1-home-floor-coin[data-motion="rest"], .v1-home-keycap'
+          '.v1-home-floor > .v1-coin-host[data-motion="rest"], .v1-home-keycap'
         ) ?? [])
     ].map(centre)
 };
@@ -1242,6 +1313,7 @@ function FlyingCoin({ coin, onDone }: { coin: Coin; onDone: () => void }) {
 }
 
 export type HomeLooseConversation = {
+  sessionId?: string;
   key: string;
   // Earlier keys this Conversation went by, so a draft that gets its
   // permanent key isn't mistaken for a new arrival.
@@ -1258,15 +1330,13 @@ type CoinDrop = {
   onTarget: (target: DropTarget | null) => void;
   onDrop: (key: string, projectId: string) => Promise<boolean>;
 };
-type FloorCoinsInput = {
-  conversations: readonly HomeLooseConversation[];
+type FloorCoinsInput = ReturnType<typeof useHomeFloor>["floor"] & {
   // Keys of Conversations that arrived after load and are still to be thrown
   // in; a coin reports its launch and is then left alone.
   thrown: ReadonlySet<string>;
   launched: (key: string) => void;
   // Where each coin lies, kept across remounts of the floor.
   resting: Map<string, CoinSpot>;
-  onOpen: (key: string) => void;
 };
 // Every hardware sample behind a pointer move, falling back to the event.
 const coalesced = (event: PointerEvent) => {
@@ -1274,145 +1344,10 @@ const coalesced = (event: PointerEvent) => {
   return events.length ? events : [event];
 };
 
-// Loose coins rest in a shallow band above the caption: a lane is how far up
-// the band (towards the back) a coin lies. The band is kept clear of the Kin's
-// label above it and the heading below it.
-const COIN_LANE_DEPTH = 26;
-const COIN_BAND = 56;
-const COIN_SPACING_X = 14;
-const COIN_SPACING_LANE = 7;
-const coinBand = (coins: FloorCoinsInput | undefined) =>
-  coins?.conversations.length ? COIN_BAND : 0;
-
-type CoinSpot = { x: number; lane: number };
-const hashUnit = (key: string, salt: number) => {
-  let hash = 2166136261 ^ salt;
-  for (let i = 0; i < key.length; i += 1)
-    hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  hash = Math.imul(hash ^ (hash >>> 15), 2246822507);
-  return ((hash >>> 0) % 10_000) / 10_000;
-};
-const clashes = (spot: CoinSpot, others: readonly CoinSpot[]) => {
-  for (const other of others)
-    if (
-      Math.abs(other.x - spot.x) < COIN_SPACING_X &&
-      Math.abs(other.lane - spot.lane) < COIN_SPACING_LANE
-    )
-      return true;
-  return false;
-};
-// A stable pseudo-random spot, trying a few more times to keep clear of the
-// coins already placed so they don't pile into one clump.
-const restingSpot = (
-  key: string,
-  half: number,
-  placed: readonly CoinSpot[]
-) => {
-  let spot: CoinSpot = { x: 0, lane: 0 };
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    spot = {
-      x: (hashUnit(key, attempt * 2) - 0.5) * 2 * half,
-      lane: hashUnit(key, attempt * 2 + 1) * COIN_LANE_DEPTH
-    };
-    if (!clashes(spot, placed)) break;
-  }
-  return spot;
-};
-
-const insertByX = (byX: CoinSpot[], spot: CoinSpot) => {
-  let low = 0;
-  let high = byX.length;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    // Insert after ties to match a stable sort of placement order.
-    if (byX[mid]!.x <= spot.x) low = mid + 1;
-    else high = mid;
-  }
-  byX.splice(low, 0, spot);
-};
-
-// If the scattered samples all clash, scan from the left at each lane where
-// an occupied band ends. A crowded floor may have no open spot left.
-const openRestingSpot = (
-  half: number,
-  placed: readonly CoinSpot[],
-  byX: readonly CoinSpot[],
-  firstUnchecked: number,
-  onScanLane?: (lane: number) => void
-) => {
-  // Leave room for floating-point rounding at the minimum spacing.
-  const gap = 0.000001;
-  for (const lane of [
-    ...(firstUnchecked === 0 ? [0] : []),
-    ...placed
-      .slice(firstUnchecked)
-      .map((spot) => spot.lane + COIN_SPACING_LANE + gap)
-  ]) {
-    if (lane > COIN_LANE_DEPTH) continue;
-    onScanLane?.(lane);
-    let x = -half;
-    for (const other of byX) {
-      if (Math.abs(other.lane - lane) >= COIN_SPACING_LANE) continue;
-      if (x <= other.x - COIN_SPACING_X - gap) break;
-      x = Math.max(x, other.x + COIN_SPACING_X + gap);
-    }
-    if (x <= half) return { x, lane };
-  }
-  return undefined;
-};
-
-export const fitRestingSpots = (
-  resting: ReadonlyMap<string, CoinSpot>,
-  half?: number,
-  onScanLane?: (lane: number) => void
-) => {
-  const spots = new Map<string, CoinSpot>();
-  const placed: CoinSpot[] = [];
-  const displaced: [string, CoinSpot][] = [];
-  const corrected: { key: string; prior: CoinSpot; spot: CoinSpot }[] = [];
-  // Give every in-bounds coin its spot before fitting coins displaced by resize.
-  for (const [key, spot] of resting) {
-    if (half !== undefined && Math.abs(spot.x) > half) {
-      displaced.push([key, spot]);
-    } else {
-      spots.set(key, spot);
-      placed.push(spot);
-    }
-  }
-  let firstUnchecked = 0;
-  let byX: CoinSpot[] | undefined;
-  if (half !== undefined)
-    for (const [key, prior] of displaced) {
-      let spot = { ...prior, x: Math.sign(prior.x) * half };
-      if (clashes(spot, placed)) {
-        spot = restingSpot(key, half, placed);
-        if (clashes(spot, placed)) {
-          byX ??= [...placed].sort((a, b) => a.x - b.x);
-          const openSpot = openRestingSpot(
-            half,
-            placed,
-            byX,
-            firstUnchecked,
-            onScanLane
-          );
-          if (openSpot) spot = openSpot;
-          // Adding coins cannot reopen checked lanes, but can introduce new ones.
-          else firstUnchecked = placed.length;
-        }
-      }
-      spots.set(key, spot);
-      placed.push(spot);
-      if (byX) insertByX(byX, spot);
-      corrected.push({ key, prior, spot });
-    }
-  return { spots, placed, corrected };
-};
-
 // Conversations in no Project are coins on the stage floor, just above the
 // caption. Ones already there at load rest at scattered spots; a Conversation
 // that appears later is thrown out of its AI Client's key in a random direction
-// and bounces to rest wherever it lands. Hover or focus names one; clicking
-// opens it.
+// and bounces to rest wherever it lands. Click to preview it below the floor.
 function FloorCoins({
   width,
   floor,
@@ -1431,21 +1366,29 @@ function FloorCoins({
     resting.set(key, spot);
     refreshSpots((version) => version + 1);
   };
-  const conversations = [...coins.conversations].sort((left, right) =>
-    right.latestAt.localeCompare(left.latestAt)
-  );
+  const { conversations, rolls, selection, select } = coins;
+
   const half = Math.max(0, (width ?? 900) / 2 - 40);
   // Coins already lying keep their spots; the rest are spread in a fixed
   // order, so a new arrival never shifts them. With reduced motion arrivals
   // aren't thrown, so they are placed the same way.
   const keys = new Set(conversations.map(({ key }) => key));
-  for (const key of [...resting.keys()])
-    if (!keys.has(key)) resting.delete(key);
+  const front = new Map<string, CoinSpot>();
+  for (const [key, spot] of resting)
+    if (keys.has(key) && !coins.rear.has(key) && !spot.back)
+      front.set(key, spot);
   const { spots, placed, corrected } = fitRestingSpots(
-    resting,
+    front,
     width === undefined ? undefined : half
   );
+  const rear = placeRear(coins, width, resting, placed);
+  placed.push(...rear.values());
+  const hiddenRoll = coins.released && rollKey(coins.released.id);
   useLayoutEffect(() => {
+    for (const key of resting.keys())
+      if (!keys.has(key) && !rear.has(key) && key !== hiddenRoll)
+        resting.delete(key);
+    for (const [key, spot] of rear) resting.set(key, spot);
     for (const { key, prior, spot } of corrected) {
       // A flight may have settled since render; keep its newer position.
       if (resting.get(key) === prior) resting.set(key, spot);
@@ -1455,18 +1398,44 @@ function FloorCoins({
   for (const { key } of [...conversations].sort((a, b) =>
     a.key.localeCompare(b.key)
   ))
-    if (!spots.has(key) && (reduced || !coins.thrown.has(key))) {
+    if (
+      !rear.has(key) &&
+      !spots.has(key) &&
+      (reduced || !coins.thrown.has(key))
+    ) {
       const spot = restingSpot(key, half, placed);
       spots.set(key, spot);
       placed.push(spot);
     }
   return (
-    <div className="v1-home-floor" aria-label="Conversations in no Project">
+    <div
+      className="v1-home-floor"
+      aria-label="Conversations in no Project"
+      data-selecting={
+        selection && selection.kind !== "project" ? selection.kind : undefined
+      }
+    >
+      {rolls.map((roll) => (
+        <FloorCoin
+          key={rollKey(roll.id)}
+          item={roll}
+          home={rear.get(rollKey(roll.id))!}
+          resting={resting}
+          onSettle={onSettle}
+          floor={floor}
+          half={half}
+          selected={selection?.kind === "roll" && selection.key === roll.id}
+          onSelect={(direct) =>
+            direct ? coins.unpack(roll) : select("roll", roll.id)
+          }
+        />
+      ))}
       {conversations.map((conversation) => (
         <FloorCoin
           key={conversation.key}
-          conversation={conversation}
+          item={conversation}
           home={
+            rear.get(conversation.key) ??
             spots.get(conversation.key) ??
             restingSpot(conversation.key, half, [])
           }
@@ -1476,7 +1445,23 @@ function FloorCoins({
           launched={coins.launched}
           floor={floor}
           half={half}
-          onOpen={coins.onOpen}
+          selected={
+            selection?.kind === "coin" && selection.key === conversation.key
+          }
+          clientMatch={
+            selection?.kind === "client" &&
+            selection.key === conversation.client
+          }
+          onSelect={(direct) =>
+            direct
+              ? coins.onOpen?.(conversation.key)
+              : select("coin", conversation.key)
+          }
+          origin={
+            coins.released?.coins.includes(conversation)
+              ? coins.expanded
+              : undefined
+          }
           drop={drop}
         />
       ))}
@@ -1484,15 +1469,6 @@ function FloorCoins({
   );
 }
 
-// Coin physics in stage pixels per second: x from the stage's centre line, y
-// height above the floor.
-const COIN_GRAVITY = 2400;
-const COIN_BOUNCE = 0.48;
-const COIN_WALL_BOUNCE = 0.55;
-const COIN_FLOOR_FRICTION = 5;
-const COIN_MAX_SPEED = 3200;
-const COIN_DRAG_THRESHOLD = 4;
-const COIN_SAMPLE_WINDOW_MS = 250;
 const COIN_SIZE = 20;
 
 type CoinMotion = {
@@ -1504,10 +1480,10 @@ type CoinMotion = {
 
 // A coin to pick up and throw: it flies with the flick's speed, spinning,
 // bounces off the floor with less energy each time, off the stage's sides and
-// top, slides to a stop and settles flat. A click without a drag opens its
+// top, slides to a stop and settles flat. A click without a drag selects its
 // conversation; with reduced motion a dropped coin settles at once.
 function FloorCoin({
-  conversation,
+  item,
   home,
   resting,
   onSettle,
@@ -1515,21 +1491,32 @@ function FloorCoin({
   launched,
   floor,
   half,
-  onOpen,
+  selected,
+  clientMatch,
+  onSelect,
+  origin,
   drop
 }: {
-  conversation: HomeLooseConversation;
+  item:
+    | FloorCoinsInput["conversations"][number]
+    | FloorCoinsInput["rolls"][number];
   home: CoinSpot;
   resting: Map<string, CoinSpot>;
   onSettle: (key: string, spot: CoinSpot) => void;
-  launched: (key: string) => void;
+  launched?: (key: string) => void;
   // Appeared after load: thrown out of its AI Client's key.
-  thrown: boolean;
+  thrown?: boolean;
   floor: number;
   half: number;
-  onOpen: (key: string) => void;
+  selected: boolean;
+  clientMatch?: boolean;
+  onSelect: (direct: boolean) => void;
+  origin?: { x: number; y: number } | undefined;
   drop?: CoinDrop | undefined;
 }) {
+  const packed = "coins" in item;
+  const spotKey = packed ? rollKey(item.id) : item.key;
+  const feel = packed ? HEAVY : LIGHT;
   const reduced = useReducedMotion();
   const ref = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLSpanElement>(null);
@@ -1539,6 +1526,7 @@ function FloorCoin({
   // active; it is read again each time the tooltip opens.
   const [tipAt, setTipAt] = useState(() => Date.now());
   const measureTitle = () => {
+    if (packed) return;
     setTipAt(Date.now());
     requestAnimationFrame(() => {
       const label = title.current;
@@ -1595,8 +1583,9 @@ function FloorCoin({
   };
   useLayoutEffect(() => {
     // Full inventory can reset the map while preview coins remain mounted.
-    if (!thrown && !flight && !resting.has(conversation.key))
-      resting.set(conversation.key, home);
+    const previous = resting.get(spotKey);
+    if (!thrown && !flight && (!previous || (previous.back && !home.back)))
+      resting.set(spotKey, home);
   });
   useEffect(() => {
     alive.current = true;
@@ -1611,7 +1600,7 @@ function FloorCoin({
   const toStage = (clientX: number, clientY: number) => {
     const rect = ref.current?.parentElement?.getBoundingClientRect();
     if (!rect) return null;
-    ceiling.current = Math.max(60, rect.height - floor - COIN_SIZE);
+    ceiling.current = Math.max(lane + 60, rect.height - floor - COIN_SIZE);
     return {
       x: clientX - (rect.left + rect.width / 2),
       y: rect.bottom - floor - clientY - COIN_SIZE / 2
@@ -1620,63 +1609,64 @@ function FloorCoin({
   const settle = () => {
     const { half, lane } = bounds.current;
     // Come to rest in the nearest gap, nudging sideways off a neighbour.
-    const others = [...resting].filter(([key]) => key !== conversation.key);
-    let x = Math.max(-half, Math.min(half, body.current.x));
-    for (const nudge of [0, 10, -10, 20, -20, 30, -30, 45, -45]) {
-      const next = Math.max(-half, Math.min(half, body.current.x + nudge));
-      if (
-        !clashes(
-          { x: next, lane },
-          others.map(([, spot]) => spot)
-        )
-      ) {
-        x = next;
-        break;
-      }
-    }
-    onSettle(conversation.key, { x, lane });
+    const others = [...resting]
+      .filter(([key]) => key !== spotKey)
+      .map(([, spot]) => spot);
+    const x = Math.max(-half, Math.min(half, body.current.x));
+    onSettle(spotKey, nearestLanding({ ...home, x, lane }, half, others));
     setFlight(null);
   };
   const fly = () => {
     let last = performance.now();
     flown.current = last;
+    // A roll released in the foreground glides back into its lane while
+    // its horizontal momentum and bounce play out.
+    const offset = Math.min(0, body.current.y - bounds.current.lane);
+    const started = last;
+    body.current.y -= offset;
     const step = (now: number) => {
       const dt = Math.min((now - last) / 1000, 0.032);
       last = now;
       const { half, lane } = bounds.current;
       const coin = body.current;
-      coin.vy -= COIN_GRAVITY * dt;
+      const depth = offset * Math.max(0, 1 - (now - started) / 180) ** 2;
+      coin.vy -= GRAVITY * dt;
       coin.x += coin.vx * dt;
       coin.y += coin.vy * dt;
       coin.angle += coin.spin * dt;
       if (Math.abs(coin.x) > half) {
         coin.x = Math.sign(coin.x) * half;
-        coin.vx = -coin.vx * COIN_WALL_BOUNCE;
+        coin.vx = -coin.vx * WALL_BOUNCE;
       }
       if (coin.y > ceiling.current) {
         coin.y = ceiling.current;
-        coin.vy = -Math.abs(coin.vy) * COIN_WALL_BOUNCE;
+        coin.vy = -Math.abs(coin.vy) * WALL_BOUNCE;
       }
       if (coin.y <= lane) {
         coin.y = lane;
-        if (coin.vy < -90) {
+        if (coin.vy < -BOUNCE_SPEED) {
           // Each bounce keeps less energy and slows the spin.
-          coin.vy = -coin.vy * COIN_BOUNCE;
+          coin.vy = -coin.vy * feel.bounce;
           coin.vx *= 0.8;
           coin.spin *= 0.6;
         } else {
           // Sliding: friction slows it and the spin dies away.
-          const keep = Math.max(0, 1 - COIN_FLOOR_FRICTION * dt);
+          const keep = Math.max(0, 1 - feel.friction * dt);
           coin.vy = 0;
           coin.vx *= keep;
           coin.spin *= keep;
-          if (Math.abs(coin.vx) < 12) {
+          if (!depth && Math.abs(coin.vx) < STOP_SPEED) {
             settle();
             return;
           }
         }
       }
-      setFlight({ mode: "flying", x: coin.x, y: coin.y, angle: coin.angle });
+      setFlight({
+        mode: "flying",
+        x: coin.x,
+        y: coin.y + depth,
+        angle: coin.angle
+      });
       frame.current = requestAnimationFrame(step);
     };
     frame.current = requestAnimationFrame(step);
@@ -1690,34 +1680,38 @@ function FloorCoin({
     if (reduced) settle();
     else fly();
   };
-  // A new coin is thrown from its AI Client's key at the top in a random
-  // direction; it bounces and rests wherever it lands.
+  // Released coins scatter from the roll. New arrivals start at their AI Client key.
   useLayoutEffect(() => {
-    if (!thrown) return;
-    launched(conversation.key);
+    if (packed || (!thrown && !origin)) return;
+    launched?.(spotKey);
     if (reduced) {
-      resting.set(conversation.key, { x: home.x, lane });
+      resting.set(spotKey, home);
       return;
     }
-    const key = document
-      .querySelector(
-        `.v1-home-keycap[data-client="${conversation.client ?? ""}"]`
-      )
-      ?.getBoundingClientRect();
+    const key =
+      !origin &&
+      document
+        .querySelector(`.v1-home-keycap[data-client="${item.client ?? ""}"]`)
+        ?.getBoundingClientRect();
     const stage = ref.current?.parentElement?.getBoundingClientRect();
     if (!stage) return;
-    const origin = key
-      ? toStage(key.left + key.width / 2, key.bottom)
-      : { x: 0, y: ceiling.current };
-    if (!origin) return;
+    ceiling.current = Math.max(lane + 60, stage.height - floor - COIN_SIZE);
+    const startPoint = origin
+      ? { x: origin.x, y: origin.y - floor - COIN_SIZE / 2 }
+      : key
+        ? toStage(key.left + key.width / 2, key.bottom)
+        : { x: 0, y: ceiling.current };
+    if (!startPoint) return;
     const heading = Math.random() * Math.PI * 2;
-    const speed = 600 + Math.random() * 800;
+    const speed = origin
+      ? 420 + Math.random() * 360
+      : 600 + Math.random() * 800;
     body.current = {
-      x: Math.max(-half, Math.min(half, origin.x)),
-      y: Math.max(0, Math.min(ceiling.current, origin.y)),
+      x: Math.max(-half, Math.min(half, startPoint.x)),
+      y: Math.max(0, Math.min(ceiling.current, startPoint.y)),
       angle: 0,
       vx: Math.cos(heading) * speed,
-      vy: Math.sin(heading) * speed,
+      vy: origin ? 260 + Math.random() * 320 : Math.sin(heading) * speed,
       spin: (Math.random() < 0.5 ? -1 : 1) * (600 + Math.random() * 900)
     };
     setFlight({ mode: "flying", ...body.current });
@@ -1739,7 +1733,7 @@ function FloorCoin({
       // Let go over a Kin that has waited its turn: add it at once.
       setAbsorbed(true);
       void drop
-        .onDrop(conversation.key, target.id)
+        .onDrop(spotKey, target.id)
         .catch(() => false)
         .then((added) => {
           if (added || !alive.current) return;
@@ -1755,35 +1749,11 @@ function FloorCoin({
       settle();
       return;
     }
-    // A hand slows before letting go, so throw with the fastest recent
-    // movement, not the last (slowest) samples. Samples carry the hardware
-    // event times, so a busy main thread doesn't distort the speed.
-    const recent = samples.current.filter((sample) => time - sample.t < 200);
-    const clamp = (value: number) =>
-      Math.max(-COIN_MAX_SPEED, Math.min(COIN_MAX_SPEED, value));
-    let fx = 0;
-    let fy = 0;
-    recent.forEach((to, index) => {
-      const before = recent.slice(0, index);
-      // Prefer a baseline 24ms back; a short flick uses what span it has.
-      const from =
-        [...before].reverse().find((sample) => to.t - sample.t >= 24) ??
-        before.find((sample) => to.t - sample.t >= 6);
-      if (!from) return;
-      const seconds = (to.t - from.t) / 1000;
-      const vx = (to.x - from.x) / seconds;
-      const vy = -(to.y - from.y) / seconds;
-      if (Math.hypot(vx, vy) > Math.hypot(fx, fy)) {
-        fx = vx;
-        fy = vy;
-      }
-    });
-    // Held still before letting go: no throw.
-    const still = !recent.length || time - recent.at(-1)!.t > 120;
+    const { vx, vy } = throwVelocity(samples.current, time, feel);
     const coin = body.current;
-    coin.vx = still ? 0 : clamp(fx);
-    coin.vy = still ? 0 : clamp(fy);
-    coin.spin = coin.vx * 1.4;
+    coin.vx = vx;
+    coin.vy = vy;
+    coin.spin = (vx * feel.spin * 180) / Math.PI;
     fly();
   };
   // Window-level listeners call the latest release, not a stale render's.
@@ -1794,18 +1764,25 @@ function FloorCoin({
 
   // Loose Conversations carry no turn count, so every floor coin is the
   // middle weight.
-  const coinLook: CoinLook = {
-    client: conversation.client,
-    turns: 24,
-    age: coinAge(conversation.latestAt, new Date())
-  };
+  const coinLook: CoinLook = packed
+    ? rollLook(item)
+    : {
+        client: item.client,
+        turns: 24,
+        age: item.age
+      };
 
   return (
     <button
       ref={ref}
       type="button"
-      className="v1-home-floor-coin v1-coin-host"
-      data-coin-conversation={conversation.key}
+      className={
+        packed ? "v1-home-roll v1-coin-host" : "v1-home-floor-coin v1-coin-host"
+      }
+      data-coin-group={packed ? item.id : undefined}
+      data-coin-conversation={packed ? undefined : spotKey}
+      data-back={home.back}
+      data-client-match={clientMatch || undefined}
       data-motion={absorbed ? "absorbed" : motion.mode}
       data-flown={flown.current || undefined}
       style={
@@ -1813,12 +1790,19 @@ function FloorCoin({
           "--coin-x": `calc(50% + ${motion.x}px)`,
           "--coin-y": `${floor + motion.y}px`,
           "--coin-angle": `${motion.angle}deg`,
-          "--coin-depth": lane / COIN_LANE_DEPTH,
+          "--coin-depth": Math.min(lane / COIN_LANE_DEPTH, 1),
+          // Keep the roll tooltip inside the stage even after a wall bounce.
+          ...(packed && {
+            "--roll-tip-x": `${Math.sign(-motion.x) * Math.max(0, Math.abs(motion.x) - half + 70)}px`
+          }),
           // Coins nearer the front lie over those behind.
-          zIndex: 100 - Math.round(lane)
+          zIndex:
+            motion.mode === "rest" ? Math.max(1, 100 - Math.round(lane)) : 150
         } as CSSProperties
       }
-      aria-label={`Open ${conversation.title}`}
+      aria-label={packed ? rollLabel(item) : `Select ${item.title}`}
+      aria-pressed={selected}
+      data-selected={selected ? "" : undefined}
       onPointerEnter={measureTitle}
       onFocus={measureTitle}
       onPointerDown={(event) => {
@@ -1864,7 +1848,7 @@ function FloorCoin({
           Math.hypot(
             event.clientX - start.current.x,
             event.clientY - start.current.y
-          ) < COIN_DRAG_THRESHOLD
+          ) < DRAG_START
         )
           return;
         dragged.current = true;
@@ -1882,11 +1866,17 @@ function FloorCoin({
         // quarter second of movement in hundreds of samples.
         const newest = samples.current.at(-1)!.t;
         samples.current = samples.current.filter(
-          (sample) => newest - sample.t <= COIN_SAMPLE_WINDOW_MS
+          (sample) => newest - sample.t <= SAMPLE_WINDOW_MS
         );
         const coin = body.current;
-        coin.x = Math.max(-half, Math.min(half, point.x));
-        coin.y = Math.max(0, Math.min(ceiling.current, point.y));
+        coin.x = Math.max(
+          -half,
+          Math.min(half, coin.x + (point.x - coin.x) * feel.follow)
+        );
+        coin.y = Math.max(
+          0,
+          Math.min(ceiling.current, coin.y + (point.y - coin.y) * feel.follow)
+        );
         coin.angle = 0;
         setFlight({ mode: "held", x: coin.x, y: coin.y, angle: 0 });
         if (drop)
@@ -1903,43 +1893,54 @@ function FloorCoin({
       onPointerCancel={(event) => release(event.timeStamp, false)}
       onLostPointerCapture={(event) => release(event.timeStamp, false)}
       onClick={(event) => {
-        // A drag ends with a click; only a plain click opens.
+        // A drag ends with a click; only a plain click selects.
         if (dragged.current) {
           dragged.current = false;
           event.preventDefault();
           return;
         }
-        onOpen(conversation.key);
+        onSelect(event.detail === 2);
       }}
     >
-      {/* Lying on the floor, standing to face you when hovered; held or
-          thrown, it stands and shows its face. */}
-      {motion.mode === "rest" && !absorbed ? (
-        <RestingCoin look={coinLook} vectorSize={20} />
+      {packed ? (
+        <>
+          <CoinFace look={coinLook} />
+          {motion.mode === "rest" && (
+            <CoinTip client={null} title={rollLabel(item)} />
+          )}
+        </>
       ) : (
-        <CoinFace
-          look={{
-            ...coinLook,
-            pose: "standing",
-            tumble: (motion.angle * Math.PI) / 180
-          }}
-          vectorSize={20}
-        />
-      )}
-      {/* The coin carries the client's mark; the tooltip carries the title. */}
-      <span className="v1-home-floor-tip" role="tooltip">
-        {conversation.client && (
-          <span className="v1-home-floor-client" aria-hidden="true">
-            <AiClientLogo id={conversation.client} />
+        <>
+          {/* Lying on the floor, standing to face you when hovered; held or
+          thrown, it stands and shows its face. */}
+          {motion.mode === "rest" && !absorbed ? (
+            <RestingCoin look={coinLook} vectorSize={20} />
+          ) : (
+            <CoinFace
+              look={{
+                ...coinLook,
+                pose: "standing",
+                tumble: (motion.angle * Math.PI) / 180
+              }}
+              vectorSize={20}
+            />
+          )}
+          {/* The coin carries the client's mark; the tooltip carries the title. */}
+          <span className="v1-home-floor-tip" role="tooltip">
+            {item.client && (
+              <span className="v1-home-floor-client" aria-hidden="true">
+                <AiClientLogo id={item.client} />
+              </span>
+            )}
+            <span className="v1-home-floor-title" ref={title}>
+              {item.title}
+            </span>
+            <span className="v1-home-floor-ago">
+              {formatHomeAgo(item.latestAt, tipAt)}
+            </span>
           </span>
-        )}
-        <span className="v1-home-floor-title" ref={title}>
-          {conversation.title}
-        </span>
-        <span className="v1-home-floor-ago">
-          {formatHomeAgo(conversation.latestAt, tipAt)}
-        </span>
-      </span>
+        </>
+      )}
     </button>
   );
 }
@@ -2350,7 +2351,7 @@ export function HomeOnboarding({
   );
 }
 
-type HomeProps = {
+export type HomeProps = {
   view: HomeView;
   recall?: HomeRecall;
   statusError?: string | null;
@@ -2363,7 +2364,9 @@ type HomeProps = {
   onOpenRecall?: (taskId: string) => void;
   onOpenAiClient?: OpenAiClient;
   looseConversations?: readonly HomeLooseConversation[];
+  preview?: HomePreview;
   conversations?: readonly HomeConversation[];
+  activityReady?: boolean;
   conversationScope?: string | null;
   onOpenConversation?: (key: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
@@ -2389,38 +2392,33 @@ export function Home(props: HomeProps) {
   );
 }
 
-function HomeContent({
-  view,
-  recall,
-  clients,
-  entries,
-  agent,
-  statusStore,
-  onProfile,
-  onOpenProject,
-  onOpenRecall,
-  onOpenAiClient,
-  looseConversations = [],
-  onOpenConversation,
-  onDropConversation,
-  conversations,
-  conversationScope = "home",
-  statusError = null,
-  showStageHost = true
-}: HomeProps & { onProfile: () => void }) {
+function HomeContent(home: HomeProps & { onProfile: () => void }) {
+  const {
+    view,
+    recall,
+    clients,
+    entries,
+    agent,
+    statusStore,
+    onProfile,
+    onOpenProject,
+    onOpenRecall,
+    onOpenAiClient,
+    looseConversations = [],
+    onDropConversation,
+    conversations,
+    conversationScope = "home",
+    statusError = null,
+    showStageHost = true
+  } = home;
+  const now = useNow(30_000);
+  const { surface, floor } = useHomeFloor(home, now);
   const arrivals = useLooseArrivals(
     looseConversations,
     conversations !== undefined,
     conversationScope
   );
-  const floorCoins =
-    onOpenConversation && looseConversations.length
-      ? {
-          conversations: looseConversations,
-          ...arrivals,
-          onOpen: onOpenConversation
-        }
-      : undefined;
+  const floorCoins = { ...floor, ...arrivals };
   const conversationCoins = useConversationCoins(
     conversations,
     conversationScope
@@ -2517,22 +2515,24 @@ function HomeContent({
   const connectable = clients
     .filter(({ state }) => state === "detected")
     .slice(0, 2);
+  const keycaps = (
+    <Keycaps
+      clients={clients}
+      floor={floor}
+      statusStore={statusStore}
+      onProfile={onProfile}
+      onOpen={onOpenAiClient}
+    />
+  );
   if (view.kind === "empty")
     return (
-      <section className="v1-home" data-mood="empty">
+      <section {...surface} className="v1-home" data-mood="empty">
         {warnings}
         <SoloStage
           agent={agent}
           recall={recall}
           onOpenRecall={onOpenRecall}
-          keycaps={
-            <Keycaps
-              clients={clients}
-              statusStore={statusStore}
-              onProfile={onProfile}
-              onOpen={onOpenAiClient}
-            />
-          }
+          keycaps={keycaps}
           expression="neutral"
           label="No Projects yet"
           showStageHost={showStageHost}
@@ -2570,21 +2570,15 @@ function HomeContent({
       </section>
     );
   return (
-    <section className="v1-home" data-mood="projects">
+    <section {...surface} className="v1-home" data-mood="projects">
       {warnings}
       <ProjectsStage
         recall={recall}
         onOpenRecall={onOpenRecall}
         floorCoins={floorCoins}
-        keycaps={
-          <Keycaps
-            clients={clients}
-            statusStore={statusStore}
-            onProfile={onProfile}
-            onOpen={onOpenAiClient}
-          />
-        }
+        keycaps={keycaps}
         entries={entries}
+        now={now}
         onOpenProject={onOpenProject}
         {...(onDropConversation ? { onDropConversation } : {})}
         caption={null}
