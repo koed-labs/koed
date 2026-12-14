@@ -152,6 +152,7 @@ export function SidebarHistory({
     snapshot?.lookbackDays ? rangeName(snapshot.lookbackDays) : undefined
   );
   const { title, summary, detail, Icon, tone, fraction, counts } = model;
+  const showRing = model.indeterminate || fraction !== null;
   const [manualOpen, setManualOpen] = useState(false);
   const [trigger, setTrigger] = useState<HTMLElement | null>(null);
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
@@ -204,16 +205,19 @@ export function SidebarHistory({
                 Icon === FileClock ? (compact ? 16 : 19) : compact ? 13 : 15
               }
             />
-            {fraction !== null && (
-              <svg viewBox="0 0 32 32">
+            {showRing && (
+              <svg viewBox="0 0 32 32" data-indeterminate={model.indeterminate}>
                 <circle cx="16" cy="16" r="14" />
-                {fraction > 0 && (
+                {(model.indeterminate ||
+                  (fraction !== null && fraction > 0)) && (
                   <circle
                     cx="16"
                     cy="16"
                     r="14"
                     pathLength="100"
-                    strokeDasharray={fraction * 100 + " 100"}
+                    strokeDasharray={
+                      fraction === null ? "25 100" : fraction * 100 + " 100"
+                    }
                   />
                 )}
               </svg>

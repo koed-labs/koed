@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { kinReactionTiming } from "@koed-labs/kin-engine";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,11 @@ import type { FloatingKinSummary } from "@koed-labs/shared";
 import type { KinPresentation } from "../../ipc/floating-kin-protocol.js";
 import * as stage from "../v1/pixelkin/stage.js";
 import * as pixelkin from "../v1/pixelkin/Pixelkin.js";
-import { FloatingKin, type FloatingKinBridge } from "./FloatingKin.js";
+import {
+  FloatingKin,
+  StandaloneKin,
+  type FloatingKinBridge
+} from "./FloatingKin.js";
 
 const sessionId = "00000000-0000-4000-8000-000000000001";
 const asOf = "2026-11-18T12:00:00.000Z";
@@ -1229,6 +1234,46 @@ describe("Floating Kin", () => {
     expect(bridge.summarize).not.toHaveBeenCalled();
   });
 });
+
+it("lowers chips when a fast recall reaches its failure pose", async () => {
+  await act(async () =>
+    root.render(
+      <StandaloneKin
+        recall={{ key: "fast", kind: "thinking", outcome: "failure" }}
+      />
+    )
+  );
+  const avatar = mount.querySelector(".fk-kin-avatar")!;
+  expect(avatar.hasAttribute("data-overhead")).toBe(true);
+  await act(async () =>
+    vi.advanceTimersByTimeAsync(kinReactionTiming.outcomeMs)
+  );
+  expect(avatar.hasAttribute("data-overhead")).toBe(false);
+  expect(avatar.getAttribute("data-recall")).toBe("global");
+});
+
+it.each(["thinking", "puzzled", "reading", "concentrating"] as const)(
+  "reserves chip space only for overhead gestures (%s)",
+  async (kind) => {
+    const cue = { key: "task", kind, outcome: null };
+    const overhead = () =>
+      mount.querySelector(".fk-kin-avatar")!.hasAttribute("data-overhead");
+    await act(async () => root.render(<StandaloneKin recall={cue} />));
+    expect(overhead()).toBe(kind === "thinking" || kind === "puzzled");
+    await act(async () =>
+      root.render(
+        <StandaloneKin
+          recall={{
+            ...cue,
+            outcome: "success",
+            fromMs: kinReactionTiming.outcomeMs
+          }}
+        />
+      )
+    );
+    expect(overhead()).toBe(false);
+  }
+);
 
 it.each([true, false])(
   "wakes for recall, completes the result and returns to the Chief (Project: %s)",
