@@ -913,6 +913,11 @@ and invalidating an old leaf creates a new dispatch generation.
 
 ## Work Classes And Historical Backpressure
 
+When Historical Import locks a source to validate a page or state transition,
+it reads the source and cursor without estimating the embedding queue.
+The returned source status still includes the queue position and capacity
+estimate, including when Koed recognises a replay.
+
 Koed assigns work to four ordered classes: interactive Recall/Memory Questions,
 live Capture Projection, normal embedding/LCM work, and historical
 import/backfill. Lower numeric priority wins. FIFO is only the current
