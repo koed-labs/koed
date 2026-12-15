@@ -299,9 +299,14 @@ describe.skipIf(!databaseUrl)(
       return synthesize;
     }
 
-    it.skipIf(process.platform === "win32").each(["cli", "desktop"] as const)(
-      "captures Grok Build %s and recalls only the calling Project through MCP",
-      async (installation) => {
+    it.skipIf(process.platform === "win32").each([
+      ["cli", "cli"],
+      ["desktop", "desktop"],
+      ["cli", "desktop"],
+      ["desktop", "cli"]
+    ] as const)(
+      "captures Grok Build %s and recalls only the calling Project through %s",
+      async (source, destination) => {
         const repo = createMemorySourceRepository(pool, repositoryOptions);
         const actor = {
           userId: (
@@ -315,112 +320,211 @@ describe.skipIf(!databaseUrl)(
           tokenHash: createHashSecret(pepper)(apiToken),
           tokenPrefix: apiToken.slice(0, 12)
         });
-        const profile = join(scratchRoot, "grok-" + installation);
-        mkdirSync(profile);
-        const environment = {
-          KOED_HOME: home,
-          HOME: profile,
-          KOED_DEVICE_PROOF_DIR: process.env.KOED_DEVICE_PROOF_DIR,
-          PATH: process.env.PATH,
-          NODE_ENV: "test",
-          KOED_GROK: installation
-        };
-        await ensureDeviceIdentity(resolveKoedServerPaths(environment), {
-          environment
-        });
-        const hookPath = join(import.meta.dirname, "../dist/capture-hook.js");
-        const spec = {
-          installation,
-          profile,
-          mcp: {
-            command: process.execPath,
-            args: [join(import.meta.dirname, "../dist/cli.js")],
-            env: { KOED_HOME: home, KOED_GROK: installation }
-          },
-          hookCommand: hookPath
-        };
-        expect(
-          (await installGrokBuildRegistrations(home, [spec], async () => true))
-            .ok
-        ).toBe(true);
-        const registration = activeGrokBuildRegistration(home, installation)!;
-        expect(registration).toBeTruthy();
-        const inbox = grokBuildSignals(home, registration);
-        const hook = (event: unknown) =>
-          z.record(z.string(), z.unknown()).parse(
-            JSON.parse(
-              execFileSync(
-                process.execPath,
-                [
-                  hookPath,
-                  "--source=grok-build-" + installation,
-                  "--koed-home",
-                  home
-                ],
-                {
-                  input: JSON.stringify(event),
-                  encoding: "utf8",
-                  env: environment
-                }
-              )
-            )
+        async function connect(installation: "cli" | "desktop") {
+          const profile = mkdtempSync(
+            join(scratchRoot, "grok-" + installation + "-")
           );
-        const client = new LocalRecallMemoryApiClient(
-          { apiUrl: base, apiToken },
-          home,
-          environment
-        );
-        const cli = installation === "cli";
-        function start(folder: string, prompt: string) {
-          const sessionId = randomUUID(),
-            turnId = randomUUID();
-          const target = grokBuildTranscriptPath({
-            ...registration,
-            folder,
-            sessionId
-          })!;
-          mkdirSync(join(target, ".."), { recursive: true });
-          if (cli) {
-            const dir = join(profile, "agent-host", "sessions", sessionId);
-            mkdirSync(dir, { recursive: true });
-            writeFileSync(
-              join(dir, "meta.json"),
-              JSON.stringify({
-                schemaVersion: 1,
-                origin: "host-native",
-                sessionId,
-                workspacePaths: [folder]
-              })
-            );
-          }
-          const common = cli
-            ? {
-                session_id: sessionId,
-                sessionId,
-                promptId: turnId,
-                cwd: folder,
-                workspaceRoot: folder
-              }
-            : {
-                session_id: sessionId,
-                conversation_id: sessionId,
-                generation_id: turnId,
-                workspace_roots: [folder],
-                cursor_version: "3.34.23"
-              };
-          hook({
-            ...common,
-            hook_event_name: cli ? "UserPromptSubmit" : "beforeSubmitPrompt",
-            prompt
+          const environment = {
+            KOED_HOME: home,
+            HOME: profile,
+            KOED_DEVICE_PROOF_DIR: process.env.KOED_DEVICE_PROOF_DIR,
+            PATH: process.env.PATH,
+            NODE_ENV: "test",
+            KOED_GROK: installation
+          };
+          await ensureDeviceIdentity(resolveKoedServerPaths(environment), {
+            environment
           });
-          const active = inbox.active(sessionId);
-          if (!active) throw new Error("Missing Grok Build request");
+          const hookPath = join(import.meta.dirname, "../dist/capture-hook.js");
+          const spec = {
+            installation,
+            profile,
+            mcp: {
+              command: process.execPath,
+              args: [join(import.meta.dirname, "../dist/cli.js")],
+              env: { KOED_HOME: home, KOED_GROK: installation }
+            },
+            hookCommand: hookPath
+          };
+          expect(
+            (
+              await installGrokBuildRegistrations(
+                home,
+                [spec],
+                async () => true
+              )
+            ).ok
+          ).toBe(true);
+          const registration = activeGrokBuildRegistration(home, installation)!;
+          expect(registration).toBeTruthy();
+          const inbox = grokBuildSignals(home, registration);
+          const hook = (event: unknown) =>
+            z.record(z.string(), z.unknown()).parse(
+              JSON.parse(
+                execFileSync(
+                  process.execPath,
+                  [
+                    hookPath,
+                    "--source=grok-build-" + installation,
+                    "--koed-home",
+                    home
+                  ],
+                  {
+                    input: JSON.stringify(event),
+                    encoding: "utf8",
+                    env: environment
+                  }
+                )
+              )
+            );
+          const client = new LocalRecallMemoryApiClient(
+            { apiUrl: base, apiToken },
+            home,
+            environment
+          );
+          const cli = installation === "cli";
+          function start(folder: string, prompt: string) {
+            const sessionId = randomUUID(),
+              turnId = randomUUID();
+            const target = grokBuildTranscriptPath({
+              ...registration,
+              folder,
+              sessionId
+            })!;
+            mkdirSync(join(target, ".."), { recursive: true });
+            if (cli) {
+              const dir = join(profile, "agent-host", "sessions", sessionId);
+              mkdirSync(dir, { recursive: true });
+              writeFileSync(
+                join(dir, "meta.json"),
+                JSON.stringify({
+                  schemaVersion: 1,
+                  origin: "host-native",
+                  sessionId,
+                  workspacePaths: [folder]
+                })
+              );
+            }
+            const common = cli
+              ? {
+                  session_id: sessionId,
+                  sessionId,
+                  promptId: turnId,
+                  cwd: folder,
+                  workspaceRoot: folder
+                }
+              : {
+                  session_id: sessionId,
+                  conversation_id: sessionId,
+                  generation_id: turnId,
+                  workspace_roots: [folder],
+                  cursor_version: "3.34.23"
+                };
+            hook({
+              ...common,
+              hook_event_name: cli ? "UserPromptSubmit" : "beforeSubmitPrompt",
+              prompt
+            });
+            const active = inbox.active(sessionId);
+            if (!active) throw new Error("Missing Grok Build request");
+            return {
+              common,
+              target,
+              externalSessionId: grokBuildExternalSessionId(active)
+            };
+          }
           return {
-            common,
-            target,
-            externalSessionId: grokBuildExternalSessionId(active)
+            profile,
+            spec,
+            start,
+            hook,
+            cli,
+            client,
+            inbox,
+            environment
           };
         }
+        const captured = await connect(source);
+        const expectedSources: string[][] = [];
+        const folders = [
+          join(captured.profile, "project-a"),
+          join(captured.profile, "project-b")
+        ];
+        for (const [index, folder] of folders.entries()) {
+          mkdirSync(folder);
+          const fact =
+            "The decision is " + (index === 0 ? "ORCHID_42" : "LILAC_21");
+          const { common, target, externalSessionId } = captured.start(
+            folder,
+            fact
+          );
+          writeFileSync(target, exampleTurn(!captured.cli, fact, "Recorded."));
+          captured.hook({
+            ...common,
+            transcript_path: target,
+            ...(captured.cli
+              ? {
+                  transcriptPath: target,
+                  hook_event_name: "Stop",
+                  reason: "end_turn",
+                  lastAssistantMessage: "Recorded."
+                }
+              : { hook_event_name: "stop", status: "completed" })
+          });
+          expect(captured.inbox.completed()).toHaveLength(1);
+          await drainGrokBuildInbox(
+            captured.client,
+            captured.inbox,
+            () => false,
+            () => {
+              throw new Error("Grok Build upload failed");
+            }
+          );
+          expect(captured.inbox.completed()).toHaveLength(0);
+          const artifact =
+            await repo.getConversationSourceArtifactByProviderIdentity(actor, {
+              sourceKind: "grok-build-" + source,
+              externalSessionId
+            });
+          if (!artifact) throw new Error("Missing journal");
+          const events = await repo.listLcmGraphEvents(actor, {
+            sessionId: artifact.sessionId,
+            threadId: externalSessionId,
+            includeContent: true
+          });
+          expect(events).toHaveLength(2);
+          const sources = await pool.query<{ id: string }>(
+            "select id from memory_events where owner_user_id=$1 and session_id=$2",
+            [actor.userId, artifact.sessionId]
+          );
+          expect(sources.rows).toHaveLength(2);
+          expectedSources.push(sources.rows.map((row) => row.id));
+
+          const { context } = await repo.getPersonalSourceContext(
+            actor,
+            artifact.sessionId
+          );
+          if (context.folder.original.state !== "known")
+            throw new Error("Missing original Folder");
+          const project = await repo.createNamedPersonalProject(actor, {
+            name: "Grok Project " + index
+          });
+          await repo.addPersonalProjectFolderRule(actor, project.projectId, {
+            expectedVersion: project.version,
+            folder: context.folder.original.value.reference
+          });
+        }
+
+        // In the cross-installation cases, Recall must work after the original
+        // grant is gone. Only the new installation may read its own live input.
+        if (source !== destination) {
+          expect(removeGrokBuildRegistrations(home, [captured.spec]).ok).toBe(
+            true
+          );
+          expect(activeGrokBuildRegistration(home, source)).toBeNull();
+        }
+        const { client, environment, start, hook, cli, spec } =
+          source === destination ? captured : await connect(destination);
         const observed: Hit[][] = [];
         const executor = new MemoryToolExecutor(
           client,
@@ -463,72 +567,6 @@ describe.skipIf(!databaseUrl)(
         );
         connections.push({ client: mcp, server });
         await mcp.connect(clientTransport);
-        const expectedSources: string[][] = [];
-        const folders = [
-          join(profile, "project-a"),
-          join(profile, "project-b")
-        ];
-        for (const [index, folder] of folders.entries()) {
-          mkdirSync(folder);
-          const fact =
-            "The decision is " + (index === 0 ? "ORCHID_42" : "LILAC_21");
-          const { common, target, externalSessionId } = start(folder, fact);
-          writeFileSync(target, exampleTurn(!cli, fact, "Recorded."));
-          hook({
-            ...common,
-            transcript_path: target,
-            ...(cli
-              ? {
-                  transcriptPath: target,
-                  hook_event_name: "Stop",
-                  reason: "end_turn",
-                  lastAssistantMessage: "Recorded."
-                }
-              : { hook_event_name: "stop", status: "completed" })
-          });
-          expect(inbox.completed()).toHaveLength(1);
-          await drainGrokBuildInbox(
-            client,
-            inbox,
-            () => false,
-            () => {
-              throw new Error("Grok Build upload failed");
-            }
-          );
-          expect(inbox.completed()).toHaveLength(0);
-          const artifact =
-            await repo.getConversationSourceArtifactByProviderIdentity(actor, {
-              sourceKind: "grok-build-" + installation,
-              externalSessionId
-            });
-          if (!artifact) throw new Error("Missing journal");
-          const events = await repo.listLcmGraphEvents(actor, {
-            sessionId: artifact.sessionId,
-            threadId: externalSessionId,
-            includeContent: true
-          });
-          expect(events).toHaveLength(2);
-          const sources = await pool.query<{ id: string }>(
-            "select id from memory_events where owner_user_id=$1 and session_id=$2",
-            [actor.userId, artifact.sessionId]
-          );
-          expect(sources.rows).toHaveLength(2);
-          expectedSources.push(sources.rows.map((row) => row.id));
-
-          const { context } = await repo.getPersonalSourceContext(
-            actor,
-            artifact.sessionId
-          );
-          if (context.folder.original.state !== "known")
-            throw new Error("Missing original Folder");
-          const project = await repo.createNamedPersonalProject(actor, {
-            name: "Grok Project " + index
-          });
-          await repo.addPersonalProjectFolderRule(actor, project.projectId, {
-            expectedVersion: project.version,
-            folder: context.folder.original.value.reference
-          });
-        }
         for (const [index, folder] of folders.entries()) {
           const { common } = start(folder, "What was the decision?");
           const tool_use_id = randomUUID();
@@ -594,7 +632,7 @@ describe.skipIf(!databaseUrl)(
           ).toBe(true);
         }
         expect(removeGrokBuildRegistrations(home, [spec]).ok).toBe(true);
-        expect(activeGrokBuildRegistration(home, installation)).toBeNull();
+        expect(activeGrokBuildRegistration(home, destination)).toBeNull();
       },
       120000
     );

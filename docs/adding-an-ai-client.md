@@ -330,7 +330,9 @@ pnpm --filter @koed-labs/mcp-server test tests/project-recall-e2e.test.ts
 The Grok Build cases run the built Capture Hook in a separate process.
 They use synthetic native events and a loopback API. Each installation
 captures a different fact in two Projects. A new Conversation in each
-Project must retrieve its own fact. The test checks the source IDs and
+Project must retrieve its own fact. Two cases disconnect the original
+installation and ask the other one to recall that fact. The test checks
+the source IDs and
 rejects a second use of the same tool call. Embeddings and Synthesis use
 deterministic test data. Repeat the test with the installed client before
 claiming support.
