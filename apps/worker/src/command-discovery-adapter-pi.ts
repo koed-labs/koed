@@ -222,7 +222,8 @@ const discoverFromRpc = (
           );
 
           child.once("error", (error) => fail(error));
-          child.once("exit", (code) => {
+          // The launcher can exit before its final JSONL response reaches stdout.
+          child.once("close", (code) => {
             if (!fatalError && pending.size > 0)
               fail(new Error(`Pi command discovery exited with code ${code}`));
           });

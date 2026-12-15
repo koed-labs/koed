@@ -66,6 +66,40 @@ printf '{"id":"%s","type":"response","success":true,"data":{"commands":[{"name":
     }
   );
 
+  it.skipIf(process.platform === "win32")(
+    "reads the final RPC response even when the launcher exits before stdout drains",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-drain-"));
+      const executable = join(root, "pi");
+      try {
+        // Keep the pipe open after launcher exit to force exit before the response.
+        writeFileSync(
+          executable,
+          `#!/bin/sh
+IFS= read -r request
+id=$(printf '%s' "$request" | cut -d '"' -f 4)
+(
+  while kill -0 "$$" 2>/dev/null; do sleep 0.01; done
+  printf '{"id":"%s","type":"response","success":true,"data":{"commands":[{"name":"last"}]}}\\n' "$id"
+) &
+`,
+          { mode: 0o700 }
+        );
+        const adapter = createPiCommandDiscoveryAdapter({
+          KOED_AI_CLIENT_INSTANCE_REGISTRY: join(root, "instances.json"),
+          KOED_PI_EXECUTABLE: executable,
+          PATH: "/usr/bin:/bin"
+        });
+        const commands = await adapter.discoverCommands({
+          aiClientInstanceId: "pi.default"
+        });
+        expect(commands.map((command) => command.name)).toEqual(["last"]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("returns empty results when Pi executable is unavailable", async () => {
     const env = {
       ...process.env,
