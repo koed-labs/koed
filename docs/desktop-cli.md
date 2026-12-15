@@ -35,6 +35,15 @@ cannot convert a running Desktop-linked supervisor: use **Settings → Services 
 Enable daemon mode** for that. If CLI `stop` or `restart` overlaps that switch,
 it reports the conflict instead of interrupting the handoff. An independently
 installed npm CLI keeps its own instance and cannot manage Desktop's.
+
+On macOS, `koed restart` preserves a running Desktop daemon. The installed CLI
+waits for the replacement daemon to report readiness over private IPC and
+verifies its process and daemon record before disconnecting. Restart does not
+record a User Stop. If you stop services in Desktop and later start them from
+the installed CLI, reopening Desktop checks the running instance and reconnects
+only if it belongs to this installation. A saved Stop still prevents automatic
+startup when no instance is running.
+
 Packaged `stop` and `restart` require a matching owner pin and
 supervisor process identity; missing or foreign proof fails closed without
 signaling the runtime or clearing its state. Set `KOED_HOME` to use a different

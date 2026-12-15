@@ -16,7 +16,7 @@ import { createDesktopCliInstallManager } from "./manager.js";
 import { registerCliInstallIpc } from "./ipc.js";
 import { readCliInstallSettings, writeCliInstallSettings } from "./settings.js";
 import { InstallSetupStore } from "../renderer/views/preferences/install-setup-store.js";
-import type { CliInstallApi } from "./protocol.js";
+import { createCliInstallPreloadApi } from "./preload.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -74,34 +74,12 @@ function fixture() {
     const mainFrame = { url: "https://koed.test/index.html" };
     const event = { sender: { mainFrame }, senderFrame: mainFrame };
     const invoke = (value: unknown) => handler(event as never, value);
-    const api: CliInstallApi = {
-      getStatus: () =>
-        invoke({ operation: "status" }) as ReturnType<
-          CliInstallApi["getStatus"]
-        >,
-      installPrivacy: (consent, offlineSource) =>
-        invoke({ operation: "install", consent, offlineSource }) as ReturnType<
-          CliInstallApi["installPrivacy"]
-        >,
-      cancel: () => invoke({ operation: "cancel" }) as Promise<void>,
-      selectOffline: () =>
-        invoke({ operation: "select-offline" }) as ReturnType<
-          CliInstallApi["selectOffline"]
-        >,
-      launcher: (operation, options) =>
-        invoke({
-          operation: `launcher-${operation}`,
-          ...options
-        }) as ReturnType<CliInstallApi["launcher"]>,
-      updatePath: (operationKind, consent) =>
-        invoke({
-          operation: "path-update",
-          operationKind,
-          consent
-        }) as Promise<void>,
-      subscribe: () => () => {}
-    };
-    return { store: new InstallSetupStore(api), invoke, confirm };
+    const api = createCliInstallPreloadApi({
+      invoke: (_channel, value) => invoke(value),
+      on: vi.fn(),
+      removeListener: vi.fn()
+    });
+    return { store: new InstallSetupStore(api), api, invoke, confirm };
   };
   return {
     root,
@@ -259,7 +237,17 @@ describe("Preferences launcher through IPC", () => {
 
   it("rejects separate renderer PATH additions and renderer-supplied destinations", async () => {
     const f = fixture();
-    const { invoke, confirm } = f.bridge(f.manager(join(f.root, "app")));
+    const { api, invoke, confirm } = f.bridge(f.manager(join(f.root, "app")));
+    await expect(api.launcher("install")).rejects.toThrow(/explicit consent/i);
+    await expect(
+      api.launcher("install", {
+        consent: true,
+        destination: f.destination
+      } as never)
+    ).rejects.toThrow(/destination/i);
+    await expect(api.updatePath("add" as never, true)).rejects.toThrow(
+      /install/i
+    );
     await expect(
       invoke({ operation: "path-update", operationKind: "add", consent: true })
     ).rejects.toThrow(/install/i);

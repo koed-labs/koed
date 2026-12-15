@@ -37,6 +37,11 @@ supervisor. Expect a brief interruption while Desktop reconnects. The daemon
 owns the same Koed home, and services stay running when you quit Desktop normally.
 Daemon mode is not the macOS Background Agent and does not start Koed at login.
 
+For paired devices, Desktop reopens the same-network Personal Device Sync
+relay after switching to daemon mode, restoring services after a canceled
+update, or starting the replacement version. The relay runs in Desktop, not
+the daemon, so keep Desktop open for same-network sync.
+
 **Restart to update** temporarily pauses a running daemon only if Koed can
 verify that this Desktop installation manages that daemon for the same Koed
 home. After replacement, Desktop restores a healthy detached daemon without

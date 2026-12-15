@@ -1,3 +1,4 @@
+import { UpdateLifecycle } from "./update-lifecycle.js";
 import { confirmPendingHistory } from "@koed-labs/shared/ai-client-connections";
 import type { DesktopHistoryBridge } from "../ipc/history-channel.js";
 import { createRuntimeSettingsController } from "./runtime-settings-controller.js";
@@ -1673,22 +1674,9 @@ export const createKoedServerManager = ({
   const persistentUpdateGate = updateInstallation
     ? (updateGate ?? getMacDesktopRuntimeUpdateGate())
     : undefined;
-  let updateReservation:
-    | {
-        id: string;
-        resume: DesktopUpdateResume;
-        released: boolean;
-        linkedExit?: "pending" | "exited";
-      }
-    | undefined;
-  let releasePending = false;
-  let restoringSource = false;
-  let updateRecovery:
-    | { controller: AbortController; linked: boolean }
-    | undefined;
-  let updateFence: "open" | "preparing" | "prepared" | "restoring" = "open";
+  const update = new UpdateLifecycle();
   const assertNotUpdating = () => {
-    if (updateFence !== "open") throw new UpdatePreparationError("installing");
+    if (!update.open) throw new UpdatePreparationError("installing");
   };
   const cachedPid = cachedProcessIdentity({
     resolve: resolveProcessIdentity,
@@ -5943,7 +5931,7 @@ export const createKoedServerManager = ({
   };
 
   const resume = async () => {
-    if (updateFence !== "open")
+    if (!update.open)
       return {
         ok: false,
         message: new UpdatePreparationError("installing").publicMessage
@@ -5953,7 +5941,9 @@ export const createKoedServerManager = ({
         ? persistentUpdateGate.replacement(lifecyclePaths, updateInstallation)
         : undefined;
     if (replacement) return resumeAfterReplacement(replacement);
-    if (runIntent().stopped) return stoppedStartResult();
+    const adoptOnly = runIntent().stopped;
+    if (adoptOnly && observeForUpdate().state !== "running")
+      return stoppedStartResult();
     const verificationPath = resolve(
       resolveKoedHome(environment),
       "run",
@@ -5970,7 +5960,22 @@ export const createKoedServerManager = ({
     const explicitStopAtStart = explicitStopGeneration;
     const generation = captureStartGeneration();
     try {
-      const result = await requestDaemonStart(generation, explicitStopAtStart);
+      // A later CLI start supersedes Stop only for this live, verified instance.
+      // Never fall through to spawning if it exits during inspection.
+      const result = adoptOnly
+        ? await withLifecycleOperation(async () => {
+            const live = await inspectLiveInstance();
+            if (
+              !live ||
+              "ok" in live ||
+              live.state !== "running" ||
+              generation !== stopGeneration ||
+              observeForUpdate().epoch !== live.epoch
+            )
+              return stoppedStartResult();
+            return adoptLiveInstance(live, generation);
+          })
+        : await requestDaemonStart(generation, explicitStopAtStart);
       if (generation !== stopGeneration) {
         return isSupervisorStartupFailureResult(result) &&
           explicitStopAtStart === explicitStopGeneration
@@ -6484,15 +6489,11 @@ export const createKoedServerManager = ({
 
   let pendingStops = 0;
   const stop = async () => {
-    if (
-      restoringSource ||
-      updateRecovery?.linked ||
-      (updateReservation?.linkedExit &&
-        (updateFence === "preparing" || releasePending))
-    ) {
+    const action = update.stopAction;
+    if (action !== "ordinary") {
       // Join the update's linked stop, or cancel an in-flight source restore.
       saveRunIntent({ ...runIntent(), stopped: true });
-      if (!restoringSource) return { ok: true, state: "stopping" };
+      if (action === "join") return { ok: true, state: "stopping" };
       stopGeneration++;
       explicitStopGeneration++;
       return withLifecycleOperation(async () => {
@@ -6515,10 +6516,7 @@ export const createKoedServerManager = ({
   // Packaged Desktop only owns the supervisor it spawned. An instance it
   // adopted (for example one started by the installed CLI) outlives Desktop.
   const shutdown = async () => {
-    if (updateRecovery || (releasePending && updateReservation?.linkedExit)) {
-      updateRecovery?.controller.abort();
-      // Let the next Desktop verify release. Don't respawn during quit.
-      releasePending = false;
+    if (update.quitDuringRecovery()) {
       lifecycle.stop();
       return { ok: true, state: "stopping" };
     }
@@ -7303,7 +7301,7 @@ export const createKoedServerManager = ({
     before: RuntimeLifecycleObservation
   ) => {
     if (
-      !updateReservation ||
+      !update.reservation ||
       !persistentUpdateGate ||
       !updateInstallation ||
       !before.pid ||
@@ -7311,7 +7309,7 @@ export const createKoedServerManager = ({
       observeForUpdate().epoch !== before.epoch
     )
       throw new UpdatePreparationError("unknown");
-    const { id } = updateReservation;
+    const { id } = update.reservation;
     persistentUpdateGate.requestStop(
       lifecyclePaths,
       updateInstallation,
@@ -7338,7 +7336,7 @@ export const createKoedServerManager = ({
     child: ChildProcess,
     epoch: string
   ) => {
-    const pending = updateReservation;
+    const pending = update.reservation;
     if (!pending || !persistentUpdateGate || !updateInstallation)
       throw new UpdatePreparationError("unknown");
     persistentUpdateGate.requestStop(
@@ -7347,12 +7345,11 @@ export const createKoedServerManager = ({
       pending.id,
       epoch
     );
-    pending.linkedExit = "pending";
+    const shouldRetryRelease = update.trackLinkedExit(pending);
     // The install deadline doesn't cancel the IPC request. Track this child
     // until it actually exits, even after the bounded wait has rejected.
     child.once("exit", () => {
-      pending.linkedExit = "exited";
-      if (releasePending && updateReservation === pending)
+      if (shouldRetryRelease())
         void releaseUpdatePreparation().catch((error) => {
           console.warn(
             "Could not restore local services after update shutdown.",
@@ -7364,8 +7361,8 @@ export const createKoedServerManager = ({
   };
 
   const releaseUpdatePreparation = async () => {
-    if (updateFence === "restoring") return;
-    const previous = updateReservation;
+    if (!update.canRelease) return;
+    const previous = update.reservation;
     if (previous && persistentUpdateGate && updateInstallation) {
       try {
         const stopped = persistentUpdateGate.finish(
@@ -7388,11 +7385,9 @@ export const createKoedServerManager = ({
         );
         previous.released ||= stopped;
       } catch (error) {
-        releasePending = true;
+        update.deferRelease(previous);
         throw new UpdatePreparationError("stop", { cause: error });
       }
-      updateReservation = undefined;
-      releasePending = false;
     }
     const mode = previous?.resume;
     if (
@@ -7401,11 +7396,11 @@ export const createKoedServerManager = ({
       mode === "stopped" ||
       runIntent().stopped
     ) {
-      updateFence = "open";
+      update.finish();
+      if (mode && mode !== "stopped") await restoreLanRelay();
       return;
     }
-    updateFence = "restoring";
-    restoringSource = true;
+    update.restore(true);
     try {
       await withLifecycleOperation(async () => {
         if (runIntent().stopped) return;
@@ -7422,9 +7417,9 @@ export const createKoedServerManager = ({
     } catch (cause) {
       throw new UpdatePreparationError("restore", { cause });
     } finally {
-      restoringSource = false;
-      updateFence = "open";
+      update.finish();
     }
+    await restoreLanRelay();
   };
 
   const persistSourceRestoreIntent = (mode: DesktopUpdateResume) => {
@@ -7477,29 +7472,28 @@ export const createKoedServerManager = ({
   const resumeAfterReplacement = async (
     replacement: DesktopUpdateReservation
   ) => {
-    updateFence = "restoring";
+    update.restore(false);
     const recovery =
       !replacement.handoff &&
       (replacement.source !== updateInstallation?.productVersion ||
         (replacement.resume === "desktop" && replacement.stopEpoch))
-        ? new AbortController()
+        ? update.recover(replacement.resume === "desktop")
         : undefined;
-    updateRecovery = recovery
-      ? { controller: recovery, linked: replacement.resume === "desktop" }
-      : undefined;
+    let ready: unknown;
     try {
-      return await withLifecycleOperation(
-        () => restoreReservedRuntime(replacement, recovery?.signal),
+      ready = await withLifecycleOperation(
+        () => restoreReservedRuntime(replacement, recovery),
         true
       );
     } catch (error) {
-      if (recovery?.signal.aborted) return { ok: false, state: "stopping" };
+      if (recovery?.aborted) return { ok: false, state: "stopping" };
       throw error;
     } finally {
-      updateRecovery = undefined;
-      restoringSource = false;
-      updateFence = "open";
+      update.finish();
     }
+    if (resultOk(ready) && replacement.resume !== "stopped")
+      await restoreLanRelay();
+    return ready;
   };
 
   const authorizeReservedRuntime = async (
@@ -7563,7 +7557,7 @@ export const createKoedServerManager = ({
       if (!replacementId && replacement.stopEpoch)
         await waitForLinkedRelease(replacement.stopEpoch, linkedStopSignal);
       linkedStopSignal.throwIfAborted();
-      updateRecovery = undefined;
+      update.restore(false);
     }
     const restored = runIntent().stopped ? "stopped" : replacement.resume;
     const before = observeForUpdate();
@@ -7579,7 +7573,7 @@ export const createKoedServerManager = ({
           persistSourceRestoreIntent(replacement.resume);
         }
       );
-      restoringSource = true;
+      update.restore(true);
     }
     let ready: unknown = { ok: true, state: "stopped" };
     if (restored === "stopped") {
@@ -7676,7 +7670,7 @@ export const createKoedServerManager = ({
     targetVersion: string,
     signingTeam: string
   ) => {
-    if (releasePending) await releaseUpdatePreparation();
+    if (update.releasePending) await releaseUpdatePreparation();
     assertNotUpdating();
     if (
       platform !== "darwin" ||
@@ -7685,7 +7679,7 @@ export const createKoedServerManager = ({
     )
       throw new UpdatePreparationError("unknown");
     if (runtimeMaintenanceBusy()) throw new UpdatePreparationError("busy");
-    updateFence = "preparing";
+    update.prepare();
     try {
       const before = observeForUpdate();
       const child = desktopSupervisorProcess;
@@ -7699,7 +7693,8 @@ export const createKoedServerManager = ({
         mode,
         signingTeam
       );
-      updateReservation = { id: reservation.id, resume: mode, released: false };
+      const pending = { id: reservation.id, resume: mode, released: false };
+      update.prepare(pending);
       // Also refuse another Koed home using this install, before asking ours to stop.
       accelerationSession?.child.kill("SIGTERM");
       accelerationSession = null;
@@ -7714,9 +7709,9 @@ export const createKoedServerManager = ({
       if (mode === "daemon") await stopDesktopDaemonForUpdate(before);
       else if (child) await stopLinkedRuntimeForUpdate(child, before.epoch);
       requireReleasedRuntime(lifecyclePaths);
-      if (updateReservation) updateReservation.released = true;
+      pending.released = true;
       await verifyStoppedForUpdate();
-      updateFence = "prepared";
+      update.markPrepared(pending);
     } catch (error) {
       // The coordinator releases or retains the reservation according to the
       // native outcome; preparation itself has not yet handed anything off.
@@ -7769,6 +7764,16 @@ export const createKoedServerManager = ({
     )
       throw new UpdatePreparationError("unknown");
     return live;
+  };
+
+  // Personal Sync commands cannot run until the update fence has reopened.
+  const restoreLanRelay = async () => {
+    if (
+      retainedPersonalApiOrigin &&
+      !runIntent().stopped &&
+      observeForUpdate().state === "running"
+    )
+      await personalSyncStatusWithLanRelay().catch(() => undefined);
   };
 
   const enableDaemon = () => {
@@ -7853,6 +7858,7 @@ export const createKoedServerManager = ({
     )
       throw new Error("Koed daemon changed before Desktop reconnected.");
     saveRunIntent({ mode: "daemon", stopped: false });
+    await restoreLanRelay();
     onPersonalMemoryStartupReady?.();
     return { ok: true as const, mode: "daemon" as const, pid: child.pid };
   };
@@ -7922,12 +7928,10 @@ export const createKoedServerManager = ({
     enableDaemon,
     prepareForUpdate,
     verifyUpdatePreparation: async () => {
-      if (updateFence !== "prepared")
-        throw new UpdatePreparationError("unknown");
+      if (!update.prepared) throw new UpdatePreparationError("unknown");
       try {
         await verifyStoppedForUpdate();
-        if (updateFence !== "prepared")
-          throw new UpdatePreparationError("unknown");
+        if (!update.prepared) throw new UpdatePreparationError("unknown");
       } catch (error) {
         throw error instanceof UpdatePreparationError
           ? error
@@ -7936,8 +7940,8 @@ export const createKoedServerManager = ({
     },
     armUpdatePreparation: () => {
       if (
-        updateFence !== "prepared" ||
-        !updateReservation?.released ||
+        !update.prepared ||
+        !update.reservation?.released ||
         !persistentUpdateGate ||
         !updateInstallation
       )
@@ -7945,13 +7949,13 @@ export const createKoedServerManager = ({
       persistentUpdateGate.arm(
         lifecyclePaths,
         updateInstallation,
-        updateReservation.id
+        update.reservation.id
       );
     },
     confirmUpdateHandoff: (nativeStage) => {
       if (
-        updateFence !== "prepared" ||
-        !updateReservation ||
+        !update.prepared ||
+        !update.reservation ||
         !persistentUpdateGate ||
         !updateInstallation
       )
@@ -7959,7 +7963,7 @@ export const createKoedServerManager = ({
       persistentUpdateGate.confirmHandoff(
         lifecyclePaths,
         updateInstallation,
-        updateReservation.id,
+        update.reservation.id,
         nativeStage
       );
     },

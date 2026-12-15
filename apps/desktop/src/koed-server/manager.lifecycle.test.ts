@@ -15,14 +15,21 @@ const observed = vi.hoisted(() => ({
 }));
 vi.mock("@koed-labs/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@koed-labs/server")>()),
+  runPersonalSyncCommand: async () => ({ ok: true, groups: [{ members: [] }] }),
   observeRuntimeLifecycle: () => observed.current
+}));
+
+vi.mock("@koed-labs/shared", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@koed-labs/shared")>()),
+  readDesktopLocalCredentialAuthorization: () => ({ authorization: "test" })
 }));
 
 import { createDesktopRuntimeUpdateGate } from "../../../../packages/koed-server/src/desktop-runtime-update.js";
 import {
   DESKTOP_COLLABORATION_BROKER_PROTOCOL_VERSION,
   type DesktopCollaborationBrokerParentMessage,
-  resolveKoedServerPaths
+  resolveKoedServerPaths,
+  saveDesktopRunIntent
 } from "@koed-labs/server";
 import {
   COLLABORATION_CONTRACT_VERSION,
@@ -150,6 +157,10 @@ const harness = (
       resolve(home, "install-reservations"),
       () => "11111111-1111-1111-1111-111111111111"
     );
+  const startPairingServer = vi.fn(async () => ({
+    relayUrl: "http://127.0.0.1:7123/pds",
+    close: async () => {}
+  }));
   const brokerExited = vi.fn();
   const spawn = vi.fn(
     (
@@ -262,6 +273,7 @@ const harness = (
     callback(null, JSON.stringify({ ok: true, state: "stopped" }), "")
   );
   const manager = createKoedServerManager({
+    startPairingServer: startPairingServer as never,
     repoRoot: "/repo",
     cliPath: "/repo/cli.js",
     environment: { KOED_HOME: home },
@@ -295,6 +307,7 @@ const harness = (
     spawn,
     spawned,
     brokerExited,
+    startPairingServer,
     loadCollaboration: () =>
       manager.handlers.collaboration!(
         {
@@ -319,7 +332,7 @@ const harness = (
 describe("Desktop manager shared lifecycle", () => {
   it("converts a linked runtime to one verified detached supervisor and leaves it running on quit", async () => {
     const home = verifiedHome();
-    const { manager, spawn, spawned } = harness(
+    const { manager, spawn, spawned, startPairingServer } = harness(
       home,
       () =>
         lifecycleReply(observed.current, observed.current.state === "running"),
@@ -348,6 +361,7 @@ describe("Desktop manager shared lifecycle", () => {
     expect(
       spawn.mock.calls.filter(([, , options]) => options.detached)
     ).toHaveLength(1);
+    expect(startPairingServer).toHaveBeenCalledOnce();
     expect(observed.current.pid).not.toBe(started.startedPid);
     await expect(manager.shutdown()).resolves.toMatchObject({
       state: "detached"
@@ -371,6 +385,67 @@ describe("Desktop manager shared lifecycle", () => {
     expect(spawn.mock.calls.every(([, , options]) => !options.detached)).toBe(
       true
     );
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it("adopts a verified later CLI start despite a saved Stop, without spawning", async () => {
+    const home = verifiedHome();
+    saveDesktopRunIntent(
+      resolveKoedServerPaths({ KOED_HOME: home }),
+      resourcesPath,
+      { mode: "desktop", stopped: true }
+    );
+    const { manager, execFile, starts, spawn } = harness(home, () =>
+      lifecycleReply(observed.current, true)
+    );
+    await expect(manager.resume()).resolves.toMatchObject({ state: "stopped" });
+    expect(spawn).not.toHaveBeenCalled();
+    observed.current = live(77);
+    const healthy = { state: "healthy" };
+    execFile.mockImplementation((_cmd, _args, _opts, callback) =>
+      callback(
+        null,
+        JSON.stringify({
+          ok: true,
+          ...healthy,
+          koedHome: home,
+          generatedAt: new Date().toISOString(),
+          runtimeMode: "local-personal",
+          dependencyMode: "bundled-local",
+          api: { ...healthy, url: "http://127.0.0.1:29321" },
+          apiToken: { ...healthy, configured: true },
+          database: healthy,
+          redis: healthy,
+          workerQueues: healthy,
+          embeddingService: healthy,
+          privacyService: healthy,
+          localAiRuntime: healthy
+        }),
+        ""
+      )
+    );
+    await expect(manager.resume()).resolves.toMatchObject({
+      ok: true,
+      state: "healthy"
+    });
+    expect(starts).toHaveLength(0);
+    expect(execFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not launch a replacement if a later CLI start exits during adoption after Stop", async () => {
+    const home = verifiedHome();
+    saveDesktopRunIntent(
+      resolveKoedServerPaths({ KOED_HOME: home }),
+      resourcesPath,
+      { mode: "desktop", stopped: true }
+    );
+    observed.current = live(77);
+    const { manager, starts, execFile } = harness(home, () => {
+      observed.current = stopped;
+      return { ...stopped, owned: false };
+    });
+    await expect(manager.resume()).resolves.toMatchObject({ state: "stopped" });
+    expect(starts).toHaveLength(0);
     expect(execFile).not.toHaveBeenCalled();
   });
 
@@ -582,7 +657,7 @@ describe("Desktop manager shared lifecycle", () => {
 
   it("requires the privately owned supervisor to acknowledge its live pin, exit cleanly, and release lifecycle state", async () => {
     const checkExecutable = vi.fn(async (_supervisorPid?: number) => {});
-    const { manager, spawned, execFile } = harness(
+    const { manager, spawned, execFile, startPairingServer } = harness(
       verifiedHome(),
       () => lifecycleReply(observed.current, true),
       {
@@ -592,6 +667,10 @@ describe("Desktop manager shared lifecycle", () => {
         runtimeReady: (pid) => {
           observed.current = live(pid);
         },
+        statusReply: async () => ({
+          ok: true,
+          api: { state: "healthy", url: "http://127.0.0.1:29321" }
+        }),
         verifyExclusiveUpdateExecutable: checkExecutable
       }
     );
@@ -612,6 +691,7 @@ describe("Desktop manager shared lifecycle", () => {
     expect(spawned).toHaveLength(2);
     expect(execFile).not.toHaveBeenCalled();
     await manager.releaseUpdatePreparation();
+    expect(startPairingServer).toHaveBeenCalledOnce();
     expect(observed.current).toMatchObject({ state: "running", pid: 4003 });
   });
 
@@ -780,6 +860,10 @@ describe("Desktop manager shared lifecycle", () => {
         {
           updateGate,
           productVersion: targetVersion,
+          statusReply: async () => ({
+            ok: true,
+            api: { state: "healthy", url: "http://127.0.0.1:29321" }
+          }),
           daemonReady: (pid) => {
             observed.current = { ...live(pid), desktopDaemon: true };
           },
@@ -797,6 +881,9 @@ describe("Desktop manager shared lifecycle", () => {
           productVersion: targetVersion
         })
       ).toBeUndefined();
+      expect(target.startPairingServer).toHaveBeenCalledTimes(
+        mode === "stopped" ? 0 : 1
+      );
       if (mode === "stopped") {
         expect(target.spawn).not.toHaveBeenCalled();
         await expect(target.manager.resume()).resolves.toMatchObject({

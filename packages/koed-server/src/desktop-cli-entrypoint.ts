@@ -4,7 +4,14 @@ import {
 } from "./desktop-cli-authority.js";
 import { verifyDesktopRuntimeBundle } from "./desktop-runtime-capability.js";
 import { resolveKoedHome, resolveKoedServerPaths } from "./paths.js";
-import { withDesktopDaemonActivationLock } from "./desktop-daemon.js";
+import { spawn } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import {
+  saveDesktopRunIntent,
+  withDesktopDaemonActivationLock
+} from "./desktop-daemon.js";
+import { observeRuntimeLifecycle } from "./runtime-lifecycle.js";
+import { connectSupervisor } from "./desktop-supervisor-client.js";
 import { getMacDesktopRuntimeUpdateGate } from "./desktop-runtime-update.js";
 import type { KoedServerCliDependencies } from "./cli-contract.js";
 
@@ -87,6 +94,53 @@ export async function runInstalledDesktopCli(
         getMacDesktopRuntimeUpdateGate().assertAvailable(
           dependencies.desktopRuntimeCapability!
         );
+        const paths = resolveKoedServerPaths(environment);
+        if (
+          args[0] === "restart" &&
+          observeRuntimeLifecycle(paths).desktopDaemon
+        ) {
+          // Only preserve a live daemon, never promote an ordinary CLI start.
+          // stopKoedServer still verifies the owner and process before signaling.
+          const { restartKoedServer } = await import("./restart.js");
+          const resources =
+            dependencies.desktopRuntimeCapability!.resourcesPath;
+          const entrypoint = resolve(
+            dirname(dependencies.supervisorInvocation!.startCommand),
+            "desktop-supervisor-entrypoint.js"
+          );
+          dependencies.restart = (options) =>
+            restartKoedServer({
+              ...options,
+              restartDesktopDaemon: async () => {
+                const child = spawn(executable, [entrypoint], {
+                  cwd: paths.koedHome,
+                  env: environment,
+                  detached: true,
+                  stdio: ["ignore", "ignore", "ignore", "ipc"]
+                });
+                await connectSupervisor(child, resources, "daemon");
+                try {
+                  const live = observeRuntimeLifecycle(paths);
+                  if (
+                    !child.pid ||
+                    live.pid !== child.pid ||
+                    !live.desktopDaemon
+                  )
+                    throw new Error(
+                      "Could not verify the restarted Desktop daemon."
+                    );
+                  saveDesktopRunIntent(paths, resources, {
+                    mode: "daemon",
+                    stopped: false
+                  });
+                  return child.pid;
+                } finally {
+                  if (child.connected) child.disconnect();
+                  child.unref();
+                }
+              }
+            });
+        }
         return run(args, dependencies);
       }
     );

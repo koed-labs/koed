@@ -23,6 +23,13 @@ export {
   collectKoedServerStartupStatus,
   collectKoedServerStatus
 } from "./status.js";
+export {
+  connectSupervisor,
+  DesktopSupervisorStartupError,
+  desktopSupervisorManagementTimeoutMs,
+  desktopSupervisorStartupTimeoutMs,
+  type PrivateSupervisorSession
+} from "./desktop-supervisor-client.js";
 export { restartKoedServer } from "./restart.js";
 export {
   getMacDesktopRuntimeUpdateGate,

@@ -31,10 +31,7 @@ import {
   desktopFeatureFlagsFromEnvironment,
   desktopTourPreviewArgument
 } from "./ipc/desktop-feature-flags.js";
-import {
-  cliInstallCommandChannel,
-  cliInstallProgressChannel
-} from "./cli-install/protocol.js";
+import { createCliInstallPreloadApi } from "./cli-install/preload.js";
 import {
   clipboardWriteChannel,
   desktopCommandNames,
@@ -167,55 +164,7 @@ contextBridge.exposeInMainWorld("koedDesktop", {
     set: (enabled: boolean) =>
       ipcRenderer.invoke(launchAtStartupSetChannel, enabled)
   }),
-  cliInstall: Object.freeze({
-    getStatus: () =>
-      ipcRenderer.invoke(cliInstallCommandChannel, { operation: "status" }),
-    installPrivacy: (consent: boolean, offlinePath?: string) =>
-      ipcRenderer.invoke(cliInstallCommandChannel, {
-        operation: "install",
-        consent,
-        ...(offlinePath ? { offlinePath } : {})
-      }),
-    cancel: () =>
-      ipcRenderer.invoke(cliInstallCommandChannel, { operation: "cancel" }),
-    selectOffline: () =>
-      ipcRenderer.invoke(cliInstallCommandChannel, {
-        operation: "select-offline"
-      }),
-    launcher: (
-      operation: "inspect" | "install" | "remove" | "cancel-pending",
-      options?: { consent?: boolean; destination?: string }
-    ) =>
-      ipcRenderer.invoke(
-        cliInstallCommandChannel,
-        operation === "inspect"
-          ? { operation: "launcher-inspect" }
-          : operation === "remove"
-            ? { operation: "launcher-remove" }
-            : operation === "cancel-pending"
-              ? { operation: "launcher-cancel-pending" }
-              : { operation: "launcher-install", ...options }
-      ),
-    updatePath: (operationKind: "add" | "remove", consent: boolean) =>
-      ipcRenderer.invoke(cliInstallCommandChannel, {
-        operation: "path-update",
-        operationKind,
-        consent
-      }),
-    subscribe: (listener: (progress: unknown) => void) => {
-      if (typeof listener !== "function")
-        throw new TypeError("CLI install progress listener is required.");
-      let active = true;
-      const wrapped = (_event: unknown, value: unknown) => {
-        if (active) listener(value);
-      };
-      ipcRenderer.on(cliInstallProgressChannel, wrapped);
-      return () => {
-        active = false;
-        ipcRenderer.removeListener(cliInstallProgressChannel, wrapped);
-      };
-    }
-  }),
+  cliInstall: createCliInstallPreloadApi(ipcRenderer),
   setup: Object.freeze({
     inspect: () => ipcRenderer.invoke(setupCommandChannel, "inspect"),
     run: (

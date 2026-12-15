@@ -1,11 +1,30 @@
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runInstalledDesktopCli } from "./desktop-cli-entrypoint.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
-import { withDesktopDaemonActivationLock } from "./desktop-daemon.js";
+import {
+  readDesktopRunIntent,
+  withDesktopDaemonActivationLock
+} from "./desktop-daemon.js";
 import { resolveKoedServerPaths } from "./paths.js";
+
+const daemon = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  observe: vi.fn(),
+  stop: vi.fn()
+}));
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+  spawn: daemon.spawn
+}));
+vi.mock("./runtime-lifecycle.js", async (original) => ({
+  ...(await original<typeof import("./runtime-lifecycle.js")>()),
+  observeRuntimeLifecycle: daemon.observe.mockReturnValue({ state: "stopped" })
+}));
+vi.mock("./stop.js", () => ({ stopKoedServer: daemon.stop }));
 
 const roots: string[] = [];
 afterEach(() =>
@@ -97,6 +116,74 @@ it.each(["stop", "restart"])(
     expect(runCli).toHaveBeenCalledOnce();
   }
 );
+
+it("restarts an active Desktop daemon through the private handshake, not CLI start", async () => {
+  const { root, resources, entry, executable } = installation();
+  const environment = { KOED_HOME: resolve(root, "home") };
+  const child = Object.assign(new EventEmitter(), {
+    pid: 456,
+    connected: true,
+    disconnect: vi.fn(),
+    unref: vi.fn(),
+    kill: vi.fn(),
+    send(message: Record<string, unknown>) {
+      expect(message.mode).toBe("daemon");
+      expect(message.resourcesPath).toBe(resources);
+      queueMicrotask(() =>
+        child.emit("message", {
+          type: "koed.desktop.supervisor.ready",
+          mode: "daemon",
+          nonce: message.nonce,
+          childPid: 456,
+          bundleDigest: "a".repeat(64)
+        })
+      );
+    }
+  });
+  daemon.observe
+    .mockReturnValueOnce({ desktopDaemon: true, pid: 123 })
+    .mockReturnValueOnce({ desktopDaemon: true, pid: 456 });
+  daemon.stop.mockReturnValueOnce({
+    ok: true,
+    stoppedPids: [],
+    missingPids: [],
+    stoppedServices: [],
+    missingServices: [],
+    koedHome: environment.KOED_HOME
+  });
+  daemon.spawn.mockReturnValueOnce(child);
+  const code = await runInstalledDesktopCli(["restart"], {
+    moduleUrl: pathToFileURL(entry).href,
+    executable,
+    platform: "darwin",
+    electronVersion: "39.8.10",
+    environment,
+    verifyBundle: () =>
+      ({ resourcesPath: resources }) as DesktopRuntimeCapability,
+    runCli: async (_args, dependencies) => {
+      const result = await dependencies.restart!({ environment });
+      expect(result.startedPid).toBe(456);
+      return result.ok ? 0 : 1;
+    }
+  });
+  expect(code).toBe(0);
+  expect(daemon.stop).toHaveBeenCalledWith(
+    expect.objectContaining({ restarting: true })
+  );
+  expect(daemon.spawn).toHaveBeenCalledWith(
+    executable,
+    [entry.replace("desktop-cli-entrypoint", "desktop-supervisor-entrypoint")],
+    expect.objectContaining({
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore", "ipc"]
+    })
+  );
+  expect(child.disconnect).toHaveBeenCalledOnce();
+  expect(child.unref).toHaveBeenCalledOnce();
+  expect(
+    readDesktopRunIntent(resolveKoedServerPaths(environment), resources)
+  ).toEqual({ mode: "daemon", stopped: false });
+});
 
 it("fails closed before running any command outside its installation", async () => {
   const { entry } = installation();

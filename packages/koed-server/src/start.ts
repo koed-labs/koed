@@ -1624,8 +1624,8 @@ export const startKoedServer = async ({
           startedAt: supervisorStartedAt
         },
         {
-          onExit: () => {
-            onExplicitStopRequest?.();
+          onExit: (restart) => {
+            if (!restart) onExplicitStopRequest?.();
             requestShutdown();
           }
         }
