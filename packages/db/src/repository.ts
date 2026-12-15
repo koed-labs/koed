@@ -11398,6 +11398,8 @@ const buildMemorySourceRepository = (
             ).rows[0]
           : undefined;
 
+      // A successful write already has the payload in memory. Only duplicate
+      // recovery needs to read the stored (possibly encrypted) payload.
       type MemoryEventRow = {
         id: string;
         owner_user_id: string | null;
@@ -11407,7 +11409,6 @@ const buildMemorySourceRepository = (
         turn_id: string | null;
         token_count: number | null;
         seal_reason: string | null;
-        payload: MemoryEventPayload;
         created_at: Date;
       };
 
@@ -11479,7 +11480,7 @@ const buildMemorySourceRepository = (
           and memory_events.owner_user_id = $2
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
+          token_count, seal_reason, created_at
       ),`;
       const upsertMemoryEventSql = `
       ${historicalBatch ? "with" : refreshSql}
@@ -11516,7 +11517,7 @@ const buildMemorySourceRepository = (
         on conflict do nothing
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, payload, created_at
+          token_count, seal_reason, created_at
       )
       ${historicalBatch ? `, linked as (${eventSourceInsertSql(true)})` : "select * from refreshed union all"}
       select * from inserted
@@ -11618,7 +11619,9 @@ const buildMemorySourceRepository = (
       }
 
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const duplicate = await pool.query<MemoryEventRow>(
+        const duplicate = await pool.query<
+          MemoryEventRow & { payload: MemoryEventPayload }
+        >(
           `
           select
             me.id, me.owner_user_id, me.visibility, me.event_type,
