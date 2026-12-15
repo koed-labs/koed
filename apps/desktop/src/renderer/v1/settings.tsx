@@ -148,8 +148,11 @@ export function V1Settings({
     snapshot.busyCommand,
     statusStore
   ]);
+  const installingUpdate = update?.state?.transfer?.phase === "installing";
+  const serviceControlsDisabled =
+    !!serviceBusy || !!snapshot.busyCommand || installingUpdate;
   const runService = async (action: ServiceAction) => {
-    if (serviceBusy || snapshot.busyCommand) return;
+    if (serviceControlsDisabled) return;
     setServiceBusy(action);
     setServiceError(null);
     setServiceNotice(null);
@@ -175,6 +178,14 @@ export function V1Settings({
           throw new Error(
             started.message ?? started.error ?? "Koed could not start."
           );
+      } else if (action === "enable_daemon") {
+        const result = await window.koedDesktop?.invoke<{
+          ok?: boolean;
+          mode?: string;
+        }>("enable_daemon");
+        if (!result?.ok || result.mode !== "daemon")
+          throw new Error("Koed could not verify daemon mode.");
+        setServiceNotice("Local services are running in daemon mode.");
       } else if (action === "open_logs") {
         const opened = await statusStore.run<{ ok?: boolean; error?: string }>(
           "open_logs"
@@ -227,7 +238,6 @@ export function V1Settings({
     }
   };
   const status = snapshot.status;
-  const serviceControlsDisabled = !!serviceBusy || !!snapshot.busyCommand;
   return (
     <Dialog
       open
@@ -386,6 +396,7 @@ export function V1Settings({
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
+              installingUpdate={installingUpdate}
               onBack={navigation.back}
               onApplied={() => void statusStore.refresh()}
             />
@@ -400,6 +411,7 @@ export function V1Settings({
                 />
               ) : (
                 <SettingsServicesOverview
+                  installingUpdate={installingUpdate}
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
                   teamCollaborationEnabled={teamCollaborationEnabled}
@@ -412,6 +424,7 @@ export function V1Settings({
                   {serviceError && <p role="alert">{serviceError}</p>}
                   <ServiceActions
                     running={status?.api?.state === "healthy"}
+                    desktopDaemon={status?.lifecycle?.desktopDaemon}
                     busy={serviceBusy}
                     disabled={serviceControlsDisabled}
                     run={(action) => void runService(action)}

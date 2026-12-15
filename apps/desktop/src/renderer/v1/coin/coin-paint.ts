@@ -9,6 +9,7 @@ import {
   AI_CLIENT_LOGO_PATHS,
   aiClientLogoViewBoxSize
 } from "../../views/personal/AiClientLogo.js";
+import { CHEST_SIZE, ROLL_SIZE } from "./coin-groups.js";
 import { sharedKinRenderer } from "../pixelkin/stage.js";
 import { currentKinResolution } from "../../state/kin-resolution.js";
 
@@ -36,8 +37,11 @@ const FLOOR_CAMERA_SLOPE = 7 / 9;
  * upright coin shows its edge above the face instead, shaded upside down. */
 const FACING_CAMERA_HEIGHT = 0;
 
-/** The Project map packs groups of five into rolls and hundreds into ingots. */
-const groupedCoins = coins.configure({ compressionCounts: [5, 100] });
+const groupedCoins = coins.configure({
+  // Only full rolls and chests reach the renderer.
+  compressionCounts: [ROLL_SIZE, ROLL_SIZE + 1],
+  chestCount: CHEST_SIZE
+});
 
 const cache = new Map<string, HTMLCanvasElement>();
 const hitShapes = new WeakMap<HTMLCanvasElement, string>();

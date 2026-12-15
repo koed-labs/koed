@@ -429,3 +429,27 @@
     transition: none;
   }
 }
+
+.v1-settings-popup .link-icon,
+.v1-client-icon {
+  display: grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--v1-rail);
+  border: 1px solid var(--border, var(--v1-border));
+  color: var(--v1-fg2);
+}
+.v1-settings-popup .link-icon svg,
+.v1-client-icon svg {
+  width: 17px;
+  height: 17px;
+}
+.v1-client-icon svg {
+  fill: currentColor;
+}
+.v1-client-icon.claude {
+  color: #c27352;
+}

@@ -27,8 +27,11 @@ import { AntigravityProfileDialog } from "./onboarding/AntigravityProfileDialog.
 import { SummarySettings } from "./project-page/SummarySettings.js";
 import type { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { useMemoryModel } from "./use-memory-model.js";
-import { AiClientLogo } from "../views/personal/AiClientLogo.js";
-import { integrationConsentDescription } from "../views/preferences/integration-consent.js";
+import { ClientIcon } from "./ClientIcon.js";
+import {
+  integrationConsentArgs,
+  integrationConsentDescription
+} from "../views/preferences/integration-consent.js";
 import {
   ConfirmAction,
   ConnectionDetailsPopup,
@@ -242,9 +245,11 @@ export function SettingsModels({
     setActionError(null);
     setNotice(null);
     try {
+      const command =
+        `${mutationCommands[pending.action]}_${pending.id}` as const;
       const result = await statusStore.run<ActionResult>(
-        `${mutationCommands[pending.action]}_${pending.id}`,
-        { operatorConsented: true }
+        command,
+        integrationConsentArgs(command, pending.conflictingMcpName)
       );
       if (result?.ok === false) {
         showActionError(message, result.message ?? result.error);
@@ -345,9 +350,7 @@ export function SettingsModels({
               tabIndex={-1}
               ref={id === focusClient ? focusRef : undefined}
             >
-              <span className={"client-icon " + id}>
-                <AiClientLogo id={id} />
-              </span>
+              <ClientIcon id={id} />
               <div className="row-copy">
                 <strong>{label}</strong>
                 {subline && <small>{subline}</small>}
@@ -536,7 +539,11 @@ export function SettingsModels({
       {pending && (
         <ConfirmAction
           title={`${pending.action} ${pending.label}?`}
-          label={pending.action}
+          label={
+            pending.action === "Repair" && pending.conflictingMcpName
+              ? "Replace and repair"
+              : pending.action
+          }
           destructive={pending.action === "Disconnect"}
           description={integrationConsentDescription(
             `${mutationCommands[pending.action]}_${pending.id}`,

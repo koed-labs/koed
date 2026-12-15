@@ -126,6 +126,27 @@ describe("local processing Settings", () => {
       ).toContain(label);
     }
   );
+  it("prevents an update-time restart without discarding the draft", async () => {
+    const api = await render();
+    await chooseGpu();
+    const show = (installingUpdate: boolean) =>
+      act(async () =>
+        root.render(
+          <AccelerationSettings
+            api={api}
+            teamCollaborationEnabled={false}
+            installingUpdate={installingUpdate}
+          />
+        )
+      );
+    expect(button("Apply").disabled).toBe(false);
+    await show(true);
+    expect(button("Apply").disabled).toBe(true);
+    await act(async () => button("Apply").click());
+    expect(api.apply).not.toHaveBeenCalled();
+    await show(false);
+    expect(button("Apply").disabled).toBe(false);
+  });
   it("only changes policy after explicit Apply and does not request another download", async () => {
     const api = await render();
     await chooseGpu();

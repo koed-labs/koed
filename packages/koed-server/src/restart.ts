@@ -23,6 +23,7 @@ export interface KoedServerRestartOptions
   pollIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
   start?: typeof startKoedServer;
+  restartDesktopDaemon?: () => Promise<number>;
   startCommand?: string;
   cwd?: string;
 }
@@ -86,7 +87,7 @@ const waitForPidsToExit = async (
 export const restartKoedServer = async (
   options: KoedServerRestartOptions = {}
 ): Promise<KoedServerRestartResult> => {
-  const stop = stopKoedServer(options);
+  const stop = stopKoedServer({ ...options, restarting: true });
   if (!stop.ok) {
     return {
       ok: false,
@@ -126,7 +127,9 @@ export const restartKoedServer = async (
   }
 
   let startedPid: number | undefined;
-  if (options.start) {
+  if (options.restartDesktopDaemon) {
+    startedPid = await options.restartDesktopDaemon();
+  } else if (options.start) {
     await options.start(options);
   } else {
     startedPid = startDetached(options);

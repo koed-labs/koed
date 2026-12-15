@@ -106,7 +106,9 @@ describe("V1Settings", () => {
       error: null,
       busy: false,
       check: async () => undefined,
-      open: async () => undefined
+      open: async () => undefined,
+      download: async () => undefined,
+      install: async () => undefined
     };
     await render("general", { update });
     const about = container.querySelector<HTMLButtonElement>(
@@ -1637,8 +1639,14 @@ describe("V1Settings", () => {
       container.querySelector(".v1-settings-confirm")?.textContent
     ).toContain("replace the MCP Server entry named “custom-koed”");
     expect(run).not.toHaveBeenCalled();
-    await confirmClientChange("Repair");
+    expect(
+      container.querySelector(".v1-settings-confirm")?.textContent
+    ).toContain(
+      "Claude Code will no longer connect to that server through this entry"
+    );
+    await confirmClientChange("Replace and repair");
     expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+      replaceMcpEntryNamed: "custom-koed",
       operatorConsented: true
     });
   });
@@ -1918,6 +1926,46 @@ describe("V1Settings", () => {
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(refresh).toHaveBeenCalledTimes(initialRequests + 42);
   });
+  it.each(["healthy", "needs_attention"])(
+    "locks service actions only during installation when API is %s",
+    async (state) => {
+      snapshot = {
+        ...snapshot,
+        status: { api: { state }, lifecycle: { desktopDaemon: false } } as never
+      };
+      const show = (phase: "installing" | "blocked") =>
+        render("services", {
+          update: {
+            state: {
+              installedVersion: "1.0.0",
+              status: "available",
+              checkedAt: null,
+              release: { version: "1.1.0", summary: "", inApp: true },
+              transfer: { phase, percent: 100 }
+            },
+            error: null,
+            busy: false,
+            check: vi.fn(),
+            open: vi.fn(),
+            download: vi.fn(),
+            install: vi.fn()
+          }
+        });
+      const buttons = () =>
+        [...container.querySelectorAll("button")].filter((button) =>
+          ["Start Koed", "Restart Koed", "Enable daemon mode"].includes(
+            button.textContent ?? ""
+          )
+        );
+      await show("installing");
+      expect(buttons().map((button) => button.disabled)).toEqual([true, true]);
+      await show("blocked");
+      expect(buttons().map((button) => button.disabled)).toEqual([
+        false,
+        false
+      ]);
+    }
+  );
   it("starts stopped services and opens logs through existing commands", async () => {
     snapshot = {
       ...snapshot,
@@ -1941,6 +1989,28 @@ describe("V1Settings", () => {
       ).click()
     );
     expect(run).toHaveBeenCalledWith("open_logs");
+  });
+  it("enables daemon mode in one verified service action", async () => {
+    snapshot = {
+      ...snapshot,
+      status: {
+        api: { state: "healthy" },
+        lifecycle: { state: "running", desktopDaemon: false }
+      } as never
+    };
+    const invoke = vi.fn(async () => ({ ok: true, mode: "daemon" }));
+    window.koedDesktop = { invoke } as never;
+    await render("services");
+    expect(container.textContent).toContain("Services briefly restart");
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === "Enable daemon mode")!
+        .click()
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("enable_daemon");
+    expect(container.textContent).toContain(
+      "Local services are running in daemon mode."
+    );
   });
   it("copies only allowlisted service states in diagnostics", async () => {
     snapshot = {
@@ -2071,7 +2141,6 @@ describe("V1Settings", () => {
   it("keeps command-line installation alive while navigating away and shows verified completion", async () => {
     let finishInstall!: () => void;
     let installed = false;
-    let pathConfigured = false;
     const api: NonNullable<ComponentProps<typeof V1Settings>["cliInstall"]> = {
       getStatus: async () => ({
         available: true,
@@ -2097,14 +2166,12 @@ describe("V1Settings", () => {
           template: installed ? "current" : null,
           helper: "supported",
           version: null,
-          pathVisible: pathConfigured,
-          pathConfigured,
+          pathVisible: false,
+          pathConfigured: installed,
           fingerprint: null
         };
       }),
-      updatePath: vi.fn(async () => {
-        pathConfigured = true;
-      })
+      updatePath: vi.fn()
     };
     await render("general", { cliInstall: api, initialPage: "cli" });
     await act(async () =>
@@ -2135,7 +2202,7 @@ describe("V1Settings", () => {
     );
     expect(container.textContent).toContain("Command line is ready");
     expect(api.launcher).toHaveBeenCalledWith("install", { consent: true });
-    expect(api.updatePath).toHaveBeenCalledTimes(1);
+    expect(api.updatePath).not.toHaveBeenCalled();
     expect(container.querySelector(".koed-setup-dialog")).toBeNull();
   });
   it("runs diagnostics through the desktop command and reports an unsuccessful result", async () => {

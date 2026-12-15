@@ -3,7 +3,8 @@ import {
   desktopUpdateEventChannel,
   desktopUpdateRequestSchema,
   desktopUpdateStateSchema,
-  type DesktopUpdateApi
+  type DesktopUpdateApi,
+  type DesktopUpdateRequest
 } from "@koed-labs/shared/desktop-update-contract";
 
 type Invoke = (channel: string, value: unknown) => Promise<unknown>;
@@ -16,7 +17,7 @@ export const createDesktopUpdatePreloadApi = (
   invoke: Invoke,
   events: Events
 ): DesktopUpdateApi => {
-  const request = async (operation: "get_state" | "check" | "open_release") => {
+  const request = async (operation: DesktopUpdateRequest["operation"]) => {
     const value = await invoke(
       desktopUpdateCommandChannel,
       desktopUpdateRequestSchema.parse({ operation })
@@ -27,6 +28,8 @@ export const createDesktopUpdatePreloadApi = (
     getState: () => request("get_state"),
     checkForUpdates: () => request("check"),
     openReleasePage: () => request("open_release"),
+    downloadUpdate: () => request("download"),
+    installUpdate: () => request("install"),
     subscribe(listener: Parameters<DesktopUpdateApi["subscribe"]>[0]) {
       if (typeof listener !== "function") {
         throw new TypeError("Desktop update listener is required.");
