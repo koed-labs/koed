@@ -154,6 +154,32 @@ const run = async () => {
     await click("Import history");
   };
   try {
+    await load("ready", "dark");
+    // Exercise the real engine in Electron, including loss of its context.
+    const kinState = await evaluate(
+      "document.querySelector('.lp-kin-scene').dataset.kinState"
+    );
+    assert.equal(kinState, "ready", "Published Kin engine renders in Electron");
+    await evaluate(
+      "document.querySelector('.lp-kin-scene canvas').dispatchEvent(new Event('webglcontextlost'))"
+    );
+    await waitFor(
+      "document.querySelector('.lp-kin-scene').dataset.kinState==='fallback'"
+    );
+    assert.equal(
+      await evaluate(`(() => {
+        const kin = document.querySelector('.lp-kin-fallback').getBoundingClientRect();
+        const message = document.querySelector('.lp-message-window').getBoundingClientRect();
+        const next = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Next');
+        const rect = next.getBoundingClientRect();
+        return kin.width > 0 && kin.height > 0 && kin.bottom <= message.top &&
+          next.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      })()`),
+      true,
+      "Fallback Kin leaves the setup message and Next button unobstructed"
+    );
+    await capture("desktop-dark-webgl-fallback");
+
     for (const [size, width, height] of [
       ["desktop", 1280, 720],
       ["compact", 960, 640]
@@ -429,7 +455,7 @@ const run = async () => {
     );
     assert.equal(
       await evaluate(
-        "document.querySelector('.lp-workspace').innerText.trim()"
+        "document.querySelector('.lp-workspace .lp-primary-button').innerText.trim()"
       ),
       "Get Started"
     );
@@ -522,20 +548,6 @@ const run = async () => {
       originalSkin,
       "Dragging must not trigger the click trick"
     );
-    await load("ready", "dark");
-    // Exercise the real engine in Electron, including loss of its context.
-    const kinState = await evaluate(
-      "document.querySelector('.lp-kin-scene').dataset.kinState"
-    );
-    assert.equal(kinState, "ready", "Published Kin engine renders in Electron");
-    await evaluate(
-      "document.querySelector('.lp-kin-scene canvas').dispatchEvent(new Event('webglcontextlost'))"
-    );
-    await waitFor(
-      "document.querySelector('.lp-kin-scene').dataset.kinState==='fallback'"
-    );
-    await capture("desktop-dark-webgl-fallback");
-
     // Full application: durable completion, relaunch, and Settings restart.
     const reachSetupCompletion = async () => {
       await waitFor("document.body.innerText.includes('Your Koed is ready.')");
