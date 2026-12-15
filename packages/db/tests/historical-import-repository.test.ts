@@ -3104,6 +3104,91 @@ describeDb("journal-backed historical import repository", () => {
     });
   });
 
+  it("preserves the cursor and observations when a fresh page collides with an earlier item", async () => {
+    const repo = createMemorySourceRepository(pool);
+    const owner = await repo.createUser({
+      email: `mixed-page-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const fixture = await createJournalFixture(repo, { ownerId: owner.id });
+    const run = await repo.createHistoricalImportRun(actor);
+    const source = await repo.createHistoricalImportSource(actor, {
+      runId: run.id,
+      artifactId: fixture.artifactId,
+      aiClient: "codex"
+    });
+    if (!source) throw new Error("Expected historical source");
+    for (const [expectedState, state] of [
+      ["discovered", "eligible"],
+      ["eligible", "queued"]
+    ] as const) {
+      await repo.transitionHistoricalImportRun(actor, {
+        runId: run.id,
+        expectedState,
+        state
+      });
+      await repo.transitionHistoricalImportSource(actor, {
+        sourceId: source.id,
+        expectedState,
+        state
+      });
+    }
+    const item = (byteOffset: number) =>
+      sourceItem({ externalSessionId: fixture.externalSessionId, byteOffset });
+    const boundary = {
+      sourceId: source.id,
+      segmentIndex: fixture.segmentIndex,
+      lastVerifiedDigest: fixture.segmentDigest
+    };
+    const first = await repo.ingestHistoricalImportBatch(actor, {
+      ...boundary,
+      expectedSourceOffset: 0,
+      sourceOffset: 64,
+      sourceLine: 1,
+      items: [item(0), item(32)]
+    });
+    const page = {
+      ...boundary,
+      expectedSourceOffset: 64,
+      sourceOffset: fixture.frontier,
+      sourceLine: 2
+    };
+    await expect(
+      repo.ingestHistoricalImportBatch(actor, {
+        ...page,
+        items: [
+          item(96),
+          {
+            ...item(32),
+            rawText: "different bytes",
+            sourceHash: digest("different bytes")
+          }
+        ]
+      })
+    ).rejects.toMatchObject({ code: "observation_integrity_conflict" });
+    expect(
+      (await repo.getHistoricalImportSource(actor, source.id))
+        ?.historicalCursorOffset
+    ).toBe(64);
+    const count = async () =>
+      (
+        await pool.query<{ items: number; observations: number }>(
+          `select count(distinct ci.id)::int as items,count(o.id)::int as observations
+       from conversation_items ci left join conversation_item_observations o on o.conversation_item_id=ci.id
+       where ci.session_id=$1`,
+          [fixture.sessionId]
+        )
+      ).rows[0];
+    expect(await count()).toEqual({ items: 2, observations: 2 });
+    const final = await repo.ingestHistoricalImportBatch(actor, {
+      ...page,
+      items: [item(96), item(32)]
+    });
+    expect(final.items[1]?.id).toBe(first.items[1]?.id);
+    expect(final.source.historicalCursorOffset).toBe(fixture.frontier);
+    expect(await count()).toEqual({ items: 3, observations: 3 });
+  });
+
   it("replays an acknowledged batch with live readiness and no duplicate rows", async () => {
     const repo = createMemorySourceRepository(pool);
     const owner = await repo.createUser({

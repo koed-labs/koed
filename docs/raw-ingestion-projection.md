@@ -44,7 +44,13 @@ to set canonical priority or Projection state. The local historical-import
 route instead accepts the complete output of the same trusted transcript
 builder, including canonical identity, observation-only records, and explicit
 `raw_only` classification, then enforces Personal Memory ownership and policy
-inside the repository transaction. Canonical identity is based on
+inside the repository transaction. For a page of distinct new historical
+records from one session, Koed can insert canonical rows together and then
+insert their observations in the same transaction. It maps parents by
+canonical identity, not database return order. A collision rolls back the
+page attempt before replay and integrity checks run item by item. Chunked,
+managed and observation-only records retain individual handling.
+Canonical identity is based on
 provider thread, turn, item, and component identifiers; content hashes validate
 observations but never establish identity. Koed writes the canonical row and its
 observation in one transaction under an advisory identity lock. A replay of the
