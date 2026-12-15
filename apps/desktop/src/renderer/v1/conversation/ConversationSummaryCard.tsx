@@ -6,7 +6,13 @@ import {
   TooltipTrigger
 } from "@koed-labs/ui";
 import { ChevronUp, RefreshCw, Settings, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject
+} from "react";
 import {
   useConversationSummary,
   type ConversationSummaryCards
@@ -52,6 +58,7 @@ export function ConversationSummaryCard({
   autoRefresh = true,
   onCancel,
   questions,
+  returnFocus,
   variant = "conversation"
 }: {
   cards: ConversationSummaryCards;
@@ -59,6 +66,7 @@ export function ConversationSummaryCard({
   autoRefresh?: boolean;
   onCancel?: () => void;
   questions?: ReactNode;
+  returnFocus?: RefObject<HTMLButtonElement | null>;
 } & (
   | {
       sessionId: string;
@@ -161,7 +169,13 @@ export function ConversationSummaryCard({
       className="v1-summary-action"
       aria-label="Summary settings"
       title="Summary settings"
-      onClick={(event) => cards.onOpenSettings(event.currentTarget)}
+      onClick={(event) => {
+        // Opening Settings suspends summary reads and can unmount the entire
+        // quick-read popover. Its Conversation title stays in the preview.
+        cards.onOpenSettings(
+          (quickRead && returnFocus?.current) || event.currentTarget
+        );
+      }}
     >
       <Settings aria-hidden="true" />
     </Button>

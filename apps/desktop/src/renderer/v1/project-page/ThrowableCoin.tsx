@@ -83,6 +83,8 @@ export function restingSpot(
  */
 export function ThrowableCoin({
   id,
+  conversationKey,
+  onOpen,
   spot,
   home,
   contains,
@@ -101,6 +103,8 @@ export function ThrowableCoin({
   onAway
 }: {
   id?: string;
+  conversationKey?: string;
+  onOpen?: () => void;
   /** Where it lies now. */
   spot: Point;
   /** Its own place in its area, the way back in if a throw goes wide. */
@@ -325,6 +329,7 @@ export function ThrowableCoin({
       )}
       <Element
         id={id}
+        data-coin-conversation={conversationKey}
         ref={ref as never}
         {...(onSelect
           ? { type: "button", "aria-label": label, "aria-pressed": selected }
@@ -418,7 +423,8 @@ export function ThrowableCoin({
             event.preventDefault();
             return;
           }
-          onSelect?.();
+          if (event.detail === 2 && onOpen) onOpen();
+          else onSelect?.();
         }}
       >
         {face({

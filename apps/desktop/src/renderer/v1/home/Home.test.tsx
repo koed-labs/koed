@@ -11,6 +11,11 @@ import {
 import { KinSpin } from "../onboarding/kin-spin.js";
 import * as stage from "../pixelkin/stage.js";
 import { fitRestingSpots, placeRear, rollKey } from "./home-floor-layout.js";
+import {
+  stageProject,
+  stageThread
+} from "../project-page/project-stage.fixture.js";
+import { homeInventory } from "./project-collections.js";
 import { Home, HOME_RERANK_MS } from "./Home.js";
 import {
   homeClients,
@@ -897,6 +902,272 @@ describe("Home", () => {
       /([-\d.]+)px/.exec(coin.style.getPropertyValue("--coin-x"))?.[1] ?? "0"
     );
 
+  describe("Project coins", () => {
+    const latestAt = "2026-11-03T11:59:00Z";
+    const conversation = (key: string, projectIds = ["project"]) => ({
+      key,
+      sessionId: key,
+      projectIds,
+      title: "Conversation " + key,
+      latestAt,
+      aliases: [key],
+      client: "codex" as const
+    });
+    const foreground = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".v1-home-project-coin")
+      );
+    const first = () => foreground()[0]!;
+    it("joins a pending execution and its capture in either order without losing Project navigation", async () => {
+      const draft = {
+        ...conversation("execution:a"),
+        projectName: "Project",
+        route: { kind: "conversation" as const, executionId: "a" }
+      };
+      const capture = {
+        ...draft,
+        key: "session:b",
+        title: "Captured",
+        sessionId: "b",
+        aliases: ["session:b", draft.key]
+      };
+      const groups = [
+        {
+          id: "project",
+          name: "Project",
+          managed: true,
+          latestAt,
+          conversations: [draft]
+        },
+        { id: "no-project", name: "Loose", latestAt, conversations: [capture] }
+      ];
+      for (const order of [groups, [...groups].reverse()]) {
+        const inventory = homeInventory(order);
+        expect(inventory.conversations).toHaveLength(1);
+        expect(inventory.loose).toHaveLength(0);
+        expect(inventory.rowFor(capture.key, "project")).toBe(draft);
+        await render({
+          entries: [entry("project", latestAt)],
+          clients: [codexClient],
+          conversations: inventory.conversations,
+          onOpenConversation: vi.fn()
+        });
+        expect(first().dataset.coinConversation).toBe(capture.key);
+        expect(
+          container.querySelector(".v1-home-today")?.textContent
+        ).toContain("1 Conversation");
+        const client =
+          container.querySelector<HTMLButtonElement>(".v1-home-keycap")!;
+        await act(async () => client.click());
+        expect(
+          container.querySelector(".v1-home-overview")?.textContent
+        ).toContain("1 Conversation · 0 unassigned");
+        await act(async () => client.click());
+      }
+    });
+    it("keeps the foreground and background in place while previewing the Project", async () => {
+      const rows = Array.from({ length: 67 }, (_, i) => ({
+        ...conversation(String(i)),
+        latestAt: new Date(Date.now() - i * 86400000).toISOString()
+      }));
+      const inventory = [
+        stageProject(
+          rows.map((c, i) =>
+            stageThread(
+              c.key,
+              i === 0
+                ? [{ kind: "session", inclusionId: "direct" }]
+                : i === 1
+                  ? [
+                      { kind: "folder", inclusionId: "local" },
+                      { kind: "repository", inclusionId: "git" }
+                    ]
+                  : [{ kind: "repository", inclusionId: "git" }],
+              { latestAt: c.latestAt }
+            )
+          )
+        )
+      ];
+      await render({
+        entries: [entry("project", latestAt)],
+        inventory,
+        conversations: rows,
+        onOpenConversation: vi.fn()
+      });
+      expect(foreground()).toHaveLength(7);
+      expect(first().dataset.coinConversation).toBe("0");
+      const pile = container.querySelector(".v1-home-back-pile")!;
+      expect(pile.getAttribute("aria-hidden")).toBe("true");
+      expect(pile.querySelector("button")).toBeNull();
+      expect(pile.querySelector("[data-packed]")).not.toBeNull();
+      const before = kin("project").style.cssText;
+      await act(async () => kin("project").click());
+      expect(previewAction().textContent).toContain("Open Project");
+      expect(kin("project").style.cssText).toBe(before);
+      expect(foreground()).toHaveLength(7);
+      expect(container.querySelector(".v1-home-back-pile")).toBe(pile);
+      await act(async () => kin("project").click());
+      expect(container.querySelector(".v1-home-today")).not.toBeNull();
+    });
+    it("selects all visible copies, counts once and opens from the clicked Project", async () => {
+      const onOpenConversation = vi.fn();
+      await render({
+        entries: [entry("a", latestAt), entry("b", latestAt)],
+        conversations: [conversation("shared", ["a", "b"])],
+        onOpenConversation
+      });
+      expect(container.querySelector(".v1-home-today")?.textContent).toContain(
+        "1 Conversation"
+      );
+      const other = foreground()[1]!;
+      await act(async () => other.click());
+      expect(foreground().every((c) => c.hasAttribute("data-selected"))).toBe(
+        true
+      );
+      expect(
+        container.querySelectorAll(".v1-home-kin[data-linked]")
+      ).toHaveLength(2);
+      expect(container.querySelector(".v1-home-memberships")?.textContent).toBe(
+        "a · b"
+      );
+      await act(async () => secondClick(other));
+      expect(onOpenConversation).toHaveBeenCalledWith("shared", "b");
+    });
+    it("keeps an in-area landing, returns a wide throw and never transfers membership", async () => {
+      const drop = vi.fn(),
+        open = vi.fn();
+      const props = {
+        entries: [entry("project", latestAt)],
+        conversations: [conversation("one")],
+        onOpenConversation: open,
+        onDropConversation: drop
+      };
+      await render(props);
+      const pos = () => ({
+        x: parseFloat(first().style.left),
+        y: parseFloat(first().style.top)
+      });
+      const start = pos();
+      const toss = async (x: number, y: number) => {
+        await act(async () => {
+          pointer(first(), "pointerdown", pos().x, pos().y);
+          pointer(first(), "pointermove", x, y);
+        });
+        expect(first().dataset.motion).toBe("held");
+        await act(async () => {
+          pointer(first(), "pointerup", x, y);
+          first().dispatchEvent(
+            new MouseEvent("click", { bubbles: true, detail: 1 })
+          );
+        });
+        await act(async () => vi.advanceTimersByTime(32));
+        if (x === 850) expect(first().dataset.motion).toBe("flying");
+        await act(async () => vi.advanceTimersByTime(3500));
+        expect(first().dataset.motion).toBeUndefined();
+      };
+      await toss(start.x + 18, start.y);
+      expect(pos().x).toBe(Math.round(start.x + 18));
+      const moved = pos();
+      await render({
+        ...props,
+        conversations: [conversation("one"), conversation("two")]
+      });
+      expect(pos()).toEqual(moved);
+      await toss(850, start.y + 120);
+      expect(Math.abs(pos().x - 440)).toBeLessThanOrEqual(76);
+      expect(Math.abs(pos().y - start.y)).toBeLessThan(28);
+      expect(open).not.toHaveBeenCalled();
+      expect(drop).not.toHaveBeenCalled();
+      expect(container.querySelector(".v1-home-today")).not.toBeNull();
+    });
+    it("lands one new capture at a shared foreground coin and leaves older imports still", async () => {
+      const animations: {
+        onfinish: (() => void) | null;
+        cancel: () => void;
+      }[] = [];
+      Object.assign(HTMLElement.prototype, {
+        animate: () => {
+          const animation = { onfinish: null, cancel: () => undefined };
+          animations.push(animation);
+          return animation;
+        }
+      });
+      try {
+        const props = {
+          entries: [entry("project", latestAt), entry("other", latestAt)],
+          clients: [codexClient],
+          onOpenConversation: vi.fn()
+        };
+        const imported = {
+          ...conversation("old"),
+          latestAt: "2026-07-01T12:00:00Z"
+        };
+        await render({ ...props, conversations: [] });
+        await render({ ...props, conversations: [imported] });
+        expect(container.querySelector(".v1-home-coin")).toBeNull();
+        await render({
+          ...props,
+          conversations: [imported, conversation("live", ["project", "other"])]
+        });
+        expect(container.querySelectorAll(".v1-home-coin")).toHaveLength(1);
+        expect(container.querySelectorAll("[data-arriving]")).toHaveLength(1);
+        await act(async () => animations[0]!.onfinish?.());
+        expect(container.querySelector("[data-arriving]")).toBeNull();
+        expect(
+          foreground().filter((c) => c.dataset.coinConversation === "live")
+        ).toHaveLength(2);
+      } finally {
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      }
+    });
+
+    it("settles immediately in its own area with reduced motion", async () => {
+      reducedMotion = true;
+      const props = {
+        entries: [entry("project", latestAt)],
+        clients: [codexClient],
+        onOpenConversation: vi.fn()
+      };
+      await render({ ...props, conversations: [] });
+      await render({ ...props, conversations: [conversation("live")] });
+      expect(container.querySelector(".v1-home-coin")).toBeNull();
+      await act(async () => {
+        pointer(first(), "pointerdown", 440, 300);
+        pointer(first(), "pointermove", 20, 500);
+        pointer(first(), "pointerup", 20, 500);
+      });
+      expect(first().dataset.motion).toBeUndefined();
+      expect(Math.abs(parseFloat(first().style.left) - 440)).toBeLessThan(76);
+    });
+
+    it("returns to Today when dismissing a coin or removing the selected Project", async () => {
+      const props = {
+        entries: [entry("project", latestAt)],
+        conversations: [conversation("a")],
+        onOpenConversation: vi.fn()
+      };
+      await render(props);
+      await act(async () => kin("project").click());
+      await act(async () => first().click());
+      expect(
+        container.querySelector(".v1-project-coin-preview")
+      ).not.toBeNull();
+      await act(async () => {
+        first().dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+        );
+      });
+      expect(container.querySelector(".v1-home-today")).not.toBeNull();
+      await act(async () => kin("project").click());
+      await render({
+        ...props,
+        entries: [entry("other", latestAt)],
+        conversations: []
+      });
+      expect(container.querySelector(".v1-home-today")).not.toBeNull();
+    });
+  });
+
   it("throws a floor coin without opening its conversation", async () => {
     reducedMotion = true;
     const onOpenConversation = vi.fn();
@@ -1297,6 +1568,25 @@ describe("Home", () => {
       );
       expect(spotOf("12").lane).toBeLessThan(prior.lane);
       expect(spotOf("2")).toEqual(stationary);
+    });
+
+    it("keeps the landing when a Conversation becomes active during a throw", async () => {
+      measureStage(900);
+      await render(looseProps([{ ...item("x"), latestAt: "2026-08-01" }]));
+      const coin = coinFor("x");
+      expect(coin.hasAttribute("data-back")).toBe(true);
+      await act(async () => {
+        pointer(coin, "pointerdown", 450 + offsetOf(coin), 400);
+        pointer(coin, "pointermove", 600, 240);
+        vi.advanceTimersByTime(130);
+        pointer(coin, "pointerup", 600, 240);
+        vi.advanceTimersByTime(32);
+      });
+      expect(coin.dataset.motion).toBe("flying");
+      await render(looseProps([item("x")]));
+      await act(async () => vi.advanceTimersByTime(3500));
+      expect(coin.hasAttribute("data-back")).toBe(false);
+      expect(spotOf("x").x).toBeCloseTo(150, 0);
     });
 
     it("moves a loose coin back at 30 days and forward on new activity without a rank change", async () => {
@@ -1705,8 +1995,8 @@ describe("Home", () => {
     };
     const today = () => container.querySelector(".v1-home-today")?.textContent;
     await render({ ...props, activityReady: false });
-    expect(today()).toContain("Loading");
-    expect(today()).not.toContain("loose");
+    expect(today()).toContain("Loading loose conversations");
+    expect(container.querySelector(".v1-home-unassigned")).toBeNull();
     await render(props);
     expect(today()).toContain("Today");
     expect(today()).toContain("1 Conversation");

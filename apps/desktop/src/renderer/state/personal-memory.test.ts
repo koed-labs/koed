@@ -113,6 +113,56 @@ describe("PersonalMemoryStore", () => {
     expect(store.current().reading).toBe(false);
   });
 
+  it("confirms queued drops after publication even while checkout preparation is pending", async () => {
+    const fixture = createProjectSourceFixture();
+    let finish!: (folder: (typeof fixture.localFolders)[number]) => void;
+    const pending = new Promise<(typeof fixture.localFolders)[number]>(
+      (resolve) => {
+        finish = resolve;
+      }
+    );
+    const named = vi.fn(async () => [fixture.project]);
+    const store = new PersonalMemoryStore(
+      api({
+        listProjects: async () => fixture.groups,
+        listNamedProjects: named,
+        listProjectMetadata: vi
+          .fn(async () => fixture.metadata)
+          .mockResolvedValueOnce([]),
+        prepareLocalFolder: () => pending
+      })
+    );
+    await store.loadProjects();
+    named.mockClear();
+    const reading = store.loadProjects();
+    const confirmed = vi.fn();
+    const membership = store
+      .loadProjects({ background: "memberships" })
+      .then(confirmed);
+    try {
+      await vi.waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
+      expect(named).toHaveBeenCalledOnce();
+    } finally {
+      finish(fixture.localFolders[0]!);
+      await Promise.all([reading, membership]);
+    }
+  });
+
+  it("clears a previous error and shows loading during an explicit retry after publication", async () => {
+    const listProjects = vi.fn<PersonalDesktopApi["listProjects"]>(
+      async () => []
+    );
+    const store = new PersonalMemoryStore(api({ listProjects }));
+    await store.loadProjects();
+    listProjects.mockRejectedValueOnce(new Error("Unavailable"));
+    await store.loadProjects({ background: "full" });
+    expect(store.current().error).toBe("Unavailable");
+    const retry = store.loadProjects();
+    expect(store.current()).toMatchObject({ loading: true, error: null });
+    await retry;
+    expect(store.current().loading).toBe(false);
+  });
+
   it("publishes an empty named Project before first-launch preparation and enriches its native Folder afterwards", async () => {
     const fixture = createProjectSourceFixture();
     const empty = { ...fixture.project, threads: [], eventCount: 0 };

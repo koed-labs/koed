@@ -144,6 +144,34 @@ describe("the Project floor", () => {
     }
   });
 
+  it.each([480, 640, 672, 900])(
+    "separates rolls in two overlapping Anchors at %i px",
+    (width) => {
+      const git = { kind: "repository" as const, inclusionId: "git" };
+      const folder = { kind: "folder" as const, inclusionId: "local" };
+      const project = stageProject(
+        [
+          ...Array.from({ length: 285 }, (_, i) =>
+            stageThread("local-" + i, i < 24 ? [folder, git] : [folder], {
+              latestAt: i < 24 ? "2026-11-20" : "2026-08-01"
+            })
+          ),
+          ...Array.from({ length: 164 }, (_, i) =>
+            stageThread("git-" + i, [git], { latestAt: "2026-08-01" })
+          )
+        ],
+        stageProject([]).inclusionRules!.slice(0, 2)
+      );
+      const layout = layoutFloor(buildProjectStage(project, now), width);
+      expect(layout.rolls).toHaveLength(20);
+      for (const [i, roll] of layout.rolls.entries())
+        for (const other of layout.rolls.slice(0, i))
+          expect(
+            Math.abs(roll.x - other.x) >= 32 || Math.abs(roll.y - other.y) >= 22
+          ).toBe(true);
+    }
+  );
+
   it("packs large direct-only Projects and reveals a bounded batch of older Conversations", () => {
     const direct = { kind: "session" as const, inclusionId: "direct" };
     const threads = Array.from({ length: 2_000 }, (_, i) =>

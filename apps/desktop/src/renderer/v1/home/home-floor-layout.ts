@@ -28,7 +28,7 @@ export type CoinSpot = {
   back?: true;
   group?: GroupKind | undefined;
 };
-const hashUnit = (key: string, salt: number) => {
+export const hashUnit = (key: string, salt: number) => {
   let hash = 2166136261 ^ salt;
   for (let i = 0; i < key.length; i += 1)
     hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);

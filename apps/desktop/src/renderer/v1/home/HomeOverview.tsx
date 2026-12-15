@@ -176,7 +176,7 @@ export function HomeOverview({
           </span>
         </>
       ) : (
-        <span>Loading today’s activity…</span>
+        <span>Loading loose conversations and today’s activity…</span>
       )}
     </div>
   );

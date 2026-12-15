@@ -461,6 +461,7 @@ describe("V1App launch integration", () => {
     const loadRecallActivity = vi.fn(async () => {
       throw new Error("No detail in this fixture");
     });
+    const changes = new Set<(change: PersonalDesktopChange) => void>();
     const api = {
       loadConversationRecall,
       loadRecallActivity,
@@ -469,7 +470,10 @@ describe("V1App launch integration", () => {
         throw new Error("No source context in this fixture");
       }),
       createProject: vi.fn(),
-      subscribe: () => () => undefined
+      subscribe: (listener: (change: PersonalDesktopChange) => void) => {
+        changes.add(listener);
+        return () => changes.delete(listener);
+      }
     } as unknown as PersonalDesktopApi;
     container = document.createElement("div");
     document.body.append(container);
@@ -661,6 +665,51 @@ describe("V1App launch integration", () => {
     expect(
       container.querySelector(".v1-conversation-summary.is-row")?.textContent
     ).toContain("Keep both Anchor membership reasons.");
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Koed, home"]')!
+        .click()
+    );
+    loadConversationRecall.mockResolvedValue({
+      indexAvailable: true,
+      conversations: []
+    });
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>(".v1-home-project-coin")!
+        .click()
+    );
+    const previewTitle = container.querySelector<HTMLButtonElement>(
+      ".v1-home-inspector h3 button"
+    )!;
+    loadConversationRecall.mockClear();
+    await act(async () => {
+      for (const listener of changes)
+        listener({
+          type: "ask_questions_changed",
+          questionIds: [questionId],
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION
+        });
+    });
+    expect(loadConversationRecall).toHaveBeenCalledWith({
+      sessionIds: [sessionId]
+    });
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Full summary"]')!
+        .click()
+    );
+    const opener = document.querySelector<HTMLButtonElement>(
+      '.v1-quick-read-popup [aria-label="Summary settings"]'
+    )!;
+    await act(async () => opener.click());
+    expect(opener.isConnected).toBe(false);
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!
+        .click()
+    );
+    await vi.waitFor(() => expect(document.activeElement).toBe(previewTitle));
     localStorage.removeItem(cadenceKey);
   });
 
@@ -1034,11 +1083,23 @@ describe("V1App launch integration", () => {
     await act(async () => changed(change));
     expect(listProjects).toHaveBeenCalledTimes(2);
     await act(async () => finishFirst([]));
-    expect(container.querySelector("[data-coin-conversation]")).toBeNull();
+    expect(
+      container.querySelector(".v1-home-floor [data-coin-conversation]")
+    ).toBeNull();
     await act(async () => finishBackground([named, loose]));
     const coin = () =>
-      container!.querySelector<HTMLElement>("[data-coin-conversation]");
+      container!.querySelector<HTMLElement>(
+        ".v1-home-floor [data-coin-conversation]"
+      );
     expect(coin()?.dataset.motion).toBe("rest");
+    const assigned = container.querySelector<HTMLButtonElement>(
+      ".v1-home-project-coin"
+    )!;
+    await act(async () => assigned.click());
+    expect(
+      container.querySelector(".v1-home-inspector h3")?.textContent
+    ).toContain("Project Conversation");
+    await act(async () => assigned.click());
     expect(container.querySelector(".v1-home-today")?.textContent).toContain(
       "1 recent conversation loose"
     );
@@ -1676,11 +1737,13 @@ describe("V1App launch integration", () => {
     );
     expect(stepOne()).not.toBeNull();
     expect(next().disabled).toBe(true);
-    inventoryLoad.load = () => snapshot;
+    const retryLoad = vi.fn(() => snapshot);
+    inventoryLoad.load = retryLoad;
     const retry = [...container!.querySelectorAll("button")].find(
       (button) => button.textContent === "Retry"
     )!;
     await act(async () => retry.click());
+    expect(retryLoad).toHaveBeenCalledWith(undefined);
     expect(next().disabled).toBe(false);
     await act(async () => next().click());
     expect(document.querySelector('[data-home-tour="2"]')).not.toBeNull();

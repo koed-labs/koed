@@ -173,20 +173,12 @@ export function compressCluster(
   return packCoins(coins, (coin) => coin.sessionId, openChestId, unrolled);
 }
 
-export function buildProjectStage(
-  project: DesktopProject,
-  now = new Date(),
-  unrolled: ReadonlySet<string> = new Set(),
-  openChestId?: string
-): ProjectStage {
+// Resolve overlapping memberships once, before either view packs its coins.
+// Home joins these placements to sidebar rows, including pending drafts.
+export function projectPlacements(project: DesktopProject) {
   const magnets = stageMagnets(project);
   const byId = new Map(magnets.map((m) => [m.id, m]));
-  const resting = new Map<string, StageCoin[]>(magnets.map((m) => [m.id, []]));
-  const reached = new Map<string, number>(magnets.map((m) => [m.id, 0]));
-  const pouch: StageCoin[] = [];
-  const unsorted: StageCoin[] = [];
-  const threads = stageConversations(project);
-  for (const thread of threads) {
+  const placements = stageConversations(project).map((thread) => {
     const reasons = thread.membershipReasons ?? [];
     const pulls = reasons
       .flatMap((reason) => {
@@ -199,6 +191,23 @@ export function buildProjectStage(
       })
       .sort(pullOrder);
     const direct = reasons.find((r) => r.kind === "session");
+    return { thread, magnetIds: [...new Set(pulls.map((m) => m.id))], direct };
+  });
+  return { magnets, placements };
+}
+
+export function buildProjectStage(
+  project: DesktopProject,
+  now = new Date(),
+  unrolled: ReadonlySet<string> = new Set(),
+  openChestId?: string
+): ProjectStage {
+  const { magnets, placements } = projectPlacements(project);
+  const resting = new Map<string, StageCoin[]>(magnets.map((m) => [m.id, []]));
+  const reached = new Map<string, number>(magnets.map((m) => [m.id, 0]));
+  const pouch: StageCoin[] = [];
+  const unsorted: StageCoin[] = [];
+  for (const { thread, magnetIds, direct } of placements) {
     const coin: StageCoin = {
       sessionId: thread.sessionId,
       title: thread.name || "Conversation",
@@ -207,7 +216,7 @@ export function buildProjectStage(
       weight: coinWeight(thread.eventCount),
       turns: Math.max(0, thread.eventCount ?? 0),
       age: coinAge(thread.latestAt, now),
-      magnets: [...new Set(pulls.map((m) => m.id))],
+      magnets: magnetIds,
       kept: !!direct,
       ...(direct && { keptBy: direct.inclusionId })
     };
@@ -230,7 +239,7 @@ export function buildProjectStage(
     pouch: pouch.sort(newestFirst),
     unsorted: unsorted.sort(newestFirst),
     kinPile: compressCluster([...pouch, ...unsorted], openChestId, unrolled),
-    total: threads.length
+    total: placements.length
   };
 }
 

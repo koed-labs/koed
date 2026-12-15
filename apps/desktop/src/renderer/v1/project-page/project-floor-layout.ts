@@ -82,9 +82,7 @@ function rollGrid(rolls: readonly CoinRoll[]) {
   const chests = rolls.some((roll) => roll.kind === "chest");
   const step = chests ? 42 : 34;
   const rowHeight = chests ? 32 : 26;
-  // At half depth, keep each row inside the Anchor's curved boundary.
-  const across = (rx: number) => Math.max(1, Math.floor((1.2 * rx) / step));
-  return { step, rowHeight, across, count: rolls.length };
+  return { step, rowHeight, across: 1, count: rolls.length };
 }
 const LABEL_GAP = 10;
 const LABEL_GUTTER = 12;
@@ -293,7 +291,18 @@ export function layoutFloor(
         if (joins[i - 1]! > 0) overlaps.add(pairKey(row[i - 1]!, id));
       }
       const grid = grids.get(id)!;
-      const rollRows = Math.ceil(grid.count / grid.across(rx));
+      // Keep each centred grid on its side of the midpoint between
+      // neighbouring Anchor centres. Reserve the full button width even
+      // for partial rows, and wrap excess rolls before measuring the row.
+      const left = radii[i - 1];
+      const right = radii[i + 1];
+      const span = Math.min(
+        1.2 * rx,
+        left ? rx + (left - joins[i - 1]!) * scale : Infinity,
+        right ? rx + (right - joins[i]!) * scale : Infinity
+      );
+      grid.across = Math.max(1, Math.floor(span / grid.step));
+      const rollRows = Math.ceil(grid.count / grid.across);
       const area = {
         magnetId: id,
         row: rowIndex,
@@ -331,7 +340,7 @@ export function layoutFloor(
   for (const cluster of stage.clusters) {
     const area = areas.get(cluster.magnet.id)!;
     const grid = grids.get(cluster.magnet.id)!;
-    const across = grid.across(area.rx);
+    const across = grid.across;
     cluster.rolls.forEach((roll, index) => {
       const row = Math.floor(index / across);
       const columns = Math.min(across, cluster.rolls.length - row * across);

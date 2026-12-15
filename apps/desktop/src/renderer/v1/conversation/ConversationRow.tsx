@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Database, MessageCircle, Pin } from "lucide-react";
 import type { PersonalDesktopConversationRecall } from "@koed-labs/shared/personal-desktop";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
@@ -135,6 +135,7 @@ export function ConversationRow({
         onOpen={onOpenQuestion}
       />
     ) : null;
+  const titleButton = useRef<HTMLButtonElement>(null);
   const bodyId = useId();
   const [open, setExpanded] = useState(defaultExpanded);
   const expanded = alwaysExpanded || open;
@@ -178,7 +179,7 @@ export function ConversationRow({
         )}
         <div className="v1-project-conversation-title">
           <h3>
-            <button type="button" onClick={onOpen}>
+            <button ref={titleButton} type="button" onClick={onOpen}>
               {row.title}
             </button>
           </h3>
@@ -201,6 +202,7 @@ export function ConversationRow({
           {expanded && (
             <ConversationSummaryCard
               cards={summaryCards}
+              returnFocus={titleButton}
               sessionId={summarySessionId}
               visible={active}
               autoRefresh={Date.parse(row.latestAt) >= now - DAY_MS}

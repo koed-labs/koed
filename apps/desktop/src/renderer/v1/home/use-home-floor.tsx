@@ -23,22 +23,25 @@ import {
 import type { ConversationSummaryCards } from "../conversation/use-conversation-summary.js";
 import { SidebarPinsContext } from "../use-sidebar-pins.js";
 import type { HomeLooseConversation, HomeProps } from "./Home.js";
+import { projectRows } from "./project-collections.js";
 import { HomeOverview } from "./HomeOverview.js";
 
 export type HomePreview = {
   load: RecallLoader | undefined;
   revision: string;
   summaryCards: ConversationSummaryCards | null;
-  actions: (key: string) => ReactNode;
+  actions: (key: string, projectId?: string) => ReactNode;
   onOpenQuestion: (id: string, opener: HTMLElement) => void;
 };
 
 function SelectedConversation({
   row,
+  origin,
   preview,
   onOpen
 }: {
   row: HomeLooseConversation;
+  origin: string | undefined;
   preview: HomePreview | undefined;
   onOpen: (key: string) => void;
 }) {
@@ -83,13 +86,17 @@ function SelectedConversation({
         now={Date.now()}
         onOpen={() => onOpen(row.key)}
         onOpenQuestion={preview?.onOpenQuestion}
-        actions={preview?.actions(row.key)}
+        actions={preview?.actions(row.key, origin)}
       />
     </ul>
   );
 }
 
-type Selection = { kind: "coin" | "roll" | "client" | "project"; key: string };
+type Selection = {
+  kind: "coin" | "roll" | "client" | "project";
+  key: string;
+  origin?: string;
+};
 type Expansion = { id: string; x: number; y: number };
 
 export function useHomeFloor(home: HomeProps, now: number) {
@@ -100,6 +107,10 @@ export function useHomeFloor(home: HomeProps, now: number) {
   } = home;
   const root = useRef<HTMLElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
+  const projects = useMemo(
+    () => projectRows(home.conversations, now),
+    [home.conversations, now]
+  );
   const [chest, setChest] = useState<string>();
   const [expanded, setExpanded] = useState<Expansion>();
   const focus = useRef<Selection | null>(null);
@@ -127,11 +138,18 @@ export function useHomeFloor(home: HomeProps, now: number) {
     // Unknown dates keep a neutral finish but aren't evidence of activity.
     else if (Date.parse(coin.latestAt) <= now) recentUnassigned++;
   }
-  const coin =
-    selection?.kind === "coin" &&
-    conversations.find((c) => c.key === selection.key);
+  const origin = selection?.origin;
+  const assigned =
+    selection?.kind === "coin" && origin
+      ? projects.get(origin)?.find((row) => row.key === selection.key)
+      : undefined;
+  const loose =
+    selection?.kind === "coin" && !origin
+      ? conversations.find((c) => c.key === selection.key)
+      : undefined;
+  const coin = assigned ?? loose;
   const originalRoll =
-    coin && released?.coins.includes(coin) ? released : undefined;
+    loose && released?.coins.includes(loose) ? released : undefined;
   const roll =
     selection?.kind === "roll" && rolls.find((r) => r.id === selection.key);
   const project = home.entries.find(
@@ -159,7 +177,7 @@ export function useHomeFloor(home: HomeProps, now: number) {
     released
   ]);
 
-  const find = ({ kind, key }: Selection) => {
+  const find = ({ kind, key, origin }: Selection) => {
     const attribute = {
       coin: "data-coin-conversation",
       roll: "data-coin-group",
@@ -168,16 +186,24 @@ export function useHomeFloor(home: HomeProps, now: number) {
     }[kind];
     return Array.from(
       root.current?.querySelectorAll<HTMLButtonElement>(`[${attribute}]`) ?? []
-    ).find((button) => button.getAttribute(attribute) === key);
+    ).find(
+      (button) =>
+        button.getAttribute(attribute) === key &&
+        (!origin ||
+          button.closest<HTMLElement>("[data-coin-field]")?.dataset
+            .coinField === origin)
+    );
   };
   useLayoutEffect(() => {
     if (!focus.current) return;
     find(focus.current)?.focus({ preventScroll: true });
     focus.current = null;
   }, [expanded, chest]);
-  const select = (kind: Selection["kind"], key: string) =>
+  const select = (kind: Selection["kind"], key: string, origin?: string) =>
     setSelection((s) =>
-      s?.kind === kind && s.key === key ? null : { kind, key }
+      s?.kind === kind && s.key === key && s.origin === origin
+        ? null
+        : { kind, key, ...(origin && { origin }) }
     );
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (
@@ -243,9 +269,18 @@ export function useHomeFloor(home: HomeProps, now: number) {
         <SelectedConversation
           key={coin.key}
           row={coin}
+          origin={origin}
           preview={preview}
-          onOpen={onOpen}
+          onOpen={origin ? (key) => onOpen(key, origin) : onOpen}
         />
+      )}
+      {assigned && assigned.projectIds.length > 1 && (
+        <div className="v1-home-memberships">
+          {home.entries
+            .filter((entry) => assigned.projectIds.includes(entry.id))
+            .map((entry) => entry.name)
+            .join(" · ")}
+        </div>
       )}
       {roll && <RollDetails roll={roll} onUnroll={() => unpack(roll)} />}
       {(openChest || originalRoll) && (
@@ -285,13 +320,16 @@ export function useHomeFloor(home: HomeProps, now: number) {
           selection &&
           event.currentTarget.contains(event.target as Node) &&
           !(event.target as Element).closest(
-            ".v1-home-floor, .v1-home-inspector, .v1-home-keycaps, .v1-home-kin, [role=dialog], [role=menu]"
+            ".v1-home-project-coin, .v1-home-floor, .v1-home-inspector, .v1-home-keycaps, .v1-home-kin, [role=dialog], [role=menu]"
           )
         )
           setSelection(null);
       }
     },
     floor: {
+      projects,
+      inventory: home.inventory,
+      assigned,
       bar,
       rear,
       conversations,

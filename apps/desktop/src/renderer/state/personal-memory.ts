@@ -333,7 +333,7 @@ export class PersonalMemoryStore {
       this.#detailRevalidationKeys.add(
         personalMemoryThreadKey(revalidateThread)
       );
-    if (!background) return this.#startRead(silent, false);
+    if (!background) return this.#startRead(silent, false, true);
     // Startup and service recovery can request the initial inventory from
     // several effects together. Share it until there is a complete snapshot.
     if (this.#snapshot.inventoryPhase !== "full")
@@ -366,18 +366,28 @@ export class PersonalMemoryStore {
 
   #startRead(
     silent: boolean,
-    membershipsOnly: boolean
+    membershipsOnly: boolean,
+    waitForFolders = false
   ): Promise<PersonalMemorySnapshot> {
-    const read = this.#readProjects(silent, membershipsOnly).finally(() => {
-      if (this.#activeRead === read) this.#activeRead = undefined;
+    // The refresh queue waits for publication, not optional checkout probes.
+    // Explicit callers can still await the enriched inventory. A newer read
+    // invalidates late enrichment via the existing project request number.
+    let published!: (snapshot: PersonalMemorySnapshot) => void;
+    const catalog = new Promise<PersonalMemorySnapshot>((resolve) => {
+      published = resolve;
     });
-    this.#activeRead = read;
-    return read;
+    const read = this.#readProjects(silent, membershipsOnly, published);
+    const active = Promise.race([catalog, read]).finally(() => {
+      if (this.#activeRead === active) this.#activeRead = undefined;
+    });
+    this.#activeRead = active;
+    return waitForFolders ? read : active;
   }
 
   async #readProjects(
     silent: boolean,
-    membershipsOnly: boolean
+    membershipsOnly: boolean,
+    published: (snapshot: PersonalMemorySnapshot) => void
   ): Promise<PersonalMemorySnapshot> {
     const request = ++this.#projectRequest;
     this.#replace({
@@ -504,6 +514,7 @@ export class PersonalMemoryStore {
       const [projects] = await Promise.all([graphProjects, enrichment]);
       complete = true;
       publish(projects, "full");
+      published(this.#snapshot);
       // Publish the catalog before optional first-launch preparation. Only
       // registered native checkouts selected by a current Git rule qualify.
       if (this.#api.prepareLocalFolder && request === this.#projectRequest) {

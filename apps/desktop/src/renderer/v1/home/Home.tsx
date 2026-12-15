@@ -10,6 +10,7 @@ import {
   throwVelocity
 } from "../coin/coin-physics.js";
 import {
+  Fragment,
   cloneElement,
   useCallback,
   useEffect,
@@ -34,6 +35,7 @@ import {
   TooltipTrigger
 } from "@koed-labs/ui";
 import { Power, X } from "lucide-react";
+import type { DesktopProject } from "../../../project-memory-ui.js";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
@@ -100,6 +102,8 @@ import {
   type StageLayout,
   type StageSlot
 } from "./stage-layout.js";
+import { ProjectCoins } from "./ProjectCoins.js";
+import { projectLayout } from "./project-coin-layout.js";
 import "./home.css";
 import "./home-onboarding.css";
 import type { HomeOnboardingPhase } from "./use-home-startup.js";
@@ -612,24 +616,6 @@ function ProblemList({
 
 type Feed = { key: number; added: number; at: number };
 
-// Design units; the most recently active Project leads in the spotlight,
-// with the rest standing further back, out of the beam.
-const LABEL_FRONT = 38;
-const LABEL_BACK = 17;
-const slots: readonly StageSlot[] = [
-  { x: 0, y: 0, size: 144, label: LABEL_FRONT },
-  { x: -250, y: 34, size: 100, label: LABEL_FRONT },
-  { x: 250, y: 34, size: 100, label: LABEL_FRONT },
-  { x: -150, y: 200, size: 64, label: LABEL_BACK },
-  { x: 150, y: 200, size: 64, label: LABEL_BACK },
-  { x: -410, y: 140, size: 64, label: LABEL_BACK },
-  { x: 410, y: 140, size: 64, label: LABEL_BACK }
-];
-// Two Projects share the stage instead of leaving one side empty.
-const pairSlots: readonly StageSlot[] = [
-  { x: -110, y: 0, size: 144, label: LABEL_FRONT },
-  { x: 110, y: 16, size: 112, label: LABEL_FRONT }
-];
 // Room kept under the Kin for the caption until it has been measured.
 const CAPTION_FALLBACK = 120;
 // The caption sits this far above the stage's bottom edge, with a gap above.
@@ -862,20 +848,14 @@ function ProjectsStage({
     ? entries.find((entry) => entry.id === borrowedId)
     : undefined;
   const guestRank = replaced ? onStage.indexOf(replaced.id) : onStage.length;
-  // Keep a centred pair in place and put the visitor behind them.
-  const positions =
-    onStage.length === 2
-      ? visit
-        ? [...pairSlots, { x: 0, y: 190, size: 80, label: LABEL_FRONT }]
-        : pairSlots
-      : slots.slice(0, Math.max(1, onStage.length + (visit && !full ? 1 : 0)));
   const band = coinBand(floorCoins, box?.width);
-  const layout = layoutStage(
-    box,
-    (box?.reserve ?? CAPTION_FALLBACK) + band,
-    positions,
-    band > 0
-  );
+  const base = (box?.reserve ?? CAPTION_FALLBACK) + band;
+  const width = box?.width ?? 880;
+  const count = Math.max(1, onStage.length + Number(!!visit && !full));
+  const minimum = count > 3 ? Math.min(399, 295 + width * 0.12) : 294;
+  const room = Math.max(minimum, (box?.height ?? 620) - base);
+  const size = { width, height: room + base + (box?.top ?? 0) };
+  const layout = projectLayout(width, room, base, count, onStage.length === 2);
   const guestSpin = kinSpin("global-recall");
   const GuestControl = onOpenRecall ? "button" : "div";
   // Kin render in a fixed order so a re-rank moves them instead of remounting.
@@ -883,14 +863,7 @@ function ProjectsStage({
   return (
     <section
       ref={stageRef}
-      style={
-        band > COIN_BAND
-          ? {
-              minHeight:
-                340 + band + (box?.reserve ?? CAPTION_INSET) - CAPTION_INSET
-            }
-          : undefined
-      }
+      style={{ minHeight: minimum + base + (box?.top ?? 0) }}
       className="v1-home-stage v1-home-stage-projects"
       data-settling={!settled || undefined}
       aria-label="Most active Projects"
@@ -959,90 +932,115 @@ function ProjectsStage({
         const hidden = replaced?.id === entry.id;
         const rank = onStage.indexOf(entry.id);
         const front = rank < 3;
+        const look = projectKinLook(entry.id, entry.kin, entry.kinItems);
         const feed = feeds.get(entry.id);
         const ago = formatHomeAgo(entry.latestAt, now);
         const spinProps = kinSpin(entry.id);
         const cue = reactions.get(entry.id) ?? null;
         return (
-          <button
-            key={entry.id}
-            type="button"
-            className="v1-home-kin"
-            data-lead={rank === 0 || undefined}
-            hidden={hidden}
-            disabled={hidden}
-            data-coin-target={(!hidden && rank === 0) || undefined}
-            data-coin-project={hidden ? undefined : entry.id}
-            data-front={front || undefined}
-            data-drop-project={coinDrop && !hidden ? entry.id : undefined}
-            data-drop={
-              dropTarget?.id === entry.id
-                ? dropTarget.armed
-                  ? "ready"
-                  : "pending"
-                : undefined
-            }
-            data-heat={homeHeat(entry.latestAt, now)}
-            style={placementStyle(layout, rank)}
-            title={
-              front
-                ? undefined
-                : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
-            }
-            aria-label={
-              cue && onOpenRecall
-                ? `Open recall for ${entry.name}`
-                : `Select Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
-            }
-            aria-pressed={
-              cue && onOpenRecall
-                ? undefined
-                : floorCoins.selection?.kind === "project" &&
-                  floorCoins.selection.key === entry.id
-            }
-            {...spinProps.handlers}
-            onClick={(event) => {
-              if (cue && onOpenRecall) onOpenRecall(cue.key);
-              else if (event.detail === 2) onOpenProject(entry.id);
-              else floorCoins.select("project", entry.id);
-            }}
-          >
-            {feed && (
-              <span key={feed.key} className="v1-home-feed" aria-hidden="true">
-                <i />
-                <b>+{feed.added}</b>
-              </span>
-            )}
-            <Pixelkin
-              presentation="stage"
-              look={projectKinLook(entry.id, entry.kin, entry.kinItems)}
-              reaction={cue}
-              size={layout.placements[rank]!.size}
-              expression={homeHeat(entry.latestAt, now) === 3 ? "happy" : null}
-              hopKey={
-                (feed?.key ?? 0) +
-                (rank === 0 ? leadHopKey : 0) +
-                (received.get(entry.id) ?? 0)
+          <Fragment key={entry.id}>
+            <button
+              type="button"
+              className="v1-home-kin"
+              data-lead={rank === 0 || undefined}
+              data-linked={
+                floorCoins.assigned?.projectIds.includes(entry.id) || undefined
               }
-              spin={spinProps.spin}
-              curiosity={homeCuriosity}
-            />
-            <span className="v1-home-kin-shadow" aria-hidden="true" />
-            {dropTarget?.id === entry.id && (
-              <span className="v1-home-kin-drop" aria-hidden="true">
-                {dropTarget.armed ? `Add to ${entry.name}` : null}
-              </span>
-            )}
-            <span className="v1-home-kin-label">
-              <strong>{entry.name}</strong>
-              {/* Back-row Kin carry just a name; the rest is in the tooltip. */}
-              {front && (
-                <span>
-                  {entry.eventCount.toLocaleString()} events · {ago}
+              hidden={hidden}
+              disabled={hidden}
+              data-coin-target={(!hidden && rank === 0) || undefined}
+              data-coin-project={hidden ? undefined : entry.id}
+              data-front={front || undefined}
+              data-drop-project={coinDrop && !hidden ? entry.id : undefined}
+              data-drop={
+                dropTarget?.id === entry.id
+                  ? dropTarget.armed
+                    ? "ready"
+                    : "pending"
+                  : undefined
+              }
+              data-heat={homeHeat(entry.latestAt, now)}
+              style={{
+                ...placementStyle(layout, rank),
+                maxWidth: width / (front ? 3 : 4) - 8
+              }}
+              title={
+                front
+                  ? undefined
+                  : `${entry.name} · ${entry.eventCount.toLocaleString()} events · ${ago}`
+              }
+              aria-label={
+                cue && onOpenRecall
+                  ? `Open recall for ${entry.name}`
+                  : `Select Project ${entry.name}, ${entry.eventCount} captured events, active ${ago}`
+              }
+              aria-pressed={
+                cue && onOpenRecall
+                  ? undefined
+                  : floorCoins.selection?.kind === "project" &&
+                    floorCoins.selection.key === entry.id
+              }
+              {...spinProps.handlers}
+              onClick={(event) => {
+                if (cue && onOpenRecall) onOpenRecall(cue.key);
+                else if (event.detail === 2) onOpenProject(entry.id);
+                else floorCoins.select("project", entry.id);
+              }}
+            >
+              {feed && (
+                <span
+                  key={feed.key}
+                  className="v1-home-feed"
+                  aria-hidden="true"
+                >
+                  <i />
+                  <b>+{feed.added}</b>
                 </span>
               )}
-            </span>
-          </button>
+              <Pixelkin
+                presentation="stage"
+                look={look}
+                reaction={cue}
+                size={layout.placements[rank]!.size}
+                expression={
+                  homeHeat(entry.latestAt, now) === 3 ? "happy" : null
+                }
+                hopKey={
+                  (feed?.key ?? 0) +
+                  (rank === 0 ? leadHopKey : 0) +
+                  (received.get(entry.id) ?? 0)
+                }
+                spin={spinProps.spin}
+                curiosity={homeCuriosity}
+              />
+              <span className="v1-home-kin-shadow" aria-hidden="true" />
+              {dropTarget?.id === entry.id && (
+                <span className="v1-home-kin-drop" aria-hidden="true">
+                  {dropTarget.armed ? `Add to ${entry.name}` : null}
+                </span>
+              )}
+              <span className="v1-home-kin-label">
+                <strong>{entry.name}</strong>
+                {/* Back-row Kin carry just a name; the rest is in the tooltip. */}
+                {front && (
+                  <span>
+                    {entry.eventCount.toLocaleString()} events · {ago}
+                  </span>
+                )}
+              </span>
+            </button>
+            {!hidden && floorCoins.onOpen && (
+              <ProjectCoins
+                entry={entry}
+                at={layout.placements[rank]!}
+                front={front}
+                size={size}
+                floor={floorCoins}
+                now={now}
+                colour={look.palette.base}
+              />
+            )}
+          </Fragment>
         );
       })}
       {floorCoins.onOpen && floorCoins.conversations.length > 0 && (
@@ -1209,15 +1207,19 @@ function SoloStage({
 // New sidebar Conversations travel from their AI Client as golden coins.
 const COIN_FLIGHT_MS = 1_600;
 const MAX_CONCURRENT_COINS = 4;
+// Inventory supplies activity timestamps, without an import flag on each row.
+const ARRIVAL_WINDOW_MS = 120_000;
 
 type Coin = {
   key: number;
   from: { x: number; y: number };
   to: { x: number; y: number };
-  delay: number;
+  client: HomeConversation["client"];
+  conversationKey: string;
 };
 
 export type HomeConversation = {
+  sessionId?: string;
   key: string;
   aliases: readonly string[];
   title?: string;
@@ -1239,9 +1241,7 @@ const homeCuriosity: PixelkinCuriosity = {
     let latest: { element: Element; flown: number } | null = null;
     for (const coin of kin
       .closest(".v1-home-stage")
-      ?.querySelectorAll(
-        '.v1-home-floor > .v1-coin-host[data-motion="flying"]'
-      ) ?? []) {
+      ?.querySelectorAll('.v1-coin-host[data-motion="flying"]') ?? []) {
       const flown = Number((coin as HTMLElement).dataset.flown ?? 0);
       if (!latest || flown > latest.flown) latest = { element: coin, flown };
     }
@@ -1268,44 +1268,85 @@ function FlyingCoin({ coin, onDone }: { coin: Coin; onDone: () => void }) {
       return;
     }
     const { from, to } = coin;
-    // An arc: up out of the keycap, then down onto the Kin.
+    const layer = element.parentElement;
+    const landing = Array.from(
+      layer?.parentElement?.querySelectorAll<HTMLElement>(
+        ".v1-home-project-coin"
+      ) ?? []
+    ).find(
+      (button) => button.dataset.coinConversation === coin.conversationKey
+    );
+    const origin = layer?.getBoundingClientRect();
+    const end = landing && origin ? centre(landing) : null;
+    const destination =
+      end && origin ? { x: end.x - origin.left, y: end.y - origin.top } : null;
+    if (landing) landing.dataset.arriving = "";
+    // Approach the Kin from above, then tip flat at the actual resting spot.
     const peak = Math.min(from.y, to.y) - 70;
     const animation = element.animate(
-      [
-        {
-          transform: `translate(${from.x}px, ${from.y}px) scale(0.5)`,
-          opacity: 0
-        },
-        {
-          transform: `translate(${(from.x + to.x) / 2}px, ${peak}px) scale(1)`,
-          opacity: 1,
-          offset: 0.45
-        },
-        {
-          transform: `translate(${to.x}px, ${to.y}px) scale(0.9)`,
-          opacity: 1,
-          offset: 0.9
-        },
-        {
-          transform: `translate(${to.x}px, ${to.y + 6}px) scale(0.4)`,
-          opacity: 0
-        }
-      ],
+      destination
+        ? Array.from({ length: 49 }, (_, i) => {
+            const t = i / 48;
+            const u = Math.min(1, t / 0.8);
+            const x =
+              from.x +
+              (to.x - from.x) * u +
+              (destination.x - to.x) * Math.max(0, (t - 0.8) / 0.2);
+            const y = from.y + (destination.y - from.y + 122) * t * t - 122 * t;
+            return {
+              transform: `translate(${x}px, ${y}px) rotateY(${u * 360}deg) scaleY(${1 - 0.4 * Math.max(0, (t - 0.8) / 0.2)})`,
+              opacity: Math.min(1, t * 8)
+            };
+          })
+        : [
+            {
+              transform: `translate(${from.x}px, ${from.y}px) scale(0.5)`,
+              opacity: 0
+            },
+            {
+              transform: `translate(${(from.x + to.x) / 2}px, ${peak}px) scale(1)`,
+              opacity: 1,
+              offset: 0.45
+            },
+            {
+              transform: `translate(${to.x}px, ${to.y}px) scale(0.9)`,
+              opacity: 1,
+              offset: 0.9
+            },
+            {
+              transform: `translate(${to.x}px, ${to.y + 6}px) scale(0.4)`,
+              opacity: 0
+            }
+          ],
       {
         duration: COIN_FLIGHT_MS,
-        delay: coin.delay,
         easing: "cubic-bezier(0.4, 0, 0.6, 1)",
         fill: "both"
       }
     );
-    animation.onfinish = () => done.current();
-    return () => animation.cancel();
+    animation.onfinish = () => {
+      if (landing?.isConnected)
+        landing.animate(
+          [
+            { translate: "0 -5px" },
+            { translate: "0 0" },
+            { translate: "0 -2px" },
+            { translate: "0 0" }
+          ],
+          { duration: 270, easing: "ease-out" }
+        );
+      done.current();
+    };
+    return () => {
+      if (landing) delete landing.dataset.arriving;
+      animation.cancel();
+    };
   }, [coin]);
   return (
     <span className="v1-home-coin" ref={ref}>
       {/* Falling face-on into the Kin, warm from the AI Client's keycap. */}
       <CoinFace
-        look={{ client: null, turns: 24, pose: "standing", glow: 0.6 }}
+        look={{ client: coin.client, turns: 24, pose: "standing", glow: 0.6 }}
         vectorSize={18}
       />
     </span>
@@ -1554,10 +1595,10 @@ function FloorCoin({
   // How far up the resting band this coin lies; it lands on this lane.
   const lane = home.lane;
   // A running flight uses the latest bounds without restarting its frame loop.
-  const bounds = useRef({ half, lane });
+  const bounds = useRef({ half, lane, home });
   useLayoutEffect(() => {
-    bounds.current = { half, lane };
-  }, [half, lane]);
+    bounds.current = { half, lane, home };
+  }, [half, lane, home]);
   const motion: CoinMotion = flight ?? {
     mode: "rest",
     x: home.x,
@@ -1624,7 +1665,7 @@ function FloorCoin({
     };
   };
   const settle = () => {
-    const { half, lane } = bounds.current;
+    const { half, lane, home } = bounds.current;
     // Come to rest in the nearest gap, nudging sideways off a neighbour.
     const others = [...resting]
       .filter(([key]) => key !== spotKey)
@@ -2047,9 +2088,16 @@ function useConversationCoins(
     const seen = before?.scope === scope ? before.seen : new Set<string>();
     const fresh: HomeConversation[] = [];
     const baseline = !before || before.scope !== scope;
+    const cutoff = Date.now() - ARRIVAL_WINDOW_MS;
     for (const conversation of conversations) {
       const aliases = [conversation.key, ...conversation.aliases];
-      if (baseline || reduced || aliases.some((key) => seen.has(key))) {
+      if (
+        baseline ||
+        reduced ||
+        aliases.some((key) => seen.has(key)) ||
+        (conversation.latestAt !== undefined &&
+          !(Date.parse(conversation.latestAt) >= cutoff))
+      ) {
         for (const key of aliases) seen.add(key);
       } else fresh.push(conversation);
     }
@@ -2075,17 +2123,23 @@ function useConversationCoins(
         .querySelector(`.v1-home-keycap[data-client="${conversation.client}"]`)
         ?.getBoundingClientRect();
       if (!source) continue;
-      const target = [
-        ...root.querySelectorAll<HTMLElement>("[data-coin-project]")
-      ]
-        .filter((element) =>
-          conversation.projectIds.includes(element.dataset.coinProject ?? "")
+      // A shared Conversation flies once, towards the Kin that has the
+      // visible landing spot.
+      const destination = Array.from(
+        root.querySelectorAll<HTMLElement>(".v1-home-project-coin")
+      )
+        .find((button) => button.dataset.coinConversation === conversation.key)
+        ?.closest<HTMLElement>("[data-coin-field]")?.dataset.coinField;
+      const target = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-coin-project]")
+      )
+        .find((element) =>
+          destination
+            ? element.dataset.coinProject === destination
+            : conversation.projectIds.includes(
+                element.dataset.coinProject ?? ""
+              )
         )
-        .sort((a, b) =>
-          (a.dataset.coinProject ?? "").localeCompare(
-            b.dataset.coinProject ?? ""
-          )
-        )[0]
         ?.querySelector(".v1-pixelkin")
         ?.getBoundingClientRect();
       if (conversation.projectIds.length && !target) continue;
@@ -2107,7 +2161,8 @@ function useConversationCoins(
           x: target.left + target.width / 2 - origin.left,
           y: target.top + target.height * 0.35 - origin.top
         },
-        delay: 0
+        client: conversation.client,
+        conversationKey: conversation.key
       });
     }
     if (launched.length) setCoins((current) => [...current, ...launched]);
@@ -2380,9 +2435,10 @@ export type HomeProps = {
   looseConversations?: readonly HomeLooseConversation[];
   preview?: HomePreview;
   conversations?: readonly HomeConversation[];
+  inventory?: readonly DesktopProject[];
   activityReady?: boolean;
   conversationScope?: string | null;
-  onOpenConversation?: (key: string) => void;
+  onOpenConversation?: (key: string, projectId?: string) => void;
   // Adds a floor coin's conversation to a Project; true once it is added.
   onDropConversation?: (key: string, projectId: string) => Promise<boolean>;
 };
