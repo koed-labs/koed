@@ -1560,16 +1560,18 @@ const conversationItemToolEventIdentity = (
   return logicalItem.sourceIdentity;
 };
 
-const conversationItemToolName = (
+const conversationItemToolName = async (
+  pool: pg.Pool,
+  row: ConversationProjectionRawRow,
   raw: Record<string, unknown>,
   metadata: Record<string, unknown>,
   toolCall: Record<string, unknown>,
-  linkedToolName?: string | null
-): string =>
+  callId: string | null
+): Promise<string> =>
   stringField(metadata, "toolName") ??
   stringField(toolCall, "name") ??
   stringField(toolCall, "title") ??
-  linkedToolName ??
+  (await loadLinkedToolNameForCallId(pool, row, callId)) ??
   stringField(conversationItemToolPayload(raw), "name") ??
   stringField(conversationItemToolPayload(raw), "title") ??
   stringField(raw, "tool_name") ??
@@ -5193,6 +5195,7 @@ const buildMemorySourceRepository = (
         };
 
         const runDisplayRowUpsert = async <T extends { id: string }>(
+          statement: "koed_projection_message" | "koed_projection_tool",
           sql: string,
           params: unknown[],
           persistEncryptedFields: (
@@ -5201,7 +5204,9 @@ const buildMemorySourceRepository = (
           ) => Promise<void>
         ): Promise<pg.QueryResult<T>> => {
           if (!suppressPlaintextDisplayPayloads) {
-            return pool.query<T>(sql, params);
+            return historicalBatch
+              ? pool.query<T>({ name: statement, text: sql, values: params })
+              : pool.query<T>(sql, params);
           }
           const client = await pool.connect();
           try {
@@ -5907,6 +5912,7 @@ const buildMemorySourceRepository = (
                 id: string;
                 inserted: boolean;
               }>(
+                "koed_projection_message",
                 `
 	              with existing as (
 	                update messages
@@ -6098,11 +6104,6 @@ const buildMemorySourceRepository = (
                 ? metadata.toolCall
                 : {};
               const callId = conversationItemToolCallId(metadata, toolCall);
-              const linkedToolName = await loadLinkedToolNameForCallId(
-                pool,
-                row,
-                callId
-              );
               const toolEventIdentity = conversationItemToolEventIdentity(
                 row,
                 logicalItem,
@@ -6131,6 +6132,7 @@ const buildMemorySourceRepository = (
                 id: string;
                 inserted: boolean;
               }>(
+                "koed_projection_tool",
                 `
 	              with existing as (
 	                update tool_events
@@ -6261,11 +6263,13 @@ const buildMemorySourceRepository = (
                   row.turn_id,
                   ownerUserId,
                   row.visibility,
-                  conversationItemToolName(
+                  await conversationItemToolName(
+                    pool,
+                    row,
                     raw,
                     metadata,
                     toolCall,
-                    linkedToolName
+                    callId
                   ),
                   jsonbParam(toolInputForStorage),
                   jsonbParam(toolResponseForStorage),
@@ -11484,10 +11488,11 @@ const buildMemorySourceRepository = (
             }
           })()
         : await (async (): Promise<MemoryEventRow | undefined> => {
-            const result = await pool.query<MemoryEventRow>(
-              upsertMemoryEventSql,
-              upsertMemoryEventParams
-            );
+            const result = await pool.query<MemoryEventRow>({
+              name: historicalBatch ? "koed_projection_event" : undefined,
+              text: upsertMemoryEventSql,
+              values: upsertMemoryEventParams
+            });
             const row = result.rows[0];
             if (row) {
               await persistMemoryEventEncryptedPayload(row, payload);

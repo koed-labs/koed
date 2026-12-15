@@ -933,6 +933,13 @@ handling and the original deadline. A connection or commit failure is not
 treated as an item error. Live and explicitly targeted Projection keep their
 per-item behaviour.
 
+Historical Projection checks ordinary item revisions together under row locks
+in ID order. Logical items assembled from multiple records retain individual
+checks. Repeated plaintext display and event writes use named statements on
+the transaction connection. A tool name on the current item takes precedence
+over lookup by call ID. Evidence links are inserted together per event and
+role, preserving their input positions and checking owner and visibility.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.

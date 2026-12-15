@@ -30523,7 +30523,7 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  it("keeps delayed tool output names linked to the original call id", async () => {
+  const checkDelayedToolOutput = async (historical: boolean) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
     });
@@ -30536,6 +30536,24 @@ describeDb("memory repository visibility", () => {
       }
     );
     const callId = `call-delayed-${randomUUID()}`;
+    const project = async () => {
+      if (historical) {
+        await pool.query(
+          "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1 and projection_status = 'pending'",
+          [session.id]
+        );
+      }
+      const result = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        {
+          limit: 1,
+          workClass: historical
+            ? "historical_import_backfill"
+            : "live_capture_projection"
+        }
+      );
+      expect(result.rawItemsScanned).toBeGreaterThan(0);
+    };
     await repo.createConversationItems(
       { userId: alice.id },
       {
@@ -30574,10 +30592,16 @@ describeDb("memory repository visibility", () => {
         ]
       }
     );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+    await project();
+
+    expect(
+      (
+        await pool.query(
+          "select tool_name, tool_response from tool_events where session_id = $1",
+          [session.id]
+        )
+      ).rows
+    ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
 
     await repo.createConversationItems(
       { userId: alice.id },
@@ -30614,10 +30638,7 @@ describeDb("memory repository visibility", () => {
         ]
       }
     );
-    await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { limit: 1 }
-    );
+    await project();
 
     const toolEvents = await pool.query<{
       tool_name: string;
@@ -30641,7 +30662,12 @@ describeDb("memory repository visibility", () => {
       tool_response: "1780026861"
     });
     expect(toolEvents.rows[0]?.transcript_item_id).toBe("1");
-  });
+  };
+
+  it("keeps delayed tool output names linked to the original call id", () =>
+    checkDelayedToolOutput(false));
+  it("links delayed historical tool outputs across Projection transactions", () =>
+    checkDelayedToolOutput(true));
 
   it("merges tool outputs that arrive before the matching call", async () => {
     const alice = await repo.createUser({
