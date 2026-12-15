@@ -1943,6 +1943,9 @@ describeDb("journal-backed historical import repository", () => {
     expect(result.replayed).toBe(false);
     expect(result.items).toHaveLength(1);
     expect(result.items[0]?.sessionId).toBe(fixture.sessionId);
+    await expect(
+      repo.ingestHistoricalImportBatchReceipt({ userId: owner.id }, batch)
+    ).resolves.toEqual({ itemCount: 0, replayed: true });
     expect(result.source).toMatchObject({
       state: "importing",
       historicalCursorOffset: fixture.frontier,

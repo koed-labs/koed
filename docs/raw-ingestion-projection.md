@@ -1165,7 +1165,11 @@ recovers eligible historical Memory Event embedding work newest-first.
 The API reads owner-scoped source details and the historical parser cursor
 before a transition or batch write. This preflight does not calculate queue
 position or live progress. The write still validates the locked source and
-returns the usual status, including the queue estimate.
+returns the usual status, including the queue estimate, by default.
+For item batches, importers that already know the next parser state request
+`?response=receipt`. This returns only the count of newly written items and
+whether this was a replay, without calculating a queue estimate. Journal ranges
+always return the committed cursor because Koed parses those records.
 
 KOE-354 owns throughput calibration and semantic-readiness ETA; KOE-355 owns the
 full cost-aware dynamic scheduler and aging/fairness policy.

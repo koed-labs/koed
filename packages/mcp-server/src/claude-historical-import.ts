@@ -253,12 +253,16 @@ export const importClaudeHistoricalSource = async (input: {
           Buffer.byteLength(JSON.stringify(parsed.items), "utf8") <=
             ITEM_BATCH_MAXIMUM_BYTES;
         if (parsed && uploadable) {
-          await input.client.ingestHistoricalImportBatch(input.source.id, {
-            ...range,
-            sourceLine: parsed.checkpoint.lineCount,
-            parserState: parsed.parserState,
-            items: parsed.items
-          });
+          await input.client.ingestHistoricalImportBatch(
+            input.source.id,
+            {
+              ...range,
+              sourceLine: parsed.checkpoint.lineCount,
+              parserState: parsed.parserState,
+              items: parsed.items
+            },
+            "receipt"
+          );
           line = parsed.checkpoint.lineCount;
           parserState = parsed.parserState;
           itemCount += parsed.items.length;

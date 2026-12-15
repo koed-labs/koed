@@ -909,7 +909,8 @@ const ingestHistoricalBatch = async (
   journalStorage: () => ConversationSourceStorage,
   userId: string,
   sourceId: string,
-  request: HistoricalBatchInput | HistoricalJournalRangeInput
+  request: HistoricalBatchInput | HistoricalJournalRangeInput,
+  receipt: boolean
 ) => {
   const repo = context.requireRepository();
   const source = await requireSource(repo, userId, sourceId);
@@ -936,19 +937,19 @@ const ingestHistoricalBatch = async (
         )
       : request;
   checkConsent();
-  return repo.ingestHistoricalImportBatch(
-    { userId },
-    {
-      sourceId,
-      ...input,
-      items: input.items.map((item) => ({
-        ...item,
-        sourceKind: source.sourceKind,
-        sourceAdapterVersion: source.sourceAdapterVersion,
-        sourceTransport: "historical_import"
-      }))
-    }
-  );
+  const batch = {
+    sourceId,
+    ...input,
+    items: input.items.map((item) => ({
+      ...item,
+      sourceKind: source.sourceKind,
+      sourceAdapterVersion: source.sourceAdapterVersion,
+      sourceTransport: "historical_import" as const
+    }))
+  };
+  return receipt && !("kind" in request)
+    ? repo.ingestHistoricalImportBatchReceipt({ userId }, batch)
+    : repo.ingestHistoricalImportBatch({ userId }, batch);
 };
 
 const registerBatchRoute = (
@@ -978,13 +979,16 @@ const registerBatchRoute = (
         typeof body === "object" && body !== null && "kind" in body
           ? historicalImportJournalRangeSchema.parse(body)
           : historicalImportBatchSchema.parse(body);
-      const { items, source, policy, replayed } = await ingestHistoricalBatch(
+      const result = await ingestHistoricalBatch(
         context,
         storageForJournalRange,
         user.id,
         sourceId,
-        input
+        input,
+        (request.query as { response?: unknown }).response === "receipt"
       );
+      if (!("source" in result)) return result;
+      const { items, source, policy, replayed } = result;
       if ("kind" in input) {
         // The client holds no parser state for a record it did not parse, so
         // it continues from the committed cursor. The items stay out of the

@@ -65,6 +65,10 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
   ): Promise<HistoricalImportBatchWriteResult>;
+  ingestHistoricalImportBatchReceipt(
+    actor: ActorContext,
+    input: HistoricalImportBatchWriteInput
+  ): Promise<{ itemCount: number; replayed: boolean }>;
   getHistoricalImportSourceContext(
     actor: ActorContext,
     sourceId: string
@@ -1424,11 +1428,15 @@ const transitionSourceRecord = (
   });
 };
 
-const ingestBatchRecord = (
+const ingestBatchRecord = <T>(
   pool: pg.Pool,
   actor: ActorContext,
-  input: HistoricalImportBatchWriteInput
-): Promise<HistoricalImportBatchWriteResult> =>
+  input: HistoricalImportBatchWriteInput,
+  respond: (
+    client: pg.PoolClient,
+    result: Omit<HistoricalImportBatchWriteResult, "source">
+  ) => Promise<T>
+): Promise<T> =>
   withTransaction(pool, async (client) => {
     await lockCapturePolicy(client, actor.userId);
     await lockImportOwner(client, actor.userId);
@@ -1436,15 +1444,7 @@ const ingestBatchRecord = (
     const action = await validateBatchBoundary(client, source, input);
     const policy = await requireImportPolicy(client, actor, source);
     if (action === "replay") {
-      const liveSource = await sourceQuery(
-        client,
-        actor.userId,
-        "source.id = $2",
-        [source.id],
-        true
-      );
-      if (!liveSource) throw new Error("Historical import source disappeared");
-      return { items: [], source: liveSource, policy, replayed: true };
+      return respond(client, { items: [], policy, replayed: true });
     }
     await requireWritableRun(client, actor, source.runId);
     if (!["queued", "importing"].includes(source.state)) {
@@ -1536,13 +1536,7 @@ const ingestBatchRecord = (
       });
     }
     await refreshRunCounters(client, actor.userId, source.runId);
-    const updated = await sourceQuery(client, actor.userId, "source.id = $2", [
-      source.id
-    ]);
-    if (!updated) {
-      throw new Error("Historical import source disappeared");
-    }
-    return { items, source: updated, policy, replayed: false };
+    return respond(client, { items, policy, replayed: false });
   });
 
 export const wakeHistoricalImportForSessionProgress = async (
@@ -1879,7 +1873,21 @@ export const createHistoricalImportRepository = (
   transitionHistoricalImportSource: (actor, input) =>
     transitionSourceRecord(pool, actor, input),
   ingestHistoricalImportBatch: (actor, input) =>
-    ingestBatchRecord(pool, actor, input),
+    ingestBatchRecord(pool, actor, input, async (client, result) => {
+      const source = await sourceQuery(
+        client,
+        actor.userId,
+        "source.id = $2",
+        [input.sourceId],
+        result.replayed
+      );
+      if (!source) throw new Error("Historical import source disappeared");
+      return { ...result, source };
+    }),
+  ingestHistoricalImportBatchReceipt: (actor, input) =>
+    ingestBatchRecord(pool, actor, input, (_, { items, replayed }) =>
+      Promise.resolve({ itemCount: items.length, replayed })
+    ),
   getHistoricalImportSourceContext: async (actor, sourceId) => {
     const {
       rows: [row]

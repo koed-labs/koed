@@ -480,15 +480,19 @@ export const importPiHistoricalSource = async (
         sourceTransport: "historical_import"
       });
       const items = parsed.items.map(historicalItem);
-      await client.ingestHistoricalImportBatch(source.id, {
-        expectedSourceOffset: offset,
-        sourceOffset: end,
-        sourceLine: parsed.checkpoint.lineCount,
-        segmentIndex: segment.segmentIndex,
-        lastVerifiedDigest: segment.plaintextDigest,
-        parserState: parsed.parserState,
-        items
-      });
+      await client.ingestHistoricalImportBatch(
+        source.id,
+        {
+          expectedSourceOffset: offset,
+          sourceOffset: end,
+          sourceLine: parsed.checkpoint.lineCount,
+          segmentIndex: segment.segmentIndex,
+          lastVerifiedDigest: segment.plaintextDigest,
+          parserState: parsed.parserState,
+          items
+        },
+        "receipt"
+      );
       offset = end;
       line = parsed.checkpoint.lineCount;
       parserState = parsed.parserState;
@@ -688,13 +692,17 @@ export const importNextPiHistoricalBatch = async (
     ];
     skippedRecordCount = 1;
   }
-  await client.ingestHistoricalImportBatch(source.id, {
-    ...range,
-    sourceLine: parsed.checkpoint.lineCount,
-    parserState: parsed.parserState,
-    ...(skippedRecordCount > 0 ? { skippedRecordCount } : {}),
-    items
-  });
+  await client.ingestHistoricalImportBatch(
+    source.id,
+    {
+      ...range,
+      sourceLine: parsed.checkpoint.lineCount,
+      parserState: parsed.parserState,
+      ...(skippedRecordCount > 0 ? { skippedRecordCount } : {}),
+      items
+    },
+    "receipt"
+  );
   return true;
 };
 

@@ -2698,6 +2698,10 @@ export interface MemorySourceRepository
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
   ): Promise<HistoricalImportBatchWriteResult>;
+  ingestHistoricalImportBatchReceipt(
+    actor: ActorContext,
+    input: HistoricalImportBatchWriteInput
+  ): Promise<{ itemCount: number; replayed: boolean }>;
   getHistoricalImportSourceContext(
     actor: ActorContext,
     sourceId: string

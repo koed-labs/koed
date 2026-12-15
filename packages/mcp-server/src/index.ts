@@ -837,11 +837,12 @@ export class MemoryApiClient {
 
   async ingestHistoricalImportBatch(
     sourceId: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    response?: "receipt"
   ): Promise<Record<string, unknown>> {
     return this.request(
       "POST",
-      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches`,
+      `/v1/historical-import-sources/${encodeURIComponent(sourceId)}/batches${response === "receipt" ? "?response=receipt" : ""}`,
       input
     );
   }
