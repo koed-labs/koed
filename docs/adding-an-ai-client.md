@@ -316,3 +316,21 @@ and any protocols that changed.
 Use the [pull request template](../.github/pull_request_template.md).
 Describe the supported features and the effect of any database migration.
 Include the test results and the steps another contributor needs to repeat them.
+
+### Run the offline Project Recall test
+
+Build the workspace first. Point `KOED_PROJECT_RECALL_TEST_DATABASE_URL`
+at a disposable PostgreSQL database with pgvector. The test runs migrations
+and creates synthetic Users and Conversations.
+
+```sh
+pnpm --filter @koed-labs/mcp-server test tests/project-recall-e2e.test.ts
+```
+
+The Grok Build cases run the built Capture Hook in a separate process.
+They use synthetic native events and a loopback API. Each installation
+captures a different fact in two Projects. A new Conversation in each
+Project must retrieve its own fact. The test checks the source IDs and
+rejects a second use of the same tool call. Embeddings and Synthesis use
+deterministic test data. Repeat the test with the installed client before
+claiming support.

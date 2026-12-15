@@ -1,3 +1,16 @@
+import { execFileSync } from "node:child_process";
+import {
+  installGrokBuildRegistrations,
+  removeGrokBuildRegistrations
+} from "../../koed-server/src/grok-build-integration.js";
+import {
+  activeGrokBuildRegistration,
+  grokBuildSignals
+} from "../src/grok-build-signals.js";
+import { grokBuildExternalSessionId } from "../src/grok-build-events.js";
+import { grokBuildTranscriptPath } from "../src/grok-build-transcript.js";
+import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
+import { exampleTurn } from "./grok-build-fixtures.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -97,6 +110,37 @@ describe.skipIf(!databaseUrl)(
     const vector = Array<number>(1024).fill(0);
     vector[0] = 1;
 
+    async function embed(
+      repo: ReturnType<typeof createMemorySourceRepository>,
+      eventId: string,
+      content?: string
+    ) {
+      const embeddable = await repo.getEmbeddableSource(
+        "memory_event",
+        eventId
+      );
+      expect(embeddable).not.toBeNull();
+      await repo.replaceSourceEmbeddings({
+        source: embeddable!,
+        model: "qwen3-0.6b",
+        dimensions: 1024,
+        version: "qwen3-0.6b",
+        modelArtifactHash: "a".repeat(64),
+        tokenizer: "qwen3-embedding-0.6b-gguf",
+        inputTransform: "qwen3-retrieval-document-v1",
+        pooling: "last",
+        normalization: "l2",
+        chunks: [
+          {
+            vector,
+            chunkIndex: 0,
+            chunkCount: 1,
+            inputTokenCount: 8,
+            sourceText: content ?? embeddable!.text
+          }
+        ]
+      });
+    }
     beforeAll(async () => {
       scratchRoot = realpathSync(
         mkdtempSync(join(tmpdir(), "koed-project-recall-e2e-"))
@@ -173,6 +217,14 @@ describe.skipIf(!databaseUrl)(
             actor: { userId: string },
             input: Parameters<typeof repo.getEffectiveCapturePolicy>[1]
           ) => repository.getEffectiveCapturePolicy(actor, input),
+          scheduleProjectedMemoryEventProcessing: async (
+            _repo: unknown,
+            _actor: unknown,
+            scopes: Array<{ eventId: string; includeInEmbedding: boolean }>
+          ) => {
+            for (const scope of scopes)
+              if (scope.includeInEmbedding) await embed(repo, scope.eventId);
+          },
           rejectUnsupportedCapturePolicy: () => {}
         },
         internalServices: { fetch: globalThis.fetch },
@@ -209,6 +261,343 @@ describe.skipIf(!databaseUrl)(
       if (scratchRoot) rmSync(scratchRoot, { recursive: true, force: true });
     });
 
+    function testSynthesis(observed: Hit[][]) {
+      // Replace only AI Client synthesis. Retrieval, selection and persistence use HTTP.
+      const synthesize: NonNullable<
+        MemoryToolExecutorServices["answerWithMemoryWorker"]
+      > = async (payload, options) => {
+        if (!options?.client)
+          throw new Error("Expected production retrieval client");
+        const result = await options.client.search({
+          query: "decision",
+          search_domain: "project",
+          retrieval_stage: "raw_fallback_search",
+          include_event_context: true,
+          limit: 20
+        });
+        const hits = result.hits as Hit[];
+        observed.push(hits);
+        return {
+          ...payload,
+          markdown: hits.map((hit) => hit.summaryText).join("\n"),
+          evidenceBundle: {
+            ...payload.evidenceBundle,
+            evidence: hits,
+            retrieval: { evidenceCount: hits.length }
+          },
+          citations: [],
+          retrieval: { evidenceCount: hits.length },
+          localMemoryWorker: {
+            jobId: randomUUID(),
+            model: "deterministic-fixture",
+            provider: "codex",
+            promptVersion: "fixture",
+            usedFallback: false
+          }
+        };
+      };
+      return synthesize;
+    }
+
+    it.skipIf(process.platform === "win32").each(["cli", "desktop"] as const)(
+      "captures Grok Build %s and recalls only the calling Project through MCP",
+      async (installation) => {
+        const repo = createMemorySourceRepository(pool, repositoryOptions);
+        const actor = {
+          userId: (
+            await repo.createUser({ email: randomUUID() + "@example.test" })
+          ).id
+        };
+        const apiToken = "fixture-" + randomUUID();
+        await repo.createApiToken({
+          ownerUserId: actor.userId,
+          name: "Grok Build fixture",
+          tokenHash: createHashSecret(pepper)(apiToken),
+          tokenPrefix: apiToken.slice(0, 12)
+        });
+        const profile = join(scratchRoot, "grok-" + installation);
+        mkdirSync(profile);
+        const environment = {
+          KOED_HOME: home,
+          HOME: profile,
+          KOED_DEVICE_PROOF_DIR: process.env.KOED_DEVICE_PROOF_DIR,
+          PATH: process.env.PATH,
+          NODE_ENV: "test",
+          KOED_GROK: installation
+        };
+        await ensureDeviceIdentity(resolveKoedServerPaths(environment), {
+          environment
+        });
+        const hookPath = join(import.meta.dirname, "../dist/capture-hook.js");
+        const spec = {
+          installation,
+          profile,
+          mcp: {
+            command: process.execPath,
+            args: [join(import.meta.dirname, "../dist/cli.js")],
+            env: { KOED_HOME: home, KOED_GROK: installation }
+          },
+          hookCommand: hookPath
+        };
+        expect(
+          (await installGrokBuildRegistrations(home, [spec], async () => true))
+            .ok
+        ).toBe(true);
+        const registration = activeGrokBuildRegistration(home, installation)!;
+        expect(registration).toBeTruthy();
+        const inbox = grokBuildSignals(home, registration);
+        const hook = (event: unknown) =>
+          z.record(z.string(), z.unknown()).parse(
+            JSON.parse(
+              execFileSync(
+                process.execPath,
+                [
+                  hookPath,
+                  "--source=grok-build-" + installation,
+                  "--koed-home",
+                  home
+                ],
+                {
+                  input: JSON.stringify(event),
+                  encoding: "utf8",
+                  env: environment
+                }
+              )
+            )
+          );
+        const client = new LocalRecallMemoryApiClient(
+          { apiUrl: base, apiToken },
+          home,
+          environment
+        );
+        const cli = installation === "cli";
+        function start(folder: string, prompt: string) {
+          const sessionId = randomUUID(),
+            turnId = randomUUID();
+          const target = grokBuildTranscriptPath({
+            ...registration,
+            folder,
+            sessionId
+          })!;
+          mkdirSync(join(target, ".."), { recursive: true });
+          if (cli) {
+            const dir = join(profile, "agent-host", "sessions", sessionId);
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(
+              join(dir, "meta.json"),
+              JSON.stringify({
+                schemaVersion: 1,
+                origin: "host-native",
+                sessionId,
+                workspacePaths: [folder]
+              })
+            );
+          }
+          const common = cli
+            ? {
+                session_id: sessionId,
+                sessionId,
+                promptId: turnId,
+                cwd: folder,
+                workspaceRoot: folder
+              }
+            : {
+                session_id: sessionId,
+                conversation_id: sessionId,
+                generation_id: turnId,
+                workspace_roots: [folder],
+                cursor_version: "3.34.23"
+              };
+          hook({
+            ...common,
+            hook_event_name: cli ? "UserPromptSubmit" : "beforeSubmitPrompt",
+            prompt
+          });
+          const active = inbox.active(sessionId);
+          if (!active) throw new Error("Missing Grok Build request");
+          return {
+            common,
+            target,
+            externalSessionId: grokBuildExternalSessionId(active)
+          };
+        }
+        const observed: Hit[][] = [];
+        const executor = new MemoryToolExecutor(
+          client,
+          {},
+          { answerWithMemoryWorker: testSynthesis(observed) }
+        );
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        const server = serveStdio(
+          (context) =>
+            createKoedMcpServer(context, {
+              environment,
+              runtimeClient: {
+                capabilities: async () => ({
+                  protocolVersion: 1,
+                  supportedTools: ["memory_answer"],
+                  curatedMemoryIntakeAvailable: false
+                }),
+                callTool: (name, input, caller, signal) =>
+                  executor.execute(name, input, caller, signal),
+                startMemoryAnswerTask: async () => {
+                  throw new Error("Expected blocking Recall");
+                },
+                getMemoryAnswerTask: async () => {
+                  throw new Error("Unexpected polling");
+                },
+                cancelMemoryAnswerTask: async () => {
+                  throw new Error("Unexpected cancellation");
+                }
+              }
+            }),
+          { transport: serverTransport, legacy: "reject" }
+        );
+        const mcp = new Client(
+          { name: "grok-build-test", version: "1" },
+          {
+            capabilities: {},
+            versionNegotiation: { mode: { pin: "2026-07-28" } }
+          }
+        );
+        connections.push({ client: mcp, server });
+        await mcp.connect(clientTransport);
+        const expectedSources: string[][] = [];
+        const folders = [
+          join(profile, "project-a"),
+          join(profile, "project-b")
+        ];
+        for (const [index, folder] of folders.entries()) {
+          mkdirSync(folder);
+          const fact =
+            "The decision is " + (index === 0 ? "ORCHID_42" : "LILAC_21");
+          const { common, target, externalSessionId } = start(folder, fact);
+          writeFileSync(target, exampleTurn(!cli, fact, "Recorded."));
+          hook({
+            ...common,
+            transcript_path: target,
+            ...(cli
+              ? {
+                  transcriptPath: target,
+                  hook_event_name: "Stop",
+                  reason: "end_turn",
+                  lastAssistantMessage: "Recorded."
+                }
+              : { hook_event_name: "stop", status: "completed" })
+          });
+          expect(inbox.completed()).toHaveLength(1);
+          await drainGrokBuildInbox(
+            client,
+            inbox,
+            () => false,
+            () => {
+              throw new Error("Grok Build upload failed");
+            }
+          );
+          expect(inbox.completed()).toHaveLength(0);
+          const artifact =
+            await repo.getConversationSourceArtifactByProviderIdentity(actor, {
+              sourceKind: "grok-build-" + installation,
+              externalSessionId
+            });
+          if (!artifact) throw new Error("Missing journal");
+          const events = await repo.listLcmGraphEvents(actor, {
+            sessionId: artifact.sessionId,
+            threadId: externalSessionId,
+            includeContent: true
+          });
+          expect(events).toHaveLength(2);
+          const sources = await pool.query<{ id: string }>(
+            "select id from memory_events where owner_user_id=$1 and session_id=$2",
+            [actor.userId, artifact.sessionId]
+          );
+          expect(sources.rows).toHaveLength(2);
+          expectedSources.push(sources.rows.map((row) => row.id));
+
+          const { context } = await repo.getPersonalSourceContext(
+            actor,
+            artifact.sessionId
+          );
+          if (context.folder.original.state !== "known")
+            throw new Error("Missing original Folder");
+          const project = await repo.createNamedPersonalProject(actor, {
+            name: "Grok Project " + index
+          });
+          await repo.addPersonalProjectFolderRule(actor, project.projectId, {
+            expectedVersion: project.version,
+            folder: context.folder.original.value.reference
+          });
+        }
+        for (const [index, folder] of folders.entries()) {
+          const { common } = start(folder, "What was the decision?");
+          const tool_use_id = randomUUID();
+          const options = {
+            query: "decision",
+            search_domain: "project",
+            response_detail: "with_evidence",
+            delivery_mode: "blocking"
+          };
+          const name = "koed__memory_answer";
+          const change = hook({
+            ...common,
+            tool_use_id,
+            ...(cli
+              ? {
+                  hook_event_name: "PreToolUse",
+                  toolInputTruncated: false,
+                  tool_name: name,
+                  toolInput: { tool_name: name, tool_input: options }
+                }
+              : {
+                  hook_event_name: "preToolUse",
+                  tool_name: "MCP:memory_answer",
+                  tool_input: { ...options, bind_call: "current" }
+                })
+          });
+          const args = z.record(z.string(), z.unknown()).parse(
+            cli
+              ? (
+                  change.hookSpecificOutput as {
+                    updatedInput: { tool_input: unknown };
+                  }
+                ).updatedInput.tool_input
+              : change.updated_input
+          );
+          if (!cli)
+            hook({
+              ...common,
+              tool_use_id,
+              hook_event_name: "beforeMCPExecution",
+              mcp_server_name: "koed",
+              tool_name: "memory_answer",
+              tool_input: JSON.stringify(args)
+            });
+          const answer = await mcp.callTool({
+            name: "memory_answer",
+            arguments: args
+          });
+          expect(answer.isError, JSON.stringify(answer)).not.toBe(true);
+          const hits = observed.at(-1) ?? [];
+          expect(hits.length).toBeGreaterThan(0);
+          for (const hit of hits)
+            expect(expectedSources[index]).toContain(hit.sourceId);
+          expect(JSON.stringify(answer)).toContain(
+            index === 0 ? "ORCHID_42" : "LILAC_21"
+          );
+          expect(JSON.stringify(answer)).not.toContain(
+            index === 0 ? "LILAC_21" : "ORCHID_42"
+          );
+          expect(
+            (await mcp.callTool({ name: "memory_answer", arguments: args }))
+              .isError
+          ).toBe(true);
+        }
+        expect(removeGrokBuildRegistrations(home, [spec]).ok).toBe(true);
+        expect(activeGrokBuildRegistration(home, installation)).toBeNull();
+      },
+      120000
+    );
     it.skipIf(process.platform === "win32").each([
       {
         surface: "app",
@@ -477,31 +866,7 @@ describe.skipIf(!databaseUrl)(
             content,
             idempotencyKey: randomUUID()
           });
-          const embeddable = await repo.getEmbeddableSource(
-            "memory_event",
-            event.id
-          );
-          expect(embeddable).not.toBeNull();
-          await repo.replaceSourceEmbeddings({
-            source: embeddable!,
-            model: "qwen3-0.6b",
-            dimensions: 1024,
-            version: "qwen3-0.6b",
-            modelArtifactHash: "a".repeat(64),
-            tokenizer: "qwen3-embedding-0.6b-gguf",
-            inputTransform: "qwen3-retrieval-document-v1",
-            pooling: "last",
-            normalization: "l2",
-            chunks: [
-              {
-                vector,
-                chunkIndex: 0,
-                chunkCount: 1,
-                inputTokenCount: 8,
-                sourceText: content
-              }
-            ]
-          });
+          await embed(repo, event.id, content);
           return { session, event };
         };
         const nativeId = randomUUID();
@@ -627,40 +992,7 @@ describe.skipIf(!databaseUrl)(
         ).toBeGreaterThanOrEqual(400);
 
         const observed: Hit[][] = [];
-        // Replace only AI Client synthesis. Retrieval, selection and persistence use HTTP.
-        const synthesize: NonNullable<
-          MemoryToolExecutorServices["answerWithMemoryWorker"]
-        > = async (payload, options) => {
-          if (!options?.client)
-            throw new Error("Expected production retrieval client");
-          const result = await options.client.search({
-            query: "decision",
-            search_domain: "project",
-            retrieval_stage: "raw_fallback_search",
-            include_event_context: true,
-            limit: 20
-          });
-          const hits = result.hits as Hit[];
-          observed.push(hits);
-          return {
-            ...payload,
-            markdown: hits.map((hit) => hit.summaryText).join("\n"),
-            evidenceBundle: {
-              ...payload.evidenceBundle,
-              evidence: hits,
-              retrieval: { evidenceCount: hits.length }
-            },
-            citations: [],
-            retrieval: { evidenceCount: hits.length },
-            localMemoryWorker: {
-              jobId: randomUUID(),
-              model: "deterministic-fixture",
-              provider: "codex",
-              promptVersion: "fixture",
-              usedFallback: false
-            }
-          };
-        };
+        const synthesize = testSynthesis(observed);
         const executor = new MemoryToolExecutor(
           client,
           {},
