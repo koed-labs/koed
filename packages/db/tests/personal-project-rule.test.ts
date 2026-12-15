@@ -259,7 +259,13 @@ describe.skipIf(!databaseUrl)(
       ).toHaveLength(1);
     });
 
-    it("includes existing and future matching clones without changing sources, embeddings, or independent Git recall", async () => {
+    it("includes existing and future matching clones without changing sources, embeddings, or independent Git recall", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool, options),
         actor = await user();
       const a = git("a"),

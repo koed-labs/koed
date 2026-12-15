@@ -37925,7 +37925,13 @@ describeDb("memory repository visibility", () => {
     ).resolves.toMatchObject({ status: "suppressed" });
   });
 
-  it("cannot satisfy project scope with a deleted source while another source keeps the assertion active", async () => {
+  it("cannot satisfy project scope with a deleted source while another source keeps the assertion active", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-scope-${randomUUID()}@example.com`
     });
@@ -38027,7 +38033,13 @@ describeDb("memory repository visibility", () => {
     ).toEqual([activeOutOfScope.id]);
   });
 
-  it("cannot satisfy session scope with excluded evidence while another source keeps the assertion active", async () => {
+  it("cannot satisfy session scope with excluded evidence while another source keeps the assertion active", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-session-scope-${randomUUID()}@example.com`
     });

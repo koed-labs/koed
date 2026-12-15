@@ -338,7 +338,13 @@ describe.skipIf(!databaseUrl)(
         })
       ).toBeNull();
     });
-    it("checks all recursive sources, keeps safe raw expansion, and rejects retained deleted text", async () => {
+    it("checks all recursive sources, keeps safe raw expansion, and rejects retained deleted text", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool);
       const owner = await repo.createUser({
         email: `derived-${randomUUID()}@example.test`
@@ -874,7 +880,13 @@ describe.skipIf(!databaseUrl)(
       expect(historical.repositoryAssignment?.effective).toBeNull();
     });
 
-    it("filters raw search, nodes, graph, curated search and expansion using current assignments", async () => {
+    it("filters raw search, nodes, graph, curated search and expansion using current assignments", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool);
       const user = await repo.createUser({
         email: `repository-recall-${randomUUID()}@example.test`

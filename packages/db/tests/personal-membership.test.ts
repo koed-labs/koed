@@ -312,7 +312,13 @@ describe.skipIf(!databaseUrl)(
       ).toBe(1);
     });
 
-    it("recalls one Conversation through two Projects while Git attribution and live source checks stay independent", async () => {
+    it("recalls one Conversation through two Projects while Git attribution and live source checks stay independent", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool, options),
         actor = await user();
       const contexts = [git("koed"), git(randomUUID()), git(randomUUID())];
