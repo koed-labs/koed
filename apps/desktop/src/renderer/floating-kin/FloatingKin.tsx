@@ -22,7 +22,10 @@ import {
 } from "../v1/home/use-recall-visit.js";
 import { KoedLogo } from "../KoedLogo.js";
 import { useConversationSummaryCards } from "../v1/conversation/use-conversation-summary.js";
-import type { RecallCue } from "../v1/pixelkin/stage.js";
+import {
+  pixelkinEngineAvailable,
+  type RecallCue
+} from "../v1/pixelkin/stage.js";
 import { Pixelkin } from "../v1/pixelkin/Pixelkin.js";
 import {
   DEFAULT_AGENT_LOOK,
@@ -277,7 +280,10 @@ export function StandaloneKin({
   const project = recall?.widgetProject;
   const visit = useRecallVisit(recall, !!project && !reduced);
   const visiting = !!visit;
-  const overhead = useOverheadGesture(visit?.reaction);
+  const [canRenderGesture] = useState(pixelkinEngineAvailable);
+  const overhead = useOverheadGesture(
+    canRenderGesture ? visit?.reaction : null
+  );
   const openRecall =
     visit && recall && onOpenRecall
       ? () => onOpenRecall(recall.key)

@@ -1235,7 +1235,25 @@ describe("Floating Kin", () => {
   });
 });
 
+it.each(["thinking", "puzzled"] as const)(
+  "keeps chips down for a static %s avatar",
+  async (kind) => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(false);
+    await act(async () =>
+      root.render(
+        <StandaloneKin recall={{ key: "static", kind, outcome: null }} />
+      )
+    );
+    expect(mount.querySelector(".v1-pixelkin-fallback")).not.toBeNull();
+    expect(
+      mount.querySelector("[data-recall]")?.hasAttribute("data-overhead")
+    ).toBe(false);
+  }
+);
+
 it("lowers chips when a fast recall reaches its failure pose", async () => {
+  vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+  vi.spyOn(stage, "addPixelkin").mockImplementation(() => () => {});
   await act(async () =>
     root.render(
       <StandaloneKin
@@ -1255,6 +1273,8 @@ it("lowers chips when a fast recall reaches its failure pose", async () => {
 it.each(["thinking", "puzzled", "reading", "concentrating"] as const)(
   "reserves chip space only for overhead gestures (%s)",
   async (kind) => {
+    vi.spyOn(stage, "pixelkinEngineAvailable").mockReturnValue(true);
+    vi.spyOn(stage, "addPixelkin").mockImplementation(() => () => {});
     const cue = { key: "task", kind, outcome: null };
     const overhead = () =>
       mount.querySelector(".fk-kin-avatar")!.hasAttribute("data-overhead");
