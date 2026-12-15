@@ -3303,6 +3303,21 @@ describeDb("journal-backed historical import repository", () => {
       { artifactId: fixture.artifactId }
     );
     expect(resumedSource?.historicalCursorParserState).toEqual(resumeState);
+    const context = await repo.getHistoricalImportSourceContext(
+      { userId: owner.id },
+      resumedSource!.id
+    );
+    expect(context).toMatchObject({
+      artifactId: fixture.artifactId,
+      historicalCursorParserState: resumeState,
+      historicalCursorOffset: resumedSource!.historicalCursorOffset
+    });
+    expect(
+      await repo.getHistoricalImportSourceContext(
+        { userId: randomUUID() },
+        resumedSource!.id
+      )
+    ).toBeNull();
   });
 
   it("fails closed on wrong segment, cursor, ownership, or Capture Policy", async () => {

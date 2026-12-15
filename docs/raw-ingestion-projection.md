@@ -1162,6 +1162,11 @@ import state requires semantic and LCM completion; reaching the historical
 frontier alone reports raw ingestion only. Historical ingestion and Projection
 remain chronological. The processing outbox persists source event time and
 recovers eligible historical Memory Event embedding work newest-first.
+The API reads owner-scoped source details and the historical parser cursor
+before a transition or batch write. This preflight does not calculate queue
+position or live progress. The write still validates the locked source and
+returns the usual status, including the queue estimate.
+
 KOE-354 owns throughput calibration and semantic-readiness ETA; KOE-355 owns the
 full cost-aware dynamic scheduler and aging/fairness policy.
 

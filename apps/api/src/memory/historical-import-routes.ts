@@ -1,6 +1,7 @@
 import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
+  HistoricalImportSourceContext,
   HistoricalImportSourceRecord,
   MemorySourceRepository
 } from "@koed-labs/db";
@@ -112,8 +113,11 @@ const requireSource = async (
   repo: MemorySourceRepository,
   userId: string,
   sourceId: string
-): Promise<HistoricalImportSourceRecord> => {
-  const source = await repo.getHistoricalImportSource({ userId }, sourceId);
+): Promise<HistoricalImportSourceContext> => {
+  const source = await repo.getHistoricalImportSourceContext(
+    { userId },
+    sourceId
+  );
   if (!source) {
     throw Object.assign(new Error("Historical import source not found"), {
       statusCode: 404
@@ -148,7 +152,7 @@ const transitionConflict = (
 };
 
 const policyProjectId = (
-  source: HistoricalImportSourceRecord
+  source: HistoricalImportSourceContext
 ): string | undefined => {
   for (const key of ["projectId", "path", "cwd"] as const) {
     const value = source.detectedProject[key];
@@ -163,7 +167,7 @@ const requireImportPolicy = async (
   context: ApiRouteContext,
   repo: MemorySourceRepository,
   userId: string,
-  source: HistoricalImportSourceRecord
+  source: HistoricalImportSourceContext
 ) => {
   const primary = {
     projectId: policyProjectId(source),
@@ -252,7 +256,7 @@ const journalRangeTooManyItems = (): Error =>
 type JournalRangeBuildInput = {
   bytes: Buffer;
   absoluteStartOffset: number;
-  source: HistoricalImportSourceRecord;
+  source: HistoricalImportSourceContext;
   sourceComponentId: string;
   request: HistoricalJournalRangeInput;
 };
@@ -418,7 +422,7 @@ const journalRangeBatch = async (
   journalStorage: () => ConversationSourceStorage,
   repo: MemorySourceRepository,
   userId: string,
-  source: HistoricalImportSourceRecord,
+  source: HistoricalImportSourceContext,
   input: HistoricalJournalRangeInput
 ): Promise<HistoricalBatchInput> => {
   const adapter = Object.hasOwn(

@@ -24,6 +24,7 @@ import type {
   HistoricalImportRunDetail,
   HistoricalImportRunRecord,
   HistoricalImportSourceIdentity,
+  HistoricalImportSourceContext,
   HistoricalImportSourceRecord,
   HistoricalImportState
 } from "./types.js";
@@ -64,6 +65,10 @@ export interface HistoricalImportRepository {
     actor: ActorContext,
     input: HistoricalImportBatchWriteInput
   ): Promise<HistoricalImportBatchWriteResult>;
+  getHistoricalImportSourceContext(
+    actor: ActorContext,
+    sourceId: string
+  ): Promise<HistoricalImportSourceContext | null>;
   getHistoricalImportSource(
     actor: ActorContext,
     sourceId: string
@@ -1875,6 +1880,24 @@ export const createHistoricalImportRepository = (
     transitionSourceRecord(pool, actor, input),
   ingestHistoricalImportBatch: (actor, input) =>
     ingestBatchRecord(pool, actor, input),
+  getHistoricalImportSourceContext: async (actor, sourceId) => {
+    const {
+      rows: [row]
+    } = await pool.query<
+      SourceWriteRow & Pick<SourceRow, "historical_cursor_parser_state">
+    >(
+      `select ${SOURCE_WRITE_FIELDS}, historical_cursor.parser_state as historical_cursor_parser_state
+       ${SOURCE_SCOPE_JOINS}
+       where source.owner_user_id = $1 and source.id = $2`,
+      [actor.userId, sourceId]
+    );
+    return row
+      ? {
+          ...mapSourceForWrite(row),
+          historicalCursorParserState: row.historical_cursor_parser_state ?? {}
+        }
+      : null;
+  },
   getHistoricalImportSource: (actor, sourceId) =>
     sourceQuery(pool, actor.userId, "source.id = $2", [sourceId], true),
   getHistoricalImportSourceByIdentity: (actor, identity) =>

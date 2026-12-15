@@ -3642,6 +3642,10 @@ const createFakeRepository = () => {
       historicalImportSources.set(source.id, updated);
       return { items, source: updated, policy, replayed: false };
     },
+    async getHistoricalImportSourceContext(actor, sourceId) {
+      const source = historicalImportSources.get(sourceId);
+      return source?.ownerUserId === actor.userId ? source : null;
+    },
     async getHistoricalImportSource(actor, sourceId) {
       const source = historicalImportSources.get(sourceId);
       return source?.ownerUserId === actor.userId
