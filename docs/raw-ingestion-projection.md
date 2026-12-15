@@ -1028,8 +1028,16 @@ and uses it to estimate each source's position. Source readiness still checks
 the current Projection, Embedding, and LCM state.
 
 Projection writes durable processing-outbox rows before marking raw rows
-projected. Policy-eligible embedding and compaction jobs use deterministic ids
-and acknowledge that outbox only after every required job is admitted. Worker startup and each catch-up
+projected. For untargeted historical batches without logical chunks, Koed
+marks successful rows together before releasing the Projection locks. Chunked
+sources still update immediately so lower-priority copies are superseded
+before processing continues.
+
+Policy-eligible embedding and compaction jobs use deterministic ids. For
+historical work on the local PostgreSQL queue, job admission and outbox
+acknowledgement commit in one statement. A failed statement leaves the batch
+available for retry. Other dispatch paths acknowledge the outbox only after
+every required job is admitted. Worker startup and each catch-up
 pass replay unacknowledged rows, so a queue failure or process restart cannot
 strand a projected Memory Event. Graceful Worker shutdown stops new catch-up
 passes and waits for the active pass before closing queues or Postgres. A stopped

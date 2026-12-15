@@ -248,6 +248,7 @@ export {
 } from "./managed-conversation-transfer-repository.js";
 export {
   createLocalWorkQueueRepository,
+  dispatchLocalProjectionJobs,
   type LocalWorkQueueJobRecord,
   type LocalWorkQueueRepository,
   type LocalWorkQueueRuntimeLease

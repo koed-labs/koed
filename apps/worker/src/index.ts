@@ -266,6 +266,7 @@ logger.info(
 
 const projectionJobScheduler = repository
   ? createProjectionJobScheduler({
+      localPool: workerEnv.queueBackend === "local" ? pool : null,
       embeddingQueue: memoryEmbedQueue,
       compactionQueue: lcmCompactQueue,
       repository,

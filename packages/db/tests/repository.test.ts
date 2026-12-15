@@ -28,6 +28,7 @@ import {
 } from "@koed-labs/core";
 import {
   createLocalWorkQueueRepository,
+  dispatchLocalProjectionJobs,
   createEncryptedPayloadRepository,
   createCapturedSessionRepository,
   createDbPool,
@@ -32080,69 +32081,112 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  it("persists Projection processing until queue dispatch is acknowledged", async () => {
-    const alice = await repo.createUser({
-      email: `alice-projection-outbox-${randomUUID()}@example.com`
-    });
-    const session = await repo.createCapturedSession(
-      { userId: alice.id },
-      {
-        externalSessionId: `projection-outbox-${randomUUID()}`,
-        sourceRuntime: "codex",
-        idempotencyKey: `projection-outbox-${randomUUID()}`
-      }
-    );
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "historical_import",
-            externalTurnId: "outbox-turn",
-            sourceRecordType: "app_server_notification",
-            sourceEventType: "item/completed",
-            rawJson: {
-              method: "item/completed",
-              params: { item: { type: "userMessage", text: "Durable outbox" } }
-            },
-            rawText: "Durable outbox",
-            sourceHash: `outbox-${randomUUID()}`,
-            idempotencyKey: `outbox-${randomUUID()}`,
-            metadata: { transcriptType: "user_message" }
-          }
-        ]
-      }
-    );
+  it.each(["local", "remote"])(
+    "persists Projection processing until %s queue dispatch is acknowledged",
+    async (backend) => {
+      const alice = await repo.createUser({
+        email: `alice-projection-outbox-${randomUUID()}@example.com`
+      });
+      const session = await repo.createCapturedSession(
+        { userId: alice.id },
+        {
+          externalSessionId: `projection-outbox-${randomUUID()}`,
+          sourceRuntime: "codex",
+          idempotencyKey: `projection-outbox-${randomUUID()}`
+        }
+      );
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "historical_import",
+              externalTurnId: "outbox-turn",
+              sourceRecordType: "app_server_notification",
+              sourceEventType: "item/completed",
+              rawJson: {
+                method: "item/completed",
+                params: {
+                  item: { type: "userMessage", text: "Durable outbox" }
+                }
+              },
+              rawText: "Durable outbox",
+              sourceHash: `outbox-${randomUUID()}`,
+              idempotencyKey: `outbox-${randomUUID()}`,
+              metadata: { transcriptType: "user_message" }
+            }
+          ]
+        }
+      );
 
-    const projection = await repo.projectPendingConversationItems(
-      { userId: alice.id },
-      { workClass: "historical_import_backfill", limit: 10 }
-    );
-    const pending = await repo.listPendingConversationProjectionProcessing(10);
+      const projection = await repo.projectPendingConversationItems(
+        { userId: alice.id },
+        { workClass: "historical_import_backfill", limit: 10 }
+      );
+      const pending =
+        await repo.listPendingConversationProjectionProcessing(10);
 
-    expect(pending).toEqual([
-      {
-        eventId: projection.memoryEventIds[0],
-        userId: alice.id,
-        visibility: "personal",
-        workClass: "historical_import_backfill",
-        includeInEmbedding: true,
-        includeInLcm: true,
-        sourceEventTime: null
+      expect(pending).toEqual([
+        {
+          eventId: projection.memoryEventIds[0],
+          userId: alice.id,
+          visibility: "personal",
+          workClass: "historical_import_backfill",
+          includeInEmbedding: true,
+          includeInLcm: true,
+          sourceEventTime: null
+        }
+      ]);
+      if (backend === "local") {
+        const job = {
+          queueName: "memory-embed",
+          jobName: "embed-source",
+          jobKey: `projection-embed-${projection.memoryEventIds[0]}`,
+          data: { sourceId: projection.memoryEventIds[0] },
+          priority: 20,
+          maxAttempts: 5,
+          backoffMs: 10_000
+        };
+        const queued = async () =>
+          (
+            await pool.query<{ status: string }>(
+              "select status from local_work_queue where job_key = $1",
+              [job.jobKey]
+            )
+          ).rows;
+        await expect(
+          dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+            job,
+            { ...job, jobKey: randomUUID(), priority: -1 }
+          ])
+        ).rejects.toMatchObject({ code: "23514" });
+        expect(await queued()).toEqual([]);
+        expect(
+          await repo.listPendingConversationProjectionProcessing(10)
+        ).toEqual(pending);
+        await dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+          job,
+          job
+        ]);
+        await dispatchLocalProjectionJobs(pool, projection.memoryEventIds, [
+          job
+        ]);
+        expect(await queued()).toEqual([{ status: "pending" }]);
+      } else {
+        await expect(
+          repo.markConversationProjectionProcessingDispatched(
+            projection.memoryEventIds
+          )
+        ).resolves.toBe(1);
       }
-    ]);
-    await expect(
-      repo.markConversationProjectionProcessingDispatched(
-        projection.memoryEventIds
-      )
-    ).resolves.toBe(1);
-    await expect(
-      repo.listPendingConversationProjectionProcessing(10)
-    ).resolves.toEqual([]);
-  });
+      await expect(
+        repo.listPendingConversationProjectionProcessing(10)
+      ).resolves.toEqual([]);
+    }
+  );
 
   it("serializes historical Projection batches with a database lease", async () => {
     const first = await repo.tryAcquireHistoricalProjectionLease();

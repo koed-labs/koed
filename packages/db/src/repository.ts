@@ -5046,13 +5046,13 @@ export const createMemorySourceRepository = (
         }
 
         const projectedStatusSourceIds = new Set<string>();
-        const markProjected = async (sourceIds: string[]) => {
-          const pendingIds = sourceIds.filter(
-            (sourceId) => !projectedStatusSourceIds.has(sourceId)
-          );
-          if (pendingIds.length === 0) {
-            return;
-          }
+        // Only plain historical rows can wait until the end of the pass.
+        // Logical chunks need immediate supersession before the next freshness check.
+        const batchStatuses =
+          workClass === "historical_import_backfill" &&
+          !conversationItemIds &&
+          rows.rows.every((row) => row.logical_source_id === null);
+        const writeProjected = async (pendingIds: string[]) => {
           await pool.query(
             `
           update conversation_items
@@ -5070,6 +5070,19 @@ export const createMemorySourceRepository = (
               projectionPolicySnapshot.revision
             ]
           );
+        };
+        const markProjected = async (sourceIds: string[]) => {
+          const pendingIds = sourceIds.filter(
+            (sourceId) => !projectedStatusSourceIds.has(sourceId)
+          );
+          if (pendingIds.length === 0) {
+            return;
+          }
+          if (batchStatuses) {
+            for (const id of pendingIds) projectedStatusSourceIds.add(id);
+            return;
+          }
+          await writeProjected(pendingIds);
           const superseded = await pool.query<{ id: string }>(
             `
             with projected_groups as (
@@ -6322,6 +6335,10 @@ export const createMemorySourceRepository = (
           }
         }
         if (!presentationOnly) await flushStaleAgentBundles();
+        if (batchStatuses && projectedStatusSourceIds.size > 0) {
+          await writeProjected([...projectedStatusSourceIds]);
+          result.rawItemsProjected = projectedStatusSourceIds.size;
+        }
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );
