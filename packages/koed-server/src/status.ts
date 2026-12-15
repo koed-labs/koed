@@ -333,7 +333,7 @@ export const inspectPi = (
         { executable, inspectionState: "unknown" }
       ),
       configured: false,
-      detected: true
+      detected: detectedFromConfig
     };
   }
   if (!isSupportedPiVersion(versionText)) {
