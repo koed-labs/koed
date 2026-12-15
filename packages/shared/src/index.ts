@@ -231,6 +231,7 @@ export type {
 } from "./managed-development-preview.js";
 export {
   aiClientSourceAdapterRegistry,
+  grokBuildSourceAdapters,
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
   antigravityWorkspacePathsSchema,

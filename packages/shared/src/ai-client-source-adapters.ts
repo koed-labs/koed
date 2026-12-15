@@ -1,5 +1,24 @@
 import { z } from "zod";
 
+// Native readers only. The supported registry also admits sources to sync
+// and session packaging, which require separate authorization and tests.
+export const grokBuildSourceAdapters = Object.freeze({
+  cli: Object.freeze({
+    sourceKind: "grok-build-cli",
+    sourceRuntime: "grok-build-cli",
+    artifactFormat: "grok_build_cli_transcript_jsonl",
+    artifactFormatVersion: 1,
+    sourceAdapterVersion: "grok-build-cli-transcript-v1"
+  }),
+  desktop: Object.freeze({
+    sourceKind: "grok-build-desktop",
+    sourceRuntime: "grok-build-desktop",
+    artifactFormat: "grok_build_desktop_transcript_jsonl",
+    artifactFormatVersion: 1,
+    sourceAdapterVersion: "grok-build-desktop-transcript-v1"
+  })
+} as const);
+
 export const antigravityCliSourceAdapter = Object.freeze({
   sourceKind: "antigravity",
   sourceRuntime: "antigravity-cli",

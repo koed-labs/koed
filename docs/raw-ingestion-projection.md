@@ -144,6 +144,14 @@ Desktop ignored an argument change from `beforeMCPExecution`. Never put a
 Conversation ID in a call based only on a tool name. A skipped call still
 reached the execution hook, so that hook alone cannot prove approval.
 
+The [experimental reader](../packages/mcp-server/src/grok-build-transcript.ts)
+keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
+complete turn of up to 4 MiB and 4,096 records. It checks file identity,
+the request digest and, for CLI, the final reply digest. It returns only
+the User text and final assistant reply. A malformed record, another User
+message or a missing completion marker invalidates the whole range. These
+readers have no live watcher, journal admission, sync or Historical Import.
+
 The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
 include hypothetical failures for rejection tests. They contain no account
 data or copied transcripts.
