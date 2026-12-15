@@ -946,8 +946,10 @@ two operations preserves Personal Selection change tracking and graph
 notifications. Encrypted display writes and mixed histories use ordered
 upserts. A conflict rolls back the pass before per-item retry.
 
-Historical Projection checks session access and links evidence in the
-statement inserting each new Memory Event. It writes processing outbox
+Historical Projection inserts up to 32 new Memory Events per statement,
+checking session access and linking evidence in the same statement. It
+matches returned IDs by idempotency key before storing encrypted content
+and supporting evidence within the transaction. It writes processing outbox
 records together before the pass commits. If an event already exists,
 the pass rolls back and retries with the usual refresh and invalidation
 rules. Successful inserts and refreshes reuse the submitted payload instead

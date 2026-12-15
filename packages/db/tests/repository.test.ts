@@ -30690,18 +30690,21 @@ describeDb("memory repository visibility", () => {
   it("preserves historical call timing and output on same-pass Projection and replay", () =>
     checkToolOutput(true, true));
 
-  it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
-    const owner = await repo.createUser({
+  const checkHistoricalReplay = async (
+    repository: MemorySourceRepository,
+    texts: string[]
+  ) => {
+    const owner = await repository.createUser({
       email: `historical-replay-${randomUUID()}@example.com`
     });
     const actor = { userId: owner.id };
-    const session = await repo.createCapturedSession(actor, {
+    const session = await repository.createCapturedSession(actor, {
       externalSessionId: randomUUID(),
       sourceRuntime: "codex",
       idempotencyKey: randomUUID()
     });
-    await repo.createConversationItems(actor, {
-      items: ["first", "second"].map((text, index) => ({
+    await repository.createConversationItems(actor, {
+      items: texts.map((text, index) => ({
         sessionId: session.id,
         sourceKind: "codex",
         sourceAdapterVersion: "codex-app-server-v1",
@@ -30725,10 +30728,10 @@ describeDb("memory repository visibility", () => {
         "update conversation_items set projection_work_class = 'historical_import_backfill', projection_status = 'pending' where session_id = $1",
         [session.id]
       );
-      const result = await repo.projectPendingConversationItems(actor, {
+      const result = await repository.projectPendingConversationItems(actor, {
         workClass: "historical_import_backfill"
       });
-      expect(result.rawItemsProjected).toBe(2);
+      expect(result.rawItemsProjected).toBe(texts.length);
       return (
         await pool.query<{
           id: string;
@@ -30750,7 +30753,7 @@ describeDb("memory repository visibility", () => {
       ).rows;
     };
     const initial = await project();
-    expect(initial).toHaveLength(2);
+    expect(initial).toHaveLength(texts.length);
     for (const [index, row] of initial.entries()) {
       expect(Number(row.source_sequence)).toBe(index);
       expect(row).toMatchObject({
@@ -30759,11 +30762,61 @@ describeDb("memory repository visibility", () => {
         dispatched_at: null
       });
     }
-    await pool.query(
-      "update memory_events set source_hash = $2 where id = $1",
-      [initial[0]!.id, randomUUID()]
-    );
-    expect(await project()).toEqual(initial);
+    const replay = async () => {
+      await pool.query(
+        "update memory_events set source_hash = $2 where id = $1",
+        [initial[0]!.id, randomUUID()]
+      );
+      expect(await project()).toEqual(initial);
+    };
+    return { actor, initial, replay };
+  };
+
+  it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
+    const { replay } = await checkHistoricalReplay(repo, ["first", "second"]);
+    await replay();
+  });
+
+  it("keeps historical event ciphertext attached to the right evidence across pages and replay", async () => {
+    await withPaidManagedCloudProfile(async () => {
+      const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+        Buffer.alloc(32, 11).toString("base64")
+      );
+      const repository = createMemorySourceRepository(pool, {
+        envelopeEncryptionProvider: provider
+      });
+      const texts = Array.from(
+        { length: 35 },
+        (_, i) => "private import " + i + " " + randomUUID()
+      );
+      const { actor, initial, replay } = await checkHistoricalReplay(
+        repository,
+        texts
+      );
+      const verifyCiphertext = async () => {
+        const stored = await pool.query<{ payload: Record<string, unknown> }>(
+          "select payload from memory_events where id=any($1::uuid[])",
+          [initial.map((r) => r.id)]
+        );
+        expect(stored.rows).toHaveLength(texts.length);
+        for (const { payload } of stored.rows) {
+          expect(payload.contentEncrypted).toBe(true);
+          expect(JSON.stringify(payload)).not.toContain("private import");
+        }
+        for (const [index, event] of initial.entries()) {
+          await expect(
+            repository.decryptAuthorizedEncryptedField(actor, provider, {
+              sourceTable: "memory_events",
+              sourceId: event.id,
+              sourceColumn: "payload"
+            })
+          ).resolves.toMatchObject({ plaintext: { content: texts[index] } });
+        }
+      };
+      await verifyCiphertext();
+      await replay();
+      await verifyCiphertext();
+    });
   });
 
   it("merges tool outputs that arrive before the matching call", async () => {

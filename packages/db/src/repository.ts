@@ -2844,10 +2844,10 @@ const rawConversationItemIdsFromMetadata = (
 // event statement's owner/session parameters and its RETURNING rows.
 const writableEventSessionSql = (historical: boolean) => `
   select s.id from sessions s
-  where s.id = ${historical ? "$7" : "$2"}
+  where s.id = ${historical ? "e.session_id" : "$2"}
     and s.invalidated_at is null and s.personal_deleted_at is null
     and s.visibility = 'personal'
-    and s.owner_user_id = ${historical ? "$2" : "$1"}
+    and s.owner_user_id = ${historical ? "e.owner_user_id" : "$1"}
     and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
 `;
 
@@ -2856,14 +2856,68 @@ const eventSourceInsertSql = (historical: boolean) => `
     memory_event_id, conversation_item_id, source_order, source_role
   )
   select me.id, ci.id, ${historical ? "0" : "$3::integer"} + requested.position::integer - 1,
-    ${historical ? "$24" : "$4"}
-  from ${historical ? "inserted" : "memory_events"} me
-  cross join unnest(${historical ? "$23" : "$2"}::uuid[]) with ordinality as requested(id, position)
+    ${historical ? "$1" : "$4"}
+  from ${historical ? "inserted me join requested_events e using (idempotency_key)" : "memory_events me"}
+  cross join unnest(${historical ? "e.source_ids" : "$2"}::uuid[]) with ordinality as requested(id, position)
   join conversation_items ci on ci.id = requested.id
   where ${historical ? "" : "me.id = $1 and"} ci.visibility = me.visibility
     and ci.owner_user_id = me.owner_user_id
   on conflict do nothing
 `;
+
+type EventWriteInput = Parameters<
+  MemorySourceRepository["createMemoryEvent"]
+>[1];
+
+// Keep the column order aligned with the ordinary insert parameters. A page
+// may finish in several groups, but all groups share one transaction.
+const eventFields = [
+  ["actor_user_id", "uuid"],
+  ["owner_user_id", "uuid"],
+  ["visibility", "visibility_scope"],
+  ["event_type", "memory_event_type"],
+  ["source_runtime", "source_runtime"],
+  ["capture_method", "capture_method"],
+  ["session_id", "uuid"],
+  ["turn_id", "uuid"],
+  ["idempotency_key", "text"],
+  ["source_hash", "text"],
+  ["payload", "jsonb"],
+  ["token_count", "integer"],
+  ["seal_reason", "text"],
+  ["captured_at", "timestamptz"],
+  ["source_event_time", "timestamptz"],
+  ["source_sequence", "bigint"],
+  ["include_in_embedding", "boolean"],
+  ["include_in_lcm", "boolean"],
+  ["projection_policy_key", "text"],
+  ["projection_policy_revision", "bigint"],
+  ["projection_algorithm_version", "text"],
+  ["token_counter", "text"]
+] as const;
+const eventColumns = eventFields.map(([name]) => name).join(", ");
+const requestFields = [...eventFields, ["source_ids", "uuid[]"]] as const;
+
+const historicalEventSql = (size: number) => {
+  // Parameter one is the shared evidence role.
+  const rows = Array.from({ length: size }, (_, i) => {
+    const fields = requestFields.map(([name, type], j) => {
+      const value = `$${i * requestFields.length + j + 2}::${type}`;
+      return name === "captured_at" ? `coalesce(${value}, now())` : value;
+    });
+    return `(${fields.join(", ")})`;
+  });
+  return `with requested_events(${eventColumns}, source_ids) as materialized (values ${rows.join(",")}),
+    inserted as (
+      insert into memory_events (${eventColumns})
+      select ${eventColumns} from requested_events e
+      where e.session_id is null or exists (${writableEventSessionSql(true)})
+      on conflict do nothing
+      returning id,owner_user_id,visibility,event_type,session_id,turn_id,
+        token_count,seal_reason,created_at,idempotency_key
+    ), linked as (${eventSourceInsertSql(true)})
+    select * from inserted`;
+};
 
 const writeProjectionOutbox = async (
   pool: pg.Pool,
@@ -3719,6 +3773,132 @@ const buildMemorySourceRepository = (
   historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
   const db = createDb(pool);
+  // A successful write already has the payload in memory. Only duplicate
+  // recovery needs to read the stored (possibly encrypted) payload.
+  type MemoryEventRow = {
+    id: string;
+    owner_user_id: string | null;
+    visibility: Visibility;
+    event_type: MemoryEventType;
+    session_id: string | null;
+    turn_id: string | null;
+    token_count: number | null;
+    seal_reason: string | null;
+    created_at: Date;
+  };
+  const prepareEvent = (actor: ActorContext, input: EventWriteInput) => {
+    const ownerUserId = actor.userId;
+    const payload: MemoryEventPayload = {
+      actor: input.actor,
+      content: input.content,
+      metadata: input.metadata ?? {},
+      rawEventType: input.rawEventType,
+      projectId: input.projectId
+    };
+    const suppressPlaintextPayload =
+      managedCloudPlaintextMemoryPayloadsDisabled() ||
+      input.rawEventType === "personal_note_revision";
+    if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
+      throw new Error(
+        "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
+      );
+    }
+    const payloadForStorage = suppressPlaintextPayload
+      ? redactMemoryEventPayloadForPlaintextStorage(payload)
+      : payload;
+    const rawConversationItemIds = rawConversationItemIdsFromMetadata(
+      input.metadata
+    );
+    const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
+    if (capturedAt && Number.isNaN(capturedAt.getTime())) {
+      throw new Error("capturedAt must be a valid timestamp");
+    }
+    const sourceEventTime = input.sourceEventTime
+      ? new Date(input.sourceEventTime)
+      : null;
+    if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
+      throw new Error("sourceEventTime must be a valid timestamp");
+    }
+    const tokenCountResult = countTokensForModel(input.content, {
+      model: input.tokenModel ?? "gpt-5.4-mini"
+    });
+    const tokenCount = tokenCountResult.tokens;
+    const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
+    const includeInLcm = input.metadata?.includeInLcm !== false;
+    const projectionPolicyKey =
+      stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
+    const projectionPolicyRevision =
+      numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
+    const projectionAlgorithmVersion =
+      stringField(input.metadata ?? {}, "projectionVersion") ?? null;
+    const tokenCounter = tokenCounterIdentity(tokenCountResult);
+    const persistMemoryEventEncryptedPayload = async (
+      row: MemoryEventRow,
+      plaintextPayload: MemoryEventPayload,
+      client: pg.Pool | pg.PoolClient = pool
+    ): Promise<void> => {
+      if (!options.envelopeEncryptionProvider) {
+        return;
+      }
+      await upsertEncryptedFieldPayloadWithClient(
+        client,
+        { userId: ownerUserId },
+        options.envelopeEncryptionProvider,
+        {
+          sourceTable: "memory_events",
+          sourceId: row.id,
+          sourceColumn: "payload",
+          plaintext: plaintextPayload,
+          rowFamily: "memory_event",
+          scope: {
+            tenantId: ownerUserId,
+            projectId:
+              typeof plaintextPayload.projectId === "string"
+                ? plaintextPayload.projectId
+                : null,
+            objectClass: "memory_event"
+          },
+          aad: {
+            eventType: row.event_type,
+            sessionId: row.session_id,
+            turnId: row.turn_id,
+            actor: plaintextPayload.actor
+          }
+        }
+      );
+    };
+    const upsertMemoryEventParams = [
+      actor.userId,
+      ownerUserId,
+      input.visibility,
+      input.eventType,
+      input.sourceRuntime ?? null,
+      input.captureMethod ?? "mcp",
+      input.sessionId ?? null,
+      input.turnId ?? null,
+      input.idempotencyKey ?? null,
+      input.sourceHash ?? null,
+      payloadForStorage,
+      tokenCount,
+      input.sealReason ?? null,
+      capturedAt,
+      sourceEventTime,
+      input.sourceSequence ?? null,
+      includeInEmbedding,
+      includeInLcm,
+      projectionPolicyKey,
+      projectionPolicyRevision,
+      projectionAlgorithmVersion,
+      tokenCounter
+    ];
+    return {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    };
+  };
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
   const settingsRepository = createSettingsRepository(db);
   const requireEnvelopeEncryptionProvider = (): EnvelopeEncryptionProvider => {
@@ -5145,6 +5325,63 @@ const buildMemorySourceRepository = (
           );
         }
 
+        const pendingEvents: {
+          input: EventWriteInput;
+          record: (id: string) => Promise<void>;
+        }[] = [];
+        const flushEvents = async () => {
+          if (!pendingEvents.length) return;
+          try {
+            const writes = pendingEvents.map(({ input }) =>
+              prepareEvent(actor, input)
+            );
+            const rows = await pool.query<
+              MemoryEventRow & { idempotency_key: string }
+            >({
+              name: "koed_projection_events_" + writes.length,
+              text: historicalEventSql(writes.length),
+              values: [
+                DERIVED_SOURCE_ROLE,
+                ...writes.flatMap((write) => [
+                  ...write.upsertMemoryEventParams,
+                  write.rawConversationItemIds
+                ])
+              ]
+            });
+            const byKey = new Map(
+              rows.rows.map((row) => [row.idempotency_key, row])
+            );
+            if (byKey.size !== writes.length)
+              throw new Error(
+                "Historical events require ordinary validation or refresh"
+              );
+            // RETURNING has no ordering guarantee. Only use actual inserted IDs.
+            for (const [i, { input, record }] of pendingEvents.entries()) {
+              const write = writes[i];
+              const row =
+                input.idempotencyKey && byKey.get(input.idempotencyKey);
+              if (!row || !write)
+                throw new Error("Missing historical Memory Event");
+              await write.persistMemoryEventEncryptedPayload(
+                row,
+                write.payload
+              );
+              await applyProvisionalCapturedSessionTitle(pool, {
+                ownerUserId: actor.userId,
+                sessionId: row.session_id,
+                actor: input.actor,
+                content: input.content,
+                metadata: input.metadata
+              });
+              await record(row.id);
+            }
+            pendingEvents.length = 0;
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical events", {
+              cause: error
+            });
+          }
+        };
         const projectedStatusSourceIds = new Set<string>();
         const markProjected = async (sourceIds: string[]) => {
           const pendingIds = sourceIds.filter(
@@ -5416,8 +5653,6 @@ const buildMemorySourceRepository = (
           const supportingSourceIds = uniqueOrderedStrings(
             supportingContexts.flatMap((item) => item.sourceIds)
           );
-          const createdEventIds: string[] = [];
-
           for (const chunk of chunks) {
             const embeddingContent = conversationSemanticChunkPolicyContent(
               chunk,
@@ -5458,69 +5693,65 @@ const buildMemorySourceRepository = (
                 })
               )
               .digest("hex");
-            const event = await this.createMemoryEvent(
-              { userId: actor.userId },
-              {
-                projectId: canonicalProjectId({
-                  metadata: first.row.metadata,
-                  sessionId: first.row.session_id,
-                  sessionProjectId: first.row.session_project_id,
-                  sessionCwd: first.row.session_cwd
+            const input: EventWriteInput = {
+              projectId: canonicalProjectId({
+                metadata: first.row.metadata,
+                sessionId: first.row.session_id,
+                sessionProjectId: first.row.session_project_id,
+                sessionCwd: first.row.session_cwd
+              }),
+              sessionId: first.row.session_id ?? undefined,
+              turnId: first.row.turn_id ?? undefined,
+              actor: unitActor,
+              eventType: "captured",
+              rawEventType: unitType,
+              content: chunk.content,
+              metadata: {
+                ...conversationSemanticEventMetadata({
+                  first,
+                  chunk,
+                  allSourceIds,
+                  sourceActors,
+                  unitType,
+                  sealedReason,
+                  includeInEmbedding,
+                  includeInLcm,
+                  embeddingContent,
+                  lcmContent,
+                  projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
+                  model
                 }),
-                sessionId: first.row.session_id ?? undefined,
-                turnId: first.row.turn_id ?? undefined,
-                actor: unitActor,
-                eventType: "captured",
-                rawEventType: unitType,
-                content: chunk.content,
-                metadata: {
-                  ...conversationSemanticEventMetadata({
-                    first,
-                    chunk,
-                    allSourceIds,
-                    sourceActors,
-                    unitType,
-                    sealedReason,
-                    includeInEmbedding,
-                    includeInLcm,
-                    embeddingContent,
-                    lcmContent,
-                    projectionVersion: CURRENT_CONVERSATION_PROJECTION_VERSION,
-                    model
-                  }),
-                  projectionPolicyKey: first.projectionPolicyKey,
-                  projectionPolicyRevision: first.projectionPolicyRevision
-                },
-                visibility: first.row.visibility,
-                sourceRuntime: conversationSourceRuntime(
-                  first.row.source_kind,
-                  first.row.metadata
-                ),
-                captureMethod: captureMethodForConversationItem({
-                  sourceTransport: first.row.source_transport
-                }),
-                idempotencyKey: `projection:${unitType}:${unitHash}`,
-                sourceHash: `projection:${unitType}:${contentHash}`,
-                capturedAt: sourceCapturedAt?.toISOString(),
-                sourceEventTime: chunk.sourceEventTime?.toISOString(),
-                sourceSequence: chunk.sourceSequence ?? undefined,
-                tokenModel: model ?? undefined,
-                sealReason: sealedReason
-              }
-            );
-            if (event.id) {
-              createdEventIds.push(event.id);
+                projectionPolicyKey: first.projectionPolicyKey,
+                projectionPolicyRevision: first.projectionPolicyRevision
+              },
+              visibility: first.row.visibility,
+              sourceRuntime: conversationSourceRuntime(
+                first.row.source_kind,
+                first.row.metadata
+              ),
+              captureMethod: captureMethodForConversationItem({
+                sourceTransport: first.row.source_transport
+              }),
+              idempotencyKey: `projection:${unitType}:${unitHash}`,
+              sourceHash: `projection:${unitType}:${contentHash}`,
+              capturedAt: sourceCapturedAt?.toISOString(),
+              sourceEventTime: chunk.sourceEventTime?.toISOString(),
+              sourceSequence: chunk.sourceSequence ?? undefined,
+              tokenModel: model ?? undefined,
+              sealReason: sealedReason
+            };
+            const record = async (eventId: string) => {
               if (supportingSourceIds.length > 0) {
                 await linkMemoryEventSources(
                   pool,
-                  event.id,
+                  eventId,
                   supportingSourceIds,
                   SUPPORTING_CONTEXT_SOURCE_ROLE,
                   chunk.sourceIds.length
                 );
               }
               const scope = {
-                eventId: event.id,
+                eventId: eventId,
                 visibility: first.row.visibility,
                 includeInEmbedding,
                 includeInLcm,
@@ -5530,13 +5761,22 @@ const buildMemorySourceRepository = (
               if (!historicalBatch)
                 await writeProjectionOutbox(pool, actor.userId, [scope]);
               result.memoryEventsCreated += 1;
-              result.memoryEventIds.push(event.id);
+              result.memoryEventIds.push(eventId);
               result.memoryEventScopes.push(scope);
+            };
+            if (historicalBatch) {
+              pendingEvents.push({ input, record });
+              if (pendingEvents.length === 32) await flushEvents();
+            } else {
+              const event = await this.createMemoryEvent(
+                { userId: actor.userId },
+                input
+              );
+              await record(event.id);
             }
           }
-          if (createdEventIds.length > 0 && supportingSourceIds.length > 0) {
+          if (chunks.length > 0 && supportingSourceIds.length > 0)
             await markProjected(supportingSourceIds);
-          }
         };
 
         const flushAgentBundle = async (
@@ -6479,6 +6719,7 @@ const buildMemorySourceRepository = (
           }
         }
         if (!presentationOnly) await flushStaleAgentBundles();
+        await flushEvents();
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );
@@ -11322,7 +11563,7 @@ const buildMemorySourceRepository = (
     },
 
     async createMemoryEvent(actor, input) {
-      if (!historicalBatch && input.sessionId) {
+      if (input.sessionId) {
         const visibleSession = await pool.query<{ id: string }>(
           writableEventSessionSql(false),
           [actor.userId, input.sessionId]
@@ -11335,52 +11576,14 @@ const buildMemorySourceRepository = (
       }
 
       const ownerUserId = actor.userId;
-      const payload: MemoryEventPayload = {
-        actor: input.actor,
-        content: input.content,
-        metadata: input.metadata ?? {},
-        rawEventType: input.rawEventType,
-        projectId: input.projectId
-      };
-      const suppressPlaintextPayload =
-        managedCloudPlaintextMemoryPayloadsDisabled() ||
-        input.rawEventType === "personal_note_revision";
-      if (suppressPlaintextPayload && !options.envelopeEncryptionProvider) {
-        throw new Error(
-          "Envelope encryption provider is required when plaintext Memory Event payload storage is disabled"
-        );
-      }
-      const payloadForStorage = suppressPlaintextPayload
-        ? redactMemoryEventPayloadForPlaintextStorage(payload)
-        : payload;
-      const rawConversationItemIds = rawConversationItemIdsFromMetadata(
-        input.metadata
-      );
-      const capturedAt = input.capturedAt ? new Date(input.capturedAt) : null;
-      if (capturedAt && Number.isNaN(capturedAt.getTime())) {
-        throw new Error("capturedAt must be a valid timestamp");
-      }
-      const sourceEventTime = input.sourceEventTime
-        ? new Date(input.sourceEventTime)
-        : null;
-      if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
-        throw new Error("sourceEventTime must be a valid timestamp");
-      }
-      const tokenCountResult = countTokensForModel(input.content, {
-        model: input.tokenModel ?? "gpt-5.4-mini"
-      });
-      const tokenCount = tokenCountResult.tokens;
-      const includeInEmbedding = input.metadata?.includeInEmbedding !== false;
-      const includeInLcm = input.metadata?.includeInLcm !== false;
-      const projectionPolicyKey =
-        stringField(input.metadata ?? {}, "projectionPolicyKey") ?? null;
-      const projectionPolicyRevision =
-        numberField(input.metadata ?? {}, "projectionPolicyRevision") ?? null;
-      const projectionAlgorithmVersion =
-        stringField(input.metadata ?? {}, "projectionVersion") ?? null;
-      const tokenCounter = tokenCounterIdentity(tokenCountResult);
+      const {
+        payload,
+        suppressPlaintextPayload,
+        rawConversationItemIds,
+        persistMemoryEventEncryptedPayload,
+        upsertMemoryEventParams
+      } = prepareEvent(actor, input);
       const previousProjection =
-        !historicalBatch &&
         input.idempotencyKey?.startsWith("projection:") === true
           ? (
               await pool.query<{ id: string; source_hash: string | null }>(
@@ -11398,58 +11601,6 @@ const buildMemorySourceRepository = (
             ).rows[0]
           : undefined;
 
-      // A successful write already has the payload in memory. Only duplicate
-      // recovery needs to read the stored (possibly encrypted) payload.
-      type MemoryEventRow = {
-        id: string;
-        owner_user_id: string | null;
-        visibility: Visibility;
-        event_type: MemoryEventType;
-        session_id: string | null;
-        turn_id: string | null;
-        token_count: number | null;
-        seal_reason: string | null;
-        created_at: Date;
-      };
-
-      const persistMemoryEventEncryptedPayload = async (
-        row: MemoryEventRow,
-        plaintextPayload: MemoryEventPayload,
-        client: pg.Pool | pg.PoolClient = pool
-      ): Promise<void> => {
-        if (!options.envelopeEncryptionProvider) {
-          return;
-        }
-        await upsertEncryptedFieldPayloadWithClient(
-          client,
-          { userId: ownerUserId },
-          options.envelopeEncryptionProvider,
-          {
-            sourceTable: "memory_events",
-            sourceId: row.id,
-            sourceColumn: "payload",
-            plaintext: plaintextPayload,
-            rowFamily: "memory_event",
-            scope: {
-              tenantId: ownerUserId,
-              projectId:
-                typeof plaintextPayload.projectId === "string"
-                  ? plaintextPayload.projectId
-                  : null,
-              objectClass: "memory_event"
-            },
-            aad: {
-              eventType: row.event_type,
-              sessionId: row.session_id,
-              turnId: row.turn_id,
-              actor: plaintextPayload.actor
-            }
-          }
-        );
-      };
-
-      // Historical passes try a fresh insert only. An identity collision rolls
-      // back the pass so ordinary refresh and derived-memory invalidation run.
       const refreshSql = `
       with refreshed as (
         update memory_events
@@ -11483,7 +11634,7 @@ const buildMemorySourceRepository = (
           token_count, seal_reason, created_at
       ),`;
       const upsertMemoryEventSql = `
-      ${historicalBatch ? "with" : refreshSql}
+      ${refreshSql}
       inserted as (
         insert into memory_events (
           actor_user_id,
@@ -11513,42 +11664,15 @@ const buildMemorySourceRepository = (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
           $17, $18, $19, $20, $21, $22, $12, $13,
           coalesce($14::timestamptz, now()), $15, $16
-        where ${historicalBatch ? `($7::uuid is null or exists (${writableEventSessionSql(true)}))` : "not exists (select 1 from refreshed)"}
+        where not exists (select 1 from refreshed)
         on conflict do nothing
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
           token_count, seal_reason, created_at
       )
-      ${historicalBatch ? `, linked as (${eventSourceInsertSql(true)})` : "select * from refreshed union all"}
+      select * from refreshed union all
       select * from inserted
     `;
-      const upsertMemoryEventParams = [
-        actor.userId,
-        ownerUserId,
-        input.visibility,
-        input.eventType,
-        input.sourceRuntime ?? null,
-        input.captureMethod ?? "mcp",
-        input.sessionId ?? null,
-        input.turnId ?? null,
-        input.idempotencyKey ?? null,
-        input.sourceHash ?? null,
-        payloadForStorage,
-        tokenCount,
-        input.sealReason ?? null,
-        capturedAt,
-        sourceEventTime,
-        input.sourceSequence ?? null,
-        includeInEmbedding,
-        includeInLcm,
-        projectionPolicyKey,
-        projectionPolicyRevision,
-        projectionAlgorithmVersion,
-        tokenCounter,
-        ...(historicalBatch
-          ? [rawConversationItemIds, DERIVED_SOURCE_ROLE]
-          : [])
-      ];
 
       const upsertedRow = suppressPlaintextPayload
         ? await (async (): Promise<MemoryEventRow | undefined> => {
@@ -11574,7 +11698,6 @@ const buildMemorySourceRepository = (
           })()
         : await (async (): Promise<MemoryEventRow | undefined> => {
             const result = await pool.query<MemoryEventRow>({
-              name: historicalBatch ? "koed_projection_event" : undefined,
               text: upsertMemoryEventSql,
               values: upsertMemoryEventParams
             });
@@ -11586,10 +11709,7 @@ const buildMemorySourceRepository = (
           })();
 
       const insertedRow = upsertedRow;
-      if (historicalBatch && !insertedRow)
-        throw new Error(
-          "Historical event requires ordinary validation or refresh"
-        );
+
       if (insertedRow) {
         if (
           previousProjection &&
@@ -11602,12 +11722,11 @@ const buildMemorySourceRepository = (
           ...insertedRow,
           payload
         };
-        if (!historicalBatch)
-          await linkMemoryEventSources(
-            pool,
-            insertedRow.id,
-            rawConversationItemIds
-          );
+        await linkMemoryEventSources(
+          pool,
+          insertedRow.id,
+          rawConversationItemIds
+        );
         await applyProvisionalCapturedSessionTitle(pool, {
           ownerUserId,
           sessionId: insertedRow.session_id,
