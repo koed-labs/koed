@@ -1444,9 +1444,13 @@ const projectionHardMaxTokens = (): number =>
 // below still applies every normal filter and verifies the prefix afterwards.
 const historicalSessionPrefixSql = `
   pending_sessions as materialized (
+    select session_id, visibility, pending_rows
+    from historical_projection_backlog
+    where owner_user_id = $1
+    union all
     select session_id, visibility, count(*) as pending_rows
     from conversation_items
-    where owner_user_id = $1
+    where owner_user_id = $1 and session_id is null
       and projection_work_class = 'historical_import_backfill'
       and projection_status in ('pending', 'error')
       and memory_excluded_at is null and personal_deleted_at is null

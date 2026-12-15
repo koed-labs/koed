@@ -1000,7 +1000,11 @@ connected AI Client still performs synthesis.
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
 For historical batches without explicit item IDs, PostgreSQL first estimates
-which Captured Sessions could fill the row limit. A session keeps its first
+which Captured Sessions could fill the row limit. It reads pending counts
+and payload byte totals maintained per owner, session and visibility by
+statement triggers on Conversation Items. The migration initializes these
+totals under the index build lock. Changes roll back with the source write;
+drained sessions leave no counter row. A session keeps its first
 import admission time even after earlier pages have been projected. Sessions
 with the same admission time stay together so their events can be ordered
 across sessions. This estimate only narrows the search: normal eligibility,

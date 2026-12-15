@@ -31278,6 +31278,67 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  it("maintains historical session totals through concurrent edits and rollback", async () => {
+    const user = await repo.createUser({
+      email: `totals-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const totals = async () =>
+      (
+        await pool.query<{ rows: number; bytes: number }>(
+          "select pending_rows::int as rows, pending_bytes::int as bytes from historical_projection_backlog where session_id = $1",
+          [session.id]
+        )
+      ).rows;
+    const [initial] = await totals();
+    if (!initial) throw new Error("Expected historical backlog");
+    expect(initial.rows).toBe(2);
+    await Promise.all(
+      items.map((item) =>
+        pool.query(
+          "update conversation_items set raw_text = raw_text || 'abc' where id = $1",
+          [item.id]
+        )
+      )
+    );
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(
+        "update conversation_items set projection_status = 'projected' where session_id = $1",
+        [session.id]
+      );
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    expect(await totals()).toEqual([{ rows: 2, bytes: initial.bytes + 6 }]);
+    await pool.query(
+      "update conversation_items set projection_status = 'projected' where session_id = $1",
+      [session.id]
+    );
+    expect(await totals()).toEqual([]);
+  });
+
   it.each(["admission tie", "invalidated session", "parked turn"])(
     "keeps historical session prefix selection in order: %s",
     async (scenario) => {

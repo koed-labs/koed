@@ -1,5 +1,5 @@
 {
-  "id": "04f817d0-c211-4fec-919f-6d745d35ea44",
+  "id": "e616c9eb-355d-4e80-a5d9-c76bc37c7027",
   "prevId": "57b7fc94-c414-40a2-a3e4-a94819a1b5df",
   "version": "7",
   "dialect": "postgresql",
@@ -6022,10 +6022,78 @@
               "isExpression": false,
               "asc": true,
               "nulls": "last"
+            },
+            {
+              "expression": "observed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
             }
           ],
           "isUnique": false,
           "where": "\"conversation_items\".\"projection_work_class\" = 'historical_import_backfill' and \"conversation_items\".\"projection_status\" in ('pending', 'error') and \"conversation_items\".\"memory_excluded_at\" is null and \"conversation_items\".\"personal_deleted_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "conversation_items_sessionless_history_idx": {
+          "name": "conversation_items_sessionless_history_idx",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"conversation_items\".\"session_id\" is null and \"conversation_items\".\"projection_work_class\" = 'historical_import_backfill' and \"conversation_items\".\"projection_status\" in ('pending', 'error') and \"conversation_items\".\"memory_excluded_at\" is null and \"conversation_items\".\"personal_deleted_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "conversation_items_tool_call_name_idx": {
+          "name": "conversation_items_tool_call_name_idx",
+          "columns": [
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "owner_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "(\"metadata\" #>> '{toolCall,id}')",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "observed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source_sequence",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"conversation_items\".\"metadata\" ->> 'toolName' is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -13078,6 +13146,55 @@
           "value": "\"historical_import_sources\".\"source_event_from\" is null or \"historical_import_sources\".\"source_event_to\" is null or \"historical_import_sources\".\"source_event_from\" <= \"historical_import_sources\".\"source_event_to\""
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.historical_projection_backlog": {
+      "name": "historical_projection_backlog",
+      "schema": "",
+      "columns": {
+        "owner_user_id": {
+          "name": "owner_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "visibility": {
+          "name": "visibility",
+          "type": "visibility_scope",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pending_rows": {
+          "name": "pending_rows",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pending_bytes": {
+          "name": "pending_bytes",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "historical_projection_backlog_owner_user_id_session_id_visibility_pk": {
+          "name": "historical_projection_backlog_owner_user_id_session_id_visibility_pk",
+          "columns": ["owner_user_id", "session_id", "visibility"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.lcm_summary_work_claims": {
