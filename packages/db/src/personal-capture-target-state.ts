@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, sql } from "./drizzle-runtime.js";
 import { personalCaptureTargetBindingSchema } from "@koed-labs/shared";
 import type { KoedDb } from "./connection.js";
 import { personalCaptureTargetBindings } from "./schema.js";

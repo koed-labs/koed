@@ -137,7 +137,10 @@ other clients. No backend synthesis or parallel queue is added.
    background work from ever starting with an example or stale token. API/Worker
    job queues use `WORK_QUEUE_BACKEND=bullmq` for Redis/BullMQ or
    `WORK_QUEUE_BACKEND=local` for the Postgres-backed `local_work_queue`
-   table. API and Worker consume the same strict
+   table. Worker loads BullMQ only for the Redis backend. The database
+   package loads Drizzle's CommonJS entry points together so schema and
+   queries share one runtime without repeated package resolution at startup.
+   API and Worker consume the same strict
    `KOED_TEAM_COLLABORATION_ENABLED` setting. When false, the API retains
    Personal notes, channels, realtime, and the local Personal broker, and the
    Worker retains Personal Projection, embedding, LCM, and deletion

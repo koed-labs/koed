@@ -7,26 +7,28 @@ const bullQueue = vi.hoisted(() => ({
   getJobs: vi.fn()
 }));
 
-vi.mock("bullmq", () => ({
-  Queue: class {
-    name: string;
-    add = bullQueue.add;
-    close = bullQueue.close;
-    getJobCounts = bullQueue.getJobCounts;
-    getJobs = bullQueue.getJobs;
+vi.mock("./bullmq-runtime.js", () => ({
+  loadBullmq: () => ({
+    Queue: class {
+      name: string;
+      add = bullQueue.add;
+      close = bullQueue.close;
+      getJobCounts = bullQueue.getJobCounts;
+      getJobs = bullQueue.getJobs;
 
-    constructor(name: string) {
-      this.name = name;
-    }
+      constructor(name: string) {
+        this.name = name;
+      }
 
-    toKey(type: string) {
-      return `bull:${this.name}:${type}`;
+      toKey(type: string) {
+        return `bull:${this.name}:${type}`;
+      }
+    },
+    Worker: class {
+      close = vi.fn();
+      on = vi.fn();
     }
-  },
-  Worker: class {
-    close = vi.fn();
-    on = vi.fn();
-  }
+  })
 }));
 
 import {

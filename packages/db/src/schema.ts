@@ -1,5 +1,5 @@
 import { noPrivacyLabelsPolicy, privacyLabels } from "@koed-labs/shared";
-import { sql } from "drizzle-orm";
+import { sql } from "./drizzle-runtime.js";
 import {
   bigint,
   bigserial,
@@ -21,7 +21,7 @@ import {
   uuid,
   vector,
   type AnyPgColumn
-} from "drizzle-orm/pg-core";
+} from "./drizzle-runtime.js";
 import type {
   CollaborationApprovalReview,
   SnapshotConversionScope,

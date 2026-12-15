@@ -11,7 +11,7 @@ import {
   ne,
   or,
   sql
-} from "drizzle-orm";
+} from "./drizzle-runtime.js";
 import { auditEventValues } from "./audit-repository.js";
 import type { KoedDb } from "./connection.js";
 import {
