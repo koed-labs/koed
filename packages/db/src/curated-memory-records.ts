@@ -1,5 +1,9 @@
 import { codexIdePromptUserText } from "@koed-labs/core";
-import { readCuratedConversationText } from "./curated-memory-conversation-text.js";
+import {
+  conversationFallbackJsonSql,
+  userConversationSourceSql,
+  readCuratedConversationText
+} from "./curated-memory-conversation-text.js";
 import { CURATED_MEMORY_REVIEW_MAX_EVIDENCE } from "@koed-labs/shared";
 import {
   personalSourceSelectionSql,
@@ -286,18 +290,19 @@ export const createCuratedMemoryRecordMethods = ({
       );
     }
     const normalizeEvidenceText = (value: string): string =>
-      codexIdePromptUserText(value).trim().replace(/\r\n/g, "\n");
+      value.trim().replace(/\r\n/g, "\n");
     const normalizedQuote = exactQuote
       ? normalizeEvidenceText(exactQuote)
       : null;
     const conversationItems = await pool.query<{
       id: string;
+      source_kind: string;
       raw_json: unknown;
       raw_text: string | null;
       metadata: Record<string, unknown> | null;
     }>(
       `
-        select ci.id, ci.raw_json, ci.raw_text, ci.metadata
+        select ci.id, ci.source_kind, ${conversationFallbackJsonSql} as raw_json, ci.raw_text, ci.metadata
         from conversation_items ci
         left join sessions s on s.id = ci.session_id
         where ci.owner_user_id = $1
@@ -306,8 +311,7 @@ export const createCuratedMemoryRecordMethods = ({
           and ci.memory_excluded_at is null
           and ${personalSourceSelectionSql("s", "$4")}
           and not ${approvalConversationItemSql("ci")}
-          and (ci.source_event_type in ('user_message', 'UserPromptSubmit')
-            or ci.metadata ->> 'transcriptType' = 'user_message')
+          and ${userConversationSourceSql}
           and ($2::uuid is null or ci.session_id = $2)
         order by coalesce(ci.event_time, ci.observed_at, ci.created_at) desc, ci.id desc
         limit $3
@@ -323,6 +327,7 @@ export const createCuratedMemoryRecordMethods = ({
     for (const row of conversationItems.rows) {
       const text = await readCuratedConversationText(
         {
+          sourceKind: row.source_kind,
           rawText: row.raw_text,
           rawJson: row.raw_json,
           metadata: row.metadata
@@ -341,7 +346,14 @@ export const createCuratedMemoryRecordMethods = ({
             )
           )?.plaintext
       );
-      if (!normalizedQuote || normalizeEvidenceText(text) === normalizedQuote) {
+      const expected =
+        row.source_kind === "codex" && normalizedQuote
+          ? codexIdePromptUserText(normalizedQuote).trim()
+          : normalizedQuote;
+      if (
+        text &&
+        (!normalizedQuote || normalizeEvidenceText(text) === expected)
+      ) {
         matchingConversationItemIds.push(row.id);
       }
     }
@@ -377,6 +389,7 @@ export const createCuratedMemoryRecordMethods = ({
           and encrypted.source_column = 'payload'
           and encrypted.invalidated_at is null
         where me.owner_user_id = $1
+          and source_session.metadata ->> 'threadKind' is distinct from 'subagent'
           and me.visibility = 'personal'
           and me.invalidated_at is null
           and me.personal_deleted_at is null
@@ -417,6 +430,8 @@ export const createCuratedMemoryRecordMethods = ({
           );
         payload = recordValue(decrypted?.plaintext, null) ?? {};
       }
+      if (recordValue(payload.metadata, null)?.threadKind === "subagent")
+        continue;
       if (payload.actor !== "user") {
         throw new Error(
           "Curated Memory evidence metadata did not match its authenticated payload"
@@ -473,6 +488,7 @@ export const createCuratedMemoryRecordMethods = ({
     const conversationItems = await pool.query<{
       id: string;
       raw_text: string | null;
+      source_kind: string;
       raw_json: unknown;
       metadata: Record<string, unknown> | null;
       source_hash: string;
@@ -482,7 +498,7 @@ export const createCuratedMemoryRecordMethods = ({
       source_order: number;
     }>(
       `
-        select ci.id, ci.raw_text, ci.raw_json, ci.metadata, ci.source_hash, ci.session_id,
+        select ci.id, ci.source_kind, ci.raw_text, ${conversationFallbackJsonSql} as raw_json, ci.metadata, ci.source_hash, ci.session_id,
           coalesce(ci.event_time, ci.observed_at, ci.created_at) as occurred_at,
           ci.source_event_type,
           evidence.source_order::integer as source_order
@@ -493,8 +509,8 @@ export const createCuratedMemoryRecordMethods = ({
           and ci.visibility = 'personal'
           and ci.personal_deleted_at is null
           and ci.memory_excluded_at is null
-        where ci.source_event_type in ('user_message', 'UserPromptSubmit')
-           or ci.metadata ->> 'transcriptType' = 'user_message'
+        left join sessions s on s.id = ci.session_id
+        where ${userConversationSourceSql}
         order by evidence.source_order asc
       `,
       [actor.userId, proposal.evidence_conversation_item_ids]
@@ -520,6 +536,8 @@ export const createCuratedMemoryRecordMethods = ({
           and me.visibility = 'personal'
           and me.invalidated_at is null
           and me.personal_deleted_at is null
+        left join sessions source_session on source_session.id=me.session_id
+        where source_session.metadata ->> 'threadKind' is distinct from 'subagent'
         order by evidence.source_order asc
       `,
       [
@@ -536,6 +554,7 @@ export const createCuratedMemoryRecordMethods = ({
     for (const row of conversationItems.rows) {
       const text = await readCuratedConversationText(
         {
+          sourceKind: row.source_kind,
           rawText: row.raw_text,
           rawJson: row.raw_json,
           metadata: row.metadata
@@ -593,7 +612,9 @@ export const createCuratedMemoryRecordMethods = ({
         payload = recordValue(decrypted?.plaintext, null) ?? {};
       }
       const text =
-        payload.actor === "user" && typeof payload.content === "string"
+        payload.actor === "user" &&
+        recordValue(payload.metadata, null)?.threadKind !== "subagent" &&
+        typeof payload.content === "string"
           ? payload.content.trim()
           : "";
       if (text) {

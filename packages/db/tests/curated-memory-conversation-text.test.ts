@@ -10,17 +10,35 @@ describe("Curated Memory User evidence text", () => {
     const decrypt = vi.fn();
     expect(
       await readCuratedConversationText(
-        { rawText: null, rawJson: codex, metadata: null },
+        { sourceKind: "codex", rawText: null, rawJson: codex, metadata: null },
         decrypt
       )
     ).toBe("Use UTC for release notes.");
     expect(decrypt).not.toHaveBeenCalled();
+  });
+  it("preserves literal IDE headings in Claude Code evidence", async () => {
+    const rawText =
+      "# Context from my IDE setup:\n\n## Selected text:\nUse UTC.\n\n## My request for Codex:\nApply this convention.";
+    const source = { rawText, rawJson: null, metadata: null };
+    expect(
+      await readCuratedConversationText(
+        { ...source, sourceKind: "claude-code" },
+        vi.fn()
+      )
+    ).toBe(rawText);
+    expect(
+      await readCuratedConversationText(
+        { ...source, sourceKind: "codex" },
+        vi.fn()
+      )
+    ).toBe("Apply this convention.");
   });
   it("decrypts protected raw events without using the ciphertext marker as evidence", async () => {
     const decrypt = vi.fn(async () => codex);
     expect(
       await readCuratedConversationText(
         {
+          sourceKind: "codex",
           rawText: null,
           metadata: null,
           rawJson: {
@@ -38,6 +56,7 @@ describe("Curated Memory User evidence text", () => {
     expect(
       await readCuratedConversationText(
         {
+          sourceKind: "codex",
           rawText: "[encrypted]",
           rawJson: codex,
           metadata: { encryptedConversationItemColumns: ["raw_text"] }

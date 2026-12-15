@@ -6,7 +6,10 @@ import {
   type MemoryEventType
 } from "@koed-labs/core";
 import { decryptAuthorizedEncryptedFieldPayloadWithClient } from "./encrypted-payload-repository.js";
-import { readCuratedConversationText } from "./curated-memory-conversation-text.js";
+import {
+  conversationFallbackJsonSql,
+  readCuratedConversationText
+} from "./curated-memory-conversation-text.js";
 import type { CuratedMemoryRepository } from "./curated-memory-repository.js";
 import { activeCuratedMemoryEvidencePredicate } from "./curated-memory-policy.js";
 import { projectPersonalSelectionQuery } from "./personal-selection-sql.js";
@@ -140,6 +143,7 @@ export const createCuratedMemoryRecallMethods = ({
       source_order: number;
       conversation_item_id: string | null;
       ci_owner_user_id: string | null;
+      ci_source_kind: string;
       ci_raw_json: unknown;
       ci_raw_text: string | null;
       ci_metadata: Record<string, unknown> | null;
@@ -181,7 +185,8 @@ export const createCuratedMemoryRecallMethods = ({
           row_number() over (order by cms.created_at asc, cms.id asc) - 1 as source_order,
           cms.conversation_item_id,
           ci.owner_user_id as ci_owner_user_id,
-          ci.raw_json as ci_raw_json,
+          ci.source_kind as ci_source_kind,
+          ${conversationFallbackJsonSql} as ci_raw_json,
           ci.raw_text as ci_raw_text,
           ci.metadata as ci_metadata,
           ci.session_id as ci_session_id,
@@ -256,6 +261,7 @@ export const createCuratedMemoryRecallMethods = ({
       ) {
         const text = await readCuratedConversationText(
           {
+            sourceKind: row.ci_source_kind,
             rawText: row.ci_raw_text,
             rawJson: row.ci_raw_json,
             metadata: row.ci_metadata

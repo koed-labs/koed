@@ -36819,6 +36819,36 @@ describeDb("memory repository visibility", () => {
       }
     );
 
+    // A parent Agent's message has the same event label as a User turn.
+    for (const [table, id] of [
+      ["conversation_items", item!.id],
+      ["sessions", session.id]
+    ] as const) {
+      await pool.query(
+        `update ${table} set metadata=metadata || '{"threadKind":"subagent"}'::jsonb where id=$1`,
+        [id]
+      );
+      await expect(
+        repo.resolveCuratedMemoryProposalEvidence(
+          { userId: owner.id },
+          {
+            sessionId: session.id,
+            exactQuote: "Window seats are my strong preference."
+          }
+        )
+      ).rejects.toMatchObject({ statusCode: 404 });
+      expect(
+        await repo.getCuratedMemoryProposalUserEvidenceSources(
+          { userId: owner.id },
+          proposal.id
+        )
+      ).toMatchObject({ evidence: [], rejectedSourceCount: 1 });
+      await pool.query(
+        `update ${table} set metadata=metadata - 'threadKind' where id=$1`,
+        [id]
+      );
+    }
+
     const [claimed] = await repo.claimPendingCuratedMemoryProposals(
       { userId: owner.id },
       { proposalId: proposal.id, leaseSeconds: 60 }
