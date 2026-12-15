@@ -2,7 +2,15 @@
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readAntigravityLiveCaptureConsent } from "@koed-labs/shared/ai-client-connections";
-import { requestKoedLocalWork } from "@koed-labs/shared";
+import {
+  activeGrokBuildRegistration,
+  grokBuildSignals
+} from "./grok-build-signals.js";
+import { grokBuildExternalSessionId } from "./grok-build-events.js";
+import {
+  grokBuildSourceAdapters,
+  requestKoedLocalWork
+} from "@koed-labs/shared";
 import {
   observeCaptureFolder,
   pinSourceFolderObservation,
@@ -12,7 +20,10 @@ import {
 import { recordAntigravityCapture } from "./antigravity-capture-signals.js";
 import { antigravityRecallHookOutput } from "./antigravity-recall-hook.js";
 import { isConversationDirectory } from "./conversation-directory.js";
-import { resolveCaptureRepositoryIdentity } from "./capture-repository-context.js";
+import {
+  resolveCaptureFolderObservation,
+  resolveCaptureRepositoryIdentity
+} from "./capture-repository-context.js";
 
 import { signalCodexTranscriptWatcher } from "./codex-transcript-watcher-signal.js";
 import { signalClaudeTranscriptWatcher } from "./claude-transcript-watcher-signal.js";
@@ -93,7 +104,7 @@ export const readRoutingMetadata = async (
   }
 };
 
-const readAntigravityHookPayload = async (): Promise<unknown> => {
+const readNativeHookPayload = async (): Promise<unknown> => {
   const limit = 1024 * 1024;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -229,6 +240,48 @@ export const recordCaptureHookFolder = async (
 
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
+  const grok = args.includes("--source=grok-build-cli")
+    ? "cli"
+    : args.includes("--source=grok-build-desktop")
+      ? "desktop"
+      : undefined;
+  if (grok) {
+    try {
+      const env = captureHookEnvironment(process.env, args);
+      const { koedHome } = resolveKoedServerPaths(env);
+      const payload: unknown = await readNativeHookPayload();
+      const registration = activeGrokBuildRegistration(koedHome, grok);
+      if (registration) {
+        const signals = grokBuildSignals(koedHome, registration);
+        if (await signals.observe(payload)) {
+          const sessionId =
+            payload && typeof payload === "object" && "session_id" in payload
+              ? payload.session_id
+              : undefined;
+          const request =
+            typeof sessionId === "string" ? signals.active(sessionId) : null;
+          if (request)
+            await resolveCaptureFolderObservation({
+              cwd: request.folder,
+              env,
+              sourceKind: grokBuildSourceAdapters[grok].sourceKind,
+              externalSessionId: grokBuildExternalSessionId(request),
+              newConversation: !request.start?.offset
+            });
+          await requestKoedLocalWork(
+            koedHome,
+            grok === "cli"
+              ? "grok-build-cli-transcript"
+              : "grok-build-desktop-transcript"
+          );
+        }
+      }
+    } catch {
+      // Native approvals and the User's prompt must be unaffected by Capture.
+    }
+    process.stdout.write("{}\n");
+    return;
+  }
   const antigravitySurface = args.includes("--source=antigravity-app")
     ? "app"
     : args.includes("--source=antigravity")
@@ -248,7 +301,7 @@ const main = async (): Promise<void> => {
           koedHome,
           antigravitySurface
         );
-        const payload = await readAntigravityHookPayload();
+        const payload = await readNativeHookPayload();
         output = antigravityRecallHookOutput(
           payload,
           registration?.home,
@@ -272,7 +325,7 @@ const main = async (): Promise<void> => {
     try {
       if (!consent) process.stdin.resume();
       else {
-        const payload = await readAntigravityHookPayload();
+        const payload = await readNativeHookPayload();
         const registration = readAntigravityCaptureRegistration(
           koedHome,
           antigravitySurface

@@ -3,11 +3,13 @@ import {
   mkdir,
   mkdtemp,
   realpath,
+  readFile,
   rename,
   rm,
   symlink,
   writeFile
 } from "node:fs/promises";
+import { grokBuildSignals } from "../src/grok-build-signals.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -85,12 +87,85 @@ async function fixture(installation: GrokBuildInstallation) {
   const observe = (event: unknown) =>
     observeGrokBuildEvent(registration, event);
   const append = () => appendFile(target, exampleTurn(!cli));
-  return { observe, events, append, target, folder, meta, metadata };
+  return {
+    registration,
+    observe,
+    events,
+    append,
+    target,
+    folder,
+    meta,
+    metadata
+  };
 }
 
 describe.each(["cli", "desktop"] as const)(
   "Grok Build %s event pairs",
   (installation) => {
+    it("recovers one completed range across restarts and discards stale consent", async () => {
+      const { registration, events, append } = await fixture(installation);
+      const home = path.join(registration.profile, "koed");
+      let current: typeof registration | null = registration;
+      const open = () => grokBuildSignals(home, registration, () => current);
+      const { request, complete } = events();
+      expect(await open().observe(request)).toBe(true);
+      expect(await open().observe(request)).toBe(false);
+      expect(open().active(session)?.turnId).toBe(first);
+      await append();
+      expect(await open().observe(complete)).toBe(true);
+      expect(await open().observe(complete)).toBe(false);
+      expect(open().active(session)).toBeNull();
+      const saved = await readFile(
+        path.join(home, "state", "grok-build", installation + "-signals.json"),
+        "utf8"
+      );
+      for (const value of [
+        prompt,
+        reply,
+        "discard",
+        "not a signal",
+        "tool only"
+      ])
+        expect(saved).not.toContain(value);
+      expect(open().completed()).toHaveLength(1);
+      const resumed = events(true);
+      await open().observe(resumed.request);
+      await append();
+      await open().observe(resumed.complete);
+      open().acknowledge(first);
+      await open().observe(complete);
+      expect(
+        open()
+          .completed()
+          .map((turn) => turn.turnId)
+      ).toEqual([second]);
+      current = null;
+      expect(() => open().completed()).toThrow();
+      expect(await open().observe(complete)).toBe(false);
+      current = { ...registration, revision: 3 };
+      expect(
+        grokBuildSignals(home, current, () => current).completed()
+      ).toEqual([]);
+    });
+    it.each(["failed", "reordered"])(
+      "discards %s requests even if a successful Stop follows",
+      async (reason) => {
+        const { registration, events, append } = await fixture(installation);
+        const inbox = grokBuildSignals(
+          registration.profile,
+          registration,
+          () => registration
+        );
+        const { request, complete, failure } = events();
+        if (reason === "reordered") await inbox.observe(complete);
+        await inbox.observe(request);
+        if (reason === "failed") await inbox.observe(failure);
+        await append();
+        await inbox.observe(complete);
+        expect(inbox.completed()).toEqual([]);
+        expect(inbox.active(session)).toBeNull();
+      }
+    );
     it("bounds a first and resumed turn without retaining hook content", async () => {
       const { events, observe, append } = await fixture(installation);
       let offset = 0;

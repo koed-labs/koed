@@ -149,6 +149,15 @@ A change to the Folder, profile, installation, consent revision or turn ID
 invalidates the pair. Interrupting a CLI request produced only shutdown
 events, which cannot complete a turn.
 
+The [Capture Hook](../packages/mcp-server/src/capture-hook.ts) routes the
+two explicit Grok Build sources before it checks for other clients. It
+records Folder and Git evidence at submission. A private file under
+`KOED_HOME/state/grok-build` holds at most 128 pending turns per installation.
+It contains identifiers, paths, timestamps, offsets and hashes. Prompt text,
+replies, credentials and tool arguments stay out of the file. An unfinished
+request expires after one day. A completed pair expires after seven days.
+A new grant cannot recover events from an earlier grant.
+
 With the same MCP server name in three configurations, the CLI chose its
 own entry first, then Claude's, then Cursor's. Reversing installation order
 gave the same result. The [registration checks](../packages/koed-server/src/grok-build-registration.ts)
