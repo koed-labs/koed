@@ -31278,6 +31278,78 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  it.each(["admission tie", "invalidated session", "parked turn"])(
+    "keeps historical session prefix selection in order: %s",
+    async (scenario) => {
+      const user = await repo.createUser({
+        email: `historical-prefix-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (day: number, minute: number, parked = false) => {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: "codex"
+        });
+        const type = parked ? "agent_message" : "user_message";
+        const message = `Message ${day}`;
+        const [item] = await repo.createConversationItems(actor, {
+          items: [
+            {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: randomUUID(),
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "historical_import",
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              eventTime: parked
+                ? new Date().toISOString()
+                : `2026-08-${day}T00:00:00Z`,
+              importObservedAt: `2026-09-01T00:0${minute}:00Z`,
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: type }
+            }
+          ]
+        });
+        if (!item) throw new Error("Expected a historical item");
+        return { sessionId: session.id, itemId: item.id };
+      };
+      const first = await add(22, 0, scenario === "parked turn");
+      const next = await add(21, scenario === "admission tie" ? 0 : 1);
+      const last = await add(20, 2);
+      const limit = scenario === "invalidated session" ? 2 : 1;
+      const project = () =>
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit
+        });
+      if (scenario === "invalidated session") {
+        await pool.query(
+          "update sessions set invalidated_at = now() where id = $1",
+          [first.sessionId]
+        );
+      } else if (scenario === "parked turn") {
+        expect(await project()).toMatchObject({
+          rawItemsProjected: 0,
+          rawItemsNewlyWaitingForAgentSeal: 1
+        });
+      }
+      expect(await project()).toMatchObject({ rawItemsProjected: limit });
+      const projected = await pool.query<{ id: string }>(
+        "select id from conversation_items where owner_user_id = $1 and projection_status = 'projected' order by import_observed_at",
+        [user.id]
+      );
+      expect(projected.rows.map((row) => row.id)).toEqual(
+        [next.itemId, last.itemId].slice(0, limit)
+      );
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`

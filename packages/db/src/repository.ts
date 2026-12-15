@@ -1439,6 +1439,47 @@ const projectionHardMaxTokens = (): number =>
     QWEN_OPERATIONAL_MAX_TOKENS
   );
 
+// Estimate the smallest prefix of whole sessions that could fill the row
+// budget. The count deliberately overestimates eligibility: the selector
+// below still applies every normal filter and verifies the prefix afterwards.
+const historicalSessionPrefixSql = `
+  pending_sessions as materialized (
+    select session_id, visibility, count(*) as pending_rows
+    from conversation_items
+    where owner_user_id = $1
+      and projection_work_class = 'historical_import_backfill'
+      and projection_status in ('pending', 'error')
+      and memory_excluded_at is null and personal_deleted_at is null
+    group by session_id, visibility
+  ), session_prefix as (
+    select pending.session_id,
+      -- Keep every admission tie: event time ranks units within the tie.
+      sum(pending.pending_rows) over (
+        order by admission.first_at asc nulls last
+        groups between unbounded preceding and 1 preceding
+      ) as preceding_rows
+    from pending_sessions pending
+    left join lateral (
+      select history.import_observed_at as first_at
+      from conversation_items history
+      where history.owner_user_id = $1
+        and history.session_id = pending.session_id
+        and history.visibility = pending.visibility
+        and history.import_observed_at is not null
+        and history.memory_excluded_at is null and history.personal_deleted_at is null
+      order by history.import_observed_at
+      limit 1
+    ) admission on true
+  ),`;
+
+const historicalSessionFilterSql = `
+  -- A sessionless row can share a boundary with a session via its external
+  -- id. In that case use the unrestricted selector instead.
+  and not exists (select 1 from pending_sessions where session_id is null)
+  and ci.session_id = any(array(
+    select session_id from session_prefix where coalesce(preceding_rows, 0) < $2
+  ))`;
+
 // Source records that complete a turn and seal its pending agent output.
 const turnCompleteSignalSql = (alias: string): string => `
   (
@@ -4663,14 +4704,17 @@ export const createMemorySourceRepository = (
           [actor.userId]
         );
       }
-      const rows = await pool.query<
-        ConversationProjectionRawRow & {
-          selection_unit_id: string;
-          selection_unit_seal_parked: boolean;
-        }
-      >(
-        `
-        with pending_items as (
+      const selectRows = (usePrefix: boolean) =>
+        pool.query<
+          ConversationProjectionRawRow & {
+            selection_unit_id: string;
+            selection_unit_seal_parked: boolean;
+            prefix_sufficient?: boolean;
+          }
+        >(
+          `
+        with ${usePrefix ? historicalSessionPrefixSql : ""}
+        pending_items as (
           -- Rank units with only their ordering and budget fields. Load the
           -- payloads from the same statement snapshot after admission.
           select
@@ -4736,6 +4780,7 @@ export const createMemorySourceRepository = (
               )
             )
             and ci.owner_user_id = $1
+            ${usePrefix ? historicalSessionFilterSql : ""}
             and pds_session_recall_ready(ci.session_id)
         ), pending_historical_sessions as (
           select distinct session_id, visibility
@@ -4928,6 +4973,17 @@ export const createMemorySourceRepository = (
           s.metadata as session_metadata,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
+          ${
+            usePrefix
+              ? `, (
+            not exists (select 1 from session_prefix where preceding_rows >= $2)
+            or (
+              (select count(*) from unit_items) >= $2
+              and exists (select 1 from first_actionable_unit)
+            )
+          ) as prefix_sufficient`
+              : ""
+          }
         from unit_items pi
         join admitted_units au
           on au.boundary_session = pi.boundary_session
@@ -4953,17 +5009,26 @@ export const createMemorySourceRepository = (
           end asc,
           pi.id asc
       `,
-        [
-          actor.userId,
-          limit,
-          conversationItemIds,
-          visibility,
-          workClass,
-          maxBytes,
-          presentationOnly
-        ]
-      );
+          [
+            actor.userId,
+            limit,
+            conversationItemIds,
+            visibility,
+            workClass,
+            maxBytes,
+            presentationOnly
+          ]
+        );
 
+      // Later sessions cannot fit after a full prefix, except for the
+      // first actionable unit when everything before it is parked. Discard
+      // an inconclusive result entirely; never combine two snapshots.
+      const usePrefix =
+        workClass === "historical_import_backfill" && !conversationItemIds;
+      let rows = await selectRows(usePrefix);
+      if (usePrefix && !rows.rows[0]?.prefix_sufficient) {
+        rows = await selectRows(false);
+      }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
         rows.rows.flatMap((row) =>

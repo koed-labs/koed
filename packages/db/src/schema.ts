@@ -6062,6 +6062,21 @@ export const conversationItems = pgTable(
       table.observedAt,
       table.id
     ),
+    index("conversation_items_historical_pending_idx")
+      .on(table.ownerUserId, table.sessionId, table.visibility)
+      .where(
+        sql`${table.projectionWorkClass} = 'historical_import_backfill' and ${table.projectionStatus} in ('pending', 'error') and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
+    index("conversation_items_first_import_idx")
+      .on(
+        table.ownerUserId,
+        table.sessionId,
+        table.visibility,
+        table.importObservedAt
+      )
+      .where(
+        sql`${table.importObservedAt} is not null and ${table.memoryExcludedAt} is null and ${table.personalDeletedAt} is null`
+      ),
     index("conversation_items_memory_excluded_idx")
       .on(table.ownerUserId, table.memoryExcludedAt)
       .where(sql`${table.memoryExcludedAt} is not null`),
