@@ -31600,6 +31600,11 @@ describeDb("memory repository visibility", () => {
         historicalImportRows: rows,
         historicalImportBytes: Number(result.rows[0]?.bytes)
       });
+      expect(
+        await repo.listConversationProjectionActors({
+          workClass: "historical_import_backfill"
+        })
+      ).toEqual(rows > 0 ? [actor] : []);
     };
     await check(2);
     await pool.query(

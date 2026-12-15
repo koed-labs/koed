@@ -6635,6 +6635,36 @@ export const createMemorySourceRepository = (
     async listConversationProjectionActors(input = {}) {
       const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
       const workClass = input.workClass ?? null;
+      if (workClass === "historical_import_backfill") {
+        // Only the first eligible row in each session can affect actor order.
+        const result = await pool.query<{ user_id: string }>(
+          `select owner_user_id as user_id from (
+            select b.owner_user_id, oldest.observed_at
+            from historical_projection_backlog b
+            join sessions s on s.id = b.session_id
+            cross join lateral (
+              select ci.observed_at from conversation_items ci
+              where ci.owner_user_id = b.owner_user_id and ci.session_id = b.session_id
+                and ci.visibility = b.visibility
+                and ci.projection_work_class = 'historical_import_backfill'
+                and ci.projection_status in ('pending','error')
+                and ci.memory_excluded_at is null and ci.personal_deleted_at is null
+              order by ci.observed_at limit 1
+            ) oldest
+            where b.visibility = 'personal' and b.pending_rows > 0
+              and s.invalidated_at is null and s.personal_deleted_at is null
+            union all
+            select owner_user_id, observed_at from conversation_items
+            where session_id is null and visibility = 'personal' and owner_user_id is not null
+              and projection_work_class = 'historical_import_backfill'
+              and projection_status in ('pending','error')
+              and memory_excluded_at is null and personal_deleted_at is null
+          ) eligible
+          group by owner_user_id order by min(observed_at), owner_user_id limit $1`,
+          [limit]
+        );
+        return result.rows.map((row) => ({ userId: row.user_id }));
+      }
       const result = await pool.query<{ user_id: string }>(
         `
         select user_id
