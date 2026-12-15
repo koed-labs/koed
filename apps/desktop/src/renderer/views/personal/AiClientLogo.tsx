@@ -1,5 +1,6 @@
 import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
+export type ClientMarkId = SupportedMemoryModelDriverId | "grok-build";
 export type AiClientLogoPath = { d: string; fillRule?: "evenodd" };
 
 /**
@@ -7,9 +8,13 @@ export type AiClientLogoPath = { d: string; fillRule?: "evenodd" };
  * SVG or rasterised (for example into a Conversation coin's face).
  */
 export const AI_CLIENT_LOGO_PATHS: Record<
-  SupportedMemoryModelDriverId,
+  ClientMarkId,
   readonly AiClientLogoPath[]
 > = {
+  // A G monogram identifies both Grok Build installations.
+  "grok-build": [
+    { d: "M21 7L17.5 9A6.5 6.5 0 1 0 18 15H12V11H22V13A10.5 10.5 0 1 1 21 7Z" }
+  ],
   // Antigravity's 16x16 monochrome mark from its ACP Registry entry.
   antigravity: [
     {
@@ -39,14 +44,14 @@ export const AI_CLIENT_LOGO_PATHS: Record<
   ]
 };
 
-export const aiClientLogoViewBoxSize = (id: SupportedMemoryModelDriverId) =>
+export const aiClientLogoViewBoxSize = (id: ClientMarkId) =>
   id === "antigravity" ? 16 : 24;
 
 export function AiClientLogo({
   id,
   className
 }: {
-  id: SupportedMemoryModelDriverId | "antigravity-app";
+  id: ClientMarkId | "antigravity-app";
   className?: string;
 }) {
   const logo = id === "antigravity-app" ? "antigravity" : id;
