@@ -113,7 +113,11 @@ Before enabling publication, repository owner must configure the `production` Gi
 
 The production environment job starts only after reviewed identity and read-only verification. Reviewers must inspect that attempt's commit, version, verification results, identity artifact and digest before approving. The job queries GitHub's run approval history and requires an approved `production` review by a human other than both initiating and triggering actors. Missing identities, evidence, or API access fail closed. Stable versions are accepted on any positive workflow attempt, but the reviewed build identity and candidate verification must match that exact attempt. This allows a failed runner/build job to be retried with **Re-run failed jobs**: successful independent jobs and their artifacts are retained, while failed and skipped dependent jobs rebuild the candidate identity for the new attempt. The `production` environment remains the final approval gate. A retry that does not regenerate a matching identity fails closed. The adapter repeats the approval check and requires separate npm authorization before mutation. Approval is run-level GitHub evidence, not a cryptographic signature over the identity digest; trusted workflow code and protected settings remain essential. GitHub approval history is not proof of what the reviewer inspected.
 
-The release and draft recovery workflows share one cross-ref concurrency group; other workflows or external publishers are not serialized by it and must be restricted separately. Component authentication needs no external signing service or public-key configuration.
+The `koed-stable-release` concurrency group covers the complete release run,
+including approvals and reruns. GitHub queues up to 100 waiting runs in the
+order they reach the group. The separate [version workflow](release-versioning.md#back-to-back-releases)
+can prepare the next pull request during that time. Other publishers must be
+restricted separately. Component authentication needs no external signing service or public-key configuration.
 
 ## Promotion checks
 
@@ -131,6 +135,16 @@ After publishing an npm candidate, promotion polls for registry visibility with 
 2. Verify which version `latest` currently points to. Do not move it to the failed candidate without an authenticated, independently authorized recovery; keep the last known-good version as `latest` if it is still there. Do not blindly reset or downgrade a tag that may have changed independently.
 3. Assess the public GitHub release and any published npm candidate. Owners should decide how to communicate or handle their visibility based on the actual failure. Do not replace published bytes, reuse a published npm version with different contents, or treat cleanup as authorization to promote it.
 4. If the original release cannot be safely recovered, cut a **new version** and run the full build, verification, approval and applicable native/signed acceptance process. A new version is not a shortcut around the existing acceptance gates.
+
+When the owners have decided to abandon a version, stop retries of that
+release. To allow its replacement through the predecessor check, a repository
+administrator can set the Actions repository variable
+`KOED_SUPERSEDE_PREVIOUS_RELEASE_SHA` to the full 40-character merge SHA
+of the replacement **Version Koed** PR on `main`. Rerun the replacement
+from that commit and remove the variable after the run. This exception logs
+a warning and applies only to that commit. Draft identity, artifact verification,
+npm downgrade protection, signing and production approval still apply.
+Leave the variable unset during normal releases.
 
 There is no automated cleanup or supported authenticated manual promotion procedure today. Handling public release visibility or registry state may require separate owner decisions and permissions.
 
