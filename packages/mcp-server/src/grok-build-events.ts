@@ -223,11 +223,13 @@ async function observe(
       : await grokBuildBoundary(identity, event.transcript_path);
   if (event.transcript_path !== undefined && !boundary) return null;
   if ("prompt" in event) {
-    // A missing path cannot turn an existing file into a first-turn range.
+    // CLI can pre-create an empty file without reporting its path.
+    // The CLI replaces it on write. Only the zero-length boundary is stable.
     if (!boundary) {
       try {
         await lstat(target);
-        return null;
+        const initial = await grokBuildBoundary(identity, target);
+        if (initial?.offset !== 0) return null;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -286,7 +288,9 @@ export function matchGrokBuildTurn(
     request.sessionId !== completion.sessionId ||
     request.turnId !== completion.turnId ||
     request.folder !== completion.folder ||
-    (start && start.fileId !== end.fileId) ||
+    (request.installation === "desktop" &&
+      start &&
+      start.fileId !== end.fileId) ||
     length < 1 ||
     length > grokBuildTurnLimit
   )

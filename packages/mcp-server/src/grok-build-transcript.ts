@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { grokBuildSourceAdapters } from "@koed-labs/shared";
 import { z } from "zod";
@@ -155,7 +155,42 @@ export async function grokBuildBoundary(
   return target && claimedPath === target ? inspectFile(target) : null;
 }
 
-/** Read only bytes bounded by the request and completion. A later append is fine. */
+// Grok CLI replaces the file on each write. Verify just the signed live
+// prefix in this generation. Never hash a pre-consent or excluded range.
+interface SignedPrefix {
+  startOffset: number;
+  endOffset: number;
+  digest: string;
+}
+async function verifyPrefix(
+  handle: FileHandle,
+  prefix: SignedPrefix,
+  end: number
+) {
+  if (
+    !Number.isSafeInteger(prefix.startOffset) ||
+    prefix.startOffset < 0 ||
+    prefix.startOffset >= end ||
+    prefix.endOffset !== end
+  )
+    return false;
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(Math.min(128 * 1024, end - prefix.startOffset));
+  for (let offset = prefix.startOffset; offset < end;) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, end - offset),
+      offset
+    );
+    if (!bytesRead) return false;
+    hash.update(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  return hash.digest("hex") === prefix.digest;
+}
+
+/** A later append is fine. A replacement must preserve the signed bytes. */
 export async function readGrokBuildTurn(
   source: GrokBuildTranscript,
   start: GrokBuildBoundary | null,
@@ -164,6 +199,7 @@ export async function readGrokBuildTurn(
     promptDigest: string;
     answerDigest?: string;
     rangeDigest?: string;
+    signedPrefix?: SignedPrefix;
   }
 ) {
   const target = grokBuildTranscriptPath(source);
@@ -176,12 +212,19 @@ export async function readGrokBuildTurn(
     !Number.isSafeInteger(end.offset) ||
     length <= 0 ||
     length > grokBuildTurnLimit ||
-    (start && start.fileId !== end.fileId) ||
+    (start &&
+      start.fileId !== end.fileId &&
+      (source.installation !== "cli" || !expected.signedPrefix)) ||
     (source.installation === "cli" && !expected.answerDigest)
   )
     return null;
   const current = await inspectFile(target);
-  if (!current || current.fileId !== end.fileId || current.offset < end.offset)
+  if (
+    !current ||
+    (current.fileId !== end.fileId &&
+      (source.installation !== "cli" || !expected.rangeDigest)) ||
+    current.offset < end.offset
+  )
     return null;
   const handle = await open(
     target,
@@ -189,7 +232,16 @@ export async function readGrokBuildTurn(
   );
   try {
     const opened = boundary(await handle.stat({ bigint: true }));
-    if (!opened || opened.fileId !== end.fileId || opened.offset < end.offset)
+    if (
+      !opened ||
+      opened.fileId !== current.fileId ||
+      opened.offset < end.offset
+    )
+      return null;
+    if (
+      expected.signedPrefix &&
+      !(await verifyPrefix(handle, expected.signedPrefix, from))
+    )
       return null;
     const bytes = Buffer.alloc(length);
     for (let offset = 0; offset < length;) {
@@ -203,7 +255,7 @@ export async function readGrokBuildTurn(
       offset += bytesRead;
     }
     const after = await inspectFile(target);
-    if (!after || after.fileId !== end.fileId || after.offset < end.offset)
+    if (!after || after.fileId !== current.fileId || after.offset < end.offset)
       return null;
     const turn = parseGrokBuildTurn(source.installation, bytes);
     if (

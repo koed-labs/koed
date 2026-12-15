@@ -170,3 +170,37 @@ describe.each(["cli", "desktop"] as const)("Grok Build %s", (installation) => {
     expect(await grokBuildBoundary(source, target)).toBeNull();
   });
 });
+
+it("accepts an atomic CLI rewrite only with proof of the prior live bytes", async () => {
+  const { source, target, end: start, bytes } = await fixture("cli");
+  await rename(target, target + ".old");
+  await writeFile(target, Buffer.concat([bytes, bytes]));
+  const end = (await grokBuildBoundary(source, target))!;
+  const signedPrefix = {
+    startOffset: 0,
+    endOffset: bytes.length,
+    digest: grokBuildDigest(bytes)
+  };
+  expect(await readGrokBuildTurn(source, start, end, expected)).toBeNull();
+  expect(
+    await readGrokBuildTurn(source, start, end, { ...expected, signedPrefix })
+  ).toMatchObject({ prompt, answer: reply });
+  for (const override of [
+    { startOffset: -1 },
+    { endOffset: bytes.length - 1 },
+    { digest: "f".repeat(64) }
+  ])
+    expect(
+      await readGrokBuildTurn(source, start, end, {
+        ...expected,
+        signedPrefix: { ...signedPrefix, ...override }
+      })
+    ).toBeNull();
+  await writeFile(
+    target,
+    Buffer.concat([Buffer.alloc(bytes.length, 32), bytes])
+  );
+  expect(
+    await readGrokBuildTurn(source, start, end, { ...expected, signedPrefix })
+  ).toBeNull();
+});

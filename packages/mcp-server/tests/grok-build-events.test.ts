@@ -215,3 +215,26 @@ it("isolates a reused native ID across devices, profiles and installations", () 
     ]).size
   ).toBe(4);
 });
+
+it("allows the CLI to replace an empty placeholder before reporting its first path", async () => {
+  const { target, observe, events, append } = await fixture("cli");
+  await writeFile(target, "");
+  const { request, complete } = events();
+  const start = await observe(request);
+  if (start?.kind !== "request") throw new Error("missing first request");
+  expect(start.start).toBeNull();
+  await rename(target, target + ".empty");
+  await append();
+  const stop = await observe(complete);
+  if (stop?.kind !== "completion") throw new Error("missing completion");
+  expect(matchGrokBuildTurn(start, stop)).not.toBeNull();
+  expect(await observe(request)).toBeNull();
+  await rename(target, target + ".old");
+  await append();
+  expect(
+    await readGrokBuildTurn(start, start.start, stop.end, {
+      ...start,
+      answerDigest: stop.answerDigest
+    })
+  ).toBeNull();
+});

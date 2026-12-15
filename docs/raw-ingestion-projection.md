@@ -173,8 +173,12 @@ product revision before removal. This stops an earlier setup from restoring
 access. The other installation keeps its original live boundary. These
 grants do not authorize Historical Import or remote Capture.
 
-The first request can lack a transcript path. On resume the request pointed
-to the previous end of the file. A later completion cannot authorize an
+The first request can lack a transcript path. The CLI sometimes creates
+an empty file first and replaces it on write. Require zero bytes when
+the path is absent. A resumed CLI turn replaced the file again.
+The request pointed to the previous end of the file. When the file identity
+changes, verify the digest of the signed bytes in the current generation
+before reading the new turn. Skip the turn if that proof is missing. A later completion cannot authorize an
 unobserved range. Desktop shares its storage with Cursor. The pathname alone
 cannot establish who wrote older records or which Folder they belong to.
 
