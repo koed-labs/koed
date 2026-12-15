@@ -34,9 +34,6 @@ const desktopMetadataAssets = (): Plugin => ({
 export default defineConfig(({ mode }) => ({
   plugins: [desktopMetadataAssets(), react(), tailwindcss()],
   define: {
-    __KOED_GROK_PREVIEW__: JSON.stringify(
-      mode !== "production" && process.env.KOED_GROK_PREVIEW === "1"
-    ),
     __KOED_DESKTOP_VERSION__: JSON.stringify(desktopVersion)
   },
   base: "./",

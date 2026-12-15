@@ -23,8 +23,7 @@ type Mutation = keyof typeof actions;
 const label = (id: Installation) => (id === "cli" ? "CLI" : "Desktop");
 
 export function GrokBuildPreview() {
-  if (typeof __KOED_GROK_PREVIEW__ === "undefined" || !__KOED_GROK_PREVIEW__)
-    return null;
+  if (!window.koedDesktop?.featureFlags?.grokBuildPreview) return null;
   return <Preview />;
 }
 

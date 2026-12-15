@@ -40,10 +40,13 @@ it("checks each installation on demand and confirms only the selected one", asyn
     })
     .mockRejectedValueOnce(new Error("unavailable"));
   vi.stubGlobal("koedDesktop", { invoke });
-  vi.stubGlobal("__KOED_GROK_PREVIEW__", false);
+
   act(() => root.render(<GrokBuildPreview />));
   expect(host.textContent).toBe("");
-  vi.stubGlobal("__KOED_GROK_PREVIEW__", true);
+  vi.stubGlobal("koedDesktop", {
+    invoke,
+    featureFlags: { grokBuildPreview: true }
+  });
   act(() => root.render(<GrokBuildPreview />));
   const click = async (button: HTMLButtonElement | null) => {
     expect(button).toBeTruthy();
