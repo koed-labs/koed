@@ -6,7 +6,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   nodeCliInvocation,
-  nodeCliProcessEnvironment
+  nodeCliProcessEnvironment,
+  piExecutableSearchDirectories,
+  piExecutableSearchPath
 } from "@koed-labs/shared";
 import type {
   CommandDiscoveryAdapter,
@@ -25,7 +27,6 @@ const allowedPiEnv = [
   "HOME",
   "USER",
   "LOGNAME",
-  "PATH",
   "TMPDIR",
   "TEMP",
   "TMP",
@@ -59,10 +60,15 @@ type PiCommandsResponse = {
   };
 };
 
-const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-  Object.fromEntries(
-    allowedPiEnv.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
-  );
+const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const searchPath = piExecutableSearchPath(env);
+  return {
+    ...Object.fromEntries(
+      allowedPiEnv.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
+    ),
+    ...(searchPath ? { PATH: searchPath } : {})
+  };
+};
 
 const WINDOWS_PI_SHIM_EXTENSIONS = new Set([".cmd", ".bat", ".ps1"]);
 
@@ -115,9 +121,7 @@ const executableOnPath = (
   platform = process.platform
 ): string | undefined => {
   const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-  const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
+  for (const directory of piExecutableSearchDirectories(env, platform)) {
     for (const name of names) {
       const candidate = path.join(directory, name);
       try {
