@@ -15,17 +15,20 @@ import {
 import {
   Badge,
   Button,
+  Dialog,
+  DialogTrigger,
   Spinner,
   Tooltip,
   TooltipPopup,
   TooltipTrigger
 } from "@koed-labs/ui";
-import { Power } from "lucide-react";
+import { Power, X } from "lucide-react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
 import {
   integrationConsentCopy,
+  integrationConsentDescription,
   type IntegrationMutationCommand
 } from "../../views/preferences/integration-consent.js";
 import { coinAge } from "../coin/coin-age.js";
@@ -41,6 +44,11 @@ import type { PixelkinCuriosity } from "../pixelkin/stage.js";
 import { useKinSpins } from "../pixelkin/use-kin-spin.js";
 import { AntigravityProfileDialog } from "../onboarding/AntigravityProfileDialog.js";
 import { antigravityProfileReady } from "../client-health.js";
+import {
+  ConnectionDetailsPopup,
+  DiagnosticDisclosure,
+  SettingsErrorNotice
+} from "../settings-controls.js";
 import type { ClientId } from "../onboarding/model.js";
 import {
   chiefOfStaffBrand,
@@ -199,10 +207,12 @@ function ClientAction({
 }) {
   const command = clientCommand(client);
   const [open, setOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const root = useRef<HTMLSpanElement>(null);
-  useDismiss(root, open || error !== null, () => {
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useDismiss(root, (open && !detailsOpen) || error !== null, () => {
     setOpen(false);
     setError(null);
   });
@@ -247,7 +257,7 @@ function ClientAction({
     }
   };
   return (
-    <span className="v1-home-client-action" ref={root}>
+    <div className="v1-home-client-action" ref={root}>
       <Hinted
         reasons={reasons}
         disabled={open || error !== null}
@@ -255,6 +265,7 @@ function ClientAction({
           <button
             type="button"
             className={`v1-home-${variant}`}
+            ref={trigger}
             data-repair={!connect || undefined}
             disabled={busy}
             aria-expanded={direct ? undefined : open}
@@ -279,8 +290,27 @@ function ClientAction({
       </Hinted>
       {open && (
         <span className="v1-home-consent" role="dialog" aria-label={copy.title}>
-          <strong>{copy.title}</strong>
-          <span>{copy.description}</span>
+          <span className={connect ? undefined : "pr-6"}>
+            <strong>{copy.title}</strong>
+            {!connect && (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="absolute top-1 right-1 size-7 border-0"
+                aria-label="Cancel repair"
+                onClick={() => {
+                  setOpen(false);
+                  trigger.current?.focus();
+                }}
+              >
+                <X />
+              </Button>
+            )}
+          </span>
+          <span>
+            {integrationConsentDescription(command, client.conflictingMcpName)}
+          </span>
           <span className="v1-home-consent-actions">
             <button
               type="button"
@@ -288,20 +318,33 @@ function ClientAction({
               autoFocus
               onClick={() => void run()}
             >
-              {copy.confirmLabel}
+              {connect ? copy.confirmLabel : "Repair"}
             </button>
-            <button type="button" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
+            {connect ? (
+              <button type="button" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+            ) : (
+              client.detail && (
+                <Dialog open={detailsOpen} onOpenChange={setDetailsOpen}>
+                  <DialogTrigger>View Details</DialogTrigger>
+                  <ConnectionDetailsPopup
+                    label={client.name}
+                    diagnostic={client.detail}
+                    action={client.detailAction}
+                  />
+                </Dialog>
+              )
+            )}
           </span>
         </span>
       )}
       {error !== null && (
-        <span className="v1-home-consent" role="alert">
-          <strong>
+        <div className="v1-home-consent">
+          <strong role="alert">
             Couldn’t {connect ? "connect" : "repair"} {client.name}
           </strong>
-          <span>{error}</span>
+          <DiagnosticDisclosure key={error} detail={error} />
           <span className="v1-home-consent-actions">
             <button
               type="button"
@@ -318,9 +361,9 @@ function ClientAction({
               Close
             </button>
           </span>
-        </span>
+        </div>
       )}
-    </span>
+    </div>
   );
 }
 
@@ -397,6 +440,21 @@ function Keycaps({
             statusStore={statusStore}
             onProfile={onProfile}
           />
+          {client.detail && !client.repairable && (
+            <Dialog>
+              <DialogTrigger
+                render={<Button size="sm" variant="ghost" />}
+                aria-label={`View details for ${client.name}`}
+              >
+                View details
+              </DialogTrigger>
+              <ConnectionDetailsPopup
+                label={client.name}
+                diagnostic={client.detail}
+                action={client.detailAction}
+              />
+            </Dialog>
+          )}
         </li>
       ))}
     </ul>
@@ -436,7 +494,14 @@ function ProblemAction({
     <div className="v1-home-action">
       {confirming ? (
         <>
-          <span>This changes software on this Mac. Continue?</span>
+          <span>
+            {action.command === "repair_claude" && problem.conflictingMcpName
+              ? integrationConsentDescription(
+                  action.command,
+                  problem.conflictingMcpName
+                )
+              : "This changes software on this Mac. Continue?"}
+          </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
             Continue
           </Button>
@@ -462,7 +527,12 @@ function ProblemAction({
           {busy ? "Working…" : action.label}
         </Button>
       )}
-      {error && <span role="alert">{error}</span>}
+      {error && (
+        <SettingsErrorNotice
+          message="Could not complete the action."
+          detail={error}
+        />
+      )}
     </div>
   );
 }
@@ -487,7 +557,13 @@ function ProblemList({
           <span className="v1-home-dot" aria-hidden="true" />
           <div>
             <strong>{problem.title}</strong>
-            <span title={problem.detail}>{problem.message}</span>
+            <span>{problem.message}</span>
+            {problem.detail && (
+              <DiagnosticDisclosure
+                key={problem.detail}
+                detail={problem.detail}
+              />
+            )}
           </div>
           <ProblemAction
             problem={problem}

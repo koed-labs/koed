@@ -121,6 +121,44 @@ const requestWithRegistration = async (
 const request = async (koedHome, ...args) =>
   requestWithRegistration(readRuntimeRegistration(koedHome), ...args);
 
+export const readRuntimeCapabilities = (koedHome, signal) =>
+  request(koedHome, "/v1/capabilities", "GET", undefined, signal, true);
+
+const requireTeamTool = async (koedHome, name, input, signal) => {
+  const workspaceDiscovery = name === "memory_workspaces";
+  const explicitTeamBackend =
+    name === "memory_answer" && input.team_backend_id !== undefined;
+  if (
+    !workspaceDiscovery &&
+    (name !== "memory_answer" ||
+      (!explicitTeamBackend && input.team_workspace_id === undefined))
+  )
+    return;
+  const capabilities = await readRuntimeCapabilities(koedHome, signal);
+  const toolSupported =
+    Array.isArray(capabilities.supportedTools) &&
+    capabilities.supportedTools.includes(name);
+  if (
+    capabilities.memoryAnswerTeamBackendAvailable === false &&
+    (name === "memory_answer" || !toolSupported)
+  ) {
+    throw Object.assign(new Error("Koed Team recall is unavailable"), {
+      code: "runtime_team_unavailable"
+    });
+  }
+  if (
+    (workspaceDiscovery && !toolSupported) ||
+    (explicitTeamBackend &&
+      (!toolSupported ||
+        capabilities.memoryAnswerTeamBackendAvailable !== true))
+  ) {
+    throw Object.assign(
+      new Error("Koed runtime Team recall feature unavailable"),
+      { code: "runtime_feature_unavailable" }
+    );
+  }
+};
+
 /** Generic startup can reopen history, even when no messages exist. */
 export const piSessionStartIsNewConversation = (reason) =>
   reason === "new" || reason === "fork";
@@ -161,8 +199,9 @@ export const createRuntimeTaskPort = (koedHome) => {
   const scope = resolve(koedHome);
   return {
     scope,
-    start: async (input, caller, invocationKey, signal) =>
-      (
+    start: async (input, caller, invocationKey, signal) => {
+      await requireTeamTool(scope, "memory_answer", input, signal);
+      return (
         await request(
           scope,
           "/v1/tasks/memory-answer",
@@ -171,7 +210,8 @@ export const createRuntimeTaskPort = (koedHome) => {
           signal,
           true
         )
-      ).task,
+      ).task;
+    },
     get: async (taskId, signal) =>
       (
         await request(
@@ -221,32 +261,7 @@ export const callLocalRuntimeTool = async ({
 }) => {
   // The runtime may outlive a Pi extension upgrade. Never forward fields that
   // an older runtime could silently discard, and recheck after runtime restarts.
-  if (
-    name === "memory_workspaces" ||
-    (name === "memory_answer" && input.team_backend_id !== undefined)
-  ) {
-    const capabilities = await request(
-      koedHome,
-      "/v1/capabilities",
-      "GET",
-      undefined,
-      signal,
-      true
-    );
-    if (
-      !Array.isArray(capabilities.supportedTools) ||
-      !capabilities.supportedTools.includes(name) ||
-      (name === "memory_answer" &&
-        capabilities.memoryAnswerTeamBackendAvailable !== true)
-    ) {
-      throw Object.assign(
-        new Error("Koed runtime Team recall feature unavailable"),
-        {
-          code: "runtime_feature_unavailable"
-        }
-      );
-    }
-  }
+  await requireTeamTool(koedHome, name, input, signal);
   return request(
     koedHome,
     `/v1/tools/${encodeURIComponent(name)}`,

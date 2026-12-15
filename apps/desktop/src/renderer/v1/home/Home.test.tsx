@@ -12,6 +12,7 @@ import { KinSpin } from "../onboarding/kin-spin.js";
 import * as stage from "../pixelkin/stage.js";
 import { fitRestingSpots, Home, HOME_RERANK_MS } from "./Home.js";
 import {
+  homeClients,
   selectHomeView,
   type HomeProjectEntry,
   type HomeView
@@ -2025,8 +2026,14 @@ describe("Home", () => {
       await render({ entries: [], clients: [antigravity], statusStore });
       await click("Connect Antigravity");
       expect(document.querySelector('[role="dialog"]')).toBeNull();
-      if (scenario === "failed setup")
-        expect(container.textContent).toContain("Setup failed");
+      if (scenario === "failed setup") {
+        expect(container.textContent).toContain("Couldn’t connect Antigravity");
+        expect(container.textContent).not.toContain("Setup failed");
+        await click("View details");
+        expect(container.querySelector("pre > code")?.textContent).toBe(
+          "Setup failed"
+        );
+      }
     }
   );
 
@@ -2120,7 +2127,8 @@ describe("Home", () => {
           name: "Codex",
           state: "attention",
           repairable: true,
-          label:
+          label: "Integration issue",
+          detail:
             "Codex Koed integration points at a different Local AI Runtime.",
           version: null
         }
@@ -2161,22 +2169,101 @@ describe("Home", () => {
       repair.getAttribute("aria-describedby")!
     )!;
     expect(described.hidden).toBe(true);
-    expect(described.textContent).toBe(
-      "Codex Koed integration points at a different Local AI Runtime."
-    );
+    expect(described.textContent).toBe("Integration issue");
+    expect(container.textContent).not.toContain("a different Local AI Runtime");
     expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
     await act(async () => repair.click());
     expect(run).not.toHaveBeenCalled();
     const confirm = container.querySelector<HTMLButtonElement>(
       '.v1-home-consent[role="dialog"] .v1-home-primary'
     )!;
+    expect(confirm.textContent).toBe("Repair");
     await act(async () => confirm.click());
     expect(run.mock.calls).toEqual([
       ["repair_codex", { operatorConsented: true }]
     ]);
   });
 
-  it("keeps an unrepairable client's reason out of its pill", async () => {
+  it.each(["keycap", "recovery"])(
+    "names the Claude Code MCP Server entry before Home Repair from the %s",
+    async (surface) => {
+      const diagnostic =
+        "Claude Code already has a user-scoped MCP server named custom-koed.";
+      const status = homeStatus({
+        claudeCode: {
+          state: "needs_attention",
+          detected: true,
+          configured: false,
+          message: diagnostic,
+          details: { mcpEntryConflict: true, mcpName: "custom-koed" }
+        },
+        ...(surface === "recovery"
+          ? {
+              api: {
+                ...homeStatus().api,
+                state: "needs_attention" as const,
+                message: "API unavailable."
+              }
+            }
+          : {})
+      });
+      const projects = [entry("koed", "2026-11-03T11:00:00Z")];
+      const statusStore = new DesktopStatusStore();
+      const run = vi.spyOn(statusStore, "run").mockResolvedValue({ ok: true });
+      vi.spyOn(statusStore, "refresh").mockResolvedValue(null);
+      await render({
+        entries: projects,
+        clients: homeClients(status),
+        statusStore,
+        view: selectHomeView(status, projects)
+      });
+      const repair = [...container.querySelectorAll("button")].find(
+        (button) =>
+          (button.getAttribute("aria-label") ?? button.textContent) ===
+          "Repair Claude Code"
+      )!;
+      expect(container.textContent).not.toContain(diagnostic);
+      await act(async () => repair.click());
+      expect(run).not.toHaveBeenCalled();
+      expect(container.textContent).toContain(
+        "replace the MCP Server entry named “custom-koed”"
+      );
+      const popup = () =>
+        container.querySelector<HTMLElement>(".v1-home-consent");
+      if (surface === "keycap") {
+        expect(
+          container.querySelector('[aria-label="View details for Claude Code"]')
+        ).toBeNull();
+        expect(popup()?.textContent).not.toContain(diagnostic);
+        await click("View Details", popup()!);
+        const details = document.querySelector<HTMLElement>(
+          '[data-slot="dialog-popup"]'
+        )!;
+        expect(details.querySelector("pre > code")?.textContent).toBe(
+          diagnostic
+        );
+        await click("Close", details);
+        await click("Cancel repair", popup()!);
+        expect(popup()).toBeNull();
+        expect(document.activeElement).toBe(repair);
+        expect(run).not.toHaveBeenCalled();
+        await act(async () => repair.click());
+      }
+      const confirm = [
+        ...(popup() ?? container).querySelectorAll<HTMLButtonElement>("button")
+      ].find(
+        (button) =>
+          button.textContent ===
+          (surface === "recovery" ? "Continue" : "Repair")
+      )!;
+      await act(async () => confirm.click());
+      expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+        operatorConsented: true
+      });
+    }
+  );
+
+  it("only shows an unrepairable client's diagnostic after View details", async () => {
     await render({
       entries: [entry("koed", "2026-11-03T11:00:00Z")],
       clients: [
@@ -2186,7 +2273,8 @@ describe("Home", () => {
           state: "attention",
           repairable: false,
           modelProblem: true,
-          label: "The transcript watcher stopped.",
+          label: "Capture unavailable",
+          detail: "The transcript watcher stopped.",
           version: null
         }
       ],
@@ -2201,8 +2289,21 @@ describe("Home", () => {
     expect(
       document.getElementById(pill.getAttribute("aria-describedby")!)
         ?.textContent
-    ).toBe("The transcript watcher stopped. Memory Model unavailable");
+    ).toBe("Capture unavailable Memory Model unavailable");
     expect(container.querySelector(".v1-home-keycaps small")).toBeNull();
+    expect(container.textContent).not.toContain(
+      "The transcript watcher stopped."
+    );
+    expect(
+      container.querySelector(".v1-home-keycap")?.getAttribute("title")
+    ).toContain("Capture unavailable");
+    const details = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View details for Claude Code"]'
+    )!;
+    await act(async () => details.click());
+    expect(
+      document.querySelector('[role="dialog"] pre code')?.textContent
+    ).toBe("The transcript watcher stopped.");
   });
 
   it("closes the warnings list on an outside click or Escape", async () => {
@@ -2214,7 +2315,8 @@ describe("Home", () => {
           {
             id: "capture-hook",
             title: "Capture Hook",
-            message: "Hook is quiet.",
+            message: "Capture Hook issue",
+            detail: "Hook is quiet.",
             action: null
           }
         ]
@@ -2225,6 +2327,15 @@ describe("Home", () => {
     expect(chip.textContent).toBe("Check Capture Hook");
     await act(async () => chip.click());
     expect(list()).not.toBeNull();
+    expect(list()?.textContent).toContain("Capture Hook issue");
+    expect(list()?.textContent).not.toContain("Hook is quiet.");
+    const details = [...list()!.querySelectorAll("button")].find(
+      (button) => button.textContent === "View details"
+    )!;
+    await act(async () => details.click());
+    expect(list()?.querySelector("pre code")?.textContent).toBe(
+      "Hook is quiet."
+    );
     // Inside the list stays open.
     await act(async () => {
       list()!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));

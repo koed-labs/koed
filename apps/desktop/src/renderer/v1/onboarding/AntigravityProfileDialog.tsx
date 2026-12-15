@@ -11,6 +11,10 @@ import {
 } from "@koed-labs/ui";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { antigravityProfileReady } from "../client-health.js";
+import {
+  SettingsErrorNotice,
+  type SettingsError
+} from "../settings-controls.js";
 
 const errorText = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
@@ -25,7 +29,7 @@ export function AntigravityProfileDialog({
 }: {
   open: boolean;
   statusStore: DesktopStatusStore;
-  error?: string;
+  error?: SettingsError | null;
   finishSelection?: () => Promise<boolean | null>;
   onClose: () => void;
   onComplete?: () => void;
@@ -33,7 +37,7 @@ export function AntigravityProfileDialog({
   const [command, setCommand] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<SettingsError>();
   const close = () => {
     if (busy) return;
     setFailure(undefined);
@@ -41,6 +45,9 @@ export function AntigravityProfileDialog({
     onClose();
   };
   const submit = async () => {
+    const message = command
+      ? "Could not check Antigravity sign-in."
+      : "Could not set up the private Antigravity profile.";
     setBusy(true);
     setFailure(undefined);
     try {
@@ -48,32 +55,34 @@ export function AntigravityProfileDialog({
         const result = await statusStore.run<{
           ok: boolean;
           loginCommand?: string;
+          message?: string;
+          error?: string;
         }>("enable_antigravity_memory_profile", { operatorConsented: true });
-        if (!result.ok || !result.loginCommand)
-          throw new Error(
-            "Koed could not set up the private Antigravity profile."
-          );
+        if (!result.ok || !result.loginCommand) {
+          setFailure({ message, detail: result.error ?? result.message });
+          return;
+        }
         setCommand(result.loginCommand);
         return;
       }
       const { result, status } = await statusStore.runWithStatus<{
         capabilityRefresh?: { refreshed?: boolean; refreshError?: string };
       }>("check_antigravity");
-      if (result?.capabilityRefresh?.refreshed === false)
-        throw new Error(
-          result.capabilityRefresh.refreshError ??
-            "Koed could not check your sign-in. Try again."
-        );
+      if (result?.capabilityRefresh?.refreshed === false) {
+        setFailure({ message, detail: result.capabilityRefresh.refreshError });
+        return;
+      }
       const ready = finishSelection
         ? await finishSelection()
         : antigravityProfileReady(status) || null;
       if (ready === null)
-        setFailure(
-          "Sign in from your terminal. Then select Check Antigravity again."
-        );
+        setFailure({
+          message:
+            "Sign in from your terminal. Then select Check Antigravity again."
+        });
       else if (ready) onComplete();
     } catch (cause) {
-      setFailure(errorText(cause));
+      setFailure({ message, detail: errorText(cause) });
     } finally {
       setBusy(false);
     }
@@ -82,18 +91,26 @@ export function AntigravityProfileDialog({
     if (!command) return;
     try {
       const clipboard = window.koedDesktop?.clipboard;
-      if (!clipboard) throw new Error("Select the command to copy it.");
+      if (!clipboard) {
+        setFailure({ message: "Select the command to copy it." });
+        return;
+      }
       await clipboard.writeText(command);
       setCopied(true);
       setFailure(undefined);
     } catch (cause) {
-      setFailure(errorText(cause));
+      setFailure({
+        message:
+          "Could not copy the sign-in command. Select the command to copy it.",
+        detail: errorText(cause)
+      });
     }
   };
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (open && command) title.current?.focus();
   }, [open, command]);
+  const issue = failure ?? error;
 
   return (
     <Dialog
@@ -147,10 +164,10 @@ export function AntigravityProfileDialog({
             </span>
           </div>
         )}
-        {(failure || error) && (
-          <p className="mt-3 text-sm text-destructive" role="alert">
-            {failure || error}
-          </p>
+        {issue && (
+          <div className="mt-3 text-sm text-destructive">
+            <SettingsErrorNotice {...issue} />
+          </div>
         )}
         <DialogFooter className="flex-wrap items-center gap-5">
           <Button

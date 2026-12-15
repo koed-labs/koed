@@ -4,6 +4,7 @@ import {
   memoryModelFlowKeys
 } from "@koed-labs/shared/ai-client-flow-defaults";
 import type { DesktopApi } from "../../types.js";
+import type { SettingsError } from "./settings-controls.js";
 import type {
   LocalAiClientReadModel,
   MemoryModelInput
@@ -167,7 +168,7 @@ export function useMemoryModel(
   const [read, setRead] = useState<LocalAiClientReadModel | null>(null);
   const [draft, setDraft] = useState<Selection | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<SettingsError | null>(null);
   const [saving, setSaving] = useState(false);
   const writing = useRef(false);
   const [refreshing, setRefreshing] = useState(!!api);
@@ -183,7 +184,7 @@ export function useMemoryModel(
       setRead(null);
       setDraft(null);
     }
-    setSaveError("");
+    setSaveError(null);
     setLoadError("");
     setRefreshing(!!api);
     if (api)
@@ -329,7 +330,7 @@ export function useMemoryModel(
   const execution = read && executionLimits(read);
   const edit = (next: Selection) => {
     setDraft(next);
-    setSaveError("");
+    setSaveError(null);
   };
   const fields = [
     {
@@ -427,7 +428,7 @@ export function useMemoryModel(
     if (!canSubmit || !choice || !execution?.limits) return false;
     if (needsPrivateProfile) {
       setDraft(choice);
-      setSaveError("");
+      setSaveError(null);
       onPrivateProfileRequired();
       return false;
     }
@@ -445,9 +446,9 @@ export function useMemoryModel(
         model.reasoningEfforts.includes(choice.reasoning_effort)
     );
     if (!modelAvailable) {
-      setSaveError(
-        "Choose a model from the list for this Antigravity account."
-      );
+      setSaveError({
+        message: "Choose a model from the list for this Antigravity account."
+      });
       return false;
     }
     const { limits } = executionLimits(readModel);
@@ -460,7 +461,7 @@ export function useMemoryModel(
     if (!api?.setMemoryModel || writing.current) return false;
     writing.current = true;
     setSaving(true);
-    setSaveError("");
+    setSaveError(null);
     try {
       const response = await api.setMemoryModel({
         provider: selection.provider,
@@ -473,13 +474,24 @@ export function useMemoryModel(
       setDraft(null);
       return true;
     } catch (cause) {
-      setSaveError(errorText(cause));
+      setSaveError({
+        message: "Could not save the Memory Model.",
+        detail: errorText(cause)
+      });
       return false;
     } finally {
       writing.current = false;
       setSaving(false);
     }
   }
+  const settingsError =
+    saveError ??
+    (execution?.error
+      ? {
+          message: "Memory Model settings need attention.",
+          detail: execution.error
+        }
+      : null);
   return {
     fields,
     hasClients: !!instances.length,
@@ -498,12 +510,12 @@ export function useMemoryModel(
     dirty: !!draft && !matches(draft, common),
     reset: () => {
       setDraft(null);
-      setSaveError("");
+      setSaveError(null);
     },
     confirmedRead: refreshing || loadError ? null : read,
     loadError,
-    settingsError: saveError || execution?.error,
-    error: saveError || execution?.error || loadError,
+    settingsError,
+    error: settingsError?.detail || settingsError?.message || loadError,
     retry: () =>
       setReload((previous) => ({
         revision: previous.revision + 1,

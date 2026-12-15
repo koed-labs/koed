@@ -162,6 +162,42 @@ describe("standalone Pi runtime port", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it.each(["blocking", "non_blocking"])(
+    "rejects %s Team recall when the runtime disables Team",
+    async (mode) => {
+      const h = home();
+      registration(h);
+      const fetchMock = vi.fn(async (url: URL) => {
+        expect(url.pathname).toBe("/v1/capabilities");
+        return Response.json({
+          supportedTools: ["memory_answer"],
+          memoryAnswerTeamBackendAvailable: false
+        });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const input = { query: "Team decision?", team_workspace_id: "workspace" };
+      const context = { cwd: "/repo" };
+      const call =
+        mode === "blocking"
+          ? callLocalRuntimeTool({
+              koedHome: h,
+              name: "memory_answer",
+              input,
+              context,
+              invocationKey: "pi:team"
+            })
+          : createRuntimeTaskPort(h).start(
+              input,
+              piRuntimeCallerContext(context),
+              "pi:team"
+            );
+      await expect(call).rejects.toMatchObject({
+        code: "runtime_team_unavailable"
+      });
+      expect(fetchMock).toHaveBeenCalledOnce();
+    }
+  );
+
   it.each([
     [429, 1000, 1000],
     [429, 300000, 300000],
