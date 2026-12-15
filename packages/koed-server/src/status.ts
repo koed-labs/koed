@@ -328,9 +328,9 @@ export const inspectPi = (
   if (version.error || version.status !== 0) {
     return {
       ...notConfigured(
-        "Pi is not installed or could not be started.",
-        `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`,
-        { inspectionState: "unknown" }
+        "Pi version check failed.",
+        "Check that the Pi launcher and its dependencies, such as Node.js, are available to Koed, then check again.",
+        { executable, inspectionState: "unknown" }
       ),
       configured: false,
       detected: detectedFromConfig

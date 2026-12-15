@@ -180,7 +180,7 @@ GitHub does not run workflows for such pull requests automatically: the
 `CI required` would not report until someone approves it. After the action
 creates or updates the version pull request (its `pullRequestNumber` output is
 set; it is not set when every pending changeset is empty),
-`.github/workflows/release.yml` therefore dispatches `ci.yml` on
+`.github/workflows/version.yml` therefore dispatches `ci.yml` on
 `changeset-release/main` with `validation_level=full`. Checks from the
 dispatched run attach to the branch head commit, so the same `CI required`
 status gates the pull request. The dispatch needs the `actions: write`

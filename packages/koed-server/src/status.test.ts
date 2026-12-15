@@ -2660,6 +2660,26 @@ describe("Pi integration status", () => {
     }
   });
 
+  it.each([false, true])(
+    "uses profile evidence after a failed Pi version check (profile present: %s)",
+    (hasProfile) => {
+      const environment = { KOED_HOME: tempDir() };
+      const status = inspectPi(
+        environment,
+        resolveKoedServerPaths(environment),
+        {
+          existsSync: () => hasProfile,
+          resolvePiExecutable: () => "/opt/pi",
+          spawnSync: () => spawnResult("", 127)
+        } as never
+      );
+      expect(status.detected).toBe(hasProfile);
+      expect(status.message).toContain("Pi version check failed");
+      expect(status.action).toContain("dependencies");
+      expect(status.details).toMatchObject({ inspectionState: "unknown" });
+    }
+  );
+
   it("explains a Pi profile inspection timeout without recommending repair", async () => {
     const root = tempDir();
     const environment = { KOED_HOME: root };
