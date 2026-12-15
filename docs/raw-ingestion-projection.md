@@ -158,9 +158,9 @@ Desktop loaded a temporary User registration without a restart and kept it
 after a window reload. A random value added to a test tool at `preToolUse`
 reached both `beforeMCPExecution` and the local MCP server after approval.
 The `command` field contained the server name, so it cannot verify which
-executable ran. A future binding must verify the registration independently
-and consume the value once. The test tool accepted an extra argument. Other
-servers with the same tool name may reject one.
+executable ran. A second test required a placeholder in the intended tool's
+schema. Two concurrent calls reached different servers. Only the one with
+the placeholder changed. See [Personal Project Recall](personal-project-recall.md#grok-build-binding-experiment).
 
 The [experimental reader](../packages/mcp-server/src/grok-build-transcript.ts)
 keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
