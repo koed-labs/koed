@@ -1137,7 +1137,8 @@ describe("Home", () => {
         const onDropConversation = vi.fn(async () => true);
         const rows = Array.from({ length: 84 }, (_, i) => ({
           ...item(String(i).padStart(3, "0")),
-          latestAt: i < 24 ? "2026-11-03" : "2026-09-01"
+          // The older end of the recent scatter shares depth with rolls.
+          latestAt: i < 24 ? "2026-10-05" : "2026-09-01"
         }));
         await render({ ...looseProps(rows), onDropConversation });
         const rollButtons = () =>
@@ -1265,6 +1266,39 @@ describe("Home", () => {
       ).toBe("45");
     });
 
+    it("scatters recent coins by age and moves reactivated ones forward in place", async () => {
+      const resize = measureStage(900);
+      const daysAgo = (days: number) =>
+        new Date(Date.now() - days * 86_400_000).toISOString();
+      const rows = Array.from({ length: 24 }, (_, i) => ({
+        ...item(String(i)),
+        latestAt: daysAgo(i < 12 ? 2 : 28)
+      }));
+      await render(looseProps(rows));
+      const checkDepth = () => {
+        const lanes = rows.map(({ key }) => spotOf(key).lane);
+        const newest = lanes.slice(0, 12);
+        const oldest = lanes.slice(12);
+        expect(new Set(newest).size).toBeGreaterThan(1);
+        expect(new Set(oldest).size).toBeGreaterThan(1);
+        expect(Math.max(...newest)).toBeLessThan(Math.min(...oldest));
+      };
+      checkDepth();
+      await resize(650);
+      checkDepth();
+      const prior = spotOf("12");
+      const stationary = spotOf("2");
+      await render(
+        looseProps(
+          rows.map((row) =>
+            row.key === "12" ? { ...row, latestAt: daysAgo(0) } : row
+          )
+        )
+      );
+      expect(spotOf("12").lane).toBeLessThan(prior.lane);
+      expect(spotOf("2")).toEqual(stationary);
+    });
+
     it("moves a loose coin back at 30 days and forward on new activity without a rank change", async () => {
       measureStage(900);
       const old = { ...item("old"), latestAt: "2026-10-04T12:00:15Z" };
@@ -1282,7 +1316,7 @@ describe("Home", () => {
       await render(looseProps([{ ...old, latestAt: "2026-11-02" }, newer]));
       expect(coinFor("old").hasAttribute("data-back")).toBe(false);
       expect(recent()).toContain("2 recent conversations loose");
-      expect(bottom(coinFor("old"))).toBe(original);
+      expect(bottom(coinFor("old"))).toBeLessThan(original);
     });
 
     it("measures inspector space when coins arrive after the Project preview", async () => {

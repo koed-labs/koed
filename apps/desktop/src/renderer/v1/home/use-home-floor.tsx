@@ -11,7 +11,7 @@ import {
 import { Button } from "@koed-labs/ui";
 import { Layers } from "lucide-react";
 import { coinAge } from "../coin/coin-age.js";
-import { rollKey } from "./home-floor-layout.js";
+import { frontOffset, rollKey } from "./home-floor-layout.js";
 import { packCoins } from "../coin/coin-groups.js";
 import { RollDetails } from "../coin/RollDetails.js";
 import { ConversationRow } from "../conversation/ConversationRow.js";
@@ -107,7 +107,8 @@ export function useHomeFloor(home: HomeProps, now: number) {
     const date = new Date(now);
     const coins = source.map((row) => ({
       ...row,
-      age: coinAge(row.latestAt, date)
+      age: coinAge(row.latestAt, date),
+      frontOffset: frontOffset(row.latestAt, now)
     }));
     return packCoins(coins, (row) => row.key, chest);
   }, [source, chest, now]);

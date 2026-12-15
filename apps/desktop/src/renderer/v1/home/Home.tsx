@@ -1372,10 +1372,17 @@ function FloorCoins({
   // Coins already lying keep their spots; the rest are spread in a fixed
   // order, so a new arrival never shifts them. With reduced motion arrivals
   // aren't thrown, so they are placed the same way.
-  const keys = new Set(conversations.map(({ key }) => key));
+  const offsets = new Map(
+    conversations.map(({ key, frontOffset }) => [key, frontOffset])
+  );
   const front = new Map<string, CoinSpot>();
   for (const [key, spot] of resting)
-    if (keys.has(key) && !coins.rear.has(key) && !spot.back)
+    if (
+      offsets.has(key) &&
+      !coins.rear.has(key) &&
+      !spot.back &&
+      offsets.get(key) === spot.frontOffset
+    )
       front.set(key, spot);
   const { spots, placed, corrected } = fitRestingSpots(
     front,
@@ -1386,7 +1393,7 @@ function FloorCoins({
   const hiddenRoll = coins.released && rollKey(coins.released.id);
   useLayoutEffect(() => {
     for (const key of resting.keys())
-      if (!keys.has(key) && !rear.has(key) && key !== hiddenRoll)
+      if (!offsets.has(key) && !rear.has(key) && key !== hiddenRoll)
         resting.delete(key);
     for (const [key, spot] of rear) resting.set(key, spot);
     for (const { key, prior, spot } of corrected) {
@@ -1395,7 +1402,7 @@ function FloorCoins({
     }
   });
   if (!conversations.length) return null;
-  for (const { key } of [...conversations].sort((a, b) =>
+  for (const { key, frontOffset } of [...conversations].sort((a, b) =>
     a.key.localeCompare(b.key)
   ))
     if (
@@ -1403,7 +1410,13 @@ function FloorCoins({
       !spots.has(key) &&
       (reduced || !coins.thrown.has(key))
     ) {
-      const spot = restingSpot(key, half, placed);
+      const spot = restingSpot(
+        key,
+        half,
+        placed,
+        frontOffset,
+        resting.get(key)
+      );
       spots.set(key, spot);
       placed.push(spot);
     }
@@ -1437,7 +1450,7 @@ function FloorCoins({
           home={
             rear.get(conversation.key) ??
             spots.get(conversation.key) ??
-            restingSpot(conversation.key, half, [])
+            restingSpot(conversation.key, half, [], conversation.frontOffset)
           }
           resting={resting}
           onSettle={onSettle}
@@ -1584,7 +1597,11 @@ function FloorCoin({
   useLayoutEffect(() => {
     // Full inventory can reset the map while preview coins remain mounted.
     const previous = resting.get(spotKey);
-    if (!thrown && !flight && (!previous || (previous.back && !home.back)))
+    if (
+      !thrown &&
+      !flight &&
+      (!previous || previous.frontOffset !== home.frontOffset)
+    )
       resting.set(spotKey, home);
   });
   useEffect(() => {
@@ -1791,10 +1808,7 @@ function FloorCoin({
           "--coin-y": `${floor + motion.y}px`,
           "--coin-angle": `${motion.angle}deg`,
           "--coin-depth": Math.min(lane / COIN_LANE_DEPTH, 1),
-          // Keep the roll tooltip inside the stage even after a wall bounce.
-          ...(packed && {
-            "--roll-tip-x": `${Math.sign(-motion.x) * Math.max(0, Math.abs(motion.x) - half + 70)}px`
-          }),
+          "--coin-offset": `${motion.x}px`,
           // Coins nearer the front lie over those behind.
           zIndex:
             motion.mode === "rest" ? Math.max(1, 100 - Math.round(lane)) : 150

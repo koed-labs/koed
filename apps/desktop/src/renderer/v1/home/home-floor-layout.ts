@@ -1,3 +1,4 @@
+import { AGED_AFTER_DAYS } from "../coin/coin-age.js";
 import { ROLL_SIZE, type CoinGroup } from "../coin/coin-groups.js";
 
 // Loose coins rest in a shallow band above the caption: a lane is how far up
@@ -5,12 +6,24 @@ import { ROLL_SIZE, type CoinGroup } from "../coin/coin-groups.js";
 // label above it and the heading below it.
 export const COIN_LANE_DEPTH = 26;
 export const COIN_BAND = 56;
+// Slide a loose 12px scatter through the front band as activity gets older.
+// Pixel steps keep resting coins still between meaningful changes in age.
+const FRONT_SCATTER = 12;
+export function frontOffset(latestAt: string, now: number) {
+  const elapsed = now - Date.parse(latestAt);
+  const age = Number.isFinite(elapsed)
+    ? Math.min(1, Math.max(0, elapsed / (AGED_AFTER_DAYS * 86_400_000)))
+    : 0.5;
+  return Math.round(age * (COIN_LANE_DEPTH - FRONT_SCATTER));
+}
+
 const COIN_SPACING_X = 14;
 const COIN_SPACING_LANE = 7;
 type GroupKind = CoinGroup<unknown>["kind"];
 export type CoinSpot = {
   x: number;
   lane: number;
+  frontOffset?: number | undefined;
   // The planes overlap, so depth alone cannot identify a coin's plane.
   back?: true;
   group?: GroupKind | undefined;
@@ -65,22 +78,47 @@ export function nearestLanding(
 export const restingSpot = (
   key: string,
   half: number,
-  placed: readonly CoinSpot[]
+  placed: readonly CoinSpot[],
+  offset?: number,
+  previous?: CoinSpot
 ) => {
+  // Ageing or renewed activity moves a coin in depth. Keep the horizontal
+  // landing from its last throw whenever the new lane is clear.
+  if (offset !== undefined && previous?.frontOffset !== undefined) {
+    const scatter = Math.max(
+      0,
+      Math.min(FRONT_SCATTER, previous.lane - previous.frontOffset)
+    );
+    const x = Math.max(-half, Math.min(half, previous.x));
+    const moved = nearestLanding(
+      { x, lane: offset + scatter, frontOffset: offset },
+      half,
+      placed
+    );
+    if (!clashes(moved, placed)) return moved;
+  }
   let spot: CoinSpot = { x: 0, lane: 0 };
   const shared = placed.some((other) => other.back);
-  const attempts = shared ? 32 : 10;
+  const attempts = shared || offset !== undefined ? 32 : 10;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     spot = {
       x: (hashUnit(key, attempt * 2) - 0.5) * 2 * half,
-      lane: hashUnit(key, attempt * 2 + 1) * COIN_LANE_DEPTH
+      frontOffset: offset,
+      lane:
+        (offset ?? 0) +
+        hashUnit(key, attempt * 2 + 1) *
+          (offset === undefined ? COIN_LANE_DEPTH : FRONT_SCATTER)
     };
+    if (!clashes(spot, placed)) return spot;
+  }
+  if (offset !== undefined) {
+    spot = nearestLanding(spot, half, placed);
     if (!clashes(spot, placed)) return spot;
   }
   // Rolls can occupy much of a narrow stage. Try the clear front edge
   // before accepting a crowded spot in the overlap.
   if (shared) {
-    const edge = nearestLanding({ x: spot.x, lane: 0 }, half, placed);
+    const edge = nearestLanding({ ...spot, lane: 0 }, half, placed);
     if (!clashes(edge, placed)) return edge;
   }
   return spot;
@@ -152,7 +190,7 @@ export const fitRestingSpots = (
     for (const [key, prior] of displaced) {
       let spot = { ...prior, x: Math.sign(prior.x) * half };
       if (clashes(spot, placed)) {
-        spot = restingSpot(key, half, placed);
+        spot = restingSpot(key, half, placed, prior.frontOffset);
         if (clashes(spot, placed)) {
           byX ??= [...placed].sort((a, b) => a.x - b.x);
           const openSpot = openRestingSpot(
@@ -162,7 +200,7 @@ export const fitRestingSpots = (
             firstUnchecked,
             onScanLane
           );
-          if (openSpot) spot = openSpot;
+          if (openSpot) spot = { ...spot, ...openSpot };
           // Adding coins cannot reopen checked lanes, but can introduce new ones.
           else firstUnchecked = placed.length;
         }

@@ -719,6 +719,7 @@ button.v1-home-pill[data-repair]:hover {
 /* Conversations in no Project lie on the floor as coins, flattened as if
    seen lying down; hover or focus names one. */
 .v1-home-floor {
+  container-type: inline-size;
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -790,7 +791,7 @@ button.v1-home-pill[data-repair]:hover {
   display: none;
   align-items: center;
   gap: 6px;
-  max-width: 260px;
+  max-width: min(260px, 100cqw - 20px);
   padding: 6px 10px;
   border: 1px solid var(--v1-border);
   border-radius: 10px;
@@ -802,7 +803,7 @@ button.v1-home-pill[data-repair]:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transform: translateX(-50%);
+  pointer-events: none;
 }
 .v1-home-floor-coin[data-motion="rest"]:is(:hover, :focus-visible)
   .v1-home-floor-tip {
@@ -1116,7 +1117,18 @@ button.v1-home-pill[data-repair]:hover {
   height: 22px;
 }
 .v1-home-roll .v1-coin-tip {
-  left: calc(50% + var(--roll-tip-x, 0px));
+  max-width: min(300px, 100cqw - 20px);
+}
+/* Percentages in translateX refer to the label itself. Center it over its
+   coin until either edge reaches the floor's 10px inset. */
+.v1-home-floor :is(.v1-home-floor-tip, .v1-coin-tip) {
+  transform: translateX(
+    clamp(
+      calc(10px - 50cqw - var(--coin-offset)),
+      -50%,
+      calc(50cqw - 10px - var(--coin-offset) - 100%)
+    )
+  );
 }
 .v1-home-roll:not([data-motion="rest"]) {
   cursor: grabbing;
