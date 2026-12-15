@@ -122,6 +122,7 @@ export function useProjectManagement({
   }>({ scope: operationScope, drops: [] });
   const alive = useRef(true);
   const locked = useRef(false);
+  const lastLooseDrop = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -280,10 +281,13 @@ export function useProjectManagement({
   const refresh = async (
     check: () => void,
     sessionId?: string,
-    preferredProjectId?: string
+    preferredProjectId?: string,
+    membershipOnly = false
   ) => {
     check();
-    const snapshot = await store!.loadProjects({ silent: true });
+    const snapshot = await (membershipOnly
+      ? store!.loadProjects({ silent: true, background: "memberships" })
+      : store!.loadProjects({ silent: true }));
     check();
     if (snapshot.error)
       throw new Error(
@@ -391,7 +395,12 @@ export function useProjectManagement({
       }));
       onConversationDropped?.(preview.destinationId, preview.row);
     }
-    const refreshing = refresh(check, target.sessionId, preferredProjectId)
+    const refreshing = refresh(
+      check,
+      target.sessionId,
+      preferredProjectId,
+      !!preview && !target.sourceProjectId && !edit.corrections.length
+    )
       .catch((cause) => {
         if (!scopeIsCurrent()) return;
         setState((old) =>
@@ -490,6 +499,22 @@ export function useProjectManagement({
         return false;
       });
   };
+  // A loose coin can be released while the previous save is still waiting
+  // for the server. Review it after that save, with the new Project version.
+  // Stop the chain if a dialog or error needs attention or the account changed.
+  const enqueueDrop = (row: SidebarConversation, destinationId: string) => {
+    if (row.sourceProjectId) return drop(row, destinationId);
+    const previous = lastLooseDrop.current;
+    const pending = previous
+      ? previous.then(
+          (added) => added && scopeIsCurrent() && drop(row, destinationId)
+        )
+      : drop(row, destinationId);
+    lastLooseDrop.current = pending;
+    return pending.finally(() => {
+      if (lastLooseDrop.current === pending) lastLooseDrop.current = null;
+    });
+  };
   const management: SidebarManagement | undefined = available
     ? {
         busy,
@@ -506,7 +531,7 @@ export function useProjectManagement({
           );
         },
         onConversationAction: action,
-        onDrop: drop
+        onDrop: enqueueDrop
       }
     : undefined;
   const modal = current.modal;

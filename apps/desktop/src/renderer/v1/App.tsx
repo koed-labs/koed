@@ -489,7 +489,7 @@ export function V1App({
     async (options?: Parameters<PersonalMemoryStore["loadProjects"]>[0]) => {
       if (!store || scopeKeyRef.current !== scopeKey) return;
       try {
-        await store.loadProjects(options);
+        await store.loadProjects({ ...options, background: "full" });
       } catch (cause) {
         if (scopeKeyRef.current === scopeKey) setError(String(cause));
       }
@@ -616,7 +616,10 @@ export function V1App({
       try {
         const metadata = await platform.ensureIndependentProject();
         if (!current()) return;
-        const refreshed = await store.loadProjects({ silent: true });
+        const refreshed = await store.loadProjects({
+          silent: true,
+          background: "full"
+        });
         if (!current()) return;
         setIndependentProject(
           projectForLocalProject(

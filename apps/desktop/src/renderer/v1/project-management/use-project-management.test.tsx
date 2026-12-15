@@ -953,11 +953,16 @@ it("accepts consecutive Home drops into the same Project while inventory refresh
     (group) => group.id === NO_PROJECT_ID
   )!.conversations;
   expect(rows).toHaveLength(2);
-  // Neither drop can rely on the full source inventory having refreshed.
-  const reads: Array<(projects: ReturnType<typeof fixture.inventory>) => void> =
-    [];
-  vi.spyOn(fixture.api, "listProjects").mockImplementation(
-    () => new Promise((resolve) => reads.push(resolve))
+  const full = vi.spyOn(fixture.api, "listProjects");
+  const named = fixture.api.listNamedProjects!;
+  const reads: Array<() => void> = [];
+  vi.spyOn(fixture.api, "listNamedProjects").mockImplementation(
+    async (options) => {
+      const captured = await named(options);
+      if (!options?.catalogOnly)
+        await new Promise<void>((resolve) => reads.push(resolve));
+      return captured;
+    }
   );
   const manage = vi.spyOn(fixture.api, "manageProject");
   const completed = vi.fn();
@@ -992,20 +997,34 @@ it("accepts consecutive Home drops into the same Project while inventory refresh
   try {
     await act(async () => root.render(<Screen />));
     const buttons = host.querySelectorAll<HTMLButtonElement>("[data-drop]");
-    for (const button of buttons) await act(async () => button.click());
+    await act(async () => {
+      for (const button of buttons) button.click();
+    });
     expect(
       manage.mock.calls.map(
         ([input]) => input.action === "explain_session" && input.expectedVersion
       )
     ).toEqual([1, 2]);
     expect(completed.mock.calls).toEqual([[true], [true]]);
-    for (const row of rows)
+    expect(full).not.toHaveBeenCalled();
+    expect(reads).toHaveLength(1);
+    // The first refresh only saw one write. The second starts after it finishes.
+    await act(async () => reads.shift()!());
+    expect(reads).toHaveLength(1);
+    await act(async () => reads.shift()!());
+    const updated = store.current().projectsById.get(destination)!;
+    expect(updated.namedProject?.version).toBe(3);
+    for (const row of rows) {
       expect(
         fixture.projects.get(destination)!.direct.has(row.sessionId!)
       ).toBe(true);
+      expect(updated.threads.some((t) => t.sessionId === row.sessionId)).toBe(
+        true
+      );
+    }
   } finally {
     await act(async () => {
-      for (const resolve of reads) resolve(fixture.inventory());
+      for (const resolve of reads) resolve();
     });
     await act(async () => root.unmount());
     host.remove();
