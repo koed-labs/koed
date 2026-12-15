@@ -19,6 +19,6 @@ export const memoryAnswerResultInputSchema = memoryAnswerTaskInputSchema.extend(
 );
 
 export const memoryAnswerResultToolDescription =
-  "Get a non-blocking Memory Answer using its task_id. Default wait=false returns the current state now. Use wait=true when the answer is needed and independent work is finished; wait on the same task until it settles or existing expiry, observation or harness limits end the call. Pending is not not-found. Do not poll rapidly or repeat the question. A disconnect does not cancel execution; keep the ID. Returns the answer with citations or evidence requested at submission; compact is the default.";
+  "Collect a Memory Answer using the exact task_id saved from the submission's structured result. Default wait=false returns the current state. Use wait=true when independent work is finished. A pending result means execution is still underway. If the call disconnects, keep the ID and collect the same task again when needed. Use the answer and inline evidence in the text content. Read the selections in next_evidence_reads through memory_answer_evidence before acting.";
 export const memoryAnswerCancelToolDescription =
   "Cancel an accepted Memory Answer by task_id when it is no longer needed. Returns immediately. Cancellation may still be in progress; completed recall cannot be cancelled.";

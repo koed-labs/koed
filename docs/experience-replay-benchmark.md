@@ -530,14 +530,12 @@ visible.
 
 ## Deterministic Smoke
 
-The smoke check explicitly requests `response_detail: "with_evidence"` from
-Memory Answer so it can validate the recalled sources for each condition.
-Ordinary default recall returns readable completion text without structured
-evidence or diagnostics. Its retrieval summary travels in MCP result `_meta`
-(`koed/memory-answer-retrieval`), so bridge telemetry still records the
-evidence count that oracle repeated studies require for `answer_only` recall.
-Search, expansion and worker memory counts stay `null` for `answer_only`
-because the public worker status does not include them.
+The smoke submits a durable Memory Answer in each replay database. It uses
+the completion's task ID to read the Evidence Bundle through
+`memory_answer_evidence` and checks the source bodies against the expected
+Memory for that trial. Bridge telemetry reads the retrieval summary from
+`koed/memory-answer-retrieval` in MCP result `_meta`. Recorded runs can also
+read worker metrics from persisted Memory Questions.
 
 After completing the common PostgreSQL setup above, create a disposable output
 directory and run the free orchestration check:
