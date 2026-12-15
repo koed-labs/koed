@@ -1858,7 +1858,8 @@ export const createKoedServerManager = ({
     args: string[],
     timeout = 30_000,
     onProgress?: (value: ModelProgress) => void,
-    deferHistory = false
+    deferHistory = false,
+    replaceMcpEntryNamed?: string
   ) =>
     new Promise<unknown>((resolvePromise) => {
       assertNotUpdating();
@@ -1874,9 +1875,14 @@ export const createKoedServerManager = ({
         invocation.args,
         {
           cwd: repoRoot,
-          env: deferHistory
-            ? { ...invocation.env, KOED_ONBOARDING_DEFER_HISTORY: "1" }
-            : invocation.env,
+          env: {
+            ...invocation.env,
+            ...(deferHistory ? { KOED_ONBOARDING_DEFER_HISTORY: "1" } : {}),
+            ...(args[1] === "claude" &&
+            (args[0] === "setup" || args[0] === "repair")
+              ? { KOED_DESKTOP_CLAUDE_REPLACE_NAME: replaceMcpEntryNamed ?? "" }
+              : {})
+          },
           timeout
         },
         (error, stdout, stderr) => {
@@ -5436,7 +5442,7 @@ export const createKoedServerManager = ({
       | "repair-antigravity"
       | AntigravityPreferenceAction,
     startup = false,
-    deferHistory = false
+    mutation: { deferHistory?: true; replaceMcpEntryNamed?: string } = {}
   ): Promise<unknown> => {
     assertNotUpdating();
     if (!desktopSupervisorProcess || !desktopSupervisorNonce)
@@ -5451,7 +5457,7 @@ export const createKoedServerManager = ({
         { child, nonce: desktopSupervisorNonce },
         "status",
         action,
-        { startup, ...(deferHistory ? { deferHistory: true } : {}) },
+        { startup, ...mutation },
         action.startsWith("setup-") || action.startsWith("repair-")
           ? 330_000
           : statusCommandTimeoutMs
@@ -6886,13 +6892,13 @@ export const createKoedServerManager = ({
 
   const runPrivateAiClientAction = (
     action: Parameters<typeof requestDesktopStatusRpc>[0],
-    deferHistory = false
+    mutation: Parameters<typeof requestDesktopStatusRpc>[2] = {}
   ): Promise<unknown> =>
     desktopSupervisorNonce
-      ? requestDesktopStatusRpc(action, false, deferHistory)
+      ? requestDesktopStatusRpc(action, false, mutation)
       : withLifecycleOperation(async () => {
           if (desktopSupervisorNonce)
-            return requestDesktopStatusRpc(action, false, deferHistory);
+            return requestDesktopStatusRpc(action, false, mutation);
           const session = await openStoppedManagementSession();
           try {
             return await requestSupervisor(
@@ -6901,7 +6907,7 @@ export const createKoedServerManager = ({
               action,
               {
                 startup: false,
-                ...(deferHistory ? { deferHistory: true } : {})
+                ...mutation
               },
               330_000
             );
@@ -6941,7 +6947,8 @@ export const createKoedServerManager = ({
       "setup" | "repair" | "remove",
       "codex" | "claude" | "pi" | "antigravity"
     ],
-    deferHistory = false
+    deferHistory = false,
+    replaceMcpEntryNamed?: string
   ) => {
     let result: unknown;
     if (createSupervisorInvocation && args[0] !== "remove") {
@@ -6954,8 +6961,18 @@ export const createKoedServerManager = ({
         | "repair-pi"
         | "setup-antigravity"
         | "repair-antigravity";
-      result = await runPrivateAiClientAction(action, deferHistory);
-    } else result = await runJson(args, 120_000, undefined, deferHistory);
+      result = await runPrivateAiClientAction(action, {
+        ...(deferHistory ? { deferHistory: true } : {}),
+        ...(replaceMcpEntryNamed ? { replaceMcpEntryNamed } : {})
+      });
+    } else
+      result = await runJson(
+        args,
+        120_000,
+        undefined,
+        deferHistory,
+        replaceMcpEntryNamed
+      );
     if (!resultOk(result)) {
       throw new Error(
         resultMessage(result, `${client} integration operation failed.`)
@@ -8094,7 +8111,11 @@ export const createKoedServerManager = ({
         runMutatingAiClient(
           "Claude Code",
           ["repair", "claude"],
-          args?.deferHistory === true
+          args?.deferHistory === true,
+          args?.operatorConsented === true &&
+            typeof args.replaceMcpEntryNamed === "string"
+            ? args.replaceMcpEntryNamed
+            : undefined
         ),
       remove_claude: () =>
         runMutatingAiClient("Claude Code", ["remove", "claude"]),

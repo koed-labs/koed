@@ -1639,8 +1639,14 @@ describe("V1Settings", () => {
       container.querySelector(".v1-settings-confirm")?.textContent
     ).toContain("replace the MCP Server entry named “custom-koed”");
     expect(run).not.toHaveBeenCalled();
-    await confirmClientChange("Repair");
+    expect(
+      container.querySelector(".v1-settings-confirm")?.textContent
+    ).toContain(
+      "Claude Code will no longer connect to that server through this entry"
+    );
+    await confirmClientChange("Replace and repair");
     expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+      replaceMcpEntryNamed: "custom-koed",
       operatorConsented: true
     });
   });

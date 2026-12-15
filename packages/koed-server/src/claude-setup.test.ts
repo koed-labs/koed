@@ -723,70 +723,92 @@ describe("Claude Code setup", () => {
     }
   );
 
-  it("replaces an unrelated user-scoped MCP name collision", async () => {
-    const root = mkdtempSync(resolve(tmpdir(), "koed-claude-collision-"));
-    temporaryDirectories.push(root);
-    mkdirSync(resolve(root, "packages/mcp-server/dist"), { recursive: true });
-    writeFileSync(resolve(root, "packages/mcp-server/dist/cli.js"), "");
-    writeFileSync(
-      resolve(root, "packages/mcp-server/dist/capture-hook.js"),
-      ""
-    );
-    writeFileSync(
-      resolve(root, ".claude.json"),
-      JSON.stringify({
-        mcpServers: {
-          koed: {
-            type: "stdio",
-            command: "node",
-            args: ["/other/mcp-server/dist/cli.js"],
-            env: { KOED_HOME: "/other" }
+  it.each([
+    { desktopConsent: undefined, allowed: true },
+    { desktopConsent: {}, allowed: false },
+    { desktopConsent: { replaceMcpEntryNamed: "different" }, allowed: false },
+    { desktopConsent: { replaceMcpEntryNamed: "koed" }, allowed: true }
+  ])(
+    "guards unrelated MCP replacement with $desktopConsent",
+    async ({ desktopConsent, allowed }) => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-claude-collision-"));
+      temporaryDirectories.push(root);
+      mkdirSync(resolve(root, "packages/mcp-server/dist"), { recursive: true });
+      writeFileSync(resolve(root, "packages/mcp-server/dist/cli.js"), "");
+      writeFileSync(
+        resolve(root, "packages/mcp-server/dist/capture-hook.js"),
+        ""
+      );
+      writeFileSync(
+        resolve(root, ".claude.json"),
+        JSON.stringify({
+          mcpServers: {
+            koed: {
+              type: "stdio",
+              command: "node",
+              args: ["/other/mcp-server/dist/cli.js"],
+              env: { KOED_HOME: "/other" }
+            }
           }
-        }
-      })
-    );
-    const calls: string[][] = [];
+        })
+      );
+      const calls: string[][] = [];
 
-    const result = await setupClaude(
-      {
-        HOME: root,
-        KOED_HOME: resolve(root, "koed"),
-        KOED_REPO_ROOT: root,
-        KOED_CLAUDE_CODE_EXECUTABLE: "/bin/sh"
-      },
-      ((_command: string, args: string[]) => {
-        calls.push(args);
-        if (args[0] === "--version") {
-          return spawnResult("2.1.227 (Claude Code)\n");
-        }
-        if (args[0] === "auth") return spawnResult('{"loggedIn":true}\n');
-        if (args[0] === "mcp" && args[1] === "get") {
-          return spawnResult(
-            "koed:\n  Type: stdio\n  Command: node\n  Args: /other/mcp-server/dist/cli.js\n  Environment:\n    KOED_HOME=/other\n"
-          );
-        }
-        return spawnResult();
-      }) as never
-    );
+      const result = await setupClaude(
+        {
+          HOME: root,
+          KOED_HOME: resolve(root, "koed"),
+          KOED_REPO_ROOT: root,
+          KOED_CLAUDE_CODE_EXECUTABLE: "/bin/sh"
+        },
+        ((_command: string, args: string[]) => {
+          calls.push(args);
+          if (args[0] === "--version") {
+            return spawnResult("2.1.227 (Claude Code)\n");
+          }
+          if (args[0] === "auth") return spawnResult('{"loggedIn":true}\n');
+          if (args[0] === "mcp" && args[1] === "get") {
+            return spawnResult(
+              "koed:\n  Type: stdio\n  Command: node\n  Args: /other/mcp-server/dist/cli.js\n  Environment:\n    KOED_HOME=/other\n"
+            );
+          }
+          return spawnResult();
+        }) as never,
+        { desktopConsent }
+      );
 
-    expect(result).toMatchObject({
-      ok: true,
-      state: "healthy"
-    });
-    expect(calls).toContainEqual(["mcp", "remove", "--scope", "user", "koed"]);
-    expect(calls).toContainEqual([
-      "mcp",
-      "add",
-      "--scope",
-      "user",
-      "koed",
-      "--env",
-      `KOED_HOME=${resolve(root, "koed")}`,
-      "--",
-      "node",
-      resolve(root, "packages/mcp-server/dist/cli.js")
-    ]);
-  });
+      if (!allowed) {
+        expect(result.ok).toBe(false);
+        expect(calls.filter((args) => args[0] === "mcp")).toEqual([
+          ["mcp", "get", "koed"]
+        ]);
+        return;
+      }
+      expect(result).toMatchObject({
+        ok: true,
+        state: "healthy"
+      });
+      expect(calls).toContainEqual([
+        "mcp",
+        "remove",
+        "--scope",
+        "user",
+        "koed"
+      ]);
+      expect(calls).toContainEqual([
+        "mcp",
+        "add",
+        "--scope",
+        "user",
+        "koed",
+        "--env",
+        `KOED_HOME=${resolve(root, "koed")}`,
+        "--",
+        "node",
+        resolve(root, "packages/mcp-server/dist/cli.js")
+      ]);
+    }
+  );
 });
 
 describe("explicit Claude background recall opt-in", () => {

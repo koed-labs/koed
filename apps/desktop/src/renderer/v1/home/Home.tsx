@@ -27,6 +27,7 @@ import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
 import {
+  integrationConsentArgs,
   integrationConsentCopy,
   integrationConsentDescription,
   type IntegrationMutationCommand
@@ -245,7 +246,7 @@ function ClientAction({
       }
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
         command,
-        { operatorConsented: true }
+        integrationConsentArgs(command, client.conflictingMcpName)
       );
       if (result?.ok === false)
         setError(result.message ?? "Nothing was changed.");
@@ -318,7 +319,11 @@ function ClientAction({
               autoFocus
               onClick={() => void run()}
             >
-              {connect ? copy.confirmLabel : "Repair"}
+              {connect
+                ? copy.confirmLabel
+                : client.conflictingMcpName
+                  ? "Replace and repair"
+                  : "Repair"}
             </button>
             {connect ? (
               <button type="button" onClick={() => setOpen(false)}>
@@ -482,7 +487,9 @@ function ProblemAction({
     try {
       await statusStore.run(
         action.command,
-        action.requiresConsent ? { operatorConsented: true } : undefined
+        action.requiresConsent
+          ? integrationConsentArgs(action.command, problem.conflictingMcpName)
+          : undefined
       );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -503,7 +510,9 @@ function ProblemAction({
               : "This changes software on this Mac. Continue?"}
           </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
-            Continue
+            {action.command === "repair_claude" && problem.conflictingMcpName
+              ? "Replace and repair"
+              : "Continue"}
           </Button>
           <Button
             type="button"

@@ -51,7 +51,11 @@ afterEach(() => {
   setup.doctorOk = true;
 });
 
-const runSetup = async (action: string, deferHistory = false) => {
+const runSetup = async (
+  action: string,
+  deferHistory = false,
+  replaceMcpEntryNamed?: string
+) => {
   setup.home ||= mkdtempSync(join(tmpdir(), "koed-desktop-rpc-"));
   const capability = {} as never;
   const environment = {
@@ -70,10 +74,15 @@ const runSetup = async (action: string, deferHistory = false) => {
     nonce: "a".repeat(64),
     requestId: "11111111-1111-4111-8111-111111111111",
     action,
+    ...(replaceMcpEntryNamed ? { replaceMcpEntryNamed } : {}),
     ...(deferHistory ? { deferHistory: true } : {}),
     startup: false
   };
   expect(handler({ ...request, nonce: "foreign" })).toBe(false);
+  if (replaceMcpEntryNamed) {
+    expect(handler({ ...request, action: "setup-claude" })).toBe(false);
+    expect(handler({ ...request, replaceMcpEntryNamed: true })).toBe(false);
+  }
   expect(handler(request)).toBe(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalled());
   return { send, capability, environment };
@@ -208,6 +217,16 @@ describe("private Desktop AI Client setup", () => {
       });
     }
   );
+  it("passes named replacement consent only for Claude repair", async () => {
+    await runSetup("repair-claude", false, "custom-koed");
+    expect(setup.claude).toHaveBeenLastCalledWith(
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        desktopConsent: { replaceMcpEntryNamed: "custom-koed" }
+      })
+    );
+  });
   it.each(["setup-claude", "repair-claude", "setup-pi", "repair-pi"])(
     "passes supervisor environment and authority for %s and connects it",
     async (action) => {
@@ -221,6 +240,7 @@ describe("private Desktop AI Client setup", () => {
       expect(
         action.endsWith("claude") ? setup.claude : setup.pi
       ).toHaveBeenLastCalledWith(environment, undefined, {
+        ...(action.endsWith("claude") ? { desktopConsent: {} } : {}),
         desktopRuntimeCapability: capability
       });
       expect(
