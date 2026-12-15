@@ -66,42 +66,20 @@ jobs:
         id: product
         env:
           BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          previous="$(git show "${BEFORE}:packages/koed/package.json" | jq -er '.version')"
-          version="$(node --input-type=module -e '
-            import { releaseVersionForPush } from "./scripts/product-release-version-lib.mjs";
-            process.stdout.write(releaseVersionForPush(process.cwd(), process.argv[1]));
-          ' "$previous")"
-          if [[ -z "$version" ]]; then
-            echo "Product version unchanged. Skipping release."
-            exit 0
-          fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "tag=v${version}" >> "${GITHUB_OUTPUT}"
+        run: node scripts/release-push.mjs version
 
       - name: Check GitHub release
         id: release
         if: steps.product.outputs.version != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.product.outputs.tag }}
+          VERSION: ${{ steps.product.outputs.version }}
+          PREVIOUS: ${{ steps.product.outputs.previous }}
+          SUPERSEDE_SHA: ${{ vars.KOED_SUPERSEDE_PREVIOUS_RELEASE_SHA }}
         run: |
           set -euo pipefail
-          release="$(
-            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              | jq --arg tag "${TAG}" '[.[][] | select(.tag_name == $tag)] | first'
-          )"
-          if [ "${release}" = "null" ]; then
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-          elif jq -e '.draft' <<< "$release" > /dev/null && [[ "$(jq -r '.target_commitish' <<< "$release")" != "$GITHUB_SHA" ]]; then
-            echo "Refusing to resume a draft from another commit." >&2
-            exit 1
-          else
-            echo "exists=true" >> "${GITHUB_OUTPUT}"
-            echo "release_id=$(jq -r '.id' <<< "${release}")" >> "${GITHUB_OUTPUT}"
-            echo "draft=$(jq -r '.draft' <<< "${release}")" >> "${GITHUB_OUTPUT}"
-          fi
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            | node scripts/release-push.mjs lookup
 
       - name: Verify release commit
         if: steps.release.outputs.exists == 'false'

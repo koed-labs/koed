@@ -1,6 +1,7 @@
 name: Version Koed
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -18,33 +19,50 @@ concurrency:
 jobs:
   version:
     name: Prepare version pull request
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - name: Skip obsolete pushes before setup
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout
+        if: steps.prepare.outputs.current == 'true'
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
           fetch-depth: 0
 
       - name: Setup pnpm
+        if: steps.prepare.outputs.current == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
         with:
           version: 11.1.2
           run_install: false
 
       - name: Setup Node
+        if: steps.prepare.outputs.current == 'true'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: 24.13.1
           cache: pnpm
 
       - name: Install dependencies
+        if: steps.prepare.outputs.current == 'true'
         run: pnpm install --frozen-lockfile
 
       # Changesets resets the version branch to the triggering SHA. Skip
       # superseded pushes, including retries after a version PR has merged.
       - name: Check current main
         id: current
+        if: steps.prepare.outputs.current == 'true'
         run: |
           set -euo pipefail
           head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"

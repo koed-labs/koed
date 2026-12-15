@@ -311,13 +311,11 @@ export const assertReleaseWorkflowVersionPropagation = (root) => {
   );
   if (
     productStep?.id !== "product" ||
-    !executableRun(productStep).includes("packages/koed/package.json") ||
-    !/echo\s+["']?version=\$\{version\}["']?\s*>>\s*["']?\$\{GITHUB_OUTPUT\}["']?/.test(
-      executableRun(productStep)
-    )
+    productStep.env?.BEFORE !== "${{ github.event.before }}" ||
+    productStep.run?.trim() !== "node scripts/release-push.mjs version"
   ) {
     failures.push(
-      "release/Read product version must read packages/koed/package.json and publish the product step version"
+      "release/Read product version must run the release push gate against github.event.before"
     );
   }
   if (

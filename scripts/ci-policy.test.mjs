@@ -312,7 +312,10 @@ test("backend workspace source alone does not select packaged smoke", () => {
 test("version PR preparation and stable releases have separate queues", () => {
   const version = parse(readFileSync(".github/workflows/version.yml", "utf8"));
   const release = parse(readFileSync(".github/workflows/release.yml", "utf8"));
-  assert.deepEqual(version.on, { push: { branches: ["main"] } });
+  assert.deepEqual(version.on, {
+    push: { branches: ["main"] },
+    workflow_dispatch: null
+  });
   assert.deepEqual(version.concurrency, {
     group: "koed-version-pr",
     queue: "max"
@@ -320,6 +323,16 @@ test("version PR preparation and stable releases have separate queues", () => {
   assert.deepEqual(Object.keys(version.jobs), ["version"]);
   const job = version.jobs.version;
   assert.equal(job.environment, undefined);
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job.steps[0].id, "prepare");
+  const currentIndex = job.steps.findIndex((step) => step.id === "current");
+  assert.ok(
+    currentIndex >
+      job.steps.findIndex((step) => step.name === "Install dependencies")
+  );
+  for (const step of job.steps.slice(1, currentIndex + 1)) {
+    assert.equal(step.if, "steps.prepare.outputs.current == 'true'");
+  }
   const changesets = job.steps.find((step) => step.id === "changesets");
   assert.equal(changesets.with.publish, undefined);
   assert.equal(changesets.if, "steps.current.outputs.current == 'true'");
@@ -347,14 +360,13 @@ test("version PR preparation and stable releases have separate queues", () => {
   );
 });
 
-test("stale version runs skip Changesets and draft retries require the same commit", (t) => {
+test("stale version runs skip setup and recheck main before Changesets", (t) => {
   const version = parse(readFileSync(".github/workflows/version.yml", "utf8"));
-  const release = parse(readFileSync(".github/workflows/release.yml", "utf8"));
+  const prepare = version.jobs.version.steps.find(
+    (step) => step.id === "prepare"
+  );
   const current = version.jobs.version.steps.find(
     (step) => step.id === "current"
-  );
-  const lookup = release.jobs.release.steps.find(
-    (step) => step.id === "release"
   );
   mkdirSync("scratch", { recursive: true });
   const directory = mkdtempSync(resolve("scratch/release-steps-"));
@@ -368,22 +380,22 @@ test("stale version runs skip Changesets and draft retries require the same comm
         PATH: process.env.PATH,
         GITHUB_OUTPUT: output,
         GITHUB_REPOSITORY: REPOSITORY_FULL_NAME,
-        GITHUB_SHA: sha,
-        TAG: "v1.8.1"
+        GITHUB_SHA: sha
       }
     });
     return { ...result, output: readFileSync(output, "utf8") };
   };
-  const remote = 'git() { printf "new\\trefs/heads/main\\n"; }';
-  assert.equal(run(current, remote, "new").output, "current=true\n");
-  const stale = run(current, remote, "old");
-  assert.equal(stale.status, 0);
-  assert.equal(stale.output, "");
-  const draft = `gh() { echo '[[{"id":1,"tag_name":"v1.8.1","draft":true,"target_commitish":"new"}]]'; }`;
-  assert.match(run(lookup, draft, "new").output, /draft=true/);
-  const mismatch = run(lookup, draft, "old");
-  assert.equal(mismatch.status, 1);
-  assert.match(mismatch.stderr, /another commit/);
+  for (const [step, mock] of [
+    [prepare, 'gh() { echo "new"; }'],
+    [current, 'git() { printf "new\\trefs/heads/main\\n"; }']
+  ]) {
+    const fresh = run(step, mock, "new");
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.equal(fresh.output, "current=true\n");
+    const stale = run(step, mock, "old");
+    assert.equal(stale.status, 0, stale.stderr);
+    assert.equal(stale.output, "");
+  }
 });
 
 test("version workflow dispatches full CI for the generated version branch", () => {

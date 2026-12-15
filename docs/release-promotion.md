@@ -136,6 +136,16 @@ After publishing an npm candidate, promotion polls for registry visibility with 
 3. Assess the public GitHub release and any published npm candidate. Owners should decide how to communicate or handle their visibility based on the actual failure. Do not replace published bytes, reuse a published npm version with different contents, or treat cleanup as authorization to promote it.
 4. If the original release cannot be safely recovered, cut a **new version** and run the full build, verification, approval and applicable native/signed acceptance process. A new version is not a shortcut around the existing acceptance gates.
 
+When the owners have decided to abandon a version, stop retries of that
+release. To allow its replacement through the predecessor check, a repository
+administrator can set the Actions repository variable
+`KOED_SUPERSEDE_PREVIOUS_RELEASE_SHA` to the full 40-character merge SHA
+of the replacement **Version Koed** PR on `main`. Rerun the replacement
+from that commit and remove the variable after the run. This exception logs
+a warning and applies only to that commit. Draft identity, artifact verification,
+npm downgrade protection, signing and production approval still apply.
+Leave the variable unset during normal releases.
+
 There is no automated cleanup or supported authenticated manual promotion procedure today. Handling public release visibility or registry state may require separate owner decisions and permissions.
 
 ### Blocked recovery cases

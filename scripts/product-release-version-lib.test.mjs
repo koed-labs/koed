@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { productOutputs } from "./release-push.mjs";
 import {
   assertChangesetReleasePolicy,
   assertProductPackageVersions,
@@ -55,9 +56,9 @@ const validReleaseWorkflow = [
   "    steps:",
   "      - name: Read product version",
   "        id: product",
-  "        run: |",
-  '          version="$(node -e "require(\'./packages/koed/package.json\')")"',
-  '          echo "version=${version}" >> "${GITHUB_OUTPUT}"',
+  "        env:",
+  "          BEFORE: ${{ github.event.before }}",
+  "        run: node scripts/release-push.mjs version",
   "  standalone-koed-server-release-assets:",
   "    needs: release",
   "    steps:",
@@ -367,8 +368,23 @@ test("only a coordinated stable bump with consumed changesets can release", () =
     assert.throws(() => releaseVersionForPush(root, "1.3.2"), /out of sync/);
     syncProductPackageVersions(root);
     writeText(root, ".changeset/README.md", "Retained");
-    assert.equal(releaseVersionForPush(root, "1.3.2"), "1.4.0");
-    assert.equal(releaseVersionForPush(root, "1.4.0"), "");
+    assert.deepEqual(productOutputs(root, "1.3.2"), {
+      version: "1.4.0",
+      tag: "v1.4.0",
+      previous: "1.3.2"
+    });
+    assert.deepEqual(productOutputs(root, "1.4.0"), {});
+    assert.equal(releaseVersionForPush(root, "1.3.2+build.1"), "1.4.0");
+    for (const previous of [
+      "1.4.0+build.1",
+      "1.4.1+build.1",
+      "1.4.1+old-build"
+    ]) {
+      assert.throws(
+        () => releaseVersionForPush(root, previous),
+        /newer stable/
+      );
+    }
     assert.throws(() => releaseVersionForPush(root, "1.5.0"), /newer stable/);
     assert.throws(() => releaseVersionForPush(root, ""), /valid SemVer/);
     writeText(
@@ -387,6 +403,30 @@ test("validates release version propagation in the owning workflow steps", () =>
   try {
     writeWorkflowFixture(root);
     assert.equal(assertReleaseWorkflowVersionPropagation(root), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a workflow that emits the previous version instead of running the push gate", () => {
+  const root = fixture();
+  try {
+    writeWorkflowFixture(
+      root,
+      validReleaseWorkflow.replace(
+        "run: node scripts/release-push.mjs version",
+        [
+          "run: |",
+          '          previous="$(git show "$BEFORE:packages/koed/package.json")"',
+          '          version="$previous"',
+          '          echo "version=${version}" >> "$GITHUB_OUTPUT"'
+        ].join("\n")
+      )
+    );
+    assert.throws(
+      () => assertReleaseWorkflowVersionPropagation(root),
+      /release push gate/
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
