@@ -176,7 +176,10 @@ import {
   truncateDisplayText
 } from "./value-helpers.js";
 import { createUserApiTokenRepository } from "./user-api-token-repository.js";
-import { createWorkflowTokenUsageRepository } from "./workflow-token-usage-repository.js";
+import {
+  createWorkflowTokenUsageRepository,
+  insertProjectedUsage
+} from "./workflow-token-usage-repository.js";
 import {
   codexIdePromptUserText,
   countTokensForModel,
@@ -215,6 +218,7 @@ import {
 
 import type {
   ActorContext,
+  WorkflowTokenUsageInput,
   CaptureMethod,
   ConversationItemInput,
   ConversationProjectionResult,
@@ -5224,6 +5228,14 @@ const buildMemorySourceRepository = (
           }
         };
 
+        const pendingUsage: WorkflowTokenUsageInput[] = [];
+        const recordUsage = async (
+          owner: ActorContext,
+          input: WorkflowTokenUsageInput
+        ) => {
+          if (historicalBatch) pendingUsage.push(input);
+          else await this.recordWorkflowTokenUsage(owner, input);
+        };
         const processedSourceIdentities = new Set<string>();
         const candidates: ConversationProjectionCandidate[] = [];
         for (const sourceRow of rows.rows) {
@@ -5758,7 +5770,7 @@ const buildMemorySourceRepository = (
                 if (!breakdown) {
                   continue;
                 }
-                await this.recordWorkflowTokenUsage(
+                await recordUsage(
                   { userId: actor.userId },
                   {
                     visibility: row.visibility,
@@ -5816,7 +5828,7 @@ const buildMemorySourceRepository = (
                 stringField(row.session_metadata ?? {}, "threadKind");
               const workflowType =
                 threadKind === "subagent" ? "subagent_turn" : "main_agent_turn";
-              await this.recordWorkflowTokenUsage(
+              await recordUsage(
                 { userId: actor.userId },
                 {
                   visibility: row.visibility,
@@ -6432,6 +6444,15 @@ const buildMemorySourceRepository = (
           if (workClass === "historical_import_backfill") {
             result.rawItemsNewlyWaitingForAgentSeal =
               marks.rows[0]?.newly_waiting ?? 0;
+          }
+        }
+        if (pendingUsage.length) {
+          try {
+            await insertProjectedUsage(pool, actor, pendingUsage);
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical usage", {
+              cause: error
+            });
           }
         }
         const finalPolicyState = await projectionCoordinatorClient.query<{

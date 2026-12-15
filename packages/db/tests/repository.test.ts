@@ -36211,7 +36211,7 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("keeps identical token counts from distinct provider occurrences", async () => {
+  const checkProviderOccurrences = async (historical: boolean) => {
     const owner = await repo.createUser({
       email: `token-occurrences-${randomUUID()}@example.com`
     });
@@ -36296,10 +36296,33 @@ describeDb("memory repository visibility", () => {
       }
     );
 
-    await repo.projectPendingConversationItems(
-      { userId: owner.id },
-      { limit: 10 }
-    );
+    if (historical) {
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
+        [session.id]
+      );
+    }
+    const project = () =>
+      repo.projectPendingConversationItems(
+        { userId: owner.id },
+        {
+          limit: 10,
+          workClass: historical ? "historical_import_backfill" : undefined
+        }
+      );
+    await project();
+    if (historical) {
+      const removed = await pool.query(
+        "delete from workflow_token_usage where id = (select id from workflow_token_usage where owner_user_id = $1 limit 1)",
+        [owner.id]
+      );
+      expect(removed.rowCount).toBe(1);
+      await pool.query(
+        "update conversation_items set projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      await project();
+    }
     const usage = await pool.query<{
       idempotency_key: string;
       total_tokens: number | null;
@@ -36328,7 +36351,12 @@ describeDb("memory repository visibility", () => {
         )
       ).rows[0]
     ).toEqual({ parents: 2, observations: 4 });
-  });
+  };
+
+  it("keeps identical token counts from distinct provider occurrences", () =>
+    checkProviderOccurrences(false));
+  it("restores missing historical usage without duplicating a replayed occurrence", () =>
+    checkProviderOccurrences(true));
 
   it("lists stable personal LCM dispatch reconciliation scopes", async () => {
     const owner = await repo.createUser({

@@ -925,6 +925,12 @@ its first complete record. The coordinator persists that explicit
 classification on each raw row. Projection selection never infers it from
 source event time, insertion order, source path, or metadata.
 
+During Historical Import, Projection validates token usage against the
+owner, visibility, session, turn and source item together before inserting
+up to 128 records per statement in the same transaction. Existing usage,
+additional source references or a validation error trigger rollback and
+individual processing. Provider occurrences keep their own identities.
+
 The Worker commits a bounded Historical Import Projection pass in one
 transaction. It holds session, item and shared policy locks until commit.
 Dispatch and progress reporting use the committed result. If an item fails,
