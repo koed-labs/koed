@@ -2858,12 +2858,11 @@ const dynamicToolResult = (
   text: JSON.stringify(value)
 });
 
-const planFollowUpSearchDelivery = (
+const hasFollowUpPromptRoom = (
   state: MemoryAnswerToolState,
   config: MemoryAnswerWorkerConfig,
   stage: string,
-  query: string,
-  limit: number
+  query: string
 ) => {
   const priorRetrieval = [...state.retrievals].reverse().find((value) => {
     const stages = recordFromUnknown(value).stages;
@@ -2885,57 +2884,12 @@ const planFollowUpSearchDelivery = (
     }),
     { model: config.model }
   ).tokens;
-  const promptRoom =
-    config.maxPromptTokens -
-    state.ledger.promptTokenEstimateConsumed -
-    envelopeTokens;
-  // A new observation can replace the working set. Only the cumulative
-  // prompt allowance needs to subtract evidence already shown.
-  const sourceRoom = Math.min(promptRoom, config.maxEvidenceTokens);
-  const reason =
-    sourceRoom === promptRoom ? "prompt_tokens" : "evidence_tokens";
-  if (!state.evidence.length && !state.observedEvidence.length)
-    return { limit, reason, targetedSources: [] };
-  const targetedSources =
-    state.evaluation.lcmExpansion &&
-    state.ledger.expansionAttempts < config.maxExpansions
-      ? (state.admissionOmissions ?? [])
-          .filter(
-            (entry) =>
-              entry.nodeId &&
-              entry.source.source_type !== "memory_node" &&
-              entry.requiredTokens <= sourceRoom
-          )
-          .slice(0, 3)
-      : [];
-  if (sourceRoom <= 0) return { limit: 0, reason, targetedSources };
-
-  const groups = rankedEvidenceGroups(state.evidence);
-  const comparable = groups.filter((group) =>
-    group.items.some((item) => recordFromUnknown(item).retrievalStage === stage)
+  // Only defer when even the observation envelope cannot fit. Previous
+  // evidence sizes do not predict the size of the next search results.
+  return (
+    state.ledger.promptTokenEstimateConsumed + envelopeTokens <
+    config.maxPromptTokens
   );
-  const samples = comparable.length
-    ? comparable
-    : state.searches.some((search) => search.retrievalStage === stage)
-      ? groups
-      : [];
-  const estimate = samples.length
-    ? Math.ceil(
-        samples.reduce(
-          (total, group) =>
-            total +
-            group.items.reduce<number>(
-              (tokens, item) => tokens + evidenceTokenCost(item, config),
-              0
-            ),
-          0
-        ) / samples.length
-      )
-    : 0;
-  if (limit > 1 && estimate * limit > sourceRoom) {
-    return { limit: targetedSources.length ? 0 : 1, reason, targetedSources };
-  }
-  return { limit, reason, targetedSources };
 };
 
 const searchPassesFromResult = (result: Record<string, unknown>): number =>
@@ -3167,32 +3121,15 @@ const createMemoryAnswerDynamicToolHandler = (
         MEMORY_RETRIEVAL_EXACT_HINT_MAX_COUNT
       );
       const { searchDomain, sessionId, projectId } = normalizeDomain(args);
-      const requestedLimit = clampLimit(args.limit, options.limit);
-      const delivery = planFollowUpSearchDelivery(
-        state,
-        options.config,
-        stage,
-        searchQuery,
-        requestedLimit
-      );
-      const limit = delivery.limit;
-      if (limit === 0) {
-        const message = delivery.targetedSources.length
-          ? "Choose a relevant exact source below and call expand with its nodeId and sources. If it does not address the gap, try a focused search with limit 1."
-          : "There is too little prompt or evidence budget for another search observation. Use supporting evidence already observed, or report what is missing.";
-        if (
-          !delivery.targetedSources.length &&
-          !state.errors.includes(message)
-        ) {
-          state.errors.push(message);
-        }
+      // Use the caller's limit for both pool selection and retrieval. The
+      // evidence and prompt budgets apply to complete groups after ranking.
+      const limit = clampLimit(args.limit, options.limit);
+      if (!hasFollowUpPromptRoom(state, options.config, stage, searchQuery)) {
+        const message =
+          "There is too little prompt budget for another search observation. Use supporting evidence already observed, or report what is missing.";
+        if (!state.errors.includes(message)) state.errors.push(message);
         return dynamicToolResult(
-          {
-            kind: "follow_up_budget",
-            reason: delivery.reason,
-            message,
-            targetedSources: delivery.targetedSources
-          },
+          { kind: "follow_up_budget", reason: "prompt_tokens", message },
           false
         );
       }
@@ -5357,9 +5294,11 @@ const runDynamicToolMemoryAnswer = async (
             .filter((item) => item !== undefined)
         : [];
       const observedCount = items.length;
+      const initiallyOmitted = Number(observation.omittedEvidenceCount ?? 0);
       if (
         Array.isArray(observedItems) &&
-        (items.some(isCompleteEvidence) ||
+        (observation.kind === "search_result" ||
+          items.some(isCompleteEvidence) ||
           (state.admissionOmissions?.length ?? 0) > 0)
       ) {
         const expansionRecord =
@@ -5380,6 +5319,9 @@ const runDynamicToolMemoryAnswer = async (
             record.sourceItemCount = items.length;
             record.omittedSourceCount = requestedSourceCount - items.length;
           }
+          if (observation.kind === "search_result")
+            observation.omittedEvidenceCount =
+              initiallyOmitted + observedCount - items.length;
           observation[field] = indexedEvidenceObservation(
             state.observedEvidence,
             items,
@@ -5590,8 +5532,7 @@ const runDynamicToolMemoryAnswer = async (
         const admissionOmitted =
           field === "expandedEvidence"
             ? (state.expansionRecords.at(-1)?.omittedSourceCount ?? 0)
-            : Number(observation.omittedEvidenceCount ?? 0) +
-              Math.max(0, observedCount - items.length);
+            : initiallyOmitted + Math.max(0, observedCount - items.length);
         const operation: RecallDeliveryOperation = {
           kind,
           attempt: state.ledger.workerAttempts,

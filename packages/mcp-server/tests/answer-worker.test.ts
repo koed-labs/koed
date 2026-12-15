@@ -315,6 +315,9 @@ lineReader.on("line", (line) => {
       send({ id: 9004, method: "item/tool/call", params: { threadId, turnId, callId: "repeat-summary", namespace: "koed_memory", tool: "search", arguments: { query: "summary followup", stage: "leaf_search", limit: 1, summaryRepresentation: "complete_summary" } } });
       return;
     }
+    if (attempt === 1 && allowDeferredRetrySearch && capturePromptsPath) {
+      fs.writeFileSync(capturePromptsPath + ".search", text);
+    }
     if (attempt > 1 && allowDeferredRetrySearch && JSON.parse(text).kind === "follow_up_budget") {
       sendFinal(answer);
       return;
@@ -579,30 +582,48 @@ describe("memory answer worker", () => {
     {
       route: "targeted expansion",
       maxPromptTokens: 9_000,
-      expectedLimit: null,
+      targeted: true,
       empty: false
     },
     {
-      route: "one search result",
+      route: "a second Project hit",
       maxPromptTokens: 9_000,
-      expectedLimit: 1,
+      targeted: false,
       empty: false
     },
     {
-      route: "a reduced search with no matches",
+      route: "a search with no matches",
       maxPromptTokens: 9_000,
-      expectedLimit: 1,
+      targeted: false,
       empty: true
+    },
+    {
+      route: "a second Global hit from the current repository",
+      global: true,
+      maxPromptTokens: 9_000,
+      targeted: false,
+      empty: false
     },
     {
       route: "full search",
       maxPromptTokens: 24_000,
-      expectedLimit: 10,
+      targeted: false,
       empty: false
     }
   ])(
-    "routes a Project follow-up through $route",
-    async ({ maxPromptTokens, expectedLimit, empty }) => {
+    "routes a follow-up through $route",
+    async ({ maxPromptTokens, targeted, empty, global = false }) => {
+      const repositoryContext = {
+        kind: "portable_repository" as const,
+        key: "gr_current",
+        root: "/current",
+        branch: "main",
+        reason: "origin" as const,
+        checkoutId: "checkout_current",
+        originatingDeviceId: "fixture_device",
+        selectedRemote: "origin",
+        anchorDisplay: "example.test/team/current"
+      };
       const knownSource = {
         source_type: "memory_event",
         source_id: "known-source",
@@ -611,7 +632,7 @@ describe("memory answer worker", () => {
       const supportingText = "The working patch was approved for Stage 2.";
       const search = vi.fn<MemoryAnswerRetrievalClient["search"]>(
         async (input) => {
-          if (empty) {
+          if (empty || targeted) {
             if (input.strict_limit === true)
               throw Object.assign(
                 new Error("limit_exceeds_available_candidates"),
@@ -625,6 +646,14 @@ describe("memory answer worker", () => {
             hits: [
               {
                 sourceType: "memory_event",
+                sourceId: "meeting",
+                sourceChunkIndex: 0,
+                visibility: "personal",
+                fullCanonicalEvent: true,
+                summaryText: "An unrelated meeting note."
+              },
+              {
+                sourceType: "memory_event",
                 sourceId: "searched-source",
                 sourceChunkIndex: 0,
                 visibility: "personal",
@@ -635,7 +664,7 @@ describe("memory answer worker", () => {
                   visibility: "personal"
                 }
               }
-            ]
+            ].slice(0, Number(input.limit))
           };
         }
       );
@@ -677,17 +706,18 @@ describe("memory answer worker", () => {
             query: "Which patch was approved?",
             limit: 10
           });
-          if (expectedLimit === null) {
-            expect(search).not.toHaveBeenCalled();
+          if (targeted) {
+            expect(search).toHaveBeenCalledOnce();
             expect(JSON.parse(result.text)).toMatchObject({
-              kind: "follow_up_budget",
-              reason: "prompt_tokens",
-              targetedSources: [
-                expect.objectContaining({
-                  nodeId: "parent",
-                  source: knownSource
-                })
-              ]
+              kind: "search_result",
+              state: {
+                omittedSources: expect.arrayContaining([
+                  expect.objectContaining({
+                    nodeId: "parent",
+                    source: knownSource
+                  })
+                ]) as unknown
+              }
             });
             result = await invoke("expand", {
               nodeId: "parent",
@@ -723,7 +753,7 @@ describe("memory answer worker", () => {
               evidence: [
                 {
                   evidence_index: (observation.hits ??
-                    observation.expandedEvidence)![0]!.evidence_index
+                    observation.expandedEvidence)!.at(-1)!.evidence_index
                 }
               ]
             })
@@ -745,7 +775,7 @@ describe("memory answer worker", () => {
                   summaryText:
                     "Initial project implementation history. ".repeat(280)
                 },
-                ...(expectedLimit === null
+                ...(targeted
                   ? [
                       {
                         sourceType: "memory_event",
@@ -763,8 +793,8 @@ describe("memory answer worker", () => {
           },
           {
             client: { search, expand },
-            searchDomain: "project",
-            projectId: "koed",
+            searchDomain: global ? "global" : "project",
+            ...(global ? { repositoryContext } : { projectId: "koed" }),
             evaluationController: { scriptedFirstPass: false },
             config: {
               ...resolveMemoryAnswerWorkerConfig({}),
@@ -772,7 +802,7 @@ describe("memory answer worker", () => {
               aiClientInstanceId: "antigravity.default",
               model,
               maxAttempts: 2,
-              maxEvidenceItems: 1,
+              maxEvidenceItems: targeted ? 1 : 10,
               maxPromptTokens
             },
             responseDetail: "internal"
@@ -783,8 +813,8 @@ describe("memory answer worker", () => {
           response.localMemoryWorker.errorMessage
         ).toBe(false);
         expect(run).toHaveBeenCalledOnce();
-        if (expectedLimit === null) {
-          expect(search).not.toHaveBeenCalled();
+        if (targeted) {
+          expect(search).toHaveBeenCalledOnce();
           expect(expand).toHaveBeenCalledExactlyOnceWith(
             "parent",
             expect.objectContaining({
@@ -795,9 +825,14 @@ describe("memory answer worker", () => {
         } else {
           expect(search).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
-              search_domain: "project",
-              project_id: "koed",
-              limit: expectedLimit
+              search_domain: global ? "global" : "project",
+              ...(global
+                ? {
+                    repository_context: repositoryContext,
+                    max_search_passes: 2
+                  }
+                : { project_id: "koed" }),
+              limit: 10
             })
           );
           expect(search.mock.calls[0]![0]).not.toHaveProperty("strict_limit");
@@ -808,8 +843,7 @@ describe("memory answer worker", () => {
             ? []
             : [
                 expect.objectContaining({
-                  sourceId:
-                    expectedLimit === null ? "known-source" : "searched-source"
+                  sourceId: targeted ? "known-source" : "searched-source"
                 })
               ]
         );
@@ -4576,7 +4610,15 @@ process.stdin.once("data", () => {
         const retryTokens = countTokensForModel(retryPrompt, {
           model: promptBudgetRegressionModel
         }).tokens;
-        const constrainedBudget = firstPromptTokens + retryTokens - 5;
+        // The cumulative prompt budget includes the first tool response.
+        const searchTokens = (file: string) =>
+          useTools
+            ? countTokensForModel(fs.readFileSync(file + ".search", "utf8"), {
+                model: promptBudgetRegressionModel
+              }).tokens
+            : 0;
+        const constrainedBudget =
+          firstPromptTokens + searchTokens(calibrationPath) + retryTokens - 5;
         const constrainedPath = path.join(
           constrainedDirectory,
           "prompts.jsonl"
@@ -4604,7 +4646,9 @@ process.stdin.once("data", () => {
         ).toBe(false);
         expect(constrainedPrompts).toHaveLength(2);
         const remainingPromptTokens =
-          constrainedBudget - (constrainedPromptTokenCounts[0] ?? 0);
+          constrainedBudget -
+          (constrainedPromptTokenCounts[0] ?? 0) -
+          searchTokens(constrainedPath);
         expect(remainingPromptTokens).toBeLessThan(retryTokens);
         expect(constrainedPromptTokenCounts[1] ?? 0).toBeLessThanOrEqual(
           remainingPromptTokens
