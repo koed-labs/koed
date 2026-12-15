@@ -169,6 +169,66 @@ describe("createWorkerQueueProducer", () => {
 });
 
 describe("createWorkerQueueRuntime", () => {
+  it.each(["completed", "lost lease", "failed"])(
+    "polls a busy local queue again after confirmed completion: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const repository = createRepository();
+      let claims = 0;
+      repository.claim.mockImplementation(async ({ queueName }) => {
+        if (queueName !== "memory-embed" || ++claims > 2) return null;
+        return {
+          id: claims,
+          queueName,
+          jobName: "embed-source",
+          data: { sourceId: String(claims) },
+          attemptCount: 1,
+          maxAttempts: 5,
+          priority: 20,
+          lockToken: String(claims),
+          createdAt: new Date()
+        };
+      });
+      if (outcome === "lost lease")
+        repository.complete.mockResolvedValueOnce(false);
+      const handleJob = vi.fn().mockResolvedValue({});
+      if (outcome === "failed")
+        handleJob.mockRejectedValueOnce(new Error("retry"));
+      try {
+        const runtime = await createWorkerQueueRuntime({
+          backend: "local",
+          redisUrl: "redis://localhost:6379",
+          localQueueRepository: repository,
+          logger,
+          lcmEmbedQueue: {
+            add: vi.fn(),
+            getJobCounts: vi.fn(),
+            close: vi.fn()
+          },
+          handleJob,
+          isTransientError: () => true,
+          pollIntervalMs: 1000
+        });
+        try {
+          await vi.advanceTimersByTimeAsync(100);
+          expect(claims).toBe(outcome === "completed" ? 3 : 1);
+          expect(handleJob).toHaveBeenCalledTimes(
+            outcome === "completed" ? 2 : 1
+          );
+          await vi.advanceTimersByTimeAsync(910);
+          expect(handleJob).toHaveBeenCalledTimes(2);
+        } finally {
+          await runtime.close();
+        }
+        const stoppedAt = claims;
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(claims).toBe(stoppedAt);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it("claims and completes local jobs", async () => {
     const repository = createRepository();
     const createdAt = new Date(Date.now() - 100);

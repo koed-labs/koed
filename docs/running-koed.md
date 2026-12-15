@@ -1491,7 +1491,10 @@ The Postgres-backed local queue permits one Worker runtime at a time through a
 session-scoped database advisory lock. If that process exits unexpectedly, its
 database session releases the lock; the replacement Worker then immediately
 requeues interrupted jobs without consuming an attempt or waiting for their
-ordinary processing lease.
+ordinary processing lease. After a confirmed completion the Worker yields
+and checks that queue again without the idle polling delay. Each claim still
+selects the highest-priority available job. An empty queue, failed attempt,
+or lost lease retains the normal polling delay.
 
 Desktop keeps its generated Personal API Token across normal restarts. Startup
 validates the persisted token against the active local database and only

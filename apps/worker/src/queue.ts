@@ -184,9 +184,11 @@ const createLocalQueueWorker = ({
     void current;
   };
 
-  const schedule = () => {
+  const schedule = (completed: boolean) => {
     if (!stopped) {
-      timer = setTimeout(run, pollIntervalMs);
+      // Yield to shutdown and other queues, then recheck priority immediately
+      // after a successful claim. Idle or unhealthy queues keep their backoff.
+      timer = setTimeout(run, completed ? 0 : pollIntervalMs);
     }
   };
 
@@ -194,7 +196,10 @@ const createLocalQueueWorker = ({
     const startedAt = new Date();
     try {
       const result = await handleJob(queueName, job.data);
-      await repository.complete({ id: job.id, lockToken: job.lockToken });
+      const completed = await repository.complete({
+        id: job.id,
+        lockToken: job.lockToken
+      });
       await recordTelemetry?.({
         queueName,
         data: job.data,
@@ -222,6 +227,7 @@ const createLocalQueueWorker = ({
         },
         "worker job completed"
       );
+      return completed;
     } catch (error) {
       const retry =
         isTransientError(error) && job.attemptCount < job.maxAttempts;
@@ -257,14 +263,16 @@ const createLocalQueueWorker = ({
           ? "worker job transient failure; local queue will retry"
           : "worker job failed"
       );
+      return false;
     }
   };
 
   const tick = async () => {
+    let completed = false;
     try {
       const job = await repository.claim({ queueName, leaseMs });
       if (job) {
-        await processJob(job);
+        completed = await processJob(job);
       }
     } catch (error) {
       logger.error(
@@ -276,7 +284,7 @@ const createLocalQueueWorker = ({
         "worker queue error"
       );
     } finally {
-      schedule();
+      schedule(completed);
     }
   };
 
