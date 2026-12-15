@@ -166,7 +166,9 @@ restores files that still match its edits and leaves concurrent edits alone.
 This operation has no public CLI or Desktop entry point.
 
 The [connection record](../packages/shared/src/ai-client-connections.ts)
-stores separate CLI and Desktop grants under `grok-build`. A grant matches
+stores separate CLI and Desktop grants under `grok-build`. Koed saves only its
+own registration for each profile and checks the hook and MCP entries
+against that record and the current grant before handling an event. A grant matches
 the selected profile, command, arguments, environment and hook. Both grants
 can change in a single write after verification. Disconnect advances the
 product revision before removal. This stops an earlier setup from restoring

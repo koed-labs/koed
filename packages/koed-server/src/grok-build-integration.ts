@@ -14,7 +14,11 @@ import {
 } from "node:fs";
 import path from "node:path";
 import lockfile from "proper-lockfile";
-import type { GrokBuildInstallation } from "@koed-labs/shared/ai-client-connections";
+import { z } from "zod";
+import {
+  readGrokBuildConsent,
+  type GrokBuildInstallation
+} from "@koed-labs/shared/ai-client-connections";
 import {
   connectAiClientAfterSetup,
   disconnectAiClientThenRemove
@@ -94,6 +98,52 @@ function replace({ file, before, after }: Edit) {
   }
 }
 
+// Only the owned, non-secret entry is needed to check an installation.
+// Never keep a copy of the rest of a User's profile.
+const registrationSchema = z.strictObject({
+  profile: z.string().min(1).max(4096),
+  installation: z.enum(["cli", "desktop"]),
+  hookCommand: z.string().min(1),
+  mcp: z.strictObject({
+    command: z.string().min(1),
+    args: z.array(z.string()),
+    env: z.strictObject({
+      KOED_HOME: z.string(),
+      KOED_GROK: z.enum(["cli", "desktop"]).optional()
+    })
+  })
+});
+const registrationFile = (home: string, installation: GrokBuildInstallation) =>
+  path.join(home, "state", "grok-build", installation + ".json");
+
+export function readGrokBuildRegistration(
+  home: string,
+  installation: GrokBuildInstallation
+) {
+  try {
+    const file = registrationFile(home, installation);
+    const spec = registrationSchema.parse(JSON.parse(snapshot(file) ?? "null"));
+    if (spec.installation !== installation) return null;
+    const fingerprint = grokBuildRegistrationFingerprint(home, spec);
+    const grant = readGrokBuildConsent(home, installation, fingerprint);
+    if (
+      !grant ||
+      !preflight(home, [spec], "install").every(
+        (edit) => edit.before === edit.after
+      )
+    )
+      return null;
+    return {
+      installation,
+      profile: spec.profile,
+      revision: grant.revision,
+      fingerprint
+    };
+  } catch {
+    return null;
+  }
+}
+
 function preflight(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
@@ -107,6 +157,15 @@ function preflight(
   const edits: Edit[] = [];
   for (const spec of specs) {
     grokBuildRegistrationFingerprint(koedHome, spec);
+    const file = registrationFile(koedHome, spec.installation);
+    const owned = snapshot(file);
+    const saved = JSON.stringify(registrationSchema.parse(spec));
+    if (owned !== null && owned !== saved) throw conflict();
+    edits.push({
+      file,
+      before: owned,
+      after: operation === "install" ? saved : null
+    });
     if (
       realpathSync(spec.profile) !== spec.profile ||
       !lstatSync(spec.profile).isDirectory()

@@ -291,3 +291,5 @@ export * from "./performance-contract.js";
 export * from "./history-management.js";
 export { performanceChoiceSchema } from "./performance-schema.js";
 export { createPerformanceManagement } from "./performance-management.js";
+
+export { readGrokBuildRegistration } from "./grok-build-integration.js";

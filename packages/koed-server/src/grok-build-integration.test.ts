@@ -16,6 +16,7 @@ import {
   type GrokBuildInstallation
 } from "@koed-labs/shared/ai-client-connections";
 import {
+  readGrokBuildRegistration,
   installGrokBuildRegistrations,
   removeGrokBuildRegistrations
 } from "./grok-build-integration.js";
@@ -153,4 +154,28 @@ it("rejects a symlinked hooks directory and never writes through it", async () =
     false
   );
   expect(existsSync(path.join(desktop.profile, "koed.json"))).toBe(false);
+});
+
+it("rechecks the exact registered hooks, MCP entry and live grant without reading transcripts", async () => {
+  const { home, cli, desktop } = fixture();
+  expect(
+    (await installGrokBuildRegistrations(home, [cli, desktop], verified)).ok
+  ).toBe(true);
+  for (const spec of [cli, desktop]) {
+    const read = () => readGrokBuildRegistration(home, spec.installation);
+    expect(read()).toMatchObject({
+      installation: spec.installation,
+      profile: spec.profile,
+      revision: 1
+    });
+    for (const file of Object.values(grokBuildFiles(spec))) {
+      const original = readFileSync(file);
+      writeFileSync(file, "{}");
+      expect(read()).toBeNull();
+      writeFileSync(file, original);
+    }
+    expect(read()).not.toBeNull();
+    expect(removeGrokBuildRegistrations(home, [spec]).ok).toBe(true);
+    expect(read()).toBeNull();
+  }
 });
