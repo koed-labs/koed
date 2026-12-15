@@ -314,8 +314,10 @@ export function useProjectManagement({
   const reviewMove = async (
     check: () => void,
     sessionId: string,
-    sourceId: string
+    move: { sourceId: string } | { destinationId: string }
   ) => {
+    // A confirmed drop updates Home before the full inventory refresh completes.
+    // Read current versions for each drop without waiting for source enumeration.
     const latest = api!.listNamedProjects
       ? mergeProjectSources(
           await api!.listNamedProjects({ catalogOnly: true }),
@@ -327,11 +329,11 @@ export function useProjectManagement({
       api!,
       latest,
       sessionId,
-      undefined,
+      "destinationId" in move ? [move.destinationId] : undefined,
       scopeKey!
     );
     check();
-    requireSoleMembership(review, sourceId);
+    if ("sourceId" in move) requireSoleMembership(review, move.sourceId);
     return review;
   };
   const perform = async (
@@ -446,15 +448,13 @@ export function useProjectManagement({
     };
     let moved = false;
     return run(async (check) => {
-      const review = target.sourceProjectId
-        ? await reviewMove(check, target.sessionId, target.sourceProjectId)
-        : await reviewConversationOrganization(
-            api!,
-            projects,
-            target.sessionId,
-            [destinationId]
-          );
-      check();
+      const review = await reviewMove(
+        check,
+        target.sessionId,
+        target.sourceProjectId
+          ? { sourceId: target.sourceProjectId }
+          : { destinationId }
+      );
       const destination = review.memberships.find(
         (m) => m.project.id === destinationId
       );
@@ -530,11 +530,9 @@ export function useProjectManagement({
           ) =>
             run(async (check) => {
               if (modal.kind === "move" && modal.target.sourceProjectId)
-                await reviewMove(
-                  check,
-                  modal.target.sessionId,
-                  modal.target.sourceProjectId
-                );
+                await reviewMove(check, modal.target.sessionId, {
+                  sourceId: modal.target.sourceProjectId
+                });
               await perform(
                 check,
                 modal.target,

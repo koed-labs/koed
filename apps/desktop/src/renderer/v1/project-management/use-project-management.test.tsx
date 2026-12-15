@@ -13,6 +13,7 @@ import { PersonalMemoryStore } from "../../state/personal-memory.js";
 import { ProjectAnchorChips } from "../project-page/ProjectAnchorChips.js";
 import {
   buildProjectSidebar,
+  NO_PROJECT_ID,
   showSidebarDrops,
   type SidebarProject
 } from "../project-sidebar-model.js";
@@ -934,6 +935,80 @@ it.each([
     await act(async () => root.unmount());
     host.remove();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("accepts consecutive Home drops into the same Project while inventory refresh is pending", async () => {
+  const fixture = createProjectManagementValidationApi();
+  const destination = validationId(4);
+  // Give a second capture the same unresolved source state as the loose one.
+  const context = fixture.contexts.get(fixture.threads[5]!.sessionId!)!;
+  const loose = fixture.contexts.get(fixture.threads[8]!.sessionId!)!;
+  context.git = structuredClone(loose.git);
+  context.folder = structuredClone(loose.folder);
+  const store = new PersonalMemoryStore(fixture.api);
+  const projects = [...(await store.loadProjects()).projectsById.values()];
+  const rows = buildProjectSidebar(projects, [], new Map()).find(
+    (group) => group.id === NO_PROJECT_ID
+  )!.conversations;
+  expect(rows).toHaveLength(2);
+  // Neither drop can rely on the full source inventory having refreshed.
+  const reads: Array<(projects: ReturnType<typeof fixture.inventory>) => void> =
+    [];
+  vi.spyOn(fixture.api, "listProjects").mockImplementation(
+    () => new Promise((resolve) => reads.push(resolve))
+  );
+  const manage = vi.spyOn(fixture.api, "manageProject");
+  const completed = vi.fn();
+  function Screen() {
+    const { management, overlays } = useProjectManagement({
+      api: fixture.api,
+      scopeKey: "consecutive-drops",
+      store,
+      projects,
+      onOrganized: vi.fn()
+    });
+    return (
+      <>
+        {rows.map((row) => (
+          <button
+            key={row.key}
+            data-drop
+            onClick={() =>
+              void management!.onDrop(row, destination).then(completed)
+            }
+          >
+            Drop
+          </button>
+        ))}
+        {overlays}
+      </>
+    );
+  }
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => root.render(<Screen />));
+    const buttons = host.querySelectorAll<HTMLButtonElement>("[data-drop]");
+    for (const button of buttons) await act(async () => button.click());
+    expect(
+      manage.mock.calls.map(
+        ([input]) => input.action === "explain_session" && input.expectedVersion
+      )
+    ).toEqual([1, 2]);
+    expect(completed.mock.calls).toEqual([[true], [true]]);
+    for (const row of rows)
+      expect(
+        fixture.projects.get(destination)!.direct.has(row.sessionId!)
+      ).toBe(true);
+  } finally {
+    await act(async () => {
+      for (const resolve of reads) resolve(fixture.inventory());
+    });
+    await act(async () => root.unmount());
+    host.remove();
     vi.unstubAllGlobals();
   }
 });
