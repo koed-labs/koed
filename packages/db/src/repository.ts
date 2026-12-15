@@ -6494,6 +6494,12 @@ export const createMemorySourceRepository = (
                 order by me.captured_at asc, me.id asc
               ) as pending_rank
             from uncovered me
+            -- Keep the per-event expression separate so PostgreSQL does not
+            -- extract the same metadata again for each approval check.
+            cross join lateral (
+              select coalesce(me.payload -> 'metadata','{}'::jsonb) as metadata
+              offset 0
+            ) activity
             left join conversation_projection_processing_outbox processing
               on processing.event_id = me.id
             where ($3::text is null or coalesce(
@@ -6501,7 +6507,7 @@ export const createMemorySourceRepository = (
                 'normal_embedding_lcm'
               ) = $3)
               and pds_session_recall_ready(me.session_id)
-              and ${semanticMemoryEventEligibleSql("me", true)}
+              and ${semanticMemoryEventEligibleSql("me", "dispatch")}
               and (
                 not exists (
                   select 1
