@@ -4793,17 +4793,20 @@ export const createMemorySourceRepository = (
             and session_id is not null
         ), historical_admissions as (
           -- The first page still sets priority after Projection processes it.
-          select history.session_id, history.visibility,
-            min(history.import_observed_at) as first_admission_at
+          select pending.session_id, pending.visibility, first_history.first_admission_at
           from pending_historical_sessions pending
-          join conversation_items history
-            on history.session_id = pending.session_id
-            and history.visibility = pending.visibility
-            and history.owner_user_id = $1
-          where history.import_observed_at is not null
-            and history.memory_excluded_at is null
-            and history.personal_deleted_at is null
-          group by history.session_id, history.visibility
+          cross join lateral (
+            select history.import_observed_at as first_admission_at
+            from conversation_items history
+            where history.session_id = pending.session_id
+              and history.visibility = pending.visibility
+              and history.owner_user_id = $1
+              and history.import_observed_at is not null
+              and history.memory_excluded_at is null
+              and history.personal_deleted_at is null
+            order by history.import_observed_at
+            limit 1
+          ) first_history
         ), ordered_items as (
           select
             pending_items.*,
