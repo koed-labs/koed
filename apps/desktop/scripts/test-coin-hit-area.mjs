@@ -58,6 +58,13 @@ async function verify(window, artwork) {
   }
   await clickAfterHover(100, y - 6, "standing");
   await clickAfterHover(112, y - 6, "neighbor");
+
+  // The glow extends over the neighbouring coin without intercepting clicks.
+  await page.executeJavaScript(
+    "document.querySelector('#standing').setAttribute('data-selected', '')"
+  );
+  await clickAfterHover(100, y - 6, "standing");
+  await clickAfterHover(112, y - 6, "neighbor");
 }
 
 app

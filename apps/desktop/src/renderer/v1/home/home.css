@@ -719,12 +719,13 @@ button.v1-home-pill[data-repair]:hover {
 /* Conversations in no Project lie on the floor as coins, flattened as if
    seen lying down; hover or focus names one. */
 .v1-home-floor {
+  container-type: inline-size;
   position: absolute;
   inset: 0;
   z-index: 3;
   pointer-events: none;
 }
-.v1-home-floor-coin {
+:is(.v1-home-floor-coin, .v1-home-roll) {
   all: unset;
   user-select: none;
   -webkit-user-select: none;
@@ -738,7 +739,7 @@ button.v1-home-pill[data-repair]:hover {
   /* Coins keep one size, on the floor or in the hand; those further back
      in the band lie slightly dimmer. */
   transform: translateX(-50%);
-  opacity: calc(1 - 0.25 * var(--coin-depth, 0));
+  opacity: calc(1 - 0.14 * var(--coin-depth, 0));
   transform-origin: 50% 100%;
   cursor: grab;
   pointer-events: auto;
@@ -778,9 +779,6 @@ button.v1-home-pill[data-repair]:hover {
   rotate: calc(var(--coin-angle, 0deg) * 0.25);
   scale: 1 cos(var(--coin-angle, 0deg));
 }
-.v1-home-floor-coin:not([data-motion="rest"]) .v1-home-floor-tip {
-  display: none;
-}
 .v1-home-floor-coin:focus-visible {
   outline: 2px solid var(--v1-accent-text);
   outline-offset: 3px;
@@ -793,7 +791,7 @@ button.v1-home-pill[data-repair]:hover {
   display: none;
   align-items: center;
   gap: 6px;
-  max-width: 260px;
+  max-width: min(260px, 100cqw - 20px);
   padding: 6px 10px;
   border: 1px solid var(--v1-border);
   border-radius: 10px;
@@ -805,10 +803,10 @@ button.v1-home-pill[data-repair]:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transform: translateX(-50%);
+  pointer-events: none;
 }
-.v1-home-floor-coin:hover .v1-home-floor-tip,
-.v1-home-floor-coin:focus-visible .v1-home-floor-tip {
+.v1-home-floor-coin[data-motion="rest"]:is(:hover, :focus-visible)
+  .v1-home-floor-tip {
   display: inline-flex;
 }
 .v1-home-floor-client {
@@ -881,9 +879,6 @@ button.v1-home-pill[data-repair]:hover {
     transform 260ms ease-in,
     opacity 260ms ease-in;
   pointer-events: none;
-}
-.v1-home-floor-coin[data-motion="absorbed"] .v1-home-floor-tip {
-  display: none;
 }
 .v1-home-stage[data-reduced-motion] .v1-home-kin[data-drop]::before {
   animation: none;
@@ -1072,4 +1067,234 @@ button.v1-home-pill[data-repair]:hover {
   z-index: 1;
   width: min(460px, 100%);
   text-align: center;
+}
+
+/* useStageBox measures the caption to place the Kin and coins. Keep that
+   measurement independent of selection, even as a summary loads. */
+.v1-home-stage:has(> .v1-home-inspector) {
+  container-type: inline-size;
+  --v1-home-today-height: 56px;
+  --v1-home-inspector-max-height: 83px;
+  --v1-home-floor-inset: calc(var(--v1-home-inspector-max-height) + 17px);
+}
+.v1-home-caption:has(+ .v1-home-inspector) {
+  /* useStageBox already adds the 44px caption inset. */
+  padding-block-end: calc(var(--v1-home-floor-inset) - 44px);
+}
+.v1-home-inspector {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 4;
+  max-height: var(--v1-home-inspector-max-height);
+  overflow: auto;
+  background: var(--v1-rail);
+  scrollbar-width: thin;
+}
+/* Keep the repacking controls in view beside a selected item. */
+.v1-home-inspector:has(> :first-child + .v1-project-roll-up) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  border-block-start: 1px solid var(--v1-border);
+}
+.v1-home-inspector:has(> :first-child + .v1-project-roll-up) > :first-child {
+  border-block-start: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.v1-home-inspector .v1-project-roll-up:not(:first-child) {
+  align-items: flex-end;
+  justify-content: center;
+  flex-direction: column;
+  padding: 6px 16px 6px 0;
+}
+.v1-home-inspector .v1-project-roll-up:first-child {
+  border-block-start: 1px solid var(--v1-border);
+  padding-block-start: 0.75rem;
+}
+.v1-home-roll {
+  width: 32px;
+  height: 22px;
+}
+.v1-home-roll .v1-coin-tip {
+  max-width: min(300px, 100cqw - 20px);
+}
+/* Percentages in translateX refer to the label itself. Center it over its
+   coin until either edge reaches the floor's 10px inset. */
+.v1-home-floor :is(.v1-home-floor-tip, .v1-coin-tip) {
+  transform: translateX(
+    clamp(
+      calc(10px - 50cqw - var(--coin-offset)),
+      -50%,
+      calc(50cqw - 10px - var(--coin-offset) - 100%)
+    )
+  );
+}
+.v1-home-roll:not([data-motion="rest"]) {
+  cursor: grabbing;
+  opacity: 1;
+  transition: none;
+}
+.v1-home-floor .v1-coin-host[data-back][data-motion="rest"] {
+  opacity: 0.8;
+}
+.v1-home-floor[data-selecting]
+  .v1-coin-host[data-motion="rest"]:not(
+    [data-selected],
+    [data-client-match],
+    :hover,
+    :focus-visible
+  ) {
+  opacity: 0.35;
+}
+.v1-home-floor .v1-coin-host[data-selected] {
+  filter: none;
+}
+.v1-home-floor .v1-coin-host[data-selected][data-motion="rest"] {
+  z-index: 130 !important;
+}
+.v1-home-floor
+  .v1-coin-host:is([data-selected], [data-client-match])[data-motion="rest"] {
+  opacity: 1;
+}
+.v1-home-floor
+  :is(.v1-home-floor-coin, .v1-home-roll)[data-motion="rest"]:is(
+    :hover,
+    :focus-visible
+  ) {
+  opacity: 1;
+  z-index: 140 !important;
+}
+
+.v1-home-overview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 4.5rem;
+  padding: 10px 18px;
+  border-block-start: 1px solid var(--v1-border);
+  color: var(--v1-muted);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+.v1-home-overview strong {
+  font-size: 0.9rem;
+  font-weight: 625;
+  color: var(--v1-fg);
+}
+.v1-home-overview > button {
+  flex: none;
+}
+.v1-home-overview-copy {
+  flex: 1;
+  min-width: 0;
+}
+.v1-home-overview-copy > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.v1-home-overview-copy :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v1-home-overview-copy small {
+  font-size: inherit;
+}
+.v1-home-today {
+  min-height: var(--v1-home-today-height);
+  padding: 4px 20px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.v1-home-today :is(strong, b) {
+  color: var(--v1-fg);
+  font-weight: 620;
+}
+.v1-home-today strong {
+  font-size: 14px;
+}
+.v1-home-today > span:not(.v1-home-unassigned) {
+  white-space: nowrap;
+}
+.v1-home-today-projects {
+  border-inline-start: 1px solid var(--v1-border);
+  padding-inline-start: 12px;
+  line-height: 16px;
+}
+.v1-home-today svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.v1-home-today > svg {
+  color: var(--v1-accent-text);
+  margin-inline-end: -5px;
+}
+.v1-home-unassigned {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-start: auto;
+}
+@container (max-width: 510px) {
+  .v1-home-overview:not(.v1-home-today) {
+    gap: 8px;
+    padding: 6px 12px;
+    line-height: 1.4;
+    font-size: 12px;
+  }
+  .v1-home-overview-copy > div {
+    display: block;
+  }
+  .v1-home-overview:not(.v1-home-today) > button {
+    font-size: 12px;
+  }
+  .v1-home-overview:not(.v1-home-today) > button svg {
+    display: none;
+  }
+  .v1-home-today {
+    font-size: 12px;
+    column-gap: 7px;
+    padding-inline: 12px;
+  }
+  .v1-home-today-projects {
+    padding-inline-start: 7px;
+  }
+  .v1-home-today > svg,
+  .v1-home-unassigned svg {
+    display: none;
+  }
+}
+.v1-home-kin[aria-pressed="true"] {
+  opacity: 1;
+}
+.v1-home-kin[aria-pressed="true"] .v1-kin-reaction,
+.v1-home-keycap[aria-pressed="true"] {
+  filter: drop-shadow(0 0 9px rgb(255 166 26 / 0.85));
+}
+.v1-home-stage:has(> .v1-home-kin[aria-pressed="true"])
+  .v1-home-kin[aria-pressed="false"]:not(:hover, :focus-visible, [data-drop]),
+.v1-home-keycaps:has([aria-pressed="true"])
+  .v1-home-keycap[aria-pressed="false"]:not(:hover, :focus-visible) {
+  opacity: 0.48;
+}
+
+/* Keep the title and Quick Read on single lines even beside Roll up. */
+.v1-home-inspector .v1-project-coin-preview > .v1-project-conversation {
+  padding-block: 8px;
+}
+.v1-home-inspector .v1-project-conversation-head h3 button {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.v1-home-inspector .v1-project-coin-preview .v1-project-conversation-body {
+  padding-block: 0;
 }

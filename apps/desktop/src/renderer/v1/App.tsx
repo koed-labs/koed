@@ -34,6 +34,7 @@ import { useConversationSummaryCards } from "./conversation/use-conversation-sum
 import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
+import { homeInventory } from "./home/project-collections.js";
 import { Home, HomeOnboarding } from "./home/Home.js";
 import {
   tourSteps,
@@ -201,7 +202,7 @@ export function V1App({
   const [recallTask, setRecallTask] = useState<RecallTaskLink | null>(null);
   const [question, setQuestion] = useState<{
     scopeKey: string;
-    projectId: string;
+    projectId: string | null;
     id: string;
     opener: HTMLElement;
   } | null>(null);
@@ -497,7 +498,8 @@ export function V1App({
     [store, scopeKey]
   );
   useEffect(() => {
-    if (onboardingFinished && canReadInventory) void loadInventory();
+    if (onboardingFinished && canReadInventory)
+      void loadInventory({ background: "full" });
   }, [loadInventory, onboardingFinished, canReadInventory]);
   // Projects appear while history is processed, so refresh them with status.
   useEffect(() => {
@@ -511,7 +513,7 @@ export function V1App({
     // A newer read supersedes the current one. Polling faster than a full
     // inventory can load would leave the sidebar on its preview indefinitely.
     if (active && !store?.current().reading)
-      void loadInventory({ silent: true });
+      void loadInventory({ silent: true, background: "full" });
   }, [loadInventory, onboardingFinished, status, statusRevision, store]);
   const claudeHistoryCompletedAt =
     status?.historicalIngestion?.claude?.lifecycle === "completed"
@@ -519,7 +521,7 @@ export function V1App({
       : null;
   useEffect(() => {
     if (onboardingFinished && apiHealthy && claudeHistoryCompletedAt)
-      void loadInventory({ silent: true });
+      void loadInventory({ silent: true, background: "full" });
   }, [loadInventory, onboardingFinished, apiHealthy, claudeHistoryCompletedAt]);
   useEffect(() => {
     if (status?.api.state === "healthy") setError(null);
@@ -616,7 +618,10 @@ export function V1App({
       try {
         const metadata = await platform.ensureIndependentProject();
         if (!current()) return;
-        const refreshed = await store.loadProjects({ silent: true });
+        const refreshed = await store.loadProjects({
+          silent: true,
+          background: "full"
+        });
         if (!current()) return;
         setIndependentProject(
           projectForLocalProject(
@@ -998,60 +1003,22 @@ export function V1App({
             ? "Services are unavailable. Check Settings."
             : null;
   const servicesStarting = !serviceError && !canReadInventory;
-  const homeConversations = useMemo(() => {
-    const conversations = new Map<
-      string,
-      {
-        key: string;
-        aliases: string[];
-        client: SidebarConversation["client"];
-        projectIds: string[];
-      }
-    >();
-    for (const project of sidebarProjects) {
-      for (const row of project.conversations) {
-        const conversation = conversations.get(row.key) ?? {
-          key: row.key,
-          aliases: [],
-          client: row.client,
-          projectIds: []
-        };
-        conversation.aliases.push(...row.aliases);
-        if (project.id !== "no-project")
-          conversation.projectIds.push(project.id);
-        conversations.set(row.key, conversation);
-      }
-    }
-    return [...conversations.values()];
-  }, [sidebarProjects]);
-  // Conversations in no Project lie on Home's floor as coins.
-  const looseConversations = useMemo(
-    () =>
-      (
-        sidebarProjects.find((project) => project.id === "no-project")
-          ?.conversations ?? []
-      ).map(({ key, title, latestAt, client, aliases }) => ({
-        key,
-        aliases,
-        title,
-        latestAt,
-        client
-      })),
-    [sidebarProjects]
-  );
-  const openLooseConversation = (key: string) => {
-    const conversation = sidebarProjects
-      .find((project) => project.id === "no-project")
-      ?.conversations.find((item) => item.key === key);
+  const {
+    conversations: homeConversations,
+    loose: looseConversations,
+    rowFor
+  } = useMemo(() => homeInventory(sidebarProjects), [sidebarProjects]);
+  const openHomeConversation = (key: string, projectId?: string) => {
+    const conversation = rowFor(key, projectId);
     if (!conversation) return;
-    setRoute(openSidebarConversation(conversation, NO_ANCHOR_ID));
-    revealSidebarProject(NO_ANCHOR_ID);
+    const origin = projectId ?? NO_ANCHOR_ID;
+    const destination = openSidebarConversation(conversation, origin);
+    setRoute(destination);
+    revealSidebarProject(origin, destination);
   };
   // A floor coin let go over a Project's Kin adds its conversation there.
   const dropLooseConversation = (key: string, projectId: string) => {
-    const row = sidebarProjects
-      .find((project) => project.id === "no-project")
-      ?.conversations.find((item) => item.key === key);
+    const row = looseConversations?.find((item) => item.key === key);
     return row && projectManagement.management
       ? projectManagement.management.onDrop(row, projectId).then(Boolean)
       : Promise.resolve(false);
@@ -1066,7 +1033,7 @@ export function V1App({
         sessionId,
         groups: sidebarProjects,
         open: (row) => setRoute({ ...openSidebarConversation(row), sessionId }),
-        refresh: () => void loadInventory({ silent: true }),
+        refresh: () => void loadInventory({ silent: true, background: "full" }),
         options
       }),
     [sidebarProjects, loadInventory, setRoute]
@@ -1154,6 +1121,7 @@ export function V1App({
     const refresh = () => {
       void statusStore.refresh();
       void loadInventory({
+        background: "full",
         silent: true,
         revalidateThread: conversationThread
       });
@@ -1201,7 +1169,10 @@ export function V1App({
   const loadRecall = personalMemoryApi?.loadConversationRecall;
   const dataRevision = snapshot?.revision ?? 0;
   const readsRecall =
-    !!loadRecall && (route.kind === "project" || Boolean(recallSessionId));
+    !!loadRecall &&
+    (route.kind === "project" ||
+      route.kind === "home" ||
+      Boolean(recallSessionId));
   useEffect(() => {
     if (!readsRecall) return;
     const refresh = () => {
@@ -1232,10 +1203,11 @@ export function V1App({
     };
   }, [loadRecall, scopeKey, recallSessionId]);
   const selectedQuestion =
-    route.kind === "project" &&
     question &&
     question.scopeKey === scopeKey &&
-    question.projectId === route.projectId
+    (route.kind === "project"
+      ? question.projectId === route.projectId
+      : route.kind === "home" && question.projectId === null)
       ? question
       : null;
   useEffect(() => {
@@ -1769,6 +1741,7 @@ export function V1App({
                   clients={homeClientList}
                   onOpenAiClient={(id, opener) => openAiModels({ id, opener })}
                   entries={homeEntries}
+                  inventory={visibleProjects}
                   agent={agent}
                   statusStore={statusStore}
                   onOpenProject={openProject}
@@ -1777,8 +1750,23 @@ export function V1App({
                       ? (id) => openRecallTask(id, inventoryScope)
                       : undefined
                   }
+                  key={scopeKey}
                   looseConversations={looseConversations}
+                  preview={{
+                    load: loadRecall,
+                    revision: `${dataRevision}:${recallRefresh}`,
+                    summaryCards,
+                    actions: (key, projectId) => {
+                      const row = rowFor(key, projectId);
+                      return row && renderConversationActions(row);
+                    },
+                    onOpenQuestion: (id, opener) => {
+                      if (scopeKey)
+                        setQuestion({ scopeKey, projectId: null, id, opener });
+                    }
+                  }}
                   conversations={homeConversations}
+                  activityReady={verifiedPhase === "full"}
                   conversationScope={
                     inventoryReady &&
                     verifiedPhase === "full" &&
@@ -1786,7 +1774,7 @@ export function V1App({
                       ? scopeKey
                       : null
                   }
-                  onOpenConversation={openLooseConversation}
+                  onOpenConversation={openHomeConversation}
                   {...(projectManagement.management
                     ? { onDropConversation: dropLooseConversation }
                     : {})}

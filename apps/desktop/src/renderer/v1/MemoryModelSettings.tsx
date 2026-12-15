@@ -19,6 +19,7 @@ import {
   type ReadModel,
   type Draft
 } from "../views/preferences/local-ai-client-settings-helpers.js";
+import { ClientIcon } from "./ClientIcon.js";
 import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import { Group, PageLink, SettingsErrorNotice } from "./settings-controls.js";
 import { clients, type ClientId } from "./onboarding/model.js";
@@ -82,13 +83,7 @@ export function MemoryModelLink({
       page="memory-model"
       ariaLabel="Open Memory Model settings"
       onOpen={onOpen}
-      icon={
-        provider && (
-          <span className={"client-icon " + provider}>
-            <AiClientLogo id={provider} />
-          </span>
-        )
-      }
+      icon={provider && <ClientIcon id={provider} />}
       note={
         needsAttention
           ? read && assignment
