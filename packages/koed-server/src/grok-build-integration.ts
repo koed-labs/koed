@@ -1,0 +1,246 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import path from "node:path";
+import lockfile from "proper-lockfile";
+import type { GrokBuildInstallation } from "@koed-labs/shared/ai-client-connections";
+import {
+  connectAiClientAfterSetup,
+  disconnectAiClientThenRemove
+} from "./ai-client-authorization.js";
+import {
+  grokBuildFiles,
+  grokBuildRegistrationFingerprint,
+  planGrokBuildRegistration,
+  type GrokBuildRegistrationSpec
+} from "./grok-build-registration.js";
+import { withFileLock } from "./file-lock.js";
+
+interface Edit {
+  file: string;
+  before: string | null;
+  after: string | null;
+}
+const limit = 4 * 1024 * 1024;
+const conflict = () =>
+  new Error(
+    "Grok Build configuration changed. Check the profile and try again."
+  );
+
+function snapshot(file: string) {
+  const parent = path.dirname(file);
+  if (
+    lstatSync(parent, { throwIfNoEntry: false }) &&
+    realpathSync(parent) !== parent
+  )
+    throw conflict();
+  const observed = lstatSync(file, { throwIfNoEntry: false });
+  if (!observed) return null;
+  if (!observed.isFile() || observed.nlink !== 1 || observed.size > limit)
+    throw conflict();
+  const fd = openSync(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const opened = fstatSync(fd);
+    if (
+      observed.ino !== opened.ino ||
+      observed.dev !== opened.dev ||
+      observed.size !== opened.size
+    )
+      throw conflict();
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      readFileSync(fd)
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function replace({ file, before, after }: Edit) {
+  if (before === after) return;
+  const parent = path.dirname(file);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (realpathSync(parent) !== parent) throw conflict();
+  if (after === null) {
+    if (snapshot(file) !== before) throw conflict();
+    rmSync(file);
+    return;
+  }
+  if (Buffer.byteLength(after) > limit) throw conflict();
+  if (before === null) {
+    writeFileSync(file, after, { flag: "wx", mode: 0o600 });
+    return;
+  }
+  const temp = file + "." + randomUUID() + ".tmp";
+  writeFileSync(temp, after, { flag: "wx", mode: 0o600 });
+  try {
+    if (snapshot(file) !== before) throw conflict();
+    renameSync(temp, file);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function preflight(
+  koedHome: string,
+  specs: readonly GrokBuildRegistrationSpec[],
+  operation: "install" | "remove"
+) {
+  if (
+    !specs.length ||
+    new Set(specs.map((s) => s.installation)).size !== specs.length
+  )
+    throw conflict();
+  const edits: Edit[] = [];
+  for (const spec of specs) {
+    grokBuildRegistrationFingerprint(koedHome, spec);
+    if (
+      realpathSync(spec.profile) !== spec.profile ||
+      !lstatSync(spec.profile).isDirectory()
+    )
+      throw conflict();
+    const paths = grokBuildFiles(spec);
+    const before = { hooks: snapshot(paths.hooks), mcp: snapshot(paths.mcp) };
+    const after = planGrokBuildRegistration(spec, before, operation);
+    for (const key of ["hooks", "mcp"] as const)
+      edits.push({ file: paths[key], before: before[key], after: after[key] });
+  }
+  return edits;
+}
+
+function undo(written: Edit[]) {
+  let complete = true;
+  for (const edit of written.reverse()) {
+    try {
+      const current = snapshot(edit.file);
+      if (current === edit.before) continue;
+      if (current !== edit.after) {
+        complete = false;
+        continue;
+      }
+      replace({ file: edit.file, before: edit.after, after: edit.before });
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
+}
+
+function apply(edits: Edit[], written: Edit[]) {
+  for (const edit of edits) {
+    if (edit.before === edit.after) continue;
+    replace(edit);
+    written.push(edit);
+  }
+}
+
+const lock = (koedHome: string) =>
+  path.join(koedHome, "state", "grok-build-registration");
+const failure = (koedHome: string) => ({
+  ok: false,
+  koedHome,
+  error: "Check your Grok Build configuration. Koed could not safely update it."
+});
+
+/** Internal transaction only. The verifier must also check the client's effective registration. */
+export async function installGrokBuildRegistrations(
+  koedHome: string,
+  specs: readonly GrokBuildRegistrationSpec[],
+  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>
+) {
+  // Serialize installers through verification and rollback. Disconnect uses
+  // the shorter write lock so it can revoke while verification is pending.
+  const setupLock = lock(koedHome) + "-setup";
+  let release: () => void;
+  try {
+    mkdirSync(path.dirname(setupLock), { recursive: true, mode: 0o700 });
+    release = lockfile.lockSync(setupLock, { realpath: false, retries: 0 });
+  } catch {
+    return failure(koedHome);
+  }
+  try {
+    return await install(koedHome, specs, verify);
+  } finally {
+    release();
+  }
+}
+
+async function install(
+  koedHome: string,
+  specs: readonly GrokBuildRegistrationSpec[],
+  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>
+) {
+  const written: Edit[] = [];
+  let edits: Edit[] = [];
+  let result: { ok: boolean; koedHome: string; error?: string };
+  try {
+    const registrations: Partial<Record<GrokBuildInstallation, string>> = {};
+    for (const spec of specs)
+      registrations[spec.installation] = grokBuildRegistrationFingerprint(
+        koedHome,
+        spec
+      );
+    result = await connectAiClientAfterSetup({
+      client: "grok-build",
+      koedHome,
+      registrations,
+      run: () => {
+        withFileLock(lock(koedHome), () => {
+          edits = preflight(koedHome, specs, "install");
+          apply(edits, written);
+        });
+        return Promise.resolve({ ok: true, koedHome });
+      },
+      verify: async () => {
+        for (const spec of specs) if (!(await verify(spec))) return false;
+        return edits.every((edit) => snapshot(edit.file) === edit.after);
+      }
+    });
+  } catch {
+    result = failure(koedHome);
+  }
+  if (!result.ok && written.length) {
+    try {
+      if (!withFileLock(lock(koedHome), () => undo(written)))
+        return failure(koedHome);
+    } catch {
+      return failure(koedHome);
+    }
+  }
+  return result;
+}
+
+export function removeGrokBuildRegistrations(
+  koedHome: string,
+  specs: readonly GrokBuildRegistrationSpec[]
+) {
+  return disconnectAiClientThenRemove({
+    client: "grok-build",
+    koedHome,
+    installations: specs.map((s) => s.installation),
+    remove: () => {
+      try {
+        withFileLock(lock(koedHome), () => {
+          const edits = preflight(koedHome, specs, "remove");
+          apply(edits, []);
+        });
+        return { ok: true, koedHome };
+      } catch {
+        return failure(koedHome);
+      }
+    }
+  });
+}

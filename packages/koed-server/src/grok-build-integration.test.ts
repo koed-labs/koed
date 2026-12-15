@@ -1,0 +1,156 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { it, expect, onTestFinished } from "vitest";
+import {
+  readGrokBuildConsent,
+  type GrokBuildInstallation
+} from "@koed-labs/shared/ai-client-connections";
+import {
+  installGrokBuildRegistrations,
+  removeGrokBuildRegistrations
+} from "./grok-build-integration.js";
+import {
+  grokBuildFiles,
+  grokBuildRegistrationFingerprint
+} from "./grok-build-registration.js";
+
+function fixture() {
+  const root = realpathSync(
+    mkdtempSync(path.join(tmpdir(), "koed-grok-setup-"))
+  );
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "koed");
+  const spec = (installation: GrokBuildInstallation) => {
+    const profile = path.join(root, installation);
+    mkdirSync(profile);
+    return {
+      profile,
+      installation,
+      mcp: {
+        command: "/bin/node",
+        args: ["/demo/cli.js"],
+        env: { KOED_HOME: home }
+      },
+      hookCommand: "/demo/hook " + installation
+    };
+  };
+  const cli = spec("cli"),
+    desktop = spec("desktop");
+  const consent = (entry: typeof cli) =>
+    readGrokBuildConsent(
+      home,
+      entry.installation,
+      grokBuildRegistrationFingerprint(home, entry)
+    );
+  return { home, cli, desktop, consent };
+}
+
+const verified = () => Promise.resolve(true);
+it("preflights both installations before changing the first file", async () => {
+  const { home, cli, desktop, consent } = fixture();
+  writeFileSync(
+    grokBuildFiles(desktop).mcp,
+    '{"mcpServers":{"koed":{"command":"custom"}}}'
+  );
+  expect(
+    (await installGrokBuildRegistrations(home, [cli, desktop], verified)).ok
+  ).toBe(false);
+  expect(existsSync(grokBuildFiles(cli).hooks)).toBe(false);
+  expect(existsSync(grokBuildFiles(cli).mcp)).toBe(false);
+  expect(consent(cli)).toBeNull();
+});
+
+it("rolls back only its own unchanged edits when verification fails", async () => {
+  const { home, cli, desktop, consent } = fixture();
+  const config = grokBuildFiles(cli).mcp;
+  writeFileSync(config, "# existing");
+  const result = await installGrokBuildRegistrations(
+    home,
+    [cli, desktop],
+    (spec) => {
+      if (spec === desktop)
+        writeFileSync(grokBuildFiles(desktop).mcp, '{"userEdit":true}');
+      return Promise.resolve(true);
+    }
+  );
+  expect(result.ok).toBe(false);
+  expect(readFileSync(config, "utf8")).toBe("# existing");
+  expect(readFileSync(grokBuildFiles(desktop).mcp, "utf8")).toBe(
+    '{"userEdit":true}'
+  );
+  for (const entry of [cli, desktop]) {
+    expect(existsSync(grokBuildFiles(entry).hooks)).toBe(false);
+    expect(consent(entry)).toBeNull();
+  }
+});
+
+it("allows a later Disconnect to win while setup verifies", async () => {
+  const { home, cli, desktop, consent } = fixture();
+  const result = await installGrokBuildRegistrations(
+    home,
+    [cli, desktop],
+    async (spec) => {
+      if (spec === cli) {
+        const other = await installGrokBuildRegistrations(
+          home,
+          [desktop],
+          verified
+        );
+        if (other.ok) throw new Error("overlapping setup");
+        removeGrokBuildRegistrations(home, [cli]);
+      }
+      return true;
+    }
+  );
+  expect(result.ok).toBe(false);
+  expect(consent(cli)).toBeNull();
+  expect(consent(desktop)).toBeNull();
+  for (const entry of [cli, desktop])
+    expect(existsSync(grokBuildFiles(entry).hooks)).toBe(false);
+});
+
+it("keeps the CLI connected if a later Desktop install fails", async () => {
+  const { home, cli, desktop, consent } = fixture();
+  const initial = await installGrokBuildRegistrations(home, [cli], verified);
+  expect(initial.ok).toBe(true);
+  const original = consent(cli);
+  expect(original).toBeTruthy();
+  expect(consent(desktop)).toBeNull();
+  expect(
+    (
+      await installGrokBuildRegistrations(home, [cli, desktop], (spec) =>
+        Promise.resolve(spec === cli)
+      )
+    ).ok
+  ).toBe(false);
+  expect(consent(cli)).toEqual(original);
+  expect(consent(desktop)).toBeNull();
+  const config = grokBuildFiles(cli).mcp;
+  writeFileSync(
+    config,
+    "# user changed this\n[mcp_servers.koed]\ncommand='other'"
+  );
+  writeFileSync(grokBuildFiles(cli).hooks, "{}");
+  expect(removeGrokBuildRegistrations(home, [cli]).ok).toBe(false);
+  expect(consent(cli)).toBeNull();
+  expect(readFileSync(config, "utf8")).toContain("command='other'");
+});
+
+it("rejects a symlinked hooks directory and never writes through it", async () => {
+  const { home, cli, desktop } = fixture();
+  symlinkSync(desktop.profile, path.join(cli.profile, "hooks"));
+  expect((await installGrokBuildRegistrations(home, [cli], verified)).ok).toBe(
+    false
+  );
+  expect(existsSync(path.join(desktop.profile, "koed.json"))).toBe(false);
+});
