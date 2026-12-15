@@ -2841,31 +2841,25 @@ const linkMemoryEventSources = async (
   sourceRole = DERIVED_SOURCE_ROLE,
   sourceOrderOffset = 0
 ): Promise<void> => {
-  for (let index = 0; index < conversationItemIds.length; index += 1) {
-    await pool.query(
-      `
+  if (conversationItemIds.length === 0) return;
+  await pool.query(
+    `
         insert into memory_event_sources (
           memory_event_id,
           conversation_item_id,
           source_order,
           source_role
         )
-        select $1, ci.id, $3, $4
-        from conversation_items ci
+        select $1, ci.id, $3::integer + requested.position::integer - 1, $4
+        from unnest($2::uuid[]) with ordinality as requested(id, position)
+        join conversation_items ci on ci.id = requested.id
         join memory_events me on me.id = $1
-        where ci.id = $2
-          and ci.visibility = me.visibility
+        where ci.visibility = me.visibility
           and ci.owner_user_id = me.owner_user_id
         on conflict do nothing
       `,
-      [
-        memoryEventId,
-        conversationItemIds[index],
-        sourceOrderOffset + index,
-        sourceRole
-      ]
-    );
-  }
+    [memoryEventId, conversationItemIds, sourceOrderOffset, sourceRole]
+  );
 };
 
 const scheduleSemanticMemoryRebuilds = async (
@@ -5646,6 +5640,37 @@ const buildMemorySourceRepository = (
                 ?.selectionUnitId
             : undefined;
 
+        const readFreshness = (ids: string[], lock: boolean) =>
+          projectionCoordinatorClient.query<{
+            id: string;
+            visibility: string;
+            source_hash: string;
+            canonical_source_priority: number;
+            projection_status: string;
+            projection_policy_revision: string | null;
+          }>(
+            `select id, visibility, source_hash, canonical_source_priority, projection_status,
+                projection_policy_revision::text as projection_policy_revision
+              from conversation_items
+              where id = any($1::uuid[]) and owner_user_id = $2
+              order by id ${lock ? "for update" : ""}`,
+            [ids, actor.userId]
+          );
+        // Ordinary items have one candidate per row. Lock them in stable order
+        // so their revision stays current until this historical pass commits.
+        const ordinaryIds = historicalBatch
+          ? candidates
+              .filter(({ row }) => row.logical_source_id === null)
+              .map(({ row }) => row.id)
+          : [];
+        const lockedRows = ordinaryIds.length
+          ? new Map(
+              (await readFreshness(ordinaryIds, true)).rows.map((row) => [
+                row.id,
+                row
+              ])
+            )
+          : null;
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
@@ -5675,25 +5700,11 @@ const buildMemorySourceRepository = (
             disposition
           } = candidate;
           try {
-            const freshness = await projectionCoordinatorClient.query<{
-              source_hash: string;
-              canonical_source_priority: number;
-              projection_status: string;
-              projection_policy_revision: string | null;
-            }>(
-              `
-              select
-                source_hash, canonical_source_priority, projection_status,
-                projection_policy_revision::text as projection_policy_revision
-              from conversation_items
-              where id = $1
-                and owner_user_id = $2
-                and visibility = $3::visibility_scope
-              limit 1
-            `,
-              [row.id, actor.userId, row.visibility]
-            );
-            const current = freshness.rows[0];
+            const current =
+              lockedRows && row.logical_source_id === null
+                ? lockedRows.get(row.id)
+                : (await readFreshness([row.id], false)).rows[0];
+            if (!current || current.visibility !== row.visibility) continue;
             if (
               !presentationOnly &&
               current?.projection_policy_revision !== null &&
@@ -5709,7 +5720,6 @@ const buildMemorySourceRepository = (
               );
             }
             if (
-              !current ||
               (!presentationOnly &&
                 !["pending", "error"].includes(current.projection_status)) ||
               current.source_hash !== logicalItem.representativeSourceHash ||
