@@ -133,6 +133,12 @@ hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
 Claude and Codex paths before it records a Folder, signals a watcher or
 changes a Recall request. Leave the User's Claude configuration in place.
 
+Koed can match a captured Session by User and external ID alone. The
+experimental adapter qualifies the native Conversation UUID with the source
+kind and a digest of the device instance ID and canonical profile path.
+Capture and Recall use the same key. Repair changes neither the key nor the
+native UUID. The key contains no local path.
+
 In a CLI test with `--add-dir`, both `cwd` and `workspaceRoot` pointed to
 the primary Folder. The transcript path was the same as for a single Folder.
 Only `$GROK_HOME/agent-host/sessions/<id>/meta.json` listed both Folders.

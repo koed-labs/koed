@@ -13,6 +13,7 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
   observeGrokBuildEvent,
+  grokBuildExternalSessionId,
   matchGrokBuildTurn
 } from "../src/grok-build-events.js";
 import {
@@ -21,6 +22,7 @@ import {
   type GrokBuildInstallation
 } from "../src/grok-build-transcript.js";
 import {
+  deviceInstanceId,
   cliEvents,
   desktopEvents,
   exampleTurn,
@@ -38,7 +40,7 @@ async function fixture(installation: GrokBuildInstallation) {
   onTestFinished(() => rm(profile, { force: true, recursive: true }));
   const folder = path.join(profile, "demo");
   await mkdir(folder);
-  const registration = { profile, installation, revision: 2 };
+  const registration = { profile, installation, deviceInstanceId, revision: 2 };
   const cli = installation === "cli";
   const source = { ...registration, folder, sessionId: session };
   const target = grokBuildTranscriptPath(source)!;
@@ -112,6 +114,7 @@ describe.each(["cli", "desktop"] as const)(
         for (const changes of [
           { profile: "/other" },
           { revision: 3 },
+          { deviceInstanceId: second },
           { sessionId: second },
           { turnId: session },
           { folder: "/other" },
@@ -186,4 +189,29 @@ it("checks CLI session scope at both boundaries even when the hook reports only 
   expect(await observe(complete)).toBeNull();
   await symlink(meta + ".old", meta);
   expect(await observe(complete)).toBeNull();
+});
+
+it("isolates a reused native ID across devices, profiles and installations", () => {
+  const base = {
+    sessionId: session,
+    deviceInstanceId,
+    installation: "cli" as const,
+    profile: "/home/test/.grok",
+    revision: 1,
+    folder: "/work/a"
+  };
+  const id = grokBuildExternalSessionId(base);
+  const repair = { ...base, revision: 3, folder: "/work/b" };
+  expect(grokBuildExternalSessionId(repair)).toBe(id);
+  expect(id).toMatch(/^grok-build-cli:[0-9a-f]{64}:/);
+  expect(id.endsWith(session)).toBe(true);
+  expect(id).not.toContain(base.profile);
+  expect(
+    new Set([
+      id,
+      grokBuildExternalSessionId({ ...base, profile: "/home/test/.other" }),
+      grokBuildExternalSessionId({ ...base, installation: "desktop" }),
+      grokBuildExternalSessionId({ ...base, deviceInstanceId: second })
+    ]).size
+  ).toBe(4);
 });

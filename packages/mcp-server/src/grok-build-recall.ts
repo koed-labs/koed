@@ -4,9 +4,10 @@ import {
   grokBuildSourceAdapters
 } from "@koed-labs/shared";
 import { z } from "zod";
-import type {
-  GrokBuildRegistration,
-  GrokBuildRequest
+import {
+  grokBuildExternalSessionId,
+  type GrokBuildRegistration,
+  type GrokBuildRequest
 } from "./grok-build-events.js";
 import { grokBuildDigest } from "./grok-build-transcript.js";
 
@@ -95,6 +96,7 @@ const sameRequest = (a: GrokBuildRequest, b: GrokBuildRequest) =>
   a.installation === b.installation &&
   a.profile === b.profile &&
   a.revision === b.revision &&
+  a.deviceInstanceId === b.deviceInstanceId &&
   a.sessionId === b.sessionId &&
   a.turnId === b.turnId &&
   a.folder === b.folder &&
@@ -115,6 +117,7 @@ export class GrokBuildRecallBindings {
     return (
       this.registration.installation === request.installation &&
       this.registration.revision === request.revision &&
+      this.registration.deviceInstanceId === request.deviceInstanceId &&
       this.registration.profile === request.profile
     );
   }
@@ -236,7 +239,7 @@ export class GrokBuildRecallBindings {
       return null;
     return {
       ...options,
-      conversation_id: request.sessionId,
+      conversation_id: grokBuildExternalSessionId(request),
       conversation_cwd: request.folder,
       conversation_source:
         grokBuildSourceAdapters[request.installation].sourceRuntime

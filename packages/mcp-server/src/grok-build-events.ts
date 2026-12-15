@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { grokBuildSourceAdapters } from "@koed-labs/shared";
 import {
   grokBuildBoundary,
   grokBuildDigest,
@@ -116,6 +117,26 @@ export interface GrokBuildRegistration {
   installation: GrokBuildInstallation;
   profile: string;
   revision: number;
+  // Obtained from the verified local device identity, never the hook.
+  deviceInstanceId: string;
+}
+
+// Captured Session creation converges on owner and external ID. Qualify
+// native IDs before both registration and Recall, without exposing the path.
+export function grokBuildExternalSessionId(
+  source: Pick<
+    GrokBuildRegistration,
+    "installation" | "profile" | "deviceInstanceId"
+  > & { sessionId: string }
+) {
+  const scope = grokBuildDigest(
+    JSON.stringify([source.deviceInstanceId, source.profile])
+  );
+  return [
+    grokBuildSourceAdapters[source.installation].sourceKind,
+    scope,
+    source.sessionId
+  ].join(":");
 }
 
 function decode(installation: GrokBuildInstallation, payload: unknown) {
@@ -148,8 +169,7 @@ function decode(installation: GrokBuildInstallation, payload: unknown) {
   };
 }
 
-interface Identity extends GrokBuildTranscript {
-  revision: number;
+interface Identity extends GrokBuildTranscript, GrokBuildRegistration {
   turnId: string;
 }
 export interface GrokBuildRequest extends Identity {
@@ -171,7 +191,8 @@ async function observe(
   if (
     !decoded ||
     !Number.isSafeInteger(registration.revision) ||
-    registration.revision < 0
+    registration.revision < 1 ||
+    !z.uuid().safeParse(registration.deviceInstanceId).success
   )
     return null;
   const { event, sessionId, turnId, folder } = decoded;
@@ -179,6 +200,7 @@ async function observe(
     installation: registration.installation,
     profile: registration.profile,
     revision: registration.revision,
+    deviceInstanceId: registration.deviceInstanceId,
     sessionId,
     turnId,
     folder
@@ -260,6 +282,7 @@ export function matchGrokBuildTurn(
     request.installation !== completion.installation ||
     request.profile !== completion.profile ||
     request.revision !== completion.revision ||
+    request.deviceInstanceId !== completion.deviceInstanceId ||
     request.sessionId !== completion.sessionId ||
     request.turnId !== completion.turnId ||
     request.folder !== completion.folder ||
@@ -268,5 +291,10 @@ export function matchGrokBuildTurn(
     length > grokBuildTurnLimit
   )
     return null;
-  return { ...request, end, answerDigest };
+  return {
+    ...request,
+    externalSessionId: grokBuildExternalSessionId(request),
+    end,
+    answerDigest
+  };
 }

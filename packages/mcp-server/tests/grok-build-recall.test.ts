@@ -1,8 +1,12 @@
 import { expect, it, vi, afterEach } from "vitest";
 import { z } from "zod";
 import { GrokBuildRecallBindings } from "../src/grok-build-recall.js";
-import type { GrokBuildRequest } from "../src/grok-build-events.js";
 import {
+  grokBuildExternalSessionId,
+  type GrokBuildRequest
+} from "../src/grok-build-events.js";
+import {
+  deviceInstanceId,
   desktopEvents,
   cliEvents,
   session,
@@ -16,6 +20,7 @@ const request: GrokBuildRequest = {
   installation: "desktop",
   profile: "/home/.cursor",
   revision: 1,
+  deviceInstanceId,
   sessionId: session,
   turnId: first,
   folder,
@@ -80,7 +85,7 @@ it("binds interleaved Desktop calls once without putting context on the wire", (
   ] as const) {
     expect(bindings.consume(input, active)).toEqual({
       ...options,
-      conversation_id: req.sessionId,
+      conversation_id: grokBuildExternalSessionId(req),
       conversation_source: "grok-build-desktop",
       conversation_cwd: folder
     });
@@ -184,7 +189,7 @@ it("targets only the qualified CLI tool and preserves its native permission flow
   });
   expect(bindings.consume(input, () => cli)).toEqual({
     ...options,
-    conversation_id: session,
+    conversation_id: grokBuildExternalSessionId(cli),
     conversation_cwd: folder,
     conversation_source: "grok-build-cli"
   });
