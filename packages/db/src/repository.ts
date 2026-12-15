@@ -112,6 +112,10 @@ import {
   type SemanticBundleSealReason
 } from "./conversation-semantic-projection.js";
 import { createConversationItemRepository } from "./conversation-item-repository.js";
+import {
+  findGrokBuildSourceAdapter,
+  grokBuildSourceAdapters
+} from "@koed-labs/shared";
 import { conversationSourceRuntime } from "./conversation-source-runtime.js";
 import { createConversationSourceJournalRepository } from "./conversation-source-journal-repository.js";
 import { createConversationPresentationRepository } from "./conversation-presentation-repository.js";
@@ -1408,6 +1412,11 @@ const conversationItemTurnCompleteSealReason = (row: {
     (row.source_adapter_version === "pi-session-v1" &&
       stringField(row.metadata ?? {}, "semanticControl") ===
         "turn_completed") ||
+    (row.source_transport === "transcript" &&
+      row.source_event_type === "agent_message" &&
+      row.source_adapter_version !== undefined &&
+      findGrokBuildSourceAdapter(row.source_kind)?.sourceAdapterVersion ===
+        row.source_adapter_version) ||
     isAntigravityTurnCompletion(row) ||
     (row.source_transport === "pds_relay" &&
       ["pds_session_closed", "pds_turn_completed"].includes(
@@ -1456,6 +1465,14 @@ const turnCompleteSignalSql = (alias: string): string => `
     or
     (${alias}.source_adapter_version = 'pi-session-v1'
       and coalesce(${alias}.metadata ->> 'semanticControl' = 'turn_completed', false))
+    or
+    (${alias}.source_transport='transcript' and ${alias}.source_event_type='agent_message'
+      and (${Object.values(grokBuildSourceAdapters)
+        .map(
+          (adapter) =>
+            `(${alias}.source_kind='${adapter.sourceKind}' and ${alias}.source_adapter_version='${adapter.sourceAdapterVersion}')`
+        )
+        .join(" or ")}))
     or
     ${antigravityTurnCompletionSql(alias)}
     or

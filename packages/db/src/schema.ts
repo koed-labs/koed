@@ -71,7 +71,9 @@ export const sourceRuntime = pgEnum("source_runtime", [
   "claude-code",
   "pi",
   "antigravity-cli",
-  "antigravity-app"
+  "antigravity-app",
+  "grok-build-cli",
+  "grok-build-desktop"
 ]);
 export const captureMethod = pgEnum("capture_method", [
   "transcript",

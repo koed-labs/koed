@@ -232,6 +232,7 @@ export type {
 export {
   aiClientSourceAdapterRegistry,
   grokBuildSourceAdapters,
+  findGrokBuildSourceAdapter,
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
   antigravityWorkspacePathsSchema,

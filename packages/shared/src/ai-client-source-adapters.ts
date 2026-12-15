@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// Native readers only. The supported registry also admits sources to sync
+// Local Capture only. The supported registry also admits sources to sync
 // and session packaging, which require separate authorization and tests.
 export const grokBuildSourceAdapters = Object.freeze({
   cli: Object.freeze({
@@ -18,6 +18,11 @@ export const grokBuildSourceAdapters = Object.freeze({
     sourceAdapterVersion: "grok-build-desktop-transcript-v1"
   })
 } as const);
+
+export const findGrokBuildSourceAdapter = (kind: unknown) =>
+  Object.values(grokBuildSourceAdapters).find(
+    (adapter) => adapter.sourceKind === kind
+  );
 
 export const antigravityCliSourceAdapter = Object.freeze({
   sourceKind: "antigravity",
@@ -236,7 +241,9 @@ export type AiClientSourceAdapter =
   (typeof aiClientSourceAdapterRegistry)[number];
 
 export type AiClientSourceKind = AiClientSourceAdapter["sourceKind"];
-export type AiClientSourceRuntime = AiClientSourceAdapter["sourceRuntime"];
+export type AiClientSourceRuntime =
+  | AiClientSourceAdapter["sourceRuntime"]
+  | (typeof grokBuildSourceAdapters)[keyof typeof grokBuildSourceAdapters]["sourceRuntime"];
 export type AiClientSourceArtifactFormat =
   AiClientSourceAdapter["artifactFormat"];
 export type AiClientSourceArtifactFormatVersion =

@@ -9,7 +9,7 @@ import {
 } from "./ai-client-source-adapters.js";
 
 describe("AI-client source adapter registry", () => {
-  it("keeps experimental Grok readers out of journal and Team admission", () => {
+  it("keeps experimental Grok readers out of replication and Team admission", () => {
     expect(grokBuildSourceAdapters.cli.sourceKind).not.toBe(
       grokBuildSourceAdapters.desktop.sourceKind
     );
