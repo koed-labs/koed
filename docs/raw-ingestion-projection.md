@@ -1207,7 +1207,13 @@ pass. Explicit encoding overrides bypass it, and heuristic results are not
 cached. Chunk boundaries still use the same tokenizer and limits.
 
 For repetitive historical text, Projection also reuses counts for individual
-pieces identified by the tokenizer's encoding pattern. Each pass samples the
+pieces identified by the tokenizer's encoding pattern. Before a full tokenizer
+is loaded, the counter can restrict its vocabulary to the byte substrings of
+a short piece. Only these substrings can participate in a merge. It uses the
+original ranks and tokenizer, with a limit of 32 bytes per piece and 12,000
+substring checks per pass. Longer pieces, high diversity or budget exhaustion
+return to ordinary tokenization. Only the bundled vocabulary index can be
+reused between passes, never source text. With a full tokenizer, a pass samples the
 first 2,048 pieces per encoding. If fewer than a third are distinct, the pass
 can retain up to 20,000 short pieces per encoding, with a separate limit of
 one million input code units across both encodings. Special tokens or

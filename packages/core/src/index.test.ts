@@ -24,6 +24,31 @@ describe("core schemas", () => {
     );
   });
 
+  it("matches full tokenization from a cold historical pass through fallback", () => {
+    const count = createBatchTokenCounter();
+    for (const encoding of ["o200k_base", "cl100k_base"] as const) {
+      const reference = getEncoding(encoding);
+      const texts = [
+        "first pass 101\n",
+        "ก่อน 中文 café \u0301 \ud800 👩‍💻 \u0000",
+        "test's ... \r\n".repeat(300),
+        "x".repeat(256),
+        "after the long piece"
+      ];
+      for (const text of texts) {
+        expect(count(text, { encoding })).toMatchObject({
+          encoding,
+          tokens: reference.encode(text).length,
+          tokenizer: "js-tiktoken"
+        });
+      }
+      const special = "<|endoftext|>";
+      expect(count(special, { encoding })).toEqual(
+        countTokensForModel(special, { encoding })
+      );
+    }
+  });
+
   it("counts tokens with the default Codex tokenizer", () => {
     expect(estimateTokens("hello world")).toBe(2);
   });

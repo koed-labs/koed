@@ -176,6 +176,57 @@ const explicitCodexModelEncodings = new Map<string, TokenizerEncoding>([
 
 const tokenizers = new Map<TokenizerEncoding, Tiktoken>();
 const tokenRanks = { cl100k_base: cl100k, o200k_base: o200k };
+const rankIndexes = new Map<TokenizerEncoding, Map<string, number>>();
+
+// Index the bundled vocabulary, never source text. The lite format stores
+// each run as "! <first rank> <base64 bytes> ...".
+const rankIndex = (encoding: TokenizerEncoding) => {
+  const existing = rankIndexes.get(encoding);
+  if (existing) return existing;
+  const index = new Map<string, number>();
+  for (const line of tokenRanks[encoding].bpe_ranks.split("\n")) {
+    if (!line) continue;
+    const [marker, first, ...tokens] = line.split(" ");
+    const offset = Number(first);
+    if (marker !== "!" || !Number.isSafeInteger(offset) || !tokens.length)
+      throw new Error("Unknown tokenizer rank format");
+    tokens.forEach((token, i) => index.set(token, offset + i));
+  }
+  rankIndexes.set(encoding, index);
+  return index;
+};
+
+const pieceEncoder = new TextEncoder();
+
+// Each BPE merge joins adjacent bytes. For a short piece, the vocabulary
+// restricted to all byte substrings therefore contains every possible merge,
+// including fragments inside multi-byte characters. Preserve original ranks
+// and let the same tokenizer perform the merges.
+const coldPieceCount = (
+  encoding: TokenizerEncoding,
+  piece: string,
+  budget: { remaining: number }
+): number | undefined => {
+  if (piece.length > 32) return;
+  const bytes = pieceEncoder.encode(piece);
+  if (bytes.length > 32) return;
+  const binary = String.fromCharCode(...bytes);
+  const index = rankIndex(encoding);
+  if (index.has(btoa(binary))) return 1;
+  budget.remaining -= (bytes.length * (bytes.length + 1)) / 2;
+  if (budget.remaining < 0) return;
+  let ranks = "";
+  for (let i = 0; i < binary.length; i++) {
+    for (let j = i + 1; j <= binary.length; j++) {
+      const token = btoa(binary.slice(i, j));
+      const rank = index.get(token);
+      if (rank !== undefined) ranks += `! ${rank} ${token}\n`;
+    }
+  }
+  return new Tiktoken({ ...tokenRanks[encoding], bpe_ranks: ranks }).encode(
+    piece
+  ).length;
+};
 
 const normalizeModel = (model?: string): string =>
   (model?.trim() || DEFAULT_CODEX_TOKEN_MODEL).toLowerCase();
@@ -188,6 +239,7 @@ const tokenizerForEncoding = (encoding: TokenizerEncoding): Tiktoken => {
   if (existing) {
     return existing;
   }
+  rankIndexes.delete(encoding);
   const tokenizer = new Tiktoken(tokenRanks[encoding]);
   tokenizers.set(encoding, tokenizer);
   return tokenizer;
@@ -276,6 +328,7 @@ export const countTokensForModel = (
 // Retain only counts for this pass. Never split the input for actual chunking.
 export const createBatchTokenCounter = (): typeof countTokensForModel => {
   const sampleSize = 2048;
+  const budget = { remaining: 12_000 };
   const caches = new Map<
     TokenizerEncoding,
     {
@@ -292,10 +345,11 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     );
     const { encoding } = resolution;
     const ranks = tokenRanks[encoding];
+    const tokenizer = tokenizers.get(encoding);
     let cache = caches.get(encoding);
     if (
       (cache?.sampled === sampleSize && !cache.counts) ||
-      text.length < 64 ||
+      (tokenizer && text.length < 64) ||
       text.length > remaining ||
       Object.keys(ranks.special_tokens).some((token) => text.includes(token))
     ) {
@@ -309,6 +363,19 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     }
     try {
       const pieces = new RegExp(ranks.pat_str, "gu");
+      if (!tokenizer && !cache.counts) {
+        // Avoid building both indexes for a large, high-diversity first input.
+        if (text.length >= 1024) {
+          for (const match of text.matchAll(pieces)) {
+            cache.sample.add(match[0]);
+            if (cache.sample.size >= 96)
+              return countTokensForModel(text, options);
+            if (match.index >= 1024) break;
+          }
+          cache.sample.clear();
+        }
+        cache.counts = new Map();
+      }
       // Only pay for separate encode calls when most pieces repeat. Count
       // the sampled inputs in the ordinary way while deciding.
       if (!cache.counts) {
@@ -323,7 +390,6 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
         return countTokensForModel(text, options);
       }
       const { counts } = cache;
-      const tokenizer = tokenizerForEncoding(encoding);
       const isolated = new RegExp(ranks.pat_str, "u");
       let tokens = 0;
       let offset = 0;
@@ -337,7 +403,13 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
           if (isolated.exec(piece)?.[0] !== piece || counts.size >= 20_000) {
             return countTokensForModel(text, options);
           }
-          count = tokenizer.encode(piece).length;
+          count = tokenizer
+            ? tokenizer.encode(piece).length
+            : coldPieceCount(encoding, piece, budget);
+          if (count === undefined) {
+            cache.counts = undefined;
+            return countTokensForModel(text, options);
+          }
           if (piece.length < 80) counts.set(piece, count);
         }
         tokens += count;
