@@ -36356,7 +36356,13 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("stores, searches, expands, and reconciles source-linked Curated Memory", async () => {
+  it("stores, searches, expands, and reconciles source-linked Curated Memory", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-memory-owner-${randomUUID()}@example.com`
     });
@@ -36761,7 +36767,13 @@ describeDb("memory repository visibility", () => {
     ).rejects.toThrow("Memory node not found or not visible");
   });
 
-  it("leases Curated Memory review once and commits only the reviewed Codex source revision", async () => {
+  it("leases Curated Memory review once and commits only the reviewed Codex source revision", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-review-lease-${randomUUID()}@example.com`
     });
@@ -37443,7 +37455,13 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("encrypts Curated Memory payloads and recalls them only after owner-authorized hydration", async () => {
+  it("encrypts Curated Memory payloads and recalls them only after owner-authorized hydration", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const previousProfile = process.env.KOED_DEPLOYMENT_PROFILE;
     process.env.KOED_DEPLOYMENT_PROFILE = "private_vps";
     try {
@@ -37677,7 +37695,13 @@ describeDb("memory repository visibility", () => {
     }
   });
 
-  it("ranks a strong semantic leaf above a weaker canonical Curated Memory vector", async () => {
+  it("ranks a strong semantic leaf above a weaker canonical Curated Memory vector", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     process.env.EMBEDDING_SERVICE_URL = "http://embedding.test";
     process.env.EMBEDDING_MODEL = "qwen3-0.6b";
     const owner = await repo.createUser({
@@ -37845,6 +37869,39 @@ describeDb("memory repository visibility", () => {
         (stage) => stage.name === "curated_memory_search"
       )?.ran
     ).toBe(true);
+
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", undefined);
+    const standard = await repo.searchMemoryNodes(
+      { userId: owner.id },
+      {
+        scope: "personal",
+        query: "What architecture decision did we make for the project?",
+        searchDomain: "global",
+        limit: 5
+      }
+    );
+    expect(standard.results[0]?.sourceId).toBe(node.id);
+    const raw = await repo.searchMemoryNodes(
+      { userId: owner.id },
+      {
+        scope: "personal",
+        query: "What architecture decision did we make for the project?",
+        searchDomain: "global",
+        retrievalStage: "raw_fallback_search",
+        limit: 5
+      }
+    );
+    expect(raw.results.some((hit) => hit.sourceType === "curated_memory")).toBe(
+      false
+    );
+    expect(
+      standard.results.some((hit) => hit.sourceType === "curated_memory")
+    ).toBe(false);
+    expect(
+      standard.metadata.stages?.some(
+        (stage) => stage.name === "curated_memory_search" && stage.ran
+      )
+    ).toBe(false);
   });
 
   it("suppresses Curated Memory when its final conversation evidence becomes memory-excluded", async () => {
@@ -37926,7 +37983,13 @@ describeDb("memory repository visibility", () => {
     ).resolves.toMatchObject({ status: "suppressed" });
   });
 
-  it("cannot satisfy project scope with a deleted source while another source keeps the assertion active", async () => {
+  it("cannot satisfy project scope with a deleted source while another source keeps the assertion active", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-scope-${randomUUID()}@example.com`
     });
@@ -38028,7 +38091,13 @@ describeDb("memory repository visibility", () => {
     ).toEqual([activeOutOfScope.id]);
   });
 
-  it("cannot satisfy session scope with excluded evidence while another source keeps the assertion active", async () => {
+  it("cannot satisfy session scope with excluded evidence while another source keeps the assertion active", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-session-scope-${randomUUID()}@example.com`
     });

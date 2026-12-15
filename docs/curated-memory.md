@@ -1,5 +1,23 @@
 # Curated Memory
 
+**Experimental, off by default.** We recommend normal transcript and LCM
+Recall. Curated Memory adds local review work and may displace more useful
+evidence. It is not a replacement for transcript capture.
+
+To evaluate it, set `KOED_CURATED_MEMORY_ENABLED=true` consistently on the
+API, background services, Desktop and Local AI Runtime. Restart them and
+reconnect AI Clients so they refresh their tools. Only `true` enables it.
+
+With the flag off, Koed does not accept new proposals, lease reviews, index
+curated assertions or use them in Personal or Team Recall. Existing records
+are not deleted. Owner inspection, suppression, export, source deletion and
+existing sharing permissions remain independent of this flag. It is not a
+way to revoke a share. Pending proposals can resume after re-enabling the
+feature. There is no automatic backfill of proposals for conversations
+captured while it was off.
+
+The rest of this document describes the enabled flow.
+
 Curated Memory is a source-linked intake layer for durable facts, preferences,
 decisions, corrections, plans, and similar reusable context. It augments normal
 Memory Event, embedding, and LCM retrieval; it does not replace transcript

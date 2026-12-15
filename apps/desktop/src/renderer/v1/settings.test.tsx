@@ -632,7 +632,7 @@ describe("V1Settings", () => {
     await openModel();
     expect(container.textContent).not.toContain("Model settings");
     expect(container.querySelector(".page-heading p")?.textContent).toContain(
-      "The model and reasoning level you save here apply to all four tasks below."
+      "The model and reasoning level you save here apply to all tasks below."
     );
     expect(container.textContent).not.toContain("Where Koed uses this model");
     const usage = container.querySelector('ul[aria-label="Memory tasks"]')!;
@@ -645,12 +645,7 @@ describe("V1Settings", () => {
     ).toBeTruthy();
     expect(
       [...usage.querySelectorAll("strong")].map((task) => task.textContent)
-    ).toEqual([
-      "Memory Answers",
-      "LCM summaries",
-      "Session titles",
-      "Curated Memory reviews"
-    ]);
+    ).toEqual(["Memory Answers", "LCM summaries", "Session titles"]);
     expect(container.querySelector("[data-toast]")).toBeNull();
     expect(container.textContent).not.toContain("New Conversations");
     expect(
@@ -1997,6 +1992,7 @@ describe("V1Settings", () => {
           invoke: vi.fn(),
           featureFlags: {
             teamCollaborationEnabled,
+            curatedMemoryEnabled: false,
             personalDeviceSyncEnabled: false
           }
         };

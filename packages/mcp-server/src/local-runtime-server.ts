@@ -1,3 +1,4 @@
+import { curatedMemoryEnabled } from "@koed-labs/shared";
 import {
   newConversationsOnly,
   readHistoricalWindowConfig
@@ -428,7 +429,7 @@ export interface LocalAiRuntimeServiceDependencies {
     services: {
       teamRecallAvailable?: boolean;
       lcmSummaryService: ReturnType<typeof startLcmSummaryService>;
-      curatedMemoryReviewService: ReturnType<
+      curatedMemoryReviewService?: ReturnType<
         typeof startCuratedMemoryReviewService
       >;
     }
@@ -510,12 +511,12 @@ export const startDefaultLocalAiRuntimeServices = async (
           (error) => logger.warn({ err: error }, "local LCM work signal failed")
         )
       : null;
-    curatedMemoryReviewService = dependencies.startCuratedMemoryReviewService(
-      backgroundClient,
-      {
-        workerConfig: resolveCuratedMemoryReviewConfig(environment)
-      }
-    );
+    if (curatedMemoryEnabled(environment)) {
+      curatedMemoryReviewService = dependencies.startCuratedMemoryReviewService(
+        backgroundClient,
+        { workerConfig: resolveCuratedMemoryReviewConfig(environment) }
+      );
+    }
     const historicalEnabled =
       !newConversationsOnly(environment) &&
       historicalImportEnabledByEnvironment(environment);
@@ -853,7 +854,7 @@ export const startDefaultLocalAiRuntimeServices = async (
     const executor = dependencies.createExecutor(apiClient, environment, {
       teamRecallAvailable,
       lcmSummaryService,
-      curatedMemoryReviewService
+      curatedMemoryReviewService: curatedMemoryReviewService ?? undefined
     });
     return {
       executor,

@@ -69,6 +69,7 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -12623,6 +12624,10 @@ describeDb("Shared Memory repository", () => {
   it.each([false, true])(
     "materializes opted-in Curated assertions independently of rollup-only fidelity and purges them on source invalidation (rule: %s)",
     async (ruleReason) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const personalBase = createLocalTestKeyEnvelopeEncryptionProvider(
         Buffer.alloc(32, 61).toString("base64")
       );
@@ -12873,8 +12878,8 @@ describeDb("Shared Memory repository", () => {
           vector: curatedVector
         });
       }
-      const [curatedCandidate] =
-        await repository.searchAuthorizedSharedMemorySemanticItems(
+      const searchCurated = () =>
+        repository.searchAuthorizedSharedMemorySemanticItems(
           actor(fixture.readerUserId),
           {
             teamWorkspaceId: fixture.teamWorkspaceId,
@@ -12887,8 +12892,9 @@ describeDb("Shared Memory repository", () => {
             representations: ["curated_assertions"]
           }
         );
-      const curatedExpansion =
-        await repository.expandAuthorizedSharedMemorySemanticItem(
+      const [curatedCandidate] = await searchCurated();
+      const expandCurated = () =>
+        repository.expandAuthorizedSharedMemorySemanticItem(
           actor(fixture.readerUserId),
           {
             teamWorkspaceId: fixture.teamWorkspaceId,
@@ -12896,6 +12902,11 @@ describeDb("Shared Memory repository", () => {
             searchDomain: "global"
           }
         );
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "false");
+      expect(await searchCurated()).toEqual([]);
+      expect(await expandCurated()).toBeFalsy();
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      const curatedExpansion = await expandCurated();
       expect(curatedExpansion?.items).toEqual(
         expect.arrayContaining([
           expect.objectContaining({

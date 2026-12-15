@@ -236,7 +236,13 @@ describe.skipIf(!databaseUrl)(
       }
     });
 
-    it("separates a checkout from subfolders, devices, profiles, incarnations, and other owners across raw and derived recall", async () => {
+    it("separates a checkout from subfolders, devices, profiles, incarnations, and other owners across raw and derived recall", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool, options),
         actor = await user(),
         other = await user();

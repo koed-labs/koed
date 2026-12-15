@@ -220,7 +220,13 @@ describe.skipIf(!databaseUrl)(
       ).rejects.toMatchObject({ code: "23514" });
     });
 
-    it("selects only the exact origin across inventory, raw/derived recall, future capture and expansion", async () => {
+    it("selects only the exact origin across inventory, raw/derived recall, future capture and expansion", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool, options),
         actor = await user();
       const parent = folder("/repo"),

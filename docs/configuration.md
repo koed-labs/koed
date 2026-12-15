@@ -788,6 +788,7 @@ Packaged Desktop, headless local-personal startup, and repair commands all read 
   Team collaboration broker. It remains required for non-external runtimes when
   Team collaboration is disabled because Personal broker commands and
   subscriptions remain available.
+- `KOED_CURATED_MEMORY_ENABLED`: experimental, default `false`. Set to `true` across the deployment to add [Curated Memory](curated-memory.md) to normal transcript and LCM Recall. Restart services and reconnect AI Clients after changing it. Enabling it is not recommended for routine use.
 - `MEMORY_CURATED_REVIEW_PROVIDER`: local Curated Memory review provider. Supported values are `codex`, `claude`, `pi`, and `antigravity`; default `codex`. Pi requires the full provider/model ID. Antigravity requires an exact ID reported by `agy models`.
 - `MEMORY_CURATED_REVIEW_AI_CLIENT_INSTANCE`: selected local AI Client instance for Curated Memory Review. Default `<provider>.default`.
 - `MEMORY_CURATED_REVIEW_MODEL`: model for the separate local Curated Memory reviewer. Default `gpt-5.6-luna` for Codex; Claude uses `haiku` when unset, and Pi requires an explicit full provider/model ID.

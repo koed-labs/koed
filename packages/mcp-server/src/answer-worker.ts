@@ -1,3 +1,4 @@
+import { curatedMemoryEnabled } from "@koed-labs/shared";
 import { recordRecallExecution } from "./recall-execution.js";
 import type { RecallDeliveryOperation } from "@koed-labs/shared";
 import { createClaudeTokenUsageAccumulator } from "./claude-token-usage.js";
@@ -2766,7 +2767,7 @@ const dynamicToolSpecs = (): CodexAppServerDynamicToolSpec[] => [
             "rollup_search",
             "leaf_search",
             "scoped_leaf_search",
-            "curated_memory_search",
+            ...(curatedMemoryEnabled() ? ["curated_memory_search"] : []),
             "fresh_pending_search",
             "raw_fallback_search"
           ]
@@ -3491,6 +3492,9 @@ const buildDynamicMemoryAnswerPrompt = (
     return (
       renderLoadedPrompt(promptTemplate, {
         search_domain: state.searchDomain,
+        curated_guidance: curatedMemoryEnabled()
+          ? "- Include curated_memory_search when the user asks for durable facts, preferences, decisions, plans, or corrections."
+          : "",
         first_pass_guidance: state.evaluation.scriptedFirstPass
           ? "The scripted first pass already consumed part of the shared search budget. Use remaining searches only to fill a concrete evidence gap."
           : "No scripted first pass ran. Begin with no scripted evidence and account for every retrieval call against the shared search budget.",

@@ -1,3 +1,4 @@
+import { curatedMemoryEnabled } from "@koed-labs/shared";
 import releaseManifest from "@koed-labs/koed/package.json" with { type: "json" };
 import {
   COLLABORATION_CONTRACT_VERSION,
@@ -455,7 +456,7 @@ const buildCapabilities = (input: {
     }
   ),
   "memory.curatedIntake": descriptor(
-    "available",
+    curatedMemoryEnabled() ? "available" : "unavailable",
     "Capability-gated Curated Memory proposals through memory_intake_propose.",
     { endpoints: ["/v1/memory/curated/proposals"] }
   ),

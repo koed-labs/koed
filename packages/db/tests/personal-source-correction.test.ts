@@ -87,7 +87,13 @@ describe.skipIf(!databaseUrl)(
         })
       ).id
     });
-    it("corrects Git and Folder independently across rules, raw and derived recall while retaining original and direct membership", async () => {
+    it("corrects Git and Folder independently across rules, raw and derived recall while retaining original and direct membership", async ({
+      onTestFinished
+    }) => {
+      vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const repo = createMemorySourceRepository(pool, options),
         actor = await user(),
         other = await user();

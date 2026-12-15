@@ -361,6 +361,10 @@ export {
   resolveTeamCollaborationEnabled,
   teamCollaborationFeatureEnvironmentName
 } from "./team-collaboration-feature.js";
+
+export const curatedMemoryEnabled = (
+  environment: Readonly<Record<string, string | undefined>> = process.env
+): boolean => environment.KOED_CURATED_MEMORY_ENABLED?.trim() === "true";
 export {
   personalDeviceSyncFeatureEnvironmentName,
   resolvePersonalDeviceSyncEnabled

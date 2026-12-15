@@ -64,7 +64,7 @@ export const details = {
     icon: Cpu,
     parent: "ai",
     description:
-      "Koed uses your Memory Model to answer questions about past work and keep your memory up to date. The model and reasoning level you save here apply to all four tasks below."
+      "Koed uses your Memory Model to answer questions about past work and keep your memory up to date. The model and reasoning level you save here apply to all tasks below."
   },
   graphics: {
     label: "Graphics",
