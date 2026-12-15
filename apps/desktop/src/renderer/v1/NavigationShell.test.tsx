@@ -5,6 +5,11 @@ import { Storage } from "happy-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NavigationShell } from "./NavigationShell.js";
 import type { NavigationRoute } from "./project-sidebar-model.js";
+import type {
+  DesktopUpdateApi,
+  DesktopUpdateState
+} from "@koed-labs/shared/desktop-update-contract";
+import { useDesktopUpdate } from "../update/use-desktop-update.js";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -29,6 +34,32 @@ function renderShell(route: NavigationRoute = { kind: "home" }) {
       </NavigationShell>
     );
   });
+}
+
+function UpdateShell({ api }: { api?: DesktopUpdateApi }) {
+  const update = useDesktopUpdate(api);
+  return (
+    <NavigationShell
+      projects={[]}
+      route={{ kind: "home" }}
+      scopeKey="owner"
+      update={update}
+      onSelect={() => {}}
+      onHome={() => {}}
+      onSettings={() => {}}
+      onBack={() => {}}
+      onForward={() => {}}
+      canGoBack={false}
+      canGoForward={false}
+      onRetry={() => {}}
+    >
+      Home
+    </NavigationShell>
+  );
+}
+
+function renderUpdateShell(api?: DesktopUpdateApi) {
+  return act(async () => root.render(<UpdateShell api={api} />));
 }
 
 const resizeHandle = () =>
@@ -90,6 +121,120 @@ it("focuses the main pane after navigation without taking focus on launch", asyn
 
   await renderShell({ kind: "recall" });
   expect(document.activeElement).toBe(main);
+});
+
+describe("Update action in the fixed rail", () => {
+  it("survives dismissal and collapse, shows live progress and requires a second click to install", async () => {
+    const available: DesktopUpdateState = {
+      status: "available",
+      checkedAt: null,
+      installedVersion: "1.0.0",
+      release: { version: "1.1.0", summary: "", inApp: true }
+    };
+    let publish!: (next: DesktopUpdateState) => void;
+    let acknowledge!: (next: DesktopUpdateState) => void;
+    const api: DesktopUpdateApi = {
+      getState: async () => available,
+      checkForUpdates: vi.fn(),
+      openReleasePage: vi.fn(),
+      downloadUpdate: vi.fn(
+        () =>
+          new Promise<DesktopUpdateState>((resolve) => {
+            acknowledge = resolve;
+          })
+      ),
+      installUpdate: vi.fn(async () => ({
+        ...available,
+        transfer: { phase: "installing" as const, percent: 100 }
+      })),
+      subscribe(listener) {
+        publish = listener;
+        return () => {};
+      }
+    };
+    await renderUpdateShell(api);
+    const rail = container.querySelector('[aria-label="Koed navigation"]')!;
+    const action = () =>
+      rail.querySelector<HTMLButtonElement>(".desktop-update-rail")!;
+    expect(action().getAttribute("aria-label")).toBe("Download Koed 1.1.0");
+    expect(api.downloadUpdate).not.toHaveBeenCalled();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Dismiss Koed 1.1.0 update notice"]'
+        )!
+        .click();
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Toggle sidebar"]')!
+        .click();
+    });
+    expect(container.querySelector(".desktop-update-notice")).toBeNull();
+    expect(resizeHandle()).toBeNull();
+    await act(async () => {
+      action().click();
+      action().click();
+    });
+    expect(api.downloadUpdate).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      publish({ ...available, transfer: { phase: "downloading", percent: 42 } })
+    );
+    // A delayed IPC reply must never erase stream progress.
+    await act(async () => acknowledge(available));
+    expect(action().getAttribute("aria-label")).toContain("42%");
+    expect(
+      action()
+        .querySelector("circle[pathLength]")
+        ?.getAttribute("stroke-dashoffset")
+    ).toBe("58");
+    await act(async () => action().click());
+    expect(api.downloadUpdate).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      publish({ ...available, transfer: { phase: "ready", percent: 100 } })
+    );
+    expect(action().getAttribute("aria-label")).toBe(
+      "Restart to update Koed 1.1.0"
+    );
+    expect(action().querySelector(".desktop-update-ring")).toBeNull();
+    expect(action().getAttribute("data-update-phase")).toBe("ready");
+    expect(api.installUpdate).not.toHaveBeenCalled();
+    await act(async () => action().click());
+    expect(api.installUpdate).toHaveBeenCalledTimes(1);
+    expect(action().getAttribute("aria-disabled")).toBe("true");
+    await act(async () =>
+      publish({
+        ...available,
+        transfer: {
+          phase: "installing",
+          percent: 100,
+          message: "Waiting for macOS."
+        }
+      })
+    );
+    expect(action().title).toContain("Waiting for macOS.");
+    await act(async () =>
+      publish({
+        ...available,
+        transfer: { phase: "restart_required", percent: 100 }
+      })
+    );
+    expect(action().getAttribute("aria-description")).toContain("Quit Koed");
+    expect(action().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => action().click());
+    expect(api.installUpdate).toHaveBeenCalledTimes(1);
+    expect(api.openReleasePage).not.toHaveBeenCalled();
+    expect(api.checkForUpdates).not.toHaveBeenCalled();
+    await act(async () =>
+      publish({ ...available, status: "current", release: null })
+    );
+    expect(action()).toBeNull();
+    await act(async () =>
+      publish({ ...available, release: { version: "1.2.0", summary: "" } })
+    );
+    expect(action()).toBeNull();
+    expect(
+      rail.querySelector('[aria-label="Settings"] .desktop-update-dot')
+    ).not.toBeNull();
+  });
 });
 
 describe("Projects and Anchors sidebar resizing", () => {

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveKoedServerPaths } from "./paths.js";
+import { acquireKoedServerSupervisorLock } from "./supervisor-lock.js";
 import {
   isKoedServerCliEntrypoint,
   runKoedServerCli,
@@ -991,6 +992,41 @@ describe("JSON command output", () => {
       state: "starting",
       startedPid: 42
     });
+  });
+
+  it("does not report daemon activation when the installed Desktop CLI observes an existing supervisor", async () => {
+    const home = mkdtempSync(resolve(tmpdir(), "koed-cli-active-desktop-"));
+    try {
+      const resolvePaths = () => resolveKoedServerPaths({ KOED_HOME: home });
+      acquireKoedServerSupervisorLock(resolvePaths());
+      const stdout = writer();
+      const startDaemon = vi.fn(() => ({
+        ok: true as const,
+        state: "starting" as const,
+        koedHome: home,
+        message: "started"
+      }));
+      const exitCode = await runKoedServerCli(["start", "--daemon", "--json"], {
+        stdout: stdout.stream,
+        desktopRuntimeCapability: { productVersion: "1.7.0" } as never,
+        supervisorInvocation: {
+          startCommand: "/Applications/Koed.app/entry.js",
+          cwd: home
+        },
+        resolvePaths,
+        startDaemon
+      });
+      expect(exitCode).toBe(1);
+      const result = JSON.parse(stdout.text()) as {
+        ok?: boolean;
+        error?: string;
+      };
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("Enable daemon mode");
+      expect(startDaemon).not.toHaveBeenCalled();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("injects verified Desktop authority into shared lifecycle and setup commands", async () => {

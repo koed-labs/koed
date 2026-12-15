@@ -24,7 +24,9 @@ interface UpdateIpcOptions {
     };
   } | null;
   allowedRendererOrigins: ReadonlySet<string>;
-  discovery: DesktopUpdateDiscovery;
+  discovery: Pick<DesktopUpdateDiscovery, "current" | "subscribe" | "check">;
+  download(): void;
+  install(): void;
   openRelease(): Promise<void>;
 }
 
@@ -67,6 +69,10 @@ export const registerDesktopUpdateIpc = (
       return desktopUpdateStateSchema.parse(options.discovery.current());
     if (request.operation === "check")
       return desktopUpdateStateSchema.parse(await options.discovery.check());
+    if (request.operation === "download" || request.operation === "install") {
+      options[request.operation]();
+      return desktopUpdateStateSchema.parse(options.discovery.current());
+    }
     try {
       await options.openRelease();
     } catch {

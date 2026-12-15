@@ -62,13 +62,18 @@ function fixture(
   const appPath = app(join(root, "Koed.app"));
   const runCommand = (command, args) => {
     calls.push([command, args]);
+    if (command === "/usr/bin/ditto") app(join(args.at(-1), "Koed.app"));
     if (command === "hdiutil" && args[0] === "attach")
       app(join(args[args.indexOf("-mountpoint") + 1], "Koed.app"));
     if (failure(command, args, calls))
       return { status: 1, stdout: "", stderr: "denied" };
     return {
       status: 0,
-      stdout: command.endsWith("PlistBuddy") ? "1.2.3\n" : "",
+      stdout: command.endsWith("PlistBuddy")
+        ? args.includes("Print :CFBundleIdentifier")
+          ? "ai.koed.desktop\n"
+          : "1.2.3\n"
+        : "",
       stderr: command === "codesign" && args.includes("-dv") ? signature : ""
     };
   };
@@ -83,6 +88,24 @@ function fixture(
     }
   };
 }
+test("verifies the actual updater ZIP and refuses an untrusted extracted app", (t) => {
+  const { options, calls } = fixture(t);
+  verifyMacosPackage({ ...options, zipPath: "release/Koed.zip" });
+  const validated = calls
+    .filter(([name]) => name === "spctl")
+    .map(([, args]) => args.at(-1));
+  assert.equal(validated.length, 3);
+  assert.ok(validated.some((path) => path.includes("koed-release-zip-")));
+  const bad = fixture(
+    t,
+    (command, args) =>
+      command === "spctl" && args.at(-1).includes("koed-release-zip-")
+  );
+  assert.throws(
+    () => verifyMacosPackage({ ...bad.options, zipPath: "release/Koed.zip" }),
+    /spctl.*failed/
+  );
+});
 test("verifies Developer ID, team, Gatekeeper and staple for app and mounted copy", (t) => {
   const { options, calls } = fixture(t);
   verifyMacosPackage(options);

@@ -7,6 +7,11 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  publishDesktopDaemon,
+  readDesktopRunIntent,
+  saveDesktopRunIntent
+} from "./desktop-daemon.js";
 import { resolveKoedServerPaths } from "./paths.js";
 import {
   observeRuntimeLifecycle,
@@ -175,6 +180,58 @@ describe("observeRuntimeLifecycle", () => {
     const running = observeRuntimeLifecycle(paths, { resolveProcessIdentity });
     expect(running).toMatchObject({ state: "running", pid: 42 });
     expect(running.epoch).toBe(pinned.epoch);
+  });
+
+  it("requires a private receipt for the exact daemon generation, not only Desktop ownership", () => {
+    const { paths, write } = fixture();
+    const pid = process.pid;
+    const dependencies = {
+      resolveProcessIdentity: identities({ [pid]: "live" })
+    };
+    write("koed-server.lock", {
+      pid,
+      acquiredAt: "x",
+      processIdentity: "live"
+    });
+    write("runtime-generation.json", pin(pid, "live"));
+    write("koed-server.json", { pid });
+    const linkedOrCli = observeRuntimeLifecycle(paths, dependencies);
+    expect(linkedOrCli).toMatchObject({ state: "running", owner });
+    expect(linkedOrCli.desktopDaemon).toBeUndefined();
+    expect(() =>
+      publishDesktopDaemon(paths, { ...linkedOrCli, pid: pid + 1 })
+    ).toThrow();
+    publishDesktopDaemon(paths, linkedOrCli);
+    expect(observeRuntimeLifecycle(paths, dependencies).desktopDaemon).toBe(
+      true
+    );
+    write("runtime-generation.json", {
+      ...pin(pid, "live"),
+      generationId: "d".repeat(64)
+    });
+    expect(
+      observeRuntimeLifecycle(paths, dependencies).desktopDaemon
+    ).toBeUndefined();
+  });
+
+  it("stores explicit Stop independently of daemon mode and scopes it to the installation", () => {
+    const { paths } = fixture();
+    expect(readDesktopRunIntent(paths, owner.installationId)).toEqual({
+      mode: "desktop",
+      stopped: false
+    });
+    saveDesktopRunIntent(paths, owner.installationId, {
+      mode: "daemon",
+      stopped: true
+    });
+    expect(readDesktopRunIntent(paths, owner.installationId)).toEqual({
+      mode: "daemon",
+      stopped: true
+    });
+    expect(readDesktopRunIntent(paths, "b".repeat(32))).toEqual({
+      mode: "desktop",
+      stopped: false
+    });
   });
 
   it("does not attribute a pin from another process to the live supervisor", () => {

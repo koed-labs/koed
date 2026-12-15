@@ -164,6 +164,45 @@
 .v1-nav-rail .v1-nav-rail-button {
   position: relative;
 }
+.v1-nav-rail .desktop-update-rail[data-update-phase] {
+  color: var(--v1-accent-text);
+  background: var(--v1-accent-soft);
+}
+.v1-nav-rail
+  .desktop-update-rail:is(
+    [data-update-phase="ready"],
+    [data-update-phase="installing"]
+  ) {
+  color: var(--v1-heat-2);
+  background: color-mix(in srgb, var(--v1-heat-2) 13%, transparent);
+}
+.v1-nav-rail
+  .desktop-update-rail:is(
+    [data-update-phase="failed"],
+    [data-update-phase="blocked"],
+    [data-update-phase="restart_required"]
+  ) {
+  color: var(--v1-heat-3);
+  background: color-mix(in srgb, var(--v1-heat-3) 13%, transparent);
+}
+.v1-nav-rail .desktop-update-rail[aria-disabled="true"] {
+  cursor: default;
+  opacity: 1;
+  pointer-events: auto;
+}
+.v1-nav-rail .desktop-update-ring {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+}
+.desktop-update-ring-track {
+  opacity: 0.22;
+}
 .v1-settings-nav .desktop-update-dot {
   position: static;
   margin-left: auto;

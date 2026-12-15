@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RuntimeOwner } from "./component-contract.js";
+import { isDesktopDaemon } from "./desktop-daemon.js";
 import type { KoedServerPaths } from "./paths.js";
 import { isHistoryPreference } from "@koed-labs/shared/historical-ingestion-progress";
 import type { KoedServerRuntimeState } from "./types.js";
@@ -21,6 +22,7 @@ export interface RuntimeLifecycleObservation {
   // Packaged generation pin or source owner bound to the live supervisor lock.
   owner?: RuntimeOwner | null;
   generationId?: string;
+  desktopDaemon?: true;
   historyPolicy?: KoedServerRuntimeState["historyPolicy"];
 }
 
@@ -99,7 +101,7 @@ export function observeRuntimeLifecycle(
     (!lstatSync(pinPath, { throwIfNoEntry: false }) ? lock.sourceOwner : null);
   const running = !!owner && runtime?.pid === lock.pid;
   const historyPolicy = running ? runtime?.historyPolicy : undefined;
-  return {
+  const observation: RuntimeLifecycleObservation = {
     state: running ? "running" : "starting",
     epoch,
     message: running ? "Koed is running." : "Koed is starting.",
@@ -115,6 +117,8 @@ export function observeRuntimeLifecycle(
       : {}),
     ...(pinned ? { generationId: pinned.generationId } : {})
   };
+  if (isDesktopDaemon(paths, observation)) observation.desktopDaemon = true;
+  return observation;
 }
 
 export const runtimeOwnedBy = (

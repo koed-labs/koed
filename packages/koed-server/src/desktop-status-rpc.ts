@@ -102,11 +102,21 @@ export const createDesktopStatusRpcHandler = (options: {
       ),
     "setup-claude": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "claude", () =>
-        setupClaude(options.environment, undefined, dependencies)
+        setupClaude(options.environment, undefined, {
+          ...dependencies,
+          desktopConsent: {}
+        })
       ),
-    "repair-claude": (_startup: boolean, deferHistory: boolean) =>
+    "repair-claude": (
+      _startup: boolean,
+      deferHistory: boolean,
+      replaceMcpEntryNamed?: string
+    ) =>
       connect(deferHistory, "claude", () =>
-        setupClaude(options.environment, undefined, dependencies)
+        setupClaude(options.environment, undefined, {
+          ...dependencies,
+          desktopConsent: { replaceMcpEntryNamed }
+        })
       ),
     "setup-pi": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "pi", () =>
@@ -152,7 +162,14 @@ export const createDesktopStatusRpcHandler = (options: {
           !/^(setup|repair)-(codex|claude|pi|antigravity)$/.test(
             item.action
           ))) ||
-      Object.keys(item).length !== (item.deferHistory === true ? 6 : 5)
+      (item.replaceMcpEntryNamed !== undefined &&
+        (item.action !== "repair-claude" ||
+          typeof item.replaceMcpEntryNamed !== "string" ||
+          !item.replaceMcpEntryNamed.trim())) ||
+      Object.keys(item).length !==
+        5 +
+          Number(item.deferHistory === true) +
+          Number(item.replaceMcpEntryNamed !== undefined)
     )
       return false;
     const response = {
@@ -163,7 +180,8 @@ export const createDesktopStatusRpcHandler = (options: {
     };
     void actions[item.action as keyof typeof actions](
       item.startup,
-      item.deferHistory === true
+      item.deferHistory === true,
+      item.replaceMcpEntryNamed
     ).then(
       (result) => options.send({ ...response, result }),
       (error: unknown) =>

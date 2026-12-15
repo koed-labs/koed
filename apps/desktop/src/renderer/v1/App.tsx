@@ -174,6 +174,7 @@ export function V1App({
   themeStore?: ThemeStore;
 }) {
   const update = useDesktopUpdate(window.koedDesktop?.updates);
+  const installingUpdate = update.state?.transfer?.phase === "installing";
   const [profile, setProfile] = useState<V1Profile | null>(null);
   const [profileReadError, setProfileReadError] = useState<string | null>(null);
   const [profileReadRevision, setProfileReadRevision] = useState(0);
@@ -1497,16 +1498,20 @@ export function V1App({
         }}
       >
         <NavigationShell
-          history={{
-            status,
-            onOpen: (id, opener) => {
-              setClientTarget(null);
-              setHistoryTarget({ id, opener });
-              setSettingsTab("history");
-              setSettingsRevision((revision) => revision + 1);
-              setSettingsOpen(true);
-            }
-          }}
+          history={
+            installingUpdate
+              ? undefined
+              : {
+                  status,
+                  onOpen: (id, opener) => {
+                    setClientTarget(null);
+                    setHistoryTarget({ id, opener });
+                    setSettingsTab("history");
+                    setSettingsRevision((revision) => revision + 1);
+                    setSettingsOpen(true);
+                  }
+                }
+          }
           projects={showSidebarDrops(
             sidebarProjects,
             projectManagement.sidebarDrops
@@ -1563,7 +1568,7 @@ export function V1App({
           servicesStarting={servicesStarting}
           inventoryReady={inventoryReady}
           anchorInventoryReady={verifiedPhase === "full"}
-          error={serviceError ?? snapshot?.error}
+          error={installingUpdate ? null : (serviceError ?? snapshot?.error)}
           onRetry={() => {
             if (serviceError || status?.api.state !== "healthy")
               void statusStore.refresh();
@@ -1750,7 +1755,7 @@ export function V1App({
                 }}
               >
                 <Home
-                  view={homeView}
+                  view={installingUpdate ? { kind: "installing" } : homeView}
                   recall={
                     inventoryScope && personalMemoryApi?.liveRecall
                       ? {

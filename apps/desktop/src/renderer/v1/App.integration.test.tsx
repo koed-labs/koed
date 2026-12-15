@@ -2,6 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  DesktopUpdateApi,
+  DesktopUpdateState
+} from "@koed-labs/shared/desktop-update-contract";
 import { homeStatus } from "./home/home-status.fixture.js";
 import { memoryModelFixture } from "./onboarding/memory-model.fixture.js";
 import {
@@ -1216,11 +1220,13 @@ describe("V1App launch integration", () => {
     },
     previewSidebarTour = false,
     writeProfile?: (profile: V1Profile) => Promise<V1Profile>,
-    refresh = async () => undefined
+    refresh = async () => undefined,
+    updates?: DesktopUpdateApi
   ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
       value: {
+        updates,
         previewSidebarTour,
         status: { subscribe: () => () => {} },
         v1State: {
@@ -1754,6 +1760,52 @@ describe("V1App launch integration", () => {
       expect(container!.textContent).toContain(
         `${first.content} | ${second.content}`
       );
+    }
+  );
+
+  it.each(["blocked", "failed"] as const)(
+    "replaces Home recovery during installation and restores it when %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      const available: DesktopUpdateState = {
+        status: "available",
+        checkedAt: null,
+        installedVersion: "1.0.0",
+        release: { version: "1.1.0", summary: "", inApp: true }
+      };
+      let publish!: (state: DesktopUpdateState) => void;
+      const render = await renderOwner(undefined, false, undefined, undefined, {
+        getState: async () => available,
+        checkForUpdates: vi.fn(),
+        openReleasePage: vi.fn(),
+        downloadUpdate: vi.fn(),
+        installUpdate: vi.fn(),
+        subscribe(listener) {
+          publish = listener;
+          return () => {};
+        }
+      });
+      await act(async () =>
+        publish({
+          ...available,
+          transfer: { phase: "installing", percent: 100 }
+        })
+      );
+      desktopStatus.status = homeStatus({
+        lifecycle: { state: "stopped", message: "Stopped" }
+      });
+      await render();
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(container!.textContent).toContain("Restarting Koed…");
+      expect(container!.textContent).not.toContain("Start them in Settings");
+      expect(container!.textContent).not.toContain("Services stopped");
+      expect(container!.textContent).not.toContain("needs a hand");
+      expect(container!.textContent).not.toContain("Start Koed");
+      await act(async () =>
+        publish({ ...available, transfer: { phase, percent: 100 } })
+      );
+      expect(container!.textContent).toContain("Ada needs a hand");
+      expect(container!.textContent).toContain("Start Koed");
     }
   );
 

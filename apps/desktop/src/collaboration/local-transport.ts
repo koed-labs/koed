@@ -382,6 +382,8 @@ export const createCollaborationLocalTransport = (
   const stop = async () => {
     const current = broker;
     if (!current) return;
+    // A deferred update can start a new broker before old command timers expire.
+    failPending(safeError("temporarily_unavailable"));
     // A broker that already went away (for example, killed along with a
     // terminal's process group) has nothing left to release or shut down.
     if (current.child.connected === false) {

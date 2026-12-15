@@ -44,6 +44,24 @@ describe("supervisor exit requests", () => {
     }
   });
 
+  it("distinguishes restart from an explicit stop", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "koed-supervisor-restart-"));
+    const paths = resolveKoedServerPaths({ KOED_HOME: root });
+    try {
+      const identity = { pid: 100, startedAt: "current" };
+      requestSupervisorExit(paths, { ...identity, restart: true });
+      let restart = false;
+      monitorSupervisorExitRequest(paths, identity, {
+        onExit: (value) => {
+          restart = value;
+        }
+      })();
+      expect(restart).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("ignores malformed requests", () => {
     const root = mkdtempSync(resolve(tmpdir(), "koed-supervisor-exit-"));
     const paths = resolveKoedServerPaths({ KOED_HOME: root });
