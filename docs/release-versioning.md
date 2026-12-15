@@ -9,6 +9,36 @@ heading and merges the current product and server release notes into the root
 changelog. Existing history is retained and repeated synchronization does not
 repeat entries.
 
+## Back-to-back releases
+
+After merging **Version Koed**, you can merge a patch with its changeset
+while the first release builds. On each push to `main`, `version.yml` runs
+Changesets under a separate lock. It checks the tip of `main` before setup
+and again before updating the PR. The next **Version Koed** PR can run full
+CI while the first release is in progress.
+
+Review the [source runtime pins](#source-runtime-pin-updates) as usual.
+While the first release is a draft, the next PR can still use an earlier
+published catalog.
+
+If a push skips CI and leaves pending changesets without a PR, run
+`gh workflow run version.yml --ref main`. This starts a fresh run at the
+current tip. Retrying an older run keeps its original commit and the freshness
+checks will skip it. Manual preparation is restricted to `main`.
+
+Merge the next version PR once its checks pass. `release.yml` queues pushes
+to `main` that touch `packages/koed/package.json`. It compares the pushed
+commit with the previous version on that push, skips unchanged versions
+and requires a coordinated stable bump with no pending changesets. The build
+uses the pushed commit even if `main` advances while it waits.
+
+GitHub queues by arrival, which can differ from merge order. Before creating
+or resuming a draft, the workflow checks that the previous manifest version
+is a published stable GitHub release and npm `latest` for `@koed-labs/server`.
+If either check fails, the run stops and frees the queue. Finish the earlier
+release and rerun the later one from its original commit. For an unrecoverable
+version, follow the [partial release procedure](release-promotion.md#operator-fallback-after-a-partial-release).
+
 ## Version categories
 
 - **Product release version:** Identifies a Koed distribution. Desktop About,

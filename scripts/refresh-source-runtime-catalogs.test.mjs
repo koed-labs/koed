@@ -422,9 +422,9 @@ test("Version Koed runs pin refresh inside the Changesets version command", () =
     readFileSync(resolve(repoRoot, "package.json"), "utf8")
   );
   const workflow = parse(
-    readFileSync(resolve(repoRoot, ".github/workflows/release.yml"), "utf8")
+    readFileSync(resolve(repoRoot, ".github/workflows/version.yml"), "utf8")
   );
-  const step = workflow.jobs.release.steps.find(
+  const step = workflow.jobs.version.steps.find(
     (step) => step.id === "changesets"
   );
   assert.equal(step.with.version, "pnpm release:version");

@@ -31,6 +31,53 @@ describe("Pi RPC runtime boundaries", () => {
     );
   });
 
+  it.skipIf(process.platform === "win32")(
+    "finds Pi under a colon-containing home without adding PATH fragments",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-colon-"));
+      const platform = vi
+        .spyOn(process, "platform", "get")
+        .mockReturnValue("darwin");
+      try {
+        const env = { HOME: join(root, "pi:work"), PATH: "tools::/bin" };
+        const bin = join(env.HOME, ".local/bin");
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\n", { mode: 0o700 });
+        expect(piRpcEnvironment(env).PATH?.split(":")).toEqual([
+          "/bin",
+          "/opt/homebrew/bin",
+          "/usr/local/bin"
+        ]);
+        expect(resolvePiExecutable(env)).toBe(realpathSync(join(bin, "pi")));
+      } finally {
+        platform.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each(["", "  "])(
+    "only falls back for blank Pi overrides on macOS (%j)",
+    (override) => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-override-"));
+      try {
+        const env = { PATH: root, KOED_PI_EXECUTABLE: override };
+        const launcher = join(root, "pi");
+        writeFileSync(launcher, "#!/bin/sh\n", { mode: 0o700 });
+        expect(resolvePiExecutable(env, { platform: "darwin" })).toBe(
+          realpathSync(launcher)
+        );
+        for (const platform of ["linux", "win32"] as const) {
+          expect(() => resolvePiExecutable(env, { platform })).toThrow(
+            "Pi was not found"
+          );
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("canonicalizes configured executable discovery", () => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-discovery-"));
     const executable = join(root, "pi-real");
@@ -45,6 +92,98 @@ describe("Pi RPC runtime boundaries", () => {
       resolvePiExecutable({ KOED_PI_EXECUTABLE: "relative/pi" })
     ).toThrow("must be an absolute path");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "uses one Finder PATH for Pi discovery and its launcher dependencies",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-finder-rpc-"));
+      const inherited = join(root, "bin");
+      const fallback = join(root, ".local/bin");
+      const launcher = join(fallback, "pi");
+      try {
+        mkdirSync(inherited);
+        mkdirSync(fallback, { recursive: true });
+        writeFileSync(launcher, '#!/bin/sh\nexec koed-test-pi "$@"\n', {
+          mode: 0o700
+        });
+        writeFileSync(
+          join(inherited, "koed-test-pi"),
+          `#!/bin/sh
+if [ "$1" = --version ]; then echo 1.10.0; exit 0; fi
+IFS= read -r request
+id=$(printf '%s' "$request" | cut -d '"' -f 4)
+printf '{"id":"%s","type":"response","success":true,"data":{"models":[]}}\\n' "$id"
+`,
+          { mode: 0o700 }
+        );
+        writeFileSync(
+          join(fallback, "koed-test-pi"),
+          '#!/bin/sh\n[ "$1" = --version ] && echo 0.84.1\n',
+          { mode: 0o700 }
+        );
+        const env = {
+          HOME: root,
+          PATH: `${inherited}:/usr/bin:/bin:${inherited}`
+        };
+        const platform = vi
+          .spyOn(process, "platform", "get")
+          .mockReturnValue("darwin");
+        try {
+          expect(await checkPiAvailability(env)).toMatchObject({
+            available: true,
+            executablePath: realpathSync(launcher),
+            version: "1.10.0",
+            authenticationState: "unauthenticated"
+          });
+          expect(piRpcEnvironment(env).PATH?.split(":")).toEqual([
+            inherited,
+            "/usr/bin",
+            "/bin",
+            fallback,
+            join(root, ".local/share/fnm/aliases/default/bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            join(root, ".pi/agent/bin")
+          ]);
+          platform.mockReturnValue("linux");
+          expect(piRpcEnvironment(env).PATH).toBe(env.PATH);
+        } finally {
+          platform.mockRestore();
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "handles Pi closing stdin before the next capability request",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-closed-input-"));
+      const executable = join(root, "pi");
+      try {
+        writeFileSync(
+          executable,
+          `#!/bin/sh
+IFS= read -r request
+exec 0<&-
+id=$(printf '%s' "$request" | cut -d '"' -f 4)
+printf '{"id":"%s","type":"response","success":true,"data":{"models":[{"provider":"local","id":"test"}]}}\\n' "$id"
+sleep 2
+`,
+          { mode: 0o700 }
+        );
+        expect(
+          await listPiModels({
+            KOED_PI_EXECUTABLE: executable,
+            PATH: "/usr/bin:/bin"
+          })
+        ).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   it("resolves Windows npm shims to a verifiable Node entry point", () => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-windows-"));
@@ -386,12 +525,29 @@ process.stdin.once("data", async () => {
       ANTHROPIC_API_KEY: "secret",
       OPENAI_API_KEY: "secret"
     });
-    expect(result).toEqual({
+    const { PATH, ...rest } = result;
+    expect(PATH?.split(process.platform === "win32" ? ";" : ":")[0]).toBe(
+      "/bin"
+    );
+    expect(rest).toEqual({
       HOME: "/home/user",
-      PATH: "/bin",
       PI_CODING_AGENT_DIR: "/profile"
     });
   });
+
+  it.each([undefined, ""])(
+    "omits an unset or empty Linux PATH (%j)",
+    (PATH) => {
+      const platform = vi
+        .spyOn(process, "platform", "get")
+        .mockReturnValue("linux");
+      try {
+        expect(piRpcEnvironment({ PATH })).not.toHaveProperty("PATH");
+      } finally {
+        platform.mockRestore();
+      }
+    }
+  );
 
   it("rejects CRLF RPC framing", async () => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-crlf-"));
