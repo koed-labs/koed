@@ -469,7 +469,7 @@ describe("Koed MCP 2026-07-28 protocol", () => {
         arguments: { query: "Personal recall?", search_domain: "global" }
       })
     ).resolves.toMatchObject({
-      content: [{ type: "text", text: recallText("Recall completed.") }]
+      content: [{ type: "text", text: answerEnvelope("Recall completed.") }]
     });
   });
 
@@ -731,7 +731,8 @@ describe("Koed MCP 2026-07-28 protocol", () => {
         expect(onToolsChanged).toHaveBeenCalledWith([
           "memory_answer",
           "memory_answer_result",
-          "memory_answer_cancel"
+          "memory_answer_cancel",
+          "memory_answer_evidence"
         ])
       );
       const { tools } = await client.listTools(undefined, {
