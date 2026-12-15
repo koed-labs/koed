@@ -45,6 +45,49 @@ describe.skipIf(!connectionString)("cancellable PostgreSQL reads", () => {
     }
   }, 10_000);
 
+  it("bounds control connections and discards excess cancelled reads", async () => {
+    const work = new pg.Pool({ connectionString, max: 3 });
+    const controller = new AbortController();
+    const pending = Promise.allSettled(
+      Array.from({ length: 3 }, () =>
+        cancellableRead(work, controller.signal).query(
+          "select pg_sleep(8) /* concurrent cancellation */"
+        )
+      )
+    );
+    try {
+      await vi.waitFor(
+        async () => {
+          const result = await observer.query(
+            "select pid from pg_stat_activity where query = $1 and state = 'active'",
+            ["select pg_sleep(8) /* concurrent cancellation */"]
+          );
+          expect(result.rowCount).toBe(3);
+        },
+        { timeout: 4000 }
+      );
+      const connect = vi.spyOn(pg.Client.prototype, "connect");
+      try {
+        const reason = new Error("stop concurrent reads");
+        controller.abort(reason);
+        expect(await pending).toEqual(
+          Array.from({ length: 3 }, () => ({
+            status: "rejected",
+            reason
+          }))
+        );
+        expect(connect).toHaveBeenCalledTimes(2);
+        expect(work.totalCount).toBe(2);
+      } finally {
+        connect.mockRestore();
+      }
+    } finally {
+      controller.abort();
+      await pending;
+      await work.end();
+    }
+  }, 10_000);
+
   it("settles a cancelled checkout while its only work connection is occupied", async () => {
     const held = await pool.connect();
     const controller = new AbortController();

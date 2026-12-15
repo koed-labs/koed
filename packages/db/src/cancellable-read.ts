@@ -38,7 +38,28 @@ function checkout(pool: pg.Pool, signal: AbortSignal): Promise<pg.PoolClient> {
   });
 }
 
+// Cancellation must still work when all ordinary connections are busy.
+// Bound extra connections across concurrent searches on the same pool.
+const controlReads = new WeakMap<pg.Pool, number>();
+const maxControlReads = 2;
+
 async function cancelPostgresRead(
+  pool: pg.Pool,
+  pid: number,
+  applicationName: string
+): Promise<boolean> {
+  const active = controlReads.get(pool) ?? 0;
+  // When saturated, the caller discards the target instead of reusing it.
+  if (active >= maxControlReads) return false;
+  controlReads.set(pool, active + 1);
+  try {
+    return await sendCancellation(pool, pid, applicationName);
+  } finally {
+    controlReads.set(pool, controlReads.get(pool)! - 1);
+  }
+}
+
+async function sendCancellation(
   pool: pg.Pool,
   pid: number,
   applicationName: string

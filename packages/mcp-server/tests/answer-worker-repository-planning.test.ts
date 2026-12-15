@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RepositoryIdentity } from "@koed-labs/shared";
+import * as reads from "../../db/src/cancellable-read.js";
 import { createMemorySourceRepository } from "../../db/src/repository.js";
 import { runScriptedMemoryAnswerFirstPass } from "../src/answer-worker.js";
 
@@ -136,6 +137,45 @@ const repositoryFixture = (
 };
 
 describe("Memory Answer repository pass planning", () => {
+  it("returns complete primary results while cancelled fallback cleans up", async () => {
+    vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
+    const { repository } = repositoryFixture();
+    let finish!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const aborted = vi.fn();
+    const read = vi
+      .spyOn(reads, "cancellableRead")
+      .mockImplementation((_, signal) => ({
+        async query() {
+          signal.addEventListener("abort", aborted, { once: true });
+          await cleanup;
+          throw new Error("late cancellation failure");
+        }
+      }));
+    try {
+      const result = await repository.searchMemoryNodes(actor, {
+        query: "release guidance",
+        scope: "personal",
+        searchDomain: "project",
+        projectId: "release",
+        limit: 2
+      });
+      expect(aborted).toHaveBeenCalledOnce();
+      expect(result.results).toHaveLength(2);
+      expect(result.metadata.stages).toContainEqual(
+        expect.objectContaining({
+          name: "raw_fallback_search",
+          cancelled: true
+        })
+      );
+    } finally {
+      finish();
+      read.mockRestore();
+    }
+  });
+
   it("starts scoped leaves while a score scan is still collecting raw counts", async () => {
     vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
     let releaseRaw!: () => void;

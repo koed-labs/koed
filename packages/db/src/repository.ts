@@ -12606,30 +12606,25 @@ export const createMemorySourceRepository = (
                       searchResultKey(row, searchResultText(row))
                     )
                   );
-                  if (distinct.size >= requestedLimit) controller.abort();
+                  if (distinct.size >= requestedLimit) {
+                    // The raw promise handles late failures. Each read owns its
+                    // connection until cancellation and rollback finish.
+                    return [
+                      ...stages,
+                      {
+                        ...skippedRawFallback,
+                        durationMs: Date.now() - rawStarted,
+                        cancelled: true
+                      },
+                      scoped
+                    ];
+                  }
                 }
                 const outcome = await raw;
-                if ("result" in outcome)
-                  return [...stages, outcome.result, scoped];
-                if (
-                  !controller.signal.aborted ||
-                  outcome.error !== controller.signal.reason
-                )
-                  throw outcome.error;
-                return [
-                  ...stages,
-                  {
-                    ...skippedRawFallback,
-                    durationMs: Date.now() - rawStarted,
-                    cancelled: true
-                  },
-                  scoped
-                ];
+                if ("error" in outcome) throw outcome.error;
+                return [...stages, outcome.result, scoped];
               } finally {
-                if (!rawFinished) {
-                  controller.abort();
-                  await raw;
-                }
+                if (!rawFinished) controller.abort();
               }
             };
             const stages = requestedStage
