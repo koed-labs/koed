@@ -324,11 +324,8 @@ it("keeps Home to one cleaned summary line until the full summary is requested",
       <ConversationSummaryCard
         cards={cards}
         sessionId={sessionId}
-        variant="row"
-        quickRead={{
-          anchor: () => container,
-          questions: <button>Memory Question</button>
-        }}
+        variant="quick-read"
+        questions={<button>Memory Question</button>}
       />
     );
   }

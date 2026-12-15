@@ -51,28 +51,26 @@ export function ConversationSummaryCard({
   visible = true,
   autoRefresh = true,
   onCancel,
-  quickRead,
+  questions,
   variant = "conversation"
 }: {
   cards: ConversationSummaryCards;
   visible?: boolean;
   autoRefresh?: boolean;
   onCancel?: () => void;
-  quickRead?:
-    | { anchor: () => Element | null; questions: ReactNode }
-    | undefined;
+  questions?: ReactNode;
 } & (
   | {
       sessionId: string;
       projectId?: never;
-      variant?: "conversation" | "row" | "popover";
+      variant?: "conversation" | "row" | "popover" | "quick-read";
     }
   | { sessionId?: never; projectId: string; variant: "project" }
 )) {
+  const quickRead = variant === "quick-read";
   const project = variant === "project";
   const section = useRef<HTMLElement>(null);
   const observe =
-    !quickRead &&
     variant === "row" &&
     cards.observeRows &&
     typeof IntersectionObserver !== "undefined";
@@ -103,7 +101,7 @@ export function ConversationSummaryCard({
     ? summaryLines(summary.inferred, sourceIds).slice(0, 2 - captured.length)
     : [];
   const Heading = variant === "row" ? "h4" : "h2";
-  const popover = variant === "popover" || !!quickRead;
+  const popover = variant === "popover" || quickRead;
   const action = summary ? "Refresh summary" : "Generate summary";
   const canRefresh = Boolean(
     !pending && (data?.hasNewEvidence || data?.hasModelChanged)
@@ -267,7 +265,7 @@ export function ConversationSummaryCard({
     >
       {(!summary || canRefresh) && refreshButton}
       <span>{notice ?? lead ?? freshness}</span>
-      {summary || quickRead.questions ? (
+      {summary || questions ? (
         <Popover.Root>
           <Popover.Trigger aria-label="Full summary">
             Full summary <ChevronUp size={14} />
@@ -275,9 +273,9 @@ export function ConversationSummaryCard({
           <Popover.Portal>
             <Popover.Positioner
               className="v1-quick-read-positioner"
-              anchor={quickRead.anchor}
               side="top"
-              sideOffset={18}
+              align="end"
+              sideOffset={8}
               collisionPadding={12}
               sticky
             >
@@ -286,7 +284,7 @@ export function ConversationSummaryCard({
                 aria-label="Conversation summary"
               >
                 {card}
-                {quickRead.questions}
+                {questions}
               </Popover.Popup>
             </Popover.Positioner>
           </Popover.Portal>

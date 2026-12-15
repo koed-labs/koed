@@ -102,7 +102,7 @@ export function ConversationRow({
   indexAvailable,
   pinned,
   defaultExpanded,
-  quickReadAnchor,
+  quickRead,
   alwaysExpanded = false,
   active,
   summaryCards,
@@ -116,7 +116,7 @@ export function ConversationRow({
   indexAvailable?: boolean;
   pinned: boolean;
   defaultExpanded: boolean;
-  quickReadAnchor?: () => Element | null;
+  quickRead?: boolean;
   alwaysExpanded?: boolean;
   active: boolean;
   summaryCards: ConversationSummaryCards | null | undefined;
@@ -204,17 +204,13 @@ export function ConversationRow({
               sessionId={summarySessionId}
               visible={active}
               autoRefresh={Date.parse(row.latestAt) >= now - DAY_MS}
-              variant="row"
-              quickRead={
-                quickReadAnchor
-                  ? { anchor: quickReadAnchor, questions }
-                  : undefined
-              }
+              variant={quickRead ? "quick-read" : "row"}
+              questions={quickRead ? questions : null}
             />
           )}
         </div>
       )}
-      {!(quickReadAnchor && summarySessionId) && questions}
+      {!(quickRead && summarySessionId) && questions}
     </li>
   );
 }
