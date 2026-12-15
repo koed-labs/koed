@@ -916,7 +916,9 @@ and invalidating an old leaf creates a new dispatch generation.
 When Historical Import locks a source to validate a page or state transition,
 it reads the source and cursor without estimating the embedding queue.
 The returned source status still includes the queue position and capacity
-estimate, including when Koed recognises a replay.
+estimate, including when Koed recognises a replay. Each status query groups
+active embedding chunks by Memory Event and source hash. Only complete
+coverage of the current revision removes an event from the estimate.
 
 Koed assigns work to four ordered classes: interactive Recall/Memory Questions,
 live Capture Projection, normal embedding/LCM work, and historical

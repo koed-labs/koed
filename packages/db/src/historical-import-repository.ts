@@ -363,25 +363,23 @@ const EMBEDDING_QUEUE_CTES = `
       from memory_events event
       left join conversation_projection_processing_outbox processing
         on processing.event_id = event.id
+      left join (
+        select embedding.memory_event_id, embedding.source_hash,
+          count(*) = max(embedding.source_chunk_count)
+            and count(distinct embedding.source_chunk_index) = max(embedding.source_chunk_count)
+            and min(embedding.source_chunk_index) = 0
+            and max(embedding.source_chunk_index) = max(embedding.source_chunk_count) - 1 as complete
+        from memory_embeddings embedding
+        where embedding.memory_event_id is not null
+          and embedding.invalidated_at is null
+          and embedding.personal_deleted_at is null
+        group by embedding.memory_event_id, embedding.source_hash
+      ) coverage on coverage.memory_event_id = event.id and coverage.source_hash = event.source_hash
       where event.session_id is not null
         and event.invalidated_at is null
         and event.personal_deleted_at is null
         and event.include_in_embedding
-        and not exists (
-          select 1
-          from memory_embeddings embedding
-          where embedding.memory_event_id = event.id
-            and embedding.invalidated_at is null
-            and embedding.personal_deleted_at is null
-            and embedding.source_hash = event.source_hash
-          group by embedding.memory_event_id, embedding.source_hash
-          having count(*) = max(embedding.source_chunk_count)
-            and count(distinct embedding.source_chunk_index) =
-              max(embedding.source_chunk_count)
-            and min(embedding.source_chunk_index) = 0
-            and max(embedding.source_chunk_index) =
-              max(embedding.source_chunk_count) - 1
-        )
+        and coverage.complete is not true
   ), pending_summary_tokens as materialized (
       select coalesce(sum(greatest(coalesce(node.summary_token_estimate,
                                       node.source_token_estimate, 0), 0)), 0)::bigint as tokens

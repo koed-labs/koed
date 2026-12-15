@@ -2428,6 +2428,29 @@ describeDb("journal-backed historical import repository", () => {
       )
     });
 
+    const setCoverage = (chunks: number, hash: string) =>
+      pool.query(
+        `update memory_embeddings set source_chunk_count = $2, source_hash = $3
+          where memory_event_id = $1 and invalidated_at is null`,
+        [liveEvent.id, chunks, hash]
+      );
+    const currentHash = digest(`live-event:${liveFixture.externalSessionId}`);
+    await setCoverage(2, currentHash);
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, digest("previous revision"));
+    await expect(
+      repo.getHistoricalImportSource({ userId: owner.id }, source!.id)
+    ).resolves.toMatchObject({
+      embeddingQueueAheadEstimatedTokenCount:
+        baselineQueueAhead + liveEventTokenCount
+    });
+    await setCoverage(1, currentHash);
+
     await pool.query(
       "delete from embedding_capacity_profiles where profile_key = $1",
       [profileKey]
