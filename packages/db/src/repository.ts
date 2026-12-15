@@ -1564,47 +1564,46 @@ const conversationItemToolEventIdentity = (
   return logicalItem.sourceIdentity;
 };
 
-const conversationItemToolName = async (
-  pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  raw: Record<string, unknown>,
-  metadata: Record<string, unknown>,
-  toolCall: Record<string, unknown>,
-  callId: string | null
-): Promise<string> =>
-  stringField(metadata, "toolName") ??
-  stringField(toolCall, "name") ??
-  stringField(toolCall, "title") ??
-  (await loadLinkedToolNameForCallId(pool, row, callId)) ??
-  stringField(conversationItemToolPayload(raw), "name") ??
-  stringField(conversationItemToolPayload(raw), "title") ??
-  stringField(raw, "tool_name") ??
-  stringField(raw, "name") ??
-  stringField(raw, "method") ??
-  "tool";
+type LinkedToolName = {
+  write: ToolDisplayWrite;
+  owner: string | null;
+  callId: string;
+};
 
-const loadLinkedToolNameForCallId = async (
+// The same call ID may occur in multiple sessions. Resolve each request
+// independently, retaining the original order for conflicting names.
+const resolveLinkedToolNames = async (
   pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  callId: string | null
-): Promise<string | null> => {
-  if (!callId || !row.session_id) {
-    return null;
-  }
-  const result = await pool.query<{ tool_name: string | null }>(
+  requests: LinkedToolName[]
+) => {
+  if (!requests.length) return;
+  const result = await pool.query<{
+    position: number;
+    tool_name: string | null;
+  }>(
     `
-      select metadata ->> 'toolName' as tool_name
-      from conversation_items
-      where session_id = $1
-        and owner_user_id = $2
-        and metadata #>> '{toolCall,id}' = $3
-        and metadata ->> 'toolName' is not null
-      order by observed_at asc, source_sequence asc nulls last, id asc
-      limit 1
+      select (request.n - 1)::int as position, (
+        select metadata ->> 'toolName'
+        from conversation_items
+        where session_id = request.session_id
+          and owner_user_id = request.owner_id
+          and metadata #>> '{toolCall,id}' = request.call_id
+          and metadata ->> 'toolName' is not null
+        order by observed_at asc, source_sequence asc nulls last, id asc
+        limit 1
+      ) as tool_name
+      from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality
+        as request(session_id, owner_id, call_id, n)
     `,
-    [row.session_id, row.owner_user_id, callId]
+    [
+      requests.map((r) => r.write.session_id),
+      requests.map((r) => r.owner),
+      requests.map((r) => r.callId)
+    ]
   );
-  return result.rows[0]?.tool_name ?? null;
+  for (const { position, tool_name } of result.rows) {
+    if (tool_name !== null) requests[position]!.write.tool_name = tool_name;
+  }
 };
 
 const conversationItemToolInput = (
@@ -5230,6 +5229,7 @@ const buildMemorySourceRepository = (
         };
 
         const processedSourceIdentities = new Set<string>();
+        const pendingToolNames: LinkedToolName[] = [];
         const pendingTools:
           | { row: ToolDisplayWrite; persist: () => Promise<void> }[]
           | null =
@@ -6136,19 +6136,23 @@ const buildMemorySourceRepository = (
                 toolResponse !== undefined
                   ? encryptedDisplayPayloadMarker("tool_events")
                   : toolResponse;
+              const explicitName =
+                stringField(metadata, "toolName") ??
+                stringField(toolCall, "name") ??
+                stringField(toolCall, "title");
               const toolWrite: ToolDisplayWrite = {
                 session_id: row.session_id,
                 turn_id: row.turn_id,
                 owner_user_id: ownerUserId,
                 visibility: row.visibility,
-                tool_name: await conversationItemToolName(
-                  pool,
-                  row,
-                  raw,
-                  metadata,
-                  toolCall,
-                  callId
-                ),
+                tool_name:
+                  explicitName ??
+                  stringField(conversationItemToolPayload(raw), "name") ??
+                  stringField(conversationItemToolPayload(raw), "title") ??
+                  stringField(raw, "tool_name") ??
+                  stringField(raw, "name") ??
+                  stringField(raw, "method") ??
+                  "tool",
                 tool_input: toolInputForStorage,
                 tool_response: toolResponseForStorage,
                 status: stringField(metadata, "status") ?? null,
@@ -6171,6 +6175,15 @@ const buildMemorySourceRepository = (
                 presentation_mode: projectionPolicy.presentation.mode,
                 presentation_renderer: projectionPolicy.presentation.renderer
               };
+              if (explicitName == null && callId) {
+                const request = {
+                  write: toolWrite,
+                  owner: row.owner_user_id,
+                  callId
+                };
+                if (pendingTools) pendingToolNames.push(request);
+                else await resolveLinkedToolNames(pool, [request]);
+              }
               const persist = async () => {
                 const inserted = await runDisplayRowUpsert<{
                   id: string;
@@ -6444,6 +6457,7 @@ const buildMemorySourceRepository = (
         }
         if (pendingTools?.length) {
           try {
+            await resolveLinkedToolNames(pool, pendingToolNames);
             const count = await insertHistoricalToolPairs(
               pool,
               pendingTools.map((tool) => tool.row)

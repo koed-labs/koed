@@ -30523,6 +30523,76 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
+  it("resolves reused historical tool call IDs within each session", async () => {
+    const owner = await repo.createUser({
+      email: `tool-names-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const names = ["first_tool", "second_tool"];
+    const sessions = [];
+    for (const name of names) {
+      const session = await repo.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        sourceRuntime: "codex",
+        idempotencyKey: randomUUID()
+      });
+      sessions.push(session.id);
+      const common = {
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        sourceRecordType: "response_item"
+      } as const;
+      await repo.createConversationItems(actor, {
+        items: [
+          {
+            ...common,
+            sourceSequence: 1,
+            sourceEventType: "function_call",
+            rawJson: {},
+            rawText: name,
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call",
+              toolName: name,
+              toolCall: { kind: "call", id: "shared", input: {} }
+            }
+          },
+          {
+            ...common,
+            sourceSequence: 2,
+            sourceEventType: "function_call_output",
+            rawJson: { name: "fallback" },
+            rawText: "output",
+            sourceHash: randomUUID(),
+            idempotencyKey: randomUUID(),
+            metadata: {
+              transcriptType: "function_call_output",
+              toolCall: { kind: "output", id: "shared", output: "result" }
+            }
+          }
+        ]
+      });
+    }
+    await pool.query(
+      `update conversation_items set projection_work_class = 'historical_import_backfill',
+       projection_status = case when source_sequence = 1 then 'projected' else 'pending' end
+       where session_id = any($1::uuid[])`,
+      [sessions]
+    );
+    await repo.projectPendingConversationItems(actor, {
+      limit: 10,
+      workClass: "historical_import_backfill"
+    });
+    const result = await pool.query<{ tool_name: string }>(
+      "select tool_name from tool_events where session_id = any($1::uuid[]) order by array_position($1::uuid[], session_id)",
+      [sessions]
+    );
+    expect(result.rows.map((row) => row.tool_name)).toEqual(names);
+  });
+
   const checkToolOutput = async (historical: boolean, together = false) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`

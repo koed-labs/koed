@@ -937,7 +937,9 @@ Historical Projection checks ordinary item revisions together under row locks
 in ID order. Logical items assembled from multiple records retain individual
 checks. Repeated plaintext display and event writes use named statements on
 the transaction connection. A tool name on the current item takes precedence
-over lookup by call ID. Evidence links are inserted together per event and
+over lookup by call ID. Historical plaintext tool writes resolve missing names
+in one query per pass, matching each call within its owner and session and
+preferring the earliest observed name. Evidence links are inserted together per event and
 role, preserving their input positions and checking owner and visibility.
 
 For small batches of new, ordered plaintext tool pairs, Historical Projection
