@@ -8,13 +8,13 @@
 
 ### Solve it once. Remember it for good.
 
-Long-term memory for Codex, Claude Code, Pi, and Antigravity. Private, local, and yours.
+Long-term memory for agents. Private, local, and yours.
 
 [![Latest release](https://img.shields.io/github/v/release/koed-labs/koed)](https://github.com/koed-labs/koed/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-24-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20WSL-lightgrey)
-[![Supported AI Clients](https://img.shields.io/badge/AI%20Clients-Codex%20%7C%20Claude%20Code%20%7C%20Pi-6e40c9)](#connect-an-ai-client)
+[![Supported AI Clients](https://img.shields.io/badge/AI%20Clients-Codex%20%7C%20Claude%20Code%20%7C%20Antigravity%20%7C%20Pi-6e40c9)](#connect-an-ai-client)
 
 [Benchmark](#benchmark) • [Features](#features) • [Quickstart](#quickstart) • [Connect an AI Client](#connect-an-ai-client) • [Documentation](#documentation)
 
