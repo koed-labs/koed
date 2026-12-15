@@ -1,5 +1,11 @@
 # Koed
 
+## 1.8.1
+
+### Patch Changes
+
+- 0ab9498: Fix Pi onboarding and background execution when Koed starts from Finder and Pi needs a dependency such as Homebrew Node.js. Report a failed Pi version check separately from an unsupported Pi version.
+
 ## 1.8.0
 
 ### Minor Changes

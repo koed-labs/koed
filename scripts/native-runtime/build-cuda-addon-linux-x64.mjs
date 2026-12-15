@@ -287,6 +287,7 @@ export const buildCudaAddon = ({
       "-DGGML_NATIVE=OFF",
       "-DLLAMA_OPENSSL=OFF",
       "-DLLAMA_BUILD_UI=OFF",
+      "-DLLAMA_USE_PREBUILT_UI=OFF",
       "-DLLAMA_BUILD_TESTS=OFF",
       "-DLLAMA_BUILD_EXAMPLES=OFF",
       "-DLLAMA_BUILD_SERVER=ON",
