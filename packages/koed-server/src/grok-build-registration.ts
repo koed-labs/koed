@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { canonicalJsonStringify } from "@koed-labs/shared";
+import type { GrokBuildInstallation } from "@koed-labs/shared/ai-client-connections";
 import { z } from "zod";
 
 type McpEntry = {
@@ -9,9 +12,26 @@ type McpEntry = {
 };
 export interface GrokBuildRegistrationSpec {
   profile: string;
-  installation: "cli" | "desktop";
+  installation: GrokBuildInstallation;
   mcp: McpEntry;
   hookCommand: string;
+}
+
+export function grokBuildRegistrationFingerprint(
+  koedHome: string,
+  spec: GrokBuildRegistrationSpec
+) {
+  if (
+    spec.mcp.env.KOED_HOME !== koedHome ||
+    !path.isAbsolute(koedHome) ||
+    !path.isAbsolute(spec.profile)
+  )
+    throw new Error(
+      "Grok Build registration has a different profile or KOED_HOME."
+    );
+  return createHash("sha256")
+    .update(canonicalJsonStringify(spec))
+    .digest("hex");
 }
 
 export interface GrokBuildFiles {
