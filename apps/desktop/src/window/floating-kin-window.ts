@@ -1,4 +1,5 @@
 import {
+  app,
   BrowserWindow,
   screen,
   session,
@@ -240,7 +241,19 @@ export const createFloatingKinWindow = ({
       keyboardFocus = false;
       updateInput();
     });
-    next.on("hide", clearInput);
+    next.on("hide", () => {
+      clearInput();
+      // Cmd+H can hide an already floating panel along with the app.
+      if (
+        process.platform === "darwin" &&
+        app.isHidden() &&
+        visible &&
+        enabled &&
+        !disposed &&
+        getWindow() === next
+      )
+        next.showInactive();
+    });
     next.webContents.on("did-start-navigation", (details) => {
       if (details.isMainFrame && !details.isSameDocument) clearInput();
     });

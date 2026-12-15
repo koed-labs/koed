@@ -12,6 +12,10 @@ It reads 100 Conversation headers per page and returns a `nextCursor` when anoth
 The cursor contains the authenticated owner and the last source, provider thread, and local Session identifiers.
 The API rejects a cursor for another owner and applies the normal Personal source authorization to every page.
 
+During history imports, Desktop skips a periodic inventory refresh while a read is in progress.
+This lets the full inventory replace the named Project preview even when a read takes longer than the polling interval.
+The next status update can refresh the inventory again.
+
 Source pages use identifier order rather than recent activity or numeric offsets.
 Repeated provider thread identifiers remain separate when their local Session identifiers differ.
 Activity changes do not shift page boundaries. A refresh includes new captures or source corrections that sort before an existing cursor.

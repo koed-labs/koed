@@ -48,7 +48,8 @@ const top = (slot: StageSlot, scale: number) =>
 export function layoutStage(
   box: StageBox | null,
   reserve: number,
-  slots: readonly StageSlot[]
+  slots: readonly StageSlot[],
+  hasCoins = false
 ): StageLayout {
   let scale = 1;
   let lift = 0;
@@ -68,7 +69,10 @@ export function layoutStage(
     scale = Math.max(STAGE_MIN_SCALE, fit);
     // Spare height goes partly under the Kin so they don't sit on the caption.
     const used = Math.max(...slots.map((slot) => top(slot, scale)));
-    lift = Math.max(0, Math.min((room - used) * 0.3, 56));
+    // The coin band already leaves about 21px above the rear artwork.
+    // Keep the labels about 30px away, giving up extra space on short stages.
+    const spare = Math.max(0, room - used);
+    lift = hasCoins ? Math.min(spare, 9) : Math.min(spare * 0.3, 56);
   }
   const floor = reserve + lift;
   const placements = slots.map((slot) => ({

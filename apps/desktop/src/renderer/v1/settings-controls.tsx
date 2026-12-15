@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -10,12 +10,14 @@ import {
   Layers3,
   Settings2,
   ShieldCheck,
-  Terminal
+  Terminal,
+  X
 } from "lucide-react";
 import {
   Button,
   Card,
   Dialog,
+  DialogClose,
   DialogPopup,
   DialogHeader,
   DialogTitle,
@@ -32,7 +34,7 @@ export const sections = {
   ai: {
     label: "AI models",
     icon: Cpu,
-    description: "Connect your AI Clients and choose a Memory Model."
+    description: "Connect AI Clients for Capture and choose a Memory Model."
   },
   history: {
     label: "History",
@@ -266,5 +268,105 @@ export function ConfirmAction({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+export type SettingsError = {
+  message: string;
+  detail?: string;
+};
+
+export function SettingsErrorNotice({
+  message,
+  detail,
+  role = "alert",
+  children
+}: SettingsError & { role?: "alert" | "status"; children?: ReactNode }) {
+  return (
+    <div className="grid min-w-0 gap-2">
+      <p role={role}>{message}</p>
+      {detail ? (
+        <DiagnosticDisclosure key={detail} detail={detail}>
+          {children}
+        </DiagnosticDisclosure>
+      ) : (
+        children
+      )}
+    </div>
+  );
+}
+
+export function DiagnosticDisclosure({
+  detail,
+  children
+}: {
+  detail: string;
+  children?: ReactNode;
+}) {
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {children}
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Hide details" : "View details"}
+        </Button>
+      </div>
+      <div id={detailsId} hidden={!expanded}>
+        {expanded && <DiagnosticBlock>{detail}</DiagnosticBlock>}
+      </div>
+    </>
+  );
+}
+
+export function DiagnosticBlock({ children }: { children: string }) {
+  return (
+    <pre className="m-0 max-h-40 overflow-auto rounded-md border bg-muted p-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere] select-text">
+      <code>{children}</code>
+    </pre>
+  );
+}
+
+export function ConnectionDetailsPopup({
+  label,
+  diagnostic,
+  action
+}: {
+  label: string;
+  diagnostic: string;
+  action?: string | null;
+}) {
+  return (
+    <DialogPopup
+      className="v1-settings-confirm v1-app v1-project-ui"
+      showCloseButton={false}
+    >
+      <DialogHeader className="mb-5">
+        <DialogTitle>{label} connection details</DialogTitle>
+        <DialogClose
+          aria-label="Close"
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="absolute top-1.5 right-1.5 size-7 border-0"
+            />
+          }
+        >
+          <X />
+        </DialogClose>
+      </DialogHeader>
+      <DialogDescription render={<div />}>
+        <DiagnosticBlock>{diagnostic}</DiagnosticBlock>
+      </DialogDescription>
+      {action && <p className="mt-3">{action}</p>}
+    </DialogPopup>
   );
 }

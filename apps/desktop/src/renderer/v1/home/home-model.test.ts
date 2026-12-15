@@ -147,7 +147,8 @@ describe("selectHomeView", () => {
         {
           id: "capture-hook",
           title: "Capture Hook",
-          message: "Hook is quiet.",
+          message: "Capture Hook issue",
+          detail: "Hook is quiet.",
           action: null
         }
       ]
@@ -368,6 +369,7 @@ describe("ingestion", () => {
         id: "mixed",
         name: "mixed",
         eventCount: 5,
+        anchorCount: 0,
         latestAt: "2026-11-01T00:00:00Z"
       }
     ]);
@@ -444,11 +446,11 @@ describe("homeClients", () => {
     });
     expect(aiClientHealth("codex", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(aiClientHealth("claude", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(homeClients(notRunning(true))).toEqual([]);
   });
@@ -459,7 +461,10 @@ describe("homeClients", () => {
         id: "codex",
         name: "Codex",
         state: "attention",
-        label: "Codex Koed integration points at a different Local AI Runtime.",
+        label: "Integration issue",
+        detail:
+          "Codex Koed integration points at a different Local AI Runtime.",
+        conflictingMcpName: "old-entry",
         version: null,
         repairable: true,
         modelProblem: true
@@ -476,6 +481,8 @@ describe("homeClients", () => {
       ["codex", "unsure"],
       ["claude", "unsure"]
     ]);
+    expect(settling[0]?.detail).toBeUndefined();
+    expect(settling[0]?.conflictingMcpName).toBeUndefined();
     expect(settling.map(keycapPill)).toEqual([
       { action: false, text: null, reasons: [] },
       { action: false, text: null, reasons: [] }
@@ -507,7 +514,7 @@ describe("homeClients", () => {
         id: "claude",
         state: "detected",
         version: "1.2.3",
-        label: "Detected · not connected"
+        label: "Not connected"
       })
     ]);
   });
@@ -559,7 +566,8 @@ describe("homeClients", () => {
       expect.objectContaining({
         id: "claude",
         state: "attention",
-        label: "The transcript watcher stopped."
+        label: "Capture unavailable",
+        detail: "The transcript watcher stopped."
       })
     ]);
     // The keycap carries the Repair action, so the warnings chip doesn't

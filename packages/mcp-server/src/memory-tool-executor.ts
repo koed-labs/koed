@@ -96,6 +96,7 @@ const questionFromResponse = (response: Record<string, unknown>) => {
 };
 
 export interface MemoryToolExecutorServices {
+  teamRecallAvailable?: boolean;
   lcmSummaryService?: LcmSummaryServiceHandle | null;
   curatedMemoryReviewService?: LocalCuratedMemoryReviewServiceHandle | null;
   answerWithMemoryWorker?: typeof answerWithMemoryWorker;
@@ -359,6 +360,7 @@ export class MemoryToolExecutor {
         const input = memoryAccessCheckInputSchema.parse(rawInput);
         return (await memoryAccessCheck(this.client, input.include_notes, {
           includeLcmPendingCount: input.include_lcm_pending_count,
+          teamRecallAvailable: this.services.teamRecallAvailable,
           lcmSummaryService: this.services.lcmSummaryService ?? undefined,
           curatedMemoryReviewService:
             this.services.curatedMemoryReviewService ?? undefined

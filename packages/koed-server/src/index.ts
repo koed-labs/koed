@@ -23,7 +23,26 @@ export {
   collectKoedServerStartupStatus,
   collectKoedServerStatus
 } from "./status.js";
+export {
+  connectSupervisor,
+  DesktopSupervisorStartupError,
+  desktopSupervisorManagementTimeoutMs,
+  desktopSupervisorStartupTimeoutMs,
+  type PrivateSupervisorSession
+} from "./desktop-supervisor-client.js";
 export { restartKoedServer } from "./restart.js";
+export {
+  getMacDesktopRuntimeUpdateGate,
+  DesktopUpdateRecoveryError,
+  type DesktopUpdateResume,
+  type DesktopUpdateReservation
+} from "./desktop-runtime-update.js";
+export {
+  readDesktopRunIntent,
+  saveDesktopRunIntent,
+  withDesktopDaemonActivationLock,
+  type DesktopRunIntent
+} from "./desktop-daemon.js";
 export { removeCodexIntegration, setupCore, setupCodex } from "./setup.js";
 export { removePi, setupPi } from "./pi-setup.js";
 export {

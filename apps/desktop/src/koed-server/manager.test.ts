@@ -253,6 +253,7 @@ describe("Koed server desktop manager", () => {
       sessionId: null
     };
     const data = {
+      live: { ownerUserId: id, tasks: [] },
       list: { questions: [question], nextCursor: null, asOf: at },
       overview: {
         asOf: at,
@@ -301,6 +302,8 @@ describe("Koed server desktop manager", () => {
         "Bearer recall_personal_fixture"
       );
       const path = new URL(String(url)).pathname;
+      if (path === "/v1/memory/recall-activity/live")
+        return Response.json(data.live);
       return new Response(
         JSON.stringify(
           path.endsWith("overview")
@@ -379,6 +382,54 @@ describe("Koed server desktop manager", () => {
           input: { ...range, timezone: "UTC" }
         })
       ).toMatchObject({ ok: true, data: data.overview });
+      const live = (owner: string) =>
+        manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recall.live",
+          input: {
+            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner)
+          }
+        });
+      expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      expect(await live("another-owner")).toMatchObject({ ok: false });
+      expect(await manager.readLiveRecall()).toEqual({
+        scope: v1OwnerScope("http://localhost:4170", id),
+        data: data.live
+      });
+      fetcher.mockResolvedValueOnce(
+        new Response("{}", {
+          status: 429,
+          headers: { "retry-after": "17" }
+        })
+      );
+      expect(await live(id)).toMatchObject({
+        ok: false,
+        error: { retryable: true, retryAfterMs: 17_000 }
+      });
+      // A stalled live read aborts before the renderer deadline. Only the
+      // next poll should issue another request.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const started = new Promise<AbortSignal>((resolve) => {
+          fetcher.mockClear().mockImplementationOnce((_url, init) => {
+            resolve(init!.signal!);
+            return new Promise<Response>((_, reject) =>
+              init!.signal!.addEventListener("abort", () =>
+                reject(new Error("aborted"))
+              )
+            );
+          });
+        });
+        const stalled = live(id);
+        const signal = await started;
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(signal.aborted).toBe(true);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(await stalled).toMatchObject({ ok: false });
+        expect(await live(id)).toMatchObject({ ok: true, data: data.live });
+      } finally {
+        vi.useRealTimers();
+      }
     } finally {
       rmSync(koedHome, { recursive: true, force: true });
     }
@@ -1317,7 +1368,10 @@ describe("Koed server desktop manager", () => {
       )
     ).toBe(true);
     await manager.handlers.setup_pi();
-    await manager.handlers.repair_claude();
+    await manager.handlers.repair_claude({
+      operatorConsented: true,
+      replaceMcpEntryNamed: "custom-koed"
+    });
     expect(
       requests.some(
         (r) =>
@@ -1328,7 +1382,8 @@ describe("Koed server desktop manager", () => {
       requests.some(
         (r) =>
           r.type === "koed.desktop.status.request" &&
-          r.action === "repair-claude"
+          r.action === "repair-claude" &&
+          r.replaceMcpEntryNamed === "custom-koed"
       )
     ).toBe(true);
     expect(
@@ -2775,6 +2830,7 @@ describe("Koed server desktop manager", () => {
 
   it("routes optional AI Client setup and repair through idempotent Koed Server commands", async () => {
     const invocations: string[][] = [];
+    const consent: (string | undefined)[] = [];
     const manager = createKoedServerManager({
       repoRoot: "/repo",
       cliPath: "/repo/cli.js",
@@ -2788,7 +2844,8 @@ describe("Koed server desktop manager", () => {
         };
       },
       existsSync: () => true,
-      execFile: (_command, _args, _options, callback) => {
+      execFile: (_command, _args, options, callback) => {
+        consent.push(options.env?.KOED_DESKTOP_CLAUDE_REPLACE_NAME);
         callback(null, JSON.stringify({ ok: true, state: "healthy" }), "");
       },
       spawn: () => childProcess() as never,
@@ -2798,7 +2855,11 @@ describe("Koed server desktop manager", () => {
     await manager.handlers.setup_pi!();
     await manager.handlers.repair_pi!();
     await manager.handlers.setup_claude!();
-    await manager.handlers.repair_claude!();
+    await manager.handlers.repair_claude!({
+      operatorConsented: true,
+      replaceMcpEntryNamed: "custom-koed"
+    });
+    expect(consent).toEqual([undefined, undefined, "", "custom-koed"]);
 
     expect(invocations).toEqual([
       ["setup", "pi", "--json"],

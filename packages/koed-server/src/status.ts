@@ -341,7 +341,7 @@ export const inspectPi = (
       ...needsAttention(
         `Pi ${versionText || "version"} is unsupported.`,
         `Install Pi ${MINIMUM_PI_VERSION} or newer, then repair Pi integration.`,
-        { executable, version: versionText }
+        { executable, version: versionText, repairBlocker: "update_required" }
       ),
       configured: false,
       detected: true
@@ -606,7 +606,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         `Claude Code ${versionText || "version"} is unsupported.`,
         `Install Claude Code ${MINIMUM_CLAUDE_CODE_VERSION} or newer, then repair its integration.`,
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "update_required"
+        }
       ),
       configured: false,
       detected: true
@@ -620,7 +625,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         "Koed's Claude Code integration artifacts are missing.",
         "Repair Koed, then repair the Claude Code integration.",
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "koed_repair_required"
+        }
       ),
       configured: false,
       detected: true
@@ -647,7 +657,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         "Claude Code settings are malformed or unreadable.",
         "Fix the settings file, then repair the Claude Code integration.",
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "settings_unreadable"
+        }
       ),
       configured: false,
       detected: true
@@ -667,7 +682,13 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         `Claude Code has an unrelated user-scoped MCP server named ${mcpName}.`,
         `Repair the Claude Code integration to replace the user-scoped MCP entry named ${mcpName} with this Koed instance.`,
-        { executable, version: versionText, settingsPath, mcpName }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          mcpName,
+          mcpEntryConflict: true
+        }
       ),
       configured: false,
       detected: true
@@ -1315,7 +1336,8 @@ export const inspectCodex = async (
           "Codex is not installed or could not be started.",
           "Install Codex, then select it in Desktop AI Client setup."
         ),
-        configured: false
+        configured: false,
+        detected: false
       };
     }
   }
@@ -1344,7 +1366,8 @@ export const inspectCodex = async (
           "Codex is not installed or could not be started.",
           "Install Codex, then select it in Desktop AI Client setup."
         ),
-        configured: false
+        configured: false,
+        detected: false
       };
     }
   }

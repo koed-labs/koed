@@ -1,3 +1,4 @@
+import { rollLabel, rollLook, RollDetails } from "../coin/RollDetails.js";
 import {
   useEffect,
   useId,
@@ -55,6 +56,8 @@ type Selection =
   | { kind: "roll"; id: string }
   | { kind: "kin" }
   | null;
+
+type OpenChest = { id: string; first: string };
 
 type ReleasedCoin = CoinLaunch & { rollId: string };
 
@@ -117,19 +120,6 @@ const agoText = (latestAt: string, now: number) => {
 };
 
 const MIN_STAGE_WIDTH = 640;
-const rollDate = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  year: "numeric"
-});
-const rollLabel = (roll: FloorRoll) =>
-  roll.kind === "ingot" ? "Ingot" : "Roll";
-const rollLook = (roll: FloorRoll): CoinLook => ({
-  client: null,
-  turns: 0,
-  age: "aged",
-  count: roll.coins.length
-});
 const rollRegion = (roll: FloorRoll): FloorRegion =>
   roll.magnetId === null
     ? { kind: "kin" }
@@ -220,11 +210,18 @@ export function ProjectAnchorMap({
   const [launches, setLaunches] = useState<ReadonlyMap<string, ReleasedCoin>>(
     () => new Map()
   );
+  const [openChest, setOpenChest] = useState<OpenChest | null>(null);
   const [gathering, setGathering] = useState(false);
   const stage = useMemo(
-    () => buildProjectStage(project, new Date(now), new Set(launches.keys())),
+    () =>
+      buildProjectStage(
+        project,
+        new Date(now),
+        new Set(launches.keys()),
+        openChest?.first
+      ),
     // The day boundary only matters across renders hours apart.
-    [project, Math.floor(now / 3_600_000), launches]
+    [project, Math.floor(now / 3_600_000), launches, openChest]
   );
   const [selection, setSelection] = useState<Selection>(null);
   const [preview, setPreview] = useState(false);
@@ -308,9 +305,25 @@ export function ProjectAnchorMap({
     scrollRef.current?.ownerDocument
       .getElementById(id)
       ?.focus({ preventScroll: true });
-  }, [launches, scrollRef]);
+  }, [launches, openChest, scrollRef]);
+
+  // The first roll and its closed chest share a floor ID. Restore focus
+  // there even if a different roll was loose when the chest closed.
+  const toggleChest = (chest: OpenChest | null) => {
+    if (gathering) return;
+    const target = chest ?? openChest;
+    if (target) nextFocus.current = `${coinIdPrefix}-${target.id}`;
+    setLaunches(new Map());
+    setSelection(null);
+    setOpenChest(chest);
+  };
 
   const unroll = (roll: FloorRoll) => {
+    if (gathering) return;
+    if (roll.kind === "chest") {
+      toggleChest({ id: roll.id, first: roll.coins[0]!.sessionId });
+      return;
+    }
     const moved = rested.get(roll.id);
     const from =
       moved?.key === `${regionKey(rollRegion(roll))}|${floorKey}`
@@ -322,7 +335,7 @@ export function ProjectAnchorMap({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     nextFocus.current = `${coinIdPrefix}-${roll.coins[0]!.sessionId}`;
     setLaunches(() => {
-      // Keep at most one roll or ingot unrolled across the whole floor.
+      // Keep at most one roll unrolled across the whole floor.
       const next = new Map<string, ReleasedCoin>();
       roll.coins.forEach((coin, index) => {
         // Spread around the roll at different speeds and heights.
@@ -354,7 +367,8 @@ export function ProjectAnchorMap({
     const packed = buildProjectStage(
       project,
       new Date(now),
-      new Set(remaining.keys())
+      new Set(remaining.keys()),
+      openChest?.first
     );
     const destinations = layoutFloor(packed, width).rolls;
     const animations: Animation[] = [];
@@ -430,6 +444,18 @@ export function ProjectAnchorMap({
       setPreview(false);
     }
   }, [selection, selectedMagnet, selectedCoin, selectedRoll]);
+
+  // New activity can move the first Conversation out of this chest.
+  useEffect(() => {
+    if (
+      openChest &&
+      !launches.has(openChest.first) &&
+      !layout.rolls.some(
+        (roll) => roll.id === openChest.id && roll.kind === "roll"
+      )
+    )
+      setOpenChest(null);
+  }, [openChest, launches, layout]);
 
   const select = (next: Selection) => {
     setPreview(false);
@@ -577,7 +603,7 @@ export function ProjectAnchorMap({
                 detail={
                   previewId === magnet.id
                     ? "Removal preview"
-                    : `${plural(reach, "Conversation")}${rolled ? ` · ${rolled} rolled up` : ""}`
+                    : `${plural(reach, "Conversation")}${rolled ? ` · ${rolled} packed` : ""}`
                 }
                 selected={selectedMagnet?.id === magnet.id}
                 label={`${kindLabel(magnet)} ${magnet.label}, ${plural(reach, "Conversation")}`}
@@ -591,7 +617,7 @@ export function ProjectAnchorMap({
             const region = rollRegion(roll);
             const key = `${regionKey(region)}|${floorKey}`;
             const moved = rested.get(id);
-            const title = `${rollLabel(roll)} of ${plural(roll.coins.length, "Conversation")}`;
+            const title = rollLabel(roll);
             const look: CoinLook = {
               ...rollLook(roll),
               ...(roll.magnetId !== null &&
@@ -737,18 +763,30 @@ export function ProjectAnchorMap({
             </Card>
           )
         )}
-        {originalRollId && (
+        {(originalRollId || openChest) && (
           <div className="v1-project-roll-up">
-            <Button
-              size="sm"
-              variant="outline"
-              aria-disabled={gathering}
-              onClick={(event) =>
-                void rollUp(originalRollId, event.currentTarget)
-              }
-            >
-              <Layers aria-hidden="true" /> Roll up
-            </Button>
+            {openChest && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-disabled={gathering}
+                onClick={() => toggleChest(null)}
+              >
+                Close chest
+              </Button>
+            )}
+            {originalRollId && (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-disabled={gathering}
+                onClick={(event) =>
+                  void rollUp(originalRollId, event.currentTarget)
+                }
+              >
+                <Layers aria-hidden="true" /> Roll up
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -976,35 +1014,6 @@ function Overview({
   );
 }
 
-function RollDetails({
-  roll,
-  onUnroll
-}: {
-  roll: FloorRoll;
-  onUnroll: () => void;
-}) {
-  const dates = roll.coins
-    .map((coin) => Date.parse(coin.latestAt))
-    .filter(Number.isFinite);
-  const range = dates.length
-    ? rollDate.formatRange(Math.min(...dates), Math.max(...dates))
-    : null;
-  return (
-    <div className="v1-project-roll-preview">
-      <span className="v1-project-roll-sprite" aria-hidden="true">
-        <CoinFace look={rollLook(roll)} vectorSize={24} />
-      </span>
-      <div className="v1-project-roll-info">
-        <strong>{plural(roll.coins.length, "Conversation")}</strong>
-        {range && <span>Last active {range}</span>}
-      </div>
-      <Button size="sm" variant="outline" onClick={onUnroll}>
-        Unroll coins
-      </Button>
-    </div>
-  );
-}
-
 function AnchorDetails({
   magnet,
   colour,
@@ -1063,7 +1072,7 @@ function AnchorDetails({
           {rolled > 0 && (
             <li>
               <i style={{ background: colour }} />
-              {rolled} older ones rolled up at the back
+              {rolled} older ones packed at the back
             </li>
           )}
           {[...shared].map(([id, n]) => (

@@ -18,6 +18,7 @@ import type { ThemeStore } from "../state/theme.js";
 import { useDesktopStatus } from "../state/use-status.js";
 import { KoedLogo } from "../KoedLogo.js";
 import {
+  availableUpdateVersion,
   DesktopUpdateDot,
   DesktopUpdatePanel
 } from "../update/DesktopUpdate.js";
@@ -98,6 +99,7 @@ export function V1Settings({
     teamCollaborationEnabled
   );
   const { tab, page, setTab } = navigation;
+  const updateVersion = availableUpdateVersion(update);
   const presentation = usePresentationPreferences(presentationPreferences);
   const [serviceBusy, setServiceBusy] = useState<ServiceAction | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
@@ -146,8 +148,11 @@ export function V1Settings({
     snapshot.busyCommand,
     statusStore
   ]);
+  const installingUpdate = update?.state?.transfer?.phase === "installing";
+  const serviceControlsDisabled =
+    !!serviceBusy || !!snapshot.busyCommand || installingUpdate;
   const runService = async (action: ServiceAction) => {
-    if (serviceBusy || snapshot.busyCommand) return;
+    if (serviceControlsDisabled) return;
     setServiceBusy(action);
     setServiceError(null);
     setServiceNotice(null);
@@ -173,6 +178,14 @@ export function V1Settings({
           throw new Error(
             started.message ?? started.error ?? "Koed could not start."
           );
+      } else if (action === "enable_daemon") {
+        const result = await window.koedDesktop?.invoke<{
+          ok?: boolean;
+          mode?: string;
+        }>("enable_daemon");
+        if (!result?.ok || result.mode !== "daemon")
+          throw new Error("Koed could not verify daemon mode.");
+        setServiceNotice("Local services are running in daemon mode.");
       } else if (action === "open_logs") {
         const opened = await statusStore.run<{ ok?: boolean; error?: string }>(
           "open_logs"
@@ -225,7 +238,6 @@ export function V1Settings({
     }
   };
   const status = snapshot.status;
-  const serviceControlsDisabled = !!serviceBusy || !!snapshot.busyCommand;
   return (
     <Dialog
       open
@@ -291,6 +303,11 @@ export function V1Settings({
                 id={"v1-settings-tab-" + id}
                 aria-controls="v1-settings-panel"
                 aria-selected={tab === id}
+                aria-description={
+                  id === "about" && updateVersion
+                    ? `Koed ${updateVersion} update available`
+                    : undefined
+                }
                 tabIndex={tab === id ? 0 : -1}
                 onClick={() => setTab(id)}
               >
@@ -379,6 +396,7 @@ export function V1Settings({
           )}
           {tab === "services" && page === "performance" && (
             <PerformanceSettings
+              installingUpdate={installingUpdate}
               onBack={navigation.back}
               onApplied={() => void statusStore.refresh()}
             />
@@ -393,6 +411,7 @@ export function V1Settings({
                 />
               ) : (
                 <SettingsServicesOverview
+                  installingUpdate={installingUpdate}
                   status={snapshot.error ? null : status}
                   embeddingSupported={status?.embeddingState !== undefined}
                   teamCollaborationEnabled={teamCollaborationEnabled}
@@ -405,6 +424,7 @@ export function V1Settings({
                   {serviceError && <p role="alert">{serviceError}</p>}
                   <ServiceActions
                     running={status?.api?.state === "healthy"}
+                    desktopDaemon={status?.lifecycle?.desktopDaemon}
                     busy={serviceBusy}
                     disabled={serviceControlsDisabled}
                     run={(action) => void runService(action)}

@@ -71,13 +71,13 @@ state stay local and are not stored by the Koed backend.
 
 ## Configure Claude Code
 
-In Koed Desktop, open **Preferences → Agents** and choose **Set up Claude Code
-integration**. Desktop verifies the independently installed Claude Code
-executable, then configures the Koed-owned MCP and Hook entries after explicit
-confirmation. Profile setup succeeds while Claude Code is signed out and reports
-**Configured — sign in required**. The same screen reports capability health,
-provides an idempotent repair action, and explains how to copy `claude auth
-login` and refresh capabilities.
+In Koed Desktop, open **Settings → AI models**. Choose **Connect** next to
+Claude Code. Confirm to let Koed set up its MCP Server and Capture Hook.
+Koed can capture Claude Code Conversations while Claude Code is signed out.
+
+To use Claude Code for Memory Model tasks, open **Memory Model**. If Claude Code
+requires sign-in, copy `claude auth login` and run it in your terminal. Return
+to **Memory Model** and choose **Check Claude Code again**.
 
 From a contributor checkout after building the MCP Server, the equivalent Local
 Operator Script is:
@@ -156,8 +156,14 @@ succeed. An SDK authentication rejection preserves the prompt without automatica
 resending it. Diagnose the exact selected instance, executable, config-home path,
 and safe auth state before retrying; never dump authentication files or tokens.
 
-Setup and repair treat an existing user-scoped MCP entry under the configured
-name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
+Desktop checks ownership again before replacing a user-scoped MCP entry. If it
+belongs to another integration, Home and Settings name the entry and explain
+that the previous connection will be lost. Only Repair with confirmation for
+that exact name can replace it. If a conflict appears after confirmation,
+refresh status and review the new prompt.
+
+Standalone CLI setup and repair treat an existing user-scoped MCP entry under
+the configured name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
 this Koed instance's adapter, even when it points to another installation or an
 unrelated server. App setup removes any partially written replacement and
 restores the exact previous entry if setup fails, including when removal takes

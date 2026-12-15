@@ -30,9 +30,11 @@ const providerLabel = (provider: string | null) =>
     : (provider?.toUpperCase() ?? "Unavailable");
 
 export function AccelerationSettings({
+  installingUpdate = false,
   api,
   teamCollaborationEnabled
 }: {
+  installingUpdate?: boolean;
   api?: DesktopAccelerationApi;
   teamCollaborationEnabled: boolean;
 }) {
@@ -53,7 +55,8 @@ export function AccelerationSettings({
     (!needsCuda || snapshot.cuda.canInstall);
   const installCuda = choice === "auto" && needsCuda;
   const changed = !!snapshot && choice !== snapshot.preference;
-  const readOnly = !snapshot || !!snapshot.readOnlyReason || busy;
+  const readOnly =
+    installingUpdate || !snapshot || !!snapshot.readOnlyReason || busy;
   const canApply =
     !readOnly && (changed || installCuda) && (choice === "cpu" || canUseGpu);
   const fallback =
@@ -269,13 +272,14 @@ export function AccelerationSettings({
                 size="sm"
                 disabled={!canApply}
                 aria-label={installCuda ? "Apply and install CUDA" : "Apply"}
-                onClick={() =>
+                onClick={() => {
+                  if (!canApply) return;
                   void acceleration.apply({
                     preference: choice,
                     installCuda,
                     expectedRevision: snapshot.revision
-                  })
-                }
+                  });
+                }}
               >
                 Apply
               </Button>
