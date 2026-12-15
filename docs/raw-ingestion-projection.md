@@ -925,6 +925,14 @@ its first complete record. The coordinator persists that explicit
 classification on each raw row. Projection selection never infers it from
 source event time, insertion order, source path, or metadata.
 
+The Worker commits a bounded Historical Import Projection pass in one
+transaction. It holds session, item and shared policy locks until commit.
+Dispatch and progress reporting use the committed result. If an item fails,
+Koed rolls back the pass and selects again using the usual per-item error
+handling and the original deadline. A connection or commit failure is not
+treated as an item error. Live and explicitly targeted Projection keep their
+per-item behaviour.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.

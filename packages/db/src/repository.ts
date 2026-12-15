@@ -3671,9 +3671,17 @@ const lcmClaimError = (
   message: string
 ): Error => Object.assign(new Error(message), { name });
 
+class RetryProjectionItems extends Error {}
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
+): MemorySourceRepository => buildMemorySourceRepository(pool, options);
+
+const buildMemorySourceRepository = (
+  pool: pg.Pool,
+  options: MemorySourceRepositoryOptions,
+  historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
   const db = createDb(pool);
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
@@ -4579,9 +4587,11 @@ export const createMemorySourceRepository = (
       const visibility = input.visibility ?? null;
       const workClass = input.workClass ?? null;
       const maxBytes = input.maxBytes ?? null;
-      const deadlineAt = input.maxRuntimeMs
-        ? Date.now() + input.maxRuntimeMs
-        : null;
+      const deadlineAt = historicalBatch
+        ? historicalBatch.deadlineAt
+        : input.maxRuntimeMs
+          ? Date.now() + input.maxRuntimeMs
+          : null;
       if (conversationItemIds && conversationItemIds.length === 0) {
         return {
           rawItemsScanned: 0,
@@ -4625,7 +4635,7 @@ export const createMemorySourceRepository = (
           "Envelope encryption provider is required when plaintext display row storage is disabled"
         );
       }
-      if (!presentationOnly && !conversationItemIds) {
+      if (!historicalBatch && !presentationOnly && !conversationItemIds) {
         await pool.query(
           `
             update conversation_items ci
@@ -4662,6 +4672,42 @@ export const createMemorySourceRepository = (
           `,
           [actor.userId]
         );
+      }
+      if (
+        !historicalBatch &&
+        !conversationItemIds &&
+        workClass === "historical_import_backfill"
+      ) {
+        const client = await pool.connect();
+        let discard = false;
+        try {
+          await client.query("begin");
+          const repository = buildMemorySourceRepository(
+            createSavepointPool(client, "historical_projection"),
+            options,
+            { deadlineAt }
+          );
+          const projected = await repository.projectPendingConversationItems(
+            actor,
+            input
+          );
+          const committed = await client.query("commit");
+          if (committed.command !== "COMMIT") {
+            throw new Error("Historical Projection transaction did not commit");
+          }
+          return projected;
+        } catch (error) {
+          try {
+            await client.query("rollback");
+          } catch (rollbackError) {
+            discard = true;
+            throw rollbackError;
+          }
+          // Reselect after rollback; the ordinary path isolates individual errors.
+          if (!(error instanceof RetryProjectionItems)) throw error;
+        } finally {
+          client.release(discard);
+        }
       }
       const rows = await pool.query<
         ConversationProjectionRawRow & {
@@ -4990,23 +5036,42 @@ export const createMemorySourceRepository = (
       let projectionPolicyLockAcquired = false;
       let presentationPolicyLockAcquired = false;
       try {
-        for (const lockKey of projectionResourceLockKeys) {
+        if (historicalBatch) {
+          // Retain both resource and policy locks until the outer commit.
           await projectionCoordinatorClient.query(
-            "select pg_advisory_lock(hashtextextended($1, 0))",
-            [lockKey]
+            `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+             from unnest($1::text[]) with ordinality as locks(lock_key, ord)
+             order by ord`,
+            [projectionResourceLockKeys]
           );
-          acquiredProjectionResourceLocks.push(lockKey);
+          for (const key of [
+            projectionPolicyLockKey,
+            presentationPolicyLockKey
+          ]) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
+              [key]
+            );
+          }
+        } else {
+          for (const lockKey of projectionResourceLockKeys) {
+            await projectionCoordinatorClient.query(
+              "select pg_advisory_lock(hashtextextended($1, 0))",
+              [lockKey]
+            );
+            acquiredProjectionResourceLocks.push(lockKey);
+          }
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [projectionPolicyLockKey]
+          );
+          projectionPolicyLockAcquired = true;
+          await projectionCoordinatorClient.query(
+            "select pg_advisory_lock_shared(hashtextextended($1, 0))",
+            [presentationPolicyLockKey]
+          );
+          presentationPolicyLockAcquired = true;
         }
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [projectionPolicyLockKey]
-        );
-        projectionPolicyLockAcquired = true;
-        await projectionCoordinatorClient.query(
-          "select pg_advisory_lock_shared(hashtextextended($1, 0))",
-          [presentationPolicyLockKey]
-        );
-        presentationPolicyLockAcquired = true;
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5111,6 +5176,10 @@ export const createMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (historicalBatch)
+            throw new RetryProjectionItems("Retry individual items", {
+              cause: error
+            });
           const pendingIds = sourceIds.filter(
             (sourceId) => !projectedStatusSourceIds.has(sourceId)
           );
