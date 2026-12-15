@@ -945,6 +945,17 @@ and raw-only rows, and turns are scoped to their owning User. Without this exclu
 would pause history indefinitely. When the turn completes or goes stale, its
 rows count again, and the live pass still runs before every historical batch.
 
+During automatic catch-up, dispatch and progress reconciliation for one
+committed historical batch can overlap the next Projection pass. The Worker
+still rechecks live work, health and the historical lease for every batch.
+It waits for the previous dispatch and progress before submitting another,
+before recovery scans or rebuilds, and when stopping. A failed dispatch
+leaves committed work recoverable from the processing outbox; the progress
+scan can also rediscover affected sources after a restart. Manual one-pass
+runs wait for all their work. After a failed pass, notifications do not
+bypass the retry delay (250 ms initially, capped at 10 seconds). The retry
+reads the durable backlog and checks live work first.
+
 Before producing each raw historical batch, the Local AI Runtime calls the
 authenticated, local-only `GET /v1/historical-import-admission` contract. Its
 content-free `{ admitted, reason }` response applies the same shared admission
