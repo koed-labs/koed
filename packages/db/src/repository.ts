@@ -180,7 +180,7 @@ import { createUserApiTokenRepository } from "./user-api-token-repository.js";
 import { createWorkflowTokenUsageRepository } from "./workflow-token-usage-repository.js";
 import {
   codexIdePromptUserText,
-  countTokensForModel,
+  countTokensForModel as defaultCountTokensForModel,
   estimateTokens,
   LCM_STRUCTURED_SUMMARY_SCHEMA_VERSION,
   lcmLexicalAnchorGroundingPayloads,
@@ -3684,11 +3684,11 @@ const buildMemorySourceRepository = (
   options: MemorySourceRepositoryOptions,
   historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
-  const countEventTokens = historicalBatch
+  const countTokensForModel = historicalBatch
     ? createProjectionTokenCounter()
-    : countTokensForModel;
+    : defaultCountTokensForModel;
   const estimateProjectionTokens: typeof estimateTokens = (text, options) =>
-    countEventTokens(text, options).tokens;
+    countTokensForModel(text, options).tokens;
   const db = createDb(pool);
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
   const settingsRepository = createSettingsRepository(db);
@@ -11283,7 +11283,7 @@ const buildMemorySourceRepository = (
       if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
         throw new Error("sourceEventTime must be a valid timestamp");
       }
-      const tokenCountResult = countEventTokens(input.content, {
+      const tokenCountResult = countTokensForModel(input.content, {
         model: input.tokenModel ?? "gpt-5.4-mini"
       });
       const tokenCount = tokenCountResult.tokens;
