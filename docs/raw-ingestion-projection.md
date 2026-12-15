@@ -940,6 +940,12 @@ the transaction connection. A tool name on the current item takes precedence
 over lookup by call ID. Evidence links are inserted together per event and
 role, preserving their input positions and checking owner and visibility.
 
+For small batches of new, ordered plaintext tool pairs, Historical Projection
+inserts calls together and then updates them with their outputs. Keeping the
+two operations preserves Personal Selection change tracking and graph
+notifications. Encrypted display writes and mixed histories use ordered
+upserts. A conflict rolls back the pass before per-item retry.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.

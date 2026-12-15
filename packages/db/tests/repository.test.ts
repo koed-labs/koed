@@ -30523,7 +30523,7 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
-  const checkDelayedToolOutput = async (historical: boolean) => {
+  const checkToolOutput = async (historical: boolean, together = false) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
     });
@@ -30546,13 +30546,14 @@ describeDb("memory repository visibility", () => {
       const result = await repo.projectPendingConversationItems(
         { userId: alice.id },
         {
-          limit: 1,
+          limit: together ? 2 : 1,
           workClass: historical
             ? "historical_import_backfill"
             : "live_capture_projection"
         }
       );
       expect(result.rawItemsScanned).toBeGreaterThan(0);
+      return result;
     };
     await repo.createConversationItems(
       { userId: alice.id },
@@ -30566,6 +30567,7 @@ describeDb("memory repository visibility", () => {
             sourceRecordType: "response_item",
             sourceEventType: "function_call",
             sourceSequence: 1,
+            eventTime: "2026-04-01T12:00:00.000Z",
             rawJson: {
               type: "response_item",
               payload: {
@@ -30592,16 +30594,18 @@ describeDb("memory repository visibility", () => {
         ]
       }
     );
-    await project();
+    if (!together) {
+      await project();
 
-    expect(
-      (
-        await pool.query(
-          "select tool_name, tool_response from tool_events where session_id = $1",
-          [session.id]
-        )
-      ).rows
-    ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
+      expect(
+        (
+          await pool.query(
+            "select tool_name, tool_response from tool_events where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
+    }
 
     await repo.createConversationItems(
       { userId: alice.id },
@@ -30615,6 +30619,7 @@ describeDb("memory repository visibility", () => {
             sourceRecordType: "response_item",
             sourceEventType: "function_call_output",
             sourceSequence: 2,
+            eventTime: "2026-04-01T12:00:02.000Z",
             rawJson: {
               type: "response_item",
               payload: {
@@ -30638,16 +30643,28 @@ describeDb("memory repository visibility", () => {
         ]
       }
     );
-    await project();
+    const projected = await project();
+    if (together) {
+      expect(projected.toolEventsCreated).toBe(1);
+      expect(projected.rawItemsScanned).toBe(2);
+      await pool.query(
+        "update conversation_items set projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      const replay = await project();
+      expect(replay.toolEventsCreated).toBe(0);
+    }
 
     const toolEvents = await pool.query<{
+      started_at: Date;
+      completed_at: Date;
       tool_name: string;
       tool_input: unknown;
       tool_response: unknown;
       transcript_item_id: string | null;
     }>(
       `
-        select tool_name, tool_input, tool_response, transcript_item_id
+        select started_at, completed_at, tool_name, tool_input, tool_response, transcript_item_id
         from tool_events
         where session_id = $1
         order by transcript_item_id asc nulls last, id asc
@@ -30657,6 +30674,8 @@ describeDb("memory repository visibility", () => {
 
     expect(toolEvents.rows).toHaveLength(1);
     expect(toolEvents.rows[0]).toMatchObject({
+      started_at: new Date("2026-04-01T12:00:00.000Z"),
+      completed_at: new Date("2026-04-01T12:00:02.000Z"),
       tool_name: "exec_command",
       tool_input: { cmd: "date -u +%s" },
       tool_response: "1780026861"
@@ -30665,9 +30684,11 @@ describeDb("memory repository visibility", () => {
   };
 
   it("keeps delayed tool output names linked to the original call id", () =>
-    checkDelayedToolOutput(false));
+    checkToolOutput(false));
   it("links delayed historical tool outputs across Projection transactions", () =>
-    checkDelayedToolOutput(true));
+    checkToolOutput(true));
+  it("preserves historical call timing and output on same-pass Projection and replay", () =>
+    checkToolOutput(true, true));
 
   it("merges tool outputs that arrive before the matching call", async () => {
     const alice = await repo.createUser({

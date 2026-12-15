@@ -6,6 +6,10 @@ import {
   type ConversationProjectionRawRow,
   type LogicalConversationProjectionItem
 } from "./conversation-item-content.js";
+import {
+  insertHistoricalToolPairs,
+  type ToolDisplayWrite
+} from "./historical-tool-projection.js";
 import { decryptAuthorizedEncryptedFieldPayload } from "./encrypted-payload-repository.js";
 import { createRecallActivityRepository } from "./recall-activity-repository.js";
 import { readConversationRecall } from "./conversation-recall-repository.js";
@@ -5226,6 +5230,10 @@ const buildMemorySourceRepository = (
         };
 
         const processedSourceIdentities = new Set<string>();
+        const pendingTools:
+          | { row: ToolDisplayWrite; persist: () => Promise<void> }[]
+          | null =
+          historicalBatch && !suppressPlaintextDisplayPayloads ? [] : null;
         const candidates: ConversationProjectionCandidate[] = [];
         for (const sourceRow of rows.rows) {
           result.rawItemsScanned += 1;
@@ -6128,12 +6136,48 @@ const buildMemorySourceRepository = (
                 toolResponse !== undefined
                   ? encryptedDisplayPayloadMarker("tool_events")
                   : toolResponse;
-              const inserted = await runDisplayRowUpsert<{
-                id: string;
-                inserted: boolean;
-              }>(
-                "koed_projection_tool",
-                `
+              const toolWrite: ToolDisplayWrite = {
+                session_id: row.session_id,
+                turn_id: row.turn_id,
+                owner_user_id: ownerUserId,
+                visibility: row.visibility,
+                tool_name: await conversationItemToolName(
+                  pool,
+                  row,
+                  raw,
+                  metadata,
+                  toolCall,
+                  callId
+                ),
+                tool_input: toolInputForStorage,
+                tool_response: toolResponseForStorage,
+                status: stringField(metadata, "status") ?? null,
+                source_runtime: conversationSourceRuntime(
+                  row.source_kind,
+                  row.metadata
+                ),
+                capture_method: captureMethodForConversationItem({
+                  sourceTransport: row.source_transport
+                }),
+                transcript_item_id: projectionTranscriptItemId,
+                idempotency_key: `tool:${toolEventIdentity}`,
+                source_hash: `tool:${toolEventIdentity}`,
+                source_event_time: row.event_time,
+                captured_at: row.observed_at,
+                presentation_policy_key:
+                  projectionPolicy.presentation.policyKey,
+                presentation_policy_revision:
+                  projectionPolicy.presentation.policyRevision,
+                presentation_mode: projectionPolicy.presentation.mode,
+                presentation_renderer: projectionPolicy.presentation.renderer
+              };
+              const persist = async () => {
+                const inserted = await runDisplayRowUpsert<{
+                  id: string;
+                  inserted: boolean;
+                }>(
+                  "koed_projection_tool",
+                  `
 	              with existing as (
 	                update tool_events
                 set
@@ -6258,88 +6302,82 @@ const buildMemorySourceRepository = (
               select * from fallback
               limit 1
             `,
-                [
-                  row.session_id,
-                  row.turn_id,
-                  ownerUserId,
-                  row.visibility,
-                  await conversationItemToolName(
-                    pool,
-                    row,
-                    raw,
-                    metadata,
-                    toolCall,
-                    callId
-                  ),
-                  jsonbParam(toolInputForStorage),
-                  jsonbParam(toolResponseForStorage),
-                  stringField(metadata, "status") ?? null,
-                  conversationSourceRuntime(row.source_kind, row.metadata),
-                  captureMethodForConversationItem({
-                    sourceTransport: row.source_transport
-                  }),
-                  projectionTranscriptItemId,
-                  `tool:${toolEventIdentity}`,
-                  `tool:${toolEventIdentity}`,
-                  row.event_time,
-                  row.observed_at,
-                  projectionPolicy.presentation.policyKey,
-                  projectionPolicy.presentation.policyRevision,
-                  projectionPolicy.presentation.mode,
-                  projectionPolicy.presentation.renderer
-                ],
-                async (client, toolEvent) => {
-                  if (toolInput !== null && toolInput !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_input",
-                        plaintext: toolInput,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                  [
+                    toolWrite.session_id,
+                    toolWrite.turn_id,
+                    toolWrite.owner_user_id,
+                    toolWrite.visibility,
+                    toolWrite.tool_name,
+                    jsonbParam(toolWrite.tool_input),
+                    jsonbParam(toolWrite.tool_response),
+                    toolWrite.status,
+                    toolWrite.source_runtime,
+                    toolWrite.capture_method,
+                    toolWrite.transcript_item_id,
+                    toolWrite.idempotency_key,
+                    toolWrite.source_hash,
+                    toolWrite.source_event_time,
+                    toolWrite.captured_at,
+                    toolWrite.presentation_policy_key,
+                    toolWrite.presentation_policy_revision,
+                    toolWrite.presentation_mode,
+                    toolWrite.presentation_renderer
+                  ],
+                  async (client, toolEvent) => {
+                    if (toolInput !== null && toolInput !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_input",
+                          plaintext: toolInput,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
-                  }
-                  if (toolResponse !== null && toolResponse !== undefined) {
-                    await upsertEncryptedFieldPayloadWithClient(
-                      client,
-                      { userId: ownerUserId },
-                      options.envelopeEncryptionProvider!,
-                      {
-                        sourceTable: "tool_events",
-                        sourceId: toolEvent.id,
-                        sourceColumn: "tool_response",
-                        plaintext: toolResponse,
-                        rowFamily: "tool_event",
-                        scope: {
-                          tenantId: ownerUserId,
-                          projectId: row.session_project_id,
-                          objectClass: "tool_event"
-                        },
-                        aad: {
-                          sessionId: row.session_id,
-                          transcriptItemId: projectionTranscriptItemId
+                      );
+                    }
+                    if (toolResponse !== null && toolResponse !== undefined) {
+                      await upsertEncryptedFieldPayloadWithClient(
+                        client,
+                        { userId: ownerUserId },
+                        options.envelopeEncryptionProvider!,
+                        {
+                          sourceTable: "tool_events",
+                          sourceId: toolEvent.id,
+                          sourceColumn: "tool_response",
+                          plaintext: toolResponse,
+                          rowFamily: "tool_event",
+                          scope: {
+                            tenantId: ownerUserId,
+                            projectId: row.session_project_id,
+                            objectClass: "tool_event"
+                          },
+                          aad: {
+                            sessionId: row.session_id,
+                            transcriptItemId: projectionTranscriptItemId
+                          }
                         }
-                      }
-                    );
+                      );
+                    }
                   }
+                );
+                if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
+                  result.toolEventsCreated += 1;
                 }
-              );
-              if (inserted.rows.some((toolEvent) => toolEvent.inserted)) {
-                result.toolEventsCreated += 1;
-              }
+              };
+              if (pendingTools) pendingTools.push({ row: toolWrite, persist });
+              else await persist();
             }
 
             if (presentationOnly) {
@@ -6402,6 +6440,23 @@ const buildMemorySourceRepository = (
             }
             if (presentationOnly) throw error;
             await markProjectionError(sourceIds, error);
+          }
+        }
+        if (pendingTools?.length) {
+          try {
+            const count = await insertHistoricalToolPairs(
+              pool,
+              pendingTools.map((tool) => tool.row)
+            );
+            if (count !== null) {
+              result.toolEventsCreated += count;
+            } else {
+              for (const tool of pendingTools) await tool.persist();
+            }
+          } catch (error) {
+            throw new RetryProjectionItems("Retry historical tool writes", {
+              cause: error
+            });
           }
         }
         if (!presentationOnly) await flushStaleAgentBundles();
