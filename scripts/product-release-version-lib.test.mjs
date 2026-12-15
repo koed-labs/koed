@@ -15,6 +15,7 @@ import {
   assertReleaseWorkflowVersionPropagation,
   internalWorkspacePackageNames,
   productReleasePackagePath,
+  releaseVersionForPush,
   synchronizedProductPackagePaths,
   syncProductPackageVersions
 } from "./product-release-version-lib.mjs";
@@ -35,16 +36,23 @@ const writeText = (root, relativePath, value) => {
   writeFileSync(target, value);
 };
 
+const validVersionWorkflow = [
+  "jobs:",
+  "  version:",
+  "    steps:",
+  "      - name: Create release pull request",
+  "        uses: changesets/action@fixture",
+  "        with:",
+  "          version: pnpm release:version",
+  ""
+].join("\n");
+
 const validReleaseWorkflow = [
   "jobs:",
   "  release:",
   "    outputs:",
   "      version: ${{ steps.product.outputs.version }}",
   "    steps:",
-  "      - name: Create release pull request",
-  "        uses: changesets/action@fixture",
-  "        with:",
-  "          version: pnpm release:version",
   "      - name: Read product version",
   "        id: product",
   "        run: |",
@@ -76,6 +84,7 @@ const validReleaseWorkflow = [
 ].join("\n");
 
 const writeWorkflowFixture = (root, releaseWorkflow = validReleaseWorkflow) => {
+  writeText(root, ".github/workflows/version.yml", validVersionWorkflow);
   writeText(root, ".github/workflows/release.yml", releaseWorkflow);
 };
 
@@ -349,6 +358,27 @@ test("uses one strict SemVer policy for Koed product versions", () => {
   ]) {
     assert.equal(isKoedReleaseVersion(version), false, version);
     assert.throws(() => assertKoedReleaseVersion(version), /valid SemVer/);
+  }
+});
+
+test("only a coordinated stable bump with consumed changesets can release", () => {
+  const root = fixture();
+  try {
+    assert.throws(() => releaseVersionForPush(root, "1.3.2"), /out of sync/);
+    syncProductPackageVersions(root);
+    writeText(root, ".changeset/README.md", "Retained");
+    assert.equal(releaseVersionForPush(root, "1.3.2"), "1.4.0");
+    assert.equal(releaseVersionForPush(root, "1.4.0"), "");
+    assert.throws(() => releaseVersionForPush(root, "1.5.0"), /newer stable/);
+    assert.throws(() => releaseVersionForPush(root, ""), /valid SemVer/);
+    writeText(
+      root,
+      ".changeset/patch.md",
+      '---\n"@koed-labs/koed": patch\n---\n'
+    );
+    assert.throws(() => releaseVersionForPush(root, "1.3.2"), /patch\.md/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

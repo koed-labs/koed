@@ -113,7 +113,11 @@ Before enabling publication, repository owner must configure the `production` Gi
 
 The production environment job starts only after reviewed identity and read-only verification. Reviewers must inspect that attempt's commit, version, verification results, identity artifact and digest before approving. The job queries GitHub's run approval history and requires an approved `production` review by a human other than both initiating and triggering actors. Missing identities, evidence, or API access fail closed. Stable versions are accepted on any positive workflow attempt, but the reviewed build identity and candidate verification must match that exact attempt. This allows a failed runner/build job to be retried with **Re-run failed jobs**: successful independent jobs and their artifacts are retained, while failed and skipped dependent jobs rebuild the candidate identity for the new attempt. The `production` environment remains the final approval gate. A retry that does not regenerate a matching identity fails closed. The adapter repeats the approval check and requires separate npm authorization before mutation. Approval is run-level GitHub evidence, not a cryptographic signature over the identity digest; trusted workflow code and protected settings remain essential. GitHub approval history is not proof of what the reviewer inspected.
 
-The release and draft recovery workflows share one cross-ref concurrency group; other workflows or external publishers are not serialized by it and must be restricted separately. Component authentication needs no external signing service or public-key configuration.
+The `koed-stable-release` concurrency group covers the complete release run,
+including approvals and reruns. GitHub queues up to 100 waiting runs in the
+order they reach the group. The separate [version workflow](release-versioning.md#back-to-back-releases)
+can prepare the next pull request during that time. Other publishers must be
+restricted separately. Component authentication needs no external signing service or public-key configuration.
 
 ## Promotion checks
 

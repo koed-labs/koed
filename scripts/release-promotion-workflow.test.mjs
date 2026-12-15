@@ -266,9 +266,10 @@ test("asset jobs only run for absent releases or resumable drafts", () => {
     release,
     /echo "draft=\$\(jq -r '\.draft' <<< "\$\{release\}"\)" >> "\$\{GITHUB_OUTPUT\}"/
   );
-  assert.match(
-    release,
-    /id: release_assets\n\s+if: steps\.changesets\.outputs\.hasChangesets == 'false' && \(steps\.release\.outputs\.exists == 'false' \|\| steps\.release\.outputs\.draft == 'true'\)/
+  const steps = parse(release).jobs.release.steps;
+  assert.equal(
+    steps.find((step) => step.id === "release_assets").if,
+    "steps.release.outputs.exists == 'false' || steps.release.outputs.draft == 'true'"
   );
 });
 
