@@ -140,7 +140,7 @@ export function demoStageProject(
   { anchors = 3 }: { anchors?: 1 | 3 } = {}
 ): DesktopProject {
   const threads: ReturnType<typeof stageThread>[] = [];
-  const add = (reasons: Reason[], i: number) =>
+  const add = (reasons: Reason[], i: number, older = false) =>
     threads.push(
       stageThread(`demo-${threads.length}`, reasons, {
         name: `${DEMO_TITLES[threads.length % DEMO_TITLES.length]}${
@@ -152,7 +152,8 @@ export function demoStageProject(
         eventCount: [3, 18, 60, 9, 140, 6, 30, 250][i % 8],
         latestAt: new Date(
           now -
-            [0.1, 0.5, 2, 5, 9, 20, 40, 75][i % 8]! * 86_400_000 -
+            (older ? 90 : [0.1, 0.5, 2, 5, 9, 20, 40, 75][i % 8]!) *
+              86_400_000 -
             i * 60_000
         ).toISOString()
       })
@@ -177,7 +178,7 @@ export function demoStageProject(
     add(i === 4 ? [git, local, keep(i)] : [git, local], i);
   for (let i = 0; i < 5; i++)
     add(i < 2 ? [local, keep(100 + i)] : [local], i + 3);
-  for (let i = 0; i < 56; i++) add([git], i + 1);
+  for (let i = 0; i < 56; i++) add([git], i + 1, i >= 16);
   for (let i = 0; i < 6; i++) add([site], i + 2);
   for (let i = 0; i < 3; i++) add([keep(200 + i)], i + 5);
   return stageProject(threads);

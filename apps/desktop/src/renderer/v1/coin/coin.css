@@ -15,6 +15,44 @@
   image-rendering: pixelated;
 }
 
+/* The host follows the coin through a throw. Keep the light behind the
+   artwork, outside the standing canvas's hit clip and off the tooltip. */
+.v1-coin-host[data-selected]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: #ffe394;
+  box-shadow:
+    0 0 5px 2px #ffe394,
+    0 0 14px 5px rgb(255 166 26 / 0.75);
+  pointer-events: none;
+}
+:is(.v1-home-roll, .v1-project-roll):focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: -2px -4px;
+  transform: rotate(-17deg);
+  border: 2px solid var(--v1-accent-text);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+/* The chest fills about 85% of its square engine frame. Give it a
+   larger footprint than a 32 × 22 roll on both floors, including in flight. */
+.v1-coin-host:has(> [data-chest]) {
+  width: 40px;
+  height: 30px;
+}
+.v1-coin-host > .v1-coin-canvas[data-chest] {
+  width: 46px;
+  height: 46px;
+}
+.v1-coin-host:has(> [data-chest]):focus-visible::after {
+  transform: none;
+  border-radius: 6px;
+}
+
 /* A resting coin stands up to face the viewer while its host is hovered or
    focused, standing on the host's floor line. */
 .v1-coin-host [data-hover="show"] {
@@ -116,4 +154,50 @@
   flex: none;
   color: var(--v1-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.v1-project-roll-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
+  border-block-start: 1px solid var(--v1-border);
+}
+.v1-project-roll-sprite {
+  position: relative;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.v1-project-roll-sprite .v1-coin-canvas {
+  width: 100%;
+  height: 100%;
+}
+.v1-project-roll-sprite:has(> [data-chest]) {
+  width: 1.875rem;
+  height: 1.875rem;
+}
+.v1-project-roll-info {
+  display: flex;
+  flex: 1 1 10rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.75rem;
+  font-size: 0.8rem;
+  color: var(--v1-muted);
+}
+.v1-project-roll-info strong {
+  color: var(--v1-fg);
+  font-size: 0.9rem;
+  font-weight: 625;
+}
+.v1-project-roll-preview button {
+  margin-inline-start: auto;
+}
+.v1-project-roll-up {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  padding: 0 1rem 0.75rem;
 }

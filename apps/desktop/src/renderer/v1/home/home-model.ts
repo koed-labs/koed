@@ -20,6 +20,7 @@ import {
   clientConnectionReasons,
   type savedMemoryModelProblems
 } from "../client-health.js";
+import { stageMagnets } from "../project-page/project-stage-model.js";
 import { historyCounts } from "../history-counts.js";
 import { clients, type ClientId } from "../onboarding/model.js";
 
@@ -461,6 +462,7 @@ export type HomeProjectEntry = {
   name: string;
   kin?: PersonalProjectKin;
   kinItems?: string[];
+  anchorCount?: number;
   // Stored captured events (messages and tool events) for the Project.
   eventCount: number;
   latestAt: string | null;
@@ -493,6 +495,7 @@ export const homeProjectEntries = (
               (Number.isFinite(thread.eventCount) ? thread.eventCount : 0),
             0
           ),
+          anchorCount: stageMagnets(project).length,
           latestAt: projectLatestAt({ ...project, threads: conversations })
         }
       ];

@@ -1,5 +1,23 @@
 # Koed
 
+## 1.8.0
+
+### Minor Changes
+
+- a11ab0d: Home shows today’s activity and recent Conversation coins beneath each Project Kin. Throw a coin within its Project or select it to preview the Conversation and highlight its other Projects. New captures fly from the AI Client to their Kin. Faded piles show older activity. Select a Kin or AI Client to preview it in place. Home and the Project Anchor map pack older Conversations into rolls of 20 and treasure chests of 200.
+
+- c9c6bb1: Project Kins react to live MCP recall on Desktop Home. Global searches bring the Chief of Staff onto the stage. The Chief stays in the rail when you switch apps. Minimise, hide or close the Koed window to see the floating widget. It spins into the recalled Project Kin or keeps the Chief for global searches. Each recall repeats one gesture and shows success or failure before the original Kin returns. Click an animated Kin to open its entry on the Recall page.
+
+- d97e76c: Install verified Koed Desktop updates in the app on Apple silicon. Enable daemon mode to keep local services running after you quit Desktop and restore them after an update. The bundled CLI setup now asks before adding Koed to your shell PATH.
+
+- 89aa58a: Use the same AI Client connection states in Settings and on Home. Show Memory Model availability in its own section. Put technical errors under View details.
+
+### Patch Changes
+
+- 4802f42: Center the update indicator in Settings → About and show a clear status while Desktop checks this device, before Get Started becomes available. Keep the sidebar from getting stuck on “Loading conversations…” during history imports and restore live activity indicators for Codex Conversations that use the newer transcript format.
+
+- 01b4787: Hide Team Workspace discovery and Team recall fields from connected AI Clients when Team collaboration is off.
+
 ## 1.7.0
 
 ### Minor Changes
