@@ -17,6 +17,7 @@ import {
   parsePiModelListOutput,
   piPackageIsListed,
   removePi,
+  piSetupEnvironment,
   resolvePiSetupExecutable,
   resolvePiSetupLauncher,
   setupPi
@@ -155,6 +156,30 @@ describe("Pi setup", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps colon-containing homes intact during Pi lookup",
+    () => {
+      const root = mkdtempSync(resolve(tmpdir(), "koed-pi-colon-"));
+      temporaryDirectories.push(root);
+      const HOME = resolve(root, "pi:work");
+      const launcher = resolve(HOME, ".local/bin/pi");
+      mkdirSync(resolve(launcher, ".."), { recursive: true });
+      writeFileSync(launcher, "#!/bin/sh\n", { mode: 0o700 });
+      expect(resolvePiSetupLauncher({ HOME, PATH: "/bin" }, "darwin")).toBe(
+        launcher
+      );
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves explicit relative CLI dependency directories but skips empty entries",
+    () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      const env = piSetupEnvironment({ PATH: "tools::/bin" }, "/koed");
+      expect(env.PATH?.split(":").slice(0, 2)).toEqual(["tools", "/bin"]);
+    }
+  );
+
   it.each([".local/bin", ".pi/agent/bin"])(
     "finds and stores Pi from the macOS fallback directory %s",
     async (directory) => {
@@ -170,12 +195,10 @@ describe("Pi setup", () => {
       chmodSync(executable, 0o700);
       vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
       const homeDirectories = shared
-        .piExecutableSearchPath({ HOME: root }, "darwin")
-        ?.split(":")
-        .filter((path) => path.startsWith(root + "/"))
-        .join(":");
+        .piExecutableSearchDirectories({ HOME: root }, "darwin")
+        .filter((path) => path.startsWith(root + "/"));
       // Ignore any Pi installed in Homebrew or another system directory.
-      vi.spyOn(shared, "piExecutableSearchPath").mockReturnValue(
+      vi.spyOn(shared, "piExecutableSearchDirectories").mockReturnValue(
         homeDirectories
       );
 

@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import {
   nodeCliInvocation,
   nodeCliProcessEnvironment,
+  piExecutableSearchDirectories,
   piExecutableSearchPath
 } from "@koed-labs/shared";
 
@@ -129,11 +130,7 @@ const executableOnPath = (
   platform: NodeJS.Platform
 ): string | undefined => {
   const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-  const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (piExecutableSearchPath(env, platform) ?? "").split(
-    delimiter
-  )) {
-    if (!path.isAbsolute(directory)) continue;
+  for (const directory of piExecutableSearchDirectories(env, platform)) {
     for (const name of names) {
       const candidate = path.join(directory, name);
       try {

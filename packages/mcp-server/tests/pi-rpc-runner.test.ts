@@ -31,6 +31,31 @@ describe("Pi RPC runtime boundaries", () => {
     );
   });
 
+  it.skipIf(process.platform === "win32")(
+    "finds Pi under a colon-containing home without adding PATH fragments",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-colon-"));
+      const platform = vi
+        .spyOn(process, "platform", "get")
+        .mockReturnValue("darwin");
+      try {
+        const env = { HOME: join(root, "pi:work"), PATH: "tools::/bin" };
+        const bin = join(env.HOME, ".local/bin");
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, "pi"), "#!/bin/sh\n", { mode: 0o700 });
+        expect(piRpcEnvironment(env).PATH?.split(":")).toEqual([
+          "/bin",
+          "/opt/homebrew/bin",
+          "/usr/local/bin"
+        ]);
+        expect(resolvePiExecutable(env)).toBe(realpathSync(join(bin, "pi")));
+      } finally {
+        platform.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("canonicalizes configured executable discovery", () => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-discovery-"));
     const executable = join(root, "pi-real");

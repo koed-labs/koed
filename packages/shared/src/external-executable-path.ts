@@ -15,16 +15,39 @@ export const platformExecutableSearchDirectories = (
   ];
 };
 
-export const piExecutableSearchPath = (
+const piDirectories = (
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  allowRelative: boolean
+): string[] => {
+  const inherited =
+    environment.PATH || (platform === "darwin" ? "/usr/bin:/bin" : "");
+  const directories = inherited
+    .split(platform === "win32" ? ";" : delimiter)
+    .filter((entry) => entry && (allowRelative || isAbsolute(entry)));
+  if (platform === "darwin") {
+    const fallback = [
+      ...platformExecutableSearchDirectories(environment, platform),
+      join(environment.HOME ?? homedir(), ".pi", "agent", "bin")
+    ];
+    directories.push(...fallback.filter(isAbsolute));
+  }
+  return [...new Set(directories)];
+};
+
+export const piExecutableSearchDirectories = (
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform
+): readonly string[] => piDirectories(environment, platform, false);
+
+export const piExecutableSearchPath = (
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  { allowRelative = false } = {}
 ): string | undefined => {
   if (platform !== "darwin") return environment.PATH || undefined;
-  const directories = [
-    ...(environment.PATH || "/usr/bin:/bin").split(delimiter),
-    ...platformExecutableSearchDirectories(environment, platform),
-    join(environment.HOME ?? homedir(), ".pi", "agent", "bin")
-  ];
-  // Discovery skips relative and empty entries; child processes must too.
-  return [...new Set(directories.filter(isAbsolute))].join(delimiter);
+  // A literal colon is valid in a launcher path but cannot be escaped in PATH.
+  return piDirectories(environment, platform, allowRelative)
+    .filter((directory) => !directory.includes(delimiter))
+    .join(delimiter);
 };

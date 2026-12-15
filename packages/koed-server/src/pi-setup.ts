@@ -12,10 +12,11 @@ import {
   rmSync,
   statSync
 } from "node:fs";
-import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   nodeCliInvocation,
   nodeCliProcessEnvironment,
+  piExecutableSearchDirectories,
   piExecutableSearchPath
 } from "@koed-labs/shared";
 import { installPiPackageTransaction } from "./pi-package-transaction.mjs";
@@ -84,7 +85,9 @@ export const piSetupEnvironment = (
   environment: NodeJS.ProcessEnv,
   koedHome: string
 ): NodeJS.ProcessEnv => {
-  const path = piExecutableSearchPath(environment);
+  const path = piExecutableSearchPath(environment, process.platform, {
+    allowRelative: true
+  });
   return {
     ...Object.fromEntries(
       PI_SETUP_ENVIRONMENT_KEYS.flatMap((name) =>
@@ -173,12 +176,10 @@ export const resolvePiSetupLauncher = (
   }
   let candidate = configured;
   if (!candidate) {
-    const pathDelimiter = platform === "win32" ? ";" : delimiter;
-    const directories = (
-      piExecutableSearchPath(environment, platform) ?? ""
-    ).split(pathDelimiter);
-    for (const directory of directories) {
-      if (!isAbsolute(directory)) continue;
+    for (const directory of piExecutableSearchDirectories(
+      environment,
+      platform
+    )) {
       candidate = executableNames(platform)
         .map((name) => join(directory, name))
         .find((path) => {
