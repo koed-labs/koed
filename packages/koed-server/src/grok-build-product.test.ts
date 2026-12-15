@@ -27,25 +27,31 @@ function fixture() {
     operation: Parameters<typeof manageGrokBuild>[0],
     selected: ("cli" | "desktop")[] = []
   ) =>
-    manageGrokBuild(operation, selected, { KOED_HOME: home }, undefined, {
-      runtime: async () => ({
-        node: "/bin/node",
-        hook: "/test's hook",
-        mcp: "/test mcp",
-        electron: true
-      }),
-      discover: (_, id) =>
-        installed.has(id)
-          ? {
-              profile: profiles[id],
-              verify: (spec) =>
-                spec.profile === profiles[id] &&
-                spec.mcp.env.KOED_GROK === id &&
-                spec.mcp.env.ELECTRON_RUN_AS_NODE === "1" &&
-                spec.hookCommand.includes("--source=grok-build-" + id)
-            }
-          : null
-    });
+    manageGrokBuild(
+      operation,
+      selected,
+      { KOED_HOME: home, KOED_GROK_PREVIEW: "1" },
+      undefined,
+      {
+        runtime: async () => ({
+          node: "/bin/node",
+          hook: "/test's hook",
+          mcp: "/test mcp",
+          electron: true
+        }),
+        discover: (_, id) =>
+          installed.has(id)
+            ? {
+                profile: profiles[id],
+                verify: (spec) =>
+                  spec.profile === profiles[id] &&
+                  spec.mcp.env.KOED_GROK === id &&
+                  spec.mcp.env.ELECTRON_RUN_AS_NODE === "1" &&
+                  spec.hookCommand.includes("--source=grok-build-" + id)
+              }
+            : null
+      }
+    );
   return { run, root, installed, home, profiles };
 }
 it.each(["cli", "desktop"] as const)(
@@ -94,4 +100,14 @@ it("revokes access even if the local registration is damaged", async () => {
   const result = await run("remove");
   expect(result.ok).toBe(false);
   expect(result.installations.every((entry) => !entry.connected)).toBe(true);
+});
+
+it("leaves setup disabled outside the preview", async () => {
+  const { home } = fixture();
+  const result = await manageGrokBuild("setup", ["cli"], {
+    KOED_HOME: home,
+    HOME: home
+  });
+  expect(result.error).toMatch(/preview/);
+  expect(readGrokBuildRegistration(home, "cli")).toBeNull();
 });

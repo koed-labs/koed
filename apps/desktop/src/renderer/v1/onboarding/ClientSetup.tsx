@@ -1,3 +1,4 @@
+import { GrokBuildPreview } from "../GrokBuildPreview.js";
 import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
@@ -369,6 +370,7 @@ export function ClientSetup({
           );
         })}
       </div>
+      {phase === "choose" && <GrokBuildPreview />}
       <div className="lp-client-actions">
         {phase === "choose" ? (
           <>

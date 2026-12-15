@@ -433,3 +433,15 @@ export function savedMemoryModelProblems(
       : [];
   });
 }
+
+export function grokBuildHealth(
+  entry: import("@koed-labs/server").GrokBuildReport["installations"][number]
+) {
+  if (!entry.installed)
+    return entry.connected
+      ? "Installation missing. You can still disconnect."
+      : "Not detected";
+  if (!entry.connected) return "Not connected";
+  if (!entry.configured) return "Check the profile or repair the Koed entries.";
+  return "Configured. Check permissions in Grok Build.";
+}

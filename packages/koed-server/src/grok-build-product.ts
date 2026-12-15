@@ -132,6 +132,8 @@ async function runtime(
   };
 }
 
+export type GrokBuildReport = Awaited<ReturnType<typeof manageGrokBuild>>;
+
 export async function manageGrokBuild(
   operation: Operation,
   selected: readonly GrokBuildInstallation[],
@@ -181,6 +183,11 @@ export async function manageGrokBuild(
     };
   };
   if (operation === "check") return report();
+  if (
+    (operation === "setup" || operation === "repair") &&
+    environment.KOED_GROK_PREVIEW !== "1"
+  )
+    return report("Grok Build setup is limited to the developer preview.");
   if (operation === "setup" && !wanted.length)
     return report(
       "Select --cli, --desktop or both to grant local Capture and Recall."

@@ -1,3 +1,4 @@
+import { GrokBuildPreview } from "./GrokBuildPreview.js";
 import { useRef, useState, type Ref } from "react";
 import {
   Badge,
@@ -457,6 +458,7 @@ export function SettingsModels({
           );
         })}
       </Group>
+      <GrokBuildPreview />
       <Group title="Model settings">
         <MemoryModelLink
           read={picker.read}

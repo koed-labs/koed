@@ -1,3 +1,4 @@
+import { GrokBuildPreview } from "../GrokBuildPreview.js";
 import {
   LIGHT,
   HEAVY,
@@ -2512,7 +2513,11 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
     return (
       <section className="v1-home" data-mood="loading" aria-busy="true">
         {view.kind === "ingesting" && (
-          <HomeWarnings problems={view.warnings} statusStore={statusStore} />
+          <>
+            {" "}
+            <HomeWarnings problems={view.warnings} statusStore={statusStore} />
+            <GrokBuildPreview />
+          </>
         )}
         <div className="v1-home-stage v1-home-startup">
           <div className="v1-home-startup-copy" role="status">
