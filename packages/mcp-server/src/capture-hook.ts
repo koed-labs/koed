@@ -246,6 +246,7 @@ const main = async (): Promise<void> => {
       ? "desktop"
       : undefined;
   if (grok) {
+    let output: Record<string, unknown> = {};
     try {
       const env = captureHookEnvironment(process.env, args);
       const { koedHome } = resolveKoedServerPaths(env);
@@ -274,12 +275,12 @@ const main = async (): Promise<void> => {
               ? "grok-build-cli-transcript"
               : "grok-build-desktop-transcript"
           );
-        }
+        } else output = signals.tool(payload);
       }
     } catch {
       // Native approvals and the User's prompt must be unaffected by Capture.
     }
-    process.stdout.write("{}\n");
+    process.stdout.write(JSON.stringify(output) + "\n");
     return;
   }
   const antigravitySurface = args.includes("--source=antigravity-app")

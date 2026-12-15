@@ -17,11 +17,17 @@ import { z } from "zod";
 import { readGrokBuildRegistration, withFileLock } from "@koed-labs/server";
 import { inspectDeviceIdentityAtKoedHome } from "@koed-labs/shared";
 import {
+  grokBuildExternalSessionId,
   matchGrokBuildTurn,
   observeGrokBuildEvent,
   type GrokBuildRegistration
 } from "./grok-build-events.js";
 import type { GrokBuildInstallation } from "./grok-build-transcript.js";
+
+import {
+  GrokBuildRecallBindings,
+  pendingGrokBuildCall
+} from "./grok-build-recall.js";
 
 const id = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -52,7 +58,9 @@ const completion = z.strictObject({
 });
 const record = z.strictObject({
   request,
+  calls: z.array(pendingGrokBuildCall).max(256).optional(),
   requestedAt: z.int().positive(),
+  recalledAt: z.int().positive().optional(),
   ownerId: id.optional(),
   rangeDigest: digest.optional(),
   completion: completion.optional(),
@@ -167,7 +175,88 @@ export function grokBuildSignals(
       return result;
     });
   }
+  function withCalls<T>(
+    operation: (
+      bindings: GrokBuildRecallBindings,
+      active: (sessionId: string) => z.infer<typeof request> | null,
+      live: Queue["records"]
+    ) => T
+  ) {
+    return update((state) => {
+      const bindings = new GrokBuildRecallBindings(registration, "koed");
+      const live = state.records.filter((row) => !row.completion);
+      for (const row of live) bindings.restore(row.request, row.calls ?? []);
+      const result = operation(
+        bindings,
+        (id) =>
+          live.find((row) => row.request.sessionId === id)?.request ?? null,
+        live
+      );
+      for (const row of live) {
+        const calls = bindings.snapshot(row.request);
+        if (calls.length) row.calls = calls;
+        else delete row.calls;
+      }
+      return result;
+    });
+  }
   return {
+    tool(payload: unknown): Record<string, unknown> {
+      const event = z
+        .object({
+          hook_event_name: z.enum([
+            "PreToolUse",
+            "preToolUse",
+            "beforeMCPExecution",
+            "afterMCPExecution"
+          ]),
+          session_id: id,
+          tool_use_id: z.string().min(1)
+        })
+        .safeParse(payload);
+      if (!event.success) return {};
+      return withCalls((bindings, active) => {
+        const req = active(event.data.session_id);
+        if (!req) return {};
+        if (event.data.hook_event_name === "beforeMCPExecution")
+          bindings.confirmDesktop(req, payload);
+        else if (event.data.hook_event_name === "afterMCPExecution")
+          bindings.cancel(req, event.data.tool_use_id);
+        else return bindings.prepare(req, payload);
+        return {};
+      });
+    },
+    consume(input: Record<string, unknown>) {
+      return withCalls((bindings, active, live) => {
+        const bound = bindings.consume(input, active);
+        if (bound) {
+          const row = live.find(
+            (item) =>
+              grokBuildExternalSessionId(item.request) === bound.conversation_id
+          );
+          if (!row) return null;
+          row.recalledAt = Date.now();
+        }
+        return bound;
+      });
+    },
+    caller(externalSessionId: string, ownerId: string, claim = false) {
+      return update((state) => {
+        const row = state.records.find(
+          (item) =>
+            !item.completion &&
+            grokBuildExternalSessionId(item.request) === externalSessionId
+        );
+        if (
+          !row?.recalledAt ||
+          Date.now() - row.recalledAt > 120000 ||
+          (row.ownerId !== ownerId && (row.ownerId || !claim))
+        )
+          return null;
+        row.ownerId = ownerId;
+        return { request: row.request, requestedAt: row.requestedAt };
+      });
+    },
     async observe(payload: unknown) {
       if (!verified()) return false;
       const now = Date.now();
@@ -246,6 +335,7 @@ export function grokBuildSignals(
           return false;
         }
         if (prior.completion) return false;
+        delete prior.calls;
         prior.completion = signal;
         prior.completedAt = now;
         return true;

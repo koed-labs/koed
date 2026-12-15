@@ -31,7 +31,10 @@ import {
 import { grokBuildExternalSessionId } from "../../../../packages/mcp-server/src/grok-build-events.js";
 import type { ApiRouteContext } from "../server/context.js";
 import { createFilesystemConversationSourceStorage } from "./conversation-source-storage.js";
-import { captureGrokBuildTurn } from "./grok-build-journal.js";
+import {
+  captureGrokBuildTurn,
+  registerGrokBuildCaller
+} from "./grok-build-journal.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
@@ -81,6 +84,54 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
         requireRepository: () => repo,
         capture: { scheduleProjectedMemoryEventProcessing: vi.fn() }
       } as unknown as ApiRouteContext;
+      const folderObservation = {
+        identity: {
+          folderId: randomUUID(),
+          originatingDeviceId: deviceInstanceId,
+          originatingDeploymentId: deploymentId,
+          originatingProfileId: randomUUID(),
+          directoryIncarnationId: randomUUID()
+        },
+        capturedPath: folder,
+        normalizedPath: folder,
+        observedAt: new Date(now).toISOString()
+      };
+      const caller = () =>
+        registerGrokBuildCaller(
+          context,
+          user.id,
+          { installation, externalSessionId },
+          () =>
+            revoked
+              ? null
+              : {
+                  requestedAt: now,
+                  request: {
+                    ...source,
+                    revision: 1,
+                    turnId,
+                    folder,
+                    kind: "request",
+                    start: null,
+                    promptDigest: grokBuildDigest(prompt)
+                  },
+                  folderObservation,
+                  repositoryIdentity: undefined
+                }
+        );
+      paused = true;
+      await expect(caller()).rejects.toMatchObject({ statusCode: 409 });
+      paused = false;
+      const initial = await caller();
+      expect(await caller()).toEqual(initial);
+      expect(
+        (
+          await pool.query(
+            "select id from conversation_items where session_id=$1",
+            [initial.sessionId]
+          )
+        ).rows
+      ).toHaveLength(0);
       const capture = (send: boolean) =>
         captureGrokBuildTurn(
           context,
@@ -123,7 +174,7 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
                       ? grokBuildDigest(bytes)
                       : "a".repeat(64)
                   },
-                  folderObservation: undefined,
+                  folderObservation,
                   repositoryIdentity: undefined
                 }
         );
@@ -178,6 +229,7 @@ describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
         threadId: externalSessionId,
         includeContent: true
       });
+      expect(artifacts.rows[0].session_id).toBe(initial.sessionId);
       expect(events).toHaveLength(6);
       expect(policy).toHaveBeenCalledWith(
         actor,

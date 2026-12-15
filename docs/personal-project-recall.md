@@ -70,21 +70,24 @@ Team routing. These changes do not alter Team membership or sharing authority.
 ## Grok Build binding experiment
 
 The [experimental adapter](../packages/mcp-server/src/grok-build-recall.ts)
-has no live MCP route. It tests how to bind one tool call to one active
-request. The CLI identifies the server in the qualified tool name. Desktop
+binds one tool call to one active request. The CLI identifies the server in the qualified tool name. Desktop
 needs two hooks because only the second hook names the server.
 
-1. The Desktop test tool requires `bind_call` with the value `current`.
+1. The Desktop tool requires `bind_call` with the value `current`.
    The early hook replaces it with a random value. A same-name tool with
    ordinary arguments keeps its inputs. Neither receives a Conversation ID.
 2. The execution hook checks the server, native call ID, Conversation,
    generation, Folder and arguments. Native approval still applies.
 3. Only the matching MCP request can use the value. The adapter checks the
    active request again and removes the value before returning the original
-   options with the Conversation context. A cancellation, restart or two
-   minutes without a call invalidates the value.
+   options with the Conversation context. The hook and MCP process share a
+   locked file. It holds call IDs, hashes and random values for up to two
+   minutes. Cancelling the call or ending the request invalidates the value.
 
 The [native tests](raw-ingestion-projection.md#grok-build-observations)
-used local test tools. A live integration must verify the installation,
-profile and consent revision independently. It must also resolve ownership
-under the authenticated User. An unresolved call cannot select Global.
+used local test tools. Koed checks the installation, profile and consent
+revision independently when it accepts the call. The local API resolves
+Project membership under the authenticated User. On the first request,
+Koed can register the Conversation and its recorded Folder without saving
+an unfinished message. Missing context or pending Project membership blocks
+implicit Project Recall. It never selects Global as a fallback.

@@ -632,6 +632,17 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/sessions", input);
   }
 
+  protected async registerGrokBuildCaller(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+  }): Promise<void> {
+    await this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      input
+    );
+  }
+
   async captureGrokBuildTurn(input: {
     installation: "cli" | "desktop";
     turnId: string;

@@ -230,11 +230,24 @@ export const memoryAnswerAdapterInputSchema =
   });
 
 export const memoryAnswerMcpSchema = (
-  advertiseTeamRecall: boolean
+  advertiseTeamRecall: boolean,
+  grok?: {
+    installation: "cli" | "desktop";
+    consume: (input: Record<string, unknown>) => Record<string, unknown> | null;
+  }
 ): StandardSchemaWithJSON => {
   const adapterSchema = memoryAnswerAdapterInputSchema;
-  const publicSchema = z.strictObject(
-    Object.fromEntries(
+  const publicSchema = z.strictObject({
+    ...(grok?.installation === "desktop"
+      ? {
+          bind_call: z
+            .literal("current")
+            .describe(
+              "Use current. Grok Build binds this call to the active Conversation."
+            )
+        }
+      : {}),
+    ...Object.fromEntries(
       Object.entries(adapterSchema.shape).filter(
         ([field]) =>
           field !== "conversation_id" &&
@@ -244,12 +257,24 @@ export const memoryAnswerMcpSchema = (
             (field !== "team_workspace_id" && field !== "team_backend_id"))
       )
     )
-  );
+  });
+  // Bind the original arguments before parsing defaults or transforming text.
+  const validated = grok
+    ? z.preprocess((value) => {
+        const input = z.record(z.string(), z.unknown()).safeParse(value);
+        return input.success ? grok.consume(input.data) : null;
+      }, adapterSchema)
+    : adapterSchema.refine(
+        (value) =>
+          value.conversation_source !== "grok-build-cli" &&
+          value.conversation_source !== "grok-build-desktop",
+        "Grok Build requires a verified call"
+      );
   // Keep validating the wire request, including Capture Hook context and
   // Team selectors from older clients, against the full adapter schema.
   return {
     "~standard": {
-      ...adapterSchema["~standard"],
+      ...validated["~standard"],
       jsonSchema: publicSchema["~standard"].jsonSchema
     }
   };

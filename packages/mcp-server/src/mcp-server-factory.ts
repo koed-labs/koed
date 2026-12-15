@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { resolveMcpConversationDirectory } from "./conversation-directory.js";
+import {
+  activeGrokBuildRegistration,
+  grokBuildSignals
+} from "./grok-build-signals.js";
 import { resolveMcpConversationBinding } from "./conversation-binding.js";
 import { formatMemoryAnswerCompletion } from "../integrations/pi/memory-answer-presentation.mjs";
 import { splitMemoryAnswerDeliveryInput } from "../integrations/pi/memory-answer-delivery-policy.mjs";
@@ -188,11 +192,12 @@ const toolTitle = (name: LocalRuntimeToolName): string => {
 
 const toolSchema = (
   name: LocalRuntimeToolName,
-  advertiseTeamRecall: boolean
+  advertiseTeamRecall: boolean,
+  grok?: Parameters<typeof memoryAnswerMcpSchema>[1]
 ): StandardSchemaWithJSON => {
   switch (name) {
     case "memory_answer":
-      return memoryAnswerMcpSchema(advertiseTeamRecall);
+      return memoryAnswerMcpSchema(advertiseTeamRecall, grok);
     case "memory_workspaces":
       return memoryWorkspacesInputSchema;
     case "memory_intake_propose":
@@ -287,6 +292,33 @@ export const createKoedMcpServer = async (
     capabilityWaitMs
   }: CreateKoedMcpServerOptions = {}
 ): Promise<McpServer> => {
+  const installation = environment.KOED_GROK;
+  if (
+    installation !== undefined &&
+    installation !== "cli" &&
+    installation !== "desktop"
+  )
+    throw new Error("Unknown Grok Build installation");
+  const grok: Parameters<typeof memoryAnswerMcpSchema>[1] = installation
+    ? {
+        installation,
+        consume(input) {
+          const home = environment.KOED_HOME;
+          if (!home || callerContextResolver) return null;
+          try {
+            const registration = activeGrokBuildRegistration(
+              home,
+              installation
+            );
+            return registration
+              ? grokBuildSignals(home, registration).consume(input)
+              : null;
+          } catch {
+            return null;
+          }
+        }
+      }
+    : undefined;
   const invocationNamespace = randomUUID();
   let runtimeCapabilities: RuntimeToolCapabilities =
     unavailableBackendToolCapabilities;
@@ -348,7 +380,7 @@ export const createKoedMcpServer = async (
         ...(toolName === "memory_answer"
           ? { annotations: { readOnlyHint: true, destructiveHint: false } }
           : {}),
-        inputSchema: toolSchema(toolName, advertisedTeamRecall)
+        inputSchema: toolSchema(toolName, advertisedTeamRecall, grok)
       },
       async (input, context) => {
         try {
@@ -629,7 +661,7 @@ export const createKoedMcpServer = async (
     if (advertisedTeamRecall !== advertiseTeamRecall) {
       advertisedTeamRecall = advertiseTeamRecall;
       registeredTools.get("memory_answer")?.update({
-        paramsSchema: memoryAnswerMcpSchema(advertisedTeamRecall)
+        paramsSchema: memoryAnswerMcpSchema(advertisedTeamRecall, grok)
       });
     }
     for (const name of exposedTools(toolExposure, capabilities)) {

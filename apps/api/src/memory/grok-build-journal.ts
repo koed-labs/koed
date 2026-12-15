@@ -19,6 +19,7 @@ import {
   grokBuildItems,
   grokBuildTurnLimit,
   parseGrokBuildTurn,
+  readGrokBuildCaller,
   readGrokBuildEvidence
 } from "@koed-labs/mcp-server/grok-build-journal";
 import type { ApiRouteContext } from "../server/context.js";
@@ -37,6 +38,73 @@ function conflict(): never {
   throw Object.assign(new Error("Grok Build turn could not be verified"), {
     statusCode: 409
   });
+}
+
+// A first request can need Project membership before its reply exists.
+// Store only the verified identity. No content or cursor is accepted here.
+export async function registerGrokBuildCaller(
+  context: ApiRouteContext,
+  userId: string,
+  payload: unknown,
+  readCaller = readGrokBuildCaller
+) {
+  const { installation, externalSessionId } = z
+    .strictObject({
+      installation: z.enum(["cli", "desktop"]),
+      externalSessionId: z.string().min(1).max(512)
+    })
+    .parse(payload);
+  const read = () =>
+    readCaller(
+      context.config.koedHome,
+      installation,
+      externalSessionId,
+      userId
+    );
+  const evidence = read() ?? conflict();
+  const { request, requestedAt, folderObservation, repositoryIdentity } =
+    evidence;
+  const { folder } = request;
+  const repo = context.requireRepository();
+  const actor = { userId };
+  const policy = await repo.getEffectiveCapturePolicy(actor, {
+    threadId: externalSessionId,
+    projectId: folder,
+    includeCaptureBoundary: true
+  });
+  if (
+    policy.visibility !== "personal" ||
+    policy.captureState !== "enabled" ||
+    policy.paused ||
+    (policy.captureNotBefore != null &&
+      !(Date.parse(policy.captureNotBefore) <= requestedAt)) ||
+    !isDeepStrictEqual(evidence, read())
+  )
+    conflict();
+  const source = grokBuildSourceAdapters[installation];
+  const fingerprint = grokBuildDigest(
+    JSON.stringify([source.sourceAdapterVersion, externalSessionId, folder])
+  );
+  const session = await repo.createCapturedSession(actor, {
+    externalSessionId,
+    sourceRuntime: source.sourceRuntime,
+    sourceKind: source.sourceKind,
+    sourceAdapterVersion: source.sourceAdapterVersion,
+    sourceFingerprint: fingerprint,
+    captureMethod: "api",
+    cwd: folder,
+    folderObservation,
+    repositoryIdentity,
+    idempotencyKey: externalSessionId,
+    sourceHash: fingerprint,
+    metadata: { sourceAdapterVersion: source.sourceAdapterVersion }
+  });
+  if (
+    session.sourceRuntime !== source.sourceRuntime ||
+    session.sourceFingerprint !== fingerprint
+  )
+    conflict();
+  return { sessionId: session.id };
 }
 
 // Only a local watcher can claim the observed range for its authenticated User.

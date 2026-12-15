@@ -9,6 +9,7 @@ import {
   symlink,
   writeFile
 } from "node:fs/promises";
+import { memoryAnswerMcpSchema } from "../src/memory-tool-schemas.js";
 import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
 import { grokBuildSignals } from "../src/grok-build-signals.js";
 import { tmpdir } from "node:os";
@@ -222,6 +223,91 @@ describe.each(["cli", "desktop"] as const)(
       await scan();
       expect(attempts).toBe(2);
       expect(inbox.completed()).toEqual([]);
+    });
+    it("redeems the exact arguments once across separate hook and MCP adapters", async () => {
+      const { registration, events, folder } = await fixture(installation);
+      const open = () =>
+        grokBuildSignals(
+          registration.profile,
+          registration,
+          () => registration
+        );
+      await open().observe(events().request);
+      const options = {
+        query: "  Synthetic question  ",
+        delivery_mode: "non_blocking",
+        response_detail: "with_citations"
+      };
+      const desktop = desktopEvents("");
+      const event =
+        installation === "cli"
+          ? {
+              ...cliEvents("").tool("koed"),
+              tool_name: "koed__memory_answer",
+              tool_use_id: "test",
+              toolInputTruncated: false,
+              cwd: folder,
+              workspaceRoot: folder,
+              toolInput: {
+                tool_name: "koed__memory_answer",
+                tool_input: options
+              }
+            }
+          : {
+              ...desktop.tool,
+              workspace_roots: [folder],
+              tool_name: "MCP:memory_answer",
+              tool_input: { ...options, bind_call: "current" }
+            };
+      const change = open().tool(event);
+      const wire =
+        installation === "cli"
+          ? (
+              change.hookSpecificOutput as {
+                updatedInput: { tool_input: unknown };
+              }
+            ).updatedInput.tool_input
+          : change.updated_input;
+      if (installation === "desktop")
+        open().tool({
+          ...desktop.execution("koed"),
+          workspace_roots: [folder],
+          tool_name: "memory_answer",
+          tool_input: JSON.stringify(wire)
+        });
+      const schema = memoryAnswerMcpSchema(false, {
+        installation,
+        consume: (input) => open().consume(input)
+      })["~standard"];
+      const externalSessionId = grokBuildExternalSessionId(
+        open().active(session)!
+      );
+      expect(open().caller(externalSessionId, first, true)).toBeNull();
+      const result = await schema.validate(wire);
+      expect(
+        open().caller(externalSessionId, first, true)?.request.turnId
+      ).toBe(first);
+      expect(open().caller(externalSessionId, second, true)).toBeNull();
+      expect(result).toMatchObject({
+        value: {
+          ...options,
+          query: options.query.trim(),
+          conversation_source: "grok-build-" + installation,
+          conversation_cwd: folder,
+          conversation_id: grokBuildExternalSessionId(open().active(session)!)
+        }
+      });
+      expect((await schema.validate(wire)).issues).toBeDefined();
+      expect((await schema.validate(options)).issues).toBeDefined();
+      expect(
+        (
+          await memoryAnswerMcpSchema(false)["~standard"].validate({
+            ...options,
+            conversation_source: "grok-build-" + installation,
+            conversation_id: first
+          })
+        ).issues
+      ).toBeDefined();
     });
     it("bounds a first and resumed turn without retaining hook content", async () => {
       const { events, observe, append } = await fixture(installation);

@@ -1,4 +1,7 @@
-import { captureGrokBuildTurn } from "./grok-build-journal.js";
+import {
+  captureGrokBuildTurn,
+  registerGrokBuildCaller
+} from "./grok-build-journal.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationSourceSegmentRecord } from "@koed-labs/db";
@@ -440,6 +443,15 @@ export const registerConversationSourceJournalRoutes = (
           user.id,
           request.body
         );
+      }
+    );
+  if (!hosted)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/caller",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return registerGrokBuildCaller(context, user.id, request.body);
       }
     );
   const requireGenericSource = (source?: { sourceKind: string } | null) => {

@@ -22,7 +22,13 @@ describe.skipIf(!databaseUrl)(
     afterAll(async () => {
       await pool?.end();
     });
-    it.each(["codex-cli", "antigravity-cli", "antigravity-app"] as const)(
+    it.each([
+      "codex-cli",
+      "antigravity-cli",
+      "antigravity-app",
+      "grok-build-cli",
+      "grok-build-desktop"
+    ] as const)(
       "uses the same durable Project rule for current and future %s Conversations without UI calls",
       async (sourceRuntime) => {
         const repository = createMemorySourceRepository(pool);

@@ -85,6 +85,14 @@ function preparedTool(
   };
 }
 
+export const pendingGrokBuildCall = z.strictObject({
+  token: z.uuid(),
+  callId: z.string().min(1).max(1024),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  expires: z.int().positive(),
+  confirmed: z.boolean()
+});
+type Saved = z.infer<typeof pendingGrokBuildCall>;
 interface Pending {
   request: GrokBuildRequest;
   callId: string;
@@ -103,8 +111,8 @@ const sameRequest = (a: GrokBuildRequest, b: GrokBuildRequest) =>
   a.promptDigest === b.promptDigest;
 
 /**
- * One table per verified registration in the Local AI Runtime. Hooks and the
- * stdio adapter must rendezvous here. Restarting invalidates all pending calls.
+ * One table per verified registration. The hook and stdio adapter exchange
+ * short-lived entries under the same lock as the active request.
  * The caller supplies the one active request, never the last call in a Folder.
  */
 export class GrokBuildRecallBindings {
@@ -113,6 +121,19 @@ export class GrokBuildRecallBindings {
     private readonly registration: GrokBuildRegistration,
     private readonly server: string
   ) {}
+  restore(request: GrokBuildRequest, calls: Saved[]) {
+    if (!this.current(request)) return;
+    for (const { token, ...call } of calls)
+      if (call.expires > Date.now())
+        this.pending.set(token, { ...call, request });
+  }
+  snapshot(request: GrokBuildRequest): Saved[] {
+    this.expire();
+    return Array.from(this.pending).flatMap(
+      ([token, { request: active, ...call }]) =>
+        sameRequest(active, request) ? [{ token, ...call }] : []
+    );
+  }
   private current(request: GrokBuildRequest) {
     return (
       this.registration.installation === request.installation &&
