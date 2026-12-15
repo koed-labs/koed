@@ -997,6 +997,13 @@ requests local summary work through the work signal in `KOED_HOME`. The
 Local AI Runtime coalesces signals and keeps its periodic recovery poll. The
 connected AI Client still performs synthesis.
 
+Admission and Worker pressure checks read pending historical row and byte
+totals per Captured Session. PostgreSQL maintains these totals in the same
+transaction as each source change. The migration initializes them from
+existing pending and errored rows. Excluded and personally deleted rows do
+not count. The read still checks session validity, measures sessionless rows
+directly, and examines live turns separately for pending agent seals.
+
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
 For historical batches without explicit item IDs, PostgreSQL first estimates

@@ -31558,6 +31558,86 @@ describeDb("memory repository visibility", () => {
     ]);
   });
 
+  it("keeps historical backlog bytes exact across edits, invalidation, retry and removal", async () => {
+    const user = await repo.createUser({
+      email: `backlog-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const [first, second] = items;
+    if (!first || !second) throw new Error("Expected two historical items");
+    const check = async (rows: number) => {
+      const result = await pool.query<{ bytes: string }>(
+        `
+        select coalesce(sum(octet_length(ci.raw_json::text) + octet_length(coalesce(ci.raw_text, ''))
+          + octet_length(coalesce(ci.transport_chunk_text, ''))),0)::text as bytes
+        from conversation_items ci left join sessions s on ci.session_id = s.id
+        where ci.owner_user_id = $1 and ci.projection_work_class = 'historical_import_backfill'
+          and ci.projection_status in ('pending','error') and ci.memory_excluded_at is null
+          and ci.personal_deleted_at is null and s.invalidated_at is null and s.personal_deleted_at is null
+      `,
+        [user.id]
+      );
+      expect(await repo.getConversationProjectionBacklog()).toMatchObject({
+        historicalImportRows: rows,
+        historicalImportBytes: Number(result.rows[0]?.bytes)
+      });
+    };
+    await check(2);
+    await pool.query(
+      "update conversation_items set raw_text = $2, projection_status = 'error' where id = $1",
+      [first.id, "retry \u00e9"]
+    );
+    await check(2);
+    await pool.query(
+      "update sessions set invalidated_at = now() where id = $1",
+      [session.id]
+    );
+    await check(0);
+    await pool.query(
+      "update sessions set invalidated_at = null where id = $1",
+      [session.id]
+    );
+    await pool.query(
+      "update conversation_items set memory_excluded_at = now() where id = $1",
+      [second.id]
+    );
+    await check(1);
+    await pool.query(
+      "update conversation_items set session_id = null where id = $1",
+      [first.id]
+    );
+    await check(1);
+    await pool.query(
+      "update conversation_items set memory_excluded_at = null where id = $1",
+      [second.id]
+    );
+    await check(2);
+    await pool.query(
+      "delete from conversation_items where owner_user_id = $1",
+      [user.id]
+    );
+    await check(0);
+  });
+
   it("leaves live rows waiting for an agent seal out of live projection pressure", async () => {
     const alice = await repo.createUser({
       email: `alice-parked-live-${randomUUID()}@example.com`

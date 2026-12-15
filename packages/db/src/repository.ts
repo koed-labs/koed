@@ -6675,7 +6675,21 @@ export const createMemorySourceRepository = (
         historical_import_bytes: string;
       }>(
         `
-        with backlog_items as (
+        with historical as (
+          select b.pending_rows, b.pending_bytes
+          from historical_projection_backlog b
+          join sessions s on s.id = b.session_id
+          where s.invalidated_at is null and s.personal_deleted_at is null
+          union all
+          select 1, octet_length(raw_json::text)::bigint
+            + octet_length(coalesce(raw_text, ''))
+            + octet_length(coalesce(transport_chunk_text, ''))
+          from conversation_items
+          where session_id is null
+            and projection_work_class = 'historical_import_backfill'
+            and projection_status in ('pending', 'error')
+            and memory_excluded_at is null and personal_deleted_at is null
+        ), backlog_items as (
           select
             ci.owner_user_id,
             ci.visibility,
@@ -6687,20 +6701,11 @@ export const createMemorySourceRepository = (
             ci.projection_work_class,
             ci.projection_status,
             coalesce(ci.event_time, ci.observed_at) as activity_at,
-            (
-              ci.projection_work_class = 'live_capture_projection'
-              and ci.agent_seal_waiting_at is not null
-            ) as waits_for_agent_seal,
-            case
-              when ci.projection_work_class = 'historical_import_backfill'
-                then octet_length(ci.raw_json::text)
-                  + octet_length(coalesce(ci.raw_text, ''))
-                  + octet_length(coalesce(ci.transport_chunk_text, ''))
-              else 0
-            end as historical_bytes
+            ci.agent_seal_waiting_at is not null as waits_for_agent_seal
           from conversation_items ci
           left join sessions s on s.id = ci.session_id
           where ci.projection_status in ('pending', 'error')
+            and ci.projection_work_class = 'live_capture_projection'
             and ci.memory_excluded_at is null
             and ci.personal_deleted_at is null
             and (
@@ -6754,11 +6759,8 @@ export const createMemorySourceRepository = (
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
-          count(*) filter (
-            where bi.projection_work_class = 'historical_import_backfill'
-          )::text as historical_import_rows,
-          coalesce(sum(bi.historical_bytes), 0)::text
-            as historical_import_bytes
+          (select coalesce(sum(pending_rows), 0)::text from historical) as historical_import_rows,
+          (select coalesce(sum(pending_bytes), 0)::text from historical) as historical_import_bytes
         from backlog_items bi
         left join open_live_turns t
           on bi.waits_for_agent_seal
