@@ -14,7 +14,7 @@ import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
 import { grokBuildSignals } from "../src/grok-build-signals.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   observeGrokBuildEvent,
   grokBuildExternalSessionId,
@@ -456,3 +456,38 @@ it("allows the CLI to replace an empty placeholder before reporting its first pa
     })
   ).toBeNull();
 });
+
+it.each(["cli", "desktop"] as const)(
+  "restricts %s to current Personal Projects even on a Team-enabled runtime",
+  async (installation) => {
+    const consume = vi.fn((input: Record<string, unknown>) => input);
+    const schema = memoryAnswerMcpSchema(true, { installation, consume })[
+      "~standard"
+    ];
+    for (const selector of [
+      { search_domain: "global" },
+      { search_domain: "session", session_id: first },
+      { project_id: first },
+      { repository_context: null },
+      { team_workspace_id: first },
+      { team_backend_id: "test", team_workspace_id: first },
+      {
+        recall_target: {
+          kind: "project",
+          project: { ownerUserId: first, projectId: second }
+        }
+      }
+    ]) {
+      expect(
+        (
+          await schema.validate({
+            query: "test",
+            bind_call: first,
+            ...selector
+          })
+        ).issues
+      ).toBeDefined();
+    }
+    expect(consume).not.toHaveBeenCalled();
+  }
+);

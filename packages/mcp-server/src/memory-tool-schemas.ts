@@ -229,6 +229,23 @@ export const memoryAnswerAdapterInputSchema =
       )
   });
 
+// The preview grant covers the calling Conversation's Personal Projects.
+// Keep new selectors out until their permission and binding rules are tested.
+const fields = memoryAnswerAdapterInputSchema.shape;
+const grokProjectQuery = z.strictObject({
+  query: fields.query,
+  retrieval_hints: fields.retrieval_hints,
+  search_domain: z.literal("project").optional(),
+  response_detail: fields.response_detail,
+  delivery_mode: fields.delivery_mode,
+  recent_days: fields.recent_days,
+  source_after: fields.source_after,
+  source_before: fields.source_before,
+  limit: fields.limit,
+  include_evidence: fields.include_evidence
+});
+const grokWireQuery = grokProjectQuery.extend({ bind_call: z.uuid() });
+
 export const memoryAnswerMcpSchema = (
   advertiseTeamRecall: boolean,
   grok?: {
@@ -237,32 +254,35 @@ export const memoryAnswerMcpSchema = (
   }
 ): StandardSchemaWithJSON => {
   const adapterSchema = memoryAnswerAdapterInputSchema;
-  const publicSchema = z.strictObject({
-    ...(grok?.installation === "desktop"
-      ? {
+  const publicSchema = grok
+    ? grok.installation === "desktop"
+      ? grokProjectQuery.extend({
           bind_call: z
             .literal("current")
             .describe(
               "Use current. Grok Build binds this call to the active Conversation."
             )
-        }
-      : {}),
-    ...Object.fromEntries(
-      Object.entries(adapterSchema.shape).filter(
-        ([field]) =>
-          field !== "conversation_id" &&
-          field !== "conversation_source" &&
-          field !== "conversation_cwd" &&
-          (advertiseTeamRecall ||
-            (field !== "team_workspace_id" && field !== "team_backend_id"))
-      )
-    )
-  });
+        })
+      : grokProjectQuery
+    : z.strictObject({
+        ...Object.fromEntries(
+          Object.entries(adapterSchema.shape).filter(
+            ([field]) =>
+              field !== "conversation_id" &&
+              field !== "conversation_source" &&
+              field !== "conversation_cwd" &&
+              (advertiseTeamRecall ||
+                (field !== "team_workspace_id" && field !== "team_backend_id"))
+          )
+        )
+      });
   // Bind the original arguments before parsing defaults or transforming text.
   const validated = grok
     ? z.preprocess((value) => {
         const input = z.record(z.string(), z.unknown()).safeParse(value);
-        return input.success ? grok.consume(input.data) : null;
+        if (!input.success || !grokWireQuery.safeParse(input.data).success)
+          return null;
+        return grok.consume(input.data);
       }, adapterSchema)
     : adapterSchema.refine(
         (value) =>

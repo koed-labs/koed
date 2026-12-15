@@ -376,7 +376,10 @@ export const createKoedMcpServer = async (
       toolName,
       {
         title: toolTitle(toolName),
-        description: toolDescription(toolName),
+        description:
+          grok && toolName === "memory_answer"
+            ? "Ask Koed about the Personal Projects containing this Conversation. Use response_detail=with_citations to see sources."
+            : toolDescription(toolName),
         ...(toolName === "memory_answer"
           ? { annotations: { readOnlyHint: true, destructiveHint: false } }
           : {}),
@@ -657,7 +660,7 @@ export const createKoedMcpServer = async (
       registeredTools.delete("memory_workspaces");
     }
     const advertiseTeamRecall =
-      capabilities.memoryAnswerTeamBackendAvailable === true;
+      !grok && capabilities.memoryAnswerTeamBackendAvailable === true;
     if (advertisedTeamRecall !== advertiseTeamRecall) {
       advertisedTeamRecall = advertiseTeamRecall;
       registeredTools.get("memory_answer")?.update({
@@ -665,6 +668,7 @@ export const createKoedMcpServer = async (
       });
     }
     for (const name of exposedTools(toolExposure, capabilities)) {
+      if (grok && name !== "memory_answer") continue;
       if (!allTools.includes(name)) continue;
       if (!supportsRuntimeTool(capabilities, name)) continue;
       registerTool(name as LocalRuntimeToolName);

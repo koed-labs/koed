@@ -91,3 +91,9 @@ Project membership under the authenticated User. On the first request,
 Koed can register the Conversation and its recorded Folder without saving
 an unfinished message. Missing context or pending Project membership blocks
 implicit Project Recall. It never selects Global as a fallback.
+
+The preview accepts only the Personal Projects of the calling Conversation.
+It exposes `memory_answer` and its result and cancellation tools.
+The adapter rejects explicit targets, Global, Session and Team selectors
+before it uses the value from the hook. This restriction applies even
+when the Local AI Runtime offers Team Memory to other clients.
