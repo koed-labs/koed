@@ -31,15 +31,19 @@ Setup verifies the client version, registers Koed's MCP Server and Capture Hook
 in the Antigravity user profile, and records Capture consent for the active
 Koed home. Setup and repair can replace Koed-generated entries for that
 home and recreate a missing registration receipt. Koed preserves custom
-entries and entries for other Koed homes. Approve MCP tool use
-through the client's normal approval flow.
+entries. To switch Koed installations, confirm **Repair** in
+**Settings > AI models** or run `koed repair antigravity`. Repair can replace
+the other installation's Antigravity hooks and MCP Server entry in this
+profile. Approve MCP tool use through the client's normal approval flow.
 Rerun setup if an older draft connection is missing the request-scope hook.
 
-Setup and repair verify each detected installation in the current profile
-before changing Capture or Historical Import permissions. If one installation
-fails, Koed names it and keeps the previous permissions. A working installation
-can continue to capture under those permissions. In Desktop, **Disconnect**
-remains available even if a hook needs repair.
+Setup and repair check the hooks for each detected installation and the shared
+MCP Server entry before writing any changes. If either installation has a
+conflict, Koed leaves both connections unchanged. If a write or the final
+verification fails, Koed restores the files it changed unless another process
+edited them. Koed changes Capture or Historical Import permissions only after
+verification succeeds. In Desktop, **Disconnect** remains available even if a
+hook needs repair.
 
 If you uninstall the App or the CLI, you can still manage the other installation.
 Desktop and the CLI use the active native profile to report connection status.
@@ -83,13 +87,18 @@ current filesystem.
 
 ## Historical Import
 
-New local connections start Historical Import from your regular Antigravity
-profile. Koed imports eligible earlier CLI and App Conversations as Personal
-Memory. Live Capture also reads your regular profile.
-Koed checks for earlier records before it selects up to 50 recent Conversations.
-Conversations that started after connection do not use up those places.
-If Koed cannot read the first complete record, it reports the error and leaves
-the place open for another Conversation.
+New local connections allow Historical Import from your regular Antigravity
+profile by default. In Desktop setup, live Capture can start when you connect.
+Historical Import waits for you to confirm the range. The range you choose
+during setup or in **Settings → History** applies to both CLI and App. **New
+conversations only** skips earlier records. A wider range still requires permission
+to import Antigravity history.
+
+Koed imports eligible earlier Conversations as Personal Memory, newest first.
+It processes up to 50 Conversations per page and continues through the chosen
+range. On upgrade, Koed checks for Conversations missed by the old limit and
+keeps completed work. If it cannot read the first complete record, it reports
+the error and continues checking other Conversations.
 If a recorded Folder has since been removed, Koed can still import the
 Conversation under that original path. It does not follow a symlink that
 redirects the recorded Folder elsewhere.
@@ -176,15 +185,17 @@ a reasoning level from the choices that Antigravity reports. Select
 through private profile setup. Copy the sign-in command and run it in your terminal.
 Paste the sign-in code from the browser into the terminal. Return to the
 dialog and select **Check Antigravity**. Koed saves your choice and continues
-when it finds the model in the private profile.
+when it finds the model in the private profile. In **Settings → AI models → Memory Model**,
+choose Antigravity, a model, and a reasoning level. Select **Save**.
+If you need to sign in, Koed opens the same dialog and saves your choice after
+it checks the model.
 
 On Home, **Connect** turns on Capture straight away. If the Antigravity CLI
 needs a private profile or sign-in, Koed opens the same setup dialog. You can
 cancel and keep capturing Conversations. Signing in from Home leaves your
 current Memory Model unchanged.
 
-To sign in later, open **Settings → AI models** and choose **Sign in** from
-the Antigravity actions menu. You can also set up the profile from the CLI.
+You can also set up the private profile from the CLI.
 
 ```bash
 pnpm koed setup antigravity --memory-model-profile
@@ -202,12 +213,12 @@ uses file storage for sign-in and model requests, including on macOS. Credential
 hooks, and settings from your normal profile stay there. Capture and Recall
 from your normal profile stay connected. The private Memory Model is
 unavailable until Antigravity can report its signed-in model catalog. If the
-private profile is signed out, the onboarding picker can show models from the
-ordinary profile. The picker can also show these models before you set up the
-private profile. Koed confirms your choice against the private profile's own
-catalog before saving it.
+private profile is signed out, the Memory Model picker can show models from
+the ordinary profile. The picker can also show these models before you set up
+the private profile. Koed confirms your choice against the private profile's
+own catalog before saving it.
 
-Choose **Deselect profile** or use
+In **Memory Model**, choose **Deselect profile** or use
 `pnpm koed setup antigravity --without-memory-model-profile` to stop using
 the private profile. This command leaves Capture and Historical Import
 unchanged. Run it separately from `--import-history`. Disconnecting
@@ -220,10 +231,11 @@ Memory Models send admitted context to their provider.
 
 ## Repair or Disconnect
 
-In Desktop, open the actions menu on the Antigravity row. **Check again**
-checks readiness without authorizing Capture. **Repair integration** and
-**Disconnect** require confirmation. Koed keeps the saved Memory Model choice
-but marks it unavailable after disconnect; reconnect or choose another model.
+In Desktop, find the Antigravity row in **Settings → AI models**. **Check again**
+refreshes the Capture connection status. If the row offers **Repair**, choose it
+and confirm. To disconnect, choose **Disconnect** from the actions menu and
+confirm. Koed marks the saved Memory Model unavailable after disconnect.
+Reconnect Antigravity or choose another model.
 
 ```bash
 pnpm koed repair antigravity --json

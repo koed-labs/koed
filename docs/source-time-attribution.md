@@ -31,6 +31,13 @@ The new-session observation must come from the AI Client lifecycle, never from
 first transcript discovery. Copied history on Claude Code `resume` is ambiguous.
 Pi `startup` is not authoritative, even for an empty transcript.
 
+A fresh Codex transcript can appear before its SessionStart hook records the
+original context. During the first ten seconds after the native start, the Codex
+Transcript Watcher defers first live registration while both original Folder and
+Git context are missing. The hook's wake and the normal watcher scans retry it.
+When the window closes, capture proceeds with the available source-time evidence.
+Existing Captured Sessions and historical import skip this wait.
+
 Pi can publish a transcript before the lifecycle observation reaches Koed. On
 first eligible live registration or exact historical registration on a lookup
 miss, Koed reads both original facts together under the source lock. If no

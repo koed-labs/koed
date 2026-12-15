@@ -62,6 +62,7 @@ export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
       refresh: (projectId) =>
         ipc.invoke(channels.refreshProjectSummary, projectId)
     },
+    setRecallCatalog: (catalog) => ipc.send(channels.setRecallCatalog, catalog),
     setShellVisible: (visible) => ipc.send(channels.setShellVisible, visible),
     onOpenAiModels(listener) {
       const receive = (_event: unknown, id: unknown) => {
@@ -80,6 +81,27 @@ export function createDesktopKinPreloadApi(ipc: KinIpc): DesktopKinBridge {
       };
       ipc.on(channels.showSummarySettings, receive);
       return () => ipc.removeListener(channels.showSummarySettings, receive);
+    },
+    onOpenRecall(listener) {
+      const receive = (
+        _event: unknown,
+        taskId: unknown,
+        scope: unknown,
+        id: unknown
+      ) => {
+        if (
+          typeof taskId === "string" &&
+          typeof scope === "string" &&
+          typeof id === "number" &&
+          Number.isSafeInteger(id)
+        ) {
+          listener(taskId, scope, () =>
+            ipc.send(channels.acknowledgeNavigation, id)
+          );
+        }
+      };
+      ipc.on(channels.showRecall, receive);
+      return () => ipc.removeListener(channels.showRecall, receive);
     },
     onOpenConversation(listener) {
       const receive = (_event: unknown, sessionId: unknown, id: unknown) => {

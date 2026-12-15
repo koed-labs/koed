@@ -13,6 +13,7 @@ import {
   type PersonalDesktopProjectThread
 } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../project-memory-ui.js";
+import { createProjectSourceFixture } from "../../project-source-fixture.js";
 import type { KoedServerStatus } from "../../types.js";
 import { DesktopStatusStore } from "../services/desktop-commands.js";
 import type {
@@ -273,6 +274,44 @@ describe("V1App launch integration", () => {
     inventoryLoad.backgroundLoad = null;
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("keeps the styled startup screen visible until the local profile loads", async () => {
+    const profile = deferred<V1Profile>();
+    Object.defineProperty(window, "koedDesktop", {
+      configurable: true,
+      value: {
+        v1State: {
+          readProfile: () => profile.promise,
+          writeProfile: async (value: V1Profile) => value
+        },
+        setup: {
+          inspect: async () => ({
+            state: "ready",
+            runId: null,
+            sequence: 1,
+            activeStage: null,
+            error: null,
+            stages: []
+          }),
+          subscribe: () => () => undefined
+        }
+      }
+    });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<V1App onboardingComplete={false} />));
+
+    expect(
+      container.querySelector('.desktop-starting [role="status"]')?.textContent
+    ).toBe("Opening Koed…");
+
+    await act(async () => {
+      profile.resolve({ onboarding: { selections: {}, completed: false } });
+    });
+    expect(container.querySelector(".desktop-starting")).toBeNull();
+    expect(container.textContent).toContain("Get Started");
   });
 
   it("opens the Project summary and a Conversation, and resolves the row's exact Memory Question", async () => {
@@ -741,15 +780,30 @@ describe("V1App launch integration", () => {
       expect(document.activeElement).toBe(
         document.querySelector('.client-row[data-client="claude"]')
       );
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-settings-page="memory-model"]'
+          )!
+          .click()
+      );
       const model = document.querySelector('[aria-label="Memory Model"]')!;
       if (saved) {
         expect(model.textContent).toContain(
-          "Saved: Claude Code · haiku · medium"
+          "Claude Code · Haiku 5.5 · Medium reasoning"
         );
         expect(model.querySelector('[role="alert"]')?.textContent).toContain(
-          missingRegistration ? "no longer registered" : "claude auth login"
+          missingRegistration
+            ? "no longer registered"
+            : "sign in to Claude Code"
         );
       } else expect(model.querySelector('[role="alert"]')).toBeNull();
+      if (!missingRegistration) {
+        expect(model.querySelector("code")?.textContent).toBe(
+          "claude auth login"
+        );
+        expect(model.textContent).toContain("Copy command");
+      }
       await act(async () =>
         document
           .querySelector<HTMLButtonElement>(
@@ -1161,7 +1215,8 @@ describe("V1App launch integration", () => {
       onboarding: { selections: {}, completed: true }
     },
     previewSidebarTour = false,
-    writeProfile?: (profile: V1Profile) => Promise<V1Profile>
+    writeProfile?: (profile: V1Profile) => Promise<V1Profile>,
+    refresh = async () => undefined
   ) => {
     Object.defineProperty(window, "koedDesktop", {
       configurable: true,
@@ -1187,10 +1242,9 @@ describe("V1App launch integration", () => {
     document.body.append(container);
     root = createRoot(container);
     const personalMemoryApi =
-      inventoryLoad.realApi ?? ({} as PersonalDesktopApi);
-    const statusStore = {
-      refresh: async () => undefined
-    } as unknown as DesktopStatusStore;
+      inventoryLoad.realApi ??
+      ({ subscribe: () => () => {} } as unknown as PersonalDesktopApi);
+    const statusStore = { refresh } as unknown as DesktopStatusStore;
     const themeStore = { load: async () => undefined } as never;
     const render = () =>
       act(async () =>
@@ -1206,6 +1260,135 @@ describe("V1App launch integration", () => {
     await render();
     return render;
   };
+
+  it("lets slow inventory finish while history status keeps refreshing", async () => {
+    const { groups } = createProjectSourceFixture();
+    const slow = deferred<PersonalDesktopProject[]>();
+    const listProjects = vi.fn(() => slow.promise);
+    inventoryLoad.realApi = {
+      listProjects,
+      listNamedProjects: async () =>
+        groups.filter((group) => group.namedProject),
+      loadEventPage: async () => [],
+      updateSessionTitle: async ({ title }) => ({ title }),
+      updateSessionPresentation: async () => {
+        throw new Error("not used");
+      },
+      subscribe: () => () => undefined
+    };
+    const history = (completed: number) =>
+      homeStatus({
+        historicalIngestion: {
+          codex: {
+            lifecycle: "running",
+            selected: 10,
+            completed,
+            skipped: 0,
+            updatedAt: null,
+            lastErrorCode: null,
+            failingSince: null
+          }
+        }
+      });
+    desktopStatus.status = history(0);
+    const render = await renderOwner();
+    expect(container!.textContent).toContain("Loading conversations…");
+    // A replacement read would still be pending when the initial one resolves.
+    const next = deferred<PersonalDesktopProject[]>();
+    listProjects.mockReturnValue(next.promise);
+    listProjects.mockClear();
+    for (const completed of [1, 2, 3]) {
+      desktopStatus.status = history(completed);
+      await render();
+    }
+    await act(async () => slow.resolve(groups));
+    expect(container!.textContent).not.toContain("Loading conversations…");
+    expect(listProjects).not.toHaveBeenCalled();
+    desktopStatus.status = history(4);
+    await render();
+    expect(listProjects).toHaveBeenCalledOnce();
+    await act(async () => next.resolve(groups));
+  });
+
+  it("opens History settings on a visible client via Show more and restores sidebar focus", async () => {
+    const progress = {
+      lifecycle: "running" as const,
+      selected: 10,
+      completed: 3,
+      skipped: 0,
+      updatedAt: null,
+      lastErrorCode: null,
+      failingSince: null
+    };
+    desktopStatus.status = homeStatus({
+      claudeCode: { state: "healthy", configured: true },
+      historicalIngestion: {
+        codex: progress,
+        claude: { ...progress, lifecycle: "failed" }
+      }
+    });
+    await renderOwner();
+    const click = (selector: string) =>
+      act(async () =>
+        document.querySelector<HTMLButtonElement>(selector)!.click()
+      );
+    const trigger = container!.querySelector(".history-trigger");
+    await click(".history-trigger");
+    expect(
+      document.querySelector(".sidebar-history-popup")?.textContent
+    ).not.toContain("Claude Code");
+    await click(".sidebar-history-popup .history-more");
+    expect(
+      document.querySelector(".inspection")?.getAttribute("aria-label")
+    ).toBe("Codex import status");
+    expect(document.querySelector(".sidebar-history-popup")).toBeNull();
+    const claude = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '.history-card [role="group"] button'
+      )
+    ].find((button) => button.textContent?.includes("Claude Code"));
+    expect(claude?.textContent).toContain("Import failed");
+    await click('button[aria-label="Close settings"]');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
+  it("refreshes sidebar status off Home, pauses while hidden and cleans up on unmount", async () => {
+    vi.useFakeTimers();
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const refresh = vi.fn(async () => undefined);
+    await renderOwner(undefined, false, undefined, refresh);
+    await act(async () =>
+      container!
+        .querySelector<HTMLButtonElement>('[aria-label="Recall activity"]')!
+        .click()
+    );
+    expect(container!.querySelector(".v1-home")).toBeNull();
+    expect(container!.querySelector(".history-trigger")).not.toBeNull();
+    // happy-dom lacks the Web Animations API used by the Recall scroll area.
+    for (const viewport of container!.querySelectorAll<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]'
+    ))
+      viewport.getAnimations = () => [];
+    refresh.mockClear();
+    await act(async () => vi.advanceTimersByTime(15000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    hidden = true;
+    await act(async () => vi.advanceTimersByTime(30000));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await act(async () => root!.unmount());
+    root = undefined;
+    await vi.advanceTimersByTimeAsync(15000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
 
   it.each(["dismissed", "pending"] as const)(
     "closes the development tour preview on Skip without changing a %s tour",
@@ -1338,7 +1521,9 @@ describe("V1App launch integration", () => {
         home!.dispatchEvent(new Event("animationend", { bubbles: true }));
       });
       expect(quietStart()).toBeNull();
-      expect(home!.querySelector(".v1-home-history-chip")).not.toBeNull();
+      expect(
+        container!.querySelector(".history-trigger")?.textContent
+      ).toContain("Importing history");
       if (choice === "Start tour") {
         expect(tour()?.textContent).toContain(
           "Koed makes conversations from your connected AI clients searchable."

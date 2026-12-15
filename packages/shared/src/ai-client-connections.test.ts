@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   aiClientConnectionRevision,
   aiClientConnectionsPath,
+  confirmPendingHistory,
+  connectionForAiClient,
   grantAiClientConnection,
   isAiClientConnected,
   readAiClientConnections,
@@ -35,6 +37,48 @@ const connect = (koedHome: string, id: "codex" | "claude" | "pi") =>
   );
 
 describe("AI Client connections", () => {
+  it("persists onboarding holds through repair and releases them without changing live consent or a refusal", () => {
+    const dir = home();
+    connect(dir, "pi");
+    const existing = readAiClientConnections(dir)!.clients.pi;
+    grantAiClientConnection(dir, "pi", existing!.revision, undefined, {
+      deferHistory: true
+    });
+    for (const id of ["codex", "antigravity"] as const) {
+      grantAiClientConnection(dir, id, 0, undefined, {
+        deferHistory: true,
+        ...(id === "antigravity"
+          ? { antigravityUnified: true, historicalImport: "default" as const }
+          : {})
+      });
+    }
+    connect(dir, "codex");
+    const live = readAntigravityLiveCaptureConsent(dir, "antigravity-app");
+    expect(live).not.toBeNull();
+    revokeAntigravityHistoricalImportConsent(dir, "antigravity");
+    const held = readAiClientConnections(dir)!;
+    expect(held.clients.pi).toEqual(existing);
+    expect(held.clients.codex?.historyPending).toBe(true);
+    expect(connectionForAiClient(held, "antigravity-app")?.historyPending).toBe(
+      true
+    );
+    confirmPendingHistory(dir);
+    const released = readAiClientConnections(dir)!;
+    expect(released.clients.pi).toEqual(existing);
+    expect(released.clients.codex?.historyPending).toBeUndefined();
+    expect(
+      connectionForAiClient(released, "antigravity-app")?.historyPending
+    ).toBeUndefined();
+    expect(readAntigravityLiveCaptureConsent(dir, "antigravity-app")).toEqual(
+      live
+    );
+    expect(
+      readAntigravityHistoricalImportConsent(dir, "antigravity-app")
+    ).toBeNull();
+    confirmPendingHistory(dir);
+    expect(readAiClientConnections(dir)).toEqual(released);
+  });
+
   it("treats a client as not connected until setup connects it", () => {
     const koedHome = home();
     expect(readAiClientConnections(koedHome)).toBeNull();

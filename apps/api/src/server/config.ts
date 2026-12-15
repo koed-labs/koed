@@ -335,6 +335,7 @@ export const resolveApiServerConfig = (
             memoryRateLimitMax
           )
         },
+        liveRecall: { windowMs: 60_000, max: 300 },
         memoryWrite: {
           windowMs: positiveIntEnv(
             environment,

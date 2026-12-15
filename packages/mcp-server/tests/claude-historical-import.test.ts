@@ -23,6 +23,84 @@ vi.mock("../src/claude-transcript-watcher.js", () => ({
 }));
 
 describe("Claude historical import", () => {
+  it("settles unfinished main and auxiliary sources when Capture Policy excludes the Conversation", async () => {
+    const candidate = {
+      sourceSessionId: randomUUID(),
+      transcriptPath: "/fixtures/claude.jsonl",
+      cwd: "/fixtures",
+      latestActivityAt: "2026-08-15T00:00:00.000Z",
+      frontierOffset: 100,
+      frontierLine: 1,
+      components: ["main", "subagent.abc"].map((componentId) => ({
+        componentId,
+        componentRole:
+          componentId === "main"
+            ? ("primary" as const)
+            : ("auxiliary" as const),
+        parentComponentId: componentId === "main" ? null : "main",
+        transcriptPath: "/fixtures/" + componentId + ".jsonl",
+        frontierOffset: 100,
+        frontierLine: 1
+      }))
+    };
+    const transitionHistoricalImportSource =
+      vi.fn<MemoryApiClient["transitionHistoricalImportSource"]>();
+    const historicalImportAdmission = vi.fn();
+    const client = {
+      effectiveCapturePolicy: async () => ({
+        policy: { visibility: "personal", captureState: "disabled" }
+      }),
+      historicalImportAdmission,
+      lookupConversationSourceArtifact: async ({
+        sourceComponentId
+      }: {
+        sourceComponentId: string;
+      }) => {
+        if (
+          sourceComponentId === "main" ||
+          sourceComponentId === "history.subagent.abc"
+        ) {
+          return { artifact: { id: sourceComponentId } };
+        }
+        throw new MemoryApiError("not found", { status: 404 });
+      },
+      lookupHistoricalImportSource: async (artifactId: string) => ({
+        source: {
+          id: artifactId,
+          runId: "existing-run",
+          state: "importing",
+          rawIngestedRecordCount: artifactId === "main" ? 3 : 0
+        }
+      }),
+      transitionHistoricalImportSource
+    } as unknown as MemoryApiClient;
+    const adapter = createClaudeHistoricalProviderAdapter({ client, env: {} });
+    const selection = adapter.selectCandidates(
+      [candidate],
+      new Date("2026-08-16")
+    )[0]!;
+    await expect(
+      adapter.processNextBatch({ candidate, selection })
+    ).resolves.toMatchObject({
+      state: "skipped",
+      runId: "existing-run",
+      partial: true,
+      diagnosticCode: "historical_capture_policy_excluded"
+    });
+    expect(
+      transitionHistoricalImportSource.mock.calls.map(([id, change]) => [
+        id,
+        change.state
+      ])
+    ).toEqual([
+      ["main", "failed"],
+      ["main", "skipped"],
+      ["history.subagent.abc", "failed"],
+      ["history.subagent.abc", "skipped"]
+    ]);
+    expect(historicalImportAdmission).not.toHaveBeenCalled();
+  });
+
   it("skips a later artifact boundary and continues with the next Conversation", async () => {
     const koedHome = await mkdtemp(
       path.join(tmpdir(), "koed-claude-conflict-")

@@ -8,7 +8,23 @@ import {
 import { Button, Popover } from "@koed-labs/ui";
 import "./home-sidebar-tour.css";
 
-export type HomeSidebarTourStep = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export const tourSteps = {
+  history: 9,
+  historyDetails: 10,
+  recall: 11,
+  recallRequests: 12,
+  finish: 13
+} as const;
+export type HomeSidebarTourStep =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | (typeof tourSteps)[keyof typeof tourSteps];
 
 export type HomeSidebarTourProject = {
   id: string;
@@ -85,25 +101,37 @@ const steps: Record<
     title: "Add a conversation to a Project",
     text: "Drag a conversation from Anchors onto a Project. Only that conversation joins the Project. It stays in its original Anchor.",
     back: 7,
-    next: 9
+    next: tourSteps.history
   },
-  9: {
-    title: "Recall activity",
-    text: "Click here to access the recall metrics page.",
+  [tourSteps.history]: {
+    title: "Capture and history",
+    text: "Check here to see when Koed saves new conversations or imports earlier ones.",
+    nextParagraph: "Open the highlighted panel to continue.",
     back: 8
   },
-  10: {
+  [tourSteps.historyDetails]: {
+    title: "Check progress by client",
+    text: "See which clients are saving conversations or importing history.",
+    back: tourSteps.history,
+    next: tourSteps.recall
+  },
+  [tourSteps.recall]: {
+    title: "Recall activity",
+    text: "Click here to access the recall metrics page.",
+    back: tourSteps.historyDetails
+  },
+  [tourSteps.recallRequests]: {
     title: "Review recall requests",
     text: "Review recall requests from your connected AI clients here.",
     nextParagraph:
       "By default, Koed searches the Projects that contain your current conversation. You can ask it to search a specific Project or search across Projects.",
-    back: 9,
-    next: 11
+    back: tourSteps.recall,
+    next: tourSteps.finish
   },
-  11: {
+  [tourSteps.finish]: {
     title: "Try recall",
     text: "In a connected AI client, try asking “What did I work on recently?” Watch Koed at work. 🚀",
-    back: 10
+    back: tourSteps.recallRequests
   }
 };
 
@@ -142,7 +170,7 @@ export function HomeSidebarTour({
     waitingForInventory,
     saveAndContinue
   } = tour;
-  const corner = step === 1 || step >= 10;
+  const corner = step === 1 || step >= tourSteps.recallRequests;
   const { title, text, nextParagraph, back, next } = steps[step];
   const panelRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -212,7 +240,9 @@ export function HomeSidebarTour({
   const card = (
     <>
       <div aria-live="polite">
-        <p className="v1-home-tour-progress">Step {step} of 11</p>
+        <p className="v1-home-tour-progress">
+          Step {step} of {tourSteps.finish}
+        </p>
         <h2 ref={headingRef} tabIndex={-1}>
           {title}
         </h2>
@@ -237,7 +267,7 @@ export function HomeSidebarTour({
         <p role="alert">Koed did not save your choice. Try again.</p>
       )}
       <div className="v1-home-tour-actions">
-        {step !== 8 && step !== 11 && (
+        {step !== 8 && step !== tourSteps.finish && (
           <Button
             size="xs"
             variant="ghost"
@@ -258,7 +288,7 @@ export function HomeSidebarTour({
               Back
             </Button>
           )}
-          {(next || step === 11) && (
+          {(next || step === tourSteps.finish) && (
             <Button
               size="xs"
               aria-describedby={saveAndContinue?.describedBy}
@@ -312,6 +342,7 @@ export function HomeSidebarTour({
       <Popover.Portal>
         <Popover.Positioner
           className="v1-home-tour-positioner"
+          data-history-details={step === tourSteps.historyDetails || undefined}
           anchor={positionAnchor}
           positionMethod="fixed"
           side={sidebarVisible ? "right" : "bottom"}
@@ -321,7 +352,8 @@ export function HomeSidebarTour({
           collisionAvoidance={{
             side: "none",
             align: "shift",
-            fallbackAxisSide: "none"
+            fallbackAxisSide:
+              step === tourSteps.historyDetails ? "start" : "none"
           }}
           sticky
         >
@@ -330,7 +362,11 @@ export function HomeSidebarTour({
             aria-label="Sidebar tour"
             className="v1-app v1-home-tour"
             ref={panelRef}
-            initialFocus={false}
+            initialFocus={
+              step === 8 || step === tourSteps.historyDetails
+                ? headingRef
+                : false
+            }
             finalFocus={false}
             onKeyDown={onKeyDown}
           >

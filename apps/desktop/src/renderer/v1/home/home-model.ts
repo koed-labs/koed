@@ -1,5 +1,7 @@
 import type { PersonalProjectKin } from "@koed-labs/shared";
 import type {
+  HistoricalIngestionActivity,
+  HistoricalIngestionIndexing,
   HistoricalIngestionLifecycle,
   HistoricalIngestionProgress
 } from "@koed-labs/shared/historical-ingestion-progress";
@@ -14,8 +16,11 @@ import {
 } from "../../views/onboarding/setup-model.js";
 import {
   aiClientHealth,
+  clientConnectionLabels,
+  clientConnectionReasons,
   type savedMemoryModelProblems
 } from "../client-health.js";
+import { historyCounts } from "../history-counts.js";
 import { clients, type ClientId } from "../onboarding/model.js";
 
 export type HomeProblem = {
@@ -25,8 +30,8 @@ export type HomeProblem = {
   // Only an existing command that applies to this problem; null means the
   // message is the guidance.
   action: SetupStep["action"];
-  // The raw status message, for an Operator, when the message is plainer.
   detail?: string;
+  conflictingMcpName?: string | null;
 };
 
 export type HomeView =
@@ -62,11 +67,14 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
     .map(problemFromStep);
   for (const { id, label } of clients) {
     const health = aiClientHealth(id, status);
-    if (!health.needsAttention) continue;
+    if (health.state !== "needs_attention") continue;
+    const reason = health.reason && clientConnectionReasons[health.reason];
     problems.push({
       id: `client-${id}`,
       title: label,
-      message: health.description,
+      message: reason ?? clientConnectionLabels.needs_attention,
+      detail: health.diagnostic ?? undefined,
+      conflictingMcpName: health.conflictingMcpName,
       action: health.repairable
         ? {
             command: `repair_${id}`,
@@ -86,9 +94,8 @@ export const homeProblems = (status: KoedServerStatus): HomeProblem[] => {
     problems.push({
       id: "capture-hook",
       title: "Capture Hook",
-      message:
-        status.captureHook.message ??
-        "New conversations may not be remembered until the Capture Hook is working.",
+      message: clientConnectionReasons.hook_fault,
+      detail: status.captureHook.message,
       action: null
     });
   return problems;
@@ -178,7 +185,9 @@ export function selectHomeView(
   if (!projects) return { kind: "loading" };
   return projects.length
     ? { kind: "projects", warnings, ...(ingestion.active && { ingestion }) }
-    : ingestion.active && !showHomeWhileImporting
+    : ingestion.active &&
+        !showHomeWhileImporting &&
+        !historySummariesPending(ingestion)
       ? { kind: "ingesting", warnings, ingestion }
       : { kind: "empty", warnings, ...(ingestion.active && { ingestion }) };
 }
@@ -189,10 +198,12 @@ export type HomeIngestionClient = {
   lifecycle: HistoricalIngestionLifecycle;
   selected: number | null;
   completed: number;
+  partial?: number;
   skipped: number;
   lastErrorCode: string | null;
   lastProgressAt?: string | null;
-  activity?: { recordsRead: number; embedded: number; eligible: number };
+  activity?: Omit<HistoricalIngestionActivity, "indexing">;
+  indexing?: HistoricalIngestionIndexing;
   // Failing with no progress for HOME_STUCK_MS: retries alone won't fix it.
   stuck: boolean;
 };
@@ -202,14 +213,39 @@ export const HOME_STUCK_MS = 10 * 60 * 1_000;
 export type HomeIngestion = {
   // Running, waiting, or retrying; stale and unknown runs do not hold Home here.
   active: boolean;
-  // History is paused because new live conversations are captured first.
-  livePriority: boolean;
   clients: HomeIngestionClient[];
-  // Finished Conversations (completed or skipped) out of the selection; the
+  // Finished Conversations (complete, partial or skipped) out of the selection; the
   // total is null until every listed client knows its selection.
   finished: number;
   selected: number | null;
+  indexing?: HistoricalIngestionIndexing;
 };
+
+function combineIndexing(phases: (HistoricalIngestionIndexing | undefined)[]) {
+  if (!phases.length || !phases.every((phase) => phase !== undefined))
+    return undefined;
+  return phases.reduce(
+    (total, phase) => ({
+      indexed: total.indexed + phase.indexed,
+      pendingSummaries: total.pendingSummaries + phase.pendingSummaries
+    }),
+    { indexed: 0, pendingSummaries: 0 }
+  );
+}
+
+export function historySummariesPending(ingestion: HomeIngestion): boolean {
+  const { indexing, selected, clients } = ingestion;
+  return (
+    !!indexing &&
+    indexing.pendingSummaries > 0 &&
+    indexing.indexed +
+      clients.reduce(
+        (total, client) => total + client.skipped + (client.partial ?? 0),
+        0
+      ) ===
+      selected
+  );
+}
 
 export function homeIngestion(
   status: KoedServerStatus,
@@ -243,6 +279,10 @@ export function homeIngestion(
     const activities = samples.flatMap(({ activity }) =>
       activity ? [activity] : []
     );
+    const { progress: counts, partial, skipped } = historyCounts(samples);
+    const indexing = counts
+      ? { indexed: counts.searchable, pendingSummaries: counts.pending }
+      : undefined;
     const activity =
       activities.length === samples.length
         ? activities.reduce(
@@ -266,10 +306,12 @@ export function homeIngestion(
               0
             ),
         completed: samples.reduce(
-          (total, sample) => total + sample.completed,
+          (total, sample) =>
+            total + (sample.outcomes?.fullyProcessed ?? sample.completed),
           0
         ),
-        skipped: samples.reduce((total, sample) => total + sample.skipped, 0),
+        ...(partial > 0 && { partial }),
+        skipped,
         lastErrorCode: progress.lastErrorCode,
         lastProgressAt:
           samples
@@ -277,6 +319,7 @@ export function homeIngestion(
             .sort()
             .at(-1) || undefined,
         activity,
+        ...(indexing && { indexing }),
         stuck: samples.some(
           (sample) =>
             sample.lifecycle === "failed" &&
@@ -292,17 +335,14 @@ export function homeIngestion(
       lifecycle === "waiting" ||
       lifecycle === "failed"
   );
-  // The same admission decision the importer receives before each batch.
-  const admission = status.embeddingState?.historicalAdmission;
+  const indexing = combineIndexing(listed.map((client) => client.indexing));
   return {
+    ...(indexing && { indexing }),
     active,
-    livePriority:
-      active &&
-      admission?.admitted === false &&
-      admission.reason === "live_projection_pressure",
     clients: listed,
     finished: listed.reduce(
-      (sum, client) => sum + client.completed + client.skipped,
+      (sum, client) =>
+        sum + client.completed + (client.partial ?? 0) + client.skipped,
       0
     ),
     selected: listed.every(({ selected }) => selected !== null)
@@ -319,13 +359,16 @@ export type HomeClient = {
   version: string | null;
   repairable?: boolean;
   modelProblem?: boolean;
+  detail?: string;
+  detailAction?: string;
+  conflictingMcpName?: string | null;
 };
 
 const clientLabels: Record<HomeClient["state"], string> = {
-  connected: "Connected",
-  detected: "Detected · not connected",
-  unsure: "Status unsure",
-  attention: "Needs attention"
+  connected: clientConnectionLabels.connected,
+  detected: clientConnectionLabels.not_connected,
+  unsure: clientConnectionLabels.unavailable,
+  attention: clientConnectionLabels.needs_attention
 };
 
 export const MODEL_UNAVAILABLE = "Memory Model unavailable";
@@ -359,21 +402,23 @@ export function homeClients(
   if (!status || status.diagnostic) return [];
   return clients.flatMap(({ id, label: name }) => {
     const health = aiClientHealth(id, status);
+    const reason = health.reason && clientConnectionReasons[health.reason];
     const modelProblem = modelProblems.some(({ provider }) => provider === id);
     if (
       !health.installed &&
       !health.configured &&
-      !health.needsAttention &&
+      health.state !== "needs_attention" &&
       !modelProblem
     )
       return [];
-    const state: HomeClient["state"] = health.needsAttention
-      ? "attention"
-      : health.connected
-        ? "connected"
-        : health.unknown || !health.installed
-          ? "unsure"
-          : "detected";
+    const state: HomeClient["state"] =
+      health.state === "needs_attention"
+        ? "attention"
+        : health.state === "connected"
+          ? "connected"
+          : health.state === "not_connected"
+            ? "detected"
+            : "unsure";
     return [
       {
         id,
@@ -381,12 +426,14 @@ export function homeClients(
         state,
         modelProblem,
         repairable: health.repairable,
-        label: state === "attention" ? health.description : clientLabels[state],
-        // "2.1.312 (Claude Code)" repeats the name beside it.
-        version:
-          state === "detected"
-            ? (health.version?.replace(/\s*\(.*\)$/, "") ?? null)
-            : null
+        label:
+          state === "attention"
+            ? (reason ?? clientLabels[state])
+            : clientLabels[state],
+        detail: health.diagnostic ?? undefined,
+        detailAction: health.diagnosticAction ?? undefined,
+        conflictingMcpName: health.conflictingMcpName,
+        version: state === "detected" ? health.version : null
       }
     ];
   });
@@ -403,6 +450,9 @@ export const settlingHomeClients = (
     label: clientLabels.unsure,
     repairable: false,
     modelProblem: false,
+    detail: undefined,
+    detailAction: undefined,
+    conflictingMcpName: undefined,
     version: null
   }));
 

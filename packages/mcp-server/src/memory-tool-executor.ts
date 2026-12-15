@@ -53,8 +53,10 @@ import {
   toolAnswerResponse
 } from "./memory-question-answer-persistence.js";
 import {
+  isNonRepositorySelection,
   memoryAccessCheckInputSchema,
   memoryAnswerInputSchema,
+  parsePinnedMemoryAnswerInput,
   memoryExpandInputSchema,
   memoryIntakeProposeInputSchema,
   memorySearchInputSchema,
@@ -94,6 +96,7 @@ const questionFromResponse = (response: Record<string, unknown>) => {
 };
 
 export interface MemoryToolExecutorServices {
+  teamRecallAvailable?: boolean;
   lcmSummaryService?: LcmSummaryServiceHandle | null;
   curatedMemoryReviewService?: LocalCuratedMemoryReviewServiceHandle | null;
   answerWithMemoryWorker?: typeof answerWithMemoryWorker;
@@ -356,6 +359,8 @@ export class MemoryToolExecutor {
       case "memory_access_check": {
         const input = memoryAccessCheckInputSchema.parse(rawInput);
         return (await memoryAccessCheck(this.client, input.include_notes, {
+          includeLcmPendingCount: input.include_lcm_pending_count,
+          teamRecallAvailable: this.services.teamRecallAvailable,
           lcmSummaryService: this.services.lcmSummaryService ?? undefined,
           curatedMemoryReviewService:
             this.services.curatedMemoryReviewService ?? undefined
@@ -444,17 +449,10 @@ export class MemoryToolExecutor {
     finalQuestion: Record<string, unknown>;
     result: Record<string, unknown>;
   }> {
-    const nonRepositorySelection =
-      context?.personalSelection?.version === 1 &&
-      (context.personalSelection.target.kind === "projects" ||
-        context.personalSelection.target.kind === "project" ||
-        context.personalSelection.target.kind === "folder");
-    input = memoryAnswerInputSchema.parse(
-      nonRepositorySelection
-        ? { ...input, repository_context: undefined }
-        : input
+    const nonRepositorySelection = isNonRepositorySelection(
+      context?.personalSelection
     );
-    if (nonRepositorySelection) input = { ...input, repository_context: null };
+    input = parsePinnedMemoryAnswerInput(input, context?.personalSelection);
     const authority = context?.getExecutionAuthority() ?? {
       scope: "personal" as const
     };
@@ -519,11 +517,7 @@ export class MemoryToolExecutor {
     const taskAuthority = execution.taskContext?.getExecutionAuthority();
     const acceptedSelection =
       execution.taskContext?.personalSelection ?? execution.personalSelection;
-    const nonRepositorySelection =
-      acceptedSelection?.version === 1 &&
-      (acceptedSelection.target.kind === "projects" ||
-        acceptedSelection.target.kind === "project" ||
-        acceptedSelection.target.kind === "folder");
+    const nonRepositorySelection = isNonRepositorySelection(acceptedSelection);
     const desktopSelection =
       execution.origin === "desktop_ask" && acceptedSelection?.version === 1;
     // Verify the checkout's identity before its path can select a Team route.

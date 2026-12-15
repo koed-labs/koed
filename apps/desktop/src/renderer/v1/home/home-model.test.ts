@@ -147,7 +147,8 @@ describe("selectHomeView", () => {
         {
           id: "capture-hook",
           title: "Capture Hook",
-          message: "Hook is quiet.",
+          message: "Capture Hook issue",
+          detail: "Hook is quiet.",
           action: null
         }
       ]
@@ -201,6 +202,100 @@ describe("ingestion", () => {
     });
   });
 
+  it.each([0, null])(
+    "keeps a selection of %s distinct when combining indexed history",
+    (selected) => {
+      const status = homeStatus({
+        claudeCode: { state: "healthy", configured: true, detected: true },
+        historicalIngestion: {
+          codex: {
+            ...progress("running", 1),
+            activity: {
+              recordsRead: 5,
+              embedded: 2,
+              eligible: 2,
+              indexing: { indexed: 1, pendingSummaries: 1 }
+            }
+          },
+          claude: progress(selected === 0 ? "completed" : "waiting", selected)
+        }
+      } as Partial<KoedServerStatus>);
+      const view = selectHomeView(status, []);
+      if (selected === null) {
+        expect(view).toMatchObject({
+          kind: "ingesting",
+          ingestion: { selected: null }
+        });
+        expect(view).not.toHaveProperty("ingestion.indexing");
+      } else {
+        expect(view).toMatchObject({
+          kind: "empty",
+          ingestion: {
+            selected: 1,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        });
+      }
+    }
+  );
+
+  it("accounts for partial families when only summaries are outstanding", () => {
+    const status = homeStatus({
+      historicalIngestion: {
+        codex: {
+          ...progress("waiting", 3, 1, 1),
+          outcomes: {
+            fullyProcessed: 0,
+            partiallyImported: 2,
+            skipped: 0,
+            skipReasons: {}
+          },
+          activity: {
+            recordsRead: 5,
+            embedded: 2,
+            eligible: 2,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        }
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "empty",
+      ingestion: { finished: 2, clients: [{ partial: 2, skipped: 0 }] }
+    });
+  });
+
+  it("retains indexing when one of Antigravity's two stores has no history", () => {
+    const status = homeStatus({
+      antigravityApp: {
+        state: "healthy",
+        detected: true,
+        configured: true,
+        details: { captureConnected: true }
+      },
+      historicalIngestion: {
+        antigravity: progress("completed", 0),
+        "antigravity-app": {
+          ...progress("running", 1),
+          activity: {
+            recordsRead: 5,
+            embedded: 2,
+            eligible: 2,
+            indexing: { indexed: 1, pendingSummaries: 1 }
+          }
+        }
+      }
+    } as Partial<KoedServerStatus>);
+    expect(selectHomeView(status, [])).toMatchObject({
+      kind: "empty",
+      ingestion: {
+        clients: [
+          { id: "antigravity", indexing: { indexed: 1, pendingSummaries: 1 } }
+        ]
+      }
+    });
+  });
+
   it("keeps preparing the first Projects only while a run is running or retrying", () => {
     const running = homeStatus({
       claudeCode: { state: "healthy", configured: true, detected: true },
@@ -228,58 +323,6 @@ describe("ingestion", () => {
       historicalIngestion: { codex: progress("waiting", 10, 3) }
     } as Partial<KoedServerStatus>);
     expect(selectHomeView(waiting, []).kind).toBe("ingesting");
-  });
-
-  it("reports live priority only while history waits for live capture", () => {
-    const withAdmission = (
-      lifecycle: string,
-      admission: Record<string, unknown> | null
-    ) =>
-      homeStatus({
-        historicalIngestion: { codex: progress(lifecycle, 10, 3) },
-        embeddingState: {
-          historicalAdmission: admission
-        } as unknown as KoedServerStatus["embeddingState"]
-      } as Partial<KoedServerStatus>);
-    const livePriority = (status: KoedServerStatus) =>
-      selectHomeView(status, []).kind === "ingesting"
-        ? (
-            selectHomeView(status, []) as {
-              ingestion: { livePriority: boolean };
-            }
-          ).ingestion.livePriority
-        : null;
-
-    expect(
-      livePriority(
-        withAdmission("waiting", {
-          admitted: false,
-          reason: "live_projection_pressure"
-        })
-      )
-    ).toBe(true);
-    expect(
-      livePriority(
-        withAdmission("waiting", {
-          admitted: false,
-          reason: "embedding_service_degraded"
-        })
-      )
-    ).toBe(false);
-    expect(livePriority(withAdmission("running", { admitted: true }))).toBe(
-      false
-    );
-    expect(livePriority(withAdmission("running", null))).toBe(false);
-    // No active history run: nothing to prioritise against.
-    expect(
-      selectHomeView(
-        withAdmission("completed", {
-          admitted: false,
-          reason: "live_projection_pressure"
-        }),
-        []
-      ).kind
-    ).toBe("empty");
   });
 
   it("shows Projects with their progress once any exist during ingestion", () => {
@@ -402,11 +445,11 @@ describe("homeClients", () => {
     });
     expect(aiClientHealth("codex", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(aiClientHealth("claude", notRunning(true))).toMatchObject({
       repairable: false,
-      needsAttention: false
+      state: "unavailable"
     });
     expect(homeClients(notRunning(true))).toEqual([]);
   });
@@ -417,7 +460,10 @@ describe("homeClients", () => {
         id: "codex",
         name: "Codex",
         state: "attention",
-        label: "Codex Koed integration points at a different Local AI Runtime.",
+        label: "Integration issue",
+        detail:
+          "Codex Koed integration points at a different Local AI Runtime.",
+        conflictingMcpName: "old-entry",
         version: null,
         repairable: true,
         modelProblem: true
@@ -434,6 +480,8 @@ describe("homeClients", () => {
       ["codex", "unsure"],
       ["claude", "unsure"]
     ]);
+    expect(settling[0]?.detail).toBeUndefined();
+    expect(settling[0]?.conflictingMcpName).toBeUndefined();
     expect(settling.map(keycapPill)).toEqual([
       { action: false, text: null, reasons: [] },
       { action: false, text: null, reasons: [] }
@@ -465,7 +513,7 @@ describe("homeClients", () => {
         id: "claude",
         state: "detected",
         version: "1.2.3",
-        label: "Detected · not connected"
+        label: "Not connected"
       })
     ]);
   });
@@ -517,7 +565,8 @@ describe("homeClients", () => {
       expect.objectContaining({
         id: "claude",
         state: "attention",
-        label: "The transcript watcher stopped."
+        label: "Capture unavailable",
+        detail: "The transcript watcher stopped."
       })
     ]);
     // The keycap carries the Repair action, so the warnings chip doesn't

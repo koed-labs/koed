@@ -77,6 +77,7 @@ describe("resolveApiServerConfig", () => {
         policies: {
           auth: { windowMs: 60_000, max: 20 },
           memoryRead: { windowMs: 60_000, max: 1000 },
+          liveRecall: { windowMs: 60_000, max: 300 },
           memoryWrite: { windowMs: 60_000, max: 1000 },
           memoryRecall: { windowMs: 60_000, max: 1000 },
           managedConversationRead: { windowMs: 60_000, max: 1000 },

@@ -65,6 +65,11 @@ import {
 } from "./claude-setup.js";
 import { aiClientReadinessUnknown } from "./types.js";
 import {
+  summarizeHistoricalIndexing,
+  type HistoricalIngestionActivity,
+  type HistoricalSourceReadiness
+} from "@koed-labs/shared/historical-ingestion-progress";
+import {
   codeDefaultAssignmentFor,
   documentDefault,
   environmentDefaultFor,
@@ -298,7 +303,11 @@ export const inspectPi = (
         error instanceof Error
           ? error.message
           : "Pi is not installed or could not be started.",
-        `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`
+        detectedFromConfig
+          ? "Check that Pi can be found from this environment."
+          : `Install Pi ${MINIMUM_PI_VERSION} or newer, then set up Pi integration.`,
+        // An environment that cannot resolve Pi has not inspected its profile.
+        { inspectionState: "unknown" }
       ),
       configured: false,
       detected: detectedFromConfig
@@ -332,7 +341,7 @@ export const inspectPi = (
       ...needsAttention(
         `Pi ${versionText || "version"} is unsupported.`,
         `Install Pi ${MINIMUM_PI_VERSION} or newer, then repair Pi integration.`,
-        { executable, version: versionText }
+        { executable, version: versionText, repairBlocker: "update_required" }
       ),
       configured: false,
       detected: true
@@ -597,7 +606,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         `Claude Code ${versionText || "version"} is unsupported.`,
         `Install Claude Code ${MINIMUM_CLAUDE_CODE_VERSION} or newer, then repair its integration.`,
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "update_required"
+        }
       ),
       configured: false,
       detected: true
@@ -611,7 +625,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         "Koed's Claude Code integration artifacts are missing.",
         "Repair Koed, then repair the Claude Code integration.",
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "koed_repair_required"
+        }
       ),
       configured: false,
       detected: true
@@ -638,7 +657,12 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         "Claude Code settings are malformed or unreadable.",
         "Fix the settings file, then repair the Claude Code integration.",
-        { executable, version: versionText, settingsPath }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          repairBlocker: "settings_unreadable"
+        }
       ),
       configured: false,
       detected: true
@@ -658,7 +682,13 @@ export const inspectClaudeCode = async (
       ...needsAttention(
         `Claude Code has an unrelated user-scoped MCP server named ${mcpName}.`,
         `Repair the Claude Code integration to replace the user-scoped MCP entry named ${mcpName} with this Koed instance.`,
-        { executable, version: versionText, settingsPath, mcpName }
+        {
+          executable,
+          version: versionText,
+          settingsPath,
+          mcpName,
+          mcpEntryConflict: true
+        }
       ),
       configured: false,
       detected: true
@@ -1306,7 +1336,8 @@ export const inspectCodex = async (
           "Codex is not installed or could not be started.",
           "Install Codex, then select it in Desktop AI Client setup."
         ),
-        configured: false
+        configured: false,
+        detected: false
       };
     }
   }
@@ -1335,7 +1366,8 @@ export const inspectCodex = async (
           "Codex is not installed or could not be started.",
           "Install Codex, then select it in Desktop AI Client setup."
         ),
-        configured: false
+        configured: false,
+        detected: false
       };
     }
   }
@@ -1575,15 +1607,19 @@ const inspectMcp = async (
   void _memoryApiToken;
   void _codexMemoryApiToken;
   void _memoryApiUrl;
-  const result = deps.spawnSync(process.execPath, [cliPath, "doctor"], {
-    cwd: paths.repoRoot,
-    env: {
-      ...doctorEnvironment,
-      KOED_HOME: paths.koedHome
-    },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  const result = deps.spawnSync(
+    process.execPath,
+    [cliPath, "doctor", "--readiness"],
+    {
+      cwd: paths.repoRoot,
+      env: {
+        ...doctorEnvironment,
+        KOED_HOME: paths.koedHome
+      },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    }
+  );
   if (result.status === 0) {
     return healthy("MCP Server doctor passed.", {
       artifactSource: appRuntime.artifactSource,
@@ -2069,10 +2105,7 @@ export async function fetchHistoricalActivity(input: {
   token: string;
   fetcher: typeof globalThis.fetch;
   readFile: (path: string) => string;
-}): Promise<Record<
-  string,
-  { recordsRead: number; embedded: number; eligible: number }
-> | null> {
+}): Promise<Record<string, HistoricalIngestionActivity> | null> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -2095,7 +2128,7 @@ async function lookupHistoricalActivity(
   signal: AbortSignal
 ): ReturnType<typeof fetchHistoricalActivity> {
   try {
-    const selected = new Map<string, Set<string>>();
+    const selected = new Map<string, Map<string, Record<string, unknown>>>();
     for (const client of historicalIngestionClients) {
       try {
         const state = JSON.parse(
@@ -2115,10 +2148,13 @@ async function lookupHistoricalActivity(
         if (state.selectionFrozen === true && Array.isArray(state.selections))
           selected.set(
             client,
-            new Set(
-              (state.selections as { candidateId?: unknown }[])
-                .map((selection) => selection.candidateId)
-                .filter((id): id is string => typeof id === "string")
+            new Map(
+              (state.selections as Record<string, unknown>[]).flatMap(
+                (selection) =>
+                  typeof selection?.candidateId === "string"
+                    ? [[selection.candidateId, selection] as const]
+                    : []
+              )
             )
           );
       } catch {
@@ -2138,17 +2174,17 @@ async function lookupHistoricalActivity(
       body.runs.some((run) => typeof run.id !== "string")
     )
       return null;
-    const totals: Record<
-      string,
-      { recordsRead: number; embedded: number; eligible: number }
-    > = {};
-    for (const client of selected.keys())
+    const totals: Record<string, HistoricalIngestionActivity> = {};
+    const phases = new Map<string, Map<string, HistoricalSourceReadiness>>();
+    for (const client of selected.keys()) {
       totals[client] = { recordsRead: 0, embedded: 0, eligible: 0 };
+      phases.set(client, new Map());
+    }
     const seen = new Set<string>();
     for (const run of body.runs) {
       const result = await input.fetcher(
         new URL(
-          `/v1/historical-imports/${encodeURIComponent(run.id as string)}`,
+          `/v1/historical-imports/${encodeURIComponent(run.id as string)}?progress=recorded`,
           input.apiUrl
         ),
         { headers, signal }
@@ -2162,6 +2198,7 @@ async function lookupHistoricalActivity(
         const {
           aiClient,
           sourceSessionId,
+          sourceComponentId,
           id,
           rawIngestedRecordCount,
           embeddedEventCount,
@@ -2186,7 +2223,35 @@ async function lookupHistoricalActivity(
         totals[aiClient]!.recordsRead += Number(rawIngestedRecordCount);
         totals[aiClient]!.embedded += Number(embeddedEventCount);
         totals[aiClient]!.eligible += Number(embeddingEligibleEventCount);
+        const selection = selected.get(aiClient)!.get(sourceSessionId)!;
+        if (
+          (typeof selection.artifactId !== "string" ||
+            selection.artifactId === source.artifactId) &&
+          typeof source.semanticReady === "boolean" &&
+          typeof source.lcmComplete === "boolean"
+        ) {
+          const clientPhases = phases.get(aiClient)!;
+          const previous = clientPhases.get(sourceSessionId);
+          const componentIds = previous?.componentIds ?? new Set<string>();
+          if (typeof sourceComponentId === "string")
+            componentIds.add(sourceComponentId);
+          clientPhases.set(sourceSessionId, {
+            semanticReady:
+              source.state !== "skipped" &&
+              source.semanticReady &&
+              (previous?.semanticReady ?? true),
+            lcmComplete: source.lcmComplete && (previous?.lcmComplete ?? true),
+            componentIds
+          });
+        }
       }
+    }
+    for (const [client, sources] of phases) {
+      const indexing = summarizeHistoricalIndexing(
+        [...selected.get(client)!.values()],
+        sources
+      );
+      if (indexing) totals[client]!.indexing = indexing;
     }
     return totals;
   } catch {
@@ -2698,9 +2763,14 @@ const flowAssignmentReadiness = (input: {
     );
   }
   if (snapshot.authenticationState !== "authenticated") {
-    return unavailable(
-      `AI Client instance "${instance.instanceId}" is not authenticated.`
-    );
+    return {
+      ...unavailable(
+        `AI Client instance "${instance.instanceId}" is not authenticated.`
+      ),
+      ...(snapshot.authenticationState === "unauthenticated"
+        ? { reason: "authentication_required" }
+        : {})
+    };
   }
   if (snapshot.healthState !== "healthy") {
     return unavailable(
@@ -3317,7 +3387,7 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const { result, detected, version, registered } =
+      const { result, detected, version, registered, repairable } =
         inspectAntigravityIntegration(
           paths.koedHome,
           "cli",
@@ -3334,7 +3404,7 @@ export const collectKoedServerStatus = async (
       return {
         state: result?.ok
           ? ("healthy" as const)
-          : detected && registered
+          : detected && (registered || repairable)
             ? ("needs_attention" as const)
             : ("not_configured" as const),
         configured: result?.ok === true,
@@ -3361,7 +3431,7 @@ export const collectKoedServerStatus = async (
   >(
     "Antigravity",
     () => {
-      const { result, detected, version, registered } =
+      const { result, detected, version, registered, repairable } =
         inspectAntigravityIntegration(
           paths.koedHome,
           "app",
@@ -3370,7 +3440,7 @@ export const collectKoedServerStatus = async (
       return {
         state: result?.ok
           ? "healthy"
-          : detected && registered
+          : detected && (registered || repairable)
             ? "needs_attention"
             : "not_configured",
         configured: result?.ok === true,
@@ -3671,11 +3741,18 @@ export const collectKoedServerStatus = async (
           readFile: (file) => String(deps.readFileSync(file, "utf8"))
         })
       : null;
-  if (activity)
-    for (const client of historicalIngestionClients) {
-      const progress = historicalIngestion[client];
-      if (progress && activity[client]) progress.activity = activity[client];
-    }
+  for (const client of historicalIngestionClients) {
+    const progress = historicalIngestion[client];
+    if (!progress) continue;
+    const totals = activity?.[client];
+    if (totals) progress.activity = totals;
+    if (
+      progress.phase === "processing" &&
+      progress.waitReason === "lcm_summary" &&
+      aiClientFlowReadiness.lcm_summary.reason === "authentication_required"
+    )
+      progress.waitReason = "lcm_summary_sign_in_required";
+  }
   const statusWithoutState = {
     ok: false,
     state: "starting" as KoedServerComponentState,

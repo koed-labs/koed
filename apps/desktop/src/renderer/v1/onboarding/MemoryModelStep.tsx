@@ -29,7 +29,7 @@ export function MemoryModelStep({
   onContinue: () => void;
 }) {
   const api = window.koedDesktop?.localAiClients;
-  const picker = useMemoryModel(api, connected);
+  const picker = useMemoryModel(api, { connectedProviders: connected });
   const [profileOpen, setProfileOpen] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -136,6 +136,19 @@ export function MemoryModelStep({
       {!profileOpen && picker.error && (
         <p className="lp-error" role="alert">
           {picker.error}
+          {picker.hasClients && picker.loadError && !setupUnavailable && (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="lp-text-button"
+                disabled={picker.saving || picker.refreshing}
+                onClick={picker.retry}
+              >
+                Try again
+              </button>
+            </>
+          )}
         </p>
       )}
       <div className="lp-client-actions">
@@ -145,7 +158,7 @@ export function MemoryModelStep({
           disabled={picker.saving || profileOpen}
           onClick={onBack}
         >
-          Back to AI Clients
+          Back to history
         </button>
         {!setupUnavailable && !empty && picker.canSetUpPrivateProfile && (
           <button
@@ -177,21 +190,21 @@ export function MemoryModelStep({
           <button
             type="button"
             className="lp-primary-button"
-            disabled={
-              profileOpen || (!picker.canSave && !picker.canSetUpPrivateProfile)
-            }
+            disabled={profileOpen || !picker.canSubmit}
             onClick={() => {
-              if (picker.canSetUpPrivateProfile) {
-                picker.keepSelection();
-                setProfileOpen(true);
-                return;
-              }
-              void picker.save().then((saved) => {
-                if (saved) onContinue();
-              });
+              void picker
+                .save(() => setProfileOpen(true))
+                .then((saved) => {
+                  if (saved) onContinue();
+                });
             }}
           >
-            {picker.saving ? "Saving…" : "Save and continue"} <Arrow />
+            {picker.saving
+              ? "Saving…"
+              : picker.refreshing
+                ? "Checking models…"
+                : "Save and continue"}{" "}
+            <Arrow />
           </button>
         )}
       </div>

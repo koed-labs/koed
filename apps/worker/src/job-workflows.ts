@@ -33,6 +33,7 @@ export interface WorkerJobWorkflowConfig {
   embeddingWorkflow: EmbeddingWorkflow;
   lcmEmbedQueue: KoedJobQueue<EmbeddingQueueJobData>;
   repository: () => MemorySourceRepository;
+  wakeHistoricalSummaries?(): Promise<void>;
 }
 
 const isEmbeddableSourceType = (value: string): value is EmbeddableSourceType =>
@@ -181,6 +182,11 @@ export const createWorkerJobWorkflow = (config: WorkerJobWorkflowConfig) => {
       ...compaction.leafNodeIds,
       ...(compaction.rollupNodeId ? [compaction.rollupNodeId] : [])
     ];
+    // scheduleCompaction has committed the new placeholders before waking the
+    // local claimant. Embedding dispatch can recover independently.
+    if (workClass === "historical_import_backfill" && nodeIds.length > 0) {
+      await config.wakeHistoricalSummaries?.();
+    }
     const embeddingJobs = await enqueueLcmNodeEmbeddings(
       config.lcmEmbedQueue,
       nodeIds,

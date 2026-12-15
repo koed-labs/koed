@@ -690,6 +690,55 @@ describe("Codex paginated transcript capture", () => {
     });
   });
 
+  it("resumes at a copied parent header with a physical history pointer", () => {
+    const parentId = "00000000-0000-4000-8000-000000000002";
+    const childHeader = meta({
+      parent_thread_id: parentId,
+      subagent_history_start_ordinal: 3
+    });
+    const inheritedHeader = {
+      ...meta({
+        id: parentId,
+        history_base: {
+          thread_id: parentId,
+          end_ordinal_exclusive: 12,
+          end_byte_offset: 4096
+        }
+      }),
+      ordinal: 1
+    };
+    const followingRecords = [inheritedHeader, completed(agent, 3)];
+    const first = parse([childHeader]);
+    const resumed = parseTranscriptJournalBytes({
+      bytes: bytes(followingRecords),
+      absoluteStartOffset: first.checkpoint.offset,
+      lineIndexOffset: first.checkpoint.lineCount,
+      prior: transcriptJournalParserState(first.checkpoint)
+    });
+    expect(resumed.checkpoint).toEqual(
+      parse([childHeader, ...followingRecords]).checkpoint
+    );
+    expect(
+      buildCodexTranscriptConversationItems({
+        records: resumed.records,
+        sourceSessionId: threadId,
+        sourceTransport: "historical_import",
+        threadKind: "subagent"
+      })
+    ).toMatchObject([
+      {
+        sourceRecordType: "session_meta",
+        projectionStatus: "raw_only",
+        metadata: { inheritedCodexContext: true }
+      },
+      {
+        externalThreadId: threadId,
+        canonicalStableItemId: "agent-1",
+        projectionStatus: "pending"
+      }
+    ]);
+  });
+
   it("preserves legacy transcript text and event decoding", () => {
     const legacy = {
       type: "event_msg",

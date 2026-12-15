@@ -7,6 +7,45 @@ export * from "./recall-execution.js";
 
 const instant = z.string().datetime({ offset: true });
 export const RECALL_QUERY_MAX_LENGTH = 100_000;
+export const RECALL_CALLER_NAME_MAX_LENGTH = 128;
+export const RECALL_CALLER_VERSION_MAX_LENGTH = 64;
+
+export const liveRecallSummarySchema = z
+  .object({
+    query: z.string().max(RECALL_QUERY_MAX_LENGTH).nullable(),
+    queryTruncated: z.boolean().optional(),
+    callerName: z.string().max(RECALL_CALLER_NAME_MAX_LENGTH).nullable(),
+    callerVersion: z.string().max(RECALL_CALLER_VERSION_MAX_LENGTH).optional(),
+    sessionId: z.string().uuid().optional(),
+    acceptedAt: instant,
+    status: z.enum(["queued", "running", "retrying", "cancelling"])
+  })
+  .strict();
+export type LiveRecallSummary = z.infer<typeof liveRecallSummarySchema>;
+
+// Active tasks first, newest first within each group.
+export const liveRecallSchema = z
+  .object({
+    ownerUserId: z.string().uuid(),
+    tasks: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid(),
+            // Only an explicitly global accepted selection has a null target.
+            projectIds: z.array(z.string().min(1)).nonempty().nullable(),
+            outcome: z.enum(["success", "failure"]).nullable(),
+            // Returned only for a lookup of one task.
+            questionId: z.string().uuid().optional(),
+            summary: liveRecallSummarySchema.optional()
+          })
+          .strict()
+      )
+      .max(100)
+  })
+  .strict();
+export type LiveRecall = z.infer<typeof liveRecallSchema>;
+
 const usageExpectation = z
   .object({
     jobId: z.string().uuid(),
@@ -26,8 +65,6 @@ export const recallMemoryStatusSchema = z.enum([
 // when it reads a label back, whatever its locale.
 export const RECALL_CALLER_LABEL_CHARACTERS =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._+/@()-";
-export const RECALL_CALLER_NAME_MAX_LENGTH = 128;
-export const RECALL_CALLER_VERSION_MAX_LENGTH = 64;
 const callerLabelClass = `[${RECALL_CALLER_LABEL_CHARACTERS.replace(/[\\\]^-]/g, "\\$&")}]`;
 const callerLabelPattern = new RegExp(`^${callerLabelClass}+$`);
 const notCallerLabel = new RegExp(`[^${callerLabelClass.slice(1, -1)}]+`, "g");

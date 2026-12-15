@@ -1,11 +1,23 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  AUTOMATIC_HISTORICAL_WINDOW_DAYS,
+  historicalConversationFamilies,
+  inheritedHistoryLookback,
+  HISTORICAL_INVENTORY_DISCOVERY,
   readHistoricalIngestionProgressRecord,
   type HistoricalIngestionProgressRecord
 } from "@koed-labs/shared";
 
-const STATE_VERSION = 1;
+import {
+  historicalWindowStateSchema,
+  readHistoricalWindowConfig,
+  scheduleHistoricalPages,
+  type HistoricalWindowConfig,
+  type HistoricalWindowState
+} from "./historical-ingestion-windows.js";
+
+const STATE_VERSION = 2;
 
 export interface HistoricalCandidateSelection {
   aiClient: string;
@@ -16,7 +28,12 @@ export interface HistoricalCandidateSelection {
   conversationActivityAt?: string;
   artifactId?: string;
   adapterState?: Record<string, unknown>;
+  rawExhausted?: boolean;
+  terminalReason?: string;
+  legacySkipped?: true;
+  terminalPartial?: boolean;
   terminalState?: "completed" | "skipped";
+  historicalPrefixChecked?: true;
 }
 
 export interface HistoricalProviderBatchResult {
@@ -26,13 +43,17 @@ export interface HistoricalProviderBatchResult {
   // Reported without stopping the pass, so one conflicted source cannot block
   // later sources.
   diagnosticCode?: string;
+  partial?: boolean;
+  waitReason?: string;
 }
 
 export interface HistoricalProviderAdapter<Candidate> {
   readonly aiClient: string;
+  legacyActivationAt?(koedHome: string): string | undefined;
   discoverCandidates?(
     candidateIds?: readonly string[],
-    onDiagnostic?: (code: string) => void
+    onDiagnostic?: (code: string) => void,
+    anchorAt?: string
   ): Promise<readonly Candidate[]>;
   candidateId(candidate: Candidate): string;
   selectCandidates(
@@ -44,6 +65,9 @@ export interface HistoricalProviderAdapter<Candidate> {
   ): HistoricalCandidateSelection[];
   rediscoverSkippedSelection?(
     selections: readonly HistoricalCandidateSelection[]
+  ): boolean;
+  retryLegacyHistoricalPrefix?(
+    selection: HistoricalCandidateSelection
   ): boolean;
   processNextBatch(input: {
     candidate?: Candidate;
@@ -149,23 +173,34 @@ export const createHistoricalBatchScheduler = (
 export interface HistoricalIngestionCoordinatorState {
   version: number;
   selectionScope?: string;
+  fullInventory?: true;
+  historicalPrefixesChecked?: true;
+  history?: HistoricalWindowState;
   selectionFrozen: boolean;
   runCompleted: boolean;
   runId?: string;
   selections: HistoricalCandidateSelection[];
+  unresolvedCandidateIds?: string[];
   // Read by Koed status for Desktop; never used to decide what to process.
   progress?: HistoricalIngestionProgressRecord;
 }
 
 export interface HistoricalIngestionCoordinatorHandle<Candidate> {
-  offerCandidates(candidates: readonly Candidate[]): void;
+  offerCandidates(
+    candidates: readonly Candidate[],
+    inventoryComplete?: boolean,
+    unresolvedCandidateIds?: readonly string[]
+  ): void;
   selectionFor(candidateId: string): HistoricalCandidateSelection | undefined;
   snapshot(): HistoricalIngestionCoordinatorState;
   stop(): Promise<void>;
 }
 
-const emptyState = (): HistoricalIngestionCoordinatorState => ({
+const emptyState = (
+  selectionScope?: string
+): HistoricalIngestionCoordinatorState => ({
   version: STATE_VERSION,
+  ...(selectionScope === undefined ? {} : { selectionScope }),
   selectionFrozen: false,
   runCompleted: false,
   selections: []
@@ -209,30 +244,70 @@ const loadState = (
       string,
       unknown
     >;
+    if (value.selectionScope !== selectionScope)
+      return emptyState(selectionScope);
     if (
-      value.version !== STATE_VERSION ||
-      value.selectionScope !== selectionScope ||
+      (value.version !== 1 && value.version !== STATE_VERSION) ||
       typeof value.selectionFrozen !== "boolean" ||
       (value.runCompleted !== undefined &&
         typeof value.runCompleted !== "boolean") ||
       !Array.isArray(value.selections) ||
       !value.selections.every(validSelection) ||
+      (value.unresolvedCandidateIds !== undefined &&
+        (!Array.isArray(value.unresolvedCandidateIds) ||
+          !value.unresolvedCandidateIds.every(
+            (id) => typeof id === "string"
+          ))) ||
       (value.runId !== undefined && typeof value.runId !== "string")
     ) {
-      return emptyState();
+      throw new Error("historical_ingestion_state_invalid");
     }
+    const history =
+      value.version === STATE_VERSION && value.selectionFrozen
+        ? historicalWindowStateSchema.parse(value.history)
+        : undefined;
+    if (
+      history &&
+      (history.pageIndex >= Math.max(1, history.pages.length) ||
+        history.pages.some(
+          (page, index) =>
+            page.end <= page.start ||
+            page.end > (value.selections as unknown[]).length ||
+            (index > 0 && history.pages[index - 1]!.end !== page.start)
+        ))
+    )
+      throw new Error("historical_ingestion_state_invalid");
     const progress = readHistoricalIngestionProgressRecord(value.progress);
     return {
-      version: STATE_VERSION,
+      version: value.version,
       ...(selectionScope === undefined ? {} : { selectionScope }),
+      ...(value.fullInventory === true ? { fullInventory: true as const } : {}),
+      ...(value.historicalPrefixesChecked === true
+        ? { historicalPrefixesChecked: true as const }
+        : {}),
+      ...(history ? { history } : {}),
       selectionFrozen: value.selectionFrozen,
       runCompleted: value.runCompleted === true,
       ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
-      selections: value.selections,
+      ...(Array.isArray(value.unresolvedCandidateIds) &&
+      value.unresolvedCandidateIds.length
+        ? { unresolvedCandidateIds: value.unresolvedCandidateIds }
+        : {}),
+      selections:
+        value.version === 1
+          ? value.selections.map((selection: HistoricalCandidateSelection) =>
+              selection.terminalState === "skipped" && !selection.terminalReason
+                ? { ...selection, legacySkipped: true as const }
+                : selection
+            )
+          : value.selections,
       ...(progress ? { progress } : {})
     };
-  } catch {
-    return emptyState();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR")
+      return emptyState(selectionScope);
+    throw new Error("historical_ingestion_state_unreadable", { cause: error });
   }
 };
 
@@ -274,10 +349,12 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   koedHome: string;
   retryMs: number;
   discoveryRetryMs?: number;
+  config?: HistoricalWindowConfig;
   batchScheduler?: HistoricalBatchScheduler;
   selectionScope?: string;
   now?: () => Date;
   onError?: (code: string) => void;
+  settleExcluded?(candidateIds: ReadonlySet<string>): Promise<void>;
 }): HistoricalIngestionCoordinatorHandle<Candidate> => {
   const statePath = path.join(
     input.koedHome,
@@ -287,6 +364,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   let state = loadState(statePath, input.selectionScope);
   if (
     state.selectionFrozen &&
+    !state.fullInventory &&
     !state.runCompleted &&
     !state.runId &&
     state.selections.every(
@@ -294,11 +372,40 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     ) &&
     input.adapter.rediscoverSkippedSelection?.(state.selections)
   ) {
-    state = emptyState();
+    state = emptyState(input.selectionScope);
   }
   if (input.adapter.restoreSelections) {
     state.selections = input.adapter.restoreSelections(state.selections);
   }
+  const config = input.config ?? readHistoricalWindowConfig(process.env);
+  const legacyAnchor =
+    input.selectionScope === undefined &&
+    state.selectionFrozen &&
+    !state.history
+      ? input.adapter.legacyActivationAt?.(input.koedHome)
+      : undefined;
+  const depth =
+    config.lookbackDays ??
+    inheritedHistoryLookback(
+      state.history?.lookbackDays,
+      state.selectionFrozen
+    );
+  // Consent-scoped Antigravity inventories used to stop after 50 recent
+  // conversations, even when the checkpoint recorded an unlimited range.
+  // Replan once, preserving completed work and the original scan boundary.
+  const cappedInventory =
+    input.selectionScope !== undefined && !state.fullInventory;
+  let needsPlan =
+    cappedInventory ||
+    (!!input.adapter.retryLegacyHistoricalPrefix &&
+      !state.historicalPrefixesChecked) ||
+    !state.selectionFrozen ||
+    Boolean(legacyAnchor) ||
+    Boolean(
+      state.history &&
+      (state.history.lookbackDays !== depth ||
+        state.history.windowDays !== config.windowDays)
+    );
   const candidates = new Map<string, Candidate>();
   let running: Promise<void> | null = null;
   let timer: NodeJS.Timeout | undefined;
@@ -309,14 +416,23 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   let discoverySettled = false;
   let waitingForBatch = false;
   let discoveryTimer: NodeJS.Timeout | undefined;
-  let completionPending = false;
   const batchAbort = new AbortController();
   const releaseDiscoveryWait =
-    !state.runCompleted &&
-    (!state.selectionFrozen ||
+    needsPlan ||
+    (!state.runCompleted &&
       state.selections.some((item) => !item.terminalState))
       ? input.batchScheduler?.waitForDiscovery?.()
       : undefined;
+  let completionPending: HistoricalIngestionCoordinatorState | undefined;
+  let rangePlan: (() => Promise<void>) | undefined;
+  let selectionById = new Map(state.selections.map((s) => [s.candidateId, s]));
+  let unresolved = new Set(state.unresolvedCandidateIds);
+  let pendingUnresolved: string[] | undefined;
+  const isUnresolvedLegacySkip = (selection: HistoricalCandidateSelection) =>
+    selection.terminalState === "skipped" &&
+    !selection.historicalPrefixChecked &&
+    (selection.legacySkipped === true ||
+      input.adapter.retryLegacyHistoricalPrefix?.(selection));
 
   const nowIso = () => (input.now?.() ?? new Date()).toISOString();
   const save = (): void => persistState(statePath, state);
@@ -325,7 +441,10 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   ): void => {
     const next = { ...state.progress, ...update, updatedAt: nowIso() };
     // Any progress ends a run of failures.
-    if (update.lastProgressAt) delete next.failingSince;
+    if (update.lastProgressAt && next.failingSince) {
+      next.recoveredAt = update.lastProgressAt;
+      delete next.failingSince;
+    }
     state.progress = next;
   };
   const reportError = (code: string): void => {
@@ -347,7 +466,8 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     input.onError?.(code);
   };
   const schedule = (delayMs = 0): void => {
-    if (stopped || state.runCompleted) return;
+    if (stopped || (state.runCompleted && !needsPlan && !pendingUnresolved))
+      return;
     requested = true;
     if (running) return;
     if (timer) {
@@ -361,82 +481,218 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     }, delayMs);
     timer.unref();
   };
-  const finish = () => {
-    const completed = { ...state, runCompleted: true };
-    persistState(statePath, completed);
-    state = completed;
-    completionPending = false;
-    if (discoveryTimer) clearTimeout(discoveryTimer);
-  };
-  const pass = async (): Promise<boolean> => {
-    if (completionPending) {
-      finish();
-      return false;
-    }
-    if (state.runCompleted || !state.selectionFrozen) return false;
-    let progressed = false;
-    let allTerminal = true;
-    for (let position = 0; position < state.selections.length;) {
-      if (stopped) return false;
-      const current = state.selections[position]!;
-      if (current.terminalState) {
-        position += 1;
-        continue;
-      }
-      const processNextBatch = () => {
-        waitingForBatch = false;
-        if (stopped) return Promise.resolve(undefined);
-        const candidate = candidates.get(current.candidateId);
-        return input.adapter.processNextBatch({
-          ...(candidate ? { candidate } : {}),
-          selection: current,
-          ...(state.runId ? { runId: state.runId } : {})
-        });
-      };
-      if (discoverySettled || candidates.has(current.candidateId)) {
-        releaseDiscoveryWait?.();
-      }
-      waitingForBatch = !!input.batchScheduler;
-      const result = input.batchScheduler
-        ? await input.batchScheduler.runExclusive(processNextBatch, {
-            activityAt:
-              current.conversationActivityAt ?? current.latestActivityAt,
-            signal: batchAbort.signal
-          })
-        : await processNextBatch();
-      if (!result) return false;
-      const batchState = result.state;
-      const terminal = batchState === "completed" || batchState === "skipped";
-      state.selections[position] = terminal
-        ? { ...result.selection, terminalState: batchState }
-        : result.selection;
-      if (result.runId) state.runId = result.runId;
-      record({
-        lastBatchState: result.state,
-        ...(result.state === "progress" || terminal
-          ? { lastProgressAt: nowIso() }
-          : {})
+  const processSelection = async (index: number) => {
+    const current = state.selections[index]!;
+    const processNextBatch = () => {
+      waitingForBatch = false;
+      if (stopped) return Promise.resolve(undefined);
+      const candidate = candidates.get(current.candidateId);
+      return input.adapter.processNextBatch({
+        ...(candidate ? { candidate } : {}),
+        selection: current,
+        ...(state.runId ? { runId: state.runId } : {})
       });
-      if (result.diagnosticCode) input.onError?.(result.diagnosticCode);
-      if (result.state === "progress") progressed = true;
-      save();
-      if (result.state === "progress" && input.batchScheduler) continue;
-      allTerminal &&= terminal;
-      // Selection order is the adapter's order, newest Conversation first.
-      // Exhaust (or explicitly skip) one raw range before admitting bytes from
-      // the next one. Semantic finalization may finish later and remains a
-      // downstream concern.
-      if (result.state === "progress" || result.state === "waiting") break;
-      position += 1;
+    };
+    if (discoverySettled || candidates.has(current.candidateId)) {
+      releaseDiscoveryWait?.();
     }
-    if (stopped) return false;
-    if (allTerminal) {
-      if (state.runId && input.adapter.completeRun)
-        await input.adapter.completeRun(state.runId);
-      completionPending = true;
-      finish();
+    waitingForBatch = !!input.batchScheduler;
+    const result = input.batchScheduler
+      ? await input.batchScheduler.runExclusive(processNextBatch, {
+          activityAt:
+            current.conversationActivityAt ?? current.latestActivityAt,
+          signal: batchAbort.signal
+        })
+      : await processNextBatch();
+    if (!result) return undefined;
+    const next = { ...result.selection };
+    if (result.state === "source_exhausted") next.rawExhausted = true;
+    if (result.state === "completed" || result.state === "skipped") {
+      next.terminalState = result.state;
+      if (input.adapter.retryLegacyHistoricalPrefix)
+        next.historicalPrefixChecked = true;
+      if (result.diagnosticCode) next.terminalReason = result.diagnosticCode;
+      if (result.partial) next.terminalPartial = true;
     }
-    return progressed;
+    state.selections[index] = next;
+    selectionById.set(next.candidateId, next);
+    if (result.runId) state.runId = result.runId;
+    const progressed =
+      result.state === "progress" ||
+      Boolean(next.terminalState) ||
+      (next.rawExhausted && !current.rawExhausted);
+    record({
+      lastBatchState: result.state,
+      waitReason:
+        result.state === "source_exhausted"
+          ? (result.waitReason ??
+            result.diagnosticCode ??
+            "downstream_completion")
+          : result.state === "waiting"
+            ? (result.waitReason ??
+              (candidates.has(current.candidateId)
+                ? "source_waiting"
+                : "source_discovery"))
+            : undefined,
+      ...(progressed ? { lastProgressAt: nowIso() } : {})
+    });
+    if (result.diagnosticCode) input.onError?.(result.diagnosticCode);
+    save();
+    return result.state;
+  };
+  let settlementCursor = 0;
+  let nextSettlement = 0;
+  // A source can be recallable while its LCM Summary is pending. Revisit
+  // those sources round-robin without delaying admission of older raw pages.
+  const settleOne = async () => {
+    for (let n = 0; n < state.selections.length; n++) {
+      const index = settlementCursor++ % state.selections.length;
+      const current = state.selections[index]!;
+      if (current.rawExhausted && !current.terminalState) {
+        const result = await processSelection(index);
+        return result === "completed" || result === "skipped";
+      }
+    }
+    return false;
+  };
+
+  // Add newly readable families after the frozen pages, between import passes.
+  // The existing selections own their cursors and may be mid-batch when the
+  // watcher reports a recovery.
+  const resolveDeferredCandidates = (unresolvedIds: string[]) => {
+    const history = state.history!;
+    const remaining = new Set(unresolvedIds);
+    const recovered = new Set(
+      [...unresolved].filter((id) => !remaining.has(id) && candidates.has(id))
+    );
+    const next = {
+      ...state,
+      unresolvedCandidateIds: unresolvedIds.length ? unresolvedIds : undefined
+    };
+    if (recovered.size) {
+      const ordered = input.adapter.selectCandidates(
+        [...candidates.values()],
+        new Date(history.anchorAt)
+      );
+      const families = historicalConversationFamilies(ordered).filter(
+        (family) => family.some(({ candidateId }) => recovered.has(candidateId))
+      );
+      const added = scheduleHistoricalPages(
+        families.flat(),
+        history.anchorAt,
+        history.lookbackDays,
+        history.windowDays,
+        state.selections
+      );
+      // A saved selection can itself have been unreadable after restarting.
+      // Revisit its page if raw import had progressed past it.
+      const resumeIndex = state.selections.findIndex(
+        (selection) =>
+          recovered.has(selection.candidateId) &&
+          !selection.terminalState &&
+          !selection.rawExhausted
+      );
+      const resumePage = history.pages.findIndex(
+        ({ start, end }) => start <= resumeIndex && resumeIndex < end
+      );
+      if (added.history.pages.length || resumePage >= 0) {
+        const nextPage =
+          history.rawFinished || state.runCompleted || !history.pages.length
+            ? history.pages.length
+            : history.pageIndex;
+        next.selections = added.selections;
+        next.history = {
+          ...history,
+          pages: [...history.pages, ...added.history.pages],
+          pageIndex: resumePage < 0 ? nextPage : Math.min(resumePage, nextPage),
+          rawFinished: undefined
+        };
+        if (state.runCompleted) delete next.runId;
+        next.runCompleted = false;
+      }
+    }
+    next.progress = { ...state.progress, updatedAt: nowIso() };
+    persistState(statePath, next);
+    state = next;
+    selectionById = new Map(state.selections.map((s) => [s.candidateId, s]));
+    unresolved = remaining;
+  };
+
+  const pass = async (): Promise<boolean> => {
+    if (rangePlan) {
+      await rangePlan();
+      rangePlan = undefined;
+      return !state.runCompleted && !needsPlan;
+    }
+    if (completionPending) {
+      persistState(statePath, completionPending);
+      state = completionPending;
+      completionPending = undefined;
+      return !state.runCompleted;
+    }
+    if (pendingUnresolved) {
+      resolveDeferredCandidates(pendingUnresolved);
+      pendingUnresolved = undefined;
+    }
+    if (needsPlan || state.runCompleted || state.selections.length === 0)
+      return false;
+    const history = state.history;
+    const page = history?.pages[history.pageIndex];
+    if (history?.rawFinished) {
+      const progressed = await settleOne();
+      if (stopped || state.selections.some((s) => !s.terminalState))
+        return progressed;
+    } else {
+      if (Date.now() >= nextSettlement) {
+        nextSettlement = Date.now() + Math.max(10_000, input.retryMs);
+        await settleOne();
+      }
+      for (
+        let index = page?.start ?? 0;
+        index < (page?.end ?? state.selections.length);
+        index++
+      ) {
+        if (stopped) return false;
+        const current = state.selections[index]!;
+        if (
+          current.terminalState ||
+          current.rawExhausted ||
+          (unresolved.has(current.candidateId) &&
+            !candidates.has(current.candidateId))
+        )
+          continue;
+        const result = await processSelection(index);
+        if (result === "progress") {
+          // A ready provider queues its next batch before the shared scheduler
+          // compares activity with other providers.
+          if (input.batchScheduler) {
+            index--;
+            continue;
+          }
+          return true;
+        }
+        if (!result || result === "waiting") return false;
+      }
+      if (stopped) return false;
+      if (history && history.pageIndex + 1 < history.pages.length) {
+        history.pageIndex++;
+        save();
+        return true;
+      }
+      if (state.selections.some((s) => !s.terminalState)) {
+        if (history) history.rawFinished = true;
+        else await settleOne();
+        save();
+        return false;
+      }
+    }
+    if (state.runId && input.adapter.completeRun)
+      await input.adapter.completeRun(state.runId);
+    completionPending = { ...state, runCompleted: true };
+    persistState(statePath, completionPending);
+    state = completionPending;
+    completionPending = undefined;
+    return false;
   };
   const run = async (): Promise<void> => {
     if (running || stopped) return running ?? Promise.resolve();
@@ -462,46 +718,213 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
     })().finally(() => {
       running = null;
       if (requested) schedule();
-      else if (!stopped && !state.runCompleted && state.selectionFrozen) {
+      else if (
+        !stopped &&
+        (pendingUnresolved || (!state.runCompleted && state.selectionFrozen))
+      ) {
         schedule(input.retryMs);
       }
     });
     return running;
   };
 
-  const offerCandidates = (offered: readonly Candidate[]): void => {
+  const offerCandidates = (
+    offered: readonly Candidate[],
+    inventoryComplete = true,
+    unresolvedCandidateIds?: readonly string[]
+  ): void => {
     if (stopped) return;
-    const previousCandidates = !state.selectionFrozen
-      ? new Map(candidates)
-      : undefined;
+    // A provider can rehydrate a frozen selection from a partial scan. Only
+    // a complete inventory can establish or extend its historical window.
+    if (needsPlan && (!inventoryComplete || rangePlan)) return;
+    const previousCandidates = needsPlan ? new Map(candidates) : undefined;
     for (const candidate of offered) {
       candidates.set(input.adapter.candidateId(candidate), candidate);
     }
-    if (!state.selectionFrozen) {
+    const unresolvedIds =
+      unresolvedCandidateIds && inventoryComplete
+        ? [...new Set(unresolvedCandidateIds)].filter((id) => {
+            const selection = selectionById.get(id);
+            return (
+              !selection?.terminalState ||
+              (needsPlan && isUnresolvedLegacySkip(selection))
+            );
+          })
+        : undefined;
+    if (needsPlan) {
       const previousState = state;
-      state = {
+      const anchorAt = state.history?.anchorAt ?? legacyAnchor ?? nowIso();
+      const ordered = input.adapter.selectCandidates(
+        [...candidates.values()],
+        new Date(anchorAt)
+      );
+      // Previously selected ranges own their frontiers. Never replace them
+      // with later file lengths when continuing or widening catch-up.
+      // A legacy Antigravity selection may include unfinished work outside
+      // the newly chosen range. Let the planner filter those entries too.
+      const resumeLegacy = !state.history && !cappedInventory;
+      const discovered = new Set(ordered.map((s) => s.candidateId));
+      const savedById = new Map(
+        state.selections.map((s) => [s.candidateId, s])
+      );
+      const unresolvedLegacySkips = new Set(
+        unresolvedIds?.filter((id) => {
+          const selection = savedById.get(id);
+          return (
+            selection &&
+            !discovered.has(id) &&
+            isUnresolvedLegacySkip(selection)
+          );
+        })
+      );
+      const legacySkipsInRange =
+        input.adapter.retryLegacyHistoricalPrefix &&
+        (unresolvedLegacySkips.size ||
+          state.selections.some(
+            (selection) => selection.legacySkipped === true
+          ))
+          ? new Set(
+              scheduleHistoricalPages(
+                [
+                  ...ordered.map((s) => savedById.get(s.candidateId) ?? s),
+                  ...[...unresolvedLegacySkips].map((id) => savedById.get(id)!)
+                ],
+                anchorAt,
+                depth,
+                config.windowDays
+              ).selections.map((s) => s.candidateId)
+            )
+          : undefined;
+      const previousSelections = state.selections.map((selection) => {
+        const { candidateId } = selection;
+        const retryUnreadable =
+          unresolvedLegacySkips.has(candidateId) &&
+          legacySkipsInRange?.has(candidateId);
+        const retryDiscovered =
+          discovered.has(candidateId) &&
+          (input.adapter.retryLegacyHistoricalPrefix?.(selection) ||
+            (selection.legacySkipped === true &&
+              legacySkipsInRange?.has(candidateId)));
+        if (
+          selection.historicalPrefixChecked ||
+          !(retryUnreadable || retryDiscovered)
+        )
+          return selection;
+        const {
+          artifactId: _artifactId,
+          terminalReason: _reason,
+          terminalState: _terminal,
+          terminalPartial: _partial,
+          rawExhausted: _rawExhausted,
+          legacySkipped: _legacySkipped,
+          ...pending
+        } = selection;
+        return { ...pending, historicalPrefixChecked: true as const };
+      });
+      const retained = previousSelections.filter(
+        (s) => s.terminalState || resumeLegacy
+      );
+      const previous = new Map(
+        previousSelections.map((s) => [s.candidateId, s])
+      );
+      const inventory = ordered.map((s) => previous.get(s.candidateId) ?? s);
+      for (const s of previousSelections)
+        if (!discovered.has(s.candidateId)) inventory.push(s);
+      const planned = scheduleHistoricalPages(
+        inventory,
+        anchorAt,
+        depth,
+        config.windowDays,
+        retained
+      );
+      const incompleteLegacy =
+        resumeLegacy && retained.some((s) => !s.terminalState);
+      if (incompleteLegacy) {
+        planned.history.pages.unshift({
+          start: 0,
+          end: retained.length,
+          from: new Date(
+            Date.parse(anchorAt) - AUTOMATIC_HISTORICAL_WINDOW_DAYS * 86400000
+          ).toISOString(),
+          through: anchorAt
+        });
+      }
+      const nextState: HistoricalIngestionCoordinatorState = {
+        ...planned,
         version: STATE_VERSION,
+        ...(input.adapter.retryLegacyHistoricalPrefix
+          ? { historicalPrefixesChecked: true }
+          : {}),
         ...(input.selectionScope === undefined
           ? {}
-          : { selectionScope: input.selectionScope }),
+          : { selectionScope: input.selectionScope, fullInventory: true }),
         selectionFrozen: true,
-        runCompleted: false,
-        selections: input.adapter.selectCandidates(
-          [...candidates.values()],
-          input.now?.() ?? new Date()
-        )
+        ...(unresolvedIds?.length
+          ? { unresolvedCandidateIds: unresolvedIds }
+          : {}),
+        runCompleted: planned.history.pages.length === 0,
+        ...(!previousState.runCompleted &&
+        previousState.runId &&
+        planned.history.pages.length
+          ? { runId: previousState.runId }
+          : {}),
+        ...(previousState.progress ? { progress: previousState.progress } : {})
       };
-      record({});
-      try {
-        save();
-      } catch (error) {
-        state = previousState;
-        candidates.clear();
-        for (const [id, candidate] of previousCandidates ?? []) {
-          candidates.set(id, candidate);
+      const commitPlan = () => {
+        state = nextState;
+        record({ lastBatchState: undefined, waitReason: undefined });
+        try {
+          save();
+          needsPlan = false;
+          selectionById = new Map(
+            state.selections.map((s) => [s.candidateId, s])
+          );
+          unresolved = new Set(state.unresolvedCandidateIds);
+        } catch (error) {
+          state = previousState;
+          candidates.clear();
+          for (const [id, candidate] of previousCandidates ?? []) {
+            candidates.set(id, candidate);
+          }
+          throw error;
         }
-        throw error;
+      };
+      const { settleExcluded } = input;
+      const previousRun = previousState.runCompleted
+        ? undefined
+        : previousState.runId;
+      if (settleExcluded && previousState.history?.lookbackDays !== depth) {
+        const plannedIds = new Set(
+          planned.selections.map((item) => item.candidateId)
+        );
+        const excludedIds = new Set(
+          previousState.selections.flatMap((item) =>
+            !item.terminalState && !plannedIds.has(item.candidateId)
+              ? [item.candidateId]
+              : []
+          )
+        );
+        if (excludedIds.size || (previousRun && nextState.runCompleted)) {
+          // Keep the old checkpoint until the API settles the excluded sources.
+          // If the runtime stops first, retry the same plan from that checkpoint.
+          rangePlan = async () => {
+            if (excludedIds.size) await settleExcluded(excludedIds);
+            if (previousRun && nextState.runCompleted)
+              await input.adapter.completeRun?.(previousRun);
+            if (!stopped) commitPlan();
+          };
+          releaseDiscoveryWait?.();
+          schedule();
+          return;
+        }
       }
+      commitPlan();
+    } else if (unresolvedIds && state.history) {
+      pendingUnresolved =
+        unresolvedIds.length !== unresolved.size ||
+        unresolvedIds.some((id) => !unresolved.has(id))
+          ? unresolvedIds
+          : undefined;
     }
     discoverySettled = true;
     if (
@@ -514,12 +937,14 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   };
 
   const needsCandidateDiscovery = (): boolean =>
-    !state.runCompleted &&
-    (!state.selectionFrozen ||
-      state.selections.some(
-        (selection) =>
-          !selection.terminalState && !candidates.has(selection.candidateId)
-      ));
+    !rangePlan &&
+    (needsPlan ||
+      (!state.runCompleted &&
+        (!state.selectionFrozen ||
+          state.selections.some(
+            (selection) =>
+              !selection.terminalState && !candidates.has(selection.candidateId)
+          ))));
   const scheduleDiscovery = (delayMs: number): void => {
     if (stopped || discoveryTimer || !needsCandidateDiscovery()) return;
     discoveryTimer = setTimeout(() => {
@@ -536,16 +961,23 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
       !needsCandidateDiscovery()
     )
       return;
-    const candidateIds = state.selectionFrozen
-      ? state.selections
-          .filter(
-            (selection) =>
-              !selection.terminalState && !candidates.has(selection.candidateId)
-          )
-          .map((selection) => selection.candidateId)
+    const candidateIds =
+      !needsPlan && state.selectionFrozen
+        ? state.selections
+            .filter(
+              (selection) =>
+                !selection.terminalState &&
+                !candidates.has(selection.candidateId)
+            )
+            .map((selection) => selection.candidateId)
+        : undefined;
+    const anchorAt = needsPlan
+      ? (state.history?.anchorAt ?? legacyAnchor)
       : undefined;
-    discovery = input.adapter
-      .discoverCandidates(candidateIds, input.onError)
+    const discoveredCandidates = anchorAt
+      ? input.adapter.discoverCandidates(candidateIds, input.onError, anchorAt)
+      : input.adapter.discoverCandidates(candidateIds, input.onError);
+    discovery = discoveredCandidates
       .then(offerCandidates)
       .catch((error) => {
         if (stopped) return;
@@ -553,17 +985,36 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
           discoverySettled = true;
           if (waitingForBatch) releaseDiscoveryWait?.();
         }
-        input.onError?.(
-          error instanceof Error && /^[a-z0-9_.:-]+$/.test(error.message)
+        const code =
+          error instanceof Error && safeCode(error.message)
             ? error.message
-            : "historical_candidate_discovery_failed"
-        );
+            : "historical_candidate_discovery_failed";
+        if (needsPlan) reportError(code);
+        else input.onError?.(code);
       })
       .finally(() => {
         discovery = null;
         scheduleDiscovery(input.discoveryRetryMs ?? input.retryMs);
       });
   };
+  if (
+    needsPlan ||
+    state.progress?.waitReason === HISTORICAL_INVENTORY_DISCOVERY
+  ) {
+    record(
+      needsPlan
+        ? {
+            lastBatchState: "waiting",
+            waitReason: HISTORICAL_INVENTORY_DISCOVERY
+          }
+        : { lastBatchState: undefined, waitReason: undefined }
+    );
+    try {
+      save();
+    } catch (error) {
+      reportError(historicalPassErrorCode(error));
+    }
+  }
   discover();
   if (state.selectionFrozen && !state.runCompleted) {
     schedule();
@@ -572,9 +1023,7 @@ export const startHistoricalIngestionCoordinator = <Candidate>(input: {
   return {
     offerCandidates,
     selectionFor(candidateId) {
-      const selection = state.selections.find(
-        (candidate) => candidate.candidateId === candidateId
-      );
+      const selection = selectionById.get(candidateId);
       return selection ? structuredClone(selection) : undefined;
     },
     snapshot: () => structuredClone(state),

@@ -545,6 +545,10 @@ Use `identity rotate --json` only for explicit repair/replacement: it preserves 
 
 `stop` is idempotent. Missing/stale process IDs are reported in JSON but do not fail the command. After managed services stop, the CLI verifies the runtime PID against the supervisor lock and writes an identity-bound stop request containing the PID and supervisor start time. The matching supervisor consumes that request and exits itself; the stop path never sends signals to a supervisor based only on a recorded PID. Runtime state is removed only when its identity is unchanged, and a terminating supervisor removes the shared lock only while it still owns that lock. Standalone CLI `restart --json` runs the same stop lifecycle, starts a detached `koed start` supervisor, and returns machine-readable JSON without streaming startup logs. Packaged Desktop restarts its manager-owned inherited-IPC child instead. Stop order is Transcript Watcher, Worker, API, then native Embedding Service and native Postgres via `pg_ctl stop -D <dataDir> -m fast` in bundled-local mode. It does not stop Docker Compose. External dependency mode does not stop Operator-managed Postgres, Redis, or Embedding Service.
 
+On macOS, Desktop and its command-line launcher check the supervisor's start
+time with the system `ps`, using a fixed locale and the system time zone.
+Terminal `PATH`, locale, and `TZ` overrides do not change the owner identity.
+
 API, Worker, and the bundled-local native Embedding Service are
 essential managed children. After startup, an unexpected exit or process error
 from any one of them makes the supervisor stop the remaining managed children,
@@ -553,6 +557,9 @@ exit nonzero. The supervisor does not restart individual children in-process;
 the deployment supervisor restarts the complete service set. SIGINT, SIGTERM,
 and an identity-bound `koed stop` request use the same idempotent cleanup
 path and exit cleanly.
+
+The Local AI Runtime can exit with code `143` after a supervisor-requested
+shutdown. An exit with that code while services are running is still a failure.
 
 In a source checkout, the supervisor verifies and leases the prepared runtime.
 It then launches the built API and Worker Node entry points directly. Recorded
@@ -1562,7 +1569,7 @@ any required CPU core update. Setup runs in this order: admitted CPU runtime,
 pinned embedding model, optional CUDA installation and model-backed inference
 validation, services, AI-client integration discovery, and final verification.
 Desktop saves that verification result so the final onboarding check can confirm
-core setup after AI Client connection and Memory Model selection.
+core setup after AI Client connection, history confirmation and Memory Model selection.
 The extra acceleration step is included only after explicit opt-in. Validation
 checks offload and CPU/GPU vector agreement; device discovery alone cannot
 complete it. Automatic processing is saved only after successful installation.
@@ -1839,6 +1846,10 @@ networking, least-privilege credentials, encrypted storage, and restricted
 administrator access.
 
 Only `/health` and `/ready` are intended for unauthenticated infrastructure probes. They return coarse status and should not be used as operator diagnostics. `/v1/capabilities` is also unauthenticated, but it is a client discovery contract rather than a health check: clients can use it to detect the positive capabilities registered by the current backend, and should treat missing capabilities as unavailable. `status --json` and `doctor --json` use readiness gates for Postgres reachability/version, migrations, pgvector, work queue backend, Embedding Service model/dimensions, and registered upstream capability-cache state before reporting healthy; doctor output gives repair actions such as running migrations, enabling pgvector, fixing dependency URLs, refreshing upstream capabilities, or correcting model/runtime mismatch. If startup times out, the supervisor lists the required blocking checks by component and state. Use those names with `/ready` for coarse dependency readiness and `koed status --json` for detailed remediation; non-blocking AI Client diagnostics are omitted from the timeout reason. Registered upstream backends are local edge metadata only: capability caches and route-policy state live under `KOED_HOME/config/upstream-backends.json`, while reusable upstream/device credentials must stay out of ordinary config. Detailed status endpoints such as `/health/details`, `/self-host/diagnostics`, and the authenticated view of `/self-host/status` should remain behind normal API authentication. Koed Desktop packaging/signing remains tracked separately from this local runtime path.
+
+The local MCP readiness check verifies both Local AI Runtime capabilities and
+authenticated Personal Memory access. The full MCP access diagnostic also
+queries the Memory Graph for the pending LCM Summary count.
 
 ### Desktop collaboration startup recovery
 

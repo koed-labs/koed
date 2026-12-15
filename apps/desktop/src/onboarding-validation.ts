@@ -1,3 +1,4 @@
+import type { HistorySnapshot } from "@koed-labs/server";
 import { memoryModelFixture } from "./renderer/v1/onboarding/memory-model.fixture.js";
 import { homeStatus } from "./renderer/v1/home/home-status.fixture.js";
 import { createAccelerationValidation } from "./acceleration-validation.js";
@@ -169,10 +170,39 @@ export function installOnboardingValidation() {
     failCompletionWrites: 0,
     profile: () => profile
   };
+  let historySnapshot: HistorySnapshot = {
+    lookbackDays: null,
+    enabled: true,
+    readOnlyReason: null,
+    runtimeState: "running",
+    runtimeEpoch: "initial",
+    revision: "a".repeat(64)
+  };
+  const history: import("./ipc/history-channel.js").DesktopHistoryBridge = {
+    confirm: async () => {},
+    inspect: async () => ({ snapshot: historySnapshot, operation: null }),
+    apply: async ({ lookbackDays }) => {
+      historySnapshot = {
+        ...historySnapshot,
+        lookbackDays,
+        runtimeEpoch: "restarted",
+        revision: "b".repeat(64)
+      };
+      return {
+        snapshot: historySnapshot,
+        operation: {
+          id: "saved",
+          state: "complete",
+          message: "History settings applied."
+        }
+      };
+    }
+  };
   Object.assign(window, { onboardingValidation: fixture });
   Object.defineProperty(window, "koedDesktop", {
     configurable: true,
     value: {
+      history,
       acceleration: acceleration.api,
       ...(fullApp && {
         personalMemory: createProjectManagementValidationApi().api
@@ -279,6 +309,14 @@ export function installOnboardingValidation() {
                     outcome === "long-details" ? 40 : 1
                   )
                 : "Couldn’t connect. Try again."
+          };
+        }
+        if (id === "antigravity") {
+          status.antigravity = {
+            state: "healthy",
+            detected: true,
+            configured: true,
+            details: { captureConnected: true, historyAuthorized: true }
           };
         }
         Object.assign(status.aiClients![id]!, {

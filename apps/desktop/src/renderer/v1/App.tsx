@@ -35,10 +35,11 @@ import { useSummaryRefresh } from "./project-page/use-summary-refresh.js";
 import { savedMemoryModelProblems } from "./client-health.js";
 import { useMemoryModelRead } from "./use-memory-model.js";
 import { Home, HomeOnboarding } from "./home/Home.js";
-import type {
-  HomeSidebarTourProject,
-  HomeSidebarTourState,
-  HomeSidebarTourStep
+import {
+  tourSteps,
+  type HomeSidebarTourProject,
+  type HomeSidebarTourState,
+  type HomeSidebarTourStep
 } from "./home/HomeSidebarTour.js";
 import {
   useHomeOnboardingHandoff,
@@ -50,6 +51,7 @@ import { useHomeClients } from "./home/use-home-clients.js";
 import "./app-layout.css";
 import "./app.css";
 import { ConversationPresentationContext } from "../conversation-presentation.js";
+import { DesktopStarting } from "../desktop-starting.js";
 import { createCollaborationRendererClient } from "../../collaboration/renderer-client.js";
 import { DesktopStatusStore } from "../services/desktop-commands.js";
 import { createRendererPlatform } from "../services/platform.js";
@@ -60,7 +62,10 @@ import { useDesktopStatus } from "../state/use-status.js";
 import { StoreConversation } from "../views/personal/PersonalMemoryViews.js";
 import { NavigationShell } from "./NavigationShell.js";
 import { RecallActivityPage } from "./RecallActivityPage.js";
-import { RecallActivityDetail } from "./RecallActivityDetail.js";
+import {
+  RecallActivityDetail,
+  type RecallTaskLink
+} from "./RecallActivityDetail.js";
 import { ProjectPage } from "./project-page/ProjectPage.js";
 import { useProjectManagement } from "./project-management/use-project-management.js";
 import { withLocalProjectKinItems } from "./project-management/project-kin-preferences.js";
@@ -192,6 +197,7 @@ export function V1App({
   const navigation = useNavigationHistory(scopeKey);
   const { route, navigate: setRoute } = navigation;
   const [recallRefresh, setRecallRefresh] = useState(0);
+  const [recallTask, setRecallTask] = useState<RecallTaskLink | null>(null);
   const [question, setQuestion] = useState<{
     scopeKey: string;
     projectId: string;
@@ -220,18 +226,22 @@ export function V1App({
     : savedHomeTour === "pending" || savedHomeTour === "pending-replay";
   const [settingsTab, setSettingsTab] = useState<V1SettingsTab>("general");
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const [historyTarget, setHistoryTarget] =
+    useState<V1SettingsProps["historyTarget"]>(null);
   const summarySettingsOpener = useRef<HTMLButtonElement>(null);
   const [clientTarget, setClientTarget] =
     useState<V1SettingsProps["clientTarget"]>(null);
   const openSummarySettings = useCallback((opener?: HTMLButtonElement) => {
     summarySettingsOpener.current = opener ?? null;
     setClientTarget(null);
+    setHistoryTarget(null);
     setSettingsTab("summaries");
     setSettingsRevision((revision) => revision + 1);
     setSettingsOpen(true);
   }, []);
   const openAiModels = useCallback(
     (target: V1SettingsProps["clientTarget"]) => {
+      setHistoryTarget(null);
       setClientTarget(target);
       setSettingsTab("ai");
       setSettingsRevision((revision) => revision + 1);
@@ -326,6 +336,21 @@ export function V1App({
   const verifiedPhase =
     verifiedInventory?.store === store ? verifiedInventory.phase : null;
   const inventoryScope = verifiedPhase ? scopeKey : null;
+  useEffect(() => {
+    if (
+      recallTask &&
+      (route.kind !== "recall" || recallTask.scope !== inventoryScope)
+    )
+      setRecallTask(null);
+  }, [recallTask, route.kind, inventoryScope]);
+  const openRecallTask = useCallback(
+    (id: string, scope: string) => {
+      if (scopeKeyRef.current !== scope) return;
+      setRecallTask({ id, scope });
+      setRoute({ kind: "recall" });
+    },
+    [setRoute]
+  );
   const inventoryReady = Boolean(inventoryScope);
   const summaryRefresh = useSummaryRefresh(scopeKey);
   const summaryCards = useConversationSummaryCards(
@@ -482,8 +507,11 @@ export function V1App({
         item.lifecycle === "waiting" ||
         item.lifecycle === "failed"
     );
-    if (active) void loadInventory({ silent: true });
-  }, [loadInventory, onboardingFinished, status, statusRevision]);
+    // A newer read supersedes the current one. Polling faster than a full
+    // inventory can load would leave the sidebar on its preview indefinitely.
+    if (active && !store?.current().reading)
+      void loadInventory({ silent: true });
+  }, [loadInventory, onboardingFinished, status, statusRevision, store]);
   const claudeHistoryCompletedAt =
     status?.historicalIngestion?.claude?.lifecycle === "completed"
       ? status.historicalIngestion.claude.lastProgressAt
@@ -503,16 +531,24 @@ export function V1App({
     () => window.koedDesktop?.status?.subscribe(() => statusStore.invalidate()),
     [statusStore]
   );
+  // Keep the sidebar current on every route. Lifecycle events still invalidate
+  // immediately, and services becoming ready need the faster startup check.
   useEffect(() => {
-    if (status?.api.state === "healthy") return;
-    // Lifecycle events refresh immediately. Poll at the existing Desktop
-    // cadence as services can become ready without a new supervisor epoch.
+    if (apiHealthy && !onboardingFinished) return;
+    const refresh = () => {
+      if (!apiHealthy || (!document.hidden && !busyCommand))
+        void statusStore.refresh();
+    };
     const interval = window.setInterval(
-      () => void statusStore.refresh(),
-      5_000
+      refresh,
+      !apiHealthy ? 5000 : settingsOpen ? 10000 : 15000
     );
-    return () => window.clearInterval(interval);
-  }, [statusStore, status?.api.state]);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [statusStore, apiHealthy, onboardingFinished, settingsOpen, busyCommand]);
   useEffect(() => {
     if (!personalMemoryApi || !onboardingFinished || !canReadInventory) return;
     let active = true;
@@ -897,6 +933,26 @@ export function V1App({
     () => homeProjectEntries(visibleProjects),
     [visibleProjects]
   );
+  // Keep the widget independent of Home and its visibility-throttled renderer.
+  // Send only the appearance fields it needs, including local accessories.
+  useEffect(() => {
+    const publish = window.koedDesktop?.kin?.setRecallCatalog;
+    if (!publish) return;
+    publish(
+      inventoryScope
+        ? {
+            scope: inventoryScope,
+            projects: visibleProjects
+              .filter((project) => project.namedProject)
+              .map((project) => ({
+                id: project.id,
+                kin: project.namedProject?.kin,
+                kinItems: project.kinItems
+              }))
+          }
+        : null
+    );
+  }, [inventoryScope, visibleProjects]);
   const hasCapturedConversation =
     verifiedPhase === "full" && hasCapturedSidebarConversation(sidebarProjects);
   const homeEntriesLoaded = Boolean(
@@ -1213,12 +1269,12 @@ export function V1App({
     homeTourPending && onboardingFinished && !settingsOpen;
   const tourStep =
     route.kind === "home"
-      ? homeTourStep > 9
-        ? 9
+      ? homeTourStep > tourSteps.recall
+        ? tourSteps.recall
         : homeTourStep
-      : route.kind === "recall" && homeTourStep >= 9
-        ? homeTourStep === 9
-          ? 10
+      : route.kind === "recall" && homeTourStep >= tourSteps.recall
+        ? homeTourStep === tourSteps.recall
+          ? tourSteps.recallRequests
           : homeTourStep
         : undefined;
   const homeTour: HomeSidebarTourState | undefined =
@@ -1330,7 +1386,7 @@ export function V1App({
   const showHomeTour =
     homeTour &&
     (homeTour.step === 1 ||
-      homeTour.step >= 9 ||
+      homeTour.step >= tourSteps.history ||
       (homeReady && (homeTour.step <= 4 || homeTour.step === 8))) &&
     !projectManagement.dialogOpen;
   const ingestion = "ingestion" in homeView ? homeView.ingestion : undefined;
@@ -1378,6 +1434,7 @@ export function V1App({
     openKinConversation,
     {
       route,
+      openRecall: openRecallTask,
       openSummarySettings,
       summarySettingsOpen: settingsOpen,
       // Rows count as loaded only once the latest read, including silent
@@ -1414,7 +1471,7 @@ export function V1App({
         </button>
       </main>
     ) : (
-      <p role="status">Loading Koed…</p>
+      <DesktopStarting />
     );
   if (showOnboarding)
     return (
@@ -1440,6 +1497,16 @@ export function V1App({
         }}
       >
         <NavigationShell
+          history={{
+            status,
+            onOpen: (id, opener) => {
+              setClientTarget(null);
+              setHistoryTarget({ id, opener });
+              setSettingsTab("history");
+              setSettingsRevision((revision) => revision + 1);
+              setSettingsOpen(true);
+            }
+          }}
           projects={showSidebarDrops(
             sidebarProjects,
             projectManagement.sidebarDrops
@@ -1462,7 +1529,7 @@ export function V1App({
                       }
                       projectManagement.openSettings(id, "conversations");
                     }
-                    if (step === 9 && route.kind === "recall")
+                    if (step === tourSteps.recall && route.kind === "recall")
                       setRoute({ kind: "home" });
                     setHomeTourStep(step);
                   }
@@ -1480,6 +1547,7 @@ export function V1App({
           }}
           onSettings={() => {
             setClientTarget(null);
+            setHistoryTarget(null);
             setSettingsTab("general");
             setSettingsOpen(true);
           }}
@@ -1644,6 +1712,10 @@ export function V1App({
             <RecallActivityPage
               key={scopeKey}
               api={personalMemoryApi ?? null}
+              liveTask={
+                recallTask?.scope === inventoryScope ? recallTask : undefined
+              }
+              onCloseLiveTask={() => setRecallTask(null)}
               agent={agent}
               projects={projects}
               adapters={{
@@ -1679,6 +1751,14 @@ export function V1App({
               >
                 <Home
                   view={homeView}
+                  recall={
+                    inventoryScope && personalMemoryApi?.liveRecall
+                      ? {
+                          scope: inventoryScope,
+                          read: personalMemoryApi.liveRecall
+                        }
+                      : undefined
+                  }
                   showStageHost={!window.koedDesktop?.kin}
                   statusError={statusError}
                   clients={homeClientList}
@@ -1687,6 +1767,11 @@ export function V1App({
                   agent={agent}
                   statusStore={statusStore}
                   onOpenProject={openProject}
+                  onOpenRecall={
+                    inventoryScope
+                      ? (id) => openRecallTask(id, inventoryScope)
+                      : undefined
+                  }
                   looseConversations={looseConversations}
                   conversations={homeConversations}
                   conversationScope={
@@ -1740,6 +1825,7 @@ export function V1App({
               themeStore={themeStore}
               onClose={() => setSettingsOpen(false)}
               initialTab={settingsTab}
+              historyTarget={historyTarget}
               clientTarget={clientTarget}
               returnFocus={
                 settingsTab === "summaries"

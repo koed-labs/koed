@@ -27,6 +27,7 @@ import {
   type HeartbeatMemoryAnswerTaskInput,
   type MemoryAnswerTask,
   isLoopbackHostname,
+  resolveTeamCollaborationEnabled,
   floatingKinActivitySchema,
   floatingKinEvidenceSchema,
   floatingKinPreviewSchema,
@@ -779,6 +780,17 @@ export class MemoryApiClient {
 
   async createHistoricalImportRun(): Promise<Record<string, unknown>> {
     return this.request("POST", "/v1/historical-imports", {});
+  }
+
+  async settleExcludedHistoricalSources(
+    aiClient: string,
+    candidateIds: string[]
+  ): Promise<Record<string, unknown>> {
+    return this.request(
+      "POST",
+      "/v1/historical-import-sources/settle-excluded",
+      { aiClient, candidateIds }
+    );
   }
 
   async lookupHistoricalImportSource(
@@ -1675,6 +1687,8 @@ export const memoryAccessCheck = async (
   client = new MemoryApiClient(),
   includeNotes = true,
   options: {
+    includeLcmPendingCount?: boolean;
+    teamRecallAvailable?: boolean;
     lcmSummaryService?: LcmSummaryServiceHandle | null;
     curatedMemoryReviewService?: {
       snapshot(): Record<string, unknown>;
@@ -1687,6 +1701,8 @@ export const memoryAccessCheck = async (
   const lcmSummaryService = resolveLcmSummaryServiceConfig();
   const curatedMemoryReviewWorker = resolveCuratedMemoryReviewConfig();
   const toolExposure = resolveToolExposureConfig();
+  const teamRecallAvailable =
+    options.teamRecallAvailable ?? resolveTeamCollaborationEnabled();
   const backendToolCapabilities = await client
     .capabilities()
     .then(backendToolCapabilitiesFrom)
@@ -1697,16 +1713,19 @@ export const memoryAccessCheck = async (
     lcmSummaryWorker.env,
     Math.max(lcmSummaryWorker.timeoutMs * lcmSummaryWorker.maxAttempts, 60_000)
   );
-  const pendingCount = await client
-    .graphOverview()
-    .then((overview) => {
-      const diagnostics = (
-        overview.overview as Record<string, unknown> | undefined
-      )?.pendingLcmDiagnostics as Record<string, unknown> | undefined;
-      const count = diagnostics?.pendingCount;
-      return typeof count === "number" ? count : null;
-    })
-    .catch(() => null);
+  const pendingCount =
+    options.includeLcmPendingCount === false
+      ? null
+      : await client
+          .graphOverview()
+          .then((overview) => {
+            const diagnostics = (
+              overview.overview as Record<string, unknown> | undefined
+            )?.pendingLcmDiagnostics as Record<string, unknown> | undefined;
+            const count = diagnostics?.pendingCount;
+            return typeof count === "number" ? count : null;
+          })
+          .catch(() => null);
   return {
     ...access,
     server: "@koed-labs/mcp-server",
@@ -1718,7 +1737,9 @@ export const memoryAccessCheck = async (
     codexCanCallTools: true,
     automaticDiscussionCapture: "not_via_mcp",
     capturePath: "journaled_codex_transcript",
-    exposedTools: exposedTools(toolExposure, backendToolCapabilities),
+    exposedTools: exposedTools(toolExposure, backendToolCapabilities).filter(
+      (name) => teamRecallAvailable || name !== "memory_workspaces"
+    ),
     diagnosticMemoryToolsExposed: toolExposure.exposeDiagnosticMemoryTools,
     lowLevelMemoryToolsExposed: toolExposure.exposeLowLevelMemoryTools,
     localMemoryAnswerWorker: {

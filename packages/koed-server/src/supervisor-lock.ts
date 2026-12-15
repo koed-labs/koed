@@ -82,10 +82,17 @@ export const resolveProcessIdentity = (pid: number): string | null => {
       const startedAt = result.status === 0 ? result.stdout.trim() : "";
       return startedAt ? `${hostname()}:win32:${startedAt}` : null;
     }
-    const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8",
-      timeout: 2_000
-    });
+    const result = spawnSync(
+      process.platform === "darwin" ? "/bin/ps" : "ps",
+      ["-o", "lstart=", "-p", String(pid)],
+      {
+        encoding: "utf8",
+        timeout: 2_000,
+        // Match Desktop's identity format across terminal locales and use the
+        // system time zone instead of inheriting a shell's TZ override.
+        ...(process.platform === "darwin" ? { env: { LC_ALL: "C" } } : {})
+      }
+    );
     const startedAt = result.status === 0 ? result.stdout.trim() : "";
     return startedAt ? `${hostname()}:${process.platform}:${startedAt}` : null;
   } catch {

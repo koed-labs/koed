@@ -105,6 +105,7 @@ const buildApp = ({
       id: artifactId,
       sessionId,
       sourceKind: source.sourceKind,
+      sourceComponentId: "main",
       sourceFingerprint: source.sourceFingerprint,
       sourceGenerationId: parentGenerationId,
       externalSessionId
@@ -205,6 +206,7 @@ describe("local Antigravity source Capture Policy", () => {
         id: artifactId,
         sessionId,
         sourceKind: adapter.sourceKind,
+        sourceComponentId: "main",
         sourceFingerprint: source.sourceFingerprint,
         externalSessionId,
         antigravityCaptureScope: {
@@ -227,7 +229,7 @@ describe("local Antigravity source Capture Policy", () => {
             currentSourceLength: bytes.length
           }
         });
-        expect(append.statusCode).toBe(409);
+        expect(append.statusCode, append.body).toBe(409);
         expect(
           resolveCapturePolicyForRequest.mock.calls.map(
             ([, , scope]) => scope.projectId
@@ -373,7 +375,7 @@ describe("local Antigravity source Capture Policy", () => {
             currentSourceLength: bytes.length
           }
         });
-        expect(append.statusCode).toBe(409);
+        expect(append.statusCode, append.body).toBe(409);
         expect(
           resolveCapturePolicyForRequest.mock.calls.map(
             ([, , scope]) => scope.projectId
@@ -440,7 +442,7 @@ describe("local Antigravity source Capture Policy", () => {
           currentSourceLength: bytes.length
         }
       });
-      expect(append.statusCode).toBe(409);
+      expect(append.statusCode, append.body).toBe(409);
       expect(resolveCapturePolicyForRequest).toHaveBeenNthCalledWith(
         2,
         repository,

@@ -207,7 +207,9 @@ export const readAntigravityHistoricalPrefix = async ({
   liveAfterMs: number;
   maxBytes: number;
   maxLines?: number;
-}): Promise<AntigravityTranscriptRange & { complete: boolean }> => {
+}): Promise<
+  AntigravityTranscriptRange & { complete: boolean; latestActivityAt?: string }
+> => {
   if (
     !Number.isSafeInteger(size) ||
     size > antigravityTranscriptMaximumBytes ||
@@ -238,6 +240,7 @@ export const readAntigravityHistoricalPrefix = async ({
   let end = 0;
   let line = position.line;
   let complete = false;
+  let latestActivity = -Infinity;
   while (end < buffer.length) {
     const newline = buffer.indexOf(10, end);
     if (newline < 0) {
@@ -260,6 +263,10 @@ export const readAntigravityHistoricalPrefix = async ({
       complete = true;
       break;
     }
+    latestActivity = Math.max(
+      latestActivity,
+      Date.parse(record.data.created_at)
+    );
     end = newline + 1;
     line++;
     if (end >= maxBytes || line - position.line === maxLines) break;
@@ -268,7 +275,10 @@ export const readAntigravityHistoricalPrefix = async ({
     start: position,
     end: { offset: position.offset + end, line },
     bytes: buffer.subarray(0, end),
-    complete: complete || end === available
+    complete: complete || end === available,
+    ...(Number.isFinite(latestActivity)
+      ? { latestActivityAt: new Date(latestActivity).toISOString() }
+      : {})
   };
 };
 

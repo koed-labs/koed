@@ -31,6 +31,7 @@ import {
 import { resolveKoedRuntimeOwner } from "./app-runtime.js";
 import type { RuntimeOwner } from "./component-contract.js";
 import { resolveKoedServerPaths } from "./paths.js";
+import { createHistoryManagement } from "./history-management.js";
 import { createPerformanceManagement } from "./performance-management.js";
 import { setupCore } from "./setup.js";
 import { loadRepoEnv } from "./env-file.js";
@@ -354,7 +355,7 @@ const cleanShutdownAfterReady = () => {
   return { signal: controller.signal, onReady: () => controller.abort() };
 };
 
-const controlledChild = (pid: number) => {
+const controlledChild = (pid: number, handledTermExitCode?: number) => {
   const signals: NodeJS.Signals[] = [];
   const value = new EventEmitter() as EventEmitter & {
     pid: number;
@@ -368,8 +369,10 @@ const controlledChild = (pid: number) => {
   value.kill = (signal = "SIGTERM") => {
     signals.push(signal);
     setImmediate(() => {
-      value.signalCode = signal;
-      value.emit("exit", null, signal);
+      const code = signal === "SIGTERM" ? (handledTermExitCode ?? null) : null;
+      value.exitCode = code;
+      value.signalCode = code === null ? signal : null;
+      value.emit("exit", value.exitCode, value.signalCode);
     });
     return true;
   };
@@ -1079,6 +1082,50 @@ describe("start supervisor", () => {
     expect(api.signals).toEqual([]);
   });
 
+  it.each([true, false])(
+    "distinguishes a Local AI Runtime exit of 143 after requested Stop (%s) from an independent exit",
+    async (requestedStop) => {
+      const root = tempDir();
+      const controller = new AbortController();
+      const api = controlledChild(1);
+      const localAiRuntime = controlledChild(2, 143);
+      const worker = controlledChild(3);
+      const spawned = [api, localAiRuntime, worker];
+
+      const session = startKoedServer({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_DEPENDENCY_MODE: "external",
+          DATABASE_URL: "postgres://operator/db",
+          REDIS_URL: "redis://operator:6379",
+          EMBEDDING_SERVICE_URL: "http://operator:8000",
+          MEMORY_API_TOKEN: "test-runtime-token"
+        },
+        signal: controller.signal,
+        onReady: () => {
+          if (requestedStop) controller.abort();
+          else localAiRuntime.exit(143);
+        },
+        spawnSync: () => spawnResult(),
+        spawn: () => spawned.shift()!.process,
+        collectStatus: async () => healthyStatus(root)
+      });
+
+      if (requestedStop) {
+        await expect(session).resolves.toBeUndefined();
+        expect(localAiRuntime.signals).toEqual(["SIGTERM"]);
+      } else {
+        await expect(session).rejects.toThrow(
+          "Essential managed child localAiRuntime exited unexpectedly with code 143"
+        );
+        expect(localAiRuntime.signals).toEqual([]);
+      }
+      expect(existsSync(resolve(root, "run/koed-server.json"))).toBe(false);
+      expect(existsSync(resolve(root, "run/koed-server.lock"))).toBe(false);
+    }
+  );
+
   it("propagates a managed child error after stopping live siblings", async () => {
     const root = tempDir();
     const api = controlledChild(1);
@@ -1346,7 +1393,7 @@ describe("start supervisor", () => {
         mkdirSync(resolve(root, "config"), { recursive: true });
         writeFileSync(
           resolve(root, "config/server.json"),
-          JSON.stringify(saved)
+          JSON.stringify({ ...saved, historicalImportLookbackDays: 45 })
         );
       }
       mkdirSync(resolve(root, "models"));
@@ -1360,6 +1407,11 @@ describe("start supervisor", () => {
           "DATABASE_URL=postgres://wrong:wrong@localhost:15432/wrong",
           "WORK_QUEUE_BACKEND=bullmq",
           "EMBEDDING_LLAMA_EMBEDDING_SERVER_PORT=18080",
+          ...(saved
+            ? ["MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS="]
+            : threadOverride
+              ? ["MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=90"]
+              : []),
           ...(threadOverride ? ["EMBEDDING_LLAMA_N_THREADS="] : []),
           ...(threadOverride === "file" ? ["LLAMA_N_THREADS=8"] : []),
           ""
@@ -1490,6 +1542,11 @@ describe("start supervisor", () => {
           entry.args.some((arg) => arg.endsWith("local-runtime-cli.js"))
         )?.env?.MEMORY_CODEX_TRANSCRIPT_POLL_MS
       ).toBe(poll);
+      expect(
+        spawned.find((entry) =>
+          entry.args.some((arg) => arg.endsWith("local-runtime-cli.js"))
+        )?.env?.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
+      ).toBe(saved ? "45" : threadOverride ? "90" : undefined);
     }
   );
 
@@ -1523,6 +1580,7 @@ describe("start supervisor", () => {
           "KOED_RUNTIME_MODE=local-personal",
           "KOED_DEPENDENCY_MODE=bundled-local",
           `KOED_MODELS_DIR=${modelsDir}`,
+          "MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS=none",
           "API_HOST_PORT=23300",
           "POSTGRES_HOST_PORT=25432",
           "EMBEDDING_SERVICE_HOST_PORT=23800",
@@ -1586,7 +1644,8 @@ describe("start supervisor", () => {
       expect(runtime).toMatchObject({
         runtimeMode: "local-personal",
         dependencyMode: "bundled-local",
-        automaticPorts: true
+        automaticPorts: true,
+        historyPolicy: { lookbackDays: "none", enabled: true }
       });
       expect(spawned[0]).toMatchObject({
         command: process.execPath,
@@ -2351,6 +2410,62 @@ describe("start supervisor", () => {
     expect(() =>
       readFileSync(resolve(root, "run/koed-server.json"), "utf8")
     ).toThrow();
+  });
+
+  it("saves the old 30-day range before launching the importer and uses later Settings changes", async () => {
+    const root = realpathSync(tempDir());
+    const environment: NodeJS.ProcessEnv = {
+      KOED_HOME: root,
+      KOED_REPO_ROOT: root,
+      KOED_RUNTIME_MODE: "developer",
+      MEMORY_API_TOKEN: "watcher-token",
+      DATABASE_URL: "postgres://operator/db",
+      REDIS_URL: "redis://operator:6379",
+      EMBEDDING_SERVICE_URL: "http://operator:8000"
+    };
+    const paths = resolveKoedServerPaths(environment);
+    const history = createHistoryManagement({
+      paths,
+      environment: () => environment
+    });
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(paths.serverConfigPath, '{"operatorExtension":true}');
+    mkdirSync(resolve(root, "state"));
+    const checkpoint = resolve(root, "state/codex-historical-ingestion.json");
+    const original = '{"version":1,"selectionFrozen":true,"selections":[]}';
+    writeFileSync(checkpoint, original);
+    const launch = async () => {
+      const ranges: (string | undefined)[] = [];
+      let pid = 20;
+      await startKoedServer({
+        ...cleanShutdownAfterReady(),
+        environment,
+        timeoutMs: 1,
+        pollIntervalMs: 1,
+        spawnSync: () => spawnResult(),
+        spawn: (_command, args, options) => {
+          if (args.some((arg) => arg.endsWith("local-runtime-cli.js")))
+            ranges.push(options?.env?.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS);
+          return child(pid++);
+        },
+        collectStatus: async () => healthyStatus(root)
+      });
+      return ranges;
+    };
+    const preview = await history.inspect();
+    expect(preview.lookbackDays).toBe(30);
+    expect(await launch()).toEqual(["30"]);
+    expect(JSON.parse(readFileSync(paths.serverConfigPath, "utf8"))).toEqual({
+      operatorExtension: true,
+      historicalImportLookbackDays: 30
+    });
+    expect(readFileSync(checkpoint, "utf8")).toBe(original);
+    expect((await history.inspect()).revision).toBe(preview.revision);
+    await history.save({
+      expectedRevision: preview.revision,
+      lookbackDays: 90
+    });
+    expect(await launch()).toEqual(["90"]);
   });
 
   it.each(["environment", "stored"])(

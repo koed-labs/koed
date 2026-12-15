@@ -4,10 +4,11 @@ import {
   EXPRESSIONS,
   KIN_DEFAULTS,
   clone,
+  kinStageSize,
+  kinStageSurface,
   kinMember
 } from "@koed-labs/kin-engine";
 import { KinSpin } from "./kin-spin.js";
-import { kinStageSize, kinStageSurface } from "../pixelkin/presentation.js";
 import { createHappyJoyCycle, onboardingSkins } from "./kin-presentation.js";
 import {
   currentKinResolution,

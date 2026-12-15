@@ -18,6 +18,8 @@ import {
   conversationSourceRewriteGenerationId,
   captureResumeRewriteSourceKind,
   findAntigravitySourceAdapter,
+  historicalPrefixComponentId,
+  isLocalHistoricalPrefixComponent,
   isAntigravityLiveSource,
   antigravityCaptureScopeSchema,
   antigravityCaptureScopeRewriteDigest,
@@ -441,6 +443,7 @@ const assertSignedSegmentMetadata = (input: {
 
 const schedulesPersonalReplication = (row: ArtifactRow): boolean =>
   row.replica_role === "origin_local" &&
+  !isLocalHistoricalPrefixComponent(row.source_kind, row.source_component_id) &&
   (!findAntigravitySourceAdapter(row.source_kind) ||
     isAntigravityLiveSource({
       sourceComponentId: row.source_component_id,
@@ -870,6 +873,10 @@ const ensureConversationSourceArtifactWithClient = async (
   const sourceComponentRole = input.sourceComponentRole ?? "primary";
   const parentSourceComponentId = input.parentSourceComponentId ?? null;
   const contentFraming = input.contentFraming ?? "jsonl";
+  const localHistory = isLocalHistoricalPrefixComponent(
+    input.sourceKind,
+    sourceComponentId
+  );
   if (
     !/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+){0,7}$/.test(sourceComponentId) ||
     (sourceComponentRole === "primary" && parentSourceComponentId !== null) ||
@@ -879,6 +886,21 @@ const ensureConversationSourceArtifactWithClient = async (
   ) {
     throw statusError("Conversation source component identity is invalid", 400);
   }
+  if (
+    localHistory &&
+    (input.replicaRole !== "origin_local" ||
+      sourceComponentRole !== "auxiliary" ||
+      !parentSourceComponentId ||
+      sourceComponentId !==
+        historicalPrefixComponentId(parentSourceComponentId) ||
+      contentFraming !== "jsonl" ||
+      input.journalStartOffset !== 0 ||
+      input.journalStartLine !== 0 ||
+      input.liveStartOffset <= 0 ||
+      input.liveStartLine <= 0 ||
+      input.currentSourceLength !== input.liveStartOffset)
+  )
+    throw statusError("Local historical prefix identity is invalid", 409);
   if ((input.contentFraming ?? "jsonl") === "jsonl") {
     assertSupportedAiClientSourceAdapter({
       sourceKind: input.sourceKind,
@@ -959,9 +981,11 @@ const ensureConversationSourceArtifactWithClient = async (
       sourceComponentId
     ]
   );
+  // Local prefixes sit beside the signed source set. They do not change its membership.
   if (
     sourceSetState.rows[0]?.source_set_finalized &&
-    !sourceSetState.rows[0].component_exists
+    !sourceSetState.rows[0].component_exists &&
+    !localHistory
   ) {
     throw statusError(
       "Conversation source-set membership is finalized",
@@ -2018,7 +2042,15 @@ export const createConversationSourceJournalRepository = (
         order by source_component_id`,
       [actor.userId, sourceGenerationId]
     );
-    return result.rows.map(mapArtifact);
+    return result.rows
+      .filter(
+        (row) =>
+          !isLocalHistoricalPrefixComponent(
+            row.source_kind,
+            row.source_component_id
+          )
+      )
+      .map(mapArtifact);
   },
 
   async appendConversationSourceSegment(actor, input) {
@@ -2485,7 +2517,13 @@ export const createConversationSourceJournalRepository = (
           for update`,
         [actor.userId, input.sourceGenerationId]
       );
-      const artifacts = result.rows;
+      const artifacts = result.rows.filter(
+        (row) =>
+          !isLocalHistoricalPrefixComponent(
+            row.source_kind,
+            row.source_component_id
+          )
+      );
       const main = artifacts.find(
         (artifact) =>
           artifact.source_component_id === "main" &&
@@ -2576,7 +2614,18 @@ export const createConversationSourceJournalRepository = (
         [actor.userId, input.sourceGenerationId]
       );
       await client.query("commit");
-      return { artifacts: refreshed.rows.map(mapArtifact), replayed: false };
+      return {
+        artifacts: refreshed.rows
+          .filter(
+            (row) =>
+              !isLocalHistoricalPrefixComponent(
+                row.source_kind,
+                row.source_component_id
+              )
+          )
+          .map(mapArtifact),
+        replayed: false
+      };
     } catch (error) {
       await client.query("rollback").catch(() => undefined);
       throw error;
@@ -3150,6 +3199,10 @@ export const createConversationSourceJournalRepository = (
       }
       if (
         !["origin_local", "peer_personal"].includes(row.replica_role) ||
+        isLocalHistoricalPrefixComponent(
+          row.source_kind,
+          row.source_component_id
+        ) ||
         row.lifecycle !== "finalized"
       ) {
         throw statusError(
@@ -3298,6 +3351,11 @@ export const createConversationSourceJournalRepository = (
           and artifact.id = $2
           and artifact.replica_role in ('origin_local', 'peer_personal')
           and artifact.lifecycle = 'active'
+          and not (
+            artifact.source_kind in ('codex', 'claude-code', 'pi')
+            and (artifact.source_component_id = 'history'
+              or artifact.source_component_id like 'history.%')
+          )
        on conflict (owner_user_id, artifact_id, target_upstream_id)
          where operation_kind = 'registration'
        do update
@@ -3676,6 +3734,11 @@ export const createConversationSourceJournalRepository = (
                          and sibling_artifact.source_generation_id =
                                artifact.source_generation_id
                          and sibling_artifact.id <> artifact.id
+                         and exists (
+                           select 1
+                             from jsonb_array_elements(artifact.source_set_closure_manifest->'components') component
+                            where component->>'sourceComponentId' = sibling_artifact.source_component_id
+                         )
                          and not exists (
                            select 1
                              from conversation_source_replication_outbox sibling_closure

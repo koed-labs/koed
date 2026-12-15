@@ -1,4 +1,6 @@
 import type {
+  LiveRecall,
+  PersonalProjectKin,
   ConversationSummaryState,
   FloatingKinActivity,
   FloatingKinPreview,
@@ -80,15 +82,30 @@ export type ReadPageSummaryBatch = (
   targets: readonly PageSummaryRequest[]
 ) => Promise<PageSummaryBatchResult>;
 
+export type RecallProject = {
+  id: string;
+  kin?: PersonalProjectKin;
+  kinItems?: string[];
+};
+export type RecallCatalog = { scope: string; projects: RecallProject[] };
+export type FloatingRecall = {
+  ownerUserId: string;
+  tasks: (LiveRecall["tasks"][number] & { widgetProject?: RecallProject })[];
+};
+
 export type DesktopKinBridge = KinSurfaceBridge & {
   readPageSummaryBatch?: ReadPageSummaryBatch;
   conversationSummary?: PageSummaryBridge;
   projectSummary?: PageSummaryBridge;
+  setRecallCatalog?: (catalog: RecallCatalog | null) => void;
   setShellVisible: (visible: boolean) => void;
   confirmPresentation: (revision: number) => void;
   onOpenAiModels: (listener: (acknowledge: () => void) => void) => () => void;
   onOpenSummarySettings?: (
     listener: (acknowledge: () => void) => void
+  ) => () => void;
+  onOpenRecall?: (
+    listener: (taskId: string, scope: string, acknowledge: () => void) => void
   ) => () => void;
   onOpenConversation: (
     listener: (sessionId: string, acknowledge: () => void) => void
@@ -97,8 +114,12 @@ export type DesktopKinBridge = KinSurfaceBridge & {
 };
 
 export type FloatingKinBridge = KinSurfaceBridge & {
+  liveRecall?: (
+    revision: number
+  ) => Promise<FloatingRecall | { retryAfterMs: number } | null>;
   completeExit: (revision: number) => void;
   openDesktop: (revision: number) => void;
+  openRecall?: (revision: number, taskId: string) => void;
   openAiModels: (revision: number) => void;
   openSummarySettings?: (revision: number) => void;
   openConversation: (revision: number, sessionId: string) => void;
@@ -109,6 +130,8 @@ export type FloatingKinBridge = KinSurfaceBridge & {
 };
 
 export const floatingKinChannels = {
+  setRecallCatalog: "koed:floating-kin:recall-catalog",
+  liveRecall: "koed:floating-kin:live-recall",
   activity: "koed:floating-kin:activity",
   preview: "koed:floating-kin:preview",
   summarize: "koed:floating-kin:summarize",
@@ -133,6 +156,8 @@ export const floatingKinChannels = {
   confirmPresentation: "koed:floating-kin:confirm-presentation",
   completeExit: "koed:floating-kin:complete-exit",
   openDesktop: "koed:floating-kin:open-desktop",
+  openRecall: "koed:floating-kin:open-recall",
+  showRecall: "koed:floating-kin:show-recall",
   openAiModels: "koed:floating-kin:open-ai-models",
   showAiModels: "koed:floating-kin:show-ai-models",
   openSummarySettings: "koed:floating-kin:open-summary-settings",

@@ -2,10 +2,20 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   repositoryScopeId,
   recallQuestionMetadataSchema,
+  personalSelectionLegacyScope,
+  type PersonalRecallTarget,
   type RepositoryIdentity,
   createLocalTestKeyEnvelopeEncryptionProvider
 } from "@koed-labs/shared";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from "vitest";
 import type pg from "pg";
 import { createDbPool } from "../src/connection.js";
 import { createMemoryAnswerTaskRepository } from "../src/memory-answer-task-repository.js";
@@ -43,6 +53,261 @@ describeDb("durable Memory Answer task repository", () => {
     });
     return { actor: { userId: user.id }, repository };
   };
+
+  it("routes an explicitly global MCP selection to the Chief without exposing recall content", async () => {
+    const { actor, repository } = await createActor("global-live");
+    const tasks = createMemoryAnswerTaskRepository(pool, {
+      envelopeEncryptionProvider: encryptionProvider
+    });
+    const accepted = await tasks.acceptMemoryAnswerTask(actor, {
+      origin: "mcp",
+      maxQueued: 16,
+      request: {
+        requestVersion: 1,
+        input: {
+          query: "Private global query",
+          search_domain: "global",
+          repository_context: null
+        },
+        selection: {
+          version: 1,
+          ownerUserId: actor.userId,
+          callerRepositoryContext: null,
+          target: { kind: "global" }
+        }
+      }
+    });
+    const expected = {
+      ownerUserId: actor.userId,
+      tasks: [{ id: accepted.id, projectIds: null, outcome: null }]
+    };
+    expect(await repository.liveRecall(actor)).toEqual(expected);
+    expect(await repository.liveRecall(actor)).toEqual(expected);
+
+    const decrypt = vi.spyOn(encryptionProvider, "decrypt");
+    try {
+      decrypt.mockRejectedValueOnce(new Error("temporary decryption failure"));
+      await expect(
+        repository.liveRecall(actor, accepted.id)
+      ).rejects.toMatchObject({
+        statusCode: 503
+      });
+      expect(
+        (await repository.liveRecall(actor, accepted.id)).tasks[0]?.summary
+      ).toMatchObject({ status: "queued" });
+    } finally {
+      decrypt.mockRestore();
+    }
+  });
+
+  it("finds an eligible live task beyond a page of newer Folder recalls", async () => {
+    const { actor, repository } = await createActor("live-busy");
+    const tasks = createMemoryAnswerTaskRepository(pool, {
+      envelopeEncryptionProvider: encryptionProvider
+    });
+    const accept = (target: PersonalRecallTarget) => {
+      const selection = {
+        version: 1 as const,
+        ownerUserId: actor.userId,
+        callerRepositoryContext: null,
+        target
+      };
+      const scope = personalSelectionLegacyScope(selection);
+      return tasks.acceptMemoryAnswerTask(actor, {
+        origin: "mcp",
+        maxQueued: 120,
+        request: {
+          requestVersion: 1,
+          input: {
+            query: "Synthetic recall",
+            search_domain: scope.searchDomain,
+            project_id: scope.projectId,
+            repository_context: scope.repositoryContext
+          },
+          selection
+        }
+      });
+    };
+    const global = await accept({ kind: "global" });
+    await pool.query(
+      "update memory_answer_tasks set created_at = created_at - interval '1 minute' where id = $1",
+      [global.id]
+    );
+    const folder = {
+      ownerUserId: actor.userId,
+      folderId: "folder",
+      originatingDeploymentId: "deployment",
+      originatingDeviceId: "device",
+      originatingProfileId: "profile",
+      directoryIncarnationId: "incarnation"
+    };
+    const acceptedFolder = await accept({ kind: "folder", folder });
+    expect(
+      (await repository.liveRecall(actor, acceptedFolder.id)).tasks
+    ).toEqual([]);
+    for (let i = 0; i < 100; i++) await accept({ kind: "folder", folder });
+
+    const query = vi.spyOn(pool, "query");
+    try {
+      const expected = [{ id: global.id, projectIds: null, outcome: null }];
+      expect((await repository.liveRecall(actor)).tasks).toEqual(expected);
+      expect(query).toHaveBeenCalledTimes(4);
+      query.mockClear();
+      expect((await repository.liveRecall(actor)).tasks).toEqual(expected);
+      expect(query).toHaveBeenCalledTimes(2);
+    } finally {
+      query.mockRestore();
+    }
+  });
+
+  it.each(["found", "not_found", "failed"] as const)(
+    "projects live MCP work and its %s ending only to its Personal owner",
+    async (result) => {
+      const { actor, repository } = await createActor("live");
+      const { actor: other } = await createActor("other");
+      const tasks = createMemoryAnswerTaskRepository(pool, {
+        envelopeEncryptionProvider: encryptionProvider
+      });
+      const projects = await Promise.all(
+        ["One", "Two"].map(async (name) => ({
+          ownerUserId: actor.userId,
+          projectId: (
+            await repository.createNamedPersonalProject(actor, { name })
+          ).projectId
+        }))
+      );
+      const single = result === "failed";
+      const projectId = single ? projects[0]!.projectId : undefined;
+      const query = "Private recall content";
+      const { id: sessionId } = await repository.createCapturedSession(actor, {
+        externalSessionId: randomUUID(),
+        sourceRuntime: "codex",
+        captureMethod: "transcript"
+      });
+      const accepted = await tasks.acceptMemoryAnswerTask(actor, {
+        origin: "mcp",
+        maxQueued: 16,
+        request: {
+          requestVersion: 1,
+          input: {
+            query,
+            search_domain: "project",
+            project_id: projectId,
+            ...(single && { session_id: sessionId })
+          },
+          caller: {
+            cwd: "/private/project",
+            clientInfo: { name: "Codex!", version: "1.2.3!" }
+          },
+          selection: {
+            version: 1,
+            ownerUserId: actor.userId,
+            callerRepositoryContext: null,
+            target: single
+              ? { kind: "project", project: projects[0] }
+              : { kind: "projects", projects, callerSessionId: sessionId }
+          }
+        }
+      });
+      const routing = {
+        id: accepted.id,
+        projectIds: projectId ? [projectId] : projects.map((p) => p.projectId)
+      };
+      const active = {
+        ownerUserId: actor.userId,
+        tasks: [{ ...routing, outcome: null }]
+      };
+      expect(await repository.liveRecall(actor)).toEqual(active);
+      expect((await repository.liveRecall(other)).tasks).toEqual([]);
+      expect((await repository.liveRecall(other, accepted.id)).tasks).toEqual(
+        []
+      );
+      const summary = {
+        query,
+        callerName: "Codex",
+        callerVersion: "1.2.3",
+        sessionId,
+        acceptedAt: accepted.createdAt
+      };
+      expect((await repository.liveRecall(actor, accepted.id)).tasks).toEqual([
+        { ...routing, outcome: null, summary: { ...summary, status: "queued" } }
+      ]);
+      const claim = (
+        await tasks.claimMemoryAnswerTask(actor, {
+          leaseOwner: "live",
+          leaseMs: 60000
+        })
+      ).task!;
+      expect(await repository.liveRecall(actor)).toEqual(active);
+      expect((await repository.liveRecall(actor, accepted.id)).tasks).toEqual([
+        {
+          ...routing,
+          outcome: null,
+          summary: { ...summary, status: "running" }
+        }
+      ]);
+      const lease = {
+        taskId: accepted.id,
+        leaseOwner: claim.leaseOwner,
+        fenceGeneration: claim.fenceGeneration
+      };
+      let questionId: string | null | undefined;
+      if (result === "failed") {
+        await tasks.failMemoryAnswerTask(actor, {
+          ...lease,
+          errorCode: "fixture",
+          errorMessage: "private",
+          retry: false
+        });
+      } else {
+        questionId = (
+          await tasks.completeMemoryAnswerTask(actor, {
+            ...lease,
+            result: { markdown: "private" },
+            finalQuestion: {
+              idempotencyKey: randomUUID(),
+              query,
+              searchDomain: "project",
+              projectId,
+              status: "answered",
+              answerMarkdown: "private",
+              recallMetadata: { version: 1, memoryStatus: result }
+            }
+          })
+        )?.questionId;
+        expect(questionId).toBeTruthy();
+      }
+      expect((await repository.liveRecall(actor)).tasks).toEqual([
+        { ...routing, outcome: result === "found" ? "success" : "failure" }
+      ]);
+      await pool.query(
+        `update memory_answer_tasks set
+           completed_at = completed_at - interval '20 seconds',
+           failed_at = failed_at - interval '20 seconds'
+         where id = $1`,
+        [accepted.id]
+      );
+      expect((await repository.liveRecall(actor)).tasks).toEqual([]);
+      expect((await repository.liveRecall(actor, accepted.id)).tasks).toEqual([
+        {
+          ...routing,
+          outcome: result === "found" ? "success" : "failure",
+          ...(questionId ? { questionId } : {})
+        }
+      ]);
+      await pool.query(
+        `with team as (insert into teams (name, created_by_user_id) values ('Live boundary', $2) returning id),
+       workspace as (insert into team_workspaces (team_id, name) select id, 'Live boundary' from team returning id)
+       update memory_answer_tasks set team_workspace_id=workspace.id, team_authorization='{}'::jsonb
+       from workspace where memory_answer_tasks.id=$1`,
+        [accepted.id, actor.userId]
+      );
+      expect((await repository.liveRecall(actor)).tasks).toEqual([]);
+      expect((await repository.liveRecall(actor, accepted.id)).tasks).toEqual(
+        []
+      );
+    }
+  );
 
   it("deduplicates concurrent owner invocations and isolates encrypted requests", async () => {
     const { actor } = await createActor("owner");
@@ -1754,7 +2019,7 @@ describeDb("durable Memory Answer task repository", () => {
   ])(
     "persists Global context through encrypted lease recovery: %j",
     async (context) => {
-      const { actor } = await createActor("global-pinned");
+      const { actor, repository } = await createActor("global-pinned");
       const options = { envelopeEncryptionProvider: encryptionProvider };
       const tasks = createMemoryAnswerTaskRepository(pool, options);
       const request = {
@@ -1770,6 +2035,9 @@ describeDb("durable Memory Answer task repository", () => {
         maxQueued: 16,
         request
       });
+      expect((await repository.liveRecall(actor)).tasks).toEqual([
+        { id: accepted.id, projectIds: null, outcome: null }
+      ]);
       const first = await tasks.claimMemoryAnswerTask(actor, {
         leaseOwner: "original",
         leaseMs: 1000

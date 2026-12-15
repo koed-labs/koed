@@ -20,7 +20,13 @@ export const clients = [
 export type ClientId = (typeof clients)[number]["id"];
 export type OnboardingDraft = {
   version: 2;
-  step: "setup" | "hardware" | "clients" | "memory-model" | "complete";
+  step:
+    | "setup"
+    | "hardware"
+    | "clients"
+    | "history"
+    | "memory-model"
+    | "complete";
   selected: ClientId[];
   selectionInitialized: boolean;
   agent?: OnboardingAgent;
@@ -37,6 +43,7 @@ export function restoreOnboarding(value: unknown): OnboardingDraft {
       draft.version === 2 &&
       (draft.step === "hardware" ||
         draft.step === "clients" ||
+        draft.step === "history" ||
         draft.step === "memory-model" ||
         draft.step === "complete")
         ? draft.step
@@ -273,11 +280,13 @@ export function antigravityIntegrationStatus(status: KoedServerStatus | null):
     (component) => component?.details?.captureConnected === true
   );
   const needsRepair =
-    captureAuthorized &&
-    (!connected ||
-      available.some(
-        (component) => component?.detected && !component.configured
-      ));
+    available.some(
+      (component) =>
+        component?.detected &&
+        !component.configured &&
+        (captureAuthorized || component.state === "needs_attention")
+    ) ||
+    (captureAuthorized && !connected);
   return {
     ...inspected,
     detected,

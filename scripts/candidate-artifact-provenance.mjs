@@ -40,7 +40,8 @@ export const validateTupleFormat = (tuple) => {
     !sha1(tuple.workflowSha) ||
     !sha256(tuple.artifactSha256) ||
     !teamId(tuple.expectedTeamId) ||
-    !version(tuple.version)
+    !version(tuple.version) ||
+    typeof tuple.backgroundAgent !== "boolean"
   )
     throw new Error("Invalid candidate tuple");
 };
@@ -77,6 +78,28 @@ export const validateSigningEnvironment = async (api) => {
     );
 };
 
+export const workflowIsInProtectedMainHistory = async (api, workflowSha) => {
+  if (!sha1(workflowSha)) return false;
+  const main = await api("/repos/koed-labs/koed/branches/main");
+  const tip = main.commit?.sha;
+  if (main.name !== "main" || main.protected !== true || !sha1(tip))
+    return false;
+  if (tip === workflowSha) return true;
+
+  // Compare immutable SHAs. Later pages keep the ancestry metadata without
+  // including a potentially large file diff (only needed on the first page).
+  const comparison = await api(
+    `/repos/koed-labs/koed/compare/${workflowSha}...${tip}?per_page=1&page=2`
+  );
+  return (
+    comparison.status === "ahead" &&
+    comparison.base_commit?.sha === workflowSha &&
+    comparison.merge_base_commit?.sha === workflowSha &&
+    comparison.behind_by === 0 &&
+    positiveInteger(comparison.ahead_by)
+  );
+};
+
 export const findRunArtifact = async (api, runId, runAttempt) => {
   if (!positiveInteger(runId) || !positiveInteger(runAttempt))
     throw new Error("Invalid run identity");
@@ -100,15 +123,24 @@ export const findRunArtifact = async (api, runId, runAttempt) => {
 
 export const gatherCandidateObservation = async (
   tuple,
-  { api, workflowRef, workflowSha, artifactSha256, expectedTeamId, version }
+  {
+    api,
+    workflowRef,
+    workflowSha,
+    artifactSha256,
+    expectedTeamId,
+    version,
+    backgroundAgent
+  }
 ) => {
   validateTupleFormat(tuple);
-  const [main, pr, run, artifacts] = await Promise.all([
-    api("/repos/koed-labs/koed/git/ref/heads/main"),
-    api(`/repos/koed-labs/koed/pulls/${tuple.pr}`),
-    api(`/repos/koed-labs/koed/actions/runs/${tuple.runId}`),
-    findRunArtifact(api, tuple.runId, tuple.runAttempt)
-  ]);
+  const [workflowInProtectedMainHistory, pr, run, artifacts] =
+    await Promise.all([
+      workflowIsInProtectedMainHistory(api, workflowSha),
+      api(`/repos/koed-labs/koed/pulls/${tuple.pr}`),
+      api(`/repos/koed-labs/koed/actions/runs/${tuple.runId}`),
+      findRunArtifact(api, tuple.runId, tuple.runAttempt)
+    ]);
   if (
     run.head_branch !== "main" ||
     run.event !== "workflow_dispatch" ||
@@ -120,7 +152,7 @@ export const gatherCandidateObservation = async (
     repository: tuple.repository,
     workflowRef,
     workflowSha,
-    mainSha: main.object?.sha,
+    workflowInProtectedMainHistory,
     pr: pr.number,
     prState: pr.state,
     prBase: pr.base?.ref,
@@ -135,18 +167,22 @@ export const gatherCandidateObservation = async (
     matchingArtifactCount: artifacts.length,
     artifactSha256,
     expectedTeamId,
-    version
+    version,
+    backgroundAgent
   };
 };
 
 export const validateCandidateTuple = (tuple, observed) => {
   validateTupleFormat(tuple);
   if (!observed) throw new Error("Candidate provenance missing");
+  if (observed.workflowInProtectedMainHistory !== true)
+    throw new Error(
+      "Reviewed workflow commit is not in protected main history"
+    );
   if (
     observed.repository !== tuple.repository ||
     observed.workflowRef !== "refs/heads/main" ||
     observed.workflowSha !== tuple.workflowSha ||
-    observed.mainSha !== tuple.workflowSha ||
     observed.pr !== tuple.pr ||
     observed.prState !== "open" ||
     observed.prBase !== "main" ||
@@ -162,7 +198,8 @@ export const validateCandidateTuple = (tuple, observed) => {
     observed.matchingArtifactCount !== 1 ||
     observed.artifactSha256 !== tuple.artifactSha256 ||
     observed.expectedTeamId !== tuple.expectedTeamId ||
-    observed.version !== tuple.version
+    observed.version !== tuple.version ||
+    observed.backgroundAgent !== tuple.backgroundAgent
   )
     throw new Error("Candidate provenance mismatch");
   return Object.freeze({
@@ -175,6 +212,7 @@ export const validateCandidateTuple = (tuple, observed) => {
     artifactId: tuple.artifactId,
     artifactSha256: tuple.artifactSha256,
     expectedTeamId: tuple.expectedTeamId,
-    version: tuple.version
+    version: tuple.version,
+    backgroundAgent: tuple.backgroundAgent
   });
 };

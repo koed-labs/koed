@@ -24,12 +24,16 @@ Koed canonicalizes configured executable paths and fails closed when executable,
 version, selected model, or Pi-managed authentication is unavailable. Profile
 setup and automatic capture do not require an authenticated model. Models use
 full Pi provider/model identity, such as `anthropic/claude-opus-4-6` or
-`openai/gpt-5.4`.
+`openai/gpt-5.4`. The Desktop Memory Model picker shows the provider next to
+each Pi model, for example `gpt-5.4 [openai]`.
 
-Koed first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
-macOS it also searches `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`
-without loading interactive shell startup files. It stores the stable absolute
-launcher or verified npm package entry in the AI Client registry and resolves
+Pi setup first uses `KOED_PI_EXECUTABLE`, then searches the inherited `PATH`. On
+macOS it also searches `~/.local/bin`, `~/.local/share/fnm/aliases/default/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, and `~/.pi/agent/bin` without loading
+interactive shell startup files. A status check that cannot find Pi does not
+revoke its Capture connection: it has not verified the active Pi profile.
+Koed stores the stable absolute launcher or verified npm package entry in the
+AI Client registry and resolves
 the launcher's current target at execution time. Node-based Pi entries are
 invoked through Koed's trusted Node runtime rather than depending on
 `/usr/bin/env node` and an interactive-shell `PATH`.
@@ -106,21 +110,22 @@ Extension exposes:
 - `memory_answer`
 - `memory_answer_result`
 - `memory_answer_cancel`
-- `memory_workspaces`
+- `memory_workspaces` when the Local AI Runtime supports Team discovery
 - `memory_intake_propose`
 
 Tools call authenticated Local AI Runtime through local runtime registration. Pi configuration receives only `KOED_HOME`; it receives no Koed API Token, backend URL, or provider credential. Missing Koed runtime causes tool-local error and does not terminate Pi session.
 
-Personal Memory remains the default. For Team recall, call `memory_workspaces`
+Personal Memory remains the default. Pi reads Team capabilities when it loads
+the extension. If Team recall is unavailable, Pi omits the Team fields on
+`memory_answer`. Reload Pi after changing Team collaboration or starting the
+Local AI Runtime. For Team recall, call `memory_workspaces`
 using the existing enrollment, select the relevant authorized Workspace, and
 pass both `team_workspace_id` and `team_backend_id` to `memory_answer`. Use
 `search_domain=global` for all shared Memory in that Workspace; global without
 Team IDs searches Personal Memory. The Workspace open in Desktop does not
 select Pi recall scope. Query multiple relevant Workspaces separately, and treat
-unavailable backends as routing failures rather than empty Memory. Discovery and
-explicit backend selection check runtime capabilities on each call; an older
-runtime reports a restart instruction instead of accepting unsupported routing.
-Restart Pi after updating the installed Koed integration to load the new tool.
+unavailable backends as routing failures rather than empty Memory. The
+extension checks runtime capabilities on each Team discovery or recall call.
 
 Memory Answer delivery is selected per call. Omitted, `auto`, and `blocking`
 `delivery_mode` values return the completed answer directly. Explicit
@@ -217,15 +222,12 @@ In-place `/tree` branching remains one append-only Conversation Source Artifact.
 
 ## Historical import
 
-On first activation, Koed selects up to 50 Pi Conversations active in the
-previous 30 days. The cutoff includes Conversations active exactly 30 days
-earlier. Koed uses the last complete record with a valid timestamp in each
-session file. If the message timestamp is invalid, Koed uses the record
-timestamp when valid. It imports the most recent Conversation first.
-
-You can also select Conversations to import. Live capture starts at the
-activation boundary.
-
+Activation baseline is separate from historical import. On first activation,
+the Local AI Runtime imports Pi Conversations newest first in windows of activity
+time. Fresh profiles default to all available history in seven-day windows.
+Each window can contain multiple pages of 50 Conversations.
+Explicit User-selected import remains available through the same boundary. The
+live watcher never projects pre-activation records as fresh activity.
 Historical import uses `pi-session-v1` and `historical_import` transport through
 the canonical source journal and historical import APIs. Capture Policy,
 Capture Pause, and workload admission are evaluated before transcript artifact

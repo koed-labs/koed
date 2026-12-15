@@ -128,7 +128,7 @@ export async function validateSidebarTour({
         near(pointer.top + pointer.height / 2, card.top) &&
         near(pointer.left + pointer.width / 2, target.left + target.width / 2);
     }
-    const anchor = highlight.dataset.homeTourTarget === 'recall' ? target :
+    const anchor = ['recall','history-details'].includes(highlight.dataset.homeTourTarget) || highlight.closest('.v1-nav-rail') ? target :
       document.querySelector('.v1-navigation-sidebar').getBoundingClientRect();
     return near(card.left - anchor.right, 20) &&
       near(pointer.left + pointer.width / 2, card.left) &&
@@ -491,7 +491,85 @@ export async function validateSidebarTour({
   await waitFor(isMember, "the new Project to include the Conversation");
   assert.equal(await evaluate(`!!document.querySelector('${preview}')`), false);
   await click(`${tour} button`, "Next");
-  await waitForStep(9, "the Recall activity tip");
+  const historyButton = '[data-home-tour-target="history"]';
+  const historyPopup = '[data-home-tour-target="history-details"]';
+  await waitForStep(9, "the capture and history tip");
+  await checkActions(["Skip tour", "Back"]);
+  await waitFor(
+    tipAligned("right", "history"),
+    "the tip pointing to the history panel"
+  );
+  assert.equal(
+    await evaluate(
+      `getComputedStyle(document.querySelector('${historyButton}')).outlineStyle`
+    ),
+    "solid"
+  );
+  assert.equal(
+    await evaluate(`[...document.querySelectorAll('${tour} button')].every(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  })`),
+    true,
+    "the Project confirmation leaves Skip and Back clickable"
+  );
+  await capture("sidebar-tour-history");
+  await pointerClick(tourBack);
+  await waitForStep(8, "Back returns to the Project step");
+  await pointerClick(tourNext);
+  await waitForStep(9, "Next highlights history again");
+  await pointerClick(historyButton);
+  await waitForStep(10, "the open history popup tip");
+  await checkActions(["Skip tour", "Back", "Next"]);
+  await waitFor(
+    tipAligned("right", "history-details"),
+    "the tip beside the open history popup"
+  );
+  await checkButtonStyles();
+  await capture("sidebar-tour-history-details");
+  await pointerClick(tourBack);
+  await waitForStep(9, "Back closes history and points to the panel again");
+  await waitFor(
+    `!document.querySelector('${historyPopup}')`,
+    "history to close on Back"
+  );
+  await pointerClick('[aria-label="Toggle navigation"]');
+  await waitFor(
+    tipAligned("right", "history"),
+    "the tip pointing to the compact history button"
+  );
+  await waitFor(
+    `document.activeElement === document.querySelector('${historyButton}')`,
+    "keyboard focus on compact history"
+  );
+  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+  window.webContents.sendInputEvent({ type: "char", keyCode: "\r" });
+  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+  await waitForStep(10, "the compact history details");
+  await waitFor(
+    `document.activeElement === document.querySelector('${tour} h2')`,
+    "keyboard focus on the history explanation"
+  );
+  await waitFor(
+    tipAligned("right", "history-details"),
+    "the tip beside the compact history popup"
+  );
+  await capture("sidebar-tour-history-compact");
+  await pointerClick(tourNext);
+  await waitForStep(11, "Next moves to Recall");
+  await waitFor(
+    `!document.querySelector('${historyPopup}')`,
+    "Next closes the history popup"
+  );
+  await waitFor(
+    "document.activeElement?.dataset.homeTourTarget === 'recall'",
+    "keyboard focus on Recall after Next"
+  );
+  await click(`${tour} button`, "Back");
+  await waitForStep(10, "Back from Recall reopens the history popup");
+  await pointerClick(tourNext);
+  await pointerClick('[aria-label="Toggle navigation"]');
+  await waitForStep(11, "the Recall activity tip");
   await checkActions(["Skip tour", "Back"]);
   const recallButton = '[data-home-tour-target="recall"]';
   assert.equal(
@@ -506,13 +584,13 @@ export async function validateSidebarTour({
     "!!document.querySelector('#recall-title')",
     "the Recall activity page"
   );
-  await waitForStep(10, "the recall requests card");
+  await waitForStep(12, "the recall requests card");
   await checkCornerCard();
   await checkActions(["Skip tour", "Back", "Next"]);
   await capture("sidebar-tour-recall-requests");
   await click(`${tour} button`, "Back");
   await waitForStep(
-    9,
+    11,
     "Back returns to Home and points to Recall activity again"
   );
   assert.equal(
@@ -520,14 +598,14 @@ export async function validateSidebarTour({
     false
   );
   await pointerClick(recallButton);
-  await waitForStep(10, "the recall walkthrough resumes");
+  await waitForStep(12, "the recall walkthrough resumes");
   await click(`${tour} button`, "Next");
-  await waitForStep(11, "the final recall card");
+  await waitForStep(13, "the final recall card");
   await checkCornerCard();
   await checkActions(["Back", "Finish"]);
   await checkButtonStyles();
   await click(`${tour} button`, "Back");
-  await waitForStep(10, "Back returns to the recall requests card");
+  await waitForStep(12, "Back returns to the recall requests card");
   await click(`${tour} button`, "Next");
   await click(`${tour} button`, "Finish");
   await waitFor(

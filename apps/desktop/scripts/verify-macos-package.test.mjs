@@ -1,14 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { URL } from "node:url";
 import { verifyMacosPackage } from "./verify-macos-package.mjs";
 
 function fixture(
   t,
   failure = () => false,
-  signature = "Authority=Developer ID Application: Koed\nTeamIdentifier=TEAM123\n"
+  signature = "Authority=Developer ID Application: Koed\nTeamIdentifier=TEAM123\n",
+  agentCopies = []
 ) {
   const root = mkdtempSync(join(tmpdir(), "koed-trust-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
@@ -19,6 +28,35 @@ function fixture(
       join(path, "Contents/Resources/app-dist/koed-release-version.json"),
       JSON.stringify({ version: "1.2.3" })
     );
+    const agentCopy = agentCopies.shift();
+    if (agentCopy) {
+      const launchAgents = join(path, "Contents/Library/LaunchAgents");
+      const control = join(path, "Contents/Resources/koed-runtime/control");
+      mkdirSync(launchAgents, { recursive: true });
+      mkdirSync(control, { recursive: true });
+      writeFileSync(
+        join(control, "koed_background_xpc.node"),
+        agentCopy === "wrong-architecture"
+          ? "not a Mach-O bundle"
+          : Buffer.from(
+              "cffaedfe0c0000010000000008000000010000001800000000000000000000001b00000018000000" +
+                "00".repeat(16),
+              "hex"
+            )
+      );
+      const plist = join(
+        launchAgents,
+        "ai.koed.desktop.background-agent.plist"
+      );
+      if (agentCopy === "extra")
+        writeFileSync(join(launchAgents, "other.plist"), "extra plist");
+      if (agentCopy !== "altered")
+        copyFileSync(
+          new URL("./candidate-background-agent.plist", import.meta.url),
+          plist
+        );
+      else writeFileSync(plist, "altered content");
+    }
     return path;
   }
   const appPath = app(join(root, "Koed.app"));
@@ -85,6 +123,46 @@ for (const command of ["codesign", "spctl", "xcrun"]) {
     });
   }
 }
+test("verifies the trusted candidate Background Agent in both artifacts", (t) => {
+  const { options } = fixture(t, undefined, undefined, ["trusted", "trusted"]);
+  verifyMacosPackage({ ...options, candidateBackgroundAgent: true });
+});
+
+for (const copies of [
+  [null, "trusted"],
+  ["trusted", null],
+  ["trusted", "altered"],
+  ["trusted", "extra"]
+]) {
+  test(`rejects requested Background Agent with ${copies.join("/")} plist copies`, (t) => {
+    const { options } = fixture(t, undefined, undefined, copies);
+    assert.throws(
+      () => verifyMacosPackage({ ...options, candidateBackgroundAgent: true }),
+      /Background Agent LaunchAgent/
+    );
+  });
+}
+
+test("candidate verification rejects a DMG with a non-arm64 bridge", (t) => {
+  const { options } = fixture(t, undefined, undefined, [
+    "trusted",
+    "wrong-architecture"
+  ]);
+  assert.throws(
+    () => verifyMacosPackage({ ...options, candidateBackgroundAgent: true }),
+    /arm64 Mach-O/
+  );
+});
+
+test("candidate verification rejects unexpected LaunchAgents when opted out", (t) => {
+  const { options } = fixture(t, undefined, undefined, [null, "trusted"]);
+  assert.throws(
+    () => verifyMacosPackage({ ...options, candidateBackgroundAgent: false }),
+    /must not supply LaunchAgents/
+  );
+  verifyMacosPackage(options);
+});
+
 test("internal verification omits release trust checks", (t) => {
   const { options, calls } = fixture(t);
   delete options.expectedTeamId;

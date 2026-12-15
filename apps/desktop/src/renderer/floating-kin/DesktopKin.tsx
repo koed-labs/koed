@@ -150,6 +150,7 @@ export function useDesktopKin(
   navigation?: {
     route: unknown;
     rowsLoaded: boolean;
+    openRecall?: (taskId: string, scope: string) => void;
     openSummarySettings?: (opener?: HTMLButtonElement) => void;
     summarySettingsOpen?: boolean;
   }
@@ -174,6 +175,27 @@ export function useDesktopKin(
         acknowledgeAfterNavigation(acknowledge);
       });
   }, [bridge, openAiModels, acknowledgeAfterNavigation]);
+  const openRecall = navigation?.openRecall;
+  const [pendingRecall, setPendingRecall] = useState<{
+    taskId: string;
+    scope: string;
+    acknowledge: () => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (openRecall)
+      return bridge?.onOpenRecall?.((taskId, scope, acknowledge) => {
+        setPendingRecall({ taskId, scope, acknowledge });
+      });
+  }, [bridge, openRecall]);
+  useLayoutEffect(() => {
+    if (!pendingRecall || !openRecall || !scopeKey) return;
+    const { taskId, scope, acknowledge } = pendingRecall;
+    setPendingRecall(null);
+    if (scope === scopeKey) {
+      openRecall(taskId, scope);
+      acknowledgeAfterNavigation(acknowledge);
+    } else acknowledge();
+  }, [pendingRecall, openRecall, scopeKey, acknowledgeAfterNavigation]);
   const openSummarySettings = navigation?.openSummarySettings;
   useLayoutEffect(() => {
     if (openSummarySettings)
