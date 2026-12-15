@@ -7,7 +7,12 @@ import {
 
 const classification = {
   classifier: { modelKey: "fixture", classifierHash: "verified" },
-  fields: [{ spans: [{ start: 0, end: 5, label: "private_person" }] }]
+  fields: [
+    {
+      maskedText: "[PRIVATE_PERSON]",
+      spans: [{ startByte: 0, endByte: 5, label: "private_person" }]
+    }
+  ]
 };
 const check = (status, result = classification) =>
   assertPrivacyReload({
@@ -39,4 +44,24 @@ test("rejects changed classification after reload", () => {
       ),
     /classification/
   );
+});
+
+test("checks masked text and byte boundaries even when labels match", () => {
+  const field = classification.fields[0];
+  for (const changed of [
+    { ...field, maskedText: "[PRIVATE_PERSON]e" },
+    { ...field, spans: [{ ...field.spans[0], endByte: 4 }] }
+  ]) {
+    assert.throws(
+      () =>
+        check(
+          { activeProvider: "coreml" },
+          {
+            ...classification,
+            fields: [changed]
+          }
+        ),
+      /classification/
+    );
+  }
 });

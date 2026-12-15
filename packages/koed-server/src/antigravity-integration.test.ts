@@ -1,5 +1,7 @@
+/// <reference types="node" />
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -26,6 +28,7 @@ import {
   removeAntigravity,
   setupAntigravity,
   setupAntigravityProduct,
+  windowsAntigravityProfileEnvironment,
   removeAntigravityProduct
 } from "./antigravity-integration.js";
 import { changeAntigravityPreference } from "./antigravity-preferences.js";
@@ -119,6 +122,49 @@ const profileFixture = async (
     await rm(sandbox, { recursive: true });
   }
 };
+
+it("keeps Antigravity sign-in and Memory Model data in the same Windows profile", () => {
+  const home = "C:\\Koed Profile\\integrations\\antigravity-memory";
+  expect(windowsAntigravityProfileEnvironment(home)).toEqual({
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: home + "\\AppData\\Roaming",
+    LOCALAPPDATA: home + "\\AppData\\Local",
+    TEMP: home,
+    TMP: home,
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1"
+  });
+});
+
+it.runIf(process.platform === "win32")(
+  "discovers agy.exe under LocalAppData using the Windows profile",
+  async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "koed agy "));
+    try {
+      const bin = path.join(home, "Local", "agy", "bin");
+      await mkdir(bin, { recursive: true });
+      // Node supplies a deterministic --version executable without requiring a client login.
+      await copyFile(process.execPath, path.join(bin, "agy.exe"));
+      const result = inspectAntigravityIntegration(
+        path.join(home, "koed"),
+        "cli",
+        {
+          HOME: path.join(home, "unused"),
+          USERPROFILE: home,
+          LOCALAPPDATA: path.join(home, "Local"),
+          PATH: ""
+        }
+      );
+      expect(result).toMatchObject({
+        detected: true,
+        registered: false,
+        version: process.versions.node
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }
+);
 
 describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "Antigravity integration",

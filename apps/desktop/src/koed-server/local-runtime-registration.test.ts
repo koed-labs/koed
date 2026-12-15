@@ -2,6 +2,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -9,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as runtime from "@koed-labs/shared/windows-runtime";
 import {
   localRuntimeRegistrationPath,
   readLocalRuntimeRegistration
@@ -44,24 +46,41 @@ const writeRegistration = (
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 describe("Desktop local AI runtime registration", () => {
-  it("reads owner-only authenticated loopback registrations", () => {
-    const koedHome = tempHome();
-    writeRegistration(koedHome);
+  it.each(process.platform === "win32" ? ["win32"] : ["posix", "win32"])(
+    "reads owner-only authenticated loopback registrations on %s",
+    (platform) => {
+      const koedHome = tempHome();
+      const path = writeRegistration(koedHome);
+      if (platform === "win32") {
+        vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+        vi.spyOn(runtime, "readWindowsRuntimeRegistration").mockImplementation(
+          (home) => {
+            expect(home).toBe(koedHome);
+            return readFileSync(path, "utf8");
+          }
+        );
+      }
 
-    expect(readLocalRuntimeRegistration(koedHome)).toMatchObject({
-      protocolVersion: 1,
-      url: "http://127.0.0.1:43123",
-      authorization: expect.stringMatching(/^Bearer /)
-    });
-  });
+      expect(readLocalRuntimeRegistration(koedHome)).toMatchObject({
+        protocolVersion: 1,
+        url: "http://127.0.0.1:43123",
+        authorization: expect.stringMatching(/^Bearer /)
+      });
+    }
+  );
 
   it("rejects unsafe runtime URLs and credentials", () => {
+    if (process.platform === "win32")
+      vi.spyOn(runtime, "readWindowsRuntimeRegistration").mockImplementation(
+        (home) => readFileSync(localRuntimeRegistrationPath(home), "utf8")
+      );
     for (const url of [
       "https://127.0.0.1:43123",
       "http://example.test:43123",
@@ -77,17 +96,13 @@ describe("Desktop local AI runtime registration", () => {
     }
   });
 
-  it("rejects native Windows Desktop registration reads", () => {
-    const platform = process.platform;
+  it("requires a registered private Windows home even for a valid registration", () => {
+    const home = tempHome();
+    writeRegistration(home);
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    try {
-      expect(() => readLocalRuntimeRegistration(tempHome())).toThrow(
-        "Native Windows Desktop local AI runtime registration is unsupported"
-      );
-    } finally {
-      vi.restoreAllMocks();
-      expect(process.platform).toBe(platform);
-    }
+    expect(() => readLocalRuntimeRegistration(home)).toThrow(
+      "registration is unavailable"
+    );
   });
 
   it.runIf(process.platform !== "win32")(

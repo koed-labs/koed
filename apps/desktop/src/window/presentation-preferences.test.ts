@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync, statSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  statSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -39,7 +45,8 @@ it("persists window preferences independently of backend acceleration", () => {
   });
   expect(readPresentationPreferences(file).floatingKin).toBe(true);
   expect(readPresentationPreferences(file).kinResolution).toBe("balanced");
-  expect(statSync(file).mode & 0o077).toBe(0);
+  expect(readdirSync(root)).toEqual(["preferences.json"]);
+  if (process.platform !== "win32") expect(statSync(file).mode & 0o077).toBe(0);
   writeFileSync(
     file,
     JSON.stringify({ floatingKin: "true", kinResolution: 160 })

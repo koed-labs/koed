@@ -19,6 +19,11 @@ const mode = process.argv.includes("--remove")
 if (process.argv.includes("--remove") && process.argv.includes("--check")) {
   throw new Error("Choose either --check or --remove.");
 }
+if (process.platform === "win32" && mode !== "remove") {
+  throw new Error(
+    "Codex setup on Windows is unavailable until Capture Hook command execution can be configured safely."
+  );
+}
 if (
   process.argv.includes("--deferred-recall") &&
   process.argv.includes("--blocking-recall")

@@ -312,14 +312,58 @@ test("inspects ASAR config for disabled and production builds and rejects missin
   );
 });
 
+test("unsigned Windows installers accept matching opt-in staging settings only", async (t) => {
+  const { appDirectory, root } = fixture(t);
+  const options = { appDirectory, unsignedWindows: true };
+  writeFileSync(
+    resolve(appDirectory, "account-config.json"),
+    JSON.stringify({
+      enabled: true,
+      clientId: "client_local",
+      environment: "production",
+      loginMode: "direct"
+    })
+  );
+  const disabled = prepareDesktopAccountConfig({ ...options, environment: {} });
+  assert.deepEqual(disabled, { enabled: false });
+  assert.throws(
+    () => prepareDesktopAccountConfig({ ...options, environment: production }),
+    /staging/
+  );
+  const environment = {
+    ...production,
+    KOED_ACCOUNT_ENVIRONMENT: "staging",
+    KOED_ACCOUNT_CLIENT_ID: "client_stagingfixture"
+  };
+  const expected = prepareDesktopAccountConfig({ ...options, environment });
+  assert.equal(expected.environment, "staging");
+  const asar = resolve(root, "app.asar");
+  await createPackage(resolve(appDirectory, ".account-build"), asar);
+  assert.deepEqual(
+    verifyPackagedAccountConfig(asar, { ...options, environment }),
+    expected
+  );
+  for (const changed of [
+    {},
+    { ...environment, KOED_ACCOUNT_CLIENT_ID: "client_other" }
+  ])
+    assert.throws(
+      () =>
+        verifyPackagedAccountConfig(asar, { ...options, environment: changed }),
+      /do not match/
+    );
+});
+
 test("the release CLI uses only explicit production inputs and fails closed without a forwarder", (t) => {
   const f = fixture(t);
   const scripts = resolve(f.appDirectory, "scripts");
   mkdirSync(scripts);
-  copyFileSync(
-    resolve(import.meta.dirname, "prepare-account-config.mjs"),
-    resolve(scripts, "prepare-account-config.mjs")
-  );
+  for (const name of [
+    "prepare-account-config.mjs",
+    "windows-desktop-build.mjs",
+    "verify-preload-bundle.mjs"
+  ])
+    copyFileSync(resolve(import.meta.dirname, name), resolve(scripts, name));
   symlinkSync(
     resolve(import.meta.dirname, "../node_modules"),
     resolve(f.appDirectory, "node_modules"),

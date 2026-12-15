@@ -52,6 +52,16 @@ export interface AntigravitySessionFolderMetadata {
 
 const sessionListEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
   HOME: env.HOME ?? homedir(),
+  ...(process.platform === "win32"
+    ? {
+        USERPROFILE: env.HOME ?? env.USERPROFILE ?? homedir(),
+        SystemRoot: process.env.SystemRoot,
+        LOCALAPPDATA: env.LOCALAPPDATA,
+        APPDATA: env.APPDATA,
+        TEMP: env.TEMP,
+        TMP: env.TMP
+      }
+    : {}),
   PATH: env.PATH,
   USER: env.USER,
   LOGNAME: env.LOGNAME,
@@ -96,6 +106,7 @@ export const listAntigravitySessionFolderMetadata = async ({
     const child = spawn(executablePath, ["acp"], {
       cwd,
       env: sessionListEnvironment(env),
+      windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"]
     });
     const folders = new Map<string, AntigravitySessionFolderMetadata>();

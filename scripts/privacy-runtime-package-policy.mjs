@@ -76,12 +76,12 @@ export const prunePrivacyRuntimeForTarget = ({
       `Privacy runtime dependency shape has no reviewed ONNX file policy for ${targetKey}.`
     );
   }
-  const actualNativeFiles = readdirSync(selectedNative, {
-    withFileTypes: true
-  })
-    .filter((entry) => entry.isFile())
-    .map((entry) => entry.name)
-    .sort();
+  const nativeEntries = readdirSync(selectedNative, { withFileTypes: true });
+  if (nativeEntries.some((entry) => !entry.isFile()))
+    throw new Error(
+      `Privacy runtime ONNX file shape changed for ${targetKey}; review target-pruning policy.`
+    );
+  const actualNativeFiles = nativeEntries.map((entry) => entry.name).sort();
   if (
     JSON.stringify(actualNativeFiles) !==
     JSON.stringify([...expectedNativeFiles].sort())

@@ -63,6 +63,7 @@ import {
   startLocalEmbeddingRuntime
 } from "./local-embedding-runtime.js";
 import { startLocalPrivacyRuntime } from "./local-privacy-runtime.js";
+import { verifyWindowsCuda, windowsCudaRoot } from "./windows-cuda.js";
 import { resolveLocalModelManifest } from "./local-models-runtime.js";
 import {
   ensurePackagedLocalServiceSecrets,
@@ -70,6 +71,8 @@ import {
 } from "./local-service-secrets.js";
 import {
   hasCompletePostgresOverride,
+  postgresDataDirHasContents,
+  resolveLocalPostgresRuntimePaths,
   startLocalPostgresRuntime,
   stopLocalPostgresRuntime
 } from "./local-postgres-runtime.js";
@@ -232,8 +235,14 @@ const spawnManagedProcess = (
   console.log(`> Start ${label}`);
   const child = spawn(command, args, {
     cwd,
-    env: environment,
-    stdio: "inherit"
+    env:
+      process.platform === "win32"
+        ? { ...environment, KOED_SUPERVISOR_IPC: "1" }
+        : environment,
+    stdio:
+      process.platform === "win32"
+        ? ["inherit", "inherit", "inherit", "ipc"]
+        : "inherit"
   });
   child.on("exit", (code) => {
     console.log(`${label} exited with code ${code ?? "signal"}.`);
@@ -329,13 +338,14 @@ const koedServerConfigEnvironment = (
 const bundledLocalDatabaseUrl = (
   environment: NodeJS.ProcessEnv,
   repoEnv: Record<string, string>
-): string => {
+): string | undefined => {
   const user = environment.POSTGRES_USER ?? repoEnv.POSTGRES_USER ?? "koed";
   const password =
     environment.POSTGRES_PASSWORD ??
     repoEnv.POSTGRES_PASSWORD ??
     environment.KOED_BUNDLED_POSTGRES_PASSWORD ??
-    "koed-local-postgres";
+    repoEnv.KOED_BUNDLED_POSTGRES_PASSWORD;
+  if (!password?.trim()) return undefined;
   const database = environment.POSTGRES_DB ?? repoEnv.POSTGRES_DB ?? "koed";
   const host = environment.KOED_POSTGRES_HOST ?? "127.0.0.1";
   const port =
@@ -793,13 +803,23 @@ export const stopChildProcess = async (
   child: ChildProcess | undefined,
   timeoutMs = 5_000,
   label = "managed child",
-  privateGroup = false
+  privateGroup = false,
+  platform: NodeJS.Platform = process.platform
 ): Promise<void> => {
   if (!child?.pid) return;
   const pid = child.pid;
   const exited = () => child.exitCode != null || child.signalCode != null;
   if (!privateGroup || !isSignalableProcessGroup(pid)) {
     if (exited()) return;
+    if (
+      child.connected &&
+      (label === "embeddingService" ||
+        (platform === "win32" &&
+          ["api", "worker", "localAiRuntime"].includes(label)))
+    ) {
+      child.disconnect();
+      if (await waitForChildExit(child, timeoutMs)) return;
+    }
     child.kill("SIGTERM");
     if (await waitForChildExit(child, timeoutMs)) return;
     child.kill("SIGKILL");
@@ -1078,7 +1098,16 @@ export const startKoedServer = async ({
       ensurePackagedLocalServiceSecrets(
         paths,
         execution === "packaged" || bundledPersonal,
-        environment
+        environment,
+        {},
+        {
+          teamEnabled: effectiveRuntimeConfig.teamEnabled,
+          existingPostgresCluster:
+            startupConfig.dependencyMode === "bundled-local" &&
+            postgresDataDirHasContents(
+              resolveLocalPostgresRuntimePaths(paths, environment).dataDir
+            )
+        }
       )
     );
     mkdirSync(paths.logsDir, { recursive: true, mode: 0o700 });
@@ -1525,11 +1554,29 @@ export const startKoedServer = async ({
       }
 
       if (useBundledLocalDependencies) {
-        const result = startLocalEmbeddingRuntime(
-          paths,
-          appProcessEnvironment(refreshedEnv),
-          { spawn, appRuntime }
-        );
+        const embeddingEnv = appProcessEnvironment(refreshedEnv);
+        if (
+          process.platform === "win32" &&
+          process.arch === "x64" &&
+          !embeddingEnv.KOED_EMBEDDING_WINDOWS_CUDA_BIN?.trim() &&
+          embeddingEnv.KOED_EMBEDDING_ACCELERATION !== "cpu" &&
+          existsSync(windowsCudaRoot(paths))
+        ) {
+          try {
+            embeddingEnv.KOED_EMBEDDING_WINDOWS_CUDA_BIN =
+              await verifyWindowsCuda(paths);
+          } catch (error) {
+            if (embeddingEnv.KOED_EMBEDDING_ACCELERATION === "cuda")
+              throw error;
+            console.warn(
+              "Windows CUDA package verification failed. Using CPU."
+            );
+          }
+        }
+        const result = startLocalEmbeddingRuntime(paths, embeddingEnv, {
+          spawn,
+          appRuntime
+        });
         Object.assign(refreshedEnv, result.env);
         nativeEmbeddingProcess = result.process;
         if (nativeEmbeddingProcess) {

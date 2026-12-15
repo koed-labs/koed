@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import type { KoedServerComponentStatus } from "./types.js";
@@ -7,6 +7,7 @@ import { resolveKoedAppRuntime } from "./app-runtime.js";
 import type { KoedAppRuntime } from "./app-runtime.js";
 import {
   canUseSourceCheckoutFallback,
+  isRuntimeExecutable,
   resolvePackagedKoedRuntimeRoot,
   type RuntimeArtifactSource
 } from "./runtime-artifact-source.js";
@@ -100,7 +101,8 @@ export const resolveLocalEmbeddingRuntimePaths = (
   paths: KoedServerPaths,
   environment: NodeJS.ProcessEnv = process.env,
   exists: typeof existsSync = existsSync,
-  selectedRuntime?: KoedAppRuntime
+  selectedRuntime?: KoedAppRuntime,
+  platform: NodeJS.Platform = process.platform
 ): LocalEmbeddingRuntimePaths => {
   const koedRuntimeAppDir = resolve(
     paths.koedHome,
@@ -163,19 +165,21 @@ export const resolveLocalEmbeddingRuntimePaths = (
     trim(environment.KOED_EMBEDDING_PORT) ??
     trim(environment.EMBEDDING_SERVICE_HOST_PORT) ??
     "3800";
+  const llamaServerName =
+    platform === "win32" ? "llama-server.exe" : "llama-server";
   const koedRuntimeLlamaServer = resolve(
     paths.nativeSelectionRoot ?? resolve(paths.koedHome, "runtime"),
     "llama.cpp",
-    "llama-server"
+    llamaServerName
   );
   const packagedLlamaServer = packagedRuntimeRoot
-    ? resolve(packagedRuntimeRoot, "llama.cpp", "llama-server")
+    ? resolve(packagedRuntimeRoot, "llama.cpp", llamaServerName)
     : undefined;
   const vendorLlamaServer = resolve(
     paths.repoRoot,
     "vendor",
     "llama.cpp",
-    "llama-server"
+    llamaServerName
   );
   const llamaOverride = nativeLlamaServerOverride(environment);
   const llama = llamaOverride
@@ -253,14 +257,6 @@ const missingRuntime = (
   paths: runtime
 });
 
-const isExecutable = (path: string): boolean => {
-  try {
-    return (statSync(path).mode & 0o111) !== 0;
-  } catch {
-    return true;
-  }
-};
-
 const runtimeMissing = (
   runtime: LocalEmbeddingRuntimePaths,
   exists: typeof existsSync
@@ -272,7 +268,7 @@ const runtimeMissing = (
     ] satisfies Array<[string, string, boolean]>
   ).flatMap(([name, file, mustExecute]) => {
     if (!exists(file)) return [`${name} (${file})`];
-    if (mustExecute && !isExecutable(file)) {
+    if (mustExecute && !isRuntimeExecutable(file)) {
       return [`${name} is not executable (${file})`];
     }
     return [];
@@ -382,7 +378,10 @@ export const collectLocalEmbeddingRuntimeStatus = async (
 export const embeddingServiceLeadsProcessGroup = (
   paths: Pick<KoedServerPaths, "nativeSelectionRoot">,
   platform: NodeJS.Platform = process.platform
-): boolean => Boolean(paths.nativeSelectionRoot) || platform !== "win32";
+): boolean => {
+  void paths;
+  return platform !== "win32";
+};
 
 export const startLocalEmbeddingRuntime = (
   paths: KoedServerPaths,
@@ -411,7 +410,13 @@ export const startLocalEmbeddingRuntime = (
     // koed-server stops its owned llama-server descendants with the group.
     ...(embeddingServiceLeadsProcessGroup(paths) ? { detached: true } : {}),
     env,
-    stdio: "inherit"
+    // Windows cannot deliver a catchable SIGTERM. Disconnecting the
+    // supervisor's private IPC channel lets the service stop llama-server.
+    stdio:
+      process.platform === "win32"
+        ? ["inherit", "inherit", "inherit", "ipc"]
+        : "inherit",
+    windowsHide: true
   });
   child.on("exit", (code) => {
     console.log(

@@ -25,7 +25,16 @@ import {
   createPdsApplicationSecretStore,
   storeDesktopLocalCredential
 } from "@koed-labs/shared";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi
+} from "vitest";
+import { registerWindowsStateHome } from "../../../../packages/shared/src/windows-file-state-provider-internal.js";
 import { v1OwnerScope } from "../v1-state.js";
 
 // These manager unit tests use synthetic paths. Real receipt persistence is
@@ -89,6 +98,60 @@ import {
   setupExternalModelServicesHealthy,
   setupIntegrationHealthy
 } from "./manager.js";
+
+// Unit fixtures have no native directory handles. Keep Windows file operations
+// in memory, but use the shared credential store, encryption and path layout.
+function storeFixtureCredential(
+  home: string,
+  input: Parameters<typeof storeDesktopLocalCredential>[1]
+) {
+  if (process.platform === "win32") {
+    const directories = new Map<string, object>();
+    const files = new Map<object, Map<string, Buffer>>();
+    const root = {};
+    const unregister = registerWindowsStateHome(
+      {
+        openRoot(path) {
+          expect(path).toBe(home);
+          return root;
+        },
+        heldIdentity: () => ({ volumeGuid: "fixture", fileId: home }),
+        openLock: () => true,
+        probeChildAbsent: (_, name) => !directories.has(name),
+        openStateDirectory: (_, name) => directories.get(name)!,
+        createStateDirectory(_, name) {
+          const handle = {};
+          directories.set(name, handle);
+          files.set(handle, new Map());
+          return handle;
+        },
+        read(handle, name) {
+          const bytes = files.get(handle)!.get(name);
+          return bytes ? Buffer.from(bytes) : null;
+        },
+        create(handle, name, bytes) {
+          const entries = files.get(handle)!;
+          expect(entries.has(name)).toBe(false);
+          entries.set(name, Buffer.from(bytes));
+        },
+        replace(handle, name, bytes) {
+          const entries = files.get(handle)!;
+          expect(entries.has(name)).toBe(true);
+          entries.set(name, Buffer.from(bytes));
+        },
+        close() {},
+        withInitdbPassword() {
+          throw new Error("No database in manager fixture.");
+        }
+      },
+      home,
+      root,
+      true
+    );
+    onTestFinished(unregister);
+  }
+  return storeDesktopLocalCredential(home, input);
+}
 
 type FakeChildProcess = EventEmitter & {
   killed: boolean;
@@ -522,7 +585,7 @@ describe("Koed server desktop manager", () => {
         resolve(koedHome, "config/local-app-credential.json"),
         JSON.stringify({ apiToken: "personal_api_fixture" })
       );
-      const desktop = storeDesktopLocalCredential(koedHome, {
+      const desktop = storeFixtureCredential(koedHome, {
         ownerUserId: "00000000-0000-4000-8000-000000000001",
         operationFamilies: [
           "personal_collaboration_read",
@@ -2771,6 +2834,46 @@ describe("Koed server desktop manager", () => {
     expect(calls.filter((args) => args[0] === "status")).toHaveLength(1);
     await manager.handlers.status!();
     expect(calls.filter((args) => args[0] === "status")).toHaveLength(2);
+  });
+
+  it("checks setup with fresh service health after the same supervisor finishes starting", async () => {
+    let releaseEarly!: () => void;
+    let starting = true;
+    const manager = createKoedServerManager({
+      repoRoot: "/repo",
+      cliPath: "/repo/cli.js",
+      environment: { KOED_HOME: "/home/test/.koed" },
+      observeLifecycle: () => ({
+        state: starting ? "starting" : "running",
+        epoch: "42:same-supervisor",
+        message: "Local startup"
+      }),
+      createCliInvocation: (args) => ({ command: "/node", args, env: {} }),
+      existsSync: () => true,
+      execFile: (_command, args, _options, callback) => {
+        if (args[0] === "status" && !args.includes("--startup") && starting) {
+          const early = healthyLocalServiceStatus();
+          early.embeddingService.state = "starting";
+          releaseEarly = () => callback(null, JSON.stringify(early), "");
+          return;
+        }
+        if (args.includes("--startup")) starting = false;
+        callback(null, JSON.stringify(healthyLocalServiceStatus()), "");
+      },
+      spawn: () => childProcess() as never,
+      openExternal: async () => undefined
+    });
+
+    const early = manager.handlers.status!();
+    await expect(manager.resume()).resolves.toMatchObject({ state: "healthy" });
+    const setup = manager.handlers.setup_inspect!();
+    releaseEarly();
+    await early;
+    await expect(setup).resolves.toMatchObject({
+      stages: expect.arrayContaining([
+        expect.objectContaining({ id: "services", state: "complete" })
+      ])
+    });
   });
 
   it("allows a cold-start status inspection to use the two-minute budget", async () => {
@@ -5068,7 +5171,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
   it("reads Personal Device status through the loopback Desktop credential boundary", async () => {
     const koedHome = mkdtempSync(resolve(tmpdir(), "koed-desktop-pds-status-"));
     const ownerUserId = "00000000-0000-4000-8000-000000000001";
-    const desktop = storeDesktopLocalCredential(koedHome, {
+    const desktop = storeFixtureCredential(koedHome, {
       ownerUserId,
       operationFamilies: [
         "personal_collaboration_read",
@@ -5180,7 +5283,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
   it("forwards an explicit KOED_PDS_LAN_HOST to the pairing server on a dual-interface device", async () => {
     const koedHome = mkdtempSync(resolve(tmpdir(), "koed-desktop-pds-host-"));
     const ownerUserId = "00000000-0000-4000-8000-000000000004";
-    storeDesktopLocalCredential(koedHome, {
+    storeFixtureCredential(koedHome, {
       ownerUserId,
       operationFamilies: [
         "personal_collaboration_read",
@@ -5250,7 +5353,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const koedHome = mkdtempSync(
       resolve(tmpdir(), "koed-desktop-pds-pairing-resume-")
     );
-    storeDesktopLocalCredential(koedHome, {
+    storeFixtureCredential(koedHome, {
       ownerUserId: "00000000-0000-4000-8000-000000000003",
       operationFamilies: [
         "personal_collaboration_read",
@@ -5384,7 +5487,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const koedHome = mkdtempSync(
       resolve(tmpdir(), "koed-desktop-pds-pairing-completed-")
     );
-    storeDesktopLocalCredential(koedHome, {
+    storeFixtureCredential(koedHome, {
       ownerUserId: "00000000-0000-4000-8000-000000000004",
       operationFamilies: [
         "personal_collaboration_read",
@@ -5562,7 +5665,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const koedHome = mkdtempSync(
       resolve(tmpdir(), "koed-desktop-pds-replica-")
     );
-    const desktop = storeDesktopLocalCredential(koedHome, {
+    const desktop = storeFixtureCredential(koedHome, {
       ownerUserId: "00000000-0000-4000-8000-000000000002",
       operationFamilies: [
         "personal_collaboration_read",
@@ -5787,7 +5890,8 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
       platform: "darwin",
       existsSync: (path) =>
         path === "/repo/cli.js" ||
-        path === "/resources/koed-runtime/runtime-asset-manifest.json",
+        path ===
+          resolve("/resources", "koed-runtime", "runtime-asset-manifest.json"),
       execFile: (_command, args, _options, callback) => {
         calls.push(args);
         callback(null, JSON.stringify({ ok: true, state: "installed" }), "");
@@ -6900,7 +7004,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
       }),
       existsSync: (path) =>
         path === "/repo/cli.js" ||
-        path === "/home/test/.koed/run/last-verification.json",
+        path === resolve("/home/test/.koed", "run", "last-verification.json"),
       execFile: (_command, args, _options, callback) => {
         calls.push(args);
         if (args.includes("--daemon")) {
@@ -6945,7 +7049,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
       }),
       existsSync: (path) =>
         path === "/repo/cli.js" ||
-        path === "/home/test/.koed/run/last-verification.json",
+        path === resolve("/home/test/.koed", "run", "last-verification.json"),
       execFile: (_command, _args, _options, callback) => {
         callback(new Error("runtime unavailable"), "", "");
       },
@@ -7515,7 +7619,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const koedHome = mkdtempSync(resolve(tmpdir(), "koed-desktop-workspace-"));
     const ownerUserId = "11111111-1111-4111-8111-111111111111";
     const executionId = "22222222-2222-4222-8222-222222222222";
-    const stored = storeDesktopLocalCredential(koedHome, {
+    const stored = storeFixtureCredential(koedHome, {
       ownerUserId,
       operationFamilies: ["managed_file_read"]
     });
@@ -7602,7 +7706,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const koedHome = mkdtempSync(resolve(tmpdir(), "koed-desktop-restore-"));
     const executionId = "22222222-2222-4222-8222-222222222222";
     const checkpointId = "33333333-3333-4333-8333-333333333333";
-    const stored = storeDesktopLocalCredential(koedHome, {
+    const stored = storeFixtureCredential(koedHome, {
       ownerUserId: "11111111-1111-4111-8111-111111111111",
       operationFamilies: ["managed_execution"]
     });
@@ -7682,7 +7786,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     const executionId = "22222222-2222-4222-8222-222222222222";
     const previewId = "33333333-3333-4333-8333-333333333333";
     const surfaceId = "44444444-4444-4444-8444-444444444444";
-    const stored = storeDesktopLocalCredential(koedHome, {
+    const stored = storeFixtureCredential(koedHome, {
       ownerUserId,
       operationFamilies: ["managed_preview"]
     });
@@ -7799,7 +7903,7 @@ TRANSCRIPT END Reviewed Codex session id: 019fd139-5ec2-7660-adb2-0fdb559672e1`;
     );
     const ownerUserId = "11111111-1111-4111-8111-111111111111";
     const executionId = "22222222-2222-4222-8222-222222222222";
-    const stored = storeDesktopLocalCredential(koedHome, {
+    const stored = storeFixtureCredential(koedHome, {
       ownerUserId,
       operationFamilies: ["managed_source_control"]
     });

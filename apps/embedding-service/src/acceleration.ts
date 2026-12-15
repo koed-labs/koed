@@ -62,6 +62,7 @@ export const listLlamaDevices = async (
 ): Promise<{ listing: string; devices: LlamaDevice[] }> => {
   const output = await execFileAsync(llamaServerBinary, ["--list-devices"], {
     encoding: "utf8",
+    windowsHide: true,
     env: discoveryEnvironment(llamaServerBinary, policy),
     timeout: deviceDiscoveryTimeoutMs,
     maxBuffer: 1024 * 1024
@@ -86,7 +87,7 @@ export const resolveAcceleration = (
   policy: AccelerationPolicy,
   devices: LlamaDevice[],
   requestedDevice: string | null = null,
-  host: { platform: NodeJS.Platform; arch: string } = {
+  host: { platform: NodeJS.Platform; arch: string; windowsCuda?: boolean } = {
     platform: platform(),
     arch: arch()
   },
@@ -96,7 +97,10 @@ export const resolveAcceleration = (
     policy === "auto"
       ? host.platform === "darwin" && host.arch === "arm64"
         ? "metal"
-        : host.platform === "linux"
+        : host.platform === "linux" ||
+            (host.platform === "win32" &&
+              host.arch === "x64" &&
+              host.windowsCuda)
           ? "cuda"
           : "cpu"
       : policy;

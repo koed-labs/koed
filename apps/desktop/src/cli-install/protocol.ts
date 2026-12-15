@@ -3,6 +3,7 @@ export const cliInstallProgressChannel = "koed:cli-install:progress";
 
 export interface PrivacyInstallStatus {
   reason?: "packaged_app_required";
+  runtimeSource?: "files";
   available: boolean;
   state: "not_installed" | "ready" | "installing" | "failed" | "unavailable";
   message: string;

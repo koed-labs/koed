@@ -53,6 +53,11 @@ import {
   officialInstallerDownload,
   supportsDesktopUpdates
 } from "./main/update-discovery.js";
+import { prepareWindowsDevelopmentDesktop } from "@koed-labs/shared/windows-development";
+import {
+  installedWindowsAddons,
+  prepareInstalledWindowsDesktop
+} from "@koed-labs/shared/windows-installed";
 import { attachPackagedSmokeHarness } from "./packaged-smoke-harness.js";
 import type { DesktopCommandName } from "./ipc/protocol.js";
 import {
@@ -93,12 +98,14 @@ import {
 } from "./window/theme-preference.js";
 import { createMainWindowOptions } from "./window/window-manager.js";
 import { createFloatingKinWindow } from "./window/floating-kin-window.js";
+import { supportsFloatingKin } from "./window/floating-kin-platform.js";
 import {
   createFloatingKinLaunchState,
   createFloatingKinRuntime
 } from "./koed-server/floating-kin.js";
 import { createManagedPreviewController } from "./window/managed-preview-controller.js";
 import { createDesktopCliInstallManager } from "./cli-install/manager.js";
+import { windowsUserPath } from "./cli-install/windows-path.js";
 import {
   loadCliInstallSettingsForDesktop,
   writeCliInstallSettings
@@ -126,6 +133,28 @@ import {
   type DesktopMenuBar
 } from "./tray/menu-bar.js";
 
+const windowsProfile = (() => {
+  if (!app.isPackaged)
+    return prepareWindowsDevelopmentDesktop(app, process.env);
+  try {
+    return prepareInstalledWindowsDesktop(app, process);
+  } catch {
+    dialog.showErrorBox(
+      "Koed could not open its Windows profile",
+      "No existing data was replaced. Check the installation and profile settings before trying again."
+    );
+    process.exit(1);
+  }
+})();
+if (
+  windowsProfile?.kind === "secondary" ||
+  windowsProfile?.kind === "cancelled"
+) {
+  app.exit(0);
+  process.exit(0);
+}
+if (windowsProfile) app.once("quit", windowsProfile.close);
+const desktopEnvironment = windowsProfile?.environment ?? process.env;
 const appDir = dirname(fileURLToPath(import.meta.url));
 const {
   repoRoot,
@@ -134,14 +163,14 @@ const {
 } = resolveKoedServerPaths({
   appDir,
   appIsPackaged: app.isPackaged,
-  environment: process.env,
+  environment: desktopEnvironment,
   resourcesPath: process.resourcesPath
 });
 // Packaged Desktop and its launcher share one verified CLI entrypoint so every
 // command manages Desktop's own instance with Desktop's runtime authority.
 const koedServerCli = desktopCliPath ?? genericKoedServerCli;
 const appName = "Koed";
-const koedEnvironment = createKoedEnvironment(repoRoot, process.env, {
+const koedEnvironment = createKoedEnvironment(repoRoot, desktopEnvironment, {
   desktopManagedLocal: true,
   packagedDesktop: app.isPackaged
 });
@@ -157,7 +186,7 @@ const allowedRendererOrigins = new Set([
 
 app.setName(appName);
 const presentationPreferencePath = resolve(
-  app.getPath("userData"),
+  windowsProfile?.userDataPath ?? app.getPath("userData"),
   "presentation-preferences.json"
 );
 let presentationPreferences = readPresentationPreferences(
@@ -228,7 +257,10 @@ if (process.defaultApp && process.argv[1]) {
 
 let ownsDesktopInstance = true;
 if (process.env.KOED_ALLOW_MULTIPLE_INSTANCES !== "1") {
-  const hasLock = app.requestSingleInstanceLock();
+  // Windows takes the lock while opening its profile. Either way the owner
+  // must receive later launches, including pairing and sign-in callbacks.
+  const hasLock =
+    windowsProfile !== undefined || app.requestSingleInstanceLock();
   if (!hasLock) {
     ownsDesktopInstance = false;
     app.quit();
@@ -244,8 +276,19 @@ if (process.env.KOED_ALLOW_MULTIPLE_INSTANCES !== "1") {
       const deepLink = argv.find((argument) =>
         argument.startsWith("koed-pair://")
       );
-      if (deepLink) void showPairingDeepLink(deepLink);
-      else void showDesktopWindow();
+      if (deepLink) {
+        void showPairingDeepLink(deepLink);
+        return;
+      }
+      // A login launch can arrive after Desktop is already running.
+      if (
+        !isBackgroundLaunch({
+          argv,
+          platform: process.platform,
+          wasOpenedAtLogin: false
+        })
+      )
+        void showDesktopWindow();
     });
   }
 }
@@ -526,7 +569,7 @@ const configureFloatingKin = (
   account: ReturnType<typeof createAccountController>,
   launchPending: () => boolean
 ) => {
-  const canFloat = process.platform === "darwin";
+  const canFloat = supportsFloatingKin(process.platform);
   const desktopUrl = new URL(devServerUrl ?? `${KOED_APP_SCHEME}://app/`).href;
   const target = new URL(desktopUrl);
   target.hash = "floating-kin";
@@ -916,6 +959,17 @@ const bootstrap = async () => {
     "cli-install.json"
   );
   const cliInstallManager = createDesktopCliInstallManager({
+    ...(process.platform === "win32" &&
+    app.isPackaged &&
+    desktopCliPath &&
+    desktopEnvironment.KOED_WINDOWS_DESKTOP_SLOT === "desktop"
+      ? {
+          windowsCommand: {
+            launcher: () => installedWindowsAddons().cliLauncher(),
+            path: windowsUserPath
+          }
+        }
+      : {}),
     ...loadCliInstallSettingsForDesktop(cliInstallSettingsFile, (error) =>
       console.error(error)
     ),
@@ -1001,7 +1055,14 @@ const bootstrap = async () => {
       };
     }
   });
+  // Show the window immediately, but don't classify a previously verified
+  // installation as incomplete while its local services are still resuming.
+  let settleStartup!: () => void;
+  const runtimeSettled = new Promise<void>((resolve) => {
+    settleStartup = resolve;
+  });
   registerDesktopCommandHandlers(desktopWindowIpc, server.handlers, {
+    runtimeSettled,
     v1State: v1State.request,
     allowedRendererOrigins,
     localAiClients: server.localAiClients,
@@ -1152,6 +1213,7 @@ const bootstrap = async () => {
       return result;
     },
     onRuntimeSettled: () => {
+      settleStartup();
       kinLaunch.settle(runtimeResumed);
       attachPackagedSmokeHarness({
         packaged: app.isPackaged,

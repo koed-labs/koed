@@ -375,9 +375,10 @@ describe("V1Settings", () => {
   });
   it.each([
     ["MacIntel", true],
+    ["Win32", true],
     ["Linux x86_64", false]
   ] as const)(
-    "only offers the Chief of Staff switch on macOS (%s)",
+    "uses platform-specific presentation controls (%s)",
     async (platform, supported) => {
       const platformGetter = vi
         .spyOn(navigator, "platform", "get")
@@ -395,6 +396,13 @@ describe("V1Settings", () => {
       };
       try {
         await render("general", { presentationPreferences: presentation });
+        const location = platform === "Win32" ? "system tray" : "menu bar";
+        expect(
+          container.querySelector(
+            `[role="switch"][aria-label="Show Koed in the ${location}"]`
+          )
+        ).not.toBeNull();
+        expect(container.textContent).toContain(`quit from the ${location}.`);
         const toggle = container.querySelector<HTMLButtonElement>(
           '[role="switch"][aria-label="Chief of Staff"]'
         );

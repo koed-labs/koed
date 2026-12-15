@@ -14,10 +14,34 @@ import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { classifyRuntimeException } from "./component-assembly-policy.mjs";
-import { projectRuntimeComponents } from "./component-assembly.mjs";
+import {
+  assertNativeScanHost,
+  projectRuntimeComponents
+} from "./component-assembly.mjs";
 import * as assembly from "./component-assembly.mjs";
 
 const roots = [];
+test("matches native scan hosts using canonical target names", () => {
+  for (const [host, target] of [
+    ["win32", "windows"],
+    ["darwin", "macos"],
+    ["linux", "linux"]
+  ]) {
+    assert.doesNotThrow(() =>
+      assertNativeScanHost(target, "x64", { platform: host, arch: "x64" })
+    );
+    assert.throws(
+      () =>
+        assertNativeScanHost(target, "arm64", { platform: host, arch: "x64" }),
+      /matching target/
+    );
+  }
+  assert.throws(
+    () =>
+      assertNativeScanHost("linux", "x64", { platform: "win32", arch: "x64" }),
+    /matching target/
+  );
+});
 test.afterEach(() => {
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
@@ -77,83 +101,89 @@ const minimalGraph = (
   write(resolve(sourceRoot, "privacy-service/dist/index.js"), privacySource);
 };
 
-test("prunes only known staged Linux msgpackr ABI binaries and inventories retained closure", () => {
-  const workspace = mkdtempSync(resolve(tmpdir(), "koed-msgpackr-"));
-  roots.push(workspace);
-  const source = resolve(workspace, "source");
-  const staged = resolve(workspace, "staged");
-  const name = "@msgpackr-extract/msgpackr-extract-linux-x64";
-  const binaries = [
-    "node.abi115.glibc.node",
-    "node.abi115.musl.node",
-    "node.napi.glibc.node",
-    "node.napi.musl.node"
-  ];
-  minimalGraph(source, 'import "msgpackr-extract";', {
-    "msgpackr-extract": "3.0.3"
-  });
-  packageFixture(
-    source,
-    "msgpackr-extract",
-    { "node-gyp-build-optional-packages": "5.2.2" },
-    { "index.js": "module.exports = {};" },
-    {
-      version: "3.0.3",
-      type: undefined,
-      main: "./index.js",
-      optionalDependencies: { [name]: "3.0.3" }
+for (const platform of ["windows", "linux"]) {
+  test(`prunes only known staged ${platform} msgpackr ABI binaries and inventories retained closure`, () => {
+    const workspace = mkdtempSync(resolve(tmpdir(), "koed-msgpackr-"));
+    roots.push(workspace);
+    const source = resolve(workspace, "source");
+    const staged = resolve(workspace, "staged");
+    const os = platform === "windows" ? "win32" : "linux";
+    const name = `@msgpackr-extract/msgpackr-extract-${os}-x64`;
+    const binaries =
+      platform === "windows"
+        ? ["node.abi115.node", "node.napi.node"]
+        : [
+            "node.abi115.glibc.node",
+            "node.abi115.musl.node",
+            "node.napi.glibc.node",
+            "node.napi.musl.node"
+          ];
+    minimalGraph(source, 'import "msgpackr-extract";', {
+      "msgpackr-extract": "3.0.3"
+    });
+    packageFixture(
+      source,
+      "msgpackr-extract",
+      { "node-gyp-build-optional-packages": "5.2.2" },
+      { "index.js": "module.exports = {};" },
+      {
+        version: "3.0.3",
+        type: undefined,
+        main: "./index.js",
+        optionalDependencies: { [name]: "3.0.3" }
+      }
+    );
+    packageFixture(
+      source,
+      "node-gyp-build-optional-packages",
+      {},
+      { "index.js": "module.exports = {};" },
+      { version: "5.2.2", type: undefined }
+    );
+    packageFixture(
+      source,
+      name,
+      {},
+      {
+        "index.js": "",
+        ...Object.fromEntries(binaries.map((file) => [file, file]))
+      },
+      { version: "3.0.3", type: undefined, os: [os], cpu: ["x64"] }
+    );
+    cpSync(source, staged, { recursive: true });
+    assembly.pruneMsgpackrForTarget({
+      runtimeRoot: staged,
+      platform,
+      architecture: "x64"
+    });
+    const packagePath = `node_modules/${name}`;
+    for (const file of binaries) {
+      assert.equal(existsSync(resolve(source, packagePath, file)), true);
+      assert.equal(
+        existsSync(resolve(staged, packagePath, file)),
+        file.includes("napi")
+      );
     }
-  );
-  packageFixture(
-    source,
-    "node-gyp-build-optional-packages",
-    {},
-    { "index.js": "module.exports = {};" },
-    { version: "5.2.2", type: undefined }
-  );
-  packageFixture(
-    source,
-    name,
-    {},
-    {
-      "index.js": "",
-      ...Object.fromEntries(binaries.map((file) => [file, file]))
-    },
-    { version: "3.0.3", type: undefined, os: ["linux"], cpu: ["x64"] }
-  );
-  cpSync(source, staged, { recursive: true });
-  assembly.pruneMsgpackrForTarget({
-    runtimeRoot: staged,
-    platform: "linux",
-    architecture: "x64"
-  });
-  const packagePath = `node_modules/${name}`;
-  for (const file of binaries) {
-    assert.equal(existsSync(resolve(source, packagePath, file)), true);
-    assert.equal(
-      existsSync(resolve(staged, packagePath, file)),
-      file.includes("napi")
+    const result = projectRuntimeComponents({
+      sourceRoot: staged,
+      outputDir: resolve(workspace, "output")
+    });
+    const inventory = JSON.parse(
+      readFileSync(
+        resolve(result.privacyRoot, "component-assembly-inventory.json"),
+        "utf8"
+      )
     );
-  }
-  const result = projectRuntimeComponents({
-    sourceRoot: staged,
-    outputDir: resolve(workspace, "output")
-  });
-  const inventory = JSON.parse(
-    readFileSync(
-      resolve(result.privacyRoot, "component-assembly-inventory.json"),
-      "utf8"
-    )
-  );
-  for (const file of binaries)
-    assert.equal(
-      inventory.required.includes(`${packagePath}/${file}`),
-      file.includes("napi")
+    for (const file of binaries)
+      assert.equal(
+        inventory.required.includes(`${packagePath}/${file}`),
+        file.includes("napi")
+      );
+    assert.ok(
+      existsSync(resolve(result.privacyRoot, packagePath, "package.json"))
     );
-  assert.ok(
-    existsSync(resolve(result.privacyRoot, packagePath, "package.json"))
-  );
-});
+  });
+}
 
 test("rejects unexpected msgpackr layouts before removing staged files", () => {
   for (const mutation of [

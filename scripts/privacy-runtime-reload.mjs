@@ -1,8 +1,9 @@
 export const classificationSignature = (classification) => ({
   classifier: classification.classifier,
+  maskedText: classification.fields?.[0]?.maskedText,
   spans: classification.fields?.[0]?.spans?.map((span) => ({
-    start: span.start,
-    end: span.end,
+    startByte: span.startByte,
+    endByte: span.endByte,
     label: span.label
   }))
 });

@@ -1,9 +1,34 @@
 # Desktop CLI launcher
 
-Koed Desktop can install an opt-in `koed` terminal launcher on macOS.
-Installation requires explicit consent; inspecting status never installs files or
-changes shell configuration. Windows launcher and shell PATH management are
-unsupported. Linux launcher installation is disabled, including unpacked builds,
+Koed Desktop offers opt-in `koed` terminal setup. Installation requires
+explicit consent; inspecting status never installs files or changes PATH.
+
+## Windows development builds
+
+The unsigned Windows build includes `resources\windows-native\bin\koed.exe`.
+Run it in place:
+it starts the same packaged CLI with the adjacent Electron runtime and
+reopens Desktop's existing profile, ignoring the shell's `KOED_HOME`.
+Top-level help and version work before setup. Other commands require
+opening Desktop first. Do not copy the console executable out of the app.
+
+Only a registered per-user installation offers **Add to PATH**. Desktop
+checks the bundled command and the installation location. It appends the
+command directory to the Windows user PATH, preserving other entries and
+the registry value type. It does not edit the machine PATH or shell startup
+files. Existing processes may keep their old environment. Sign out and back
+in if a new terminal does not find the command.
+
+**Remove from PATH** removes only the exact entry recorded by Desktop,
+not the bundled binary. A pre-existing entry remains user-managed.
+Conflicting commands, duplicate managed entries and changed paths require
+manual review. The uninstaller requests the same cleanup on removal, not
+on an in-place upgrade.
+
+## macOS and Linux
+
+Koed Desktop can install a launcher on macOS.
+Linux launcher installation is disabled, including unpacked builds,
 until Desktop can verify durable executable and CLI paths. AppImage mount paths
 are temporary and must not be embedded in a launcher.
 

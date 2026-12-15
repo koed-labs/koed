@@ -66,6 +66,90 @@ afterEach(async () => {
 });
 
 describe("internal encrypted-state transaction core", () => {
+  it("reads state and its key in one synchronous scope and closes the reader", async () => {
+    const { core, storePath } = await fixtureCore();
+    core.mutate({
+      domains: ["upstream_credential"],
+      apply: (state) => {
+        const key = core.readOrCreateKey();
+        state.upstream.fixture = core.encrypt(
+          key,
+          "synthetic-secret",
+          "2026-08-04T12:00:00.000Z"
+        );
+        return { result: undefined, changed: true };
+      }
+    });
+    let retainedRead: (() => FixtureState) | undefined;
+    let retainedFailClosed: (() => FixtureState | null) | undefined;
+    let retainedKey: (() => Buffer | null) | undefined;
+    const reader = core.openReadSession();
+    let result: string;
+    try {
+      retainedRead = reader.read;
+      retainedFailClosed = reader.readFailClosed;
+      retainedKey = reader.readKey;
+      expect(existsSync(`${storePath}.lock`)).toBe(false);
+      const state = reader.read();
+      const key = reader.readKey();
+      if (!key) throw new Error("fixture key missing");
+      result = core.decrypt(
+        key,
+        state.upstream.fixture as Parameters<typeof core.decrypt>[1]
+      );
+    } finally {
+      reader.close();
+    }
+    expect(result).toBe("synthetic-secret");
+    expect(() => retainedRead?.()).toThrow("read session is closed");
+    expect(() => retainedFailClosed?.()).toThrow("read session is closed");
+    expect(() => retainedKey?.()).toThrow("read session is closed");
+  });
+
+  it("closes read scopes after errors and rejects same-core nested scopes", async () => {
+    const { core } = await fixtureCore();
+    const failure = new Error("synthetic read failure");
+    expect(() => {
+      const reader = core.openReadSession();
+      try {
+        throw failure;
+      } finally {
+        reader.close();
+      }
+    }).toThrow(failure);
+    const reader = core.openReadSession();
+    try {
+      expect(reader.read().schemaVersion).toBe(1);
+      expect(() => core.openReadSession()).toThrow(
+        "Nested encrypted-state sessions"
+      );
+      expect(() =>
+        core.mutate({
+          domains: ["upstream_credential"],
+          apply: () => ({ result: undefined, changed: false })
+        })
+      ).toThrow("Nested encrypted-state sessions");
+    } finally {
+      reader.close();
+    }
+    core.mutate({
+      domains: ["upstream_credential"],
+      apply: () => {
+        expect(() => core.openReadSession()).toThrow(
+          "Nested encrypted-state sessions"
+        );
+        return { result: undefined, changed: false };
+      }
+    });
+    const next = core.openReadSession();
+    try {
+      reader.close();
+      expect(next.read().schemaVersion).toBe(1);
+    } finally {
+      next.close();
+    }
+  });
+
   it("encrypts with authenticated ciphertext and fails closed after tampering", async () => {
     const { core } = await fixtureCore();
     const key = core.readOrCreateKey();

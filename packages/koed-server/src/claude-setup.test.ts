@@ -17,7 +17,9 @@ import {
   CLAUDE_HOOK_EVENTS,
   claudeAuthenticationState,
   claudeMcpEntryIsKoedOwned,
+  hasClaudeKoedHook,
   removeClaude,
+  resolveClaudeExecutablePath,
   setupClaude
 } from "./claude-setup.js";
 
@@ -34,6 +36,86 @@ afterEach(() => {
 });
 
 describe("Claude Code setup", () => {
+  it("recognises the registered Windows hook and bundled Electron MCP command", () => {
+    const command =
+      'C:/"Koed App/koed-capture-hook.exe" --koed-home "C:/Koed Home" --memory-tool mcp__koed__memory_answer --source claude';
+    const hooks = [{ hooks: [{ type: "command", command }] }];
+    expect(hasClaudeKoedHook(hooks, "capture-hook.js", command)).toBe(true);
+    expect(
+      hasClaudeKoedHook(
+        hooks,
+        "capture-hook.js",
+        command.replace("Koed Home", "Other")
+      )
+    ).toBe(false);
+    const executable = "C:/Koed App/Koed.exe";
+    const cli = "C:/Koed App/cli.js";
+    const home = "C:/Koed Home";
+    const output = `Command: ${executable}\r\nArgs: ${cli}\r\nEnvironment:\r\n  KOED_HOME=${home}\r\n`;
+    const matches = (text: string) =>
+      claudeMcpEntryIsKoedOwned(text, cli, home, executable);
+    expect(matches(output)).toBe(false);
+    const configured = output + "  ELECTRON_RUN_AS_NODE=1\r\n";
+    expect(matches(configured)).toBe(true);
+    expect(matches(configured.replace(executable, "node"))).toBe(false);
+  });
+
+  it("resolves Windows npm launchers to the installed entry point in PATHEXT order", () => {
+    const home = mkdtempSync(resolve(tmpdir(), "koed-claude-windows-"));
+    temporaryDirectories.push(home);
+    const bin = resolve(home, "node_modules", ".bin");
+    const pkg = resolve(home, "node_modules", "@anthropic-ai", "claude-code");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(pkg, { recursive: true });
+    for (const name of ["claude", "claude.cmd", "claude.exe"])
+      writeFileSync(resolve(bin, name), "", { mode: 0o755 });
+    const env = { USERPROFILE: home, Path: bin, PATHEXT: ".CMD;.EXE" };
+    const discover = (overrides: NodeJS.ProcessEnv = {}) =>
+      resolveClaudeExecutablePath({ ...env, ...overrides }, {}, "win32");
+    expect(() => discover()).toThrow(/verifiable package entry/);
+    const entry = resolve(pkg, "cli.js");
+    writeFileSync(entry, "");
+    expect(discover()).toBe(realpathSync(entry));
+    expect(discover({ PATHEXT: ".EXE;.CMD" })).toBe(resolve(bin, "claude.exe"));
+    expect(
+      discover({ KOED_CLAUDE_CODE_EXECUTABLE: resolve(bin, "claude.cmd") })
+    ).toBe(realpathSync(entry));
+  });
+
+  it("discovers native Windows Claude Code in override, PATH, then installation order", () => {
+    vi.stubEnv("PATH", "");
+    const home = mkdtempSync(resolve(tmpdir(), "koed-claude-windows-"));
+    temporaryDirectories.push(home);
+    const localAppData = resolve(home, "AppData", "Local");
+    const bin = resolve(home, "custom bin");
+    const environment = {
+      USERPROFILE: home,
+      LOCALAPPDATA: localAppData,
+      Path: `${resolve(home, "empty")};${bin}`
+    };
+    const install = (directory: string) => {
+      mkdirSync(directory, { recursive: true });
+      const executable = resolve(directory, "claude.exe");
+      writeFileSync(executable, "", { mode: 0o755 });
+      return executable;
+    };
+    const discover = () =>
+      resolveClaudeExecutablePath(environment, {}, "win32");
+    const programs = install(resolve(localAppData, "Programs", "Claude Code"));
+    expect(discover()).toBe(programs);
+    const local = install(resolve(home, ".local", "bin"));
+    expect(discover()).toBe(local);
+    const onPath = install(bin);
+    expect(discover()).toBe(onPath);
+    expect(
+      resolveClaudeExecutablePath(
+        { ...environment, KOED_CLAUDE_CODE_EXECUTABLE: programs },
+        {},
+        "win32"
+      )
+    ).toBe(programs);
+  });
+
   it("requires a successful explicit logged-in auth probe", async () => {
     expect(claudeAuthenticationState(spawnResult('{"loggedIn":true}', 1))).toBe(
       "unknown"

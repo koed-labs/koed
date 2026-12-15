@@ -22,7 +22,14 @@ runBrowserValidation(
     view: "projects-default",
     screenshotDirectory: output
   },
-  async ({ window, evaluate, waitFor, errors: faults, capture }) => {
+  async ({
+    window,
+    evaluate,
+    waitFor,
+    errors: faults,
+    capture,
+    setViewport
+  }) => {
     try {
       await waitFor(
         "document.querySelectorAll('[data-session-id]').length === 4",
@@ -292,7 +299,7 @@ runBrowserValidation(
         "Ask selected Folder enables launch"
       );
       await capture("ask-folder-chip.png");
-      window.setSize(620, 900);
+      await setViewport(620, 900);
       await waitFor("window.innerWidth === 620", "narrow Ask viewport");
       await evaluate(
         "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
@@ -306,7 +313,8 @@ runBrowserValidation(
         true
       );
       await capture("ask-folder-chip-narrow.png");
-      window.setSize(1380, 900);
+      await setViewport(1380, 900);
+      await waitFor("window.innerWidth === 1380", "restored Ask viewport");
 
       await evaluate(
         "document.querySelector('[aria-label=\"Start Conversation\"]').click()"

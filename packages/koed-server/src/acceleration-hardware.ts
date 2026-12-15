@@ -1,7 +1,10 @@
 import type { AccelerationHardware } from "./acceleration-contract.js";
 import { nativeCommand } from "./native-validation-process.js";
-import { resolveNvidiaSmi } from "./nvidia-smi.js";
-import { checkCudaHost } from "./runtime-release-validation.js";
+import { nvidiaProbeContext, resolveNvidiaSmi } from "./nvidia-smi.js";
+import {
+  checkCudaHost,
+  minimumCudaDriver
+} from "./runtime-release-validation.js";
 import { getNativeRuntimeCatalog } from "./native-runtime-catalog.js";
 
 interface NvidiaDevice {
@@ -97,25 +100,39 @@ export async function inspectAccelerationHardware(
       reason: "Metal is available on this Mac.",
       verification: "host"
     };
-  if (platform !== "linux" || arch !== "x64")
+  if (
+    platform === "win32" &&
+    arch === "x64" &&
+    environment.KOED_EMBEDDING_WINDOWS_CUDA_BIN?.trim()
+  )
+    return {
+      ...unavailable(
+        "The Operator configured a CUDA engine. Check the active backend once services start.",
+        "unknown"
+      ),
+      name: "Operator-managed processing"
+    };
+  if ((platform !== "linux" && platform !== "win32") || arch !== "x64")
     return unavailable(
-      "This device uses CPU processing. GPU acceleration is supported on Apple Silicon and compatible Linux NVIDIA devices.",
+      "This device uses CPU processing. GPU acceleration requires Apple Silicon or a compatible Linux or Windows x64 NVIDIA device.",
       "unsupported"
     );
-  const libc =
-    dependencies.libc ??
-    (
-      process.report.getReport() as {
-        header?: { glibcVersionRuntime?: string };
-      }
-    ).header?.glibcVersionRuntime ??
-    "";
-  const [major, minor] = libc.split(".").map(Number);
-  if (!(major! > 2 || (major === 2 && minor! >= 35)))
-    return unavailable(
-      "The optional CUDA package requires glibc 2.35 or later.",
-      "unsupported"
-    );
+  if (platform === "linux") {
+    const libc =
+      dependencies.libc ??
+      (
+        process.report.getReport() as {
+          header?: { glibcVersionRuntime?: string };
+        }
+      ).header?.glibcVersionRuntime ??
+      "";
+    const [major, minor] = libc.split(".").map(Number);
+    if (!(major! > 2 || (major === 2 && minor! >= 35)))
+      return unavailable(
+        "The optional CUDA package requires glibc 2.35 or later.",
+        "unsupported"
+      );
+  }
   if (
     environment.CUDA_VISIBLE_DEVICES !== undefined &&
     ["", "-1"].includes(environment.CUDA_VISIBLE_DEVICES.trim())
@@ -123,7 +140,9 @@ export async function inspectAccelerationHardware(
     return unavailable(
       "GPU devices are hidden by the Operator's CUDA_VISIBLE_DEVICES setting."
     );
-  const nvidiaSmi = (dependencies.resolveNvidiaSmi ?? resolveNvidiaSmi)();
+  const nvidiaSmi = (dependencies.resolveNvidiaSmi ?? resolveNvidiaSmi)(
+    platform
+  );
   if (!nvidiaSmi)
     return unavailable(
       "NVIDIA driver tools are not available. CPU processing is ready to use."
@@ -136,11 +155,7 @@ export async function inspectAccelerationHardware(
         "--query-gpu=index,uuid,name,memory.total,compute_cap",
         "--format=csv,noheader,nounits"
       ],
-      {
-        cwd: "/",
-        env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
-        signal
-      }
+      nvidiaProbeContext(platform, signal)
     );
     const devices = visibleNvidiaDevices(
       parseNvidiaDevices(output),
@@ -154,7 +169,7 @@ export async function inspectAccelerationHardware(
     if (!devices.length)
       return unavailable("No visible NVIDIA GPU was detected.");
     let architectures = dependencies.architectures;
-    if (!architectures) {
+    if (!architectures && platform === "linux") {
       try {
         architectures = getNativeRuntimeCatalog().cuda?.cuda.architectures;
       } catch {
@@ -171,7 +186,11 @@ export async function inspectAccelerationHardware(
         "A visible GPU is outside the CUDA package's supported architectures.",
         "unsupported"
       );
-    await (dependencies.checkCuda ?? checkCudaHost)(signal, nvidiaSmi);
+    await (dependencies.checkCuda ?? checkCudaHost)(
+      signal,
+      nvidiaSmi,
+      platform
+    );
     return {
       state: "available",
       backend: "cuda",
@@ -185,7 +204,7 @@ export async function inspectAccelerationHardware(
     const reason = (error as { reason?: string }).reason;
     if (reason === "cuda_driver_too_old")
       return unavailable(
-        "The NVIDIA driver needs an update before CUDA can be enabled. Driver 550.54.14 or later is required."
+        `The NVIDIA driver needs an update before CUDA can be enabled. Driver ${minimumCudaDriver(platform).replace(/\.0$/, "")} or later is required.`
       );
     if (reason === "cuda_driver_library_unavailable")
       return unavailable(

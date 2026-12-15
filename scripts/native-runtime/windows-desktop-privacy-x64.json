@@ -1,0 +1,10 @@
+{
+  "node_modules/@img/sharp-win32-x64/lib/libvips-42.dll": "f8d356def73941668252347b825055310e99023ff77c7d3036e592d0771e1529",
+  "node_modules/@img/sharp-win32-x64/lib/libvips-cpp-8.17.3.dll": "f1b3c3eeea1b6a8292a69d78dd2cd1debacb9951cabdd9217a57e34137570cd1",
+  "node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64.node": "afc813593f255968ddae8f1d66557e0f96484bb374606e4eb2267a7dbc7cb25a",
+  "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll": "aba1999d6f7af246fc032105a6498722eb4af8a70f04c7441b7608e17deec72f",
+  "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll": "2ba00fb846bf7be9df3fbe38cfadbf2d9556a7f505ec68daad522056b97fcae0",
+  "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxil.dll": "75fdc30995155ba5ea8383fee0d7d3d39577f27da61f53bf4eb9aa4e3e212640",
+  "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll": "4bc168111012971ae1ffef36c1f29c06b026d17e9063bd17f6390359fbe32a84",
+  "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node": "32a61411861578b3e0988e669e9d9a474cc1436369269df0a4e23765cbe9e75a"
+}

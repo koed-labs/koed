@@ -33,6 +33,43 @@ const stageGuidance = (dir) => {
   );
 };
 
+test(
+  "Windows setup fails without changing the profile and permits removal",
+  { skip: process.platform !== "win32" },
+  async () => {
+    const dir = mkdtempSync(
+      path.join(realpathSync(tmpdir()), "koed-codex-windows-")
+    );
+    const codexHome = path.join(dir, "profile & %TEMP%!");
+    mkdirSync(codexHome);
+    const config = path.join(codexHome, "config.toml");
+    const instructions = path.join(codexHome, "AGENTS.md");
+    const original = 'model = "operator"\n# >>> koed\nmanaged\n# <<< koed\n';
+    const guidance = "User guidance\n";
+    writeFileSync(config, original);
+    writeFileSync(instructions, guidance);
+    const options = {
+      cwd: dir,
+      env: { ...process.env, CODEX_HOME: codexHome, KOED_HOME: dir }
+    };
+    try {
+      for (const args of [[], ["--check"]]) {
+        await assert.rejects(
+          execFileAsync(process.execPath, [scriptPath, ...args], options),
+          /Capture Hook/
+        );
+        assert.equal(readFileSync(config, "utf8"), original);
+        assert.equal(readFileSync(instructions, "utf8"), guidance);
+      }
+      await execFileAsync(process.execPath, [scriptPath, "--remove"], options);
+      assert.equal(readFileSync(config, "utf8"), 'model = "operator"\n');
+      assert.equal(readFileSync(instructions, "utf8"), guidance);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);
+
 test("codex configure writes credential-free hooks and pre-approved read-only recall", async () => {
   const dir = path.join(
     realpathSync(tmpdir()),

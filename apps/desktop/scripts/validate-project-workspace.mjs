@@ -949,33 +949,6 @@ const run = async () => {
     );
     await captureValidationScreenshot(window, "personal-formatting-1440x900");
 
-    window.webContents.setZoomFactor(2);
-    await delay(100);
-    await window.webContents.executeJavaScript(`(() => {
-      const timeline = document.querySelector('.native-timeline-scroll');
-      if (timeline) {
-        timeline.scrollTop = timeline.scrollHeight;
-        timeline.dispatchEvent(new Event('scroll', { bubbles: true }));
-      }
-    })()`);
-    await waitFor(
-      window,
-      `Boolean(document.querySelector('.native-event-content.memory-markdown h1'))`,
-      "zoomed rich Markdown scroll anchor"
-    );
-    const zoomedPersonalFormatting = await inspectPersonalFormatting(window);
-    assert.equal(
-      zoomedPersonalFormatting.overflow,
-      false,
-      JSON.stringify(zoomedPersonalFormatting)
-    );
-    assert.equal(
-      zoomedPersonalFormatting.codeScrollable,
-      true,
-      JSON.stringify(zoomedPersonalFormatting)
-    );
-    window.webContents.setZoomFactor(1);
-
     if (!window.webContents.debugger.isAttached()) {
       window.webContents.debugger.attach("1.3");
     }
@@ -1049,6 +1022,35 @@ const run = async () => {
       "Emulation.setEmulatedMedia",
       { features: [{ name: "prefers-color-scheme", value: "light" }] }
     );
+    // Zoom can unmount earlier rows in the virtualized timeline. Check the
+    // expanded diff's motion and forced colors before changing the viewport.
+    window.webContents.setZoomFactor(2);
+    await delay(100);
+    await window.webContents.executeJavaScript(`(() => {
+      const timeline = document.querySelector('.native-timeline-scroll');
+      if (timeline) {
+        timeline.scrollTop = timeline.scrollHeight;
+        timeline.dispatchEvent(new Event('scroll', { bubbles: true }));
+      }
+    })()`);
+    await waitFor(
+      window,
+      `Boolean(document.querySelector('.native-event-content.memory-markdown h1'))`,
+      "zoomed rich Markdown scroll anchor"
+    );
+    const zoomedPersonalFormatting = await inspectPersonalFormatting(window);
+    assert.equal(
+      zoomedPersonalFormatting.overflow,
+      false,
+      JSON.stringify(zoomedPersonalFormatting)
+    );
+    assert.equal(
+      zoomedPersonalFormatting.codeScrollable,
+      true,
+      JSON.stringify(zoomedPersonalFormatting)
+    );
+    window.webContents.setZoomFactor(1);
+
     await setEmulatedViewport(window, 620, 900);
     const narrow = await inspectWorkspace(window);
     assert.equal(narrow.viewportWidth, 620);

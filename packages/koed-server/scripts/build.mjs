@@ -6,8 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   renameSync,
-  rmSync,
-  symlinkSync
+  rmSync
 } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,12 +43,10 @@ export const buildKoedServer = (packageRoot) => {
     parsed.errors.forEach(report);
     throw new Error("Invalid Server TypeScript configuration.");
   }
-  if (parsed.options.outDir !== dist)
+  if (!parsed.options.outDir || resolve(parsed.options.outDir) !== dist)
     throw new Error("The Server build requires its configured dist directory.");
 
-  const scratch = resolve(packageRoot, "../../scratch");
-  mkdirSync(scratch, { recursive: true });
-  const staging = mkdtempSync(resolve(scratch, "server-build-"));
+  const staging = mkdtempSync(resolve(packageRoot, ".server-build-"));
   const outputs = new Map();
   try {
     const host = ts.createSolutionBuilderHost(ts.sys, undefined, report);
@@ -90,13 +87,10 @@ export const buildKoedServer = (packageRoot) => {
           );
       }
     }
-    const modules = resolve(packageRoot, "node_modules");
     copyFileSync(
       resolve(packageRoot, "package.json"),
       resolve(staging, "package.json")
     );
-    if (existsSync(modules))
-      symlinkSync(modules, resolve(staging, "node_modules"), "junction");
     const help = spawnSync(
       process.execPath,
       [resolve(staging, "dist/cli.js"), "--help"],

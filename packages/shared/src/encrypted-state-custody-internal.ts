@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { canonicalJsonStringify } from "./canonical-json.js";
+import { registeredWindowsState } from "./windows-file-state-provider-internal.js";
 import {
   collaborationApprovalReviewSchema,
   collaborationApprovalTierSchema,
@@ -14,6 +15,7 @@ import {
 import { highRiskActionGrantCommitmentHash } from "./high-risk-action-grant-commitment.js";
 import { assertSecureHttpTransport } from "./http-transport-security.js";
 import {
+  closeEncryptedStateSession,
   createEncryptedStateTransactionCore,
   decryptEncryptedStateValue,
   encryptEncryptedStateValue,
@@ -572,13 +574,25 @@ const parseStore = (
   };
 };
 
-const encryptedStateCore = (koedHome: string, deps: ResolvedStoreDeps) =>
-  createEncryptedStateTransactionCore<
+const encryptedStateCore = (koedHome: string, deps: ResolvedStoreDeps) => {
+  const paths = {
+    storePath: storePathFor(koedHome),
+    keyPath: keyPathFor(koedHome)
+  };
+  const backend =
+    process.platform === "win32"
+      ? registeredWindowsState(resolve(koedHome), paths)
+      : undefined;
+  if (process.platform === "win32" && !backend)
+    throw new Error(
+      "Windows credential storage requires a verified private home."
+    );
+  return createEncryptedStateTransactionCore<
     SecretStoreFile,
     { preserveMalformedActionGrants?: boolean }
   >({
-    storePath: storePathFor(koedHome),
-    keyPath: keyPathFor(koedHome),
+    ...paths,
+    backend,
     keySalt: storeKeySalt,
     createEmpty: (now) => ({
       schemaVersion: 1,
@@ -590,12 +604,7 @@ const encryptedStateCore = (koedHome: string, deps: ResolvedStoreDeps) =>
     parse: parseStore,
     deps
   });
-
-const readStoreForRead = (
-  koedHome: string,
-  deps: ResolvedStoreDeps
-): SecretStoreFile | null =>
-  encryptedStateCore(koedHome, deps).readFailClosed({});
+};
 
 interface StoreMutationResult<Result> {
   result: Result;
@@ -606,19 +615,14 @@ const mutateStore = <Result>(
   koedHome: string,
   deps: ResolvedStoreDeps,
   domains: readonly [EncryptedStateDomain, ...EncryptedStateDomain[]],
-  mutation: (store: SecretStoreFile) => StoreMutationResult<Result>
-): Result =>
-  encryptedStateCore(koedHome, deps).mutate({ domains, apply: mutation });
-
-const readOrCreateStoreKey = (
-  koedHome: string,
-  deps: ResolvedStoreDeps
-): Buffer => encryptedStateCore(koedHome, deps).readOrCreateKey();
-
-const readStoreKey = (
-  koedHome: string,
-  deps: ResolvedStoreDeps
-): Buffer | null => encryptedStateCore(koedHome, deps).readKey();
+  mutation: (
+    store: SecretStoreFile,
+    core: ReturnType<typeof encryptedStateCore>
+  ) => StoreMutationResult<Result>
+): Result => {
+  const core = encryptedStateCore(koedHome, deps);
+  return core.mutate({ domains, apply: (store) => mutation(store, core) });
+};
 
 const encryptSecret = (
   key: Buffer,
@@ -651,8 +655,8 @@ export const storeUpstreamCredentialSecret = (
     koedHome,
     resolvedDeps,
     ["upstream_credential"],
-    (store) => {
-      const key = readOrCreateStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readOrCreateKey();
       const now = resolvedDeps.now().toISOString();
       store.secrets[reference] = encryptSecret(
         key,
@@ -677,28 +681,37 @@ export const readUpstreamCredentialAuthorization = (
     return null;
   }
   const resolvedDeps = depsWithDefaults(deps);
-  const store = readStoreForRead(koedHome, resolvedDeps);
-  if (!store) {
-    return null;
-  }
-  const envelope = store.secrets[upstreamCredentialReferenceFor(parsed)];
-  if (!envelope) {
-    return null;
-  }
-  const key = readStoreKey(koedHome, resolvedDeps);
-  if (!key) {
-    return null;
-  }
-  let secret: string;
+  const reader = encryptedStateCore(koedHome, resolvedDeps).openReadSession();
+  let primary: { error: unknown } | undefined;
   try {
-    secret = decryptSecret(key, envelope);
-  } catch {
-    return null;
+    const store = reader.readFailClosed({});
+    if (!store) {
+      return null;
+    }
+    const envelope = store.secrets[upstreamCredentialReferenceFor(parsed)];
+    if (!envelope) {
+      return null;
+    }
+    const key = reader.readKey();
+    if (!key) {
+      return null;
+    }
+    let secret: string;
+    try {
+      secret = decryptSecret(key, envelope);
+    } catch {
+      return null;
+    }
+    if (!isSafeAuthorizationValue(secret)) {
+      return null;
+    }
+    return `Koed-Device ${parsed.credentialKeyId}:${secret}`;
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    closeEncryptedStateSession(reader, primary);
   }
-  if (!isSafeAuthorizationValue(secret)) {
-    return null;
-  }
-  return `Koed-Device ${parsed.credentialKeyId}:${secret}`;
 };
 
 const isSafeAuthorizationValue = (value: string): boolean =>
@@ -893,66 +906,71 @@ export const storeCollaborationPendingSend = (
 ): CollaborationPendingSendRecord => {
   const input = validatePendingSendInput(inputValue);
   const resolvedDeps = depsWithDefaults(deps);
-  return mutateStore(koedHome, resolvedDeps, ["pending_team_send"], (store) => {
-    const encryptionKey = readOrCreateStoreKey(koedHome, resolvedDeps);
-    const key = pendingSendKey(input);
-    const previous = store.pendingCollaborationSends[key];
-    const previousRecord = previous
-      ? readPendingSendRecord(encryptionKey, previous)
-      : null;
-    if (
-      previous &&
-      (!previousRecord ||
-        previousRecord.ownerId !== input.ownerId ||
-        previousRecord.body !== input.body)
-    ) {
-      throw new Error("Collaboration pending send identity was reused.");
-    }
-    const now = resolvedDeps.now().toISOString();
-    const nextLocalCreationOrder =
-      Math.max(
-        0,
-        ...Object.values(store.pendingCollaborationSends).map(
-          (record) =>
-            record.localCreationOrder ??
-            Math.max(1, Date.parse(record.createdAt))
+  return mutateStore(
+    koedHome,
+    resolvedDeps,
+    ["pending_team_send"],
+    (store, core) => {
+      const encryptionKey = core.readOrCreateKey();
+      const key = pendingSendKey(input);
+      const previous = store.pendingCollaborationSends[key];
+      const previousRecord = previous
+        ? readPendingSendRecord(encryptionKey, previous)
+        : null;
+      if (
+        previous &&
+        (!previousRecord ||
+          previousRecord.ownerId !== input.ownerId ||
+          previousRecord.body !== input.body)
+      ) {
+        throw new Error("Collaboration pending send identity was reused.");
+      }
+      const now = resolvedDeps.now().toISOString();
+      const nextLocalCreationOrder =
+        Math.max(
+          0,
+          ...Object.values(store.pendingCollaborationSends).map(
+            (record) =>
+              record.localCreationOrder ??
+              Math.max(1, Date.parse(record.createdAt))
+          )
+        ) + 1;
+      const stored: StoredCollaborationPendingSendRecord = {
+        schemaVersion: 1,
+        key,
+        ownerId: input.ownerId,
+        backendId: input.backendId,
+        remotePrincipalId: input.remotePrincipalId,
+        deviceCredentialId: input.deviceCredentialId,
+        scope: input.thread.scope,
+        threadId: input.thread.threadId,
+        teamId: "teamId" in input.thread ? input.thread.teamId : null,
+        clientMessageId: input.clientMessageId,
+        localCreationOrder:
+          previous?.localCreationOrder ?? nextLocalCreationOrder,
+        attemptCount: options.resetAttempts ? 0 : (previous?.attemptCount ?? 0),
+        state: "pending",
+        failure: null,
+        nextAttemptAt: null,
+        createdAt: previous?.createdAt ?? now,
+        updatedAt: now,
+        envelope: encryptSecret(
+          encryptionKey,
+          input.body,
+          now,
+          resolvedDeps,
+          previous?.envelope,
+          pendingSendAad(key)
         )
-      ) + 1;
-    const stored: StoredCollaborationPendingSendRecord = {
-      schemaVersion: 1,
-      key,
-      ownerId: input.ownerId,
-      backendId: input.backendId,
-      remotePrincipalId: input.remotePrincipalId,
-      deviceCredentialId: input.deviceCredentialId,
-      scope: input.thread.scope,
-      threadId: input.thread.threadId,
-      teamId: "teamId" in input.thread ? input.thread.teamId : null,
-      clientMessageId: input.clientMessageId,
-      localCreationOrder:
-        previous?.localCreationOrder ?? nextLocalCreationOrder,
-      attemptCount: options.resetAttempts ? 0 : (previous?.attemptCount ?? 0),
-      state: "pending",
-      failure: null,
-      nextAttemptAt: null,
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-      envelope: encryptSecret(
-        encryptionKey,
-        input.body,
-        now,
-        resolvedDeps,
-        previous?.envelope,
-        pendingSendAad(key)
-      )
-    };
-    store.pendingCollaborationSends[key] = stored;
-    store.updatedAt = now;
-    return {
-      result: readPendingSendRecord(encryptionKey, stored)!,
-      changed: true
-    };
-  });
+      };
+      store.pendingCollaborationSends[key] = stored;
+      store.updatedAt = now;
+      return {
+        result: readPendingSendRecord(encryptionKey, stored)!,
+        changed: true
+      };
+    }
+  );
 };
 
 export const listCollaborationPendingSends = (
@@ -960,19 +978,28 @@ export const listCollaborationPendingSends = (
   deps: UpstreamCredentialSecretStoreDeps = {}
 ): CollaborationPendingSendRecord[] => {
   const resolvedDeps = depsWithDefaults(deps);
-  const store = readStoreForRead(koedHome, resolvedDeps);
-  const encryptionKey = readStoreKey(koedHome, resolvedDeps);
-  if (!store || !encryptionKey) return [];
-  return Object.values(store.pendingCollaborationSends)
-    .map((record) => readPendingSendRecord(encryptionKey, record))
-    .filter((record): record is CollaborationPendingSendRecord =>
-      Boolean(record)
-    )
-    .sort(
-      (left, right) =>
-        left.localCreationOrder - right.localCreationOrder ||
-        left.createdAt.localeCompare(right.createdAt)
-    );
+  const reader = encryptedStateCore(koedHome, resolvedDeps).openReadSession();
+  let primary: { error: unknown } | undefined;
+  try {
+    const store = reader.readFailClosed({});
+    const encryptionKey = reader.readKey();
+    if (!store || !encryptionKey) return [];
+    return Object.values(store.pendingCollaborationSends)
+      .map((record) => readPendingSendRecord(encryptionKey, record))
+      .filter((record): record is CollaborationPendingSendRecord =>
+        Boolean(record)
+      )
+      .sort(
+        (left, right) =>
+          left.localCreationOrder - right.localCreationOrder ||
+          left.createdAt.localeCompare(right.createdAt)
+      );
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    closeEncryptedStateSession(reader, primary);
+  }
 };
 
 export const updateCollaborationPendingSendState = (
@@ -1000,34 +1027,40 @@ export const updateCollaborationPendingSendState = (
     throw new Error("Collaboration pending send state is invalid.");
   }
   const resolvedDeps = depsWithDefaults(deps);
-  return mutateStore(koedHome, resolvedDeps, ["pending_team_send"], (store) => {
-    const stored = store.pendingCollaborationSends[input.key];
-    if (!stored) return { result: null, changed: false };
-    const encryptionKey = readStoreKey(koedHome, resolvedDeps);
-    if (!encryptionKey || !readPendingSendRecord(encryptionKey, stored)) {
-      return { result: null, changed: false };
+  return mutateStore(
+    koedHome,
+    resolvedDeps,
+    ["pending_team_send"],
+    (store, core) => {
+      const stored = store.pendingCollaborationSends[input.key];
+      if (!stored) return { result: null, changed: false };
+      const encryptionKey = core.readKey();
+      if (!encryptionKey || !readPendingSendRecord(encryptionKey, stored)) {
+        return { result: null, changed: false };
+      }
+      const now = resolvedDeps.now().toISOString();
+      const updated: StoredCollaborationPendingSendRecord = {
+        ...stored,
+        localCreationOrder:
+          stored.localCreationOrder ??
+          Math.max(1, Date.parse(stored.createdAt)),
+        attemptCount: input.attemptCount,
+        state: input.state,
+        failure:
+          input.state === "pending"
+            ? null
+            : (input.failure ?? stored.failure ?? legacyPendingSendFailure),
+        nextAttemptAt: input.nextAttemptAt,
+        updatedAt: now
+      };
+      store.pendingCollaborationSends[input.key] = updated;
+      store.updatedAt = now;
+      return {
+        result: readPendingSendRecord(encryptionKey, updated),
+        changed: true
+      };
     }
-    const now = resolvedDeps.now().toISOString();
-    const updated: StoredCollaborationPendingSendRecord = {
-      ...stored,
-      localCreationOrder:
-        stored.localCreationOrder ?? Math.max(1, Date.parse(stored.createdAt)),
-      attemptCount: input.attemptCount,
-      state: input.state,
-      failure:
-        input.state === "pending"
-          ? null
-          : (input.failure ?? stored.failure ?? legacyPendingSendFailure),
-      nextAttemptAt: input.nextAttemptAt,
-      updatedAt: now
-    };
-    store.pendingCollaborationSends[input.key] = updated;
-    store.updatedAt = now;
-    return {
-      result: readPendingSendRecord(encryptionKey, updated),
-      changed: true
-    };
-  });
+  );
 };
 
 export const deleteCollaborationPendingSend = (
@@ -1179,8 +1212,8 @@ export const storeDesktopLocalCredential = (
     koedHome,
     resolvedDeps,
     ["desktop_credential"],
-    (store) => {
-      const key = readOrCreateStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readOrCreateKey();
       if (store.secrets[desktopLocalCredentialReference]) {
         throw new Error("A desktop local credential is already stored.");
       }
@@ -1213,19 +1246,28 @@ export const readDesktopLocalCredentialAuthorization = (
   deps: UpstreamCredentialSecretStoreDeps = {}
 ): DesktopLocalCredentialAuthorization | null => {
   const resolvedDeps = depsWithDefaults(deps);
-  const store = readStoreForRead(koedHome, resolvedDeps);
-  const key = readStoreKey(koedHome, resolvedDeps);
-  const envelope = store?.secrets[desktopLocalCredentialReference];
-  if (!key || !envelope) {
-    return null;
-  }
+  const reader = encryptedStateCore(koedHome, resolvedDeps).openReadSession();
+  let primary: { error: unknown } | undefined;
   try {
-    const payload = parseDesktopLocalCredentialPayload(
-      decryptSecret(key, envelope)
-    );
-    return payload ? desktopLocalCredentialAuthorization(payload) : null;
-  } catch {
-    return null;
+    const store = reader.readFailClosed({});
+    const key = reader.readKey();
+    const envelope = store?.secrets[desktopLocalCredentialReference];
+    if (!key || !envelope) {
+      return null;
+    }
+    try {
+      const payload = parseDesktopLocalCredentialPayload(
+        decryptSecret(key, envelope)
+      );
+      return payload ? desktopLocalCredentialAuthorization(payload) : null;
+    } catch {
+      return null;
+    }
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    closeEncryptedStateSession(reader, primary);
   }
 };
 
@@ -1271,8 +1313,8 @@ export const rotateDesktopLocalCredential = (
     koedHome,
     resolvedDeps,
     ["desktop_credential"],
-    (store) => {
-      const key = readStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readKey();
       const previous = store.secrets[desktopLocalCredentialReference];
       if (!key || !previous) return { result: null, changed: false };
       let current: DesktopLocalCredentialPayload | null;
@@ -1320,8 +1362,8 @@ export const upgradeDesktopLocalCredential = (
     koedHome,
     resolvedDeps,
     ["desktop_credential"],
-    (store) => {
-      const key = readStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readKey();
       const previous = store.secrets[desktopLocalCredentialReference];
       if (!key || !previous) return { result: null, changed: false };
       let current: DesktopLocalCredentialPayload | null;
@@ -1428,8 +1470,8 @@ export const storeLocalEdgeClientCredential = (
     koedHome,
     resolvedDeps,
     ["local_edge_client_credential"],
-    (store) => {
-      const key = readOrCreateStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readOrCreateKey();
       const now = resolvedDeps.now().toISOString();
       store.secrets[reference] = encryptSecret(
         key,
@@ -1486,8 +1528,8 @@ export const storeEnrollmentCredentialCustody = (
     koedHome,
     resolvedDeps,
     ["upstream_credential", "local_edge_client_credential"],
-    (store) => {
-      const key = readOrCreateStoreKey(koedHome, resolvedDeps);
+    (store, core) => {
+      const key = core.readOrCreateKey();
       const now = resolvedDeps.now().toISOString();
       store.secrets[upstreamReference] = encryptSecret(
         key,
@@ -1543,44 +1585,53 @@ export const readLocalEdgeClientCredentialAuthorization = (
     return null;
   }
   const resolvedDeps = depsWithDefaults(deps);
-  const store = readStoreForRead(koedHome, resolvedDeps);
-  const key = readStoreKey(koedHome, resolvedDeps);
-  const envelope =
-    store?.secrets[localEdgeClientCredentialReferenceFor(backendId)];
-  if (!key || !envelope) {
-    return null;
-  }
+  const reader = encryptedStateCore(koedHome, resolvedDeps).openReadSession();
+  let primary: { error: unknown } | undefined;
   try {
-    const payload = JSON.parse(decryptSecret(key, envelope)) as Record<
-      string,
-      unknown
-    >;
-    if (
-      payload.schemaVersion !== 1 ||
-      payload.backendId !== backendId ||
-      payload.credentialKeyId !== parsed.credentialKeyId ||
-      typeof payload.secret !== "string" ||
-      !isSafeAuthorizationValue(payload.secret) ||
-      !Array.isArray(payload.operationFamilies)
-    ) {
+    const store = reader.readFailClosed({});
+    const key = reader.readKey();
+    const envelope =
+      store?.secrets[localEdgeClientCredentialReferenceFor(backendId)];
+    if (!key || !envelope) {
       return null;
     }
-    const operationFamilies = normalizeOperationFamilies(
-      payload.operationFamilies.filter(
-        (family): family is string => typeof family === "string"
-      )
-    );
-    if (operationFamilies.length !== payload.operationFamilies.length) {
+    try {
+      const payload = JSON.parse(decryptSecret(key, envelope)) as Record<
+        string,
+        unknown
+      >;
+      if (
+        payload.schemaVersion !== 1 ||
+        payload.backendId !== backendId ||
+        payload.credentialKeyId !== parsed.credentialKeyId ||
+        typeof payload.secret !== "string" ||
+        !isSafeAuthorizationValue(payload.secret) ||
+        !Array.isArray(payload.operationFamilies)
+      ) {
+        return null;
+      }
+      const operationFamilies = normalizeOperationFamilies(
+        payload.operationFamilies.filter(
+          (family): family is string => typeof family === "string"
+        )
+      );
+      if (operationFamilies.length !== payload.operationFamilies.length) {
+        return null;
+      }
+      return {
+        authorization: `Koed-Device ${parsed.credentialKeyId}:${payload.secret}`,
+        backendId,
+        credentialKeyId: parsed.credentialKeyId,
+        operationFamilies
+      };
+    } catch {
       return null;
     }
-    return {
-      authorization: `Koed-Device ${parsed.credentialKeyId}:${payload.secret}`,
-      backendId,
-      credentialKeyId: parsed.credentialKeyId,
-      operationFamilies
-    };
-  } catch {
-    return null;
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    closeEncryptedStateSession(reader, primary);
   }
 };
 
@@ -2223,68 +2274,73 @@ export const storeCollaborationActionGrantCustody = (
     body: input.body,
     idempotencyKey: input.idempotencyKey.toLowerCase()
   });
-  return mutateStore(koedHome, resolvedDeps, ["action_grant"], (store) => {
-    const secret = createActionGrantSecret(resolvedDeps);
-    const commitmentHash = highRiskActionGrantCommitmentHash(secret);
-    const nowDate = resolvedDeps.now();
-    const now = nowDate.toISOString();
-    const metadata: StoredActionGrantMetadata = {
-      schemaVersion: 1,
-      backendId,
-      deploymentBaseUrl: deployment.baseUrl,
-      deploymentOrigin: deployment.origin,
-      deviceCredentialId,
-      localOwnerUserId,
-      principalUserId,
-      operationFamily: input.operationFamily,
-      action,
-      teamId,
-      targetId,
-      method: input.method,
-      path,
-      bodyHash,
-      requestHash,
-      expiresAt
-    };
-    const key = readOrCreateStoreKey(koedHome, resolvedDeps);
-    pruneTerminalActionGrantRecords(store, nowDate);
-    if (store.actionGrants[referenceId]) {
-      throw new Error("An Action Grant custody record already exists.");
-    }
-    const record: StoredActionGrantRecord = {
-      schemaVersion: 1,
-      referenceId,
-      commitmentHash,
-      lifecycle: "unclassified",
-      approvalTier: null,
-      review: null,
-      state: "pending",
-      approvalState: null,
-      activationUrl: null,
-      ambiguousUntil: null,
-      createdAt: now,
-      updatedAt: now,
-      metadata,
-      envelope: encryptSecret(
-        key,
-        secret,
-        now,
-        resolvedDeps,
-        undefined,
-        actionGrantAad({ referenceId, commitmentHash, metadata })
-      )
-    };
-    store.actionGrants[referenceId] = record;
-    store.updatedAt = now;
-    return {
-      result: {
+  return mutateStore(
+    koedHome,
+    resolvedDeps,
+    ["action_grant"],
+    (store, core) => {
+      const secret = createActionGrantSecret(resolvedDeps);
+      const commitmentHash = highRiskActionGrantCommitmentHash(secret);
+      const nowDate = resolvedDeps.now();
+      const now = nowDate.toISOString();
+      const metadata: StoredActionGrantMetadata = {
+        schemaVersion: 1,
+        backendId,
+        deploymentBaseUrl: deployment.baseUrl,
+        deploymentOrigin: deployment.origin,
+        deviceCredentialId,
+        localOwnerUserId,
+        principalUserId,
+        operationFamily: input.operationFamily,
+        action,
+        teamId,
+        targetId,
+        method: input.method,
+        path,
+        bodyHash,
+        requestHash,
+        expiresAt
+      };
+      const key = core.readOrCreateKey();
+      pruneTerminalActionGrantRecords(store, nowDate);
+      if (store.actionGrants[referenceId]) {
+        throw new Error("An Action Grant custody record already exists.");
+      }
+      const record: StoredActionGrantRecord = {
+        schemaVersion: 1,
         referenceId,
-        secret,
-        commitmentHash
-      },
-      changed: true
-    };
-  });
+        commitmentHash,
+        lifecycle: "unclassified",
+        approvalTier: null,
+        review: null,
+        state: "pending",
+        approvalState: null,
+        activationUrl: null,
+        ambiguousUntil: null,
+        createdAt: now,
+        updatedAt: now,
+        metadata,
+        envelope: encryptSecret(
+          key,
+          secret,
+          now,
+          resolvedDeps,
+          undefined,
+          actionGrantAad({ referenceId, commitmentHash, metadata })
+        )
+      };
+      store.actionGrants[referenceId] = record;
+      store.updatedAt = now;
+      return {
+        result: {
+          referenceId,
+          secret,
+          commitmentHash
+        },
+        changed: true
+      };
+    }
+  );
 };
 
 export const readCollaborationActionGrantCustodyStatus = (
@@ -2409,121 +2465,126 @@ export const updateCollaborationActionGrantCustodyStatus = (
   deps: UpstreamCredentialSecretStoreDeps = {}
 ): CollaborationActionGrantStatusRecord | null => {
   const resolvedDeps = depsWithDefaults(deps);
-  return mutateStore(koedHome, resolvedDeps, ["action_grant"], (store) => {
-    const record = readParsedActionGrantRecord(store, input.referenceId);
-    if (!record) return { result: null, changed: false };
-    if (!validateActionGrantAccess(record, input)) {
-      deleteActionGrantRecord(store, record.referenceId);
-      store.updatedAt = resolvedDeps.now().toISOString();
-      return { result: null, changed: true };
-    }
-    const nowIso = resolvedDeps.now().toISOString();
-    const approvalTier = input.approvalTier ?? record.approvalTier;
-    const review =
-      input.review === undefined
-        ? record.review
-        : input.review
-          ? collaborationApprovalReviewSchema.parse(input.review)
+  return mutateStore(
+    koedHome,
+    resolvedDeps,
+    ["action_grant"],
+    (store, core) => {
+      const record = readParsedActionGrantRecord(store, input.referenceId);
+      if (!record) return { result: null, changed: false };
+      if (!validateActionGrantAccess(record, input)) {
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = resolvedDeps.now().toISOString();
+        return { result: null, changed: true };
+      }
+      const nowIso = resolvedDeps.now().toISOString();
+      const approvalTier = input.approvalTier ?? record.approvalTier;
+      const review =
+        input.review === undefined
+          ? record.review
+          : input.review
+            ? collaborationApprovalReviewSchema.parse(input.review)
+            : null;
+      if (
+        approvalTier === null ||
+        (approvalTier === "direct") !== (review === null)
+      ) {
+        return { result: null, changed: false };
+      }
+      if (
+        input.state === "consumed" ||
+        input.state === "denied" ||
+        input.state === "revoked" ||
+        input.state === "expired" ||
+        input.state === "canceled"
+      ) {
+        const expiresAt =
+          input.expiresAt === undefined
+            ? record.metadata.expiresAt
+            : validateCanonicalTimestamp(input.expiresAt, "expiresAt");
+        const status: CollaborationActionGrantStatusRecord = {
+          version: 1,
+          actionGrant: { id: record.referenceId },
+          approvalTier,
+          review,
+          state: input.state,
+          activationUrl: null,
+          expiresAt
+        };
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = nowIso;
+        return { result: status, changed: true };
+      }
+      const ambiguousUntil =
+        "ambiguousUntil" in input
+          ? input.ambiguousUntil === undefined || input.ambiguousUntil === null
+            ? null
+            : validateCanonicalTimestamp(input.ambiguousUntil, "ambiguousUntil")
           : null;
-    if (
-      approvalTier === null ||
-      (approvalTier === "direct") !== (review === null)
-    ) {
-      return { result: null, changed: false };
-    }
-    if (
-      input.state === "consumed" ||
-      input.state === "denied" ||
-      input.state === "revoked" ||
-      input.state === "expired" ||
-      input.state === "canceled"
-    ) {
       const expiresAt =
-        input.expiresAt === undefined
-          ? record.metadata.expiresAt
-          : validateCanonicalTimestamp(input.expiresAt, "expiresAt");
-      const status: CollaborationActionGrantStatusRecord = {
-        version: 1,
-        actionGrant: { id: record.referenceId },
-        approvalTier,
-        review,
-        state: input.state,
-        activationUrl: null,
-        expiresAt
-      };
-      deleteActionGrantRecord(store, record.referenceId);
+        "expiresAt" in input && input.expiresAt !== undefined
+          ? validateCanonicalTimestamp(input.expiresAt, "expiresAt")
+          : record.metadata.expiresAt;
+      const previousMetadata = {
+        ...record.metadata
+      } satisfies StoredActionGrantMetadata;
+      record.state = legacyCompatibleActionGrantState(input.state);
+      record.approvalState = input.state;
+      record.approvalTier = approvalTier;
+      record.review = review;
+      record.activationUrl =
+        input.state === "pending"
+          ? input.activationUrl === null
+            ? null
+            : validateActionGrantActivationUrl(
+                input.activationUrl,
+                record.metadata.deploymentOrigin
+              )
+          : null;
+      record.metadata.expiresAt = expiresAt;
+      if (record.metadata.expiresAt !== previousMetadata.expiresAt) {
+        const key = core.readKey();
+        if (!key) {
+          deleteActionGrantRecord(store, record.referenceId);
+          store.updatedAt = nowIso;
+          return { result: null, changed: true };
+        }
+        try {
+          const secret = decryptSecret(
+            key,
+            record.envelope,
+            actionGrantAad({
+              referenceId: record.referenceId,
+              commitmentHash: record.commitmentHash,
+              metadata: previousMetadata
+            })
+          );
+          record.envelope = encryptSecret(
+            key,
+            secret,
+            nowIso,
+            resolvedDeps,
+            undefined,
+            actionGrantAad({
+              referenceId: record.referenceId,
+              commitmentHash: record.commitmentHash,
+              metadata: record.metadata
+            })
+          );
+        } catch {
+          deleteActionGrantRecord(store, record.referenceId);
+          store.updatedAt = nowIso;
+          return { result: null, changed: true };
+        }
+      }
+      record.ambiguousUntil = ambiguousUntil;
+      record.lifecycle = ambiguousUntil ? "ambiguous" : "classified";
+      record.updatedAt = nowIso;
+      store.actionGrants[record.referenceId] = record;
       store.updatedAt = nowIso;
-      return { result: status, changed: true };
+      return { result: actionGrantStatusRecord(record), changed: true };
     }
-    const ambiguousUntil =
-      "ambiguousUntil" in input
-        ? input.ambiguousUntil === undefined || input.ambiguousUntil === null
-          ? null
-          : validateCanonicalTimestamp(input.ambiguousUntil, "ambiguousUntil")
-        : null;
-    const expiresAt =
-      "expiresAt" in input && input.expiresAt !== undefined
-        ? validateCanonicalTimestamp(input.expiresAt, "expiresAt")
-        : record.metadata.expiresAt;
-    const previousMetadata = {
-      ...record.metadata
-    } satisfies StoredActionGrantMetadata;
-    record.state = legacyCompatibleActionGrantState(input.state);
-    record.approvalState = input.state;
-    record.approvalTier = approvalTier;
-    record.review = review;
-    record.activationUrl =
-      input.state === "pending"
-        ? input.activationUrl === null
-          ? null
-          : validateActionGrantActivationUrl(
-              input.activationUrl,
-              record.metadata.deploymentOrigin
-            )
-        : null;
-    record.metadata.expiresAt = expiresAt;
-    if (record.metadata.expiresAt !== previousMetadata.expiresAt) {
-      const key = readStoreKey(koedHome, resolvedDeps);
-      if (!key) {
-        deleteActionGrantRecord(store, record.referenceId);
-        store.updatedAt = nowIso;
-        return { result: null, changed: true };
-      }
-      try {
-        const secret = decryptSecret(
-          key,
-          record.envelope,
-          actionGrantAad({
-            referenceId: record.referenceId,
-            commitmentHash: record.commitmentHash,
-            metadata: previousMetadata
-          })
-        );
-        record.envelope = encryptSecret(
-          key,
-          secret,
-          nowIso,
-          resolvedDeps,
-          undefined,
-          actionGrantAad({
-            referenceId: record.referenceId,
-            commitmentHash: record.commitmentHash,
-            metadata: record.metadata
-          })
-        );
-      } catch {
-        deleteActionGrantRecord(store, record.referenceId);
-        store.updatedAt = nowIso;
-        return { result: null, changed: true };
-      }
-    }
-    record.ambiguousUntil = ambiguousUntil;
-    record.lifecycle = ambiguousUntil ? "ambiguous" : "classified";
-    record.updatedAt = nowIso;
-    store.actionGrants[record.referenceId] = record;
-    store.updatedAt = nowIso;
-    return { result: actionGrantStatusRecord(record), changed: true };
-  });
+  );
 };
 
 export const deleteCollaborationActionGrantCustody = (
@@ -2572,82 +2633,87 @@ export const resolveCollaborationActionGrantSecret = (
   deps: UpstreamCredentialSecretStoreDeps = {}
 ): string | null => {
   const resolvedDeps = depsWithDefaults(deps);
-  return mutateStore(koedHome, resolvedDeps, ["action_grant"], (store) => {
-    const record = readParsedActionGrantRecord(store, input.referenceId);
-    if (!record) return { result: null, changed: false };
-    const now = resolvedDeps.now();
-    const accessMatches = validateActionGrantAccess(record, input);
-    const expired = recordIsExpired(record, now);
-    const terminal =
-      record.approvalState === "consumed" ||
-      record.approvalState === "denied" ||
-      record.approvalState === "revoked" ||
-      record.approvalState === "expired" ||
-      record.approvalState === "canceled";
-    if (!accessMatches || expired || terminal) {
-      deleteActionGrantRecord(store, record.referenceId);
-      store.updatedAt = now.toISOString();
-      return { result: null, changed: true };
+  return mutateStore(
+    koedHome,
+    resolvedDeps,
+    ["action_grant"],
+    (store, core) => {
+      const record = readParsedActionGrantRecord(store, input.referenceId);
+      if (!record) return { result: null, changed: false };
+      const now = resolvedDeps.now();
+      const accessMatches = validateActionGrantAccess(record, input);
+      const expired = recordIsExpired(record, now);
+      const terminal =
+        record.approvalState === "consumed" ||
+        record.approvalState === "denied" ||
+        record.approvalState === "revoked" ||
+        record.approvalState === "expired" ||
+        record.approvalState === "canceled";
+      if (!accessMatches || expired || terminal) {
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = now.toISOString();
+        return { result: null, changed: true };
+      }
+      if (record.approvalState !== "approved") {
+        return { result: null, changed: false };
+      }
+      if (
+        record.ambiguousUntil !== null &&
+        Date.parse(record.ambiguousUntil) <= now.getTime()
+      ) {
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = now.toISOString();
+        return { result: null, changed: true };
+      }
+      if (record.ambiguousUntil !== null) {
+        return { result: null, changed: false };
+      }
+      const validatedPath = validateActionGrantPath(input.path);
+      const requestHash = actionGrantRequestHash({
+        method: input.method,
+        path: validatedPath,
+        body: input.body,
+        idempotencyKey: validateUuid(input.idempotencyKey, "idempotencyKey")
+      });
+      const bodyHash = actionGrantBodyHash(input.body);
+      if (
+        !actionGrantOperationFamilySet.has(input.operationFamily) ||
+        record.metadata.operationFamily !== input.operationFamily ||
+        record.metadata.action !== validateActionGrantAction(input.action) ||
+        record.metadata.teamId !==
+          normalizeNullableUuid(input.teamId, "teamId") ||
+        record.metadata.targetId !==
+          normalizeNullableUuid(input.targetId, "targetId") ||
+        record.metadata.method !== input.method ||
+        record.metadata.path !== validatedPath ||
+        record.metadata.bodyHash !== bodyHash ||
+        record.metadata.requestHash !== requestHash
+      ) {
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = now.toISOString();
+        return { result: null, changed: true };
+      }
+      const key = core.readKey();
+      if (!key) return { result: null, changed: false };
+      try {
+        const secret = decryptSecret(
+          key,
+          record.envelope,
+          actionGrantAad({
+            referenceId: record.referenceId,
+            commitmentHash: record.commitmentHash,
+            metadata: record.metadata
+          })
+        );
+        return {
+          result: actionGrantSecretPattern.test(secret) ? secret : null,
+          changed: false
+        };
+      } catch {
+        deleteActionGrantRecord(store, record.referenceId);
+        store.updatedAt = now.toISOString();
+        return { result: null, changed: true };
+      }
     }
-    if (record.approvalState !== "approved") {
-      return { result: null, changed: false };
-    }
-    if (
-      record.ambiguousUntil !== null &&
-      Date.parse(record.ambiguousUntil) <= now.getTime()
-    ) {
-      deleteActionGrantRecord(store, record.referenceId);
-      store.updatedAt = now.toISOString();
-      return { result: null, changed: true };
-    }
-    if (record.ambiguousUntil !== null) {
-      return { result: null, changed: false };
-    }
-    const validatedPath = validateActionGrantPath(input.path);
-    const requestHash = actionGrantRequestHash({
-      method: input.method,
-      path: validatedPath,
-      body: input.body,
-      idempotencyKey: validateUuid(input.idempotencyKey, "idempotencyKey")
-    });
-    const bodyHash = actionGrantBodyHash(input.body);
-    if (
-      !actionGrantOperationFamilySet.has(input.operationFamily) ||
-      record.metadata.operationFamily !== input.operationFamily ||
-      record.metadata.action !== validateActionGrantAction(input.action) ||
-      record.metadata.teamId !==
-        normalizeNullableUuid(input.teamId, "teamId") ||
-      record.metadata.targetId !==
-        normalizeNullableUuid(input.targetId, "targetId") ||
-      record.metadata.method !== input.method ||
-      record.metadata.path !== validatedPath ||
-      record.metadata.bodyHash !== bodyHash ||
-      record.metadata.requestHash !== requestHash
-    ) {
-      deleteActionGrantRecord(store, record.referenceId);
-      store.updatedAt = now.toISOString();
-      return { result: null, changed: true };
-    }
-    const key = readStoreKey(koedHome, resolvedDeps);
-    if (!key) return { result: null, changed: false };
-    try {
-      const secret = decryptSecret(
-        key,
-        record.envelope,
-        actionGrantAad({
-          referenceId: record.referenceId,
-          commitmentHash: record.commitmentHash,
-          metadata: record.metadata
-        })
-      );
-      return {
-        result: actionGrantSecretPattern.test(secret) ? secret : null,
-        changed: false
-      };
-    } catch {
-      deleteActionGrantRecord(store, record.referenceId);
-      store.updatedAt = now.toISOString();
-      return { result: null, changed: true };
-    }
-  });
+  );
 };

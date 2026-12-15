@@ -33,7 +33,8 @@ import {
 } from "./ipc/desktop-feature-flags.js";
 import {
   cliInstallCommandChannel,
-  cliInstallProgressChannel
+  cliInstallProgressChannel,
+  type PrivacyOfflineSource
 } from "./cli-install/protocol.js";
 import {
   clipboardWriteChannel,
@@ -170,11 +171,11 @@ contextBridge.exposeInMainWorld("koedDesktop", {
   cliInstall: Object.freeze({
     getStatus: () =>
       ipcRenderer.invoke(cliInstallCommandChannel, { operation: "status" }),
-    installPrivacy: (consent: boolean, offlinePath?: string) =>
+    installPrivacy: (consent: boolean, offlineSource?: PrivacyOfflineSource) =>
       ipcRenderer.invoke(cliInstallCommandChannel, {
         operation: "install",
         consent,
-        ...(offlinePath ? { offlinePath } : {})
+        ...(offlineSource ? { offlineSource } : {})
       }),
     cancel: () =>
       ipcRenderer.invoke(cliInstallCommandChannel, { operation: "cancel" }),

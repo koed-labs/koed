@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +57,16 @@ const fixture = () => {
       ]
     ],
     ["linux/arm64", ["runtime.node"]],
-    ["win32/x64", ["runtime.node"]]
+    [
+      "win32/x64",
+      [
+        "DirectML.dll",
+        "dxcompiler.dll",
+        "dxil.dll",
+        "onnxruntime.dll",
+        "onnxruntime_binding.node"
+      ]
+    ]
   ]) {
     for (const file of files) {
       write(
@@ -68,6 +78,7 @@ const fixture = () => {
     "sharp-darwin-arm64",
     "sharp-libvips-darwin-arm64",
     "sharp-linux-x64",
+    "sharp-win32-x64",
     "colour"
   ]) {
     write(resolve(root, "node_modules/@img", name, "package.json"), "{}");
@@ -202,6 +213,111 @@ test("keeps only Linux x64 ONNX, Sharp, and Argon2 payloads", () => {
   assert.equal(
     existsSync(resolve(runtimeRoot, "node_modules/onnxruntime-web")),
     false
+  );
+});
+
+test("retains only reviewed Windows x64 native payloads", () => {
+  const runtimeRoot = fixture();
+  const result = prunePrivacyRuntimeForTarget({
+    repoRoot: resolve("."),
+    runtimeRoot,
+    platform: "windows",
+    architecture: "x64"
+  });
+  assert.deepEqual(result.nativeFiles, [
+    "DirectML.dll",
+    "dxcompiler.dll",
+    "dxil.dll",
+    "onnxruntime.dll",
+    "onnxruntime_binding.node"
+  ]);
+  assert.deepEqual(result.executionProviderFiles, {});
+  assert.equal(
+    existsSync(resolve(runtimeRoot, "node_modules/@img/sharp-win32-x64")),
+    true
+  );
+  assert.equal(
+    existsSync(resolve(runtimeRoot, "node_modules/@img/sharp-linux-x64")),
+    false
+  );
+  assert.equal(
+    existsSync(
+      resolve(
+        runtimeRoot,
+        "node_modules/argon2/prebuilds/win32-x64/argon2.node"
+      )
+    ),
+    true
+  );
+  assert.equal(
+    existsSync(resolve(runtimeRoot, "node_modules/argon2/prebuilds/linux-x64")),
+    false
+  );
+  assert.equal(
+    existsSync(
+      resolve(runtimeRoot, "node_modules/onnxruntime-node/bin/napi-v6/linux")
+    ),
+    false
+  );
+});
+
+test("rejects unreviewed Windows ONNX native files", () => {
+  const runtimeRoot = fixture();
+  write(
+    resolve(
+      runtimeRoot,
+      "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/unreviewed.dll"
+    )
+  );
+  assert.throws(
+    () =>
+      prunePrivacyRuntimeForTarget({
+        repoRoot: resolve("."),
+        runtimeRoot,
+        platform: "windows",
+        architecture: "x64"
+      }),
+    /ONNX file shape changed/
+  );
+});
+
+test("rejects a missing reviewed Windows ONNX file", () => {
+  const runtimeRoot = fixture();
+  unlinkSync(
+    resolve(
+      runtimeRoot,
+      "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll"
+    )
+  );
+  assert.throws(
+    () =>
+      prunePrivacyRuntimeForTarget({
+        repoRoot: resolve("."),
+        runtimeRoot,
+        platform: "windows",
+        architecture: "x64"
+      }),
+    /ONNX file shape changed/
+  );
+});
+
+test("rejects non-file entries in the reviewed Windows ONNX directory", () => {
+  const runtimeRoot = fixture();
+  mkdirSync(
+    resolve(
+      runtimeRoot,
+      "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/unreviewed"
+    )
+  );
+  assert.throws(
+    () =>
+      prunePrivacyRuntimeForTarget({
+        repoRoot: resolve("."),
+        runtimeRoot,
+        platform: "windows",
+        architecture: "x64"
+      }),
+    /ONNX file shape changed/
   );
 });
 

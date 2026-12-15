@@ -35,7 +35,7 @@ export function InstallSetupDialog({
           </DialogTitle>
           <DialogDescription>
             {privacy
-              ? `Helps remove personally identifiable information (PII) before memory is shared with your Team.${!busy && !ready ? " Installation downloads both the Privacy runtime and model. The total download size is not yet known." : ""}`
+              ? `Helps remove personally identifiable information (PII) before memory is shared with your Team.${!busy && !ready && !props.privacyFromFiles ? " Installation downloads both the Privacy runtime and model. The total download size is not yet known." : ""}`
               : "Use the koed command from any terminal."}
           </DialogDescription>
         </DialogHeader>

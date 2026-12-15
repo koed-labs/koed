@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import {
   appRuntimePackages,
@@ -70,6 +72,72 @@ const requiredSharedFixtures = [
   "node_modules/@koed-labs/mcp-server/integrations/pi/managed-rpc-host.mjs",
   "node_modules/@koed-labs/mcp-server/integrations/pi/managed-permissions.mjs"
 ];
+
+test("staged services can link Desktop entrypoints but only use registered file operations", async () => {
+  const root = mkdtempSync(resolve(tmpdir(), "koed-shared-runtime-"));
+  roots.push(root);
+  for (const entry of requiredSharedFixtures) write(resolve(root, entry));
+  const shared = resolve(root, "node_modules/@koed-labs/shared");
+  write(resolve(shared, "package.json"), '{"type":"module"}');
+  const source = resolve(root, "source.mjs");
+  write(source, "export const source = true;");
+  const entry = resolve(shared, "dist/service.js");
+  write(
+    resolve(shared, "dist/windows-runtime.js"),
+    "export const withWindowsLocalServiceSecrets = () => 2;"
+  );
+  write(
+    entry,
+    [
+      'export { reopenInstalledWindowsCli, reopenInstalledWindowsServer, installedWindowsAddons } from "./windows-installed.js";',
+      'export { reopenWindowsDevelopmentServer } from "./windows-development.js";',
+      'export { withWindowsLocalServiceSecrets } from "./windows-runtime.js";'
+    ].join("\n")
+  );
+  for (const name of ["windows-development", "windows-installed"])
+    linkSync(source, resolve(shared, "dist", name + ".js"));
+  finalizeStagedAppRuntime(root);
+  const api = await import(pathToFileURL(entry).href);
+  assert.equal(api.withWindowsLocalServiceSecrets(), 2);
+  for (const open of [
+    api.reopenInstalledWindowsCli,
+    api.reopenInstalledWindowsServer,
+    api.installedWindowsAddons,
+    api.reopenWindowsDevelopmentServer
+  ])
+    assert.throws(open, /cannot open a Windows Desktop profile/);
+  assert.equal((await import(pathToFileURL(source).href)).source, true);
+});
+
+test("Windows Desktop services retain the installed profile opener only", async () => {
+  const root = mkdtempSync(resolve(tmpdir(), "koed-windows-runtime-"));
+  roots.push(root);
+  for (const entry of requiredSharedFixtures) write(resolve(root, entry));
+  const shared = resolve(root, "node_modules/@koed-labs/shared");
+  write(resolve(shared, "package.json"), '{"type":"module"}');
+  const installed = resolve(shared, "dist/windows-installed.js");
+  const development = resolve(shared, "dist/windows-development.js");
+  write(
+    installed,
+    "export const reopenInstalledWindowsServer = env => env.KOED_HOME;"
+  );
+  write(
+    development,
+    "export const reopenWindowsDevelopmentServer = () => true;"
+  );
+  finalizeStagedAppRuntime(root, { unsignedWindowsDesktop: true });
+  const { reopenInstalledWindowsServer } = await import(
+    pathToFileURL(installed).href
+  );
+  assert.equal(reopenInstalledWindowsServer({ KOED_HOME: root }), root);
+  const { reopenWindowsDevelopmentServer } = await import(
+    pathToFileURL(development).href
+  );
+  assert.throws(
+    reopenWindowsDevelopmentServer,
+    /cannot open a Windows Desktop profile/
+  );
+});
 
 test("finalizes one symlink-free shared app-runtime graph with stable wrappers", () => {
   const root = mkdtempSync(resolve(tmpdir(), "koed-shared-runtime-"));
@@ -223,6 +291,9 @@ test("prunes repository placeholders and directories left empty", () => {
   mkdirSync(emptyTypes, { recursive: true });
   write(placeholder, "");
   write(runtimeFile);
+  write(resolve(packageRoot, "lib/.tsbuildinfo"));
+  write(resolve(packageRoot, "lib/tsconfig-cjs.tsbuildinfo"));
+  write(resolve(packageRoot, ".env.example"));
   write(
     resolve(packageRoot, "package.json"),
     '{"name":"runtime-fixture","version":"1.0.0"}\n'
@@ -232,5 +303,6 @@ test("prunes repository placeholders and directories left empty", () => {
 
   assert.equal(existsSync(resolve(packageRoot, "types")), false);
   assert.equal(existsSync(resolve(packageRoot, "lib/llhttp")), false);
-  assert.equal(existsSync(runtimeFile), true);
+  assert.deepEqual(readdirSync(resolve(packageRoot, "lib")), ["index.js"]);
+  assert.deepEqual(readdirSync(packageRoot).sort(), ["lib", "package.json"]);
 });

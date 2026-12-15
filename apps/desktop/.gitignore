@@ -3,6 +3,7 @@ dist-electron/
 dist-types/
 release/
 .koed-runtime/
+.windows-native/
 .account-build/
 tsconfig.tsbuildinfo
 tsconfig.electron.tsbuildinfo

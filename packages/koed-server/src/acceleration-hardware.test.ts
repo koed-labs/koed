@@ -27,6 +27,56 @@ describe("hardware capability inspection", () => {
     ).toMatchObject({ backend: "metal", verification: "host" });
     expect(f.command).not.toHaveBeenCalled();
   });
+  it.each(["arm64"])(
+    "reports the Windows CPU fallback without claiming GPU verification on %s",
+    async (arch) => {
+      const f = fixture();
+      expect(
+        await inspectAccelerationHardware({}, { ...f, platform: "win32", arch })
+      ).toMatchObject({
+        state: "unsupported",
+        backend: null,
+        name: "CPU processing",
+        memoryBytes: null,
+        verification: "none"
+      });
+      expect(f.resolveNvidiaSmi).not.toHaveBeenCalled();
+      expect(f.command).not.toHaveBeenCalled();
+      expect(f.checkCuda).not.toHaveBeenCalled();
+    }
+  );
+  it("checks Windows NVIDIA hardware without requiring glibc or claiming active CUDA", async () => {
+    const f = { ...fixture(), platform: "win32" as const, libc: "" };
+    f.resolveNvidiaSmi.mockReturnValue("C:/Windows/System32/nvidia-smi.exe");
+    expect(await inspectAccelerationHardware({}, f)).toMatchObject({
+      backend: "cuda",
+      verification: "host"
+    });
+    expect(f.command.mock.calls[0]?.[2].cwd).toMatch(/\\System32$/i);
+    expect(f.checkCuda).toHaveBeenCalledWith(
+      expect.any(AbortSignal),
+      "C:/Windows/System32/nvidia-smi.exe",
+      "win32"
+    );
+    f.checkCuda.mockRejectedValueOnce({ reason: "cuda_driver_too_old" });
+    const result = await inspectAccelerationHardware({}, f);
+    expect(result).toMatchObject({ backend: null, state: "unavailable" });
+    expect(result.reason).toContain("551.78");
+  });
+  it("distinguishes a configured Windows engine from verified hardware", async () => {
+    const f = fixture();
+    const hardware = await inspectAccelerationHardware(
+      { KOED_EMBEDDING_WINDOWS_CUDA_BIN: "C:/cuda/llama-server.exe" },
+      { ...f, platform: "win32" }
+    );
+    expect(hardware).toMatchObject({
+      state: "unknown",
+      name: "Operator-managed processing",
+      backend: null,
+      verification: "none"
+    });
+    expect(f.command).not.toHaveBeenCalled();
+  });
   it.each(["", "-1"])(
     "honors hidden devices (%s) before invoking probes",
     async (mask) => {
@@ -58,7 +108,8 @@ describe("hardware capability inspection", () => {
     });
     expect(f.checkCuda).toHaveBeenCalledExactlyOnceWith(
       expect.any(AbortSignal),
-      "/usr/bin/nvidia-smi"
+      "/usr/bin/nvidia-smi",
+      "linux"
     );
     expect(f.command.mock.calls[0]?.[2].signal).toBeInstanceOf(AbortSignal);
   });
@@ -112,7 +163,8 @@ describe("hardware capability inspection", () => {
     );
     expect(f.checkCuda).toHaveBeenCalledExactlyOnceWith(
       expect.any(AbortSignal),
-      "/usr/lib/wsl/lib/nvidia-smi"
+      "/usr/lib/wsl/lib/nvidia-smi",
+      "linux"
     );
   });
   it("respects the architectures admitted by this release rather than assuming every CUDA device is supported", async () => {

@@ -1,0 +1,32 @@
+{
+  "nodeVersion": "24.13.1",
+  "nodeApiVersion": 8,
+  "architecture": "x64",
+  "nodeHeadersSha256": "0e0073cb62a38c0d41c08df0311a60b755c68edcd4e4dbb04b0a3bbe0083e186",
+  "nodeImportLibrarySha256": "437cc33eb3f9ad8b90737dd930b7344dd88481ab803ffe9818dbe3973e49341f",
+  "nodeExecutableSha256": "e3be0545990c90995d7bf3a7af5d64af1f2e0fc1bbd9b79c27f7abc1e9676e50",
+  "nodeLicenseSha256": "9ef8d3fa97d90d93543ee9e2b71394de59c09d8057625fd355d45303243527a3",
+  "vcToolsVersion": "14.42.34433",
+  "windowsSdkVersion": "10.0.26100.0",
+  "toolSha256": {
+    "cl.exe": "3e761c082f491950ed5565f198f2113a8043897ce4d8084e37de8e0fee43202a",
+    "c1xx.dll": "23eccd77a3aa04facec7b2a3ceafb4b99da94badbea43c22b12a49dcd6989637",
+    "c2.dll": "efee593068e93475c9cf51266870b4ea9b1abd82ff458556ccfba8fbefafd257",
+    "link.exe": "f627ee8b9983af24d4b5ab6efab25f4a3be7a02bb09253aa2f5abab3c1fb2c6b"
+  },
+  "tool34436Sha256": {
+    "cl.exe": "81d78888f7720c7d69a19a9d8a73264367f6a9b0946b14cd882b222166c8bf24",
+    "c1xx.dll": "dcf5265ffa09f85d1a53bfc1963d59913fa1ede405f5c016545a11ccac1f0c60",
+    "c2.dll": "2c63762577ba3883297ed67191f4d0fde0ceed3cd0a9999c5c4841d7b822be11",
+    "link.exe": "a7aea692a3fa14a7464f4ee2dbc1ac02dbd1abf85cabe3e12e561898e4b81dda"
+  },
+  "sdkLibrarySha256": {
+    "advapi32.lib": "99124d0f250fed97cb6039ba3ba004d9edb29f0ba9500a3654638bafc3d9d306",
+    "bcrypt.lib": "1d17e11cd27ce44f23830cc064661efc9c474c046670c0b7cbb55039d954befa",
+    "crypt32.lib": "293a39232d28aaa6d3691453de856a58ade78ffed2ab3b16b583a68a6056eb5d",
+    "kernel32.lib": "ce545d83c6943742128fdda7e4301a59407900f0975f65f6cb3de108a2833641"
+  },
+  "electronVersion": "45.2.3",
+  "electronX64ImportLibrarySha256": "c4ba898a42b8e5e37eeecae6e89c9831d59e0e2d9a279b4189fc2b349ac63156",
+  "nodeGypDelayHookSha256": "ec2357ffdf512151c21a52326ad3396aaa650b83e5c4a31153d216a155f68ecc"
+}

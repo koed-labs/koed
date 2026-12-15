@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import process from "node:process";
 import { app, BrowserWindow } from "electron";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { validationProfile } from "./validation-profile.mjs";
+import { settlePresentation } from "./validation-paint.mjs";
 import { fileURLToPath, URL } from "node:url";
 import { join } from "node:path";
 import console from "node:console";
@@ -10,15 +13,14 @@ const run = async () => {
   const scratch = fileURLToPath(
     new URL("../../../scratch/v1-ui-validation/", import.meta.url)
   );
-  await mkdir(scratch, { recursive: true });
-  const profile = await mkdtemp(join(scratch, "profile-"));
-  app.setPath("userData", profile);
+  validationProfile(scratch);
   await app.whenReady();
   const window = new BrowserWindow({
     width: 1440,
     height: 1000,
     show: false,
     webPreferences: {
+      offscreen: process.platform === "win32",
       contextIsolation: true,
       sandbox: true,
       backgroundThrottling: false
@@ -47,7 +49,7 @@ const run = async () => {
     await paint();
   };
   const capture = async (name) => {
-    await paint();
+    await settlePresentation(evaluate);
     await writeFile(
       join(scratch, name + ".png"),
       (await window.webContents.capturePage()).toPNG()
@@ -72,8 +74,15 @@ const run = async () => {
       await evaluate("document.body.innerText.includes('Example model')")
     );
     await capture("model-picker-light");
-    await evaluate(
-      "document.documentElement.classList.remove('light');document.documentElement.classList.add('dark')"
+    assert.ok(
+      await evaluate(`(() => {
+        const title = document.querySelector('.v1-hero-mark h1');
+        const previous = getComputedStyle(title).color;
+        document.documentElement.classList.replace('light', 'dark');
+        const current = getComputedStyle(title).color;
+        return previous !== current && current === getComputedStyle(document.querySelector('.v1-app')).color;
+      })()`),
+      "The title adopts the dark theme foreground on the first frame"
     );
     await capture("model-picker-dark");
     await window.loadFile(page, { query: { sidebar: "1" } });
@@ -105,6 +114,25 @@ const run = async () => {
     })()`);
     const projectColumns = await sidebarColumns("projects");
     assert.ok(projectColumns, "an expanded Project has a conversation");
+    const mac = await evaluate("navigator.platform.startsWith('Mac')");
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.v1-nav-search kbd').textContent"
+      ),
+      mac ? "⌘ K" : "Ctrl K"
+    );
+    for (const type of ["keyDown", "keyUp"])
+      window.webContents.sendInputEvent({
+        type,
+        keyCode: "K",
+        modifiers: [mac ? "meta" : "control"]
+      });
+    await paint();
+    assert.equal(
+      await evaluate("document.activeElement.matches('.v1-nav-search input')"),
+      true,
+      "the displayed search shortcut focuses the sidebar search"
+    );
     await click(".v1-nav-anchors .v1-nav-heading-toggle", "Anchors");
     await click(".v1-nav-anchors .v1-nav-project", "No anchor");
     const anchorColumns = await sidebarColumns("anchors");
@@ -195,15 +223,22 @@ const run = async () => {
     await window.loadFile(page, { query: { sidebar: "1", kin: "1" } });
     await paint();
     const pointerClick = async (selector) => {
-      const box = await evaluate(`(() => {
+      const target = () =>
+        evaluate(`(() => {
         const element = document.querySelector(${JSON.stringify(selector)});
         if (!element) return null;
         const { left, top, width, height } = element.getBoundingClientRect();
         const x = Math.round(left + width / 2);
         const y = Math.round(top + height / 2);
         const hit = document.elementFromPoint(x, y);
-        return { x, y, hits: !!hit && (hit === element || element.contains(hit)) };
+        return { x, y, hits: !!hit && element.contains(hit), topmost: hit?.outerHTML.slice(0, 200) };
       })()`);
+      // Closing a portal can leave its backdrop in the hit-test tree for a frame.
+      let box = await target();
+      for (let frame = 0; box && !box.hits && frame < 5; frame++) {
+        await paint();
+        box = await target();
+      }
       assert.ok(box, `${selector} is rendered`);
       assert.ok(
         box.hits,
@@ -285,8 +320,6 @@ const run = async () => {
     assert.deepEqual(errors, []);
     console.log("V1 Electron presentation checks passed; captures:", scratch);
   } finally {
-    // Chromium can still write caches until process exit. Keep this isolated
-    // scratch profile for inspection; deleting it here races those writes.
     window.destroy();
     app.quit();
   }

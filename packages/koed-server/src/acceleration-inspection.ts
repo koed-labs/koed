@@ -36,6 +36,12 @@ import { assertReleaseHost } from "./runtime-release.js";
 import { isPackagedRuntimeMode } from "./runtime-artifact-source.js";
 import { embeddingPolicy } from "./runtime-release-assets.js";
 import { observeRuntimeLifecycle } from "./runtime-lifecycle.js";
+import {
+  windowsCudaDownload,
+  windowsCudaId,
+  windowsCudaRoot,
+  windowsCudaSpace
+} from "./windows-cuda.js";
 
 const blankCuda = (
   state: AccelerationCudaPackage["state"],
@@ -75,6 +81,43 @@ const availableBytes = (path: string) => {
 export function inspectAccelerationPackage(
   paths: KoedServerPaths
 ): AccelerationCudaPackage {
+  if (process.platform === "win32" && process.arch === "x64") {
+    const root = windowsCudaRoot(paths);
+    const installed = lstatSync(root, { throwIfNoEntry: false });
+    if (
+      installed &&
+      (!installed.isDirectory() ||
+        ![
+          "llama-server.exe",
+          "ggml-cuda.dll",
+          "cudart64_12.dll",
+          "cublas64_12.dll",
+          "cublasLt64_12.dll"
+        ].every((name) =>
+          lstatSync(resolve(root, name), { throwIfNoEntry: false })?.isFile()
+        ))
+    )
+      return blankCuda(
+        "incompatible",
+        "The Windows CUDA installation is incomplete. Preserve it for recovery and continue with CPU."
+      );
+    const free = availableBytes(root);
+    const canInstall = !!installed || free >= windowsCudaSpace;
+    return {
+      state: installed ? "installed" : "missing",
+      selectionId: installed ? windowsCudaId : null,
+      canInstall,
+      validation: "unknown",
+      downloadBytes: installed ? 0 : windowsCudaDownload,
+      availableFreeBytes: free,
+      requiredFreeBytes: installed ? 0 : windowsCudaSpace,
+      reason: installed
+        ? "The Windows CUDA package is installed. Active execution is verified separately."
+        : canInstall
+          ? "The optional Windows CUDA package is available."
+          : "Free more disk space before installing CUDA."
+    };
+  }
   if (process.platform !== "linux" || process.arch !== "x64")
     return blankCuda(
       "not-applicable",
@@ -211,7 +254,9 @@ export function createAccelerationInspector(options: {
         "KOED_EMBEDDING_ACCELERATION",
         "PRIVACY_RUNTIME_PROVIDER"
       ].some((key) => environment[key]?.trim()) ||
-      !!nativeLlamaServerOverride(environment);
+      !!nativeLlamaServerOverride(environment) ||
+      (process.platform === "win32" &&
+        !!environment.KOED_EMBEDDING_WINDOWS_CUDA_BIN?.trim());
     const external = config.dependencyMode === "external";
     const source = external
       ? "external"
@@ -251,7 +296,12 @@ export function createAccelerationInspector(options: {
         : runtimeReadOnlyReason;
     let selectedId: string | null;
     try {
-      selectedId = process.platform === "linux" ? currentNativeId(paths) : null;
+      selectedId =
+        process.platform === "linux"
+          ? currentNativeId(paths)
+          : process.platform === "win32" && existsSync(windowsCudaRoot(paths))
+            ? windowsCudaId
+            : null;
     } catch {
       selectedId = "unavailable";
     }
@@ -265,6 +315,7 @@ export function createAccelerationInspector(options: {
       source,
       config.hardwareAcceleration,
       environment.KOED_EMBEDDING_ACCELERATION,
+      environment.KOED_EMBEDDING_WINDOWS_CUDA_BIN,
       environment.PRIVACY_RUNTIME_PROVIDER,
       readOnlyReason,
       runtimeReadOnlyReason

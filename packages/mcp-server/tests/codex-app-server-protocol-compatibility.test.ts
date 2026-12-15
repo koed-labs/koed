@@ -384,7 +384,7 @@ write("v2/TurnInterruptParams.json", {
 `,
     { mode: 0o600 }
   );
-  return scriptPath;
+  return process.platform === "win32" ? modulePath : scriptPath;
 };
 
 describe("Codex app-server conversation protocol compatibility", () => {

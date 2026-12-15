@@ -113,6 +113,7 @@ export const registerCliInstallIpc = (input: {
           return input.manager.launcher("inspect");
         case "launcher-install": {
           const observed = await input.manager.launcher("inspect");
+          if (observed.windowsPath) return observed;
           if (!observed.destination)
             throw new Error("Launcher destination is unavailable.");
           const destination = await input.selectLauncherDestination(

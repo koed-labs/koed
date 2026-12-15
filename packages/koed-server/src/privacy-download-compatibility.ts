@@ -4,7 +4,7 @@ import type { ComponentVariant } from "./component-contract.js";
 
 export interface PrivacyDownloadCompatibility {
   variant?: ComponentVariant;
-  target: "macos-arm64" | "linux-x64" | "unsupported";
+  target: "macos-arm64" | "linux-x64" | "windows-x64" | "unsupported";
   compatible: boolean;
   reason: string;
   observedAt: string;
@@ -94,6 +94,25 @@ export async function probePrivacyDownloadCompatibility(
   const platform = input.platform ?? process.platform;
   const architecture = input.architecture ?? process.arch;
   const observedAt = new Date().toISOString();
+  if (
+    (platform === "win32" || platform === "windows") &&
+    architecture === "x64"
+  ) {
+    const environment = input.environment ?? process.env;
+    const engine = environment.PRIVACY_RUNTIME_ENGINE?.trim() || "transformers";
+    const preference = input.preference?.trim().toLowerCase() || "auto";
+    // One archive: install verifies CPU; the service validates DirectML at startup.
+    const compatible =
+      engine === "transformers" && ["auto", "cpu", "dml"].includes(preference);
+    return {
+      target: "windows-x64",
+      compatible,
+      reason: compatible
+        ? "windows_cpu_baseline"
+        : "unsupported_windows_privacy_configuration",
+      observedAt
+    };
+  }
   if (
     (platform === "darwin" || platform === "macos") &&
     architecture === "arm64"

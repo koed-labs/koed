@@ -46,9 +46,14 @@ describe("Pi RPC runtime boundaries", () => {
     ).toThrow("must be an absolute path");
   });
 
-  it("resolves Windows npm shims to a verifiable Node entry point", () => {
+  it("resolves Windows npm shims to a verifiable Node entry point", ({
+    onTestFinished
+  }) => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-windows-"));
-    const shim = join(root, "pi.cmd");
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const bin = join(root, "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    const shim = join(bin, "pi.cmd");
     const entry = join(
       root,
       "node_modules",
@@ -58,12 +63,13 @@ describe("Pi RPC runtime boundaries", () => {
       "cli.js"
     );
     mkdirSync(join(entry, ".."), { recursive: true });
+    writeFileSync(join(root, "pi"), "#!/bin/sh\n");
     writeFileSync(shim, "@echo off\r\n");
     writeFileSync(entry, "console.log('0.84.2');\n");
 
     expect(
       resolvePiExecutable(
-        { PATH: root, PATHEXT: ".CMD;.EXE" },
+        { Path: `${root};${bin}`, PATHEXT: ".CMD;.EXE" },
         { platform: "win32" }
       )
     ).toBe(realpathSync(entry));

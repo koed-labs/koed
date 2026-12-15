@@ -54,6 +54,27 @@ describe("llama-server acceleration policy", () => {
     ).toThrow("cuda acceleration was required");
   });
 
+  it("only selects Windows CUDA automatically with a separate x64 engine", () => {
+    const devices = parseLlamaDevices(listing);
+    const host = { platform: "win32", arch: "x64" } as const;
+    expect(resolveAcceleration("auto", devices, null, host).backend).toBe(
+      "cpu"
+    );
+    expect(
+      resolveAcceleration("auto", devices, null, { ...host, windowsCuda: true })
+    ).toMatchObject({
+      backend: "cuda",
+      device: "CUDA0",
+      gpuLayers: "all"
+    });
+    expect(
+      resolveAcceleration("auto", [], null, { ...host, windowsCuda: true })
+    ).toMatchObject({
+      backend: "cpu",
+      fallbackReason: "cuda_device_unavailable"
+    });
+  });
+
   it("honors a compatible explicit device and rejects a mismatched one", () => {
     const devices = parseLlamaDevices(listing);
     expect(resolveAcceleration("cuda", devices, "CUDA0").device).toBe("CUDA0");

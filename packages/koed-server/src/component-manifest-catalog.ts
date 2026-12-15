@@ -82,7 +82,9 @@ function validateEntry(value: unknown): ManifestPinEntry {
       : ["platform", "architecture"]
   );
   if (
-    (target.platform !== "linux" && target.platform !== "macos") ||
+    (target.platform !== "linux" &&
+      target.platform !== "macos" &&
+      !(target.platform === "windows" && target.architecture === "x64")) ||
     (target.architecture !== "arm64" && target.architecture !== "x64")
   )
     throw new Error("Invalid component pin target.");

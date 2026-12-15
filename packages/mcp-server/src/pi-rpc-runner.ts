@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { resolvePiSetupExecutable } from "@koed-labs/server";
 import {
   nodeCliInvocation,
   nodeCliProcessEnvironment
@@ -88,56 +89,20 @@ export interface PiExecutableDiscoveryOptions {
   platform?: NodeJS.Platform;
 }
 
-const WINDOWS_PI_SHIM_EXTENSIONS = new Set([".cmd", ".bat", ".ps1"]);
-
-export const resolvePiNodeExecutablePath = (
-  candidate: string,
-  platform: NodeJS.Platform = process.platform
-): string => {
-  if (
-    platform !== "win32" ||
-    !WINDOWS_PI_SHIM_EXTENSIONS.has(path.extname(candidate).toLowerCase())
-  )
-    return candidate;
-  const entry = path.join(
-    path.dirname(candidate),
-    "node_modules",
-    "@earendil-works",
-    "pi-coding-agent",
-    "dist",
-    "cli.js"
-  );
-  try {
-    if (fs.statSync(entry).isFile()) return fs.realpathSync(entry);
-  } catch {
-    /* fail with the actionable error below */
-  }
-  throw new Error(
-    `Pi launcher ${candidate} cannot be executed safely. Install Pi through npm with a verifiable package entry or configure a native executable.`
-  );
-};
-
 export const piExecutableInvocation = (
   executablePath: string,
   args: string[]
 ): { command: string; args: string[] } =>
   nodeCliInvocation(executablePath, args);
 
-const executableOnPath = (
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform
-): string | undefined => {
-  const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-  const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
+const executableOnPath = (env: NodeJS.ProcessEnv): string | undefined => {
+  for (const directory of (env.PATH ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(directory)) continue;
-    for (const name of names) {
-      const candidate = path.join(directory, name);
-      try {
-        if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
-      } catch {
-        /* continue */
-      }
+    const candidate = path.join(directory, "pi");
+    try {
+      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
+    } catch {
+      /* continue */
     }
   }
   return undefined;
@@ -148,21 +113,20 @@ export const resolvePiExecutable = (
   options: PiExecutableDiscoveryOptions = {}
 ): string => {
   const platform = options.platform ?? process.platform;
+  if (platform === "win32") return resolvePiSetupExecutable(env, platform);
   const configured = env.KOED_PI_EXECUTABLE?.trim();
   if (configured && !path.isAbsolute(configured)) {
     throw new Error("KOED_PI_EXECUTABLE must be an absolute path.");
   }
-  const candidate = configured ?? executableOnPath(env, platform);
+  const candidate = configured ?? executableOnPath(env);
   if (!candidate)
     throw new Error(
       "Pi was not found. Install and authenticate Pi, or set KOED_PI_EXECUTABLE to its absolute path."
     );
-  const canonical = fs.realpathSync(
-    resolvePiNodeExecutablePath(candidate, platform)
-  );
+  const canonical = fs.realpathSync(candidate);
   if (!fs.statSync(canonical).isFile())
     throw new Error(`Pi executable is not a file: ${canonical}`);
-  if (platform !== "win32") fs.accessSync(canonical, fs.constants.X_OK);
+  fs.accessSync(canonical, fs.constants.X_OK);
   return canonical;
 };
 

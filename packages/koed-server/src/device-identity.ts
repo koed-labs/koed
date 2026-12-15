@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import properLockfile from "proper-lockfile";
+import { writeDeviceIdentityState as writeState } from "@koed-labs/shared/windows-runtime";
 import {
   createPlatformHostProofStore,
   deviceIdentityStatePathFor,
@@ -102,20 +103,6 @@ const withDeviceIdentityLock = async <T>(
     return await mutation();
   } finally {
     await release();
-  }
-};
-
-const writeState = (statePath: string, state: DeviceIdentityState): void => {
-  mkdirSync(resolve(statePath, ".."), { recursive: true, mode: 0o700 });
-  const temporary = `${statePath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, {
-      mode: 0o600,
-      flag: "wx"
-    });
-    renameSync(temporary, statePath);
-  } finally {
-    rmSync(temporary, { force: true });
   }
 };
 

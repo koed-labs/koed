@@ -26,4 +26,8 @@ describe("Desktop runtime provider selection", () => {
     expect(select("darwin", ["/resources/manifest.json"])).toBe("packaged");
     expect(select("darwin")).toBe("homebrew");
   });
+  it("uses release admission on Windows when no bundled manifest exists", () => {
+    expect(select("win32")).toBe("release");
+    expect(select("win32", ["/resources/manifest.json"])).toBe("packaged");
+  });
 });

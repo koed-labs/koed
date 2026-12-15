@@ -38,6 +38,7 @@ import {
 } from "@koed-labs/shared/ai-client-connections";
 import { resolveKoedServerPaths } from "./paths.js";
 import { repairCodexIntegration } from "./setup.js";
+import { renderCodexBlock } from "./codex-config-block.mjs";
 const temps: string[] = [];
 const tempDir = () => {
   const path = mkdtempSync(resolve(tmpdir(), "koed-server-status-"));
@@ -493,33 +494,16 @@ const codexIntegrationConfig = (
     resolve(codexHome, "AGENTS.md"),
     `<!-- >>> koed-memory-guidance -->\n${guidance}\n<!-- <<< koed-memory-guidance -->\n`
   );
-  return `# >>> koed
-[mcp_servers.koed]
-command = "node"
-args = ["${resolve(repoRoot, "packages/mcp-server/dist/cli.js")}"]
-
-[mcp_servers.koed.env]
-KOED_HOME = "${koedHome}"
-
-${[
-  "PreToolUse",
-  "SessionStart",
-  "UserPromptSubmit",
-  "PostToolUse",
-  "Stop",
-  "SubagentStart",
-  "SubagentStop"
-]
-  .map(
-    (eventName) => `[[hooks.${eventName}]]
-[[hooks.${eventName}.hooks]]
-type = "command"
-command = "node /opt/koed/capture-hook.js"
-timeout = 10`
-  )
-  .join("\n\n")}
-# <<< koed
-`;
+  return renderCodexBlock({
+    nodeCommand: "node",
+    mcpName: "koed",
+    mcpCliPath: resolve(repoRoot, "packages/mcp-server/dist/cli.js"),
+    captureHookPath: resolve(
+      repoRoot,
+      "packages/mcp-server/dist/capture-hook.js"
+    ),
+    koedHome
+  });
 };
 
 afterEach(() => {
@@ -2344,6 +2328,7 @@ describe("status state aggregation", () => {
     const root = tempDir();
     const status = await collectKoedServerStatus(
       {
+        CODEX_HOME: tempDir(),
         KOED_HOME: root,
         KOED_REPO_ROOT: root,
         KOED_RUNTIME_MODE: "external",
@@ -3504,18 +3489,24 @@ describe("status and doctor JSON contracts", () => {
 
   it("uses native Embedding Service status before API readiness", async () => {
     const root = tempDir();
+    const serviceDir = resolve(root, "runtime/embedding-service/dist");
+    mkdirSync(serviceDir, { recursive: true });
+    writeFileSync(resolve(serviceDir, "index.js"), "");
+    const llamaServer = resolve(
+      root,
+      process.platform === "win32" ? "llama-server.exe" : "llama-server"
+    );
+    writeFileSync(llamaServer, "", { mode: 0o700 });
     const status = await collectKoedServerStatus(
       {
         KOED_HOME: root,
         KOED_REPO_ROOT: root,
         HOME: root,
         KOED_DEPENDENCY_MODE: "bundled-local",
-        KOED_BUNDLED_EMBEDDING_MODE: "native"
+        KOED_BUNDLED_EMBEDDING_MODE: "native",
+        KOED_EMBEDDING_LLAMA_SERVER_BIN: llamaServer
       },
       {
-        existsSync: (filePath) =>
-          String(filePath).endsWith("dist/index.js") ||
-          String(filePath).endsWith("llama-server"),
         fetch: async (url) =>
           String(url).endsWith(":3800/health")
             ? response(true, 200, { status: "ok" })
@@ -3712,8 +3703,8 @@ describe("status and doctor JSON contracts", () => {
         mismatch === "home"
           ? codexIntegrationConfig(root, otherHome)
           : codexIntegrationConfig(root).replace(
-              resolve(root, "packages/mcp-server/dist/cli.js"),
-              resolve(otherHome, "cli.js")
+              JSON.stringify(resolve(root, "packages/mcp-server/dist/cli.js")),
+              JSON.stringify(resolve(otherHome, "cli.js"))
             )
       );
       grantAiClientConnection(root, "codex", 0);
@@ -3781,13 +3772,14 @@ describe("status and doctor JSON contracts", () => {
       const adapter = resolve(root, "packages/mcp-server/dist/cli.js");
       mkdirSync(resolve(root, "packages/mcp-server/dist"), { recursive: true });
       writeFileSync(adapter, "");
-      const original = `command = "node"\nargs = ["${adapter}"]`;
+      const quoted = JSON.stringify(adapter);
+      const original = `command = "node"\nargs = [${quoted}]`;
       const replacement =
         location === "comment"
-          ? `command = "node"\nargs = ["other.js"]\n# "${adapter}"`
+          ? `command = "node"\nargs = ["other.js"]\n# ${quoted}`
           : location === "unrelated"
-            ? `command = "node"\nargs = ["other.js"]\nnote = "${adapter}"`
-            : `command = "other"\nargs = ["${adapter}"]`;
+            ? `command = "node"\nargs = ["other.js"]\nnote = ${quoted}`
+            : `command = "other"\nargs = [${quoted}]`;
       writeFileSync(
         resolve(root, ".codex/config.toml"),
         codexIntegrationConfig(root).replace(original, replacement)
@@ -3818,8 +3810,8 @@ describe("status and doctor JSON contracts", () => {
     writeFileSync(
       resolve(root, ".codex/config.toml"),
       codexIntegrationConfig(root).replace(
-        `KOED_HOME = "${root}"`,
-        `KOED_HOME = "${root}"\nMEMORY_API_URL = "http://localhost:3300"\nMEMORY_API_TOKEN = "retired-token"`
+        `KOED_HOME = ${JSON.stringify(root)}`,
+        `KOED_HOME = ${JSON.stringify(root)}\nMEMORY_API_URL = "http://localhost:3300"\nMEMORY_API_TOKEN = "retired-token"`
       )
     );
 
@@ -3842,11 +3834,14 @@ describe("status and doctor JSON contracts", () => {
     expect(status.captureHook.state).toBe("healthy");
   });
 
-  it("uses CODEX_HOME for isolated device diagnostics", async () => {
+  it.each(["CODEX_HOME", "USERPROFILE"])("reads Codex via %s", async (key) => {
     const root = tempDir();
     // Setup connected Codex; status alone never would.
     grantAiClientConnection(root, "codex", 0);
-    const codexHome = resolve(root, "isolated-codex");
+    const codexHome = resolve(
+      root,
+      key === "CODEX_HOME" ? "isolated-codex" : ".codex"
+    );
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(resolve(root, "packages/mcp-server/dist"), { recursive: true });
     writeFileSync(resolve(root, "packages/mcp-server/dist/cli.js"), "");
@@ -3859,8 +3854,9 @@ describe("status and doctor JSON contracts", () => {
       {
         KOED_HOME: root,
         KOED_REPO_ROOT: root,
-        HOME: resolve(root, "unrelated-home"),
-        CODEX_HOME: codexHome,
+        ...(key === "CODEX_HOME"
+          ? { HOME: resolve(root, "unrelated-home"), CODEX_HOME: codexHome }
+          : { USERPROFILE: root }),
         API_HOST_PORT: "43300",
         MEMORY_API_TOKEN: "token",
         WORK_QUEUE_BACKEND: "local"

@@ -5,7 +5,8 @@ import {
   mkdirSync,
   readFileSync
 } from "node:fs";
-import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { WriteStream } from "node:fs";
 import type { EmbeddingServiceEnv } from "./env-config.js";
 import { extractEmbeddingVectors, normalizeVectors } from "./vectors.js";
@@ -165,17 +166,23 @@ export class LlamaServerClient {
   constructor(
     private readonly config: Pick<
       EmbeddingServiceEnv,
-      "llamaServerBinary" | "llamaServerStartupTimeoutSeconds" | "modelName"
+      | "llamaServerBinary"
+      | "windowsCudaBinary"
+      | "llamaServerStartupTimeoutSeconds"
+      | "modelName"
     >,
     private readonly logger: EmbeddingLogger,
     private readonly options: LlamaServerOptions,
     private readonly fetcher: FetchLike = globalThis.fetch.bind(globalThis),
     private readonly spawner: SpawnLike = spawn,
     private readonly listDevices: ListDevicesLike = listLlamaDevices,
-    private readonly host?: HostPlatform
+    private readonly host: HostPlatform = {
+      platform: process.platform,
+      arch: process.arch
+    }
   ) {
     this.baseUrl = `http://127.0.0.1:${options.port}`;
-    this.logPath = `/tmp/koed-${options.name}-llama-server.log`;
+    this.logPath = join(tmpdir(), `koed-${options.name}-llama-server.log`);
   }
 
   // Shutdown during startup stops the child being started and prevents the CPU
@@ -228,20 +235,30 @@ export class LlamaServerClient {
     return this.resolved;
   }
 
+  // Unix packages have a launcher that selects the engine. On Windows the
+  // optional CUDA executable must never be used to recover from its own failure.
+  private get windowsCudaBinary(): string | undefined {
+    return this.host.platform === "win32" && this.host.arch === "x64"
+      ? this.config.windowsCudaBinary
+      : undefined;
+  }
+
   private async resolveRequestedAcceleration(): Promise<ResolvedAcceleration> {
     if (this.options.accelerationPolicy === "cpu") {
       return resolveAcceleration("cpu", []);
     }
     try {
+      const policy = this.options.accelerationPolicy;
+      const cuda = policy === "metal" ? undefined : this.windowsCudaBinary;
       const discovered = await this.listDevices(
-        this.config.llamaServerBinary,
-        this.options.accelerationPolicy
+        cuda ?? this.config.llamaServerBinary,
+        policy
       );
       const resolved = resolveAcceleration(
         this.options.accelerationPolicy,
         discovered.devices,
         this.options.accelerationDevice,
-        this.host,
+        { ...this.host, windowsCuda: Boolean(cuda) },
         discovered.listing
       );
       if (resolved.fallbackReason) {
@@ -309,23 +326,33 @@ export class LlamaServerClient {
       mkdirSync(dirname(this.logPath), { recursive: true });
       this.logFile = createWriteStream(this.logPath, {
         flags: "a",
+        mode: 0o600,
         encoding: "utf8"
       });
       this.logFile.write(
         `\n--- starting ${this.options.name} llama-server ---\n`
       );
-      const child = this.spawner(this.config.llamaServerBinary, args, {
-        env: llamaServerEnvironment(
-          this.config.llamaServerBinary,
-          process.env,
-          acceleration.backend
-        ),
-        stdio: ["ignore", "pipe", "pipe"]
+      const binary =
+        acceleration.backend === "cuda"
+          ? (this.windowsCudaBinary ?? this.config.llamaServerBinary)
+          : this.config.llamaServerBinary;
+      const child = this.spawner(binary, args, {
+        env: llamaServerEnvironment(binary, process.env, acceleration.backend),
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true
       });
       this.process = child;
       child.stdout?.pipe(this.logFile, { end: false });
       child.stderr?.pipe(this.logFile, { end: false });
-      await this.waitReady(this.config.llamaServerStartupTimeoutSeconds);
+      // spawn may fail asynchronously after a successful device probe.
+      let spawnError: Error | undefined;
+      child.once("error", (error) => {
+        spawnError = error;
+      });
+      await this.waitReady(
+        this.config.llamaServerStartupTimeoutSeconds,
+        () => spawnError
+      );
     } catch (error) {
       await this.stop();
       throw error;
@@ -336,10 +363,15 @@ export class LlamaServerClient {
     return this.process !== null && this.process.exitCode === null;
   }
 
-  async waitReady(timeoutSeconds: number): Promise<void> {
+  async waitReady(
+    timeoutSeconds: number,
+    spawnError?: () => Error | undefined
+  ): Promise<void> {
     const deadline = Date.now() + timeoutSeconds * 1000;
     let lastError: string | null = null;
     while (Date.now() < deadline) {
+      const failure = spawnError?.();
+      if (failure) throw failure;
       // stop() clears the process; do not keep polling a child that is gone.
       if (this.process === null) this.assertNotShuttingDown();
       if (this.process === null)

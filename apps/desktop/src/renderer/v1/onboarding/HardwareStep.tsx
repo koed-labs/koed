@@ -23,7 +23,7 @@ export function ProcessingReadiness() {
     !available || error
       ? "The active backend could not be checked. Check Hardware Acceleration in Settings."
       : embedding?.state === "ready"
-        ? `Using ${embedding.backend?.toUpperCase()}${embedding.fallbackReason ? " · CPU fallback" : ""}.`
+        ? `Using ${embedding.backend?.toUpperCase()}${embedding.fallbackReason ? " as a fallback" : ""}.`
         : embedding?.state === "stopped"
           ? "Embedding services are stopped."
           : "The active embedding backend is unavailable. Check Hardware Acceleration in Settings.";
@@ -135,27 +135,30 @@ export function HardwareStep({
   const readOnly = !!snapshot?.readOnlyReason;
   const managed =
     snapshot?.source === "environment" || snapshot?.source === "external";
-  const choice: AccelerationChoice | undefined = snapshot
-    ? draft?.expectedRevision === snapshot.revision
-      ? draft
-      : {
-          preference:
-            snapshot.source === "saved"
-              ? snapshot.preference
-              : snapshot.recommendedPreference === "auto" &&
-                  gpuAvailable &&
-                  (snapshot.source !== "default" || gpu !== "cuda" || installed)
-                ? "auto"
-                : "cpu",
-          installCuda:
-            snapshot.source === "saved" &&
-            snapshot.preference === "auto" &&
-            gpu === "cuda" &&
-            !installed &&
-            !!snapshot.cuda.canInstall,
-          expectedRevision: snapshot.revision
-        }
-    : undefined;
+  const choice: AccelerationChoice | undefined =
+    snapshot && !managed
+      ? draft?.expectedRevision === snapshot.revision
+        ? draft
+        : {
+            preference:
+              snapshot.source === "saved"
+                ? snapshot.preference
+                : snapshot.recommendedPreference === "auto" &&
+                    gpuAvailable &&
+                    (snapshot.source !== "default" ||
+                      gpu !== "cuda" ||
+                      installed)
+                  ? "auto"
+                  : "cpu",
+            installCuda:
+              snapshot.source === "saved" &&
+              snapshot.preference === "auto" &&
+              gpu === "cuda" &&
+              !installed &&
+              !!snapshot.cuda.canInstall,
+            expectedRevision: snapshot.revision
+          }
+      : undefined;
   const busy = status.busy;
   const bytes = snapshot?.cuda.downloadBytes;
   const download =
@@ -163,6 +166,16 @@ export function HardwareStep({
       ? "Download size unavailable"
       : `${Math.ceil(bytes / 1_048_576).toLocaleString()} MB`;
   const disabled = busy || readOnly || !snapshot;
+  const deviceDetail = hardware?.memoryBytes
+    ? `${Math.round(hardware.memoryBytes / 1_073_741_824)} GB graphics memory`
+    : (hardware?.reason ?? "Detecting available processing options.");
+  const note =
+    snapshot?.readOnlyReason ??
+    (hardware && hardware.state !== "available"
+      ? hardware.reason
+      : gpu === "cuda" && !gpuAvailable
+        ? snapshot?.cuda.reason
+        : "Koed will use CPU if GPU acceleration becomes unavailable. You can change this in Settings.");
   return (
     <div className="lp-client-panel lp-hardware-panel">
       <p className="lp-hardware-eyebrow">Make yourself at home</p>
@@ -172,103 +185,129 @@ export function HardwareStep({
         your hardware.
       </h1>
       <p className="lp-client-intro">
-        Choose how Koed processes memories on this device.
-        <br />
-        The model stays the same, whichever you choose.
+        {managed ? (
+          <>
+            {snapshot.readOnlyReason}
+            <br />
+            Continue keeps the Operator’s configuration.
+          </>
+        ) : (
+          <>
+            Choose how Koed processes memories on this device.
+            <br />
+            The model stays the same, whichever you choose.
+          </>
+        )}
       </p>
       <div className="lp-hardware-device" role="status">
         <Monitor aria-hidden="true" />
         <div>
           <strong>{hardware?.name ?? "Checking your device…"}</strong>
-          <small>
-            {hardware?.memoryBytes
-              ? `${Math.round(hardware.memoryBytes / 1_073_741_824)} GB graphics memory`
-              : (hardware?.reason ?? "Detecting available processing options.")}
-          </small>
+          <small>{deviceDetail}</small>
         </div>
         {hardware?.state === "available" && (
           <Check className="lp-hardware-detected" aria-label="Detected" />
         )}
       </div>
-      <fieldset
-        className="lp-client-list lp-hardware-options"
-        disabled={disabled}
-      >
-        <legend className="lp-sr-only">Embedding processing</legend>
-        <label
-          className={`lp-client-card lp-hardware-option ${choice?.preference === "cpu" ? "is-selected" : ""}`}
-        >
-          <Cpu aria-hidden="true" />
-          <span>
-            <strong>CPU processing</strong>
-            <span>A dependable start on any supported device.</span>
-            <small>Included · no extra download</small>
-          </span>
-          <input
-            type="radio"
-            name="embedding-processing"
-            value="cpu"
-            checked={choice?.preference === "cpu"}
-            onChange={() =>
-              choice &&
-              onChoice({ ...choice, preference: "cpu", installCuda: false })
-            }
-          />
-        </label>
-        {(gpu || choice?.preference === "auto") && (
-          <label
-            className={`lp-client-card lp-hardware-option ${choice?.preference === "auto" ? "is-selected" : ""} ${!gpuAvailable ? "is-locked" : ""}`}
-          >
+      {managed ? (
+        <div className="lp-hardware-device">
+          {snapshot.effectivePolicy === "cpu" ? (
+            <Cpu aria-hidden="true" />
+          ) : (
             <Zap aria-hidden="true" />
+          )}
+          <div>
+            <small>Embedding processing</small>
+            <strong>
+              {snapshot.effectivePolicy === "auto"
+                ? "Automatic"
+                : snapshot.effectivePolicy === "metal"
+                  ? "Metal"
+                  : snapshot.effectivePolicy.toUpperCase()}
+            </strong>
+          </div>
+        </div>
+      ) : (
+        <fieldset
+          className="lp-client-list lp-hardware-options"
+          disabled={disabled}
+        >
+          <legend className="lp-sr-only">Embedding processing</legend>
+          <label
+            className={`lp-client-card lp-hardware-option ${choice?.preference === "cpu" ? "is-selected" : ""}`}
+          >
+            <Cpu aria-hidden="true" />
             <span>
-              <strong>{gpuLabel}</strong>
-              <span>
-                {gpu === "metal"
-                  ? "Use your Apple GPU for local embeddings."
-                  : gpu === "cuda"
-                    ? "Use your NVIDIA GPU for local embeddings."
-                    : "Use an available GPU, with CPU fallback."}
-              </span>
-              <small>
-                {!gpu ? (
-                  "Your saved processing preference"
-                ) : gpu === "metal" ? (
-                  "Included · no extra download"
-                ) : installed ? (
-                  snapshot.cuda.state === "outdated" ? (
-                    "Compatible CUDA runtime installed · update available"
-                  ) : (
-                    "CUDA runtime installed"
-                  )
-                ) : (
-                  <>
-                    <Download aria-hidden="true" /> Additional download ·{" "}
-                    {download}
-                  </>
-                )}
-              </small>
-              {gpu === "cuda" && !installed && snapshot && (
-                <small>{accelerationDiskRequirement(snapshot.cuda)}</small>
-              )}
+              <strong>CPU processing</strong>
+              <span>A dependable start on any supported device.</span>
+              <small>Included · no extra download</small>
             </span>
             <input
               type="radio"
               name="embedding-processing"
-              value="auto"
-              disabled={!gpuAvailable}
-              checked={choice?.preference === "auto"}
+              value="cpu"
+              checked={choice?.preference === "cpu"}
               onChange={() =>
                 choice &&
-                onChoice({
-                  ...choice,
-                  preference: "auto",
-                  installCuda: gpu === "cuda" && !installed
-                })
+                onChoice({ ...choice, preference: "cpu", installCuda: false })
               }
             />
           </label>
-        )}
-      </fieldset>
+          {(gpu || choice?.preference === "auto") && (
+            <label
+              className={`lp-client-card lp-hardware-option ${choice?.preference === "auto" ? "is-selected" : ""} ${!gpuAvailable ? "is-locked" : ""}`}
+            >
+              <Zap aria-hidden="true" />
+              <span>
+                <strong>{gpuLabel}</strong>
+                <span>
+                  {gpu === "metal"
+                    ? "Use your Apple GPU for local embeddings."
+                    : gpu === "cuda"
+                      ? "Use your NVIDIA GPU for local embeddings."
+                      : "Use an available GPU, with CPU fallback."}
+                </span>
+                <small>
+                  {!gpu ? (
+                    "Your saved processing preference"
+                  ) : gpu === "metal" ? (
+                    "Included · no extra download"
+                  ) : installed ? (
+                    snapshot.cuda.state === "outdated" ? (
+                      "Compatible CUDA runtime installed · update available"
+                    ) : (
+                      "CUDA runtime installed"
+                    )
+                  ) : (
+                    <>
+                      <Download aria-hidden="true" /> Additional download ·{" "}
+                      {download}
+                    </>
+                  )}
+                </small>
+                {gpu === "cuda" && !installed && snapshot && (
+                  <small>{accelerationDiskRequirement(snapshot.cuda)}</small>
+                )}
+              </span>
+              <input
+                type="radio"
+                name="embedding-processing"
+                value="auto"
+                disabled={!gpuAvailable}
+                checked={choice?.preference === "auto"}
+                onChange={() =>
+                  choice &&
+                  onChoice({
+                    ...choice,
+                    preference: "auto",
+                    installCuda: gpu === "cuda" && !installed
+                  })
+                }
+              />
+            </label>
+          )}
+        </fieldset>
+      )}
       <div className="lp-hardware-model">
         <HardDrive aria-hidden="true" />
         <div>
@@ -282,29 +321,21 @@ export function HardwareStep({
       {snapshot?.embedding.state === "ready" && (
         <p className="lp-hardware-note" role="status">
           Currently using {snapshot.embedding.backend?.toUpperCase()}
-          {snapshot.embedding.fallbackReason ? " · CPU fallback" : ""}.
+          {snapshot.embedding.fallbackReason ? " as a fallback" : ""}.
         </p>
       )}
-      <p className="lp-hardware-note">
-        {snapshot?.readOnlyReason ??
-          (hardware && hardware.state !== "available"
-            ? hardware.reason
-            : gpu === "cuda" && !gpuAvailable
-              ? snapshot?.cuda.reason
-              : "Koed will use CPU if GPU acceleration becomes unavailable. You can change this in Settings.")}
-      </p>
-      {managed && (
-        <p className="lp-hardware-note">
-          Effective setting: {snapshot.effectivePolicy.toUpperCase()}. Continue
-          keeps the Operator’s configuration.
-        </p>
+      {!managed && note && note !== deviceDetail && (
+        <p className="lp-hardware-note">{note}</p>
       )}
-      {draft && snapshot && draft.expectedRevision !== snapshot.revision && (
-        <p className="lp-hardware-note" role="status">
-          Your device or configuration changed. Review the current choice before
-          continuing.
-        </p>
-      )}
+      {!managed &&
+        draft &&
+        snapshot &&
+        draft.expectedRevision !== snapshot.revision && (
+          <p className="lp-hardware-note" role="status">
+            Your device or configuration changed. Review the current choice
+            before continuing.
+          </p>
+        )}
       {status.operation?.state === "interrupted" && (
         <p className="lp-hardware-note" role="status">
           {status.operation.message}
@@ -342,7 +373,6 @@ export function HardwareStep({
             (readOnly && !managed) ||
             (choice?.preference === "auto" &&
               !gpuAvailable &&
-              !managed &&
               snapshot.preference !== "auto")
           }
           onClick={() => onContinue(readOnly ? undefined : choice)}

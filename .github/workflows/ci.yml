@@ -80,6 +80,96 @@ jobs:
       - run: pnpm --filter @koed-labs/server exec vitest run src/component-verification.test.ts
       - run: node --test scripts/koed-component-runtime-policy.test.mjs scripts/component-native-scan.test.mjs
 
+  windows-runtime-unit:
+    name: Windows x64 workspace build and runtime tests
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          ONNXRUNTIME_NODE_INSTALL: "skip"
+      - name: Build the workspace including Desktop and both preloads
+        run: pnpm build
+      - name: Test runtime identity
+        run: pnpm --filter @koed-labs/server exec vitest run src/component-runtime-identity.test.ts
+      - name: Test Windows runtime ownership and stopped-state detection
+        # Avoid competing cold PowerShell starts on the hosted image.
+        run: pnpm --filter @koed-labs/server exec vitest run --no-file-parallelism src/supervisor-lock.test.ts src/stopped-runtime.test.ts -t Windows
+      - name: Test Windows native embedding and PostgreSQL runtimes
+        run: pnpm --filter @koed-labs/server exec vitest run src/local-embedding-runtime.test.ts src/local-postgres-runtime.test.ts
+      - name: Test Windows packaged runtime provisioning and retry
+        run: pnpm exec vitest run packages/koed-server/src/runtime-packaged.test.ts -t Windows
+      - name: Test device control and portable conversation storage
+        run: pnpm exec vitest run packages/koed-server/src/device-request-control.test.ts apps/api/src/memory/conversation-source-storage.test.ts
+      - name: Test server build
+        run: node --test scripts/server-build.test.mjs
+      - name: Test runtime tree copying
+        run: node --test scripts/runtime-tree-copy.test.mjs
+      - name: Test Windows engine staging, native inventory and terminal shutdown
+        run: node --test scripts/native-runtime/windows-desktop-base.test.mjs scripts/native-runtime/windows-postgres-stage.test.mjs scripts/native-runtime/windows-utf8-manifest.test.mjs scripts/native-runtime/windows-terminal.test.mjs
+      - name: Test Windows managed terminal and embedding backend selection
+        run: pnpm exec vitest run apps/api/src/managed-conversations/terminal-runtime.test.ts apps/embedding-service/src/acceleration.test.ts apps/embedding-service/src/env-config.test.ts apps/embedding-service/src/llama-server.test.ts
+      - name: Test Operator-managed Windows acceleration
+        run: pnpm --filter @koed-labs/server exec vitest run src/acceleration-management.test.ts -t "Windows CUDA executable"
+      - name: Test CUDA package selection and inference validation
+        run: pnpm exec vitest run packages/koed-server/src/acceleration-inspection.test.ts packages/koed-server/src/native-validation-process.test.ts packages/koed-server/src/runtime-release-validation.test.ts
+      - name: Test Antigravity CLI and App discovery on Windows
+        run: pnpm exec vitest run packages/koed-server/src/antigravity-integration.test.ts packages/koed-server/src/antigravity-app-version.test.ts
+      - name: Test Windows shell, preferences and processing detection
+        run: pnpm exec vitest run apps/desktop/src/window/app-protocol.test.ts apps/desktop/src/window/window-manager.test.ts apps/desktop/src/window/launch-at-startup.test.ts apps/desktop/src/window/onboarding-state.test.ts apps/desktop/src/window/presentation-preferences.test.ts apps/desktop/src/tray/menu-bar.test.ts packages/koed-server/src/acceleration-hardware.test.ts
+      - name: Test Windows command-line setup with isolated PATH settings
+        run: pnpm exec vitest run apps/desktop/src/cli-install/windows-path.test.ts apps/desktop/src/renderer/v1/settings-tools.test.tsx
+      - name: Test Capture Hook routing and signal files on Windows
+        run: pnpm exec vitest run packages/mcp-server/tests/capture-hook.test.ts
+      - name: Test Desktop artifact and Windows installer payload reporting
+        run: node --test apps/desktop/scripts/desktop-artifact-report-lib.test.mjs apps/desktop/scripts/desktop-bundle-manifest.test.mjs
+      - name: Test Desktop startup, setup and recovery on Windows
+        run: pnpm exec vitest run packages/shared/src/windows-installed.test.ts packages/shared/src/windows-desktop-profile-activation-internal.test.ts packages/shared/src/windows-private-home-internal.test.ts apps/desktop/src/koed-server/manager.test.ts apps/desktop/src/koed-server/setup-workflow.test.ts apps/desktop/src/ipc/commands.test.ts apps/desktop/src/renderer/v1/onboarding.test.tsx apps/desktop/src/packaged-smoke-harness.test.ts
+      - name: Report available Windows packaging toolchains
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $roots = & $vswhere -products * -property installationPath
+          foreach ($root in $roots) {
+            Get-ChildItem "$root\VC\Tools\MSVC\*\bin\Hostx64\x64\cl.exe" |
+              ForEach-Object { Write-Host $_.FullName $_.VersionInfo.FileVersion (Get-FileHash $_.FullName).Hash }
+          }
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" |
+            ForEach-Object { Write-Host $_.FullName (Get-FileHash $_.FullName).Hash }
+      - name: Exercise Windows Desktop setup, navigation and account views in Electron
+        id: windows-renderer
+        timeout-minutes: 6
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        working-directory: apps/desktop
+        run: |
+          pnpm exec install-electron
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm test:browser:v1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/run-browser-validation.mjs account
+      - name: Save synthetic Windows renderer evidence
+        if: ${{ !cancelled() && steps.windows-renderer.outcome != 'skipped' && github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-desktop-renderer
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            scratch/onboarding/electron/*.png
+            scratch/onboarding/electron/report.json
+            scratch/v1-ui-validation/*.png
+            scratch/account-menu-validation/*.png
+
   static-checks:
     name: Static checks
     needs: changes
@@ -780,6 +870,7 @@ jobs:
       - changes
       - static-checks
       - node-26-consumer
+      - windows-runtime-unit
       - tests
       - build
       - relevant-packaged-smoke
@@ -800,6 +891,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           STATIC_CHECKS_RESULT: ${{ needs.static-checks.result }}
           NODE_26_CONSUMER_RESULT: ${{ needs.node-26-consumer.result }}
+          WINDOWS_RUNTIME_UNIT_RESULT: ${{ needs.windows-runtime-unit.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           APP_SMOKE_RESULT: ${{ needs.relevant-packaged-smoke.result }}

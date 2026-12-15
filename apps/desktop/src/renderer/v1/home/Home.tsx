@@ -500,7 +500,7 @@ function ProblemAction({
                   action.command,
                   problem.conflictingMcpName
                 )
-              : "This changes software on this Mac. Continue?"}
+              : "This changes software on this device. Continue?"}
           </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
             Continue

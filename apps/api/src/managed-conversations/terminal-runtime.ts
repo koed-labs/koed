@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { access, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { platform } from "node:os";
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -172,23 +172,30 @@ const candidateShell = (): {
   executable: string;
   args: string[];
   label: string;
-} =>
-  platform() === "win32"
-    ? {
-        executable:
-          process.env.ComSpec ??
-          "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-        args: ["-NoLogo"],
-        label: "System shell"
-      }
-    : {
-        executable:
-          process.env.SHELL?.startsWith("/") === true
-            ? process.env.SHELL
-            : "/bin/sh",
-        args: ["-l"],
-        label: "System shell"
-      };
+} => {
+  if (platform() === "win32") {
+    const executable =
+      process.env.ComSpec ||
+      win32.join(
+        process.env.SystemRoot || "C:\\Windows",
+        "System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+      );
+    const name = win32.basename(executable).toLowerCase();
+    return {
+      executable,
+      args: ["powershell.exe", "pwsh.exe"].includes(name) ? ["-NoLogo"] : [],
+      label: "System shell"
+    };
+  }
+  return {
+    executable:
+      process.env.SHELL?.startsWith("/") === true
+        ? process.env.SHELL
+        : "/bin/sh",
+    args: ["-l"],
+    label: "System shell"
+  };
+};
 
 const resolveShell = async () => {
   const candidate = candidateShell();
@@ -225,7 +232,18 @@ const terminalEnvironment = (shell: string): Record<string, string> => {
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR"
-  ] as const;
+  ];
+  if (platform() === "win32") {
+    names.push(
+      "SystemRoot",
+      "WINDIR",
+      "ComSpec",
+      "PATHEXT",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA"
+    );
+  }
   const env: Record<string, string> = {
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
@@ -618,7 +636,11 @@ export const createManagedTerminalRuntime = (options: {
         rows: record.rows,
         cwd: verified.canonicalPath,
         env: terminalEnvironment(shell.executable),
-        encoding: "utf8"
+        // The bundled ConPTY closes the session directly instead of starting
+        // a console-list helper while the shell is already exiting.
+        ...(platform() === "win32"
+          ? { useConptyDll: true }
+          : { encoding: "utf8" })
       });
     } catch (error) {
       const failed = {

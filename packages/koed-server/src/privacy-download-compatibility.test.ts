@@ -5,6 +5,43 @@ const libraries = JSON.stringify({ cudaRuntimeVersion: 12080, cudnnMajor: 9 });
 const runner = (gpu = "0, 570.26, 8.6", libs = libraries) =>
   vi.fn(async (command: string) => (command === "nvidia-smi" ? gpu : libs));
 describe("Privacy download compatibility", () => {
+  it.each([
+    ["win32", "auto"],
+    ["windows", "cpu"],
+    ["windows", " DML "]
+  ])(
+    "selects one Windows x64 archive on %s with %s",
+    async (platform, preference) => {
+      const run = runner();
+      const result = await probePrivacyDownloadCompatibility({
+        platform,
+        architecture: "x64",
+        preference,
+        environment: {},
+        run
+      });
+      expect(result).toMatchObject({ target: "windows-x64", compatible: true });
+      expect(result.variant).toBeUndefined();
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
+  it.each([
+    ["cuda", "transformers"],
+    ["coreml", "transformers"],
+    ["cpu", "onnx-worker"]
+  ])(
+    "rejects unsupported Windows settings: %s / %s",
+    async (preference, engine) => {
+      expect(
+        await probePrivacyDownloadCompatibility({
+          platform: "windows",
+          architecture: "x64",
+          preference,
+          environment: { PRIVACY_RUNTIME_ENGINE: engine }
+        })
+      ).toMatchObject({ target: "windows-x64", compatible: false });
+    }
+  );
   it("preserves macOS behavior and avoids host probes", async () => {
     const run = runner();
     expect(
@@ -106,17 +143,20 @@ describe("Privacy download compatibility", () => {
       probePrivacyDownloadCompatibility({ ...linux, signal, run: runner() })
     ).rejects.toThrow();
   });
-  it("does not introduce an unsupported target", async () => {
-    const run = runner();
-    expect(
-      await probePrivacyDownloadCompatibility({
-        platform: "linux",
-        architecture: "arm64",
-        run
-      })
-    ).toMatchObject({ target: "unsupported" });
-    expect(run).not.toHaveBeenCalled();
-  });
+  it.each(["linux", "win32"])(
+    "rejects unsupported %s arm64",
+    async (platform) => {
+      const run = runner();
+      expect(
+        await probePrivacyDownloadCompatibility({
+          platform,
+          architecture: "arm64",
+          run
+        })
+      ).toMatchObject({ target: "unsupported" });
+      expect(run).not.toHaveBeenCalled();
+    }
+  );
   it("does not assume physical GPU indices match hidden or reordered CUDA devices", async () => {
     const run = runner();
     expect(

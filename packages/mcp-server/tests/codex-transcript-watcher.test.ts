@@ -1067,7 +1067,7 @@ describe("Codex Transcript Watcher source journal", () => {
     writeFileSync(executable, "#!/bin/sh\n", { mode: 0o755 });
     return executable;
   };
-  const codexCommandName = process.platform === "win32" ? "codex.cmd" : "codex";
+  const codexCommandName = "codex";
 
   it("reads history metadata through the registered Codex executable when it is not on PATH", () => {
     const home = temporaryDirectory();

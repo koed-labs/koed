@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,8 +11,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as appRuntime from "./app-runtime.js";
+import { renderCodexBlock } from "./codex-config-block.mjs";
 import {
+  configureCodexIntegrationForRemoteBackend,
   removeCodexIntegration,
   repairCodexIntegration,
   setupCodex,
@@ -117,13 +121,52 @@ const writeMcpRuntimeArtifacts = (
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const path of temps.splice(0)) {
     rmSync(path, { recursive: true, force: true });
   }
 });
 
 describe("Codex setup wrapper", () => {
-  it.each(["success", "bootstrap", "core", "registration"])(
+  it("uses the packaged Windows runner for MCP and all seven Capture Hook events", () => {
+    const app = "C:\\Program Files\\Koed & Co";
+    const dist = app + "\\resources\\koed-runtime\\mcp-server\\dist";
+    const options = {
+      windowsLauncher:
+        app + "\\resources\\windows-native\\koed-capture-hook.exe",
+      nodeCommand: app + "\\Koed.exe",
+      mcpName: "team-memory",
+      mcpCliPath: dist + "\\cli.js",
+      captureHookPath: dist + "\\capture-hook.js",
+      koedHome: "D:\\test home\\\u65e5\u672c"
+    };
+    const block = renderCodexBlock(options);
+    expect(block).toContain(
+      `command = ${JSON.stringify(options.nodeCommand)}\nargs = [${JSON.stringify(options.mcpCliPath)}]`
+    );
+    expect(block).toContain(
+      `KOED_HOME = ${JSON.stringify(options.koedHome)}\nELECTRON_RUN_AS_NODE = "1"`
+    );
+    const hooks = [...block.matchAll(/^type = "command"\ncommand = (.*)$/gm)];
+    expect(hooks.map((match) => JSON.parse(match[1]!) as unknown)).toEqual(
+      Array(7).fill(
+        'C:/"Program Files/Koed & Co/resources/windows-native/koed-capture-hook.exe" --koed-home "D:/test home/\u65e5\u672c" --memory-tool mcp__team-memory__memory_answer'
+      )
+    );
+    expect(block).toContain('matcher = "mcp__team-memory__memory_answer"');
+    for (const path of ["D:\\%USERPROFILE%", "D:\\$home", "relative"]) {
+      expect(() => renderCodexBlock({ ...options, koedHome: path })).toThrow(
+        /Windows path/
+      );
+      expect(() =>
+        renderCodexBlock({ ...options, windowsLauncher: path })
+      ).toThrow(/Windows path/);
+    }
+  });
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["success", "bootstrap", "core", "registration"])(
     "preserves core verification when Codex setup ends with %s",
     async (outcome) => {
       const root = tempDir();
@@ -137,7 +180,11 @@ describe("Codex setup wrapper", () => {
       writeFileSync(verificationPath, verification);
 
       const result = await runSetupCodex({
-        environment: { KOED_HOME: root, KOED_REPO_ROOT: root },
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          POSTGRES_PASSWORD: "test-password"
+        },
         spawnSync: () => spawnResult(outcome === "bootstrap" ? 1 : 0),
         provisionLocalApiToken: async () => {
           if (outcome === "core") throw new Error("Core setup failed");
@@ -151,7 +198,7 @@ describe("Codex setup wrapper", () => {
     }
   );
 
-  it.each([true, false])(
+  it.skipIf(process.platform === "win32").each([true, false])(
     "preserves core verification after Codex repair (success: %s)",
     async (success) => {
       const root = tempDir();
@@ -198,19 +245,14 @@ describe("Codex setup wrapper", () => {
     writeFileSync(captureHook, "");
     const configPath = resolve(root, "codex/config.toml");
     mkdirSync(codexHome, { recursive: true });
-    const hooks = [
-      "SessionStart",
-      "UserPromptSubmit",
-      "PostToolUse",
-      "Stop",
-      "SubagentStart",
-      "SubagentStop"
-    ]
-      .map(
-        (eventName) => `[[hooks.${eventName}]]\ncommand = "node ${captureHook}"`
-      )
-      .join("\n");
-    const original = `profile = "operator"\n# >>> koed\n[mcp_servers.koed]\ncommand = "node"\nargs = ["${mcpCli}"]\n[mcp_servers.koed.env]\nKOED_HOME = "${root}"\n${hooks}\n# <<< koed\nother = true\n`;
+    const owned = renderCodexBlock({
+      nodeCommand: "node",
+      mcpName: "koed",
+      mcpCliPath: mcpCli,
+      captureHookPath: captureHook,
+      koedHome: root
+    });
+    const original = `profile = "operator"\n${owned}other = true\n`;
     writeFileSync(configPath, original);
     const userInstructions =
       "# User rules  \nKeep this indentation:\n    exact\n";
@@ -257,6 +299,46 @@ describe("Codex setup wrapper", () => {
 
     expect(result.ok).toBe(false);
     expect(readFileSync(configPath, "utf8")).toBe(original);
+  });
+
+  it("removes its generated configuration when runtime paths require escaping", async () => {
+    const root = resolve(
+      tempDir(),
+      process.platform === "win32" ? "space \u00e9" : "space \u00e9\\path"
+    );
+    const codexHome = resolve(root, "codex profile");
+    const configPath = resolve(codexHome, "config.toml");
+    writeMcpRuntimeArtifacts(root);
+    mkdirSync(resolve(root, "config"), { recursive: true });
+    writeFileSync(
+      resolve(root, "config/local-app-credential.json"),
+      JSON.stringify({ apiToken: "core" })
+    );
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(configPath, 'profile = "operator"\n');
+    const environment = {
+      KOED_HOME: root,
+      KOED_REPO_ROOT: root,
+      CODEX_HOME: codexHome,
+      KOED_CODEX_GLOBAL_MEMORY_GUIDANCE_ENABLED: "false"
+    };
+    writeFileSync(
+      configPath,
+      `profile = "operator"\n${renderCodexBlock({
+        nodeCommand: "node",
+        mcpName: "koed",
+        mcpCliPath: resolve(root, "packages/mcp-server/dist/cli.js"),
+        captureHookPath: resolve(
+          root,
+          "packages/mcp-server/dist/capture-hook.js"
+        ),
+        koedHome: root
+      })}`
+    );
+    expect(readFileSync(configPath, "utf8")).toContain("capture-hook.js");
+    const removed = removeCodexIntegration({ environment });
+    expect(removed).toMatchObject({ ok: true, state: "healthy" });
+    expect(readFileSync(configPath, "utf8")).toBe('profile = "operator"\n');
   });
 
   it("configures Codex directly from an injectable packaged runtime", async () => {
@@ -510,66 +592,65 @@ describe("Codex setup wrapper", () => {
     );
   });
 
-  it("installs the same task collection and Capture Hooks on Windows", async () => {
+  it("leaves the Codex profile unchanged when Windows setup is unavailable", async () => {
     const root = tempDir();
-    const codexHome = resolve(root, "codex");
+    const codexHome = resolve(root, "codex & %TEMP%!");
+    const koedHome = resolve(root, "koed & %TEMP%!");
     const configPath = resolve(codexHome, "config.toml");
-    const mcpCli = resolve(root, "runtime/mcp-server/dist/cli.js");
-    const captureHook = resolve(
-      root,
-      "runtime/mcp-server/dist/capture-hook.js"
-    );
-    mkdirSync(resolve(mcpCli, ".."), { recursive: true });
-    writeFileSync(mcpCli, "");
-    writeFileSync(captureHook, "");
-    writeFileSync(resolve(mcpCli, "../codex-memory-hook.js"), "");
-    mkdirSync(resolve(root, "config"), { recursive: true });
-    writeFileSync(
-      resolve(root, "config/local-app-credential.json"),
-      JSON.stringify({ apiToken: "core" })
-    );
-    const runtime = () =>
-      ({
-        kind: "packaged",
-        artifactSource: "explicit-override",
-        root: resolve(root, "runtime"),
-        apiEntry: "api",
-        workerEntry: "worker",
-        embeddingServiceEntry: "embedding",
-        privacyServiceEntry: "privacy",
-        mcpCli,
-        localAiRuntime: "local-ai",
-        captureHook,
-        dbPackageRoot: "db",
-        missing: []
-      }) as never;
-    const repair = async (selection?: string) =>
-      await repairCodexIntegration({
-        environment: {
-          KOED_HOME: root,
-          KOED_REPO_ROOT: root,
-          CODEX_HOME: codexHome,
-          KOED_CODEX_GLOBAL_MEMORY_GUIDANCE_ENABLED: "false",
-          ...(selection ? { KOED_CODEX_STOP_DELIVERY: selection } : {})
-        },
-        resolveRuntime: runtime,
-        resolveCodexExecutable: () => "/bin/sh",
-        registerAiClient: () => true
-      });
+    const instructionsPath = resolve(codexHome, "AGENTS.md");
+    mkdirSync(codexHome, { recursive: true });
+    const original = Buffer.from('profile = "operator"\r\n');
+    const instructions = Buffer.from("Operator instructions\r\n");
+    writeFileSync(configPath, original);
+    writeFileSync(instructionsPath, instructions);
+    const environment = {
+      KOED_HOME: koedHome,
+      KOED_REPO_ROOT: root,
+      CODEX_HOME: codexHome
+    };
+    const resolveRuntime = vi.fn(() => {
+      throw new Error("unexpected runtime resolution");
+    });
+    const provisionLocalApiToken = vi.fn(async () => {
+      throw new Error("unexpected credential provisioning");
+    });
+    const registerAiClient = vi.fn(() => {
+      throw new Error("unexpected registration");
+    });
+    const credentialAvailable = vi.fn(() => true);
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
-      expect((await repair()).ok).toBe(true);
-      const installed = readFileSync(configPath, "utf8");
-      expect(installed).toContain(
-        "[mcp_servers.koed.tools.memory_answer_result]"
-      );
-      expect((installed.match(/capture-hook\.js/g) ?? []).length).toBe(7);
-      expect((await repair("1")).ok).toBe(true);
-      const deferred = readFileSync(configPath, "utf8");
-      expect(deferred).toBe(installed);
-      expect((await repair()).ok).toBe(true);
-      expect(readFileSync(configPath, "utf8")).toBe(deferred);
+      for (const result of [
+        await repairCodexIntegration({
+          environment,
+          resolveRuntime,
+          registerAiClient
+        }),
+        await setupCodex({
+          environment,
+          resolveRuntime,
+          provisionLocalApiToken,
+          registerAiClient
+        }),
+        configureCodexIntegrationForRemoteBackend({
+          environment,
+          apiUrl: "http://localhost:43300",
+          credentialAvailable,
+          resolveRuntime,
+          registerAiClient
+        })
+      ]) {
+        expect(result).toMatchObject({ ok: false, state: "needs_attention" });
+        expect(result.error).toContain("Capture Hook");
+        expect(readFileSync(configPath)).toEqual(original);
+        expect(readFileSync(instructionsPath)).toEqual(instructions);
+        expect(existsSync(koedHome)).toBe(false);
+      }
+      expect(resolveRuntime).not.toHaveBeenCalled();
+      expect(provisionLocalApiToken).not.toHaveBeenCalled();
+      expect(registerAiClient).not.toHaveBeenCalled();
+      expect(credentialAvailable).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
@@ -688,6 +769,10 @@ describe("Codex setup wrapper", () => {
       {
         databaseUrl: "postgres://operator/explicit",
         expectedPepper: "persisted-pepper"
+      },
+      {
+        databasePassword: "operator-password",
+        expectedPepper: "persisted-pepper"
       }
     ];
 
@@ -722,6 +807,9 @@ describe("Codex setup wrapper", () => {
           KOED_AUTO_PORTS: "1",
           ...(scenario.databaseUrl
             ? { DATABASE_URL: scenario.databaseUrl }
+            : {}),
+          ...(scenario.databasePassword
+            ? { POSTGRES_PASSWORD: scenario.databasePassword }
             : {}),
           ...(scenario.environmentPepper
             ? { API_TOKEN_PEPPER: scenario.environmentPepper }
@@ -816,7 +904,8 @@ describe("Codex setup wrapper", () => {
       environment: {
         KOED_HOME: root,
         KOED_REPO_ROOT: root,
-        MEMORY_API_URL: "http://localhost:3999"
+        MEMORY_API_URL: "http://localhost:3999",
+        POSTGRES_PASSWORD: "test-password"
       },
       spawnSync: (command, args, options) => {
         calls.push({ command, args, env: options?.env });
@@ -845,7 +934,8 @@ describe("Codex setup wrapper", () => {
       environment: {
         KOED_HOME: root,
         KOED_REPO_ROOT: root,
-        KOED_CODEX_GLOBAL_MEMORY_GUIDANCE_ENABLED: "false"
+        KOED_CODEX_GLOBAL_MEMORY_GUIDANCE_ENABLED: "false",
+        POSTGRES_PASSWORD: "test-password"
       },
       spawnSync: (_command, _args, options) => {
         calls.push(options?.env);
@@ -891,6 +981,7 @@ describe("Codex setup wrapper", () => {
 
   it("uses active runtime URLs when setup is run without auto-port environment", async () => {
     const root = tempDir();
+    writeLocalSecrets(root, { POSTGRES_PASSWORD: "test-password" });
     mkdirSync(resolve(root, "run"), { recursive: true });
     writeFileSync(
       resolve(root, "run/koed-server.json"),
@@ -918,36 +1009,53 @@ describe("Codex setup wrapper", () => {
     expect(calls[0]?.env?.MEMORY_API_URL).toBe("http://localhost:43300");
   });
 
-  it("inherits active bundled-local mode and ports without repeated flags", async () => {
-    const root = tempDir();
-    writeRuntimeState(root);
-    writeLocalPorts(root);
-    writeFileSync(
-      resolve(root, ".env"),
-      [
-        "DATABASE_URL=postgres://external:external@localhost:15432/koed",
-        "POSTGRES_HOST_PORT=15432",
-        "POSTGRES_PASSWORD=developer-password"
-      ].join("\n")
-    );
-    const calls: Array<{ env?: NodeJS.ProcessEnv }> = [];
+  it.each([".env", "operator.env"])(
+    "inherits bundled-local ports and the password from %s",
+    async (profile) => {
+      const root = tempDir();
+      writeRuntimeState(root);
+      writeLocalPorts(root);
+      writeLocalSecrets(root, {
+        API_TOKEN_PEPPER: "fixture-pepper",
+        // Prior releases could store an unused password alongside a source .env.
+        ...(profile === ".env" ? { POSTGRES_PASSWORD: "unused" } : {})
+      });
+      const path = resolve(root, profile);
+      writeFileSync(
+        path,
+        [
+          "DATABASE_URL=postgres://external:external@localhost:15432/koed",
+          "POSTGRES_HOST_PORT=15432",
+          "POSTGRES_PASSWORD=developer-password"
+        ].join("\n")
+      );
+      const calls: Array<{ env?: NodeJS.ProcessEnv }> = [];
 
-    await runSetupCodex({
-      environment: { KOED_HOME: root, KOED_REPO_ROOT: root },
-      spawnSync: (_command, _args, options) => {
-        calls.push({ env: options?.env });
-        return spawnResult();
-      }
-    });
+      const result = await runSetupCodex({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          ...(profile !== ".env" ? { KOED_ENV_PATH: path } : {})
+        },
+        spawnSync: (_command, _args, options) => {
+          calls.push({ env: options?.env });
+          return spawnResult();
+        }
+      });
 
-    expect(calls[0]?.env?.KOED_DEPENDENCY_MODE).toBe("bundled-local");
-    expect(calls[0]?.env?.POSTGRES_HOST_PORT).toBe("45432");
-    expect(calls[0]?.env?.DATABASE_URL).toBe(
-      "postgres://koed:developer-password@127.0.0.1:45432/koed"
-    );
-  });
+      expect(result.ok, result.error).toBe(true);
+      expect(calls[0]?.env?.KOED_DEPENDENCY_MODE).toBe("bundled-local");
+      expect(calls[0]?.env?.POSTGRES_HOST_PORT).toBe("45432");
+      expect(calls[0]?.env?.DATABASE_URL).toBe(
+        "postgres://koed:developer-password@127.0.0.1:45432/koed"
+      );
+    }
+  );
 
   it("uses persisted packaged Postgres password with URL encoding", async () => {
+    vi.spyOn(appRuntime, "resolveKoedAppRuntimeExecution").mockReturnValue(
+      "packaged"
+    );
     const root = tempDir();
     writeRuntimeState(root);
     writeLocalPorts(root);
@@ -1072,7 +1180,7 @@ describe("Codex setup wrapper", () => {
       expect(result.state).toBe("needs_attention");
       expect(result.error).toContain("local-service-secrets.json");
       expect(result.error).toContain("malformed");
-      expect(result.action).toContain("restart packaged Koed Desktop");
+      expect(result.action).toContain("Preserve");
       expect(spawnCalls).toBe(0);
     }
   );
@@ -1095,6 +1203,23 @@ describe("Codex setup wrapper", () => {
     expect(result.state).toBe("needs_attention");
     expect(result.error).toContain("missing required POSTGRES_PASSWORD");
     expect(result.action).toContain("local-service-secrets.json");
+    expect(spawnCalls).toBe(0);
+  });
+
+  it("requires the existing bundled-local credential when no store exists", async () => {
+    const root = tempDir();
+    writeRuntimeState(root);
+    let spawnCalls = 0;
+    const result = await runSetupCodex({
+      environment: { KOED_HOME: root, KOED_REPO_ROOT: root },
+      spawnSync: () => {
+        spawnCalls += 1;
+        return spawnResult();
+      }
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("credential is unavailable");
+    expect(result.action).toContain("restore the original credential");
     expect(spawnCalls).toBe(0);
   });
 
@@ -1202,7 +1327,11 @@ describe("Codex setup wrapper", () => {
   it("returns actionable failure JSON on bootstrap error", async () => {
     const root = tempDir();
     const result = await runSetupCodex({
-      environment: { KOED_HOME: root, KOED_REPO_ROOT: root },
+      environment: {
+        KOED_HOME: root,
+        KOED_REPO_ROOT: root,
+        POSTGRES_PASSWORD: "test-password"
+      },
       spawnSync: () => spawnResult(2, "", "bad"),
       now: () => new Date("2026-01-01T00:00:00.000Z")
     });

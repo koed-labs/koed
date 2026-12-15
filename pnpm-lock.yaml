@@ -7,6 +7,9 @@ settings:
 overrides:
   extract-zip@2.0.1>yauzl: 3.4.0
 
+patchedDependencies:
+  node-pty@1.1.0: 257cef2044f2924b13688226819c483939c6ecbb49f4be2387f9ba567e8b04bd
+
 importers:
 
   .:
@@ -118,7 +121,7 @@ importers:
         version: 6.2.3
       node-pty:
         specifier: 1.1.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=257cef2044f2924b13688226819c483939c6ecbb49f4be2387f9ba567e8b04bd)
       zod:
         specifier: ^4.4.3
         version: 4.4.3
@@ -176,6 +179,9 @@ importers:
       '@electron/asar':
         specifier: ^3.4.1
         version: 3.4.1
+      '@electron/fuses':
+        specifier: 1.8.0
+        version: 1.8.0
       '@electron/osx-sign':
         specifier: 1.3.3
         version: 1.3.3
@@ -8061,7 +8067,7 @@ snapshots:
 
   node-int64@0.4.0: {}
 
-  node-pty@1.1.0:
+  node-pty@1.1.0(patch_hash=257cef2044f2924b13688226819c483939c6ecbb49f4be2387f9ba567e8b04bd):
     dependencies:
       node-addon-api: 7.1.1
 

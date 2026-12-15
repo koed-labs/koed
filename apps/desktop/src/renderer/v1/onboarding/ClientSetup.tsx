@@ -18,6 +18,12 @@ import claudeIcon from "./icons/anthropic.svg";
 import piIcon from "./icons/pi-coding-agent.svg";
 
 const icons = { codex: openaiIcon, claude: claudeIcon, pi: piIcon };
+// Before a capability snapshot exists the version can be raw CLI output.
+function versionLabel(version: string) {
+  const number = version.match(/\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)/iu)?.[1];
+  return number ? `v${number}` : version;
+}
+
 type Result = {
   state: "queued" | "connecting" | "success" | "error";
   message?: string;
@@ -96,6 +102,28 @@ export function ClientSetup({
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
   const antigravityVersion = antigravityInstalledVersion(status);
+  // A missing capability snapshot is not a negative installation check.
+  // Use the same evidence for the summary and the individual rows.
+  const availabilityFor = (id: ClientId) => {
+    if (!scanned || !status) return "unknown";
+    if (clientDetected(id, status)) return "installed";
+    if (
+      id === "antigravity" &&
+      status.antigravity?.detected === false &&
+      status.antigravityApp?.detected === false
+    )
+      return "missing";
+    const observed = status.aiClients?.[id];
+    if (
+      !observed ||
+      observed.snapshotState === "stale" ||
+      observed.snapshotState === "unknown"
+    )
+      return "unknown";
+    return observed.installed.state === "not_configured"
+      ? "missing"
+      : "attention";
+  };
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
     selected.includes(id) ? results[id] : undefined;
@@ -230,12 +258,7 @@ export function ClientSetup({
           : scanError
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
-              ? clients.every((c) =>
-                  c.id === "antigravity"
-                    ? !clientDetected(c.id, status)
-                    : status?.aiClients?.[c.id]?.installed.state ===
-                      "not_configured"
-                )
+              ? clients.every(({ id }) => availabilityFor(id) === "missing")
                 ? "No AI Clients found. Install a supported AI Client, then scan again."
                 : "We couldn’t confirm an installed AI Client. Check availability, then scan again."
               : selected.length
@@ -262,7 +285,8 @@ export function ClientSetup({
               ? "Codex (available in ChatGPT)"
               : client.label;
           const observed = status?.aiClients?.[client.id];
-          const found = scanned && clientDetected(client.id, status);
+          const reading = availabilityFor(client.id);
+          const found = reading === "installed";
           const choosing = phase === "choose";
           const result = resultFor(client.id);
           const success =
@@ -280,27 +304,21 @@ export function ClientSetup({
             : null;
           const detail =
             failed && result?.detail !== message ? result?.detail : null;
+          const version =
+            client.id === "antigravity"
+              ? antigravityVersion
+              : observed?.version;
           const availability = scanning
             ? "Checking this device…"
-            : client.id === "antigravity" && scanned && status
-              ? found
-                ? antigravityVersion
-                  ? `v${antigravityVersion}`
-                  : "Installed"
-                : "Not found on this device"
-              : !scanned ||
-                  !observed ||
-                  observed.snapshotState === "stale" ||
-                  (observed.snapshotState === "unknown" &&
-                    observed.installed.state !== "healthy")
-                ? "Availability unknown"
-                : observed.installed.state === "not_configured"
-                  ? "Not found on this device"
-                  : observed.installed.state !== "healthy"
-                    ? (observed.installed.message ?? "Check availability")
-                    : observed.version
-                      ? `v${observed.version}`
-                      : "Installed";
+            : reading === "unknown"
+              ? "Availability unknown"
+              : reading === "missing"
+                ? "Not found on this device"
+                : reading === "attention"
+                  ? (observed?.installed.message ?? "Check availability")
+                  : version
+                    ? versionLabel(version)
+                    : "Installed";
           return (
             <div
               key={client.id}

@@ -15,7 +15,7 @@ const value = (name) => {
 const appPath = value("--app");
 if (!appPath) {
   throw new Error(
-    "Usage: inspect-desktop-artifact --app <Koed.app> [--dmg <path>] [--zip <path>] [--policy <json> --baseline <json>] [--out <json>]"
+    "Usage: inspect-desktop-artifact --app <Koed.app|win-unpacked> [--dmg <path>] [--zip <path>] [--policy <json> --baseline <json>] [--out <json>]"
   );
 }
 const report = buildDesktopArtifactReport({

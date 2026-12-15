@@ -16,6 +16,7 @@
   },
   "include": [
     "src/main.ts",
+    "src/cli-install/windows-uninstall.ts",
     "src/preload.cts",
     "src/floating-kin-preload.cts",
     "src/pds-*.ts",

@@ -2,8 +2,11 @@
 
 Install the official Antigravity CLI separately and sign in through Google in
 the CLI. Koed does not bundle the executable or read Google's credentials.
-Use Antigravity CLI 1.5.21 or newer, on the same native Linux/WSL or macOS system
-as Koed. The same connection covers the standalone [Antigravity App](antigravity-app-integration.md)
+Use Antigravity CLI 1.5.21 or newer on the same system as Koed.
+The unsigned Windows Desktop build looks for `agy.exe` on PATH and in
+`%LOCALAPPDATA%\agy\bin`. It uses the Windows user profile for the CLI
+configuration and the packaged Capture Hook launcher.
+The same connection covers the separately installed [Antigravity App](antigravity-app-integration.md)
 on that system and profile. IDE Capture and Windows-to-WSL integration are not enabled
 by CLI setup. New local connections include Historical Import by default.
 
@@ -205,7 +208,10 @@ This command connects Capture first. If private profile setup fails, the
 command exits with an error and reports whether Capture and Historical Import
 are on. With `--json`, check `captureConnected` and `historyAuthorized`.
 
-Run the sign-in command printed by Koed. It calls
+Run the sign-in command printed by Koed. On Windows use PowerShell. Koed
+checks the private profile directories under `KOED_HOME\integrations`.
+The command sets the profile and AppData paths for the CLI process only.
+It calls
 [Antigravity's native sign-in](https://antigravity.google/docs/ide/extensions/acp/)
 in the private profile. You can use the same Google account. Antigravity stores
 the private sign-in in that profile's restricted directory. The private profile

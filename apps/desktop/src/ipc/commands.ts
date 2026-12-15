@@ -208,6 +208,7 @@ export const registerDesktopCommandHandlers = (
   handlers: Record<DesktopCommandName, DesktopCommandHandler>,
   options: {
     allowedRendererOrigins: ReadonlySet<string>;
+    runtimeSettled?: Promise<void>;
     v1State?: (request: V1StateRequest) => Promise<V1StateResponse>;
     localAiClients?: LocalAiClientDesktopHandler;
     personalMemory: PersonalMemoryDesktopHandler;
@@ -306,6 +307,7 @@ export const registerDesktopCommandHandlers = (
           ? false
           : setupRunOptionsSchema.parse(runOptions)
               .acknowledgeOperatorProcessing === true;
+      if (operation === "inspect") await options.runtimeSettled;
       return await handler(
         operation === "run"
           ? {

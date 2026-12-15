@@ -171,6 +171,11 @@ export const pruneTerminalRuntimeForTarget = ({
   if (platform === "macos") {
     chmodSync(resolve(selectedPrebuild, "spawn-helper"), 0o755);
   }
+  if (platform === "windows") {
+    for (const name of prebuildFiles.get(target)) {
+      if (name.endsWith(".pdb")) rmSync(resolve(selectedPrebuild, name));
+    }
+  }
 
   for (const entry of actualTargets) {
     if (entry.name !== target) {

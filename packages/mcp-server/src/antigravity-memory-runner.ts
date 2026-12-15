@@ -12,6 +12,7 @@ import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import {
   antigravityMemoryFileTokenStorage,
+  windowsAntigravityProfileEnvironment,
   assertAntigravityMemoryProfile,
   checkAntigravityIntegration,
   readAntigravityCaptureRegistration,
@@ -208,6 +209,20 @@ const nativeMemoryEnvironment = (
 ): NodeJS.ProcessEnv => ({
   HOME: home,
   [antigravityMemoryFileTokenStorage]: isolated ? "1" : undefined,
+  ...(process.platform === "win32"
+    ? {
+        SystemRoot: process.env.SystemRoot,
+        ...(isolated
+          ? windowsAntigravityProfileEnvironment(home)
+          : {
+              USERPROFILE: home,
+              APPDATA: env.APPDATA,
+              LOCALAPPDATA: env.LOCALAPPDATA,
+              TEMP: env.TEMP,
+              TMP: env.TMP
+            })
+      }
+    : {}),
   PATH: env.PATH?.split(path.delimiter)
     .filter(path.isAbsolute)
     .join(path.delimiter),
@@ -226,6 +241,7 @@ const readAntigravityModelCatalog = async (
   isolated: boolean
 ) => {
   const catalog = await execFileAsync(executablePath, ["models"], {
+    windowsHide: true,
     cwd: home,
     env: nativeMemoryEnvironment(home, env, isolated),
     timeout: 10_000,
@@ -374,7 +390,8 @@ const runNative = async (
       cwd,
       env: nativeMemoryEnvironment(home, options.env ?? process.env, true),
       stdio: ["pipe", "pipe", "pipe"],
-      detached: true
+      detached: process.platform !== "win32",
+      windowsHide: true
     });
     let initialized = false;
     let conversationId: string | undefined;
@@ -388,7 +405,8 @@ const runNative = async (
     const killGroup = (signal: NodeJS.Signals) => {
       if (!child.pid) return;
       try {
-        process.kill(-child.pid, signal);
+        if (process.platform === "win32") child.kill(signal);
+        else process.kill(-child.pid, signal);
       } catch {
         /* the native process exited */
       }
@@ -563,7 +581,7 @@ export const runAntigravityMemoryTask = async (
   tokenUsage?: CodexThreadTokenUsage;
 }> => {
   if (
-    (process.platform !== "linux" && process.platform !== "darwin") ||
+    !["linux", "darwin", "win32"].includes(process.platform) ||
     !path.isAbsolute(options.executablePath) ||
     !modelSlug.test(options.model) ||
     !Number.isSafeInteger(options.timeoutMs) ||
@@ -576,7 +594,12 @@ export const runAntigravityMemoryTask = async (
   options.verifyProfile?.();
   const home = assertAntigravityMemoryProfile(options.koedHome, options.home);
   const cwd = await mkdtemp(
-    path.join(await realpath(os.tmpdir()), antigravityMemoryWorkspacePrefix)
+    path.join(
+      process.platform === "win32"
+        ? path.dirname(home)
+        : await realpath(os.tmpdir()),
+      antigravityMemoryWorkspacePrefix
+    )
   );
   const deadline = Date.now() + options.timeoutMs;
   let bridge:
@@ -654,7 +677,7 @@ export const runAntigravityMemoryTask = async (
     try {
       await bridge?.close();
     } finally {
-      await rm(cwd, { recursive: true, force: true });
+      await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
     }
   }
 };

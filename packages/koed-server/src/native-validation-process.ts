@@ -27,7 +27,8 @@ export async function withNativeProbe<T>(
   const child = spawn(binary, args, {
     cwd: context.cwd,
     env: context.env,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"]
   });
   let output = "";
@@ -41,7 +42,10 @@ export async function withNativeProbe<T>(
   const killGroup = () => {
     if (child.pid) {
       try {
-        process.kill(-child.pid, "SIGKILL");
+        if (process.platform === "win32") {
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill("SIGKILL");
+        } else process.kill(-child.pid, "SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
@@ -81,9 +85,13 @@ export async function withNativeProbe<T>(
 export async function nativeCommand(
   binary: string,
   args: string[],
-  context: ProbeContext
+  context: ProbeContext,
+  timeoutMs = 10_000
 ): Promise<string> {
-  const signal = AbortSignal.any([context.signal, AbortSignal.timeout(10_000)]);
+  const signal = AbortSignal.any([
+    context.signal,
+    AbortSignal.timeout(timeoutMs)
+  ]);
   return withNativeProbe(
     binary,
     args,
@@ -100,8 +108,28 @@ export async function nativeCommand(
   );
 }
 
+type ProbeEndpoint = string | { port: number; apiKey: string };
+
+export async function windowsProbeEndpoint(probe: Probe, apiKey: string) {
+  const signal = AbortSignal.any([probe.lifetime, AbortSignal.timeout(40_000)]);
+  for (;;) {
+    signal.throwIfAborted();
+    // The pinned llama-server reports the OS-assigned port after binding.
+    const match = /listening on http:\/\/127\.0\.0\.1:(\d{1,5})\s/.exec(
+      probe.log()
+    );
+    if (match) {
+      const port = Number(match[1]);
+      if (port < 1 || port > 65535)
+        throw new Error("Invalid embedding probe port.");
+      return { port, apiKey };
+    }
+    await delay(50, undefined, { signal });
+  }
+}
+
 function socketRequest(
-  socketPath: string,
+  endpoint: ProbeEndpoint,
   path: string,
   signal: AbortSignal,
   body?: string
@@ -109,12 +137,19 @@ function socketRequest(
   return new Promise<{ status: number; body: string }>((done, fail) => {
     const req = request(
       {
-        socketPath,
+        ...(typeof endpoint === "string"
+          ? { socketPath: endpoint }
+          : { host: "127.0.0.1", port: endpoint.port }),
         path,
         signal,
         agent: false,
         method: body ? "POST" : "GET",
-        headers: body ? { "Content-Type": "application/json" } : {}
+        headers: {
+          ...(typeof endpoint === "string"
+            ? {}
+            : { Authorization: `Bearer ${endpoint.apiKey}` }),
+          ...(body ? { "Content-Type": "application/json" } : {})
+        }
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -140,7 +175,7 @@ function socketRequest(
 }
 
 export async function requestProbeEmbeddings(
-  socket: string,
+  socket: ProbeEndpoint,
   inputs: readonly string[],
   signal: AbortSignal
 ): Promise<unknown> {

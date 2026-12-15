@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { collectLocalModelStatus } from "./local-models-runtime.js";
@@ -6,14 +8,20 @@ import type { KoedServerPaths } from "./paths.js";
 import {
   nativeCommand,
   requestProbeEmbeddings,
+  windowsProbeEndpoint,
   withNativeProbe,
   type ProbeContext
 } from "./native-validation-process.js";
 import { compareNativeVersions } from "./native-runtime-catalog.js";
-import { resolveNvidiaSmi } from "./nvidia-smi.js";
+import {
+  nvidiaProbeContext,
+  resolveNvidiaSmi,
+  windowsCudaDriver
+} from "./nvidia-smi.js";
 import { privateNodeLauncher } from "./private-node-launcher.js";
 
-const minimumDriver = "550.54.14";
+export const minimumCudaDriver = (platform: NodeJS.Platform) =>
+  platform === "win32" ? "551.78.0" : "550.54.14";
 const minimumCosine = 0.999;
 const inputs = [
   "The train arrives at noon.",
@@ -32,13 +40,11 @@ class NativeValidationError extends Error {
 
 export async function checkCudaHost(
   signal: AbortSignal,
-  nvidiaSmi = resolveNvidiaSmi()
+  nvidiaSmi = resolveNvidiaSmi(),
+  platform: NodeJS.Platform = process.platform
 ) {
-  const context: ProbeContext = {
-    cwd: "/",
-    env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
-    signal
-  };
+  const context = nvidiaProbeContext(platform, signal);
+  const minimumDriver = minimumCudaDriver(platform);
   let driverVersion: string;
   try {
     if (!nvidiaSmi) throw new Error("NVIDIA driver tools are not available.");
@@ -67,6 +73,14 @@ export async function checkCudaHost(
       "cuda_driver_too_old",
       `NVIDIA driver ${driverVersion} is older than required ${minimumDriver}.`
     );
+  if (platform === "win32") {
+    if (!statSync(windowsCudaDriver, { throwIfNoEntry: false })?.isFile())
+      throw new NativeValidationError(
+        "cuda_driver_library_unavailable",
+        "The Windows CUDA driver is missing."
+      );
+    return driverVersion;
+  }
   // Ask the host loader to load the driver in a disposable copy of Node. The
   // linker may ignore a failed preload with exit code 0, so check the load map.
   const loaded = await nativeCommand(
@@ -95,14 +109,23 @@ export async function checkCudaHost(
   return driverVersion;
 }
 
-async function discover(root: string, context: ProbeContext) {
+function binaryContext(binary: string, context: ProbeContext) {
+  return process.platform === "win32"
+    ? context
+    : {
+        ...context,
+        env: { ...context.env, LD_LIBRARY_PATH: dirname(binary) }
+      };
+}
+
+async function discover(binary: string, context: ProbeContext) {
   const driverVersion = await checkCudaHost(context.signal);
-  const binary = resolve(root, "llama.cpp/cuda/llama-server");
   try {
-    const listing = await nativeCommand(binary, ["--list-devices"], {
-      ...context,
-      env: { ...context.env, LD_LIBRARY_PATH: dirname(binary) }
-    });
+    const listing = await nativeCommand(
+      binary,
+      ["--list-devices"],
+      binaryContext(binary, context)
+    );
     const match = /^\s*(CUDA\d+):[ \t]+([^\r\n]+)/m.exec(listing);
     if (!match) throw new Error("The staged binary listed no CUDA device.");
     return { driverVersion, device: match[1]!, description: match[2]!.trim() };
@@ -144,14 +167,15 @@ function vectors(body: unknown) {
 }
 
 async function embed(
-  root: string,
+  binary: string,
   model: string,
   device: string | null,
   context: ProbeContext
 ) {
   const backend = device ? "cuda" : "cpu";
-  const binary = resolve(root, `llama.cpp/${backend}/llama-server`);
   const socket = join(context.cwd, `${backend}.sock`);
+  const apiKey =
+    process.platform === "win32" ? randomBytes(32).toString("hex") : null;
   const args = [
     "--model",
     model,
@@ -179,7 +203,7 @@ async function embed(
     "--fit",
     "off",
     "--host",
-    socket,
+    ...(apiKey ? ["127.0.0.1", "--port", "0", "--no-webui"] : [socket]),
     "-lv",
     "4"
   ];
@@ -188,11 +212,16 @@ async function embed(
   return withNativeProbe(
     binary,
     args,
-    { ...context, env: { ...context.env, LD_LIBRARY_PATH: dirname(binary) } },
+    apiKey
+      ? { ...context, env: { ...context.env, LLAMA_API_KEY: apiKey } }
+      : binaryContext(binary, context),
     async (probe) => {
       try {
+        const endpoint = apiKey
+          ? await windowsProbeEndpoint(probe, apiKey)
+          : socket;
         const result = vectors(
-          await requestProbeEmbeddings(socket, inputs, probe.lifetime)
+          await requestProbeEmbeddings(endpoint, inputs, probe.lifetime)
         );
         if (device && !offloaded)
           throw new NativeValidationError(
@@ -259,26 +288,49 @@ export async function validateStagedCuda(
   paths: KoedServerPaths,
   root: string,
   environment: NodeJS.ProcessEnv,
-  options: { signal: AbortSignal; requireModel?: boolean }
+  options: {
+    signal: AbortSignal;
+    requireModel?: boolean;
+    windowsBinaries?: { cpu: string; cuda: string };
+  }
 ) {
   const signal = AbortSignal.any([
     options.signal,
     AbortSignal.timeout(120_000)
   ]);
   // A short absolute name also fits the Linux sockaddr_un length limit.
-  const cwd = mkdtempSync("/tmp/koed-native-probe-");
+  const windows = process.platform === "win32";
+  const binaries = windows
+    ? options.windowsBinaries
+    : {
+        cpu: resolve(root, "llama.cpp/cpu/llama-server"),
+        cuda: resolve(root, "llama.cpp/cuda/llama-server")
+      };
+  if (!binaries)
+    throw new Error("Windows validation requires both staged engines.");
+  const cwd = mkdtempSync(
+    join(windows ? tmpdir() : "/tmp", "koed-native-probe-")
+  );
   try {
-    const env: NodeJS.ProcessEnv = {
-      PATH: "/usr/bin:/bin",
-      LANG: "C",
-      LC_ALL: "C",
-      HOME: cwd,
-      TMPDIR: cwd
-    };
+    const env: NodeJS.ProcessEnv = windows
+      ? {
+          ...nvidiaProbeContext("win32", signal).env,
+          TEMP: cwd,
+          TMP: cwd,
+          USERPROFILE: cwd,
+          CUDA_CACHE_DISABLE: "1"
+        }
+      : {
+          PATH: "/usr/bin:/bin",
+          LANG: "C",
+          LC_ALL: "C",
+          HOME: cwd,
+          TMPDIR: cwd
+        };
     for (const key of ["CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"])
       if (environment[key] !== undefined) env[key] = environment[key];
     const context = { cwd, env, signal };
-    const device = await discover(root, context);
+    const device = await discover(binaries.cuda, context);
     const model = await collectLocalModelStatus(
       paths,
       "embedding",
@@ -286,7 +338,7 @@ export async function validateStagedCuda(
       signal
     );
     signal.throwIfAborted();
-    if (model.state === "missing" && !options.requireModel)
+    if (model.state === "missing" && !windows && !options.requireModel)
       return {
         ok: true,
         scope: "device-only",
@@ -296,8 +348,13 @@ export async function validateStagedCuda(
       };
     if (model.state !== "installed")
       throw new NativeValidationError(`model_${model.state}`, model.message);
-    const cpu = await embed(root, model.modelPath, null, context);
-    const gpu = await embed(root, model.modelPath, device.device, context);
+    const cpu = await embed(binaries.cpu, model.modelPath, null, context);
+    const gpu = await embed(
+      binaries.cuda,
+      model.modelPath,
+      device.device,
+      context
+    );
     const agreement = compare(cpu, gpu);
     signal.throwIfAborted();
     return {

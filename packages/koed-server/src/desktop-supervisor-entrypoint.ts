@@ -9,6 +9,7 @@ import {
 import { pinDesktopBundleGenerationForStart } from "./generation-lifecycle.js";
 import { realpathSync } from "node:fs";
 import { startKoedServer } from "./start.js";
+import { reopenInstalledWindowsServer } from "@koed-labs/shared/windows-installed";
 import { createDesktopStatusRpcHandler } from "./desktop-status-rpc.js";
 import {
   createAccelerationManagement,
@@ -164,6 +165,7 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
   if (typeof process.send !== "function")
     throw new Error("Desktop supervisor IPC channel is unavailable");
   const supervisorEnvironment = createDesktopSupervisorEnvironment(process.env);
+  reopenInstalledWindowsServer(supervisorEnvironment);
   const paths = resolveKoedServerPaths(supervisorEnvironment);
   const live =
     handshake.mode === "privacy-management"
@@ -314,6 +316,10 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     });
     return;
   }
+  // A self-directed SIGTERM bypasses cleanup on Windows. Give the server
+  // the same cooperative stop request on every platform, even during start.
+  const shutdown = new AbortController();
+  const requestStop = () => shutdown.abort();
   process.on("message", (message: unknown) => {
     if (
       handleStatusRpc(message) ||
@@ -330,12 +336,14 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
       (message as Record<string, unknown>).type ===
         "koed.desktop.supervisor.stop"
     )
-      process.kill(process.pid, "SIGTERM");
+      requestStop();
   });
-  process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
+  process.once("disconnect", requestStop);
+  if (!process.connected) requestStop();
   traceEntrypoint("starting-server");
   try {
     await startKoedServer({
+      signal: shutdown.signal,
       environment: createDesktopSupervisorEnvironment(process.env),
       desktopRuntimeCapability: capability,
       onReady: (serviceEnvironment) => {
@@ -356,7 +364,8 @@ export async function runDesktopSupervisorEntrypoint(): Promise<void> {
     });
     throw error;
   } finally {
-    process.disconnect?.();
+    process.off("disconnect", requestStop);
+    if (process.connected) process.disconnect?.();
   }
 }
 

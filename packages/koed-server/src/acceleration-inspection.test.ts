@@ -1,4 +1,9 @@
+/// <reference types="node" />
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { windowsCudaRoot } from "./windows-cuda.js";
 import { inspectAccelerationPackage } from "./acceleration-inspection.js";
 import { nativePathExists } from "./native-selection.js";
 import { resolveKoedServerPaths } from "./paths.js";
@@ -33,6 +38,26 @@ describe("CUDA package inspection", () => {
     vi.mocked(nativePathExists).mockReturnValue(true);
   });
   const paths = () => resolveKoedServerPaths({ KOED_HOME: "/koed-test" });
+
+  it("quotes both Windows archives and preserves incomplete installs", () => {
+    const home = mkdtempSync(join(tmpdir(), "koed-cuda-"));
+    try {
+      const fixture = resolveKoedServerPaths({ KOED_HOME: home });
+      Object.defineProperty(process, "platform", { value: "win32" });
+      expect(inspectAccelerationPackage(fixture)).toMatchObject({
+        state: "missing",
+        downloadBytes: 642335930,
+        validation: "unknown"
+      });
+      mkdirSync(windowsCudaRoot(fixture), { recursive: true });
+      expect(inspectAccelerationPackage(fixture)).toMatchObject({
+        state: "incompatible",
+        canInstall: false
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it("requires no free space for an installed package, so low disk never hides its state", () => {
     expect(inspectAccelerationPackage(paths())).toMatchObject({

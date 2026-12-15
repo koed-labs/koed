@@ -16,6 +16,7 @@ import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
 import { z } from "zod";
 import { readAiClientConnections } from "@koed-labs/shared/ai-client-connections";
+import { assertWindowsAntigravityProfile } from "@koed-labs/shared/windows-runtime";
 import {
   ExecutableNotFoundError,
   resolveExecutablePath
@@ -28,6 +29,11 @@ import {
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
 import { resolveKoedServerPaths } from "./paths.js";
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
+import { windowsHookCommand } from "./codex-config-block.mjs";
+import {
+  supportsWindowsClientSetup,
+  windowsClientConfig
+} from "./windows-client-integration.js";
 
 const integrationKey = "koed";
 type AntigravitySurface = "cli" | "app";
@@ -57,6 +63,7 @@ const registrationSchema = z
     startupFolderHook: z.literal(true).optional(),
     invocationScopeHook: z.literal(true).optional(),
     node: absolutePath,
+    windowsLauncher: absolutePath.optional(),
     electronAsNode: z.boolean(),
     mcp: absolutePath,
     hook: absolutePath
@@ -182,6 +189,10 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const memoryProfileSelection = z.object({ version: z.literal(1) }).strict();
 
 const memoryProfileConfigDir = (koedHome: string) => {
+  if (process.platform === "win32") {
+    assertWindowsAntigravityProfile(koedHome, false);
+    return path.join(koedHome, "config");
+  }
   try {
     const config = path.join(realpathSync(koedHome), "config");
     const state = lstatSync(config);
@@ -207,6 +218,22 @@ const privateMemoryProfileHome = (config: string, create = false) => {
   // alongside the Koed configuration record that selects this profile.
   const integrations = path.join(path.dirname(config), "integrations");
   if (create) mkdirSync(integrations, { recursive: true, mode: 0o700 });
+  const home = path.join(integrations, "antigravity-memory");
+  if (process.platform === "win32") {
+    if (!lstatSync(integrations).isDirectory())
+      throw new Error("Expected a local integrations directory.");
+    if (create) {
+      const { APPDATA, LOCALAPPDATA } =
+        windowsAntigravityProfileEnvironment(home);
+      for (const dir of [home, path.dirname(APPDATA), APPDATA, LOCALAPPDATA]) {
+        mkdirSync(dir, { recursive: true });
+        if (!lstatSync(dir).isDirectory())
+          throw new Error("Expected a private profile directory.");
+      }
+    }
+    assertWindowsAntigravityProfile(path.dirname(config), true);
+    return home;
+  }
   const parent = lstatSync(integrations);
   if (
     !parent.isDirectory() ||
@@ -216,7 +243,6 @@ const privateMemoryProfileHome = (config: string, create = false) => {
     throw new Error(
       "Koed integrations must be owned by the current User and not writable by others."
     );
-  const home = path.join(integrations, "antigravity-memory");
   if (create) mkdirSync(home, { recursive: true, mode: 0o700 });
   const state = lstatSync(home);
   if (
@@ -233,7 +259,7 @@ const privateMemoryProfileHome = (config: string, create = false) => {
 export const readAntigravityMemoryProfileHome = (
   koedHome: string
 ): string | null => {
-  if (!["darwin", "linux"].includes(process.platform)) return null;
+  if (!supportedPlatform()) return null;
   const selection = readSnapshot(
     memoryProfileSelectionPath(path.join(koedHome, "config"))
   );
@@ -248,6 +274,32 @@ export const readAntigravityMemoryProfileHome = (
 // for this profile in the same private HOME as the rest of its state.
 export const antigravityMemoryFileTokenStorage =
   "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
+export const windowsAntigravityProfileEnvironment = (home: string) => ({
+  HOME: home,
+  USERPROFILE: home,
+  APPDATA: path.win32.join(home, "AppData", "Roaming"),
+  LOCALAPPDATA: path.win32.join(home, "AppData", "Local"),
+  TEMP: home,
+  TMP: home,
+  [antigravityMemoryFileTokenStorage]: "1"
+});
+
+// PowerShell's ProcessStartInfo keeps the private profile out of the calling shell.
+function windowsProfileLogin(home: string, executable: string) {
+  const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  return [
+    "& { $p = [System.Diagnostics.ProcessStartInfo]::new()",
+    "$p.UseShellExecute = $false",
+    "$p.FileName = " + literal(executable),
+    "$p.WorkingDirectory = " + literal(home),
+    "$p.Arguments = 'acp --login'",
+    ...Object.entries(windowsAntigravityProfileEnvironment(home)).map(
+      ([key, value]) => `$p.EnvironmentVariables['${key}'] = ${literal(value)}`
+    ),
+    "[System.Diagnostics.Process]::Start($p).WaitForExit() }"
+  ].join("; ");
+}
 
 export const configureAntigravityMemoryProfile = (
   koedHome: string,
@@ -282,11 +334,15 @@ export const configureAntigravityMemoryProfile = (
     JSON.stringify({ version: 1 }) + "\n"
   );
   return {
-    loginCommand: `(umask 077 && cd ${shellQuote(home)} && HOME=${shellQuote(home)} ${antigravityMemoryFileTokenStorage}=1 ${shellQuote(registration.executablePath)} acp --login)`
+    loginCommand:
+      process.platform === "win32"
+        ? windowsProfileLogin(home, registration.executablePath)
+        : `(umask 077 && cd ${shellQuote(home)} && HOME=${shellQuote(home)} ${antigravityMemoryFileTokenStorage}=1 ${shellQuote(registration.executablePath)} acp --login)`
   };
 };
 
 const nativeHooks = ({
+  windowsLauncher,
   node,
   hook,
   koedHome,
@@ -297,6 +353,7 @@ const nativeHooks = ({
 }: Pick<
   Registration,
   | "node"
+  | "windowsLauncher"
   | "hook"
   | "koedHome"
   | "electronAsNode"
@@ -306,7 +363,9 @@ const nativeHooks = ({
 >) => {
   const source =
     surface === "app" ? "--source=antigravity-app" : "--source=antigravity";
-  const command = `${electronAsNode ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[node, hook, source, "--koed-home", koedHome].map(shellQuote).join(" ")}`;
+  const command = windowsLauncher
+    ? `${windowsHookCommand(windowsLauncher, koedHome, integrationKey)} ${source}`
+    : `${electronAsNode ? "ELECTRON_RUN_AS_NODE=1 " : ""}${[node, hook, source, "--koed-home", koedHome].map(shellQuote).join(" ")}`;
   const entry = { command, timeout: 2 };
   const invocationScope = invocationScopeHook
     ? {
@@ -366,6 +425,36 @@ const generatedHookHome = (value: unknown, surface: AntigravitySurface) => {
     .safeParse(value);
   if (!stop.success) return undefined;
   const command = stop.data.Stop[0].command;
+  if (process.platform === "win32") {
+    const match =
+      /^([A-Za-z]:\/)"([^"]+\/koed-capture-hook\.exe)" --koed-home "([^"]+)" --memory-tool mcp__koed__memory_answer --source=antigravity(?:-app)?$/.exec(
+        command
+      );
+    if (!match) return undefined;
+    const koedHome = path.normalize(match[3]!);
+    const windowsLauncher = match[1]! + match[2]!;
+    if (!absolutePath.safeParse(koedHome).success) return undefined;
+    const entries = recordSchema.parse(value);
+    return isDeepStrictEqual(
+      value,
+      nativeHooks({
+        surface,
+        windowsLauncher,
+        koedHome,
+        node: "",
+        hook: "",
+        electronAsNode: true,
+        startupFolderHook: Object.hasOwn(entries, "SessionStart")
+          ? true
+          : undefined,
+        invocationScopeHook: Object.hasOwn(entries, "PreInvocation")
+          ? true
+          : undefined
+      })
+    )
+      ? koedHome
+      : undefined;
+  }
   // Read the shell-quoted paths without executing the existing command.
   const paths =
     /^(ELECTRON_RUN_AS_NODE=1 )?'((?:[^']|'\\'')*)' '((?:[^']|'\\'')*)' '--source=antigravity(?:-app)?' '--koed-home' '((?:[^']|'\\'')*)'$/.exec(
@@ -420,7 +509,7 @@ const generatedMcpHome = (value: unknown) => {
     args: [mcp],
     env
   } = parsed.data;
-  return mcp.endsWith("/mcp-server/dist/cli.js") &&
+  return mcp.split(path.sep).join("/").endsWith("/mcp-server/dist/cli.js") &&
     isDeepStrictEqual(
       value,
       nativeMcp({
@@ -460,6 +549,11 @@ export const assertAntigravityMemoryProfile = (
       "Antigravity Memory Model home must be an absolute directory."
     );
   const home = realpathSync(selectedHome);
+  if (process.platform === "win32") {
+    assertWindowsAntigravityProfile(koedHome, true);
+    if (home !== path.join(koedHome, "integrations", "antigravity-memory"))
+      throw new Error("Expected the private Antigravity Memory Model profile.");
+  }
   const profile = profileDirectory(home);
   const gemini = path.join(home, ".gemini");
   const legacy = path.join(gemini, "antigravity-cli");
@@ -599,6 +693,7 @@ const checkAntigravityRegistration = (
       registration.node,
       activeRegistration.node,
       activeRegistration.mcp,
+      ...(registration.windowsLauncher ? [registration.windowsLauncher] : []),
       registration.hook
     ].every((file) => {
       try {
@@ -630,15 +725,25 @@ const executableOverride = (surface: AntigravitySurface) =>
     ? "KOED_ANTIGRAVITY_APP_EXECUTABLE"
     : "KOED_ANTIGRAVITY_EXECUTABLE";
 
+const antigravityHome = (environment: NodeJS.ProcessEnv) =>
+  realpathSync(
+    (process.platform === "win32"
+      ? environment.USERPROFILE
+      : environment.HOME) ?? homedir()
+  );
+
+const supportedPlatform = () =>
+  ["darwin", "linux", "win32"].includes(process.platform);
+
 const antigravityExecutable = (
   environment: NodeJS.ProcessEnv,
   surface: AntigravitySurface = "cli"
 ) => {
-  if (process.platform !== "darwin" && process.platform !== "linux")
+  if (!supportedPlatform())
     throw new Error(
-      `${surfaceLabel(surface)} integration supports macOS and native Linux/WSL only.`
+      `${surfaceLabel(surface)} integration supports Windows, macOS and native Linux/WSL only.`
     );
-  const home = realpathSync(environment.HOME ?? homedir());
+  const home = antigravityHome(environment);
   const search: NodeJS.ProcessEnv = {
     ...environment,
     PATH:
@@ -650,6 +755,31 @@ const antigravityExecutable = (
   const configured = environment[override]?.trim();
   if (configured && !path.isAbsolute(configured))
     throw new Error(`${override} must be an absolute path.`);
+  if (process.platform === "win32") {
+    const local =
+      environment.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const app = surface === "app";
+    const executablePath = resolveExecutablePath(
+      configured ?? (app ? "Antigravity.exe" : "agy.exe"),
+      search,
+      {},
+      [
+        app
+          ? path.join(local, "Programs", "Antigravity")
+          : path.join(local, "agy", "bin")
+      ]
+    );
+    if (app && !readAntigravityAppVersion(executablePath)) {
+      if (configured)
+        throw new Error(
+          "Expected the standalone Antigravity App, not the IDE."
+        );
+      throw new ExecutableNotFoundError(
+        "Standalone Antigravity App not found."
+      );
+    }
+    return { home, search, executablePath };
+  }
   const installPaths = [
     path.join(home, ".local", "bin"),
     "/opt/homebrew/bin",
@@ -720,11 +850,26 @@ const probeAntigravityCliVersion = ({
     timeout: 4000,
     maxBuffer: 32_768,
     encoding: "utf8",
-    env: { HOME: home, PATH: search.PATH, LANG: search.LANG },
+    windowsHide: true,
+    env: {
+      HOME: home,
+      PATH: search.PATH,
+      LANG: search.LANG,
+      ...(process.platform === "win32"
+        ? {
+            USERPROFILE: home,
+            SystemRoot: process.env.SystemRoot,
+            LOCALAPPDATA: search.LOCALAPPDATA,
+            APPDATA: search.APPDATA,
+            TEMP: search.TEMP,
+            TMP: search.TMP
+          }
+        : {})
+    },
     stdio: ["ignore", "pipe", "ignore"]
   });
   return version.status === 0
-    ? (version.stdout?.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null)
+    ? (version.stdout?.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1] ?? null)
     : null;
 };
 
@@ -742,8 +887,7 @@ const inspectAntigravityInstallation = (
   surface: AntigravitySurface,
   registeredPath?: string
 ) => {
-  if (process.platform !== "darwin" && process.platform !== "linux")
-    return null;
+  if (!supportedPlatform()) return null;
   let installation: ReturnType<typeof antigravityExecutable>;
   try {
     installation = antigravityExecutable(environment, surface);
@@ -790,7 +934,7 @@ export const inspectAntigravityIntegration = (
   result: AntigravityIntegrationResult | null;
 } => {
   const registration = readAntigravityCaptureRegistration(koedHome, surface);
-  const home = realpathSync(environment.HOME ?? homedir());
+  const home = antigravityHome(environment);
   const installation = inspectAntigravityInstallation(
     environment,
     surface,
@@ -906,19 +1050,35 @@ const prepareRegistrations = async (
     )
   )
     throw new Error("Build the Koed MCP Server and Capture Hook before setup.");
+  const windows =
+    process.platform === "win32"
+      ? windowsClientConfig(paths.koedHome, integrationKey)
+      : undefined;
+  if (
+    windows &&
+    ((!discovery && !supportsWindowsClientSetup(desktopRuntimeCapability)) ||
+      runtime.mcpCli !== windows.mcpCliPath ||
+      runtime.captureHook !== windows.captureHookPath)
+  )
+    throw new Error(
+      "Antigravity requires the selected Windows Desktop runtime."
+    );
   const node =
+    windows?.nodeCommand ??
     discovery?.existing.node ??
     resolveExecutablePath(
       environment.MEMORY_NODE_COMMAND?.trim() || process.execPath,
       search
     );
   const shared = {
+    ...(windows ? { windowsLauncher: windows.windowsLauncher } : {}),
     koedHome: paths.koedHome,
     home,
     node,
-    electronAsNode:
-      discovery?.existing.electronAsNode ??
-      (node === process.execPath && Boolean(process.versions.electron)),
+    electronAsNode: windows
+      ? true
+      : (discovery?.existing.electronAsNode ??
+        (node === process.execPath && Boolean(process.versions.electron))),
     mcp: runtime.mcpCli,
     hook: runtime.captureHook
   };

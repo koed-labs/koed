@@ -1,4 +1,5 @@
 import { cpus } from "node:os";
+import { win32 } from "node:path";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -42,6 +43,7 @@ export interface EmbeddingServiceEnv {
   llamaNUbatch: number;
   llamaParallel: number;
   llamaServerBinary: string;
+  windowsCudaBinary?: string;
   llamaServerStartupTimeoutSeconds: number;
   embeddingServerPort: number;
 
@@ -243,8 +245,35 @@ export const sha256File = async (path: string): Promise<string> => {
 };
 
 export const resolveEnv = (
-  environment: NodeJS.ProcessEnv = process.env
+  environment: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
 ): EmbeddingServiceEnv => {
+  const llamaServerBinary =
+    firstEnv(environment, [
+      "LLAMA_SERVER_BINARY",
+      "EMBEDDING_LLAMA_SERVER_BINARY",
+      "KOED_EMBEDDING_LLAMA_SERVER_BIN"
+    ]) ?? DEFAULT_LLAMA_SERVER_BINARY;
+  const windowsCudaBinary =
+    platform === "win32"
+      ? trim(environment.KOED_EMBEDDING_WINDOWS_CUDA_BIN)
+      : undefined;
+  if (
+    windowsCudaBinary &&
+    (!/^[a-z]:[\\/]/i.test(windowsCudaBinary) ||
+      win32.extname(windowsCudaBinary).toLowerCase() !== ".exe")
+  ) {
+    throw new Error(
+      "KOED_EMBEDDING_WINDOWS_CUDA_BIN must be an absolute local .exe path"
+    );
+  }
+  if (
+    windowsCudaBinary &&
+    win32.normalize(windowsCudaBinary).toLowerCase() ===
+      win32.normalize(llamaServerBinary).toLowerCase()
+  ) {
+    throw new Error("The Windows CUDA and CPU executables must be different");
+  }
   const modelKey =
     firstEnv(environment, [
       "MODEL_KEY",
@@ -394,12 +423,8 @@ export const resolveEnv = (
       ["LLAMA_PARALLEL", "EMBEDDING_LLAMA_PARALLEL"],
       1
     ),
-    llamaServerBinary:
-      firstEnv(environment, [
-        "LLAMA_SERVER_BINARY",
-        "EMBEDDING_LLAMA_SERVER_BINARY",
-        "KOED_EMBEDDING_LLAMA_SERVER_BIN"
-      ]) ?? DEFAULT_LLAMA_SERVER_BINARY,
+    ...(windowsCudaBinary ? { windowsCudaBinary } : {}),
+    llamaServerBinary,
     llamaServerStartupTimeoutSeconds: intAlias(
       environment,
       [

@@ -81,7 +81,11 @@ CLI expose protected setup, check, repair, and remove actions. Removal deletes
 only Koed's stable package and registry entry. The next ordinary `pi` startup
 loads the integration; no wrapper or separate extension command is needed.
 
-Koed canonicalizes the Pi executable before invoking it. On Windows, npm command shims are resolved to the verifiable Pi Node entry point and are never passed directly to process-spawn APIs. Koed passes a bounded
+Koed canonicalizes the Pi executable before invoking it. On Windows, setup,
+command discovery and execution use the same lookup. For both global npm
+installs and local `node_modules/.bin` directories on PATH, Koed resolves
+`pi.cmd` to Pi's Node entry point instead of launching a shell script.
+Koed passes a bounded
 setup environment containing profile/system essentials plus `KOED_HOME`, not
 Koed API Tokens, database credentials, or provider keys. Setup checks model
 authentication as advisory readiness rather than a package-installation gate.

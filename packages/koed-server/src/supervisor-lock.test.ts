@@ -18,6 +18,22 @@ const pathsForTest = () => {
 };
 
 describe("koed-server supervisor lock", () => {
+  it.skipIf(process.platform !== "win32")(
+    "identifies the same Windows process when Desktop has a system-only PATH",
+    () => {
+      const system = process.env.SystemRoot!;
+      const identity = resolveProcessIdentity(process.pid);
+      expect(identity).toMatch(/:win32:\d+$/);
+      try {
+        vi.stubEnv("PATH", resolve(system, "System32"));
+        expect(resolveProcessIdentity(process.pid)).toBe(identity);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+    15_000
+  );
+
   it.skipIf(process.platform !== "darwin")(
     "identifies the same live macOS owner from Desktop and from a differently configured shell",
     () => {

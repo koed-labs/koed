@@ -17,6 +17,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createOwnedDiagnosticsDir,
   readDiagnosticWindow,
@@ -1600,6 +1601,11 @@ const run = async (extractedRoot) => {
     console.log(usage);
     return;
   }
+  if (process.platform === "win32") {
+    throw new Error(
+      "Windows packaged smoke is not yet available: native process cleanup and runtime support require validation."
+    );
+  }
   if (options.appImage && !extractedRoot) {
     if (process.platform !== "linux")
       throw new Error("AppImage smoke requires Linux.");
@@ -1832,7 +1838,10 @@ const failIfStillAliveAfterCompletion = (graceMs = 30_000) => {
   guard.unref();
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  process.argv[1] &&
+  fileURLToPath(import.meta.url) === resolve(process.argv[1])
+) {
   run().then(
     () => failIfStillAliveAfterCompletion(),
     (error) => {

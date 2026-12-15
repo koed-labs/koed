@@ -91,10 +91,23 @@ describe("Privacy Filter model assets", () => {
       expect(() =>
         materializePrivacyModelCacheEntry(blob, target)
       ).not.toThrow();
-      expect(statSync(target).ino).toBe(statSync(blob).ino);
+      expect(statSync(target, { bigint: true }).ino).toBe(
+        statSync(blob, { bigint: true }).ino
+      );
     } finally {
       chmodSync(cacheDir, 0o700);
     }
+  });
+
+  it("relinks a stale model cache entry to the verified blob", () => {
+    const { koedHome } = paths();
+    const blob = resolve(koedHome, "verified");
+    const target = resolve(koedHome, "model.onnx");
+    writeFileSync(blob, "verified");
+    writeFileSync(target, "outdated");
+    materializePrivacyModelCacheEntry(blob, target);
+    const { dev, ino } = statSync(blob, { bigint: true });
+    expect(statSync(target, { bigint: true })).toMatchObject({ dev, ino });
   });
 
   it("does not download model assets in external dependency mode", async () => {

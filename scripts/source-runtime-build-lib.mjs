@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, relative, resolve, sep } from "node:path";
+import { spawnPnpm } from "./spawn-pnpm.mjs";
 
 export const SOURCE_RUNTIME_SCHEMA_VERSION = 1;
 
@@ -32,6 +33,7 @@ export const SOURCE_RUNTIME_BUILD_SPEC = Object.freeze({
     "tsconfig.base.json",
     "prompts",
     "scripts/source-runtime-build-lib.mjs",
+    "scripts/spawn-pnpm.mjs",
     "scripts/source-runtime-build.mjs",
     "scripts/embed-source-runtime-catalogs.mjs",
     "scripts/source-native-catalog.mjs",
@@ -213,6 +215,7 @@ export const reclaimStaleSourceRuntimeLock = (lockDir, observation) => {
     renameSync(lockDir, quarantinePath);
   } catch (error) {
     if (["EEXIST", "ENOENT", "ENOTEMPTY"].includes(error?.code)) return false;
+    if (error?.code === "EPERM" && existsSync(quarantinePath)) return false;
     throw error;
   }
   return true;
@@ -398,7 +401,7 @@ const configuredPnpmVersion = (repoRoot) => {
 };
 
 const activePnpmVersion = () => {
-  const result = spawnSync("pnpm", ["--version"], { encoding: "utf8" });
+  const result = spawnPnpm(["--version"], { encoding: "utf8" });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error("Could not read the active pnpm version.");
@@ -635,7 +638,7 @@ const defaultBuild = (repoRoot, spec) => {
   const args = ["--recursive", "--workspace-concurrency=1"];
   args.push(...spec.rootPackages.flatMap((name) => ["--filter", `${name}...`]));
   args.push("run", "build");
-  const result = spawnSync("pnpm", args, {
+  const result = spawnPnpm(args, {
     cwd: repoRoot,
     env: process.env,
     stdio: "inherit"

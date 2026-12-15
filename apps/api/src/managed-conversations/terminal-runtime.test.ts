@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -220,6 +220,79 @@ describe("managed terminal runtime", () => {
     );
     if (inputEpoch?.type !== "terminal.ready")
       throw new Error("ready frame missing");
+    if (process.platform === "win32") {
+      try {
+        // A short, shell-independent command avoids ConPTY wrapping the result.
+        await writeFile(
+          resolve(projectPath, "probe.cjs"),
+          [
+            "const assert = require('node:assert/strict');",
+            "assert.equal(process.cwd(), __dirname);",
+            "assert.equal(process.env.KOED_TERMINAL_TEST_SECRET, undefined);",
+            "assert.ok(process.env.SystemRoot && process.env.USERPROFILE && process.env.PATHEXT);",
+            "console.log('KOED_WINDOWS_READY');"
+          ].join("\n")
+        );
+        const input = {
+          protocolVersion: 1,
+          terminalId,
+          lifecycleGeneration: 1,
+          type: "terminal.input",
+          inputEpoch: inputEpoch.inputEpoch,
+          sequence: 1,
+          dataBase64: Buffer.from("node probe.cjs\r").toString("base64")
+        };
+        await expect(first.handle(input)).resolves.toMatchObject([
+          { type: "terminal.input_ack", sequence: 1 }
+        ]);
+        const output = (events: ManagedTerminalServerFrame[]) =>
+          events
+            .filter((frame) => frame.type === "terminal.output")
+            .map((frame) => Buffer.from(frame.dataBase64, "base64").toString())
+            .join("");
+        await eventually(() =>
+          output(frames).includes("KOED_WINDOWS_READY") ? true : undefined
+        );
+        await first.handle({
+          protocolVersion: 1,
+          terminalId,
+          lifecycleGeneration: 1,
+          type: "terminal.resize",
+          sequence: 1,
+          columns: 94,
+          rows: 27
+        });
+        expect(record).toMatchObject({ columns: 94, rows: 27 });
+        unsubscribe();
+        await first.close();
+        const second = await runtime.attach({
+          ownerUserId,
+          executionId,
+          terminalId,
+          lifecycleGeneration: 1,
+          afterOutputSequence: 0
+        });
+        expect(output(second.initialFrames)).toContain("KOED_WINDOWS_READY");
+        const ready = second.initialFrames.find(
+          (frame) => frame.type === "terminal.ready"
+        );
+        if (ready?.type !== "terminal.ready")
+          throw new Error("ready frame missing after reattach");
+        await second.handle({
+          ...input,
+          inputEpoch: ready.inputEpoch,
+          dataBase64: Buffer.from("exit 7\r").toString("base64")
+        });
+        await eventually(() =>
+          record.state === "exited" ? record : undefined
+        );
+        expect(record.exitCode).toBe(7);
+        await second.close();
+      } finally {
+        await runtime.close();
+      }
+      return;
+    }
     const command =
       'sleep 30 & child=$!; printf \'KOED_RESULT:%s:%s:CHILD:%s\\n\' "$PWD" "${KOED_TERMINAL_TEST_SECRET:-redacted}" "$child"\n';
     const input = {

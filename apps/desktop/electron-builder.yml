@@ -26,6 +26,8 @@ files:
   - "!node_modules/@koed-labs/server/**/*.test.ts"
   - "!node_modules/@koed-labs/server/tsconfig.json"
   - "!node_modules/@koed-labs/server/tsconfig.tsbuildinfo"
+  # The SDK uses the user's installed CLI, not a second Windows executable.
+  - "!**/node_modules/@anthropic-ai/claude-agent-sdk-win32-*/**/*"
 
 asarUnpack:
   - dist-electron/koed-server/node-entrypoint-runner.js
@@ -58,6 +60,33 @@ linux:
   artifactName: "Koed-${version}-${arch}.${ext}"
   target:
     - AppImage
+
+nsis:
+  include: build/installer.nsh
+  # Preserve the original electron-builder ID used by command-line setup.
+  guid: be2d03f1-5a50-5358-a11a-7efa8bbfa2d2
+
+win:
+  executableName: Koed
+  icon: assets/koed-icon.png
+  files:
+    - build/windows-path.ps1
+    - build/windows-registry.ps1
+    - from: .windows-native
+      to: .
+      filter:
+        - windows-desktop-build.json
+  extraResources:
+    - from: .windows-native
+      to: windows-native
+      filter:
+        - desktop-bundle.node
+        - held-root.node
+        - dpapi.node
+        - koed-capture-hook.exe
+        - bin/koed.exe
+  target:
+    - dir
 
 mac:
   minimumSystemVersion: "14.0"

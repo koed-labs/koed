@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 
 export interface ConversationSourceStorage {
   readonly provider: "filesystem";
@@ -52,6 +52,9 @@ const safeStoragePath = (root: string, storageKey: string): string => {
 };
 
 const readRegularFile = (path: string, maximumBytes: number): Uint8Array => {
+  if (process.platform === "win32" && !lstatSync(path).isFile()) {
+    throw new Error("Conversation source segment is not a regular file");
+  }
   const descriptor = openSync(
     path,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
@@ -103,10 +106,8 @@ export const createFilesystemConversationSourceStorage = (
       if (sha256(input.bytes) !== input.plaintextDigest) {
         throw new Error("Conversation source segment digest mismatch");
       }
-      const storageKey = join(
-        input.artifactId,
-        `${input.plaintextDigest}.segment`
-      );
+      // This is a persisted identifier, not a host filesystem path.
+      const storageKey = `${input.artifactId}/${input.plaintextDigest}.segment`;
       const target = safeStoragePath(root, storageKey);
       const directory = dirname(target);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -136,16 +137,13 @@ export const createFilesystemConversationSourceStorage = (
       try {
         writeFileSync(temporary, input.bytes, {
           mode: 0o600,
-          flag: "wx"
+          flag: "wx",
+          flush: true
         });
-        const descriptor = openSync(temporary, constants.O_RDONLY);
-        try {
-          fsyncSync(descriptor);
-        } finally {
-          closeSync(descriptor);
-        }
         renameSync(temporary, target);
-        fsyncDirectory(directory);
+        // Windows flushes the writable file above but cannot open a
+        // directory through Node's POSIX directory-fsync path.
+        if (process.platform !== "win32") fsyncDirectory(directory);
       } catch (error) {
         if (existsSync(temporary)) unlinkSync(temporary);
         throw error;

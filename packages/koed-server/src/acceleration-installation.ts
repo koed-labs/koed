@@ -9,6 +9,7 @@ import {
   collectReleaseRuntimeStatus
 } from "./runtime-release.js";
 import { collectLocalModelStatus } from "./local-models-runtime.js";
+import { installWindowsCuda } from "./windows-cuda.js";
 
 export const accelerationInstallSchema = z
   .object({
@@ -143,7 +144,11 @@ export function createAccelerationInstaller(
           throw new Error("Embedding model verification is required.");
       };
       try {
-        const result = await installReleaseRuntime(options.paths, {
+        const install =
+          process.platform === "win32" && choice.mode === "cuda"
+            ? installWindowsCuda
+            : installReleaseRuntime;
+        const result = await install(options.paths, {
           environment: options.environment(),
           desktopRuntimeCapability: options.capability,
           cuda: choice.mode === "cuda" ? "with" : "preserve",

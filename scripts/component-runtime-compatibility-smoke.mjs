@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { validatedElectronRuntime } from "./koed-component-runtime-policy.mjs";
 import { extractFrozenComponents } from "./component-runtime-extraction.mjs";
 import { resolveElectronExecutable } from "./electron-executable.mjs";
+import { platformKey } from "./koed-server-package-lib.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const options = new Map();
@@ -46,7 +47,7 @@ if (
   throw new Error("The assembled release must be outside the source checkout.");
 const electronBin = options.get("--electron-bin")
   ? resolve(options.get("--electron-bin"))
-  : process.platform === "darwin"
+  : process.platform === "darwin" || process.platform === "win32"
     ? resolveElectronExecutable(repoRoot)
     : undefined;
 const distributionPath = readdirSync(releaseDir)
@@ -57,7 +58,7 @@ const distribution = JSON.parse(readFileSync(distributionPath[0], "utf8"));
 const isLinux = distribution.target.platform === "linux";
 assert.equal(
   distribution.target.platform,
-  process.platform === "darwin" ? "macos" : process.platform,
+  platformKey(),
   "run this smoke on the native artifact target"
 );
 assert.equal(
@@ -118,14 +119,16 @@ const privacy = createRequire(path.join(process.argv[3], 'package.json'));
   const onnx = privacy('onnxruntime-node');
   assert.equal(typeof onnx.InferenceSession.create, 'function');
   const msgpackr = base('msgpackr');
-  if (process.platform === 'linux') {
+  const windows = process.platform === 'win32';
+  if (process.platform === 'linux' || windows) {
     const msgpackrRequire = createRequire(base.resolve('msgpackr'));
     const extractorEntry = msgpackrRequire.resolve('msgpackr-extract');
     assert.equal(extractorEntry, path.join(root, 'components/base/node_modules/msgpackr-extract/index.js'));
     const extractorRequire = createRequire(extractorEntry);
     const loader = extractorRequire('node-gyp-build-optional-packages');
     const selected = loader.resolve(path.dirname(extractorEntry));
-    assert.equal(selected, path.join(root, 'components/base/node_modules/@msgpackr-extract/msgpackr-extract-linux-x64/node.napi.glibc.node'));
+    const binary = windows ? 'msgpackr-extract-win32-x64/node.napi.node' : 'msgpackr-extract-linux-x64/node.napi.glibc.node';
+    assert.equal(selected, path.join(root, 'components/base/node_modules/@msgpackr-extract', binary));
     const extractor = msgpackrRequire('msgpackr-extract');
     const input = Uint8Array.from([0xa3, 0x66, 0x6f, 0x6f]);
     assert.equal(extractor.extractStrings(0, input.length, input.buffer), 'foo');
@@ -135,7 +138,11 @@ const privacy = createRequire(path.join(process.argv[3], 'package.json'));
   const packr = new msgpackr.Packr({ useRecords: false });
   assert.deepEqual(packr.unpack(packr.pack(value)), value);
   const pty = base('node-pty');
-  const terminal = pty.spawn('/bin/sh', ['-c', 'printf koed-pty-ok; exit 7'], { name: 'xterm-color', cols: 80, rows: 24, cwd: path.dirname(root), env: process.env });
+  const terminal = pty.spawn(
+    windows ? path.join(process.env.SystemRoot, 'System32', 'cmd.exe') : '/bin/sh',
+    windows ? ['/d', '/q', '/c', 'echo koed-pty-ok&exit /b 7'] : ['-c', 'printf koed-pty-ok; exit 7'],
+    { name: 'xterm-color', cols: 80, rows: 24, cwd: path.dirname(root), env: process.env, ...(windows ? { useConptyDll: true } : {}) }
+  );
   let output = '';
   const result = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { terminal.kill(); reject(new Error('PTY timeout')); }, 5000);
@@ -158,6 +165,7 @@ const run = (executable, args, env = process.env) => {
     cwd: scratch,
     encoding: "utf8",
     env: environment,
+    windowsHide: true,
     maxBuffer: 16 * 1024 * 1024
   });
   if (result.error) throw result.error;
@@ -186,7 +194,9 @@ try {
         { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
       )
     : null;
-  if (electronSupported)
+  if (electronSupported) {
+    assert.equal(electronIdentity.platform, process.platform);
+    assert.equal(electronIdentity.arch, process.arch);
     assert.deepEqual(
       {
         version: electronIdentity.electron,
@@ -196,6 +206,7 @@ try {
       },
       validatedElectronRuntime
     );
+  }
   const nodeResult = run(process.execPath, [
     nativeSmokePath,
     scratch,

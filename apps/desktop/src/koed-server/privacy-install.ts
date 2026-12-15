@@ -43,6 +43,8 @@ export const privacyInstallStatus = (
   const compatibility = objectValue(result.compatibility);
   const details: Partial<PrivacyInstallStatus> = {
     downloadBytes: null,
+    // Windows builds use locally pinned component archives until public release.
+    ...(process.platform === "win32" ? { runtimeSource: "files" } : {}),
     ...(result.variant === "cpu" || result.variant === "cuda"
       ? { bundleVariant: result.variant }
       : {}),
@@ -114,7 +116,7 @@ export const privacyInstallStatus = (
   };
 };
 
-const stageMessage = (stage: string): string => {
+const stageMessage = (stage: string, fromFiles: boolean): string => {
   if (stage === "compatibility")
     return "Checking which Privacy runtime is compatible with this device.";
   if (stage === "runtime-cache") return "Reusing the verified Privacy runtime.";
@@ -126,8 +128,8 @@ const stageMessage = (stage: string): string => {
     return "Checking that Privacy filtering works on this device.";
   if (stage === "cpu-fallback")
     return "CUDA was unavailable. CPU filtering passed verification.";
-  if (/verify|extract/.test(stage))
-    return "Checking the downloaded Privacy runtime.";
+  if (/verify|extract/.test(stage)) return "Checking the Privacy runtime.";
+  if (fromFiles) return "Importing the selected Privacy runtime.";
   return "Downloading the Privacy Filter runtime.";
 };
 
@@ -232,6 +234,7 @@ export function createPrivacyInstallBridge({
         checkCancelled();
         if (
           compatibility.target !== "macos-arm64" &&
+          compatibility.target !== "windows-x64" &&
           compatibility.target !== "linux-x64"
         )
           throw new Error(
@@ -246,12 +249,9 @@ export function createPrivacyInstallBridge({
           throw new Error(
             "Privacy runtime compatibility could not select an authenticated variant."
           );
-        if (compatibility.target === "macos-arm64" && variant !== undefined)
-          throw new Error("Unexpected macOS Privacy variant.");
-        const platform =
-          compatibility.target === "macos-arm64" ? "macos" : "linux";
-        const architecture = platform === "macos" ? "arm64" : "x64";
-        const archive = `koed-privacy-${productVersion}-${platform}-${architecture}${variant ? `-${variant}` : ""}.tar.gz`;
+        if (compatibility.target !== "linux-x64" && variant !== undefined)
+          throw new Error("Unexpected Privacy variant for this device target.");
+        const archive = `koed-privacy-${productVersion}-${compatibility.target}${variant ? `-${variant}` : ""}.tar.gz`;
         const origin = `https://github.com/koed-labs/koed/releases/download/v${productVersion}`;
         const source = offlineSource
           ? { kind: "offline", ...offlineSource }
@@ -276,7 +276,7 @@ export function createPrivacyInstallBridge({
             onProgress({
               requestId,
               stage,
-              message: stageMessage(stage),
+              message: stageMessage(stage, Boolean(offlineSource)),
               completedBytes:
                 typeof event.transferredBytes === "number"
                   ? event.transferredBytes

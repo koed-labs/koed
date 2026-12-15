@@ -272,6 +272,15 @@
   color: var(--lp-secondary);
   font: 500 13px var(--lp-font);
 }
+/* The first frame after background setup must show the complete state,
+   even when the compositor has paused animations. */
+[data-setup-ready] .lp-scrolling-message,
+[data-setup-ready] .lp-next-button {
+  animation: none;
+}
+[data-setup-ready] .lp-progress-track [data-slot="progress-indicator"] {
+  transition: none;
+}
 .lp-finish-button {
   margin-top: 14px;
 }

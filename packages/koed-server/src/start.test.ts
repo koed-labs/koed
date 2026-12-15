@@ -421,6 +421,96 @@ afterEach(() => {
 });
 
 describe("start supervisor", () => {
+  it("preserves an existing cluster when its credential is unavailable", async () => {
+    const root = tempDir();
+    const dataDir = resolve(root, "custom-postgres");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(resolve(dataDir, "PG_VERSION"), "17\n");
+    const marker = resolve(dataDir, "marker");
+    writeFileSync(marker, "preserve");
+    await expect(
+      startKoedServer({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_RUNTIME_MODE: "local-personal",
+          KOED_DEPENDENCY_MODE: "bundled-local",
+          KOED_POSTGRES_DATA_DIR: dataDir
+        }
+      })
+    ).rejects.toThrow(
+      /existing bundled-local Postgres cluster has no available credential/
+    );
+    expect(readFileSync(marker, "utf8")).toBe("preserve");
+    expect(existsSync(resolve(root, "config/local-service-secrets.json"))).toBe(
+      false
+    );
+  });
+
+  it("preserves a partial cluster and does not create a replacement credential", async () => {
+    const root = tempDir();
+    const dataDir = resolve(root, "partial-postgres");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(resolve(dataDir, "partial-data"), "preserve");
+    await expect(
+      startKoedServer({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_RUNTIME_MODE: "local-personal",
+          KOED_DEPENDENCY_MODE: "bundled-local",
+          KOED_POSTGRES_DATA_DIR: dataDir
+        }
+      })
+    ).rejects.toThrow(/no available credential/);
+    expect(readFileSync(resolve(dataDir, "partial-data"), "utf8")).toBe(
+      "preserve"
+    );
+    expect(existsSync(resolve(root, "config/local-service-secrets.json"))).toBe(
+      false
+    );
+  });
+
+  it("uses existing credentials from an explicitly selected environment file", async () => {
+    const root = tempDir();
+    const dataDir = resolve(root, "data", "postgres");
+    const profile = resolve(root, "profile.env");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(resolve(dataDir, "PG_VERSION"), "17\n");
+    writeFileSync(
+      profile,
+      [
+        "POSTGRES_PASSWORD=profile-password",
+        "API_DATA_ENCRYPTION_KEY=profile-key",
+        "API_TOKEN_PEPPER=profile-pepper"
+      ].join("\n")
+    );
+    await expect(
+      startKoedServer({
+        environment: {
+          KOED_HOME: root,
+          KOED_REPO_ROOT: root,
+          KOED_ENV_PATH: profile,
+          KOED_RUNTIME_MODE: "local-personal",
+          KOED_DEPENDENCY_MODE: "bundled-local"
+        },
+        timeoutMs: 1,
+        spawnSync: () => ({
+          ...spawnResult(),
+          status: 1,
+          stderr: "synthetic stop"
+        })
+      })
+    ).rejects.toThrow();
+    const stored = JSON.parse(
+      readFileSync(resolve(root, "config/local-service-secrets.json"), "utf8")
+    ) as Record<string, unknown>;
+    expect(stored.POSTGRES_PASSWORD).toBeUndefined();
+    expect(stored.API_DATA_ENCRYPTION_KEY).toBeUndefined();
+    expect(stored.API_TOKEN_PEPPER).toBeUndefined();
+    expect(readFileSync(resolve(dataDir, "PG_VERSION"), "utf8")).toBe("17\n");
+  });
+
   it("rejects caller-constructed Desktop runtime authority", async () => {
     await expect(
       startKoedServer({
@@ -868,6 +958,55 @@ describe("start supervisor", () => {
     await expect(
       stopChildProcess(value as never, 100)
     ).resolves.toBeUndefined();
+    expect(signals).toEqual(["SIGTERM"]);
+  });
+
+  it.each(["embeddingService", "api", "worker", "localAiRuntime"])(
+    "lets the connected %s stop before forcing termination",
+    async (label) => {
+      const emitter = new EventEmitter();
+      const child = Object.assign(emitter, {
+        pid: 123,
+        connected: true,
+        exitCode: null as number | null,
+        signalCode: null,
+        disconnect() {
+          this.connected = false;
+          setImmediate(() => {
+            this.exitCode = 0;
+            emitter.emit("exit", 0, null);
+          });
+        },
+        kill() {
+          throw new Error("unexpected forced stop");
+        }
+      });
+      await stopChildProcess(child as never, 500, label, false, "win32");
+      expect(child.exitCode).toBe(0);
+    }
+  );
+
+  it("falls back to termination when a connected managed child does not exit", async () => {
+    const signals: string[] = [];
+    const emitter = new EventEmitter();
+    const child = Object.assign(emitter, {
+      pid: 123,
+      connected: true,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      disconnect() {
+        this.connected = false;
+      },
+      kill(signal: NodeJS.Signals) {
+        signals.push(signal);
+        setImmediate(() => {
+          this.signalCode = signal;
+          emitter.emit("exit", null, signal);
+        });
+        return true;
+      }
+    });
+    await stopChildProcess(child as never, 30, "api", false, "win32");
     expect(signals).toEqual(["SIGTERM"]);
   });
 
@@ -2270,10 +2409,22 @@ describe("start supervisor", () => {
 
   it.each([
     { launcher: "Desktop", autoPorts: "1" },
+    { launcher: "Desktop after env:setup", autoPorts: "1", prepareEnv: true },
+    {
+      launcher: "Desktop with an override after env:setup",
+      autoPorts: "1",
+      prepareEnv: true,
+      password: "process-override"
+    },
+    {
+      launcher: "Desktop with process password",
+      autoPorts: "1",
+      password: "process-only"
+    },
     { launcher: "CLI", autoPorts: undefined }
   ])(
     "reuses the first-run API Token in core setup after a clean $launcher source start",
-    async ({ autoPorts }) => {
+    async ({ autoPorts, prepareEnv, password }) => {
       const root = tempDir();
       const environment = {
         HOME: root,
@@ -2282,6 +2433,7 @@ describe("start supervisor", () => {
         KOED_RUNTIME_MODE: "local-personal",
         KOED_DEPENDENCY_MODE: "bundled-local",
         KOED_AUTO_PORTS: autoPorts,
+        ...(password ? { KOED_BUNDLED_POSTGRES_PASSWORD: password } : {}),
         KOED_TEAM_COLLABORATION_ENABLED: "false",
         CODEX_CONFIG_PATH: resolve(root, "codex/config.toml")
       };
@@ -2310,6 +2462,14 @@ describe("start supervisor", () => {
           resolve(import.meta.dirname, "../../..", file),
           resolve(root, file)
         );
+      }
+      if (prepareEnv) {
+        const setup = spawnSync(process.execPath, ["scripts/setup-env.mjs"], {
+          cwd: root,
+          env: environment,
+          encoding: "utf8"
+        });
+        expect(setup.status, setup.stderr).toBe(0);
       }
       mkdirSync(resolve(environment.KOED_HOME, "models"), { recursive: true });
       writeFileSync(
@@ -2358,8 +2518,14 @@ describe("start supervisor", () => {
       const repoEnv = loadRepoEnv(root, environment);
       expect(api?.env?.API_TOKEN_PEPPER).toBe(repoEnv.API_TOKEN_PEPPER);
       expect(new URL(api?.env?.DATABASE_URL ?? "").password).toBe(
-        repoEnv.POSTGRES_PASSWORD
+        password ?? repoEnv.POSTGRES_PASSWORD
       );
+      if (password && !prepareEnv) {
+        expect(repoEnv.POSTGRES_PASSWORD).toBeUndefined();
+        expect(repoEnv.DATABASE_URL).toBeUndefined();
+      }
+      if (password && prepareEnv)
+        expect(repoEnv.POSTGRES_PASSWORD).not.toBe(password);
     }
   );
 

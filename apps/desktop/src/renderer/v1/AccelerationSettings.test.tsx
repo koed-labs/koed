@@ -137,22 +137,43 @@ describe("local processing Settings", () => {
       expectedRevision: "a".repeat(64)
     });
   });
-  it("keeps managed settings read-only without exposing configuration bookkeeping", async () => {
-    const api = await render({
-      ...snapshot(),
-      source: "environment",
-      effectivePolicy: "cuda",
-      readOnlyReason: "The Operator controls processing."
-    });
-    expect(processing().disabled).toBe(true);
-    expect(button("Apply").disabled).toBe(true);
-    expect(container.textContent).toContain(
-      "The Operator controls processing."
-    );
-    expect(container.textContent).not.toContain("Saved preference:");
-    expect(container.textContent).not.toContain("Effective setting:");
-    expect(api.apply).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["auto", "Automatic"],
+    ["cuda", "CUDA"],
+    ["metal", "Metal"],
+    ["cpu", "CPU"]
+  ] as const)(
+    "shows the Operator's %s policy separately from the active backend",
+    async (effectivePolicy, label) => {
+      const value = snapshot();
+      value.cuda.state = "missing";
+      value.cuda.canInstall = false;
+      const api = await render({
+        ...value,
+        source: "environment",
+        preference: effectivePolicy === "cpu" ? "auto" : "cpu",
+        effectivePolicy,
+        readOnlyReason: "The Operator controls processing.",
+        embedding: {
+          state: "ready",
+          backend: effectivePolicy === "auto" ? "cpu" : effectivePolicy,
+          fallbackReason: effectivePolicy === "auto" ? "gpu_unavailable" : null
+        }
+      });
+      expect(processing().disabled).toBe(true);
+      expect(processing().textContent).toBe(label);
+      expect(button("Apply").disabled).toBe(true);
+      expect(button("Apply").getAttribute("aria-label")).toBe("Apply");
+      expect(container.textContent).toContain(
+        "The Operator controls processing."
+      );
+      expect(container.querySelector(".acceleration-status")?.textContent).toBe(
+        effectivePolicy === "auto" ? "Using CPU · fallback" : `Using ${label}`
+      );
+      expect(container.querySelector(".acceleration-download")).toBeNull();
+      expect(api.apply).not.toHaveBeenCalled();
+    }
+  );
   it("offers explicit CUDA installation and does not infer Privacy's provider", async () => {
     const value = snapshot();
     value.cuda.state = "missing";

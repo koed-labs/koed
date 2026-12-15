@@ -13,7 +13,14 @@ import {
   statSync
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  delimiter,
+  isAbsolute,
+  join,
+  resolve
+} from "node:path";
 import {
   nodeCliInvocation,
   nodeCliProcessEnvironment
@@ -125,9 +132,6 @@ export const piPackageIsListed = (
     return isAbsolute(entry) && resolve(entry) === resolve(packagePath);
   });
 
-const executableNames = (platform: NodeJS.Platform): string[] =>
-  platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-
 const WINDOWS_PI_SHIM_EXTENSIONS = new Set([".cmd", ".bat", ".ps1"]);
 
 export const resolvePiSetupNodeEntry = (
@@ -141,9 +145,11 @@ export const resolvePiSetupNodeEntry = (
     )
   )
     return candidate;
+  const bin = dirname(candidate);
   const entry = join(
-    dirname(candidate),
-    "node_modules",
+    basename(bin).toLowerCase() === ".bin"
+      ? dirname(bin)
+      : join(bin, "node_modules"),
     "@earendil-works",
     "pi-coding-agent",
     "dist",
@@ -171,9 +177,13 @@ export const resolvePiSetupLauncher = (
   }
   let candidate = configured;
   if (!candidate) {
-    const pathDelimiter = platform === "win32" ? ";" : delimiter;
+    const windows = platform === "win32";
+    // npm also puts a POSIX script named "pi" next to its Windows launcher.
+    const names = windows ? ["pi.exe", "pi.cmd"] : ["pi"];
+    const path =
+      environment.PATH ?? (windows ? environment.Path : undefined) ?? "";
     const directories = [
-      ...(environment.PATH ?? "").split(pathDelimiter),
+      ...path.split(windows ? ";" : delimiter),
       ...platformExecutableSearchDirectories(environment, platform),
       ...(platform === "darwin"
         ? [join(environment.HOME ?? homedir(), ".pi", "agent", "bin")]
@@ -181,7 +191,7 @@ export const resolvePiSetupLauncher = (
     ];
     for (const directory of directories) {
       if (!isAbsolute(directory)) continue;
-      candidate = executableNames(platform)
+      candidate = names
         .map((name) => join(directory, name))
         .find((path) => {
           try {

@@ -9,14 +9,19 @@ import { manifestPinKey } from "../packages/koed-server/dist/component-manifest-
 export const writeComponentManifestCatalog = ({
   manifestsDir,
   outputPath,
-  version
+  version,
+  required
 }) => {
   const manifests = readdirSync(manifestsDir)
     .filter((name) =>
       /^koed-(base|privacy)-.*\.tar\.gz\.manifest\.json$/.test(name)
     )
     .map((name) => readFileSync(resolve(manifestsDir, name)));
-  const catalog = buildComponentManifestCatalog({ version, manifests });
+  const catalog = buildComponentManifestCatalog({
+    version,
+    manifests,
+    required
+  });
   writeFileSync(outputPath, canonicalComponentManifestBytes(catalog), {
     flag: "wx"
   });
@@ -41,6 +46,14 @@ export const requiredComponentIdentities = Object.freeze([
     target: { platform: "macos", architecture: "arm64" }
   }))
 ]);
+
+// Local unsigned Desktop builds are not members of the release target set.
+export const windowsDesktopComponentIdentities = Object.freeze(
+  ["base", "privacy"].map((component) => ({
+    component,
+    target: { platform: "windows", architecture: "x64" }
+  }))
+);
 
 export const componentCatalogKey = manifestPinKey;
 

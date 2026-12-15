@@ -279,15 +279,20 @@ export const createDesktopComponentManagerBridge = (input: {
             effective.config.hardwareAcceleration)
     };
   };
-  const prepare = (signal?: AbortSignal) => {
+  const prepare = async (signal?: AbortSignal) => {
     const { environment, preference } = privacyPreference();
-    return probePrivacyDownloadCompatibility({
+    const compatibility = await probePrivacyDownloadCompatibility({
       platform: context.target.platform,
       architecture: context.target.architecture,
       environment,
       preference,
       ...(signal ? { signal } : {})
     });
+    if (compatibility.target === "windows-x64" && !compatibility.compatible)
+      throw new Error(
+        "Privacy Filter on Windows requires the transformers engine and an Auto, CPU or DirectML (dml) provider. Check PRIVACY_RUNTIME_ENGINE and PRIVACY_RUNTIME_PROVIDER before retrying."
+      );
+    return { compatibility, preference, environment };
   };
   const requireRequestId = (requestId: unknown): string => {
     if (
@@ -330,7 +335,7 @@ export const createDesktopComponentManagerBridge = (input: {
     bundleRoot: resolve(capability.resourcesPath, "koed-runtime"),
     status: () => collectDesktopPrivacyInstallStatus(context),
     prepare: async () => ({
-      ...(await prepare()),
+      ...(await prepare()).compatibility,
       recoveryGenerationId: (
         await stageDesktopBundleForRecovery(context.paths, capability)
       ).id
@@ -381,8 +386,9 @@ export const createDesktopComponentManagerBridge = (input: {
           throw new Error(
             "Required component manifest pins are unavailable for this Desktop runtime."
           );
-        const { preference } = privacyPreference();
-        const compatibility = await prepare(controller.signal);
+        const { compatibility, preference, environment } = await prepare(
+          controller.signal
+        );
         if (compatibility.target === "unsupported")
           throw new Error(
             "Privacy Filter is unavailable for this device target."
@@ -473,7 +479,7 @@ export const createDesktopComponentManagerBridge = (input: {
           componentRoot: privacy.root,
           modelPath: model.modelPath,
           provider: compatibility.variant === "cuda" ? "cuda" : "cpu",
-          environment: context.environment ?? process.env,
+          environment,
           signal: controller.signal
         });
         const verificationRejection = explicitCudaInstallRejection({

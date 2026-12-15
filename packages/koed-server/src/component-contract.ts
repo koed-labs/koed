@@ -10,7 +10,7 @@ export type ProcessId =
   | "embedding-service"
   | "privacy-service";
 export interface ArtifactTarget {
-  platform: "macos" | "linux";
+  platform: "macos" | "linux" | "windows";
   architecture: "arm64" | "x64";
   libc?: { family: "glibc"; minimumVersion: string };
 }

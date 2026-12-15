@@ -42,7 +42,8 @@ dot or its capture age at the end of its sidebar row. Hovering the row shows its
 Actions button there instead, as with a row's time. **Show captured context** in
 Actions opens the same dialog as a chip, beside the row.
 
-On macOS, turn on **Chief of Staff** under **Settings → General** to show the
+On macOS and in the experimental Windows Desktop build, turn on
+**Chief of Staff** under **Settings → General** to show the
 floating Kin when you minimise, hide or close the Koed window. Switching to
 another app while the window stays open keeps the Kin in the rail.
 The floating Kin and its chips return to the desktop position you last

@@ -22,6 +22,7 @@ import {
   lcmEmbedQueueName,
   memoryEmbedQueueName,
   requestKoedLocalWork,
+  takeSupervisorDisconnect,
   workerQueueNames
 } from "@koed-labs/shared";
 import { MemoryApiClient } from "@koed-labs/mcp-server";
@@ -59,6 +60,14 @@ import {
 } from "./privacy-materialization-service.js";
 import { createSharedMemoryPrivacyMaterializationService } from "./shared-memory-privacy-materialization-service.js";
 
+import { reopenInstalledWindowsServer } from "@koed-labs/shared/windows-installed";
+
+const onSupervisorDisconnect = takeSupervisorDisconnect();
+if (
+  process.platform === "win32" &&
+  process.env.KOED_WINDOWS_DESKTOP_SLOT !== undefined
+)
+  reopenInstalledWindowsServer(process.env);
 loadWorkerEnv();
 
 const workerEnv = resolveWorkerEnv();
@@ -575,3 +584,6 @@ const shutdown = (): Promise<void> => {
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+onSupervisorDisconnect(() => {
+  void shutdown().catch(() => process.exit(1));
+});

@@ -480,6 +480,17 @@ describe("trusted acceleration mutations", () => {
     expect(current.source).toBe("environment");
     expect(current.readOnlyReason).toContain("Operator environment");
   });
+  it.runIf(process.platform === "win32")(
+    "keeps Windows CUDA executable selection under Operator control",
+    async () => {
+      const f = fixture();
+      f.environment.KOED_EMBEDDING_WINDOWS_CUDA_BIN =
+        "C:/cuda/llama-server.exe";
+      const current = await f.manager.inspect();
+      expect(current.source).toBe("environment");
+      expect(current.readOnlyReason).toContain("Operator environment");
+    }
+  );
   it("never accepts forced backend policies or extra mutation fields", async () => {
     const f = fixture();
     const before = await f.manager.inspect();

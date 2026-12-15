@@ -1,8 +1,7 @@
-import { cpSync } from "node:fs";
+import { copyRuntimeTree } from "../packages/koed-server/src/runtime-tree-copy.mjs";
 
 export const copyNativeRuntimeSource = (source, destination) => {
-  cpSync(source, destination, {
-    recursive: true,
+  copyRuntimeTree(source, destination, {
     preserveTimestamps: true,
     verbatimSymlinks: true
   });

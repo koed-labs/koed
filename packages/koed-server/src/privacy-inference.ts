@@ -82,7 +82,12 @@ export async function verifyPrivacyComponentInference(input: {
             input.provider,
             work
           ],
-          { cwd: input.componentRoot, env, stdio: ["ignore", "pipe", "pipe"] }
+          {
+            cwd: input.componentRoot,
+            env,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"]
+          }
         );
         let output = "";
         let errors = "";

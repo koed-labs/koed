@@ -10,6 +10,11 @@ use the same [durable Personal Memory Answer path](durable-memory-answer.md).
 Both AI Clients may connect to the same local Koed deployment, but neither
 installation is used as a fallback for the other.
 
+On packaged Windows Desktop, setup registers the bundled Capture Hook
+launcher with `--source claude`. The MCP Server runs through Koed's bundled
+Electron executable in Node mode. Neither entry requires a separate Node
+installation for Koed. Claude Code itself must still be installed.
+
 The installed `PreToolUse` hook passes the native Conversation cwd on every
 `memory_answer` call. Koed uses this folder for default Project recall instead
 of the MCP process's startup folder. Explicit Project targets still take

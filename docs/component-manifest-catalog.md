@@ -25,6 +25,12 @@ A missing input, wrong version, duplicate identity, partial matrix, changed mani
 
 ## Local packaging
 
+The [unsigned Windows x64 Desktop build](windows-native-development.md) freezes
+one Base and one Privacy archive from the same staging pass. Its local catalog
+is embedded in the packaged control plane, not the Base runtime. The Windows
+file picker selects payloads, never the expected hashes. This catalog is not
+accepted in place of the public release matrix.
+
 A production-like standalone or npm package requires a catalog generated from all frozen target manifests:
 
 ```bash

@@ -1,5 +1,6 @@
 import { Button, Spinner } from "@koed-labs/ui";
 import "./cli-install-settings.css";
+import type { LauncherStatus } from "../../../cli-install/launcher.js";
 import {
   Check,
   CircleAlert,
@@ -24,11 +25,30 @@ export const installationSteps = {
   ],
   cli: ["Install launcher", "Add to PATH"]
 };
+export const windowsCommandSteps = [
+  "Verify bundled command",
+  "Add to user PATH"
+];
+export const windowsPrivacySteps = [
+  "Import runtime and install model",
+  ...installationSteps.privacy.slice(1)
+];
+export const windowsPrivacyDescription =
+  "Choose the Privacy runtime archive and matching manifest. Koed downloads the pinned model if needed and may restart local services.";
+export const windowsCommandDescription = (
+  path: NonNullable<LauncherStatus["windowsPath"]>
+) =>
+  path === "external"
+    ? "The command is already on PATH. Koed does not manage this entry."
+    : path === "managed"
+      ? "Koed is on your Windows user PATH. Sign out and back in if a new terminal cannot find it."
+      : "Add the bundled koed command to your Windows user PATH. Other users are not affected.";
 
 export type InstallSetupContentProps = {
   tool: InstallTool;
   job: InstallState;
   onInstall: () => void;
+  privacyFromFiles?: boolean;
   onCancel: () => void;
   onRemove: () => void;
   onCancelPending?: () => void;
@@ -40,12 +60,14 @@ export type InstallSetupContentProps = {
   removing?: boolean;
   statusOnly?: boolean;
   nested?: boolean;
+  windowsPath?: LauncherStatus["windowsPath"];
 };
 
 export function InstallSetupContent({
   tool,
   job,
   onInstall,
+  privacyFromFiles,
   onCancel,
   onRemove,
   onCancelPending,
@@ -56,13 +78,19 @@ export function InstallSetupContent({
   retryStatus = false,
   removing = false,
   statusOnly = false,
-  nested = false
+  nested = false,
+  windowsPath
 }: InstallSetupContentProps) {
   const privacy = tool === "privacy";
   const busy = !retryStatus && job.stage === "progress";
   const failed = job.stage === "failed";
   const ready = !retryStatus && job.stage === "ready";
   const canCancel = privacy && busy && job.step < 2;
+  const steps = windowsPath
+    ? windowsCommandSteps
+    : privacyFromFiles
+      ? windowsPrivacySteps
+      : installationSteps[tool];
   const Icon = failed
     ? CircleAlert
     : ready
@@ -73,14 +101,18 @@ export function InstallSetupContent({
   const title = busy
     ? privacy
       ? [
-          "Downloading Privacy Filter",
+          privacyFromFiles
+            ? "Installing Privacy Filter"
+            : "Downloading Privacy Filter",
           "Verifying downloaded files",
           "Finishing installation"
         ][job.step]
       : ["Installing command line", "Adding Koed to PATH"][job.step]
     : failed
       ? privacy
-        ? "Download interrupted"
+        ? privacyFromFiles
+          ? "Installation interrupted"
+          : "Download interrupted"
         : "Couldn’t update PATH"
       : ready
         ? privacy
@@ -89,30 +121,39 @@ export function InstallSetupContent({
         : privacy
           ? "Ready to install"
           : "Command line not installed";
-  const description = busy
-    ? privacy
-      ? [
-          "Downloading the components needed on this device.",
-          "Checking the files before they are installed.",
-          "Restarting local Koed services to activate Privacy Filter."
-        ][job.step]
-      : [
-          "Creating the Koed launcher on this device.",
-          "Updating your shell startup file so you can run koed from any folder."
-        ][job.step]
-    : failed
-      ? privacy
-        ? "The connection was interrupted. Check your internet connection, then try again."
-        : "The launcher was installed, but your shell startup file couldn’t be updated. Check that you have permission to edit it, then retry."
-      : ready
+  const description =
+    windowsPath && !privacy
+      ? busy
+        ? windowsCommandSteps[job.step]
+        : failed
+          ? "Check your Windows user PATH and retry."
+          : windowsCommandDescription(windowsPath)
+      : busy
         ? privacy
-          ? "Installed and available for Team sharing."
-          : "Open a new terminal and run koed status to get started."
-        : privacy
-          ? nested
-            ? "Downloads the Privacy runtime and pinned model. Koed services may restart to finish installation."
-            : "Downloads the Privacy runtime and pinned model. The total download size is not yet known. Koed services may restart to finish installation."
-          : "Installs the Koed launcher and adds it to PATH by updating your shell startup file.";
+          ? [
+              "Downloading the components needed on this device.",
+              "Checking the files before they are installed.",
+              "Restarting local Koed services to activate Privacy Filter."
+            ][job.step]
+          : [
+              "Creating the Koed launcher on this device.",
+              "Updating your shell startup file so you can run koed from any folder."
+            ][job.step]
+        : failed
+          ? privacy
+            ? "The connection was interrupted. Check your internet connection, then try again."
+            : "The launcher was installed, but your shell startup file couldn’t be updated. Check that you have permission to edit it, then retry."
+          : ready
+            ? privacy
+              ? "Installed and available for Team sharing."
+              : "Open a new terminal and run koed status to get started."
+            : privacy
+              ? nested
+                ? "Downloads the Privacy runtime and pinned model. Koed services may restart to finish installation."
+                : privacyFromFiles
+                  ? windowsPrivacyDescription
+                  : "Downloads the Privacy runtime and pinned model. The total download size is not yet known. Koed services may restart to finish installation."
+              : "Installs the Koed launcher and adds it to PATH by updating your shell startup file.";
 
   return (
     <div className="koed-setup-dialog-body">
@@ -138,7 +179,7 @@ export function InstallSetupContent({
         {privacy && busy && job.step === 0 && (
           <div className="koed-setup-download-progress">
             <div>
-              <span>Downloading</span>
+              <span>{privacyFromFiles ? "Installing" : "Downloading"}</span>
               <span>{job.percent === null ? "" : `${job.percent}%`}</span>
             </div>
             <progress
@@ -168,7 +209,7 @@ export function InstallSetupContent({
           className="koed-setup-install-steps"
           aria-label="Installation steps"
         >
-          {installationSteps[tool].map((step, index) => {
+          {steps.map((step, index) => {
             const state =
               (busy || failed) && index < job.step
                 ? "complete"
@@ -215,12 +256,13 @@ export function InstallSetupContent({
           You can close this window. Setup will continue in the background.
         </p>
       )}
-      {ready && !privacy && !nested && (
+      {ready && !privacy && !nested && !windowsPath && (
         <p className="koed-setup-removal-note">
           Removing the command line also removes its Koed-managed PATH entry.
         </p>
       )}
       {!statusOnly &&
+        windowsPath !== "external" &&
         ((!busy && !ready) || (ready && !privacy) || canCancel) && (
           <div className="koed-setup-dialog-actions">
             {!busy && !ready && !privacy && onCancelPending && (
@@ -239,7 +281,9 @@ export function InstallSetupContent({
                 variant="outline"
                 onClick={onCancel}
               >
-                {job.step === 0 ? "Cancel download" : "Cancel installation"}
+                {job.step === 0 && !privacyFromFiles
+                  ? "Cancel download"
+                  : "Cancel installation"}
               </Button>
             ) : ready ? (
               <Button
@@ -248,7 +292,7 @@ export function InstallSetupContent({
                 variant="outline"
                 onClick={onRemove}
               >
-                Remove command line
+                {windowsPath ? "Remove from PATH" : "Remove command line"}
               </Button>
             ) : (
               <Button
@@ -258,17 +302,21 @@ export function InstallSetupContent({
               >
                 {retryStatus
                   ? "Retry status"
-                  : failed
-                    ? removing
-                      ? "Retry removal"
+                  : privacyFromFiles
+                    ? "Install from files"
+                    : failed
+                      ? removing
+                        ? "Retry removal"
+                        : privacy
+                          ? job.step === 0
+                            ? "Retry download"
+                            : "Retry installation"
+                          : "Retry setup"
                       : privacy
-                        ? job.step === 0
-                          ? "Retry download"
-                          : "Retry installation"
-                        : "Retry setup"
-                    : privacy
-                      ? "Download and install"
-                      : "Install command line"}
+                        ? "Download and install"
+                        : windowsPath
+                          ? "Add to PATH"
+                          : "Install command line"}
               </Button>
             )}
           </div>

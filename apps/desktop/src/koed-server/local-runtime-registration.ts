@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { isLoopbackHostname } from "@koed-labs/shared";
+import { readWindowsRuntimeRegistration } from "@koed-labs/shared/windows-runtime";
 import { z } from "zod";
 
 export const LOCAL_AI_RUNTIME_PROTOCOL_VERSION = 1 as const;
@@ -42,46 +43,51 @@ export type LocalRuntimeRegistration = z.infer<typeof registrationSchema>;
 export const localRuntimeRegistrationPath = (koedHome: string): string =>
   resolve(koedHome, "run", "local-ai-runtime.json");
 
-export const readLocalRuntimeRegistration = (
-  koedHome: string
-): LocalRuntimeRegistration => {
-  if ((process.platform as string) === "win32") {
-    throw new Error(
-      "Native Windows Desktop local AI runtime registration is unsupported. Use WSL or Linux."
-    );
-  }
+class RegistrationUnavailable extends Error {}
+
+function readRegistrationText(koedHome: string): string {
   const registrationPath = localRuntimeRegistrationPath(koedHome);
   let descriptor: number;
   try {
+    if (process.platform === "win32")
+      return readWindowsRuntimeRegistration(koedHome);
     descriptor = openSync(
       registrationPath,
-      constants.O_RDONLY |
-        ((process.platform as string) === "win32" ? 0 : constants.O_NOFOLLOW)
+      constants.O_RDONLY | constants.O_NOFOLLOW
     );
   } catch (error) {
-    throw new Error("Local AI runtime registration is unavailable.", {
-      cause: error
-    });
+    throw new RegistrationUnavailable(
+      "Local AI runtime registration is unavailable.",
+      {
+        cause: error
+      }
+    );
   }
 
   try {
     const stats = fstatSync(descriptor);
     if (
       !stats.isFile() ||
-      ((process.platform as string) !== "win32" &&
-        (stats.mode & 0o077) !== 0) ||
+      (stats.mode & 0o077) !== 0 ||
       (typeof process.getuid === "function" && stats.uid !== process.getuid())
     ) {
       throw new Error("Local AI runtime registration permissions are unsafe.");
     }
-    return registrationSchema.parse(
-      JSON.parse(readFileSync(descriptor, "utf8"))
-    );
+    return readFileSync(descriptor, "utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+export const readLocalRuntimeRegistration = (
+  koedHome: string
+): LocalRuntimeRegistration => {
+  try {
+    return registrationSchema.parse(JSON.parse(readRegistrationText(koedHome)));
   } catch (error) {
+    if (error instanceof RegistrationUnavailable) throw error;
     throw new Error("Local AI runtime registration is invalid.", {
       cause: error
     });
-  } finally {
-    closeSync(descriptor);
   }
 };

@@ -1,10 +1,12 @@
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { createMainWindowOptions } from "./window-manager.js";
 
 describe("Desktop main window security", () => {
   it("isolates and sandboxes the renderer without Node access", () => {
-    const options = createMainWindowOptions("/opt/koed/desktop");
+    const directory = resolve("Koed Desktop", "dist-electron");
+    const options = createMainWindowOptions(directory);
 
     expect(options.webPreferences).toMatchObject({
       contextIsolation: true,
@@ -13,7 +15,7 @@ describe("Desktop main window security", () => {
       webSecurity: true
     });
     expect(options.webPreferences?.preload).toBe(
-      "/opt/koed/desktop/preload.cjs"
+      join(directory, "preload.cjs")
     );
     expect(options.webPreferences).not.toHaveProperty("enableRemoteModule");
   });

@@ -29,6 +29,11 @@ import {
 import { resolveVerifiedPackagedRuntime } from "./service-runtime-selection.js";
 import type { DesktopRuntimeCapability } from "./desktop-runtime-capability.js";
 import { parseCodexOwnershipBlock } from "./codex-ownership-marker.js";
+import { renderCodexBlock } from "./codex-config-block.mjs";
+import {
+  supportsWindowsClientSetup,
+  windowsClientConfig
+} from "./windows-client-integration.js";
 import { collectLocalEmbeddingRuntimeStatus } from "./local-embedding-runtime.js";
 import {
   collectLocalPrivacyRuntimeHealthStatus,
@@ -58,6 +63,7 @@ import {
   claudeMcpEntryIsKoedOwned,
   claudeProcessEnvironment,
   hasClaudeKoedHook,
+  claudeWindowsRegistration,
   isSupportedClaudeCodeVersion,
   MINIMUM_CLAUDE_CODE_VERSION,
   resolveClaudeExecutablePath,
@@ -102,6 +108,7 @@ import {
 } from "./ai-client-registry.js";
 import {
   inspectManagedCodexGuidance,
+  resolveCodexConfigPath,
   resolveCodexGlobalInstructionsPath,
   resolveCodexGuidancePath
 } from "./codex-global-instructions.js";
@@ -571,8 +578,13 @@ export const inspectClaudeCode = async (
   }
   const mcpName = environment.MEMORY_MCP_NAME?.trim() || "koed";
   let runtime;
+  let windows;
   try {
     runtime = await resolveStatusIntegrationRuntime(paths, environment, deps);
+    windows = claudeWindowsRegistration(paths.koedHome, mcpName, {
+      runtime,
+      capability: deps.desktopRuntimeCapability
+    });
   } catch {
     return {
       ...authenticatedRuntimeUnavailable(),
@@ -670,13 +682,22 @@ export const inspectClaudeCode = async (
   }
   const missingHooks = CLAUDE_HOOK_EVENTS.filter(
     (eventName) =>
-      !hasClaudeKoedHook(settings.hooks?.[eventName], runtime.captureHook)
+      !hasClaudeKoedHook(
+        settings.hooks?.[eventName],
+        runtime.captureHook,
+        windows?.hook
+      )
   );
   const mcp = runClaude(["mcp", "get", mcpName], 10_000);
   if (
     !mcp.error &&
     mcp.status === 0 &&
-    !claudeMcpEntryIsKoedOwned(mcp.stdout ?? "", runtime.mcpCli, paths.koedHome)
+    !claudeMcpEntryIsKoedOwned(
+      mcp.stdout ?? "",
+      runtime.mcpCli,
+      paths.koedHome,
+      windows?.command
+    )
   ) {
     return {
       ...needsAttention(
@@ -1251,9 +1272,22 @@ const fetchEmbeddingState = async (
   }
 };
 
-const tomlStringValue = (content: string, key: string): string | null => {
-  const match = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, "m").exec(content);
-  return match?.[1] ?? null;
+// Koed writes this managed field as a JSON-quoted TOML basic string. Decode
+// the writer's escapes before comparing it with a native Windows path.
+const codexConfiguredHome = (content: string): string | null => {
+  const lines = content
+    .split(/\r?\n/)
+    .filter((line) => /^\s*KOED_HOME\s*=/.test(line));
+  if (lines.length !== 1) return null;
+  const match = /^\s*KOED_HOME\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?$/.exec(
+    lines[0]!
+  );
+  if (!match) return null;
+  try {
+    return JSON.parse(match[1]!) as string;
+  } catch {
+    return null;
+  }
 };
 
 const tomlSection = (content: string, sectionName: string): string => {
@@ -1314,10 +1348,7 @@ export const inspectCodex = async (
   deps: CodexStatusDependencies,
   memoryGuidanceEnabled: boolean
 ): Promise<KoedServerStatus["codex"]> => {
-  const codexConfigPath = resolve(
-    environment.CODEX_CONFIG_PATH ??
-      `${environment.CODEX_HOME ?? `${environment.HOME ?? ""}/.codex`}/config.toml`
-  );
+  const codexConfigPath = resolveCodexConfigPath(environment);
   if (!deps.existsSync(codexConfigPath)) {
     try {
       const installation = inspectCodexInstallation(environment, deps);
@@ -1372,19 +1403,23 @@ export const inspectCodex = async (
     }
   }
 
-  const configuredKoedHome = tomlStringValue(mcpEnvBlock, "KOED_HOME");
+  const configuredKoedHome = codexConfiguredHome(mcpEnvBlock);
   let runtime;
   try {
     runtime = await resolveStatusIntegrationRuntime(paths, environment, deps);
   } catch {
     return authenticatedRuntimeUnavailable();
   }
-  const assignments = (key: string) =>
-    mcpBlock
+  const assignments = (key: string, section: string) =>
+    section
       .split(/\r?\n/)
       .filter((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
-  const matchesAssignment = (key: string, value: string) => {
-    const lines = assignments(key);
+  const matchesAssignment = (
+    key: string,
+    value: string,
+    section = mcpBlock
+  ) => {
+    const lines = assignments(key, section);
     if (lines.length !== 1) return false;
     const assignment = lines[0]!.trim();
     const expected = `${key} = ${value}`;
@@ -1393,14 +1428,24 @@ export const inspectCodex = async (
       /^(?:\s*(?:#.*)?)$/.test(assignment.slice(expected.length))
     );
   };
+  const windowsDesktop =
+    process.platform === "win32" &&
+    supportsWindowsClientSetup(deps.desktopRuntimeCapability);
   const hasExpectedAdapter =
     matchesAssignment(
       "command",
-      JSON.stringify(environment.MEMORY_NODE_COMMAND ?? "node")
-    ) && matchesAssignment("args", `[${JSON.stringify(runtime.mcpCli)}]`);
-  const containsRetiredCredentials =
-    tomlStringValue(mcpEnvBlock, "MEMORY_API_URL") !== null ||
-    tomlStringValue(mcpEnvBlock, "MEMORY_API_TOKEN") !== null;
+      JSON.stringify(
+        windowsDesktop
+          ? process.execPath
+          : (environment.MEMORY_NODE_COMMAND ?? "node")
+      )
+    ) &&
+    matchesAssignment("args", `[${JSON.stringify(runtime.mcpCli)}]`) &&
+    (!windowsDesktop ||
+      matchesAssignment("ELECTRON_RUN_AS_NODE", '"1"', mcpEnvBlock));
+  const containsRetiredCredentials = /^\s*MEMORY_API_(?:URL|TOKEN)\s*=/m.test(
+    mcpEnvBlock
+  );
   if (configuredKoedHome !== paths.koedHome || !hasExpectedAdapter) {
     return {
       ...needsAttention(
@@ -1503,10 +1548,7 @@ const inspectCaptureHook = async (
   paths: KoedServerPaths,
   deps: Required<KoedServerStatusDependencies>
 ): Promise<KoedServerStatus["captureHook"]> => {
-  const codexConfigPath = resolve(
-    environment.CODEX_CONFIG_PATH ??
-      `${environment.CODEX_HOME ?? `${environment.HOME ?? ""}/.codex`}/config.toml`
-  );
+  const codexConfigPath = resolveCodexConfigPath(environment);
   if (!deps.existsSync(codexConfigPath)) {
     return notConfigured(
       "Codex configuration containing the Supported Capture Hook was not found.",
@@ -1529,16 +1571,30 @@ const inspectCaptureHook = async (
     "SubagentStart",
     "SubagentStop"
   ];
-  const missingEvents = requiredEvents.filter(
-    (eventName) => !content.includes(`[[hooks.${eventName}]]`)
-  );
   const ownership = parseCodexOwnershipBlock(content);
   const ownedBlock = ownership.kind === "valid" ? ownership.block : "";
+  const missingEvents = requiredEvents.filter(
+    (eventName) => !ownedBlock.includes(`[[hooks.${eventName}]]`)
+  );
+  let matchesHook = ownedBlock.includes("capture-hook");
   if (
-    ownership.kind !== "valid" ||
-    !ownedBlock.includes("capture-hook") ||
-    missingEvents.length > 0
+    process.platform === "win32" &&
+    supportsWindowsClientSetup(deps.desktopRuntimeCapability)
   ) {
+    try {
+      const config = windowsClientConfig(
+        paths.koedHome,
+        environment.MEMORY_MCP_NAME ?? "koed"
+      );
+      matchesHook =
+        runtime.captureHook === config.captureHookPath &&
+        ownedBlock.replaceAll("\r\n", "\n").trim() ===
+          renderCodexBlock(config).trim();
+    } catch {
+      matchesHook = false;
+    }
+  }
+  if (ownership.kind !== "valid" || !matchesHook || missingEvents.length > 0) {
     return needsAttention(
       "Supported Capture Hook signal entries are incomplete.",
       "Run the Codex-specific repair action, then restart Codex and trust updated hooks if prompted.",

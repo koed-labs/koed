@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import process from "node:process";
+import { readWindowsComponentMetadata } from "./windows-desktop-reader-internal.js";
 import { canonicalArtifactJson as canonicalJson } from "./artifact-canonical-json.mjs";
 import {
   chmodSync,
@@ -229,11 +231,9 @@ export const resolveComponentManifestPinTarget = (
   });
   return target;
 };
-const parseJsonFile = (
-  path: string,
-  maxBytes: number,
-  requireCanonical = false
-): unknown => {
+const readMetadata = (path: string, maxBytes: number): string => {
+  if (process.platform === "win32")
+    return readWindowsComponentMetadata(path, maxBytes);
   if (constants.O_NOFOLLOW === undefined)
     throw new Error("component metadata no-follow access is unavailable");
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -241,14 +241,21 @@ const parseJsonFile = (
     const stat = fstatSync(descriptor);
     if (!stat.isFile() || stat.size > maxBytes)
       throw new Error("component metadata is not a bounded regular file");
-    const bytes = readFileSync(descriptor, "utf8");
-    const value: unknown = JSON.parse(bytes);
-    if (requireCanonical && canonicalJson(value) !== bytes)
-      throw new Error("component metadata is not canonical JSON");
-    return value;
+    return readFileSync(descriptor, "utf8");
   } finally {
     closeSync(descriptor);
   }
+};
+const parseJsonFile = (
+  path: string,
+  maxBytes: number,
+  requireCanonical = false
+): unknown => {
+  const bytes = readMetadata(path, maxBytes);
+  const value: unknown = JSON.parse(bytes);
+  if (requireCanonical && canonicalJson(value) !== bytes)
+    throw new Error("component metadata is not canonical JSON");
+  return value;
 };
 const readOfflineSource = (
   source: Extract<ComponentSource, { kind: "offline" }>
@@ -509,6 +516,7 @@ async function stageComponentInternal(
     }
     aborted(context.signal);
     context.progress?.({ phase: "verify", transferredBytes: 0 });
+    const stagedRoot = resolve(tempRoot, "verified");
     await verifyComponent({
       manifestBytes,
       manifestCatalog: catalog,
@@ -517,7 +525,12 @@ async function stageComponentInternal(
       expectedVariant: context.expectedVariant,
       expectedVersion: context.expectedVersion,
       target,
-      runtime
+      runtime,
+      onVerified: async () => {
+        aborted(context.signal);
+        context.progress?.({ phase: "extract", transferredBytes: 0 });
+        await extractVerifiedPackageArchive(archivePath, stagedRoot);
+      }
     });
     aborted(context.signal);
     const manifestDigest = hash(manifestBytes);
@@ -529,11 +542,7 @@ async function stageComponentInternal(
       manifest.productVersion,
       manifestDigest
     );
-    const stagedRoot = resolve(tempRoot, "verified");
     const completeRoot = resolve(tempRoot, "complete");
-    aborted(context.signal);
-    context.progress?.({ phase: "extract", transferredBytes: 0 });
-    await extractVerifiedPackageArchive(archivePath, stagedRoot);
     aborted(context.signal);
     await verifyExtractedComponent(stagedRoot, manifest);
     aborted(context.signal);

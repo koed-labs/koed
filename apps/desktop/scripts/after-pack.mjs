@@ -14,6 +14,8 @@ import {
 } from "../../../scripts/provider-runtime-package-policy.mjs";
 import { assertNoPrivacyPayload } from "./privacy-payload-inventory.mjs";
 import { verifyPackagedAccountConfig } from "./verify-packaged-account-config.mjs";
+import { verifyWindowsDesktopBase } from "../../../scripts/native-runtime/windows-desktop-base.mjs";
+import { verifyWindowsDesktopBuild } from "./windows-desktop-build.mjs";
 
 /**
  * Electron's prebuilt macOS binary is ad-hoc signed without a sealed resource
@@ -87,11 +89,56 @@ export const packagedResourcesRoot = (context) =>
       )
     : join(context.appOutDir, "resources");
 
+// Reuse the post-copy hashes from the complete Desktop inventory. This
+// compares builder output with staging, not a runtime authorization check.
+export function checkWindowsDesktopCopy(
+  inventory,
+  stagedManifest,
+  packagedManifest
+) {
+  if (!stagedManifest.equals(packagedManifest))
+    throw new Error(
+      "Windows Desktop bundle manifest changed during packaging."
+    );
+  const manifest = JSON.parse(stagedManifest.toString("utf8"));
+  if (
+    manifest.target?.platform !== "windows" ||
+    manifest.target?.architecture !== "x64" ||
+    manifest.component !== "base" ||
+    manifest.schemaVersion !== 1 ||
+    !Array.isArray(manifest.files)
+  )
+    throw new Error("Expected a Windows x64 Desktop Base manifest.");
+  const prefix = "resources/koed-runtime/";
+  const files = new Map();
+  for (const file of inventory.files) {
+    if (file.location === "asar" && /\.(exe|dll|node|pdb)$/i.test(file.path))
+      throw new Error(`Unexpected Windows binary in ASAR: ${file.path}`);
+    if (file.location !== "filesystem" || !file.path.startsWith(prefix))
+      continue;
+    const name = file.path.slice(prefix.length);
+    if (name !== "desktop-bundle-manifest.json") files.set(name, file.sha256);
+  }
+  for (const entry of manifest.files) {
+    if (
+      entry.kind !== "file" ||
+      !files.has(entry.path) ||
+      files.get(entry.path) !== entry.sha256
+    )
+      throw new Error(`Windows Desktop runtime copy mismatch: ${entry.path}`);
+    files.delete(entry.path);
+  }
+  if (files.size || inventory.links.some((path) => path.startsWith(prefix)))
+    throw new Error("Unexpected Windows Desktop runtime entries.");
+}
+
 export default async function afterPack(context) {
   const resourcesRoot = packagedResourcesRoot(context);
-  if (process.env.KOED_ACCOUNT_RELEASE === "true") {
+  const unsignedWindows = context.electronPlatformName === "win32";
+  if (unsignedWindows || process.env.KOED_ACCOUNT_RELEASE === "true") {
     verifyPackagedAccountConfig(join(resourcesRoot, "app.asar"), {
-      appDirectory: context.packager.projectDir
+      appDirectory: context.packager.projectDir,
+      unsignedWindows
     });
   }
   const runtimeRoot = join(resourcesRoot, "koed-runtime");
@@ -99,13 +146,22 @@ export default async function afterPack(context) {
     throw new Error(`Expected packaged Koed runtime at ${runtimeRoot}.`);
   }
   const providerRuntimes = removeClaudeAgentSdkPlatformRuntimes(runtimeRoot);
-  assertNoClaudeAgentSdkPlatformRuntimes(runtimeRoot);
   if (providerRuntimes.length > 0) {
     console.log(
       `Removed ${providerRuntimes.length} verified Claude Agent SDK platform runtime package(s) from ${runtimeRoot}.`
     );
   }
 
+  await verifyDesktopPayload(context);
+  if (context.electronPlatformName !== "darwin") return;
+
+  await finishMacPackage(context);
+}
+
+export async function verifyDesktopPayload(context) {
+  const resourcesRoot = packagedResourcesRoot(context);
+  const runtimeRoot = join(resourcesRoot, "koed-runtime");
+  assertNoClaudeAgentSdkPlatformRuntimes(runtimeRoot);
   const exclusions = JSON.parse(
     readFileSync(join(runtimeRoot, "desktop-privacy-exclusions.json"), "utf8")
   );
@@ -115,7 +171,7 @@ export default async function afterPack(context) {
     exclusions.packages.some((name) => typeof name !== "string")
   )
     throw new Error("Desktop Privacy ownership inventory is invalid.");
-  assertNoPrivacyPayload(
+  const inventory = assertNoPrivacyPayload(
     context.electronPlatformName === "darwin"
       ? join(
           context.appOutDir,
@@ -125,8 +181,28 @@ export default async function afterPack(context) {
     exclusions.packages
   );
 
-  if (context.electronPlatformName !== "darwin") return;
+  if (context.electronPlatformName === "win32") {
+    checkWindowsDesktopCopy(
+      inventory,
+      readFileSync(
+        join(
+          context.packager.projectDir,
+          ".koed-runtime",
+          "desktop-bundle-manifest.json"
+        )
+      ),
+      readFileSync(join(runtimeRoot, "desktop-bundle-manifest.json"))
+    );
+    const base = verifyWindowsDesktopBase(runtimeRoot, { packaged: true });
+    verifyWindowsDesktopBuild(resourcesRoot, context.packager.projectDir);
+    const { verifyWindowsDesktopCatalog } =
+      await import("./windows-desktop-components.mjs");
+    verifyWindowsDesktopCatalog(context.packager.projectDir, resourcesRoot);
+    return base;
+  }
+}
 
+async function finishMacPackage(context) {
   const appPath = join(
     context.appOutDir,
     `${context.packager.appInfo.productFilename}.app`

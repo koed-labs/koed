@@ -9,7 +9,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { delimiter, dirname, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnPnpm } from "./spawn-pnpm.mjs";
 
 export const appRuntimePackages = [
   { directory: "api", package: "@koed-labs/api", entries: ["dist/index.js"] },
@@ -106,6 +106,8 @@ const pruneNonRuntimeFiles = (dir) => {
       entry.isFile() &&
       !licensePattern.test(entry.name) &&
       (prunableFilePattern.test(entry.name) ||
+        entry.name === ".env.example" ||
+        entry.name.endsWith(".tsbuildinfo") ||
         entry.name.endsWith(".d.ts") ||
         entry.name.endsWith(".map") ||
         entry.name.endsWith(".ts") ||
@@ -189,7 +191,10 @@ const writeThirdPartyInventory = (runtimeRoot) => {
   );
 };
 
-export const finalizeStagedAppRuntime = (runtimeRoot) => {
+export const finalizeStagedAppRuntime = (
+  runtimeRoot,
+  { unsignedWindowsDesktop = false } = {}
+) => {
   // Runtime archives cannot carry authority over their own manifests. Do this
   // before inventory/archive generation, never by excluding files from hashes.
   const catalogModule = resolve(
@@ -203,6 +208,40 @@ export const finalizeStagedAppRuntime = (runtimeRoot) => {
     writeFileSync(
       catalogModule,
       "export const productionComponentManifestCatalog = null;\n"
+    );
+  }
+  // Only installed Windows Desktop services reopen the registered home.
+  // Standalone archives and development loaders never get that capability.
+  const loaders = {
+    "windows-installed": [
+      "installedWindowsAddons",
+      "reopenInstalledWindowsServer",
+      "reopenInstalledWindowsCli",
+      "prepareInstalledWindowsDesktop",
+      "installedWindowsProfileRequest"
+    ],
+    "windows-development": [
+      "reopenWindowsDevelopmentServer",
+      "prepareWindowsDevelopmentDesktop",
+      "windowsDevelopmentRequest"
+    ]
+  };
+  for (const [name, entrypoints] of Object.entries(loaders)) {
+    if (name === "windows-installed" && unsignedWindowsDesktop) continue;
+    const file = resolve(
+      runtimeRoot,
+      "node_modules/@koed-labs/shared/dist",
+      name + ".js"
+    );
+    if (!existsSync(file)) continue;
+    if (!lstatSync(file).isFile())
+      throw new Error(`Expected a regular ${name} entry.`);
+    rmSync(file);
+    writeFileSync(
+      file,
+      'function unavailable() { throw new Error("A service cannot open a Windows Desktop profile."); }\n' +
+        `export { ${entrypoints.map((entry) => "unavailable as " + entry).join(", ")} };\n`,
+      { flag: "wx" }
     );
   }
   removeBinDirectories(resolve(runtimeRoot, "node_modules"));
@@ -292,11 +331,14 @@ export const pruneSharedAppRuntimeMetadata = (runtimeRoot) => {
   pruneNonRuntimeFiles(runtimeRoot);
 };
 
-export const stageSharedAppRuntime = ({ repoRoot, runtimeRoot }) => {
+export const stageSharedAppRuntime = ({
+  repoRoot,
+  runtimeRoot,
+  unsignedWindowsDesktop = false
+}) => {
   rmSync(runtimeRoot, { recursive: true, force: true });
   mkdirSync(resolve(runtimeRoot, ".."), { recursive: true });
-  const result = spawnSync(
-    "pnpm",
+  const result = spawnPnpm(
     [
       "--config.node-linker=hoisted",
       "--config.inject-workspace-packages=true",
@@ -324,5 +366,5 @@ export const stageSharedAppRuntime = ({ repoRoot, runtimeRoot }) => {
       `Shared app-runtime deployment failed with ${result.status ?? 1}`
     );
   }
-  return finalizeStagedAppRuntime(runtimeRoot);
+  return finalizeStagedAppRuntime(runtimeRoot, { unsignedWindowsDesktop });
 };
