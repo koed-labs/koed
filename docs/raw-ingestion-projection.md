@@ -210,8 +210,8 @@ the placeholder changed. See [Personal Project Recall](personal-project-recall.m
 The [experimental reader](../packages/mcp-server/src/grok-build-transcript.ts)
 keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
 complete turn of up to 4 MiB and 4,096 records. It checks file identity,
-the request digest and, for CLI, the final reply digest. It returns only
-the User text and final assistant reply. A malformed record, another User
+the request digest and, for CLI, the final reply digest. The journal keeps the verified bytes.
+Only the User text and final assistant reply enter Projection. A malformed record, another User
 message or a missing completion marker invalidates the whole range. The
 [adapter](../packages/mcp-server/src/grok-build-items.ts) gives each message
 a stable ID based on the native turn and role. The final reply seals the turn.
@@ -221,8 +221,8 @@ Each source has explicit rules for the two messages. Both appear expanded
 and contribute to Memory Events, embeddings and LCM. Replaying the same
 turn creates no extra Memory Events. The local artifact cannot enter
 Personal Device Sync or execution transfer. The shared adapter registry
-still excludes Grok Build from Team publication. The database checks alone
-do not enable live Capture or Historical Import.
+still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#experimental-grok-build-capture)
+handles verified live turns. Historical Import is unavailable.
 
 The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
 include hypothetical failures for rejection tests. They contain no account

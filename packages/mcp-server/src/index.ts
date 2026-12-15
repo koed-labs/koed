@@ -632,6 +632,28 @@ export class MemoryApiClient {
     return this.request("POST", "/v1/sessions", input);
   }
 
+  async captureGrokBuildTurn(input: {
+    installation: "cli" | "desktop";
+    turnId: string;
+    bytesBase64?: string;
+  }): Promise<unknown> {
+    const url = new URL(this.config.apiUrl);
+    if (
+      !this.config.apiToken ||
+      this.config.authorizationProvider ||
+      !isLoopbackHostname(url.hostname) ||
+      !["http:", "https:"].includes(url.protocol)
+    )
+      throw new Error(
+        "Grok Build Capture requires the local Personal Memory API"
+      );
+    return this.request(
+      "POST",
+      "/v1/conversation-source-artifacts/grok-build",
+      input
+    );
+  }
+
   async ensureConversationSourceArtifact(
     input: Record<string, unknown>
   ): Promise<Record<string, unknown>> {

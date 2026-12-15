@@ -1765,6 +1765,8 @@ export const createConversationSourceJournalRepository = (
           ![
             "codex_legacy_to_paginated",
             "codex_paginated_continuation",
+            "grok_build_cli_capture_resume",
+            "grok_build_desktop_capture_resume",
             "pi_capture_resume",
             "antigravity_capture_resume",
             "antigravity_app_capture_resume"

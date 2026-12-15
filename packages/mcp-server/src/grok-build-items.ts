@@ -34,7 +34,7 @@ export function grokBuildItems(input: {
     const type = user ? "user_message" : "agent_message";
     const text = user ? turn.prompt : turn.answer;
     const externalItemId = externalTurnId + ":" + role;
-    const rawJson = { type, role, text };
+    const rawJson = { type, role, text, externalSessionId, externalItemId };
     const sourceLineNumber =
       input.lineIndexOffset +
       (user ? 0 : turn.lines - (input.installation === "desktop" ? 2 : 1));

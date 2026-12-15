@@ -9,6 +9,7 @@ import {
   symlink,
   writeFile
 } from "node:fs/promises";
+import { drainGrokBuildInbox } from "../src/grok-build-watcher.js";
 import { grokBuildSignals } from "../src/grok-build-signals.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,7 @@ import {
   matchGrokBuildTurn
 } from "../src/grok-build-events.js";
 import {
+  grokBuildDigest,
   grokBuildTranscriptPath,
   readGrokBuildTurn,
   type GrokBuildInstallation
@@ -166,6 +168,61 @@ describe.each(["cli", "desktop"] as const)(
         expect(inbox.active(session)).toBeNull();
       }
     );
+    it("checks local authority and keeps an interrupted upload for the next scan", async () => {
+      const { registration, events, append } = await fixture(installation);
+      const inbox = grokBuildSignals(
+        registration.profile,
+        registration,
+        () => registration
+      );
+      const { request, complete } = events();
+      await inbox.observe(request);
+      await append();
+      await inbox.observe(complete);
+      let attempts = 0;
+      let failures = 0;
+      const client = {
+        config: { apiUrl: "https://example.test", apiToken: "synthetic" },
+        accessCheck: async () => ({
+          ok: true,
+          auth: "bearer_api_token" as const,
+          user: { id: second, email: "test@example.test", displayName: null },
+          canWritePersonal: true
+        }),
+        captureGrokBuildTurn: async (input: { bytesBase64?: string }) => {
+          if (!input.bytesBase64) return { status: "ready" };
+          expect(Buffer.from(input.bytesBase64, "base64")).toEqual(
+            exampleTurn(installation === "desktop")
+          );
+          attempts++;
+          if (attempts === 1) throw new Error("lost response");
+          return { status: "done" };
+        }
+      };
+      const scan = () =>
+        drainGrokBuildInbox(
+          client,
+          inbox,
+          () => false,
+          () => {
+            failures++;
+          }
+        );
+      await scan();
+      expect(inbox.completed()[0]?.ownerId).toBeUndefined();
+      client.config.apiUrl = "http://127.0.0.1:3300";
+      await scan();
+      expect(failures).toBe(1);
+      expect(inbox.completed()[0]).toMatchObject({
+        ownerId: second,
+        rangeDigest: grokBuildDigest(exampleTurn(installation === "desktop"))
+      });
+      expect(() => inbox.claim(first, first)).toThrow();
+      await scan();
+      await scan();
+      expect(attempts).toBe(2);
+      expect(inbox.completed()).toEqual([]);
+    });
     it("bounds a first and resumed turn without retaining hook content", async () => {
       const { events, observe, append } = await fixture(installation);
       let offset = 0;

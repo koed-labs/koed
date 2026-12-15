@@ -53,6 +53,8 @@ const completion = z.strictObject({
 const record = z.strictObject({
   request,
   requestedAt: z.int().positive(),
+  ownerId: id.optional(),
+  rangeDigest: digest.optional(),
   completion: completion.optional(),
   completedAt: z.int().positive().optional()
 });
@@ -257,6 +259,21 @@ export function grokBuildSignals(
           )?.request ?? null
       );
     },
+    claim(turnId: string, ownerId: string, rangeDigest?: string) {
+      update((state) => {
+        const row = state.records.find(
+          (item) => item.request.turnId === turnId
+        );
+        if (
+          !row?.completion ||
+          (row.ownerId && row.ownerId !== ownerId) ||
+          (rangeDigest && row.rangeDigest && row.rangeDigest !== rangeDigest)
+        )
+          throw new Error("Grok Build turn changed");
+        row.ownerId = ownerId;
+        if (rangeDigest) row.rangeDigest = rangeDigest;
+      });
+    },
     completed() {
       return update((state) =>
         state.records.flatMap((row) => {
@@ -271,6 +288,8 @@ export function grokBuildSignals(
             ? [
                 {
                   ...turn,
+                  ownerId: row.ownerId,
+                  rangeDigest: row.rangeDigest,
                   requestedAt: row.requestedAt,
                   completedAt: row.completedAt
                 }

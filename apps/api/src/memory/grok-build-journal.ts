@@ -1,0 +1,431 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import type {
+  ConversationSourceArtifactRecord as Artifact,
+  ConversationSourceSegmentRecord as Segment
+} from "@koed-labs/db";
+import {
+  calculateConversationSourceReplicationContentDigest,
+  calculateConversationSourceReplicationManifestDigest,
+  canonicalizeConversationSourceReplicationManifest,
+  conversationSourceRewriteGenerationId,
+  grokBuildSourceAdapters,
+  signStoredConversationSourceClosure,
+  type ConversationSourceReplicationManifest as Manifest
+} from "@koed-labs/shared";
+import {
+  grokBuildDigest,
+  grokBuildItems,
+  grokBuildTurnLimit,
+  parseGrokBuildTurn,
+  readGrokBuildEvidence
+} from "@koed-labs/mcp-server/grok-build-journal";
+import type { ApiRouteContext } from "../server/context.js";
+import type { ConversationSourceSignerFactory } from "./conversation-source-journal-routes.js";
+import type { ConversationSourceStorage } from "./conversation-source-storage.js";
+
+const body = z.strictObject({
+  installation: z.enum(["cli", "desktop"]),
+  turnId: z.uuid(),
+  bytesBase64: z
+    .base64()
+    .max(Math.ceil(grokBuildTurnLimit / 3) * 4)
+    .optional()
+});
+function conflict(): never {
+  throw Object.assign(new Error("Grok Build turn could not be verified"), {
+    statusCode: 409
+  });
+}
+
+// Only a local watcher can claim the observed range for its authenticated User.
+// A retry after append consumes the signed bytes already on disk.
+export async function captureGrokBuildTurn(
+  context: ApiRouteContext,
+  storage: ConversationSourceStorage,
+  sign: ConversationSourceSignerFactory,
+  userId: string,
+  payload: unknown,
+  readEvidence = readGrokBuildEvidence
+) {
+  const { installation, turnId, bytesBase64 } = body.parse(payload);
+  const koedHome = context.config.koedHome;
+  const read = () => readEvidence(koedHome, installation, turnId, userId);
+  const evidence = read() ?? conflict();
+  const { turn, folderObservation, repositoryIdentity } = evidence;
+  const source = grokBuildSourceAdapters[installation];
+  const { externalSessionId, folder, deviceInstanceId } = turn;
+  const actor = { userId };
+  const repo = context.requireRepository();
+  const from = turn.start?.offset ?? 0;
+  const to = turn.end.offset;
+  const fingerprint = grokBuildDigest(
+    JSON.stringify([source.sourceAdapterVersion, externalSessionId, folder])
+  );
+  const observedAt = new Date(turn.completedAt).toISOString();
+  let artifact = await repo.getConversationSourceArtifactByProviderIdentity(
+    actor,
+    { sourceKind: source.sourceKind, externalSessionId }
+  );
+  if (
+    artifact &&
+    (artifact.sourceFingerprint !== fingerprint ||
+      artifact.originDeviceId !== deviceInstanceId ||
+      artifact.originKeyStatus !== "active")
+  )
+    conflict();
+  const allowed = async () => {
+    const scope = {
+      threadId: externalSessionId,
+      sessionId: artifact?.sessionId,
+      includeCaptureBoundary: true
+    };
+    const scopes = artifact
+      ? [scope, { ...scope, projectId: folder }]
+      : [{ ...scope, projectId: folder }];
+    for (const input of scopes) {
+      const policy = await repo.getEffectiveCapturePolicy(actor, input);
+      if (
+        policy.visibility !== "personal" ||
+        policy.captureState !== "enabled" ||
+        policy.paused ||
+        (policy.captureNotBefore != null &&
+          !(Date.parse(policy.captureNotBefore) <= turn.requestedAt))
+      )
+        return false;
+    }
+    return isDeepStrictEqual(evidence, read());
+  };
+  if (!(await allowed())) return { status: "excluded" };
+  const guard = async () => {
+    if (!(await allowed())) conflict();
+  };
+  const signerFor = (a: Artifact) => {
+    const signer = sign({
+      koedHome,
+      sourceGenerationId: a.sourceGenerationId,
+      originKeyId: a.originKeyId
+    });
+    if (
+      signer.publicKey !== a.originPublicKey ||
+      signer.deviceInstanceId !== deviceInstanceId ||
+      signer.deploymentId !== a.originDeploymentId
+    )
+      conflict();
+    return signer;
+  };
+  const segmentBytes = (s: Segment) =>
+    Buffer.from(
+      storage.read({
+        storageKey: s.storageKey,
+        expectedDigest: s.plaintextDigest,
+        maximumBytes: grokBuildTurnLimit
+      })
+    );
+  const previous = async (a: Artifact) => {
+    const hash = createHash("sha256");
+    const digests: string[] = [];
+    let offset = a.journalStartOffset;
+    while (digests.length <= a.currentJournalSequence) {
+      const page = await repo.listConversationSourceSegmentsByIndex(actor, {
+        artifactId: a.id,
+        afterSegmentIndex: digests.length - 1,
+        throughSegmentIndex: a.currentJournalSequence,
+        limit: 100
+      });
+      if (!page.length) conflict();
+      for (const s of page) {
+        if (
+          s.sourceStartOffset !== offset ||
+          s.segmentIndex !== digests.length ||
+          s.previousContentDigest !== (digests.at(-1) ?? null)
+        )
+          conflict();
+        hash.update(segmentBytes(s));
+        digests.push(s.contentDigest);
+        offset = s.sourceEndOffset;
+      }
+    }
+    if (offset !== a.providerCursorOffset) conflict();
+    return {
+      digests,
+      prefix: digests.length
+        ? {
+            startOffset: a.journalStartOffset,
+            endOffset: offset,
+            digest: hash.digest("hex")
+          }
+        : undefined
+    };
+  };
+  const replay =
+    artifact &&
+    artifact.providerCursorOffset === to &&
+    artifact.currentJournalSequence >= 0;
+  if (artifact && from < artifact.providerCursorOffset && !replay)
+    return { status: "excluded" };
+  if (!bytesBase64 && !replay) {
+    const proof = artifact ? await previous(artifact) : undefined;
+    return { status: "ready", prefix: proof?.prefix };
+  }
+  const registration = (sourceGenerationId: string) => {
+    const originKeyId = randomUUID();
+    const signer = sign({ koedHome, sourceGenerationId, originKeyId });
+    if (signer.deviceInstanceId !== deviceInstanceId) conflict();
+    return {
+      sourceGenerationId,
+      originKeyId,
+      originDeploymentId: signer.deploymentId,
+      originDeviceId: deviceInstanceId,
+      originPublicKey: signer.publicKey,
+      storageProvider: storage.provider,
+      storagePrefix: grokBuildDigest(sourceGenerationId).slice(0, 24),
+      sourceCreatedAt: new Date(turn.requestedAt).toISOString()
+    };
+  };
+  let segment: Segment;
+  if (replay && artifact) {
+    const [existing] = await repo.listConversationSourceSegmentsByIndex(actor, {
+      artifactId: artifact.id,
+      afterSegmentIndex: artifact.currentJournalSequence - 1,
+      throughSegmentIndex: artifact.currentJournalSequence,
+      limit: 1
+    });
+    if (
+      !existing ||
+      existing.sourceStartOffset !== from ||
+      existing.sourceEndOffset !== to ||
+      existing.plaintextDigest !== turn.rangeDigest
+    )
+      conflict();
+    signerFor(artifact);
+    segment = existing;
+  } else {
+    const bytes = Buffer.from(bytesBase64 ?? "", "base64");
+    const parsed = parseGrokBuildTurn(installation, bytes);
+    if (
+      !parsed ||
+      bytes.length !== to - from ||
+      parsed.digest !== turn.rangeDigest ||
+      grokBuildDigest(parsed.prompt) !== turn.promptDigest ||
+      (installation === "cli" &&
+        grokBuildDigest(parsed.answer) !== turn.answerDigest)
+    )
+      conflict();
+    await guard();
+    if (!artifact) {
+      const result =
+        await repo.ensureConversationSourceArtifactForCapturedSession(actor, {
+          session: {
+            externalSessionId,
+            sourceRuntime: source.sourceRuntime,
+            sourceKind: source.sourceKind,
+            sourceAdapterVersion: source.sourceAdapterVersion,
+            sourceFingerprint: fingerprint,
+            captureMethod: "api",
+            cwd: folder,
+            folderObservation,
+            repositoryIdentity,
+            idempotencyKey: externalSessionId,
+            sourceHash: fingerprint,
+            metadata: { sourceAdapterVersion: source.sourceAdapterVersion }
+          },
+          artifact: {
+            ...source,
+            ...registration(randomUUID()),
+            externalSessionId,
+            logicalSourceId: randomUUID(),
+            replicaRole: "origin_local",
+            sourceFingerprint: fingerprint,
+            journalStartOffset: from,
+            liveStartOffset: from,
+            journalStartLine: 0,
+            liveStartLine: 0,
+            currentSourceLength: to,
+            redactedSourceLabel: "transcript.jsonl"
+          }
+        });
+      artifact = result.artifact;
+    }
+    if (from > artifact.providerCursorOffset) {
+      const parent = artifact;
+      const signer = signerFor(parent);
+      const { digests } = await previous(parent);
+      await guard();
+      const closure =
+        parent.closureHash ??
+        (
+          await repo.finalizeConversationSourceArtifact(actor, {
+            artifactId: parent.id,
+            signedClosure: signStoredConversationSourceClosure({
+              source: parent,
+              contentDigests: digests,
+              closedAt: new Date().toISOString(),
+              sign: (data) => signer.sign(data)
+            })
+          })
+        ).artifact.closureHash ??
+        conflict();
+      // Offsets are absolute. Lines count retained records and one gap marker.
+      const line = parent.providerCursorLine + 1;
+      const prefixDigest = grokBuildDigest(
+        JSON.stringify([closure, from, turnId])
+      );
+      await guard();
+      artifact = (
+        await repo.createConversationSourceSuccessorGeneration(actor, {
+          ...registration(
+            conversationSourceRewriteGenerationId(
+              parent.sourceGenerationId,
+              prefixDigest
+            )
+          ),
+          parentArtifactId: parent.id,
+          expectedParentClosureHash: closure,
+          sourceRewrite: {
+            kind:
+              installation === "cli"
+                ? "grok_build_cli_capture_resume"
+                : "grok_build_desktop_capture_resume",
+            prefixDigest,
+            journalStartOffset: from,
+            liveStartOffset: from,
+            journalStartLine: line,
+            liveStartLine: line,
+            currentSourceLength: to
+          }
+        })
+      ).artifact;
+    }
+    if (artifact.providerCursorOffset !== from || artifact.closureHash)
+      conflict();
+    const signer = signerFor(artifact);
+    const [last] =
+      artifact.currentJournalSequence < 0
+        ? []
+        : await repo.listConversationSourceSegmentsByIndex(actor, {
+            artifactId: artifact.id,
+            afterSegmentIndex: artifact.currentJournalSequence - 1,
+            throughSegmentIndex: artifact.currentJournalSequence,
+            limit: 1
+          });
+    if (artifact.currentJournalSequence >= 0 && last?.sourceEndOffset !== from)
+      conflict();
+    const manifest: Manifest = {
+      protocol: "koed.conversation-source-replication/v1",
+      sourceComponentSchemaVersion: 1,
+      sourceComponentId: "main",
+      sourceComponentRole: "primary",
+      parentSourceComponentId: null,
+      contentFraming: "jsonl",
+      logicalSourceId: artifact.logicalSourceId,
+      sourceGenerationId: artifact.sourceGenerationId,
+      originKeyId: artifact.originKeyId,
+      segmentIndex: artifact.currentJournalSequence + 1,
+      startByteCursor: from,
+      endByteCursor: to,
+      startItemCursor: artifact.providerCursorLine,
+      endItemCursor: artifact.providerCursorLine + parsed.lines,
+      previousContentDigest: last?.contentDigest ?? null,
+      plaintextDigest: parsed.digest,
+      sourceFormat: source.artifactFormat,
+      adapterVersion: source.sourceAdapterVersion,
+      sourceCreatedAt: artifact.sourceCreatedAt,
+      priorGenerationClosure:
+        artifact.priorGenerationClosure as Manifest["priorGenerationClosure"]
+    };
+    const signature = signer.sign(
+      Buffer.from(canonicalizeConversationSourceReplicationManifest(manifest))
+    );
+    await guard();
+    const stored = storage.put({
+      artifactId: artifact.id,
+      plaintextDigest: parsed.digest,
+      bytes
+    });
+    segment = (
+      await repo.appendConversationSourceSegment(actor, {
+        ...stored,
+        artifactId: artifact.id,
+        expectedProviderOffset: from,
+        expectedProviderLine: manifest.startItemCursor,
+        sourceEndOffset: to,
+        sourceEndLine: manifest.endItemCursor,
+        plaintextDigest: parsed.digest,
+        plaintextSize: bytes.length,
+        storageProvider: storage.provider,
+        signedManifest: { ...manifest },
+        originSignature: signature,
+        manifestDigest:
+          calculateConversationSourceReplicationManifestDigest(manifest),
+        previousContentDigest: manifest.previousContentDigest,
+        contentDigest: calculateConversationSourceReplicationContentDigest({
+          manifest,
+          signature
+        }),
+        currentSourceLength: to,
+        sourceModifiedAt: observedAt
+      })
+    ).segment;
+  }
+  const cursorKey = {
+    artifactId: artifact.id,
+    consumerKind: "canonical_live" as const
+  };
+  const cursor = await repo.getConversationSourceConsumerCursor(
+    actor,
+    cursorKey
+  );
+  if (
+    cursor?.sourceOffset === to &&
+    cursor.lastVerifiedDigest === segment.plaintextDigest
+  )
+    return { status: "done" };
+  if ((cursor?.sourceOffset ?? artifact.liveStartOffset) !== from) conflict();
+  const verified = parseGrokBuildTurn(installation, segmentBytes(segment));
+  if (
+    !verified ||
+    verified.digest !== turn.rangeDigest ||
+    grokBuildDigest(verified.prompt) !== turn.promptDigest ||
+    (installation === "cli" &&
+      grokBuildDigest(verified.answer) !== turn.answerDigest)
+  )
+    conflict();
+  const items = grokBuildItems({
+    installation,
+    sessionId: artifact.sessionId,
+    externalSessionId,
+    turnId,
+    sourceFingerprint: fingerprint,
+    observedAt,
+    lineIndexOffset: segment.sourceStartLine,
+    turn: verified
+  });
+  await guard();
+  const persisted = await repo.createConversationItems(actor, { items });
+  await guard();
+  const projection = await repo.projectPendingConversationItems(actor, {
+    visibility: "personal",
+    workClass: "live_capture_projection",
+    conversationItemIds: persisted.map((row) => row.id),
+    limit: 2
+  });
+  if (projection.rawItemsWaitingForAgentSeal) conflict();
+  await context.capture.scheduleProjectedMemoryEventProcessing(
+    repo,
+    actor,
+    projection.memoryEventScopes
+  );
+  await guard();
+  await repo.advanceConversationSourceConsumerCursor(actor, {
+    ...cursorKey,
+    expectedSourceOffset: from,
+    sourceOffset: to,
+    sourceLine: segment.sourceEndLine,
+    segmentIndex: segment.segmentIndex,
+    lastVerifiedDigest: verified.digest,
+    parserState: { turnId }
+  });
+  return { status: "done" };
+}

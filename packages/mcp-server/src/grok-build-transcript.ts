@@ -200,6 +200,9 @@ export async function readGrokBuildTurn(
     answerDigest?: string;
     rangeDigest?: string;
     signedPrefix?: SignedPrefix;
+    // A successor can start after an excluded range. Verify the old
+    // generation only, without opening the gap for Capture.
+    previousGeneration?: SignedPrefix;
   }
 ) {
   const target = grokBuildTranscriptPath(source);
@@ -214,7 +217,8 @@ export async function readGrokBuildTurn(
     length > grokBuildTurnLimit ||
     (start &&
       start.fileId !== end.fileId &&
-      (source.installation !== "cli" || !expected.signedPrefix)) ||
+      (source.installation !== "cli" ||
+        (!expected.signedPrefix && !expected.previousGeneration))) ||
     (source.installation === "cli" && !expected.answerDigest)
   )
     return null;
@@ -243,6 +247,17 @@ export async function readGrokBuildTurn(
       !(await verifyPrefix(handle, expected.signedPrefix, from))
     )
       return null;
+    if (
+      expected.previousGeneration &&
+      (expected.previousGeneration.endOffset >= from ||
+        !Number.isSafeInteger(expected.previousGeneration.endOffset) ||
+        !(await verifyPrefix(
+          handle,
+          expected.previousGeneration,
+          expected.previousGeneration.endOffset
+        )))
+    )
+      return null;
     const bytes = Buffer.alloc(length);
     for (let offset = 0; offset < length;) {
       const { bytesRead } = await handle.read(
@@ -269,6 +284,7 @@ export async function readGrokBuildTurn(
       return null;
     return {
       ...turn,
+      bytes,
       source: grokBuildSourceAdapters[source.installation],
       startOffset: from,
       endOffset: end.offset

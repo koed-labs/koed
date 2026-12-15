@@ -1,0 +1,193 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi
+} from "vitest";
+import {
+  createDbPool,
+  createMemorySourceRepository,
+  runDbMigrations
+} from "@koed-labs/db";
+import { exportConversationSourceReplicationPublicKey } from "@koed-labs/shared";
+import { grokBuildDigest } from "@koed-labs/mcp-server/grok-build-journal";
+import {
+  exampleTurn,
+  deviceInstanceId,
+  first,
+  session,
+  folder,
+  prompt,
+  reply,
+  second
+} from "../../../../packages/mcp-server/tests/grok-build-fixtures.js";
+import { grokBuildExternalSessionId } from "../../../../packages/mcp-server/src/grok-build-events.js";
+import type { ApiRouteContext } from "../server/context.js";
+import { createFilesystemConversationSourceStorage } from "./conversation-source-storage.js";
+import { captureGrokBuildTurn } from "./grok-build-journal.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+describe.skipIf(!databaseUrl)("local Grok Build journal", () => {
+  const pool = createDbPool({ connectionString: databaseUrl });
+  beforeAll(() => runDbMigrations(pool), 60_000);
+  afterAll(() => pool.end());
+  it.each(["cli", "desktop"] as const)(
+    "recovers %s after append, skips a pause and starts a successor",
+    async (installation) => {
+      const koedHome = mkdtempSync(path.join(tmpdir(), "grok-journal-"));
+      onTestFinished(() => rmSync(koedHome, { force: true, recursive: true }));
+      const repo = createMemorySourceRepository(pool);
+      const user = await repo.createUser({
+        email: randomUUID() + "@example.test"
+      });
+      const actor = { userId: user.id };
+      const storage = createFilesystemConversationSourceStorage(koedHome);
+      const key = generateKeyPairSync("ed25519");
+      const deploymentId = randomUUID();
+      const source = {
+        installation,
+        sessionId: session,
+        profile: "/demo",
+        deviceInstanceId
+      };
+      const externalSessionId = grokBuildExternalSessionId(source);
+      const bytes = exampleTurn(installation === "desktop");
+      const now = Date.now();
+      let paused = false;
+      let revoked = false;
+      let offset = 0;
+      let turnId: string = first;
+      let original = true;
+      const policy = vi
+        .spyOn(repo, "getEffectiveCapturePolicy")
+        .mockImplementation(async () => ({
+          captureState: "enabled",
+          paused,
+          visibility: "personal",
+          captureNotBefore: null,
+          pauseUntil: null,
+          source: "default",
+          policy: null
+        }));
+      const context = {
+        config: { koedHome },
+        requireRepository: () => repo,
+        capture: { scheduleProjectedMemoryEventProcessing: vi.fn() }
+      } as unknown as ApiRouteContext;
+      const capture = (send: boolean) =>
+        captureGrokBuildTurn(
+          context,
+          storage,
+          ({ originKeyId }) => ({
+            keyId: originKeyId,
+            deviceInstanceId,
+            deploymentId,
+            publicKey: exportConversationSourceReplicationPublicKey(
+              key.publicKey
+            ),
+            sign: (data) =>
+              sign(null, data, key.privateKey).toString("base64url")
+          }),
+          actor.userId,
+          {
+            installation,
+            turnId,
+            bytesBase64: send ? bytes.toString("base64") : undefined
+          },
+          () =>
+            revoked
+              ? null
+              : {
+                  turn: {
+                    ...source,
+                    externalSessionId,
+                    revision: 1,
+                    ownerId: user.id,
+                    turnId,
+                    folder,
+                    kind: "request",
+                    requestedAt: now,
+                    completedAt: now + 1,
+                    start: offset ? { fileId: "1:2:3", offset } : null,
+                    end: { fileId: "1:2:3", offset: offset + bytes.length },
+                    promptDigest: grokBuildDigest(prompt),
+                    answerDigest: grokBuildDigest(reply),
+                    rangeDigest: original
+                      ? grokBuildDigest(bytes)
+                      : "a".repeat(64)
+                  },
+                  folderObservation: undefined,
+                  repositoryIdentity: undefined
+                }
+        );
+      expect(await capture(false)).toMatchObject({ status: "ready" });
+      original = false;
+      await expect(capture(true)).rejects.toMatchObject({ statusCode: 409 });
+      original = true;
+      const create = vi
+        .spyOn(repo, "createConversationItems")
+        .mockRejectedValueOnce(new Error("interrupted"));
+      await expect(capture(true)).rejects.toThrow("interrupted");
+      create.mockRestore();
+      expect(await capture(false)).toEqual({ status: "done" });
+      expect(await capture(true)).toEqual({ status: "done" });
+      offset = bytes.length;
+      turnId = second;
+      expect(await capture(false)).toMatchObject({
+        status: "ready",
+        prefix: {
+          startOffset: 0,
+          endOffset: offset,
+          digest: grokBuildDigest(bytes)
+        }
+      });
+      expect(await capture(true)).toMatchObject({ status: "done" });
+      offset += bytes.length;
+      paused = true;
+      turnId = randomUUID();
+      expect(await capture(true)).toEqual({ status: "excluded" });
+      paused = false;
+      revoked = true;
+      await expect(capture(true)).rejects.toMatchObject({ statusCode: 409 });
+      revoked = false;
+      offset += bytes.length;
+      turnId = randomUUID();
+      expect(await capture(true)).toMatchObject({ status: "done" });
+      const artifacts = await pool.query(
+        "select id,session_id,journal_start_offset,provider_cursor_offset from conversation_source_artifacts where owner_user_id=$1 order by journal_start_offset",
+        [user.id]
+      );
+      expect(
+        artifacts.rows.map((row) => [
+          Number(row.journal_start_offset),
+          Number(row.provider_cursor_offset)
+        ])
+      ).toEqual([
+        [0, 2 * bytes.length],
+        [3 * bytes.length, 4 * bytes.length]
+      ]);
+      const events = await repo.listLcmGraphEvents(actor, {
+        sessionId: artifacts.rows[0].session_id,
+        threadId: externalSessionId,
+        includeContent: true
+      });
+      expect(events).toHaveLength(6);
+      expect(policy).toHaveBeenCalledWith(
+        actor,
+        expect.objectContaining({
+          projectId: folder,
+          sessionId: artifacts.rows[0].session_id,
+          includeCaptureBoundary: true
+        })
+      );
+    },
+    30000
+  );
+});

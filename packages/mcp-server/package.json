@@ -17,6 +17,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./grok-build-journal": {
+      "types": "./dist/grok-build-journal.d.ts",
+      "import": "./dist/grok-build-journal.js"
+    },
     "./codex-transcript-parser": {
       "types": "./dist/codex-transcript-parser.d.ts",
       "import": "./dist/codex-transcript-parser.js"
