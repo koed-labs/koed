@@ -31279,83 +31279,6 @@ describeDb("memory repository visibility", () => {
     }
   );
 
-  it("isolates a failed historical message without duplicating the successful evidence", async () => {
-    const user = await repo.createUser({
-      email: `batch-${randomUUID()}@example.com`
-    });
-    const actor = { userId: user.id };
-    const session = await repo.createCapturedSession(actor, {
-      externalSessionId: randomUUID(),
-      sourceRuntime: "codex",
-      idempotencyKey: randomUUID()
-    });
-    await repo.createConversationItems(actor, {
-      items: ["accepted", "rejected"].map((text, index) => ({
-        sessionId: session.id,
-        sourceKind: "codex",
-        sourceAdapterVersion: "codex-app-server-v1",
-        sourceTransport: "app_server",
-        externalTurnId: `turn-${index}`,
-        sourceRecordType: "app_server_notification",
-        sourceEventType: "item/completed",
-        sourceSequence: index,
-        rawJson: {
-          method: "item/completed",
-          params: { item: { type: "userMessage", text } }
-        },
-        rawText: text,
-        sourceHash: randomUUID(),
-        idempotencyKey: randomUUID(),
-        metadata: { transcriptType: "user_message" }
-      }))
-    });
-    await pool.query(
-      "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
-      [session.id]
-    );
-    const cleanup = await installRejectingTrigger({
-      table: "messages",
-      operation: "insert",
-      predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
-    });
-    try {
-      const result = await repo.projectPendingConversationItems(actor, {
-        workClass: "historical_import_backfill"
-      });
-      expect(result.rawItemsProjected).toBe(1);
-      expect(result.memoryEventIds).toHaveLength(1);
-      expect(
-        (
-          await pool.query(
-            "select projection_status from conversation_items where session_id = $1 order by source_sequence",
-            [session.id]
-          )
-        ).rows
-      ).toEqual([
-        { projection_status: "projected" },
-        { projection_status: "error" }
-      ]);
-      expect(
-        (
-          await pool.query(
-            "select content from messages where session_id = $1",
-            [session.id]
-          )
-        ).rows
-      ).toEqual([{ content: "accepted" }]);
-      expect(
-        (
-          await pool.query(
-            "select id from memory_events where session_id = $1",
-            [session.id]
-          )
-        ).rows
-      ).toEqual([{ id: result.memoryEventIds[0] }]);
-    } finally {
-      await cleanup();
-    }
-  });
-
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`
@@ -32220,6 +32143,83 @@ describeDb("memory repository visibility", () => {
     await expect(
       repo.listPendingConversationProjectionProcessing(10)
     ).resolves.toEqual([]);
+  });
+
+  it("isolates a failed historical message without duplicating the successful evidence", async () => {
+    const user = await repo.createUser({
+      email: `batch-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
+    });
+    await repo.createConversationItems(actor, {
+      items: ["accepted", "rejected"].map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    await pool.query(
+      "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
+      [session.id]
+    );
+    const cleanup = await installRejectingTrigger({
+      table: "messages",
+      operation: "insert",
+      predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+    });
+    try {
+      const result = await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(1);
+      expect(result.memoryEventIds).toHaveLength(1);
+      expect(
+        (
+          await pool.query(
+            "select projection_status from conversation_items where session_id = $1 order by source_sequence",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "error" }
+      ]);
+      expect(
+        (
+          await pool.query(
+            "select content from messages where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ content: "accepted" }]);
+      expect(
+        (
+          await pool.query(
+            "select id from memory_events where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ id: result.memoryEventIds[0] }]);
+    } finally {
+      await cleanup();
+    }
   });
 
   it("serializes historical Projection batches with a database lease", async () => {

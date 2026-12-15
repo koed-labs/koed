@@ -4672,41 +4672,39 @@ const buildMemorySourceRepository = (
           `,
           [actor.userId]
         );
-      }
-      if (
-        !historicalBatch &&
-        !conversationItemIds &&
-        workClass === "historical_import_backfill"
-      ) {
-        const client = await pool.connect();
-        let discard = false;
-        try {
-          await client.query("begin");
-          const repository = buildMemorySourceRepository(
-            createSavepointPool(client, "historical_projection"),
-            options,
-            { deadlineAt }
-          );
-          const projected = await repository.projectPendingConversationItems(
-            actor,
-            input
-          );
-          const committed = await client.query("commit");
-          if (committed.command !== "COMMIT") {
-            throw new Error("Historical Projection transaction did not commit");
-          }
-          return projected;
-        } catch (error) {
+        if (workClass === "historical_import_backfill") {
+          const client = await pool.connect();
+          let discard = false;
           try {
-            await client.query("rollback");
-          } catch (rollbackError) {
-            discard = true;
-            throw rollbackError;
+            await client.query("begin");
+            const repository = buildMemorySourceRepository(
+              createSavepointPool(client, "historical_projection"),
+              options,
+              { deadlineAt }
+            );
+            const projected = await repository.projectPendingConversationItems(
+              actor,
+              input
+            );
+            const committed = await client.query("commit");
+            if (committed.command !== "COMMIT") {
+              throw new Error(
+                "Historical Projection transaction did not commit"
+              );
+            }
+            return projected;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch (rollbackError) {
+              discard = true;
+              throw rollbackError;
+            }
+            // Reselect after rollback; the ordinary path isolates individual errors.
+            if (!(error instanceof RetryProjectionItems)) throw error;
+          } finally {
+            client.release(discard);
           }
-          // Reselect after rollback; the ordinary path isolates individual errors.
-          if (!(error instanceof RetryProjectionItems)) throw error;
-        } finally {
-          client.release(discard);
         }
       }
       const rows = await pool.query<
