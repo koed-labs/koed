@@ -36767,7 +36767,13 @@ describeDb("memory repository visibility", () => {
     ).rejects.toThrow("Memory node not found or not visible");
   });
 
-  it("leases Curated Memory review once and commits only the reviewed Codex source revision", async () => {
+  it("leases Curated Memory review once and commits only the reviewed Codex source revision", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const owner = await repo.createUser({
       email: `curated-review-lease-${randomUUID()}@example.com`
     });
