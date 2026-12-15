@@ -49,6 +49,12 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
+In a source build with `KOED_GROK_PREVIEW=1`, select
+[Grok Build · Preview](grok-build-integration.md) to manage each installation.
+The same dialog opens from Home and the AI Client step in onboarding.
+Choose an existing AI Client for your Memory Model. The preview grants
+no permission for Historical Import.
+
 Select an AI Client square on Home to open **Settings → AI models** with
 that client’s row focused. A row shows **Connected** when its Capture and MCP
 setup is intact. Memory Model limitations are noted separately. For example,

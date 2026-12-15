@@ -136,6 +136,8 @@ You can also connect a client from the command line:
 | Pi                                | `0.84.2`                    | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                                                 |
 | Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
 
+Contributors can test the [Grok Build developer preview](docs/grok-build-integration.md) in a separate macOS account. Signed-in Recall still needs testing.
+
 > [!IMPORTANT]
 > Each client works independently. If one client fails, the others continue to
 > work. Koed never uses one client in place of another. To choose the model for

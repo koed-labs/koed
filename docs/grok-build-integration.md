@@ -1,0 +1,144 @@
+# Test the Grok Build developer preview
+
+Grok Build still needs a signed-in Recall test on both installations.
+Keep it off the supported AI Client list until each installation returns
+a citation from the correct Project. Use the [AI Client guide](adding-an-ai-client.md)
+for the full test plan.
+
+Use a separate macOS account with disposable Folders. Grok Build Desktop
+and Cursor share `~/.cursor`. A User registration can affect both applications.
+Do not run Cursor in the test account. Koed cannot identify the application
+from that path alone.
+
+## What the preview does
+
+Capture saves eligible turns as Personal Memory. A turn includes a request
+and its final response. The Capture Hook signals the Transcript Watcher.
+The watcher reads only the range for that turn. Koed skips incomplete turns
+and requests with more than one Folder.
+
+Recall retrieves evidence from Memory. The MCP Server gives Grok Build
+access to `memory_answer` for the Personal Projects of the calling Conversation.
+Koed also provides tools to collect or cancel a pending answer.
+[Call binding](personal-project-recall.md#grok-build-binding-experiment)
+ties each request to the correct Conversation.
+
+Each installation needs separate permission. Koed keeps the CLI and Desktop
+sources distinct in Projects and Conversation timelines.
+
+| Installation | Files that Koed updates                                   | Transcript directory              |
+| ------------ | --------------------------------------------------------- | --------------------------------- |
+| Unified CLI  | `$GROK_HOME/config.toml` and `$GROK_HOME/hooks/koed.json` | `$GROK_HOME/agent-host/projects/` |
+| Desktop      | `~/.cursor/mcp.json` and `~/.cursor/hooks.json`           | `~/.cursor/projects/`             |
+
+The CLI uses `~/.grok` by default. For a custom profile, set `GROK_HOME`
+to the same absolute directory for Koed and Grok Build.
+
+Keep your existing Memory Model. Grok Build runs its own Conversations.
+This preview offers no Managed Conversations, remote Capture, Team source
+access or Personal Device Sync for these sources. Historical Import stays
+off because older records lack reliable evidence of the original client
+or the Folder at the time of the request.
+
+## Set up the test account
+
+1. On Apple silicon, install Grok Build CLI or Grok Build Desktop.
+2. Open each installation that you want to test.
+3. Sign in to Grok Build.
+4. In the test account, follow the [source Quickstart](../README.md#quickstart).
+5. Select an existing Memory Model in Koed.
+6. From the repository root, start Koed Desktop with the preview flag.
+
+```sh
+export KOED_GROK_PREVIEW=1
+pnpm desktop:start
+```
+
+In the source build, open Grok Build · Preview from Settings → AI models.
+Choose Connect for one installation. Review the permission request.
+Repeat for the other installation if you want to test both.
+The packaged app does not offer this preview.
+
+For the same operations from a terminal, use the same test account and
+`KOED_HOME`. The following command grants both permissions. For one
+installation, omit the other flag.
+
+```sh
+export KOED_GROK_PREVIEW=1
+pnpm koed setup grok-build --cli --desktop --json
+pnpm koed check grok-build --json
+```
+
+Restart each selected installation. Review the Koed MCP Server and hook
+permissions in Grok Build. Leave native approval prompts on.
+
+The report lists each installation separately. `installed` means that Koed
+found the application and profile. `connected` means that Koed recorded consent.
+`configured` means that the Koed entries match. Koed also inspects the effective
+CLI registration. Only a real request can demonstrate that Desktop permits the call.
+
+## Test Capture and Recall
+
+Prepare two unrelated Projects with one Folder each. Use distinct Git
+repositories with no shared remote. Keep both Projects free of other
+Conversations. Repeat these steps for each installation with new test facts.
+
+1. In Project A, tell Grok Build that the release code is ORCHID_42.
+2. In Project B, tell Grok Build that the release code is LILAC_21.
+3. Wait for each Conversation to appear once in its Project in Koed.
+4. Restart Koed.
+5. In a new Conversation in A, ask Grok Build to use the prompt below.
+6. If Grok Build asks for tool access, review the tool and its arguments.
+7. Make sure that the citation opens the first Conversation in A.
+8. Repeat the question in B.
+9. Make sure that the answer cites only B.
+10. Repeat with the other installation as the caller.
+
+> Use Koed memory_answer with search_domain=project and
+> response_detail=with_citations. What release code did we choose?
+> Cite the original Conversation.
+
+If the call returns a pending task, collect the result with
+`memory_answer_result` and the original `task_id`. If Grok Build reports a
+usage limit, record the last completed step. Resume after the limit resets.
+
+Run the [remaining native tests](adding-an-ai-client.md#test-the-installed-client)
+for Capture Pause, denied Folders and Disconnect. Also try a rejected tool
+call and two simultaneous Conversations in the same Folder. The rejected
+call must return no Memory. Each accepted call must cite its own sources.
+
+## Repair and Disconnect
+
+If a hook disappears, select Repair for that installation. If another
+entry uses the name `koed`, inspect the conflicting entry before you retry.
+Koed leaves conflicting entries in place. Repair cannot grant access
+to another installation.
+
+```sh
+pnpm koed repair grok-build --cli --json
+pnpm koed remove grok-build --cli --json
+pnpm koed remove grok-build --desktop --json
+```
+
+Disconnect revokes access before Koed removes matching entries. If removal
+fails, inspect the reported installation for remaining entries. Restart
+Grok Build after removal. Make sure that a new turn creates no Memory.
+Another authorized client can still recall earlier Memory.
+
+Remove each connection before you turn off the preview. Removing
+`KOED_GROK_PREVIEW` hides the controls but leaves existing grants in place.
+
+## Evidence and open tests
+
+The native tests used macOS 26.6.2 on Apple silicon. The versions below
+identify the installations we tested. We do not know the minimum versions.
+
+| Test                                                                                 | Result                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unified CLI 2.0.21                                                                   | The signed-in CLI sent both facts through the built hook to a disposable Koed database. A usage or rate limit interrupted Recall. The test used a local runtime fixture.                                 |
+| Desktop 3.34.23                                                                      | User and Project registrations reached a local test tool. The signed-in test with Koed storage and citations remains open.                                                                               |
+| [Offline Project Recall](adding-an-ai-client.md#run-the-offline-project-recall-test) | Both sources passed with synthetic events, test embeddings and test answers. The tests compare Memory Event IDs and reject reused calls. Each installation can recall the other source after Disconnect. |
+
+See [native events](raw-ingestion-projection.md#grok-build-observations)
+and [the Capture sequence](service-sequence-overview.md#experimental-grok-build-capture)
+for the evidence that Koed requires before it saves a turn.

@@ -169,10 +169,10 @@ In a disposable profile, `grok mcp add` removed a comment from the TOML file.
 The registration code prepares a separate block for Koed. Removal requires
 an exact match. Desktop uses the User's `.cursor/hooks.json` and
 `.cursor/mcp.json`. The [internal setup operation](../packages/koed-server/src/grok-build-integration.ts)
-checks all selected files before writing any of them. It verifies the
-effective registrations before granting access. If verification fails, it
+checks all selected files before writing any of them. It inspects the effective CLI registration and the Desktop files.
+Grok Build Desktop can still require approval. If verification fails, it
 restores files that still match its edits and leaves concurrent edits alone.
-This operation has no public CLI or Desktop entry point.
+The [developer preview](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
 
 The [connection record](../packages/shared/src/ai-client-connections.ts)
 stores separate CLI and Desktop grants under `grok-build`. Koed saves only its
