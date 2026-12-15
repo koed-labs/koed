@@ -115,6 +115,34 @@ lower-level MCP or patch lifecycle telemetry, are eligible for semantic policy.
 Turn creation and Projection resolve the recorded AI Client through the same
 mapping. App and CLI records keep their distinct Antigravity source runtimes.
 
+## Grok Build observations
+
+These are native tests on Apple silicon with macOS 26.6.2. They used a local
+test tool and disposable Folders. They do not establish Koed support.
+
+| Observation                    | Unified CLI 2.0.21                                         | Desktop 3.34.23                                                                              |
+| ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Registration tested            | User hooks and MCP in an isolated `GROK_HOME`              | Project hooks and MCP in `.cursor`                                                           |
+| Transcript root                | `$GROK_HOME/agent-host/projects`                           | `~/.cursor/projects`                                                                         |
+| Request                        | `UserPromptSubmit` with `sessionId` and `promptId`         | `beforeSubmitPrompt` with `conversation_id` and `generation_id`                              |
+| Completed turn                 | Matching `Stop` with `reason=end_turn`. Ignore `shutdown`. | Matching `stop` with `status=completed` and a successful `turn_ended` record                 |
+| Two servers with the same tool | `PreToolUse` qualified the tool with the server name.      | Only `beforeMCPExecution` named the server. The earlier `preToolUse` could change arguments. |
+
+The first request can lack a transcript path. On resume the request pointed
+to the previous end of the file. A later completion cannot authorize an
+unobserved range. Desktop shares its storage with Cursor. The pathname alone
+cannot establish who wrote older records or which Folder they belong to.
+
+In two concurrent Desktop Conversations, both hooks shared a tool call ID.
+The MCP progress token differed from that ID and repeated across servers.
+Desktop ignored an argument change from `beforeMCPExecution`. Never put a
+Conversation ID in a call based only on a tool name. A skipped call still
+reached the execution hook, so that hook alone cannot prove approval.
+
+The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
+include hypothetical failures for rejection tests. They contain no account
+data or copied transcripts.
+
 ## Pi Session Adapter
 
 Pi persistent sessions use `sourceKind=pi`, `sourceRuntime=pi`,
