@@ -128,6 +128,11 @@ test tool and disposable Folders. They do not establish Koed support.
 | Completed turn                 | Matching `Stop` with `reason=end_turn`. Ignore `shutdown`. | Matching `stop` with `status=completed` and a successful `turn_ended` record                 |
 | Two servers with the same tool | `PreToolUse` qualified the tool with the server name.      | Only `beforeMCPExecution` named the server. The earlier `preToolUse` could change arguments. |
 
+With default compatibility settings the CLI also ran the User's Claude
+hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
+Claude and Codex paths before it records a Folder, signals a watcher or
+changes a Recall request. Leave the User's Claude configuration in place.
+
 The first request can lack a transcript path. On resume the request pointed
 to the previous end of the file. A later completion cannot authorize an
 unobserved range. Desktop shares its storage with Cursor. The pathname alone

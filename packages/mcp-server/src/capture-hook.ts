@@ -38,16 +38,33 @@ export interface CaptureHookMetadata {
   toolInput?: Record<string, unknown>;
 }
 
-const readRoutingMetadata = async (): Promise<CaptureHookMetadata> => {
+export const readRoutingMetadata = async (
+  input: AsyncIterable<Uint8Array> = process.stdin
+): Promise<CaptureHookMetadata | null> => {
   let encoded = "";
-  for await (const chunk of process.stdin) {
+  for await (const chunk of input) {
     if (encoded.length <= 16 * 1024 * 1024) {
-      encoded += Buffer.from(chunk as Uint8Array).toString("utf8");
+      encoded += Buffer.from(chunk).toString("utf8");
     }
   }
   if (encoded.length > 16 * 1024 * 1024) return {};
   try {
     const payload = JSON.parse(encoded) as Record<string, unknown>;
+    // Grok can run the User's Claude hooks too. Its CLI supplies both
+    // spellings even on the first request, before a transcript exists.
+    // Ignore inherited invocations before pinning a Folder or waking a watcher.
+    if (
+      (typeof payload.sessionId === "string" &&
+        typeof payload.hookEventName === "string" &&
+        "workspaceRoot" in payload) ||
+      (typeof payload.cursor_version === "string" &&
+        Array.isArray(payload.workspace_roots)) ||
+      (typeof payload.transcript_path === "string" &&
+        /\/agent-transcripts\/[^/]+\/[^/]+\.jsonl$/.test(
+          payload.transcript_path
+        ))
+    )
+      return null;
     return {
       ...(typeof payload.source === "string"
         ? { sessionStartSource: payload.source }
@@ -284,6 +301,10 @@ const main = async (): Promise<void> => {
     return;
   }
   const metadata = await readRoutingMetadata();
+  if (metadata === null) {
+    process.stdout.write("{}\n");
+    return;
+  }
   if (metadata.hookEventName === "PreToolUse") {
     const toolFlag = args.indexOf("--memory-tool");
     const sourceFlag = args.indexOf("--source");

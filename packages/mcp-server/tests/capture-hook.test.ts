@@ -1,10 +1,13 @@
 import fs from "node:fs";
+import { Readable } from "node:stream";
+import { cliEvents, desktopEvents } from "./grok-build-fixtures.js";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   captureHookEnvironment,
+  readRoutingMetadata,
   recallHookOutput,
   signalCaptureHook
 } from "../src/capture-hook.js";
@@ -316,6 +319,52 @@ describe("Codex Capture Hook signal", () => {
     expect(signal).toMatchObject({
       hookEventName: "PostToolUse",
       turnBoundary: true
+    });
+  });
+});
+
+describe("inherited Claude hooks", () => {
+  const cli = cliEvents("/projects");
+  const desktop = desktopEvents("/projects");
+  const read = (payload: unknown) =>
+    readRoutingMetadata(Readable.from([Buffer.from(JSON.stringify(payload))]));
+  it("ignores Grok requests before a transcript exists and on completion", async () => {
+    for (const event of [
+      cli.request,
+      cli.complete,
+      cli.tool("koed"),
+      cli.shutdown,
+      desktop.request,
+      desktop.complete,
+      desktop.tool
+    ]) {
+      expect(await read(event)).toBeNull();
+    }
+  });
+  it("ignores a compatibility event that retained only the transcript path", async () => {
+    expect(
+      await read({
+        hook_event_name: "Stop",
+        session_id: cli.complete.session_id,
+        transcript_path: cli.complete.transcript_path,
+        cwd: cli.complete.cwd
+      })
+    ).toBeNull();
+  });
+  it("keeps the native Claude routing fields", async () => {
+    const path = "/home/demo/.claude/projects/work/abc.jsonl";
+    expect(
+      await read({
+        hook_event_name: "Stop",
+        session_id: "abc",
+        transcript_path: path,
+        cwd: "/work"
+      })
+    ).toEqual({
+      hookEventName: "Stop",
+      sourceSessionId: "abc",
+      transcriptPath: path,
+      cwd: "/work"
     });
   });
 });

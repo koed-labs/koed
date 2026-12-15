@@ -62,6 +62,7 @@ export function cliEvents(root: string, resumed = false) {
       ...base,
       ...(resumed ? file : {}),
       hook_event_name: "UserPromptSubmit",
+      hookEventName: "user_prompt_submit",
       promptId,
       prompt
     },
@@ -69,6 +70,7 @@ export function cliEvents(root: string, resumed = false) {
       ...base,
       ...file,
       hook_event_name: "PreToolUse",
+      hookEventName: "pre_tool_use",
       tool_name: server + "__test_fact",
       toolInput: { tool_name: server + "__test_fact", tool_input: {} }
     }),
