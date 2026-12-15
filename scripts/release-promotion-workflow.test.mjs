@@ -262,13 +262,18 @@ test("targeted asset retries regenerate a reviewed identity for the current atte
 });
 
 test("asset jobs only run for absent releases or resumable drafts", () => {
-  assert.match(
-    release,
-    /echo "draft=\$\(jq -r '\.draft' <<< "\$\{release\}"\)" >> "\$\{GITHUB_OUTPUT\}"/
+  const steps = parse(release).jobs.release.steps;
+  const lookup = steps.find((step) => step.id === "release");
+  assert.match(lookup.run, /\| node scripts\/release-push\.mjs lookup\s*$/);
+  assert.equal(lookup.env.PREVIOUS, "${{ steps.product.outputs.previous }}");
+  assert.equal(lookup.env.VERSION, "${{ steps.product.outputs.version }}");
+  assert.equal(
+    lookup.env.SUPERSEDE_SHA,
+    "${{ vars.KOED_SUPERSEDE_PREVIOUS_RELEASE_SHA }}"
   );
-  assert.match(
-    release,
-    /id: release_assets\n\s+if: steps\.changesets\.outputs\.hasChangesets == 'false' && \(steps\.release\.outputs\.exists == 'false' \|\| steps\.release\.outputs\.draft == 'true'\)/
+  assert.equal(
+    steps.find((step) => step.id === "release_assets").if,
+    "steps.release.outputs.exists == 'false' || steps.release.outputs.draft == 'true'"
   );
 });
 
