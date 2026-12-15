@@ -1,0 +1,318 @@
+# Adding an AI Client
+
+An AI Client is an external tool that runs Conversations.
+A Conversation is one thread in that tool.
+A turn starts with a request and ends with the response.
+The client controls the Conversation. [ADR 0065](adr/0065-capture-and-recall-without-managed-conversation-execution.md)
+explains why Koed leaves that work to the client.
+
+Start with one turn. Capture saves eligible activity as Personal Memory.
+Recall retrieves evidence from Memory. A Project groups related Conversations.
+Your first test is to capture a fact and recall it from the correct Project.
+
+A [Supported AI Client Integration](../CONTEXT.md) needs all three features.
+
+- The Transcript Watcher reads complete records from the client transcript.
+- The Supported Capture Hook signals changes and supplies evidence that a turn ended.
+- The AI Client calls Koed memory tools for Recall.
+
+The MCP Server provides access to Koed tools. An MCP connection alone covers
+only Recall. The examples below link to the current code for each step.
+
+## 1. Find out what the client supports
+
+Use a separate test profile with made-up Conversations. Keep temporary files
+under `scratch/`. Never commit real transcripts, credentials or private
+configuration. These files can expose personal data.
+
+A Folder identifies the directory where a Conversation ran. A Git Anchor
+identifies the repository across copies. For each installation, record the
+client version, operating system and profile type in the issue or pull request.
+
+| Question                                | What to record                                                                                                                             |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| How does Koed find the client?          | Identify the executable, version and active profile. Describe who owns the configuration files and when the client reads changes.          |
+| Which Conversation produced the record? | Trace the same Conversation ID through the hook, transcript and Recall request. Test two simultaneous Conversations in one Folder.         |
+| Which records can Koed read?            | Locate the authoritative transcript. Describe how the client appends, rewrites, splits or replaces records across restarts.                |
+| How does Koed know a turn ended?        | Match the request and its Folders to the final records. Compare the event order for normal replies, tool calls, interruptions and retries. |
+| Where did the Conversation run?         | Record the original Folder and Git Anchor evidence. Test no Folder, multiple Folders and Folder changes during a turn.                     |
+| How does the client request Recall?     | Describe how the client registers tools, requests approval, identifies each caller, returns results and cancels requests.                  |
+
+Separate what you observed from what the client documentation promises.
+Include the steps to repeat each test. List any questions that remain open.
+
+File growth alone cannot prove that a turn ended. Compare the
+[Pi transcript reader](raw-ingestion-projection.md#pi-session-adapter) with
+[Antigravity CLI](raw-ingestion-projection.md#antigravity-cli-source-contract).
+If a required feature or record range remains uncertain, document the gap before you claim support.
+
+For each optional feature in section 6, record whether the integration supports it.
+For each decision, describe how to test the expected behavior.
+
+## 2. Identify the source and store its records
+
+A connection records which client the User allows Koed to read. One
+connection can cover several sources. For example, Antigravity shares one
+Desktop connection across its command-line interface (CLI) and App.
+
+| Installation    | Source type (`sourceKind`) | Client that produced the records (`sourceRuntime`) |
+| --------------- | -------------------------- | -------------------------------------------------- |
+| Antigravity CLI | `antigravity`              | `antigravity-cli`                                  |
+| Antigravity App | `antigravity-app`          | `antigravity-app`                                  |
+
+An adapter reads a specific client format. The journal stores signed source
+records. Projection turns eligible records into Memory Events. Each Memory
+Event represents one item from a Conversation.
+
+1. Add the connection to [ai-client-connections.ts](../packages/shared/src/ai-client-connections.ts).
+2. Define the source type, runtime, file format, format version and adapter version in the [source adapters](../packages/shared/src/ai-client-source-adapters.ts).
+3. Preserve the original User, device, profile and Conversation ID.
+4. Test two independent sources that use the same Conversation ID. Koed must keep them separate.
+5. Trace one record through [API validation](../apps/api/src/memory/conversation-source-journal-schemas.ts), [journal storage](../packages/db/src/conversation-source-journal-repository.ts) and [Projection](../apps/worker/src/raw-projection-service.ts).
+6. Look for client lists and default cases that assign unknown records to an existing client.
+
+For example, run `git grep -n 'antigravity' -- packages apps` from the
+repository root to find where Koed handles Antigravity.
+
+Embeddings are vectors that Koed uses for search. LCM organizes Memory into
+summaries. For each record type, decide what Koed stores, displays, converts
+to Memory Events, embeds and summarizes. Make sure that hidden reasoning,
+Approval Activity, system instructions and unknown records stay out of Memory.
+
+A migration changes the database structure or data. The [Antigravity migration](../packages/db/drizzle/0005_antigravity_capture.sql)
+shows the separate rules for Projection and display. If the database structure
+changes, update [schema.ts](../packages/db/src/schema.ts). Add a migration with
+a matching journal entry and snapshot. Keep existing migrations on the target branch intact.
+
+## 3. Connect and disconnect the client
+
+Use the same [CLI operations](../packages/koed-server/src/cli-integration-operations.ts)
+and [permission functions](../packages/koed-server/src/ai-client-authorization.ts)
+for Desktop and the CLI. The [Antigravity integration](../packages/koed-server/src/antigravity-integration.ts)
+shows how Koed handles configuration conflicts. `KOED_HOME` identifies the
+directory for the active Koed installation.
+
+Live Capture reads new activity. Historical Import reads earlier Conversations.
+The User can stop Historical Import and keep live Capture on.
+
+| Operation  | Expected behavior                                                                                                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Detect     | Koed reports the installation, version, active profile and configuration status. It reads no transcripts before the User connects.                                                        |
+| Connect    | Before the User agrees, Koed explains which new and earlier Conversations it will read. Setup preserves custom entries and client approvals.                                              |
+| Repair     | Koed identifies the owner of each entry. Before the User agrees, Koed explains which entries it will replace. If a custom entry conflicts, Koed preserves the connection and permissions. |
+| Disconnect | Koed stops live Capture and Historical Import. The User keeps existing Memory. Disconnect stays available if a hook fails.                                                                |
+
+1. Before you edit any file, inspect all affected files for conflicts.
+2. Install the Koed entries.
+3. Make sure that the entries point to the active `KOED_HOME`.
+4. If setup fails, undo only your edits. Preserve changes that other processes made.
+5. Use `connectAiClientAfterSetup` to grant access only after setup succeeds. If the User disconnects during setup, the client must stay disconnected.
+6. On Disconnect, call `disconnectAiClientThenRemove`. This function revokes access before it removes entries that Koed owns.
+7. If revocation fails, tell the User that Koed can still read Conversations.
+
+Pass [server status](../packages/koed-server/src/status.ts) through the
+[Desktop protocol](../apps/desktop/src/ipc/local-ai-client-protocol.ts).
+Use the [shared connection status](../apps/desktop/src/renderer/v1/client-health.ts)
+for [Home](../apps/desktop/src/renderer/v1/home/Home.tsx) and
+[Settings](../apps/desktop/src/renderer/v1/settings-ai.tsx).
+Compare [onboarding](../apps/desktop/src/renderer/v1/onboarding/ClientSetup.tsx)
+and both screens with the JSON results from `setup`, `check`, `repair` and `remove`.
+
+If one connection covers two installations, test both installation orders.
+Install the second client while Koed runs. Then test removal of either installation.
+
+## 4. Capture one turn
+
+The Local AI Runtime runs background tasks for one `KOED_HOME`.
+MCP connections share that runtime. Connect the
+[TypeScript Capture Hook](../packages/mcp-server/src/capture-hook.ts) to the client.
+Register the watcher in the [Local AI Runtime](../packages/mcp-server/src/local-runtime-server.ts).
+
+### Match the signal to the transcript
+
+The consent revision tracks changes in permission.
+Limit the signal to the source, applicable Folders, consent revision and
+evidence that the turn ended. Never include transcript text in a signal.
+
+If the watcher misses a signal, use evidence that survives a restart.
+A later signal cannot authorize an earlier turn without that evidence.
+See how the Antigravity [signal handler](../packages/mcp-server/src/antigravity-capture-signals.ts)
+and [watcher](../packages/mcp-server/src/antigravity-transcript-watcher.ts) work together.
+
+### Decide which records Koed can save
+
+The Capture Policy determines which activity Koed can save.
+A Capture Pause temporarily blocks automatic Capture. A client that reports
+no Folders gives different evidence from a client that omits Folder information.
+
+1. Locate the transcript by its Conversation ID in the expected profile directory.
+2. Reject paths outside that directory, replaced files and conflicting evidence.
+3. Read complete records in their original order, in batches of limited size.
+4. Before each write, make sure that the connection still permits Capture.
+5. Before each write, apply the Capture Policy and any Capture Pause to the Conversation and every applicable Folder.
+
+### Save the records
+
+The live cursor marks the last position Koed processed successfully.
+A journal generation groups signed records from one continuous range.
+See the [Antigravity implementation](../packages/mcp-server/src/antigravity-transcript-capture.ts)
+for an example.
+
+1. Start live Capture at the first position that the User permits.
+2. Send eligible records through the existing journal, raw ingestion and Projection steps.
+3. After all steps succeed, advance the live cursor.
+4. If Koed retries the same records, make sure that each Memory Event appears only once.
+5. If Koed skips excluded records, start a new journal generation after the gap.
+6. Keep the same Conversation and all previously signed bytes.
+7. When Capture resumes, leave the records from the pause out of Memory.
+
+Compare the timeline, text and source with the original Conversation.
+Make sure that Koed preserves the original Folder and Git Anchor.
+The current checkout alone cannot prove the original location.
+Follow the [Git Anchor rules](adr/0070-inferred-git-anchors-for-unresolved-history.md).
+
+## 5. Test Recall from the correct Conversation
+
+A Captured Session records a Conversation in Koed.
+Expose `memory_answer` through the existing MCP Server or a client tool adapter.
+Keep diagnostic tools hidden.
+
+Identify each caller by the client runtime and its Conversation ID.
+A trusted Captured Session ID also works. Neither the MCP connection ID
+nor the working directory identifies the Conversation.
+
+A blocking call waits for the answer. A non-blocking call returns a task ID.
+Use the [Personal Project resolver](personal-project-recall.md) for both.
+It finds the Projects that contain the current Conversation.
+Test missing IDs, conflicting IDs and IDs from another User.
+If Koed cannot identify the Project, never expand the search to all Memory.
+
+If the client requests Recall during its first turn, see
+[local-recall-client.ts](../packages/mcp-server/src/local-recall-client.ts).
+Koed can register the Conversation before it saves any messages.
+If Koed cannot establish the identity, return the applicable error or pending status.
+
+The Memory Model produces answers from evidence. Use an existing Memory Model
+to test [non-blocking Recall](async-memory-answer.md) through the new client.
+
+1. Call `memory_answer` with `delivery_mode=non_blocking`.
+2. Save the `task_id` from the response.
+3. To wait for the answer, call `memory_answer_result` with that `task_id` and `wait=true`.
+4. Make sure that the citations point to the expected Conversation.
+5. Submit another request.
+6. While that request is pending, cancel it with `memory_answer_cancel` and its own `task_id`.
+
+## 6. Test optional features
+
+### Historical Import
+
+If the client supports Historical Import, register it with the
+[import coordinator](../packages/mcp-server/src/historical-ingestion-coordinator.ts).
+Document the default behavior, how the User selects a range and how the User withdraws permission.
+Track import progress separately from the live cursor.
+
+Test an import that overlaps live Capture. Restart the import halfway through
+a page of results. Test malformed records, a page of skipped entries and an
+empty range. Koed must still import later eligible records.
+
+Withdraw permission during an import. Make sure that the import stops.
+Live Capture must continue without another read of excluded history.
+
+### Memory Model
+
+A connected client can request Recall even if a different client produces the answer.
+For example, only the Antigravity CLI can run Memory Model tasks for Antigravity.
+A driver connects Koed to a client. If the client performs these tasks, see the [list of Memory Model drivers](../packages/shared/src/ai-client-contract.ts)
+and the [local runner](../packages/mcp-server/src/ai-client-runner.ts).
+
+Show only models and reasoning levels that the client reports.
+Test how the [shared Memory Model page](../apps/desktop/src/renderer/v1/MemoryModelSettings.tsx)
+saves the selection from both AI models and Summaries.
+If the model needs a private profile, exclude that profile from Capture and Historical Import.
+If the User cancels sign-in or deselects the profile, keep the connection state unchanged.
+
+Synthesis means producing text from evidence. Keep Synthesis in the AI Client.
+Never silently substitute a different model, profile or backend language model.
+For each task, test timeouts, cancellation and an unavailable model.
+
+A Memory Answer can require more evidence. Apply the original permissions,
+evidence limits and citation rules to each additional request.
+See the [Antigravity runner](../packages/mcp-server/src/antigravity-memory-runner.ts).
+
+### Remote Capture, sync and sharing
+
+Local Capture grants no additional access. If the integration omits a feature,
+make sure that Koed denies access through that feature. For each feature
+you support, test the limits below.
+
+| Feature                                                   | Test                                                                                                              | Expected result                                                                                                |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| [Remote Capture](headless-remote-mcp.md)                  | Request remote Capture with permission for Recall alone.                                                          | Koed requires separate permission for remote Capture.                                                          |
+| [Personal Device Sync](personal-device-sync-protocol.md)  | Upgrade two test devices that share a signed record split across segments. Add an eligible turn.                  | The receiver accepts the original signed bytes unchanged and the new turn.                                     |
+| [Team source access](team-conversation-source-sharing.md) | Pause Capture during a turn. Resume Capture. Import earlier history. Revoke the separate grant for source access. | The privacy rules still apply. The gap and import expose no unauthorized records. Revocation ends that access. |
+
+A checkpoint preserves completed turns for another device.
+Before publication, match the completed turn to the journal bytes that Koed processed. An incomplete turn cannot extend Team access.
+
+## 7. Test the integration and report the results
+
+### Automated tests
+
+Install the [required tools](../README.md#requirements). From the repository root, run `pnpm install`. Then run `pnpm build`.
+From the repository root, run the Antigravity tests below.
+These tests use [notifications from the file system](../packages/shared/src/local-work-signal.ts).
+If you see `antigravity_capture_wake_failed`, make sure that Node can watch the temporary signal directory.
+
+```bash
+pnpm --filter @koed-labs/server exec vitest run src/antigravity-integration.test.ts
+pnpm --filter @koed-labs/mcp-server exec vitest run tests/antigravity-transcript-capture.test.ts tests/antigravity-recall-hook.test.ts
+```
+
+Add equivalent tests for the new AI Client. Use test data to reproduce
+these failures. Include tests for each API, database, worker and Desktop
+change.
+
+| Test case                                                                  | Expected result                                                          |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Remove the connection while setup runs.                                    | The client stays disconnected when setup finishes.                       |
+| Drop, repeat or reorder signals. Restart with work pending.                | The watcher processes the oldest eligible turn first, even across pages. |
+| Split a record across writes. Send a valid turn after an oversized record. | Koed skips incomplete turns and continues with later eligible turns.     |
+| Change the Folders or withdraw permission before the turn ends.            | The watcher and API reject unauthorized writes.                          |
+
+Run `pnpm fmt:check` from the repository root. For `pnpm verify`, use a disposable
+PostgreSQL database with pgvector. Set `DATABASE_URL` to that database.
+Then run `pnpm verify`. See the [database test instructions](../CONTRIBUTING.md#database-backed-verification-on-wsl).
+
+### Test the installed client
+
+For each supported platform, sign in with the test profile from section 1.
+An Anchor is a Folder or Git Anchor that groups Conversations.
+Prepare Projects A and B with no shared Conversations or Anchors.
+Use a different test fact for each turn.
+
+| Action                                                                                                 | Expected result                                                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| Let Koed find the client before setup.                                                                 | Koed reads no transcripts.                                                                  |
+| Connect the client. Run the CLI `check` command for this client. Repeat setup. Repair a missing entry. | Custom entries survive. If setup fails, Koed grants no new permission.                      |
+| Record a fact in Project A. Restart the Local AI Runtime.                                              | The fact appears once in the correct Conversation.                                          |
+| In another Conversation in A, ask for the fact without stating the answer.                             | Project Recall cites the original Conversation.                                             |
+| Ask the same question in B.                                                                            | Project Recall returns no evidence from A.                                                  |
+| Pause Capture. Send a fact. Resume Capture. Send another fact.                                         | Only the fact from after the pause appears.                                                 |
+| If the client supports Folder restrictions, send a fact from a denied Folder.                          | Koed saves no record of that fact.                                                          |
+| Disconnect the client. Send another turn. Restart the Local AI Runtime.                                | Capture and import stay off. Another authorized client can still recall the earlier Memory. |
+
+Run the tests for the features you selected in section 6.
+Record the platform, version, expected results and actual results.
+Report tests with simulated data separately from tests with the installed client.
+List any cases you did not test.
+
+### Document the integration
+
+Write a guide for the client that covers installation, supported versions,
+permissions, limits, Repair and Disconnect. Link the guide from [Running Koed](running-koed.md).
+Update [configuration](configuration.md), the [source contract](raw-ingestion-projection.md)
+and any protocols that changed.
+
+Use the [pull request template](../.github/pull_request_template.md).
+Describe the supported features and the effect of any database migration.
+Include the test results and the steps another contributor needs to repeat them.
