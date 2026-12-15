@@ -1,3 +1,4 @@
+import { manageGrokBuild } from "./grok-build-product.js";
 import type { AiClientConnectionId } from "@koed-labs/shared/ai-client-connections";
 import {
   connectionForAiClient,
@@ -61,6 +62,36 @@ export const runIntegrationCommand = async (
         verifyAiClientIntegration(client, home, process.env, collectStatus)
     });
   try {
+    if (subcommand === "grok-build") {
+      const selected = (["cli", "desktop"] as const).filter(
+        (id) => options[id]
+      );
+      const result = await manageGrokBuild(command, selected, {
+        ...process.env,
+        KOED_HOME: koedHome()
+      });
+      if (wantsJson) printJson(stdout, result);
+      else {
+        stdout.write(result.permissions + "\n");
+        for (const entry of result.installations)
+          stdout.write(
+            "Grok Build " +
+              (entry.installation === "cli" ? "CLI" : "Desktop") +
+              " — " +
+              (entry.configured
+                ? "configured"
+                : entry.connected
+                  ? "needs Repair"
+                  : entry.installed
+                    ? "disconnected"
+                    : "not detected") +
+              "\n"
+          );
+        if (result.error) stderr.write(result.error + "\n");
+        if (result.nextStep) stdout.write(result.nextStep + "\n");
+      }
+      return result.ok ? 0 : 1;
+    }
     if (subcommand === "antigravity") {
       const home = koedHome();
       if (options.importHistory && options.withoutHistory)

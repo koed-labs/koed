@@ -109,21 +109,33 @@ const registrationSchema = z.strictObject({
     args: z.array(z.string()),
     env: z.strictObject({
       KOED_HOME: z.string(),
-      KOED_GROK: z.enum(["cli", "desktop"]).optional()
+      KOED_GROK: z.enum(["cli", "desktop"]).optional(),
+      ELECTRON_RUN_AS_NODE: z.literal("1").optional()
     })
   })
 });
 const registrationFile = (home: string, installation: GrokBuildInstallation) =>
   path.join(home, "state", "grok-build", installation + ".json");
 
+export function readOwnedGrokBuildSpec(
+  home: string,
+  installation: GrokBuildInstallation
+) {
+  const text = snapshot(registrationFile(home, installation));
+  if (text === null) return null;
+  const spec = registrationSchema.parse(JSON.parse(text));
+  if (spec.installation !== installation) throw conflict();
+  grokBuildRegistrationFingerprint(home, spec);
+  return spec;
+}
+
 export function readGrokBuildRegistration(
   home: string,
   installation: GrokBuildInstallation
 ) {
   try {
-    const file = registrationFile(home, installation);
-    const spec = registrationSchema.parse(JSON.parse(snapshot(file) ?? "null"));
-    if (spec.installation !== installation) return null;
+    const spec = readOwnedGrokBuildSpec(home, installation);
+    if (!spec) return null;
     const fingerprint = grokBuildRegistrationFingerprint(home, spec);
     const grant = readGrokBuildConsent(home, installation, fingerprint);
     if (

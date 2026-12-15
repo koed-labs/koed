@@ -1,0 +1,97 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { manageGrokBuild } from "./grok-build-product.js";
+import { readGrokBuildRegistration } from "./grok-build-integration.js";
+
+function fixture() {
+  const root = realpathSync(
+    mkdtempSync(path.join(tmpdir(), "koed-grok-product-"))
+  );
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const profiles = {
+    cli: path.join(root, "cli"),
+    desktop: path.join(root, "desktop")
+  };
+  for (const profile of Object.values(profiles)) mkdirSync(profile);
+  const home = path.join(root, "Koed home");
+  const installed = new Set(["cli", "desktop"]);
+  const run = (
+    operation: Parameters<typeof manageGrokBuild>[0],
+    selected: ("cli" | "desktop")[] = []
+  ) =>
+    manageGrokBuild(operation, selected, { KOED_HOME: home }, undefined, {
+      runtime: async () => ({
+        node: "/bin/node",
+        hook: "/test's hook",
+        mcp: "/test mcp",
+        electron: true
+      }),
+      discover: (_, id) =>
+        installed.has(id)
+          ? {
+              profile: profiles[id],
+              verify: (spec) =>
+                spec.profile === profiles[id] &&
+                spec.mcp.env.KOED_GROK === id &&
+                spec.mcp.env.ELECTRON_RUN_AS_NODE === "1" &&
+                spec.hookCommand.includes("--source=grok-build-" + id)
+            }
+          : null
+    });
+  return { run, root, installed, home, profiles };
+}
+it.each(["cli", "desktop"] as const)(
+  "never adds the sibling of %s on discovery or Repair",
+  async (first) => {
+    const { run, root, installed, home, profiles } = fixture();
+    const other = first === "cli" ? "desktop" : "cli";
+    installed.delete(other);
+    expect((await run("setup")).ok).toBe(false);
+    expect((await run("setup", [first, other])).ok).toBe(false);
+    expect(readGrokBuildRegistration(home, first)).toBeNull();
+    const result = await run("setup", [first]);
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(root);
+    installed.add(other);
+    expect((await run("repair", [other])).ok).toBe(false);
+    expect(
+      (await run("check")).installations.find(
+        (row) => row.installation === other
+      )
+    ).toMatchObject({ installed: true, configured: false, connected: false });
+    rmSync(
+      path.join(
+        profiles[first],
+        first === "cli" ? "hooks/koed.json" : "hooks.json"
+      )
+    );
+    expect((await run("check")).ok).toBe(false);
+    expect((await run("repair")).ok).toBe(true);
+    expect(readGrokBuildRegistration(home, other)).toBeNull();
+    expect((await run("setup", [first, other])).ok).toBe(true);
+    installed.delete(first);
+    expect((await run("remove", [first])).ok).toBe(true);
+    expect(readGrokBuildRegistration(home, first)).toBeNull();
+    expect(readGrokBuildRegistration(home, other)).not.toBeNull();
+    expect((await run("remove")).ok).toBe(true);
+  }
+);
+it("revokes access even if the local registration is damaged", async () => {
+  const { run, home } = fixture();
+  await run("setup", ["desktop"]);
+  writeFileSync(
+    path.join(home, "state", "grok-build", "desktop.json"),
+    "invalid"
+  );
+  const result = await run("remove");
+  expect(result.ok).toBe(false);
+  expect(result.installations.every((entry) => !entry.connected)).toBe(true);
+});
