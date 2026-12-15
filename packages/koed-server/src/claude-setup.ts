@@ -460,6 +460,7 @@ export const setupClaude = async (
   spawnSync: SpawnSyncLike = nodeSpawnSync,
   options: {
     backgroundRecall?: boolean;
+    desktopConsent?: { replaceMcpEntryNamed?: string };
     desktopRuntimeCapability?: DesktopRuntimeCapability;
   } = {}
 ): Promise<KoedServerSetupClaudeResult> => {
@@ -594,6 +595,22 @@ export const setupClaude = async (
         timeout: 10_000
       }
     );
+    // Development Desktop uses the CLI subprocess; packaged Desktop uses RPC.
+    const desktopConsent =
+      options.desktopConsent ??
+      (environment.KOED_DESKTOP_CLAUDE_REPLACE_NAME !== undefined
+        ? { replaceMcpEntryNamed: environment.KOED_DESKTOP_CLAUDE_REPLACE_NAME }
+        : undefined);
+    if (
+      desktopConsent &&
+      existingMcp.status !== 0 &&
+      !claudeMcpLookupConfirmsAbsent(existingMcp)
+    ) {
+      return failure(
+        "Could not verify the Claude Code MCP Server entry.",
+        "Check Claude Code and retry."
+      );
+    }
     if (existingMcp.status === 0) {
       // Keep the exact user-scoped entry for rollback, including non-stdio
       // transports and argument boundaries that `mcp get` does not preserve.
@@ -613,6 +630,16 @@ export const setupClaude = async (
         runtime.mcpCli,
         paths.koedHome
       );
+      if (
+        desktopConsent &&
+        !previousMcp &&
+        desktopConsent.replaceMcpEntryNamed !== mcpName
+      ) {
+        return failure(
+          `Replacing the Claude Code MCP Server entry “${mcpName}” requires confirmation.`,
+          "Refresh Claude Code status and confirm replacement before repairing."
+        );
+      }
       if (!previousMcpJson && !previousMcp) {
         return failure(
           "Claude Code MCP entry could not be read for safe replacement.",

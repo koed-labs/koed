@@ -40,6 +40,7 @@ import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import type { ConversationClient } from "../conversation/presentation.js";
 import {
+  integrationConsentArgs,
   integrationConsentCopy,
   integrationConsentDescription,
   type IntegrationMutationCommand
@@ -273,7 +274,7 @@ function ClientAction({
       }
       const result = await statusStore.run<{ ok?: boolean; message?: string }>(
         command,
-        { operatorConsented: true }
+        integrationConsentArgs(command, client.conflictingMcpName)
       );
       if (result?.ok === false)
         setError(result.message ?? "Nothing was changed.");
@@ -346,7 +347,11 @@ function ClientAction({
               autoFocus
               onClick={() => void run()}
             >
-              {connect ? copy.confirmLabel : "Repair"}
+              {connect
+                ? copy.confirmLabel
+                : client.conflictingMcpName
+                  ? "Replace and repair"
+                  : "Repair"}
             </button>
             {connect ? (
               <button type="button" onClick={() => setOpen(false)}>
@@ -520,7 +525,9 @@ function ProblemAction({
     try {
       await statusStore.run(
         action.command,
-        action.requiresConsent ? { operatorConsented: true } : undefined
+        action.requiresConsent
+          ? integrationConsentArgs(action.command, problem.conflictingMcpName)
+          : undefined
       );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -541,7 +548,9 @@ function ProblemAction({
               : "This changes software on this Mac. Continue?"}
           </span>
           <Button type="button" variant="outline" onClick={() => void run()}>
-            Continue
+            {action.command === "repair_claude" && problem.conflictingMcpName
+              ? "Replace and repair"
+              : "Continue"}
           </Button>
           <Button
             type="button"
@@ -2421,7 +2430,7 @@ export function HomeOnboarding({
 }
 
 export type HomeProps = {
-  view: HomeView;
+  view: HomeView | { kind: "installing" };
   recall?: HomeRecall;
   statusError?: string | null;
   showStageHost?: boolean;
@@ -2493,7 +2502,8 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
     conversations,
     conversationScope
   );
-  if (view.kind === "loading" || view.kind === "ingesting") {
+  const installing = view.kind === "installing";
+  if (installing || view.kind === "loading" || view.kind === "ingesting") {
     const ingestion = view.kind === "ingesting" ? view.ingestion : null;
     const stalled =
       ingestion?.clients
@@ -2505,12 +2515,18 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
           <HomeWarnings problems={view.warnings} statusStore={statusStore} />
         )}
         <div className="v1-home-stage v1-home-startup">
-          <div className="v1-home-startup-copy">
-            <h1>Making room for your Projects</h1>
+          <div className="v1-home-startup-copy" role="status">
+            <h1>
+              {installing
+                ? "Restarting Koed…"
+                : "Making room for your Projects"}
+            </h1>
             <p className="v1-home-sub">
-              {stalled.length
-                ? `${stalled.join(" and ")} history has stalled, so ${agent.name} keeps retrying. Projects still appear as they’re found.`
-                : "Your stage will be ready in a moment."}
+              {installing
+                ? "Local services are paused while the update installs."
+                : stalled.length
+                  ? `${stalled.join(" and ")} history has stalled, so ${agent.name} keeps retrying. Projects still appear as they’re found.`
+                  : "Your stage will be ready in a moment."}
             </p>
           </div>
           <div className="v1-home-startup-spinner">

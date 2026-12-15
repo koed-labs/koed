@@ -1368,7 +1368,10 @@ describe("Koed server desktop manager", () => {
       )
     ).toBe(true);
     await manager.handlers.setup_pi();
-    await manager.handlers.repair_claude();
+    await manager.handlers.repair_claude({
+      operatorConsented: true,
+      replaceMcpEntryNamed: "custom-koed"
+    });
     expect(
       requests.some(
         (r) =>
@@ -1379,7 +1382,8 @@ describe("Koed server desktop manager", () => {
       requests.some(
         (r) =>
           r.type === "koed.desktop.status.request" &&
-          r.action === "repair-claude"
+          r.action === "repair-claude" &&
+          r.replaceMcpEntryNamed === "custom-koed"
       )
     ).toBe(true);
     expect(
@@ -2826,6 +2830,7 @@ describe("Koed server desktop manager", () => {
 
   it("routes optional AI Client setup and repair through idempotent Koed Server commands", async () => {
     const invocations: string[][] = [];
+    const consent: (string | undefined)[] = [];
     const manager = createKoedServerManager({
       repoRoot: "/repo",
       cliPath: "/repo/cli.js",
@@ -2839,7 +2844,8 @@ describe("Koed server desktop manager", () => {
         };
       },
       existsSync: () => true,
-      execFile: (_command, _args, _options, callback) => {
+      execFile: (_command, _args, options, callback) => {
+        consent.push(options.env?.KOED_DESKTOP_CLAUDE_REPLACE_NAME);
         callback(null, JSON.stringify({ ok: true, state: "healthy" }), "");
       },
       spawn: () => childProcess() as never,
@@ -2849,7 +2855,11 @@ describe("Koed server desktop manager", () => {
     await manager.handlers.setup_pi!();
     await manager.handlers.repair_pi!();
     await manager.handlers.setup_claude!();
-    await manager.handlers.repair_claude!();
+    await manager.handlers.repair_claude!({
+      operatorConsented: true,
+      replaceMcpEntryNamed: "custom-koed"
+    });
+    expect(consent).toEqual([undefined, undefined, "", "custom-koed"]);
 
     expect(invocations).toEqual([
       ["setup", "pi", "--json"],

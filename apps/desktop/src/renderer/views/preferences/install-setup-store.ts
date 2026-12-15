@@ -262,6 +262,7 @@ export class InstallSetupStore {
   };
   installCli = async () => {
     if (this.state.cli.running) return;
+    const previous = this.state.cli;
     ++this.revision.cli;
     this.job("cli", {
       stage: "progress",
@@ -273,37 +274,15 @@ export class InstallSetupStore {
       removing: false
     });
     try {
-      const observed = await this.api.launcher("inspect");
-      const launcher =
-        observed.ownership === "koed" &&
-        observed.target === "valid" &&
-        observed.template === "current" &&
-        !observed.pendingInstallation
-          ? observed
-          : await this.api.launcher("install", { consent: true });
-      this.update({ launcher });
-      if (launcher.selectionCancelled) {
-        this.job("cli", {
-          stage: "idle",
-          message: "Launcher location selection cancelled."
-        });
+      const verified = await this.api.launcher("install", { consent: true });
+      if (verified.installationCancelled) {
+        this.update({ cli: { ...previous, checking: false } });
         return;
       }
-      if (
-        launcher.ownership !== "koed" ||
-        launcher.target !== "valid" ||
-        launcher.template !== "current" ||
-        launcher.pendingInstallation
-      )
-        throw new Error(
-          "Launcher verification failed. Retry installation or resolve the conflict manually."
-        );
-      this.job("cli", { step: 1 });
-      await this.api.updatePath("add", true);
-      // Report ready only when inspection confirms every shell startup file
-      // that a new terminal reads now carries the PATH entry.
-      const verified = await this.api.launcher("inspect");
       this.update({ launcher: verified });
+      this.job("cli", { step: 1 });
+      if (verified.pathSetupError !== undefined)
+        throw new Error(verified.pathSetupError);
       if (
         verified.ownership !== "koed" ||
         verified.target !== "valid" ||

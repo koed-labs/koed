@@ -156,8 +156,14 @@ succeed. An SDK authentication rejection preserves the prompt without automatica
 resending it. Diagnose the exact selected instance, executable, config-home path,
 and safe auth state before retrying; never dump authentication files or tokens.
 
-Setup and repair treat an existing user-scoped MCP entry under the configured
-name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
+Desktop checks ownership again before replacing a user-scoped MCP entry. If it
+belongs to another integration, Home and Settings name the entry and explain
+that the previous connection will be lost. Only Repair with confirmation for
+that exact name can replace it. If a conflict appears after confirmation,
+refresh status and review the new prompt.
+
+Standalone CLI setup and repair treat an existing user-scoped MCP entry under
+the configured name (`koed` by default, or `MEMORY_MCP_NAME`) as a reinstall and replace it with
 this Koed instance's adapter, even when it points to another installation or an
 unrelated server. App setup removes any partially written replacement and
 restores the exact previous entry if setup fails, including when removal takes

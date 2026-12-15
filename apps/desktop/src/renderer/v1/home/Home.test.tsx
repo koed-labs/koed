@@ -3110,13 +3110,10 @@ describe("Home", () => {
       }
       const confirm = [
         ...(popup() ?? container).querySelectorAll<HTMLButtonElement>("button")
-      ].find(
-        (button) =>
-          button.textContent ===
-          (surface === "recovery" ? "Continue" : "Repair")
-      )!;
+      ].find((button) => button.textContent === "Replace and repair")!;
       await act(async () => confirm.click());
       expect(run).toHaveBeenCalledExactlyOnceWith("repair_claude", {
+        replaceMcpEntryNamed: "custom-koed",
         operatorConsented: true
       });
     }

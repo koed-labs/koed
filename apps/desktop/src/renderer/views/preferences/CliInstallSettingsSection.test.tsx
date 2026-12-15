@@ -36,14 +36,17 @@ function fixture() {
     cancel: vi.fn(async () => {}),
     selectOffline: vi.fn(async () => null),
     launcher: vi.fn(async (operation) => {
-      if (operation === "install") installed = true;
+      if (operation === "install") {
+        installed = true;
+        pathAdded = true;
+      }
       if (operation === "remove") installed = false;
       return installed
         ? { ...owned, pathConfigured: pathAdded }
         : { ...owned, ownership: "absent" as const };
     }),
-    updatePath: vi.fn(async (operation) => {
-      pathAdded = operation === "add";
+    updatePath: vi.fn(async () => {
+      pathAdded = false;
     }),
     subscribe: vi.fn((callback) => {
       listener = callback;
@@ -289,13 +292,14 @@ describe("General setup flows", () => {
     }
   });
 
-  it("retains launcher success on PATH failure and retries PATH without reinstalling", async () => {
+  it("retains launcher success on PATH failure and retries through the consent flow", async () => {
     const { api, owned } = fixture();
     const store = getInstallSetupStore(api);
     await store.refresh();
-    vi.mocked(api.updatePath).mockRejectedValueOnce(
-      new Error("Permission denied")
-    );
+    vi.mocked(api.launcher).mockResolvedValueOnce({
+      ...owned,
+      pathSetupError: "Permission denied"
+    });
     await store.installCli();
     expect(store.snapshot().cli).toMatchObject({ stage: "failed", step: 1 });
     expect(store.snapshot().cli.message).toContain("launcher was installed");
@@ -308,8 +312,8 @@ describe("General setup flows", () => {
       vi
         .mocked(api.launcher)
         .mock.calls.filter(([operation]) => operation === "install")
-    ).toHaveLength(1);
-    expect(api.updatePath).toHaveBeenLastCalledWith("add", true);
+    ).toHaveLength(2);
+    expect(api.updatePath).not.toHaveBeenCalled();
     expect(store.snapshot().cli.stage).toBe("ready");
   });
   it("does not report CLI ready until inspection confirms PATH reaches new shells", async () => {
@@ -321,7 +325,7 @@ describe("General setup flows", () => {
       pathConfigured: false
     });
     await store.installCli();
-    expect(api.updatePath).toHaveBeenCalledWith("add", true);
+    expect(api.updatePath).not.toHaveBeenCalled();
     expect(store.snapshot().cli).toMatchObject({ stage: "failed", step: 1 });
     expect(store.snapshot().cli.message).toMatch(/shell startup file/);
     vi.mocked(api.launcher).mockResolvedValue({
