@@ -5949,7 +5949,7 @@ describe("api health", () => {
           availability: "available"
         },
         "memory.curatedIntake": {
-          availability: "available",
+          availability: "unavailable",
           endpoints: ["/v1/memory/curated/proposals"]
         },
         "memory.localLcmSummaries": {
@@ -20296,7 +20296,13 @@ describe("account and access flows", () => {
     });
   });
 
-  it("commits only the evidence selected by a local Curated Memory review", async () => {
+  it("commits only the evidence selected by a local Curated Memory review", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const repository = createFakeRepository();
     const selectedId = "11111111-1111-4111-8111-111111111111";
     const unselectedId = "22222222-2222-4222-8222-222222222222";
@@ -20386,6 +20392,22 @@ describe("account and access flows", () => {
     const headers = {
       authorization: `Bearer ${jsonBody<TokenResponse>(tokenResponse).token}`
     };
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "false");
+    for (const route of [
+      "proposals",
+      "proposals/claim-pending",
+      "search",
+      "reconcile"
+    ]) {
+      const disabled = await app.inject({
+        method: "POST",
+        url: "/v1/memory/curated/" + route,
+        headers,
+        payload: {}
+      });
+      expect(disabled.statusCode).toBe(404);
+    }
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
     const claimed = await app.inject({
       method: "POST",
       url: "/v1/memory/curated/proposals/claim-pending",
@@ -20463,7 +20485,13 @@ describe("account and access flows", () => {
     });
   });
 
-  it("fails closed when Curated Memory reviewer output weakens proposal policy", async () => {
+  it("fails closed when Curated Memory reviewer output weakens proposal policy", async ({
+    onTestFinished
+  }) => {
+    vi.stubEnv("KOED_CURATED_MEMORY_ENABLED", "true");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const repository = createFakeRepository();
     const proposalId = randomUUID();
     const evidenceId = randomUUID();

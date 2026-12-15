@@ -45,7 +45,7 @@ export function MemoryModelStep({
       <p className="lp-client-intro">
         {empty && !setupUnavailable
           ? "Your connected AI Clients have no model available for memory tasks."
-          : "Choose the model Koed uses for Memory Answers, summaries, session titles, and Curated Memory reviews."}
+          : "Choose the model Koed uses for Memory Answers, summaries and session titles."}
       </p>
       {picker.hasClients && !setupUnavailable ? (
         <div className="lp-client-list">

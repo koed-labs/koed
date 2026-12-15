@@ -176,6 +176,11 @@ export function MemoryModelSettings({
     >
       <ul className="memory-model-usage" aria-label="Memory tasks">
         {tasks.map(([key, Icon, title, description]) => {
+          if (
+            key === "curated_memory_review" &&
+            !window.koedDesktop?.featureFlags?.curatedMemoryEnabled
+          )
+            return null;
           const assignment =
             picker.mixed && picker.read
               ? assignmentFrom(picker.read, key)

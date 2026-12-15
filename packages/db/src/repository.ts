@@ -1,3 +1,4 @@
+import { curatedMemoryEnabled } from "@koed-labs/shared";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
@@ -8764,7 +8765,7 @@ export const createMemorySourceRepository = (
             cma.updated_at as created_at
           from curated_memory_assertions cma
           left join curated_memory_topics cmt on cmt.id = cma.topic_id
-          where cma.status = 'current'
+          where ${curatedMemoryEnabled() ? "true" : "false"} and cma.status = 'current'
             and cma.suppressed_at is null
             and (cma.expires_at is null or cma.expires_at > now())
             and ${activeCuratedMemoryEvidencePredicate("cma")}
@@ -9160,7 +9161,7 @@ export const createMemorySourceRepository = (
             )) as text
           from curated_memory_assertions cma
           left join curated_memory_topics cmt on cmt.id = cma.topic_id
-          where cma.status = 'current'
+          where ${curatedMemoryEnabled() ? "true" : "false"} and cma.status = 'current'
             and cma.suppressed_at is null
             and (cma.expires_at is null or cma.expires_at > now())
             and ${activeCuratedMemoryEvidencePredicate("cma")}
@@ -12161,7 +12162,7 @@ export const createMemorySourceRepository = (
                   and (me.message_id is null or sync_session_recall_ready(msg.session_id))
                   and me.owner_user_id = $1
                   and ($2::visibility_scope is null or me.visibility = $2::visibility_scope)
-                  and (me.curated_memory_assertion_id is null or ${personalCuratedMemorySelectionSql("cma", "$14", "$9", "$10")})
+                  ${curatedMemoryEnabled() ? `and (me.curated_memory_assertion_id is null or ${personalCuratedMemorySelectionSql("cma", "$14", "$9", "$10")})` : "and me.curated_memory_assertion_id is null"}
                   and (me.memory_event_id is null or (($9::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) >= $9) and ($10::timestamptz is null or coalesce(ev.source_event_time, ev.captured_at) < $10)))
                   and (me.message_id is null or (($9::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) >= $9) and ($10::timestamptz is null or coalesce(msg.source_event_time, msg.captured_at) < $10)))
                   and (
@@ -12380,6 +12381,7 @@ export const createMemorySourceRepository = (
                 return [await runStage("leaf_search", leafCandidateLimit)];
               }
               if (requestedStage === "curated_memory_search") {
+                if (!curatedMemoryEnabled()) return [];
                 return [
                   await runStage(
                     "curated_memory_search",
@@ -12412,10 +12414,12 @@ export const createMemorySourceRepository = (
                 await Promise.all([
                   runStage("rollup_search", rollupCandidateLimit),
                   runStage("leaf_search", leafCandidateLimit),
-                  runStage(
-                    "curated_memory_search",
-                    curatedMemoryCandidateLimit
-                  ),
+                  curatedMemoryEnabled()
+                    ? runStage(
+                        "curated_memory_search",
+                        curatedMemoryCandidateLimit
+                      )
+                    : null,
                   runStage("fresh_pending_search", freshCandidateLimit),
                   rawFallbackEnabled
                     ? runStage("raw_fallback_search", rawCandidateLimit)
@@ -12431,7 +12435,7 @@ export const createMemorySourceRepository = (
               return [
                 rollups,
                 leaves,
-                curated,
+                ...(curated ? [curated] : []),
                 fresh,
                 rawFallback,
                 scopedLeaves
@@ -13657,6 +13661,8 @@ export const createMemorySourceRepository = (
       );
       const node = visibleNode.rows[0];
       if (!node) {
+        if (!curatedMemoryEnabled())
+          throw new Error("Memory node not found or not visible");
         const curated =
           await curatedMemoryRepository.expandCuratedMemoryRetrieval(
             actor,

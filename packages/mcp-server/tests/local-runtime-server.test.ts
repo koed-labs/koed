@@ -504,6 +504,7 @@ describe("Local AI Runtime", () => {
 
     expect(recoverPendingDesktopAsks).toHaveBeenCalledWith(apiClient);
     expect(callOrder).toEqual(["recover", "services"]);
+    expect(dependencies.startCuratedMemoryReviewService).not.toHaveBeenCalled();
     await services.close();
   });
 
@@ -532,7 +533,7 @@ describe("Local AI Runtime", () => {
     const services = await startDefaultLocalAiRuntimeServices(
       {
         apiClient,
-        environment: {},
+        environment: { KOED_CURATED_MEMORY_ENABLED: "true" },
         koedHome: connectedHome({ codex: true, claude: true })
       },
       dependencies
@@ -547,7 +548,7 @@ describe("Local AI Runtime", () => {
     );
     expect(dependencies.startClaudeTranscriptWatcher).toHaveBeenCalledWith(
       backgroundClient,
-      {}
+      { KOED_CURATED_MEMORY_ENABLED: "true" }
     );
     expect(dependencies.startLcmSummaryService).toHaveBeenCalledWith(
       backgroundClient,
@@ -559,7 +560,7 @@ describe("Local AI Runtime", () => {
     );
     expect(dependencies.createExecutor).toHaveBeenCalledWith(
       apiClient,
-      {},
+      { KOED_CURATED_MEMORY_ENABLED: "true" },
       expect.any(Object)
     );
     await services.close();

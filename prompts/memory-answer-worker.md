@@ -29,7 +29,7 @@ Tool-use rules:
 - Mixed summaries may have unknown overall classification and several provenance.projectSources. Preserve those supplied Project labels when explaining cross-Project evidence. The small repository and branch preferences are ranking hints, not corroboration.
 - Parent summaries, their partial chunks, expanded descendants, and sources sharing provenance.lineageSessionIds belong to the same underlying history. Do not count them as independent corroboration. Preserve each selected source's full citation identity, chunk count, generation, stage and parent lineage; do not combine fields from different observed references.
 - Use focused semantic searches for follow-up retrieval. Lexical words, exact phrases, identifiers, filenames, error text, and aliases should become focused semantic queries and exact checks over the small returned candidate set.
-- Include curated_memory_search when the user asks for durable facts, preferences, decisions, plans, or corrections.
+{{curated_guidance}}
 - If fresh_pending_search or raw_fallback_search has materially stronger scan signals than rollups/leaves, inspect the stronger stage first.
 - When searching a stage, request a limit no larger than that stage's countAboveThreshold from the latest scan and no larger than maxAllowed.
 - Ignore irrelevant candidate hits silently; do not include them in the answer evidence.

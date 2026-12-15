@@ -1820,7 +1820,9 @@ reciprocal-rank fusion with `k=60` across independent query/stage result lists:
    more detailed evidence.
 3. **Leaf search** also searches LCM Leaves independently, so detailed evidence
    can surface even when its parent rollup was not selected.
-4. **Curated Memory search** searches active source-grounded durable assertions.
+4. **Curated Memory search** searches active source-grounded durable assertions
+   only with `KOED_CURATED_MEMORY_ENABLED=true`. By default Koed skips this
+   stage and the local proposal reviewer. Transcript capture and LCM continue.
 5. **Fresh pending search** searches recent Memory Events that have not yet
    been compacted into LCM Leaves.
 6. **Raw fallback search** searches raw embedded evidence within its bounded

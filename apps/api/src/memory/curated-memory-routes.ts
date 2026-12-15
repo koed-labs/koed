@@ -1,4 +1,13 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { curatedMemoryEnabled } from "@koed-labs/shared";
+
+const requireCuratedMemory = async (
+  _request: FastifyRequest,
+  reply: FastifyReply
+) => {
+  if (!curatedMemoryEnabled())
+    return reply.code(404).send({ error: "Curated Memory is disabled" });
+};
 import type { CuratedMemorySourceRole } from "@koed-labs/db";
 import type { ApiRouteContext } from "../server/context.js";
 import {
@@ -30,7 +39,7 @@ export const registerCuratedMemoryRoutes = (
 
   app.post(
     "/v1/memory/curated/proposals",
-    { preHandler: memoryWriteRateLimit },
+    { preHandler: [memoryWriteRateLimit, requireCuratedMemory] },
     async (request) => {
       const repo = requireRepository();
       const user = await authenticateApiToken(request);
@@ -80,7 +89,7 @@ export const registerCuratedMemoryRoutes = (
 
   app.post(
     "/v1/memory/curated/proposals/claim-pending",
-    { preHandler: memoryWriteRateLimit },
+    { preHandler: [memoryWriteRateLimit, requireCuratedMemory] },
     async (request) => {
       const repo = requireRepository();
       const user = await authenticateApiToken(request);
@@ -99,7 +108,7 @@ export const registerCuratedMemoryRoutes = (
 
   app.patch(
     "/v1/memory/curated/proposals/:proposalId/review",
-    { preHandler: memoryWriteRateLimit },
+    { preHandler: [memoryWriteRateLimit, requireCuratedMemory] },
     async (request, reply) => {
       const repo = requireRepository();
       const user = await authenticateApiToken(request);
@@ -280,7 +289,7 @@ export const registerCuratedMemoryRoutes = (
 
   app.post(
     "/v1/memory/curated/search",
-    { preHandler: memoryRecallRateLimit },
+    { preHandler: [memoryRecallRateLimit, requireCuratedMemory] },
     async (request) => {
       const repo = requireRepository();
       const user = await authenticateApiToken(request);
@@ -344,7 +353,7 @@ export const registerCuratedMemoryRoutes = (
 
   app.post(
     "/v1/memory/curated/reconcile",
-    { preHandler: memoryWriteRateLimit },
+    { preHandler: [memoryWriteRateLimit, requireCuratedMemory] },
     async (request) => {
       const repo = requireRepository();
       const user = await authenticateApiToken(request);

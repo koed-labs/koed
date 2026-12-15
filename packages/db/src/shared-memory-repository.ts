@@ -1,3 +1,4 @@
+import { curatedMemoryEnabled } from "@koed-labs/shared";
 import { resolvePiToolProvenance } from "@koed-labs/shared";
 import { sharingRulePublisherSql } from "./sharing-rule-publisher.js";
 import { readSharingRulePublisher } from "./sharing-rule-publisher.js";
@@ -24783,6 +24784,7 @@ export const createSharedMemoryRepository = (
              and chunk.chunk_index=smi.encrypted_chunk_index
              and chunk.purged_at is null
           where smi.embedding_state in ('pending','failed','processing','embedded')
+            ${curatedMemoryEnabled() ? "" : "and r.representation <> 'curated_assertions'"}
             and (
               (g.source_kind='captured_session' and mr.id is not null and sr.id is not null)
               or (g.source_kind='personal_note' and g.remote_replica_id is null)
@@ -25625,6 +25627,7 @@ export const createSharedMemoryRepository = (
            left join sessions source_session on source_session.id=local_memory.local_session_id
              and source_session.owner_user_id=g.owner_user_id
           where smi.embedding_state='embedded'
+            ${curatedMemoryEnabled() ? "" : "and r.representation <> 'curated_assertions'"}
             and (
               (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
                 and local_memory.local_session_id is not null and source_session.id is not null)
@@ -25793,6 +25796,7 @@ export const createSharedMemoryRepository = (
            left join sessions source_session on source_session.id=local_memory.local_session_id
              and source_session.owner_user_id=g.owner_user_id
           where smi.embedding_state='embedded'
+            ${curatedMemoryEnabled() ? "" : "and r.representation <> 'curated_assertions'"}
             and (
               (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
                 and local_memory.local_session_id is not null and source_session.id is not null)
@@ -26025,6 +26029,7 @@ export const createSharedMemoryRepository = (
            left join sessions source_session on source_session.id=local_memory.local_session_id
              and source_session.owner_user_id=g.owner_user_id
           where smi.id=$1 and smi.team_workspace_id=$2 and smi.embedding_state='embedded'
+            ${curatedMemoryEnabled() ? "" : "and r.representation <> 'curated_assertions'"}
             and ($17::uuid is null or g.team_id=$17)
             and (
               (g.source_kind='captured_session' and mr.id is not null and sr.id is not null
