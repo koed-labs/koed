@@ -1,8 +1,40 @@
-import { chunkTextForModel, estimateTokens } from "@koed-labs/core";
-import type { MemoryActor } from "@koed-labs/core";
+import {
+  chunkTextForModel,
+  countTokensForModel,
+  estimateTokens,
+  type MemoryActor,
+  type TokenCountResult
+} from "@koed-labs/core";
 import type { Visibility } from "./types.js";
 import { isRecord } from "./value-helpers.js";
 
+// One historical pass only. Keep counts, not token arrays, and bound both
+// retained text and per-entry overhead even for very short messages.
+export const createProjectionTokenCounter = (): typeof countTokensForModel => {
+  const counts = new Map<
+    string,
+    { model?: string; result: TokenCountResult }
+  >();
+  let remaining = 1_000_000;
+  return (text, options = {}) => {
+    if (options.encoding !== undefined)
+      return countTokensForModel(text, options);
+    const cached = counts.get(text);
+    if (cached && cached.model === options.model) return cached.result;
+    const result = countTokensForModel(text, options);
+    const size = text.length + (options.model?.length ?? 0);
+    if (
+      !cached &&
+      size <= remaining &&
+      counts.size < 4096 &&
+      result.tokenizer === "js-tiktoken"
+    ) {
+      counts.set(text, { model: options.model, result });
+      remaining -= size;
+    }
+    return result;
+  };
+};
 export type ConversationSemanticUnitType = "user_turn" | "agent_turn";
 export const CURRENT_CONVERSATION_PROJECTION_VERSION =
   "conversation-projection-v3";
@@ -159,9 +191,10 @@ export const uniqueOrderedStrings = (values: Iterable<string>): string[] => {
 
 export const joinedSemanticContentTokenCount = (
   contents: string[],
-  model?: string | null
+  model?: string | null,
+  estimate = estimateTokens
 ): number =>
-  estimateTokens(contents.join("\n\n"), {
+  estimate(contents.join("\n\n"), {
     model: model ?? "gpt-5.4-mini"
   });
 
@@ -245,6 +278,7 @@ export const conversationSemanticUnitChunks = (
     model?: string | null;
     maxTokens: number;
     hardMaxTokens: number;
+    estimate?: typeof estimateTokens;
   }
 ): ConversationSemanticProjectionChunk[] => {
   type PendingSegment = {
@@ -257,7 +291,7 @@ export const conversationSemanticUnitChunks = (
     sourceSequence: number | null;
   };
 
-  const { model, maxTokens, hardMaxTokens } = input;
+  const { model, maxTokens, hardMaxTokens, estimate = estimateTokens } = input;
   const chunks: Omit<
     ConversationSemanticProjectionChunk,
     "chunkIndex" | "chunkCount"
@@ -286,7 +320,7 @@ export const conversationSemanticUnitChunks = (
       .join("\n\n");
     chunks.push({
       content,
-      tokenCount: estimateTokens(content, {
+      tokenCount: estimate(content, {
         model: model ?? "gpt-5.4-mini"
       }),
       sourceIds: uniqueOrderedStrings(
@@ -327,7 +361,7 @@ export const conversationSemanticUnitChunks = (
       sourceEventTime: item.row.event_time,
       sourceSequence: item.row.source_sequence
     };
-    const segmentTokens = estimateTokens(segment.content, {
+    const segmentTokens = estimate(segment.content, {
       model: model ?? "gpt-5.4-mini"
     });
 
@@ -343,7 +377,7 @@ export const conversationSemanticUnitChunks = (
       effectiveSplitChunks.forEach((splitContent, splitIndex) => {
         chunks.push({
           content: splitContent,
-          tokenCount: estimateTokens(splitContent, {
+          tokenCount: estimate(splitContent, {
             model: model ?? "gpt-5.4-mini"
           }),
           sourceIds: segment.sourceIds,
@@ -372,7 +406,8 @@ export const conversationSemanticUnitChunks = (
       pendingSegments.length > 0 &&
       joinedSemanticContentTokenCount(
         [...pendingSegments.map((pending) => pending.content), segment.content],
-        model
+        model,
+        estimate
       ) > maxTokens
     ) {
       flushPending();

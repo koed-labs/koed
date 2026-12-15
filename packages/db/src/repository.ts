@@ -103,6 +103,7 @@ import {
   conversationSemanticUnitActor,
   conversationSemanticUnitChunks,
   conversationSemanticUnitTypeForActor,
+  createProjectionTokenCounter,
   CURRENT_CONVERSATION_PROJECTION_VERSION,
   joinedSemanticContentTokenCount,
   uniqueOrderedStrings,
@@ -3683,6 +3684,11 @@ const buildMemorySourceRepository = (
   options: MemorySourceRepositoryOptions,
   historicalBatch?: { deadlineAt: number | null }
 ): MemorySourceRepository => {
+  const countEventTokens = historicalBatch
+    ? createProjectionTokenCounter()
+    : countTokensForModel;
+  const estimateProjectionTokens: typeof estimateTokens = (text, options) =>
+    countEventTokens(text, options).tokens;
   const db = createDb(pool);
   const encryptedPayloadRepository = createEncryptedPayloadRepository(pool);
   const settingsRepository = createSettingsRepository(db);
@@ -5340,6 +5346,7 @@ const buildMemorySourceRepository = (
           const first = items[0]!;
           const model = stringField(first.row.metadata ?? {}, "model");
           const chunks = conversationSemanticUnitChunks(items, {
+            estimate: estimateProjectionTokens,
             model,
             maxTokens: projectionMaxTokens(),
             hardMaxTokens: projectionHardMaxTokens()
@@ -5598,7 +5605,7 @@ const buildMemorySourceRepository = (
         ): Promise<AgentSemanticQueueResult> => {
           const boundaryKey = conversationSemanticBoundaryKey(semanticItem);
           const model = stringField(semanticItem.row.metadata ?? {}, "model");
-          const itemTokens = estimateTokens(semanticItem.content, {
+          const itemTokens = estimateProjectionTokens(semanticItem.content, {
             model: model ?? "gpt-5.4-mini"
           });
           const maxTokens = projectionMaxTokens();
@@ -5615,7 +5622,8 @@ const buildMemorySourceRepository = (
                     ...bundle.items.map((item) => item.content),
                     semanticItem.content
                   ],
-                  model
+                  model,
+                  estimateProjectionTokens
                 )
               : itemTokens;
           if (bundle.items.length > 0 && candidateTokens > maxTokens) {
@@ -6020,7 +6028,7 @@ const buildMemorySourceRepository = (
                   projectionTranscriptItemId,
                   `message:${logicalItem.sourceIdentity}`,
                   `message:${logicalItem.sourceHash}`,
-                  estimateTokens(content),
+                  estimateProjectionTokens(content),
                   row.event_time,
                   row.observed_at,
                   projectionPolicy.createMemoryEvent,
@@ -11275,7 +11283,7 @@ const buildMemorySourceRepository = (
       if (sourceEventTime && Number.isNaN(sourceEventTime.getTime())) {
         throw new Error("sourceEventTime must be a valid timestamp");
       }
-      const tokenCountResult = countTokensForModel(input.content, {
+      const tokenCountResult = countEventTokens(input.content, {
         model: input.tokenModel ?? "gpt-5.4-mini"
       });
       const tokenCount = tokenCountResult.tokens;
