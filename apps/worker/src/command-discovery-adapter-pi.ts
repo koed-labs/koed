@@ -6,8 +6,10 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   nodeCliInvocation,
-  nodeCliProcessEnvironment
+  nodeCliProcessEnvironment,
+  piExecutableSearchPath
 } from "@koed-labs/shared";
+import { resolvePiExecutable } from "@koed-labs/mcp-server";
 import type {
   CommandDiscoveryAdapter,
   ManagedConversationSlashCommand
@@ -25,7 +27,6 @@ const allowedPiEnv = [
   "HOME",
   "USER",
   "LOGNAME",
-  "PATH",
   "TMPDIR",
   "TEMP",
   "TMP",
@@ -59,75 +60,14 @@ type PiCommandsResponse = {
   };
 };
 
-const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
-  Object.fromEntries(
-    allowedPiEnv.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
-  );
-
-const WINDOWS_PI_SHIM_EXTENSIONS = new Set([".cmd", ".bat", ".ps1"]);
-
-const resolvePiNodeExecutablePath = (
-  candidate: string,
-  platform = process.platform
-): string => {
-  if (
-    platform !== "win32" ||
-    !WINDOWS_PI_SHIM_EXTENSIONS.has(path.extname(candidate).toLowerCase())
-  )
-    return candidate;
-  const entry = path.join(
-    path.dirname(candidate),
-    "node_modules",
-    "@earendil-works",
-    "pi-coding-agent",
-    "dist",
-    "cli.js"
-  );
-  try {
-    if (fs.statSync(entry).isFile()) return fs.realpathSync(entry);
-  } catch {
-    /* fall through */
-  }
-  throw new Error(
-    `Pi launcher ${candidate} cannot be executed safely. Install Pi through npm with a verifiable package entry.`
-  );
-};
-
-const resolvePiExecutable = (env: NodeJS.ProcessEnv = process.env): string => {
-  const configured = env.KOED_PI_EXECUTABLE?.trim();
-  if (configured && !path.isAbsolute(configured)) {
-    throw new Error("KOED_PI_EXECUTABLE must be an absolute path.");
-  }
-  const candidate = configured ?? executableOnPath(env);
-  if (!candidate)
-    throw new Error(
-      "Pi was not found. Install and authenticate Pi, or set KOED_PI_EXECUTABLE to its absolute path."
-    );
-  const canonical = fs.realpathSync(resolvePiNodeExecutablePath(candidate));
-  if (!fs.statSync(canonical).isFile())
-    throw new Error(`Pi executable is not a file: ${canonical}`);
-  if (process.platform !== "win32") fs.accessSync(canonical, fs.constants.X_OK);
-  return canonical;
-};
-
-const executableOnPath = (
-  env: NodeJS.ProcessEnv,
-  platform = process.platform
-): string | undefined => {
-  const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-  const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    for (const name of names) {
-      const candidate = path.join(directory, name);
-      try {
-        if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
-      } catch {
-        /* continue */
-      }
-    }
-  }
-  return undefined;
+const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const searchPath = piExecutableSearchPath(env);
+  return {
+    ...Object.fromEntries(
+      allowedPiEnv.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
+    ),
+    ...(searchPath ? { PATH: searchPath } : {})
+  };
 };
 
 const terminateProcessTree = (child: ChildProcessWithoutNullStreams): void => {
@@ -282,7 +222,8 @@ const discoverFromRpc = (
           );
 
           child.once("error", (error) => fail(error));
-          child.once("exit", (code) => {
+          // The launcher can exit before its final JSONL response reaches stdout.
+          child.once("close", (code) => {
             if (!fatalError && pending.size > 0)
               fail(new Error(`Pi command discovery exited with code ${code}`));
           });

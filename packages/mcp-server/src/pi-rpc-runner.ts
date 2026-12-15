@@ -12,7 +12,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
   nodeCliInvocation,
-  nodeCliProcessEnvironment
+  nodeCliProcessEnvironment,
+  piExecutableSearchDirectories,
+  piExecutableSearchPath
 } from "@koed-labs/shared";
 
 import { startPiWorkerTools } from "./pi-worker-tools.js";
@@ -128,9 +130,7 @@ const executableOnPath = (
   platform: NodeJS.Platform
 ): string | undefined => {
   const names = platform === "win32" ? ["pi.exe", "pi.cmd", "pi"] : ["pi"];
-  const delimiter = platform === "win32" ? ";" : path.delimiter;
-  for (const directory of (env.PATH ?? "").split(delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
+  for (const directory of piExecutableSearchDirectories(env, platform)) {
     for (const name of names) {
       const candidate = path.join(directory, name);
       try {
@@ -152,7 +152,10 @@ export const resolvePiExecutable = (
   if (configured && !path.isAbsolute(configured)) {
     throw new Error("KOED_PI_EXECUTABLE must be an absolute path.");
   }
-  const candidate = configured ?? executableOnPath(env, platform);
+  // Finder may supply a blank override. Preserve explicit blanks elsewhere.
+  const override =
+    platform === "darwin" && !configured ? undefined : configured;
+  const candidate = override ?? executableOnPath(env, platform);
   if (!candidate)
     throw new Error(
       "Pi was not found. Install and authenticate Pi, or set KOED_PI_EXECUTABLE to its absolute path."
@@ -203,7 +206,6 @@ export const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     "HOME",
     "USER",
     "LOGNAME",
-    "PATH",
     "TMPDIR",
     "TEMP",
     "TMP",
@@ -223,9 +225,13 @@ export const piRpcEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     "LOCALAPPDATA",
     "PATHEXT"
   ];
-  return Object.fromEntries(
-    allowed.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
-  );
+  const searchPath = piExecutableSearchPath(env);
+  return {
+    ...Object.fromEntries(
+      allowed.flatMap((name) => (env[name] ? [[name, env[name]]] : []))
+    ),
+    ...(searchPath ? { PATH: searchPath } : {})
+  };
 };
 
 type PiRpcResponse = {
@@ -342,7 +348,8 @@ const queryPiModelCapabilities = async (
         );
     }
   });
-  child.once("error", (error) => fail(error));
+  child.stdin.on("error", fail);
+  child.once("error", fail);
   child.once("exit", (code) => {
     if (!fatalError && pending.size > 0)
       fail(
