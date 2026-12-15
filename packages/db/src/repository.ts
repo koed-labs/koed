@@ -6719,11 +6719,11 @@ const buildMemorySourceRepository = (
           }
         }
         if (!presentationOnly) await flushStaleAgentBundles();
-        await flushEvents();
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)
         );
         result.rawItemsWaitingForAgentSeal = waitingSourceIds.length;
+        await flushEvents();
         if (!presentationOnly) {
           const staleMs = projectionAgentTurnStaleMs();
           for (const bundle of pendingAgentBundles.values()) {
