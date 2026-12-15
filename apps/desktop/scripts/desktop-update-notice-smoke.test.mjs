@@ -11,3 +11,16 @@ test("private packaged smoke verifies disabled notice without network or updater
   }));
   assert.equal(result.status, "disabled");
 });
+
+test("private packaged smoke rejects a staged transfer", async () => {
+  await assert.rejects(
+    verifyDisabledDesktopUpdateNotice(async () => ({
+      installedVersion: "1.0.0",
+      status: "disabled",
+      release: null,
+      checkedAt: null,
+      transfer: { phase: "ready", percent: 100 }
+    })),
+    /expected disabled update/
+  );
+});

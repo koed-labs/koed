@@ -7,7 +7,8 @@
   color: var(--v1-muted);
   font-size: 13px;
 }
-.memory-model-settings p[role="alert"] {
+.memory-model-settings p[role="alert"],
+.memory-model-settings [role="alert"] p {
   color: var(--destructive);
 }
 .memory-model-row,
@@ -72,4 +73,21 @@
   display: flex;
   gap: 9px;
   overflow-wrap: anywhere;
+}
+.memory-model-issue {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.memory-model-issue + .memory-model-issue {
+  border-top: 1px solid var(--border);
+}
+.memory-model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-start;
 }

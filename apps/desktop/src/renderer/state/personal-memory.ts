@@ -45,6 +45,7 @@ type CachedPersonalMemoryDetail = PersonalMemoryDetail & {
 };
 
 type LoadProjectsOptions = {
+  background?: "memberships" | "full";
   silent?: boolean;
   revalidateThread?: Pick<
     PersonalDesktopProjectThread,
@@ -135,6 +136,12 @@ export class PersonalMemoryStore {
   readonly #retryBaseMs: number;
   #snapshot = emptySnapshot();
   #projectRequest = 0;
+  #sourceGroups?: PersonalDesktopProject[];
+  #activeRead?: Promise<PersonalMemorySnapshot>;
+  #queuedRefresh?: {
+    membershipsOnly: boolean;
+    result: Promise<PersonalMemorySnapshot>;
+  };
   #subscriptionGeneration = 0;
   #prewarmActive = 0;
   #prewarmQueue: PersonalDesktopProjectThread[] = [];
@@ -186,6 +193,8 @@ export class PersonalMemoryStore {
       if (generation !== this.#subscriptionGeneration) return;
       this.#subscriptionGeneration++;
       this.#projectRequest++;
+      this.#activeRead = undefined;
+      this.#queuedRefresh = undefined;
       this.#projectRefreshPending = false;
       this.#detailRevalidationKeys.clear();
       this.#detailRefreshEventIds.clear();
@@ -315,15 +324,71 @@ export class PersonalMemoryStore {
     return entry;
   }
 
-  async loadProjects({
+  loadProjects({
     silent = false,
+    background,
     revalidateThread
   }: LoadProjectsOptions = {}): Promise<PersonalMemorySnapshot> {
-    if (revalidateThread) {
+    if (revalidateThread)
       this.#detailRevalidationKeys.add(
         personalMemoryThreadKey(revalidateThread)
       );
+    if (!background) return this.#startRead(silent, false, true);
+    // Startup and service recovery can request the initial inventory from
+    // several effects together. Share it until there is a complete snapshot.
+    if (this.#snapshot.inventoryPhase !== "full")
+      return this.#activeRead ?? this.#startRead(silent, false);
+
+    // Focus, live updates and confirmed drops can arrive during an inventory
+    // read. Batch them into one follow-up. A full read covers memberships too,
+    // but a read started before a write cannot confirm that drop.
+    if (this.#queuedRefresh) {
+      if (background === "full") this.#queuedRefresh.membershipsOnly = false;
+      return this.#queuedRefresh.result;
     }
+    const generation = this.#subscriptionGeneration;
+    const result = Promise.resolve().then(async () => {
+      try {
+        while (generation === this.#subscriptionGeneration && this.#activeRead)
+          await this.#activeRead;
+      } finally {
+        if (this.#queuedRefresh === queued) this.#queuedRefresh = undefined;
+      }
+      if (generation !== this.#subscriptionGeneration) return this.#snapshot;
+      const snapshot = await this.#startRead(true, queued.membershipsOnly);
+      // An explicit reload may have superseded this refresh.
+      return this.#activeRead ?? snapshot;
+    });
+    const queued = { membershipsOnly: background === "memberships", result };
+    this.#queuedRefresh = queued;
+    return result;
+  }
+
+  #startRead(
+    silent: boolean,
+    membershipsOnly: boolean,
+    waitForFolders = false
+  ): Promise<PersonalMemorySnapshot> {
+    // The refresh queue waits for publication, not optional checkout probes.
+    // Explicit callers can still await the enriched inventory. A newer read
+    // invalidates late enrichment via the existing project request number.
+    let published!: (snapshot: PersonalMemorySnapshot) => void;
+    const catalog = new Promise<PersonalMemorySnapshot>((resolve) => {
+      published = resolve;
+    });
+    const read = this.#readProjects(silent, membershipsOnly, published);
+    const active = Promise.race([catalog, read]).finally(() => {
+      if (this.#activeRead === active) this.#activeRead = undefined;
+    });
+    this.#activeRead = active;
+    return waitForFolders ? read : active;
+  }
+
+  async #readProjects(
+    silent: boolean,
+    membershipsOnly: boolean,
+    published: (snapshot: PersonalMemorySnapshot) => void
+  ): Promise<PersonalMemorySnapshot> {
     const request = ++this.#projectRequest;
     this.#replace({
       ...this.#snapshot,
@@ -345,6 +410,10 @@ export class PersonalMemoryStore {
       const { metadataProjects, localFolders, status } = details;
       const projects = mergeProjectSources(graphProjects, metadataProjects);
       if (request !== this.#projectRequest) return;
+      if (phase === "full")
+        this.#sourceGroups = graphProjects.filter(
+          (group) => !group.namedProject
+        );
       const projectsById = new Map<string, DesktopProject>();
       const threadsByKey = new Map<string, PersonalDesktopProjectThread>();
       for (const project of projects) {
@@ -393,6 +462,24 @@ export class PersonalMemoryStore {
     };
     let firstProjects: Promise<void> | undefined;
     try {
+      if (
+        membershipsOnly &&
+        this.#sourceGroups &&
+        this.#api.listNamedProjects &&
+        !this.#snapshot.error
+      ) {
+        const { localCheckouts, localFolders, reconciliationPending } =
+          this.#snapshot.inventory;
+        details = {
+          metadataProjects: localCheckouts,
+          localFolders,
+          status:
+            reconciliationPending === null ? null : { reconciliationPending }
+        };
+        const named = await this.#api.listNamedProjects();
+        publish([...this.#sourceGroups, ...named], "full");
+        return this.#snapshot;
+      }
       const graphProjects = this.#api.listProjects();
       // The initial named inventory must not wait for complete source enumeration.
       // Refreshes retain their existing, complete inventory until replacement.
@@ -427,6 +514,7 @@ export class PersonalMemoryStore {
       const [projects] = await Promise.all([graphProjects, enrichment]);
       complete = true;
       publish(projects, "full");
+      published(this.#snapshot);
       // Publish the catalog before optional first-launch preparation. Only
       // registered native checkouts selected by a current Git rule qualify.
       if (this.#api.prepareLocalFolder && request === this.#projectRequest) {
@@ -524,7 +612,10 @@ export class PersonalMemoryStore {
         this.#liveRefreshAgain = false;
         if (this.#projectRefreshPending) {
           this.#projectRefreshPending = false;
-          await this.loadProjects({ silent: true });
+          // A durable change must supersede an initial read begun before it.
+          if (this.#snapshot.inventoryPhase === "full")
+            await this.loadProjects({ silent: true, background: "full" });
+          else await this.loadProjects({ silent: true });
         }
         await this.#revalidateCachedDetails();
         await this.#refreshChangedDetails();

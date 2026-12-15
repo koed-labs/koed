@@ -76,6 +76,93 @@ const api = (overrides: Partial<PersonalDesktopApi> = {}) =>
   }) satisfies PersonalDesktopApi;
 
 describe("PersonalMemoryStore", () => {
+  it("combines pending membership and full refreshes behind an active read", async () => {
+    const fixture = createProjectSourceFixture();
+    const listProjects = vi.fn(async () => fixture.groups);
+    const listNamedProjects = vi.fn(async () =>
+      fixture.groups.filter((group) => group.namedProject)
+    );
+    const store = new PersonalMemoryStore(
+      api({ listProjects, listNamedProjects })
+    );
+    await Promise.all([
+      store.loadProjects({ background: "full" }),
+      store.loadProjects({ background: "full" })
+    ]);
+    expect(listProjects).toHaveBeenCalledOnce();
+    listNamedProjects.mockClear();
+    listProjects.mockClear();
+    let finish!: () => void;
+    listProjects.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return fixture.groups;
+    });
+    const active = store.loadProjects({ silent: true });
+    const membership = store.loadProjects({ background: "memberships" });
+    const focus = store.loadProjects({ background: "full" });
+    const laterDrop = store.loadProjects({ background: "memberships" });
+    await Promise.resolve();
+    expect(listProjects).toHaveBeenCalledOnce();
+    expect(listNamedProjects).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([active, membership, focus, laterDrop]);
+    expect(listProjects).toHaveBeenCalledTimes(2);
+    expect(listNamedProjects).not.toHaveBeenCalled();
+    expect(store.current().reading).toBe(false);
+  });
+
+  it("confirms queued drops after publication even while checkout preparation is pending", async () => {
+    const fixture = createProjectSourceFixture();
+    let finish!: (folder: (typeof fixture.localFolders)[number]) => void;
+    const pending = new Promise<(typeof fixture.localFolders)[number]>(
+      (resolve) => {
+        finish = resolve;
+      }
+    );
+    const named = vi.fn(async () => [fixture.project]);
+    const store = new PersonalMemoryStore(
+      api({
+        listProjects: async () => fixture.groups,
+        listNamedProjects: named,
+        listProjectMetadata: vi
+          .fn(async () => fixture.metadata)
+          .mockResolvedValueOnce([]),
+        prepareLocalFolder: () => pending
+      })
+    );
+    await store.loadProjects();
+    named.mockClear();
+    const reading = store.loadProjects();
+    const confirmed = vi.fn();
+    const membership = store
+      .loadProjects({ background: "memberships" })
+      .then(confirmed);
+    try {
+      await vi.waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
+      expect(named).toHaveBeenCalledOnce();
+    } finally {
+      finish(fixture.localFolders[0]!);
+      await Promise.all([reading, membership]);
+    }
+  });
+
+  it("clears a previous error and shows loading during an explicit retry after publication", async () => {
+    const listProjects = vi.fn<PersonalDesktopApi["listProjects"]>(
+      async () => []
+    );
+    const store = new PersonalMemoryStore(api({ listProjects }));
+    await store.loadProjects();
+    listProjects.mockRejectedValueOnce(new Error("Unavailable"));
+    await store.loadProjects({ background: "full" });
+    expect(store.current().error).toBe("Unavailable");
+    const retry = store.loadProjects();
+    expect(store.current()).toMatchObject({ loading: true, error: null });
+    await retry;
+    expect(store.current().loading).toBe(false);
+  });
+
   it("publishes an empty named Project before first-launch preparation and enriches its native Folder afterwards", async () => {
     const fixture = createProjectSourceFixture();
     const empty = { ...fixture.project, threads: [], eventCount: 0 };

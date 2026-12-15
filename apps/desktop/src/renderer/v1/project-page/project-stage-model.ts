@@ -1,5 +1,6 @@
 import { deduplicatePersonalInventoryConversations } from "@koed-labs/shared/personal-desktop";
 import type { DesktopProject } from "../../../project-memory-ui.js";
+import { packCoins, type CoinGroup } from "../coin/coin-groups.js";
 import { coinAge, type CoinAge } from "../coin/coin-age.js";
 import type { CoinClient } from "../coin/CoinArtwork.js";
 import { conversationClient } from "../conversation/presentation.js";
@@ -42,11 +43,7 @@ export type StageCoin = {
 };
 
 /** Older coins packed together at the back of a large cluster. */
-export type CoinRoll = {
-  id: string;
-  kind: "roll" | "ingot";
-  coins: StageCoin[];
-};
+export type CoinRoll = CoinGroup<StageCoin>;
 
 export type StageCluster = {
   magnet: StageMagnet;
@@ -67,11 +64,11 @@ export type ProjectStage = {
   total: number;
 };
 
-export const LOOSE_COIN_LIMIT = 24;
-/** The fewest coins worth a roll: fewer stay loose. */
-export const MIN_ROLL_SIZE = 5;
-export const ROLL_SIZE = 20;
-export const INGOT_SIZE = 100;
+export {
+  LOOSE_COIN_LIMIT,
+  CHEST_SIZE,
+  ROLL_SIZE
+} from "../coin/coin-groups.js";
 
 /** Log scale, so a 255-event session is a full doubloon and 3 events a dime. */
 export const coinWeight = (eventCount: number) =>
@@ -168,71 +165,20 @@ export function countDirectConversations(project: DesktopProject): number {
   ).length;
 }
 
-/** Past the loose limit, the oldest coins pack into ingots, then rolls, so a
- * large cluster stays a small pile. The last roll may be short; a remainder
- * too small for a roll stays loose. */
-export function compressCluster(coins: readonly StageCoin[]): {
-  coins: StageCoin[];
-  rolls: CoinRoll[];
-} {
-  const sorted = [...coins].sort(newestFirst);
-  const over = sorted.length - LOOSE_COIN_LIMIT;
-  if (over < MIN_ROLL_SIZE) return { coins: sorted, rolls: [] };
-  const short = over % ROLL_SIZE;
-  const packedCount = short >= MIN_ROLL_SIZE ? over : over - short;
-  const loose = sorted.slice(0, sorted.length - packedCount);
-  const packed = sorted.slice(sorted.length - packedCount);
-  const rolls: CoinRoll[] = [];
-  let at = 0;
-  while (packed.length - at >= INGOT_SIZE) {
-    rolls.push({
-      id: packed[at]!.sessionId,
-      kind: "ingot",
-      coins: packed.slice(at, at + INGOT_SIZE)
-    });
-    at += INGOT_SIZE;
-  }
-  while (at < packed.length) {
-    rolls.push({
-      id: packed[at]!.sessionId,
-      kind: "roll",
-      coins: packed.slice(at, at + ROLL_SIZE)
-    });
-    at += ROLL_SIZE;
-  }
-  return { coins: loose, rolls };
-}
-
-function rollPile(
-  coinsToPack: readonly StageCoin[],
-  unrolled: ReadonlySet<string>
+export function compressCluster(
+  coins: readonly StageCoin[],
+  openChestId?: string,
+  unrolled?: ReadonlySet<string>
 ) {
-  const { coins, rolls } = compressCluster(coinsToPack);
-  // Group first so unrolling one batch does not repack the others.
-  const remaining = rolls.flatMap((roll) => {
-    const packed = roll.coins.filter((coin) => {
-      if (!unrolled.has(coin.sessionId)) return true;
-      coins.push(coin);
-      return false;
-    });
-    return packed.length ? [{ ...roll, coins: packed }] : [];
-  });
-  return { coins, rolls: remaining };
+  return packCoins(coins, (coin) => coin.sessionId, openChestId, unrolled);
 }
 
-export function buildProjectStage(
-  project: DesktopProject,
-  now = new Date(),
-  unrolled: ReadonlySet<string> = new Set()
-): ProjectStage {
+// Resolve overlapping memberships once, before either view packs its coins.
+// Home joins these placements to sidebar rows, including pending drafts.
+export function projectPlacements(project: DesktopProject) {
   const magnets = stageMagnets(project);
   const byId = new Map(magnets.map((m) => [m.id, m]));
-  const resting = new Map<string, StageCoin[]>(magnets.map((m) => [m.id, []]));
-  const reached = new Map<string, number>(magnets.map((m) => [m.id, 0]));
-  const pouch: StageCoin[] = [];
-  const unsorted: StageCoin[] = [];
-  const threads = stageConversations(project);
-  for (const thread of threads) {
+  const placements = stageConversations(project).map((thread) => {
     const reasons = thread.membershipReasons ?? [];
     const pulls = reasons
       .flatMap((reason) => {
@@ -245,6 +191,23 @@ export function buildProjectStage(
       })
       .sort(pullOrder);
     const direct = reasons.find((r) => r.kind === "session");
+    return { thread, magnetIds: [...new Set(pulls.map((m) => m.id))], direct };
+  });
+  return { magnets, placements };
+}
+
+export function buildProjectStage(
+  project: DesktopProject,
+  now = new Date(),
+  unrolled: ReadonlySet<string> = new Set(),
+  openChestId?: string
+): ProjectStage {
+  const { magnets, placements } = projectPlacements(project);
+  const resting = new Map<string, StageCoin[]>(magnets.map((m) => [m.id, []]));
+  const reached = new Map<string, number>(magnets.map((m) => [m.id, 0]));
+  const pouch: StageCoin[] = [];
+  const unsorted: StageCoin[] = [];
+  for (const { thread, magnetIds, direct } of placements) {
     const coin: StageCoin = {
       sessionId: thread.sessionId,
       title: thread.name || "Conversation",
@@ -253,7 +216,7 @@ export function buildProjectStage(
       weight: coinWeight(thread.eventCount),
       turns: Math.max(0, thread.eventCount ?? 0),
       age: coinAge(thread.latestAt, now),
-      magnets: [...new Set(pulls.map((m) => m.id))],
+      magnets: magnetIds,
       kept: !!direct,
       ...(direct && { keptBy: direct.inclusionId })
     };
@@ -267,7 +230,7 @@ export function buildProjectStage(
     const here = resting.get(magnet.id)!;
     return {
       magnet,
-      ...rollPile(here, unrolled),
+      ...compressCluster(here, openChestId, unrolled),
       reachedElsewhere: reached.get(magnet.id)! - here.length
     };
   });
@@ -275,8 +238,8 @@ export function buildProjectStage(
     clusters,
     pouch: pouch.sort(newestFirst),
     unsorted: unsorted.sort(newestFirst),
-    kinPile: rollPile([...pouch, ...unsorted], unrolled),
-    total: threads.length
+    kinPile: compressCluster([...pouch, ...unsorted], openChestId, unrolled),
+    total: placements.length
   };
 }
 

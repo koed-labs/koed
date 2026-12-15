@@ -39,7 +39,7 @@ export const memoryAnswerInputSchema = z
     search_domain: searchDomainSchema
       .default("project")
       .describe(
-        "Use search_domain=project for the union of Personal Projects containing the current Conversation, global for all Personal Memory, or session for a known Conversation. Project recall requires a current Conversation binding and never falls back to a repository or Global. Explicit Team selectors use the separate Team scope."
+        "Use search_domain=project for the union of Personal Projects containing the current Conversation, global for all Personal Memory, or session for a known Conversation. Project recall requires a current Conversation binding and never falls back to a repository or Global."
       ),
     project_id: z.string().trim().min(1).max(4096).optional(),
     repository_context: repositoryIdentitySchema.nullable().optional(),
@@ -109,7 +109,7 @@ export const memoryAnswerRequestSchema = z
       ])
       .optional()
       .describe(
-        "Explicit Personal Project or exact Folder target. Cannot be combined with legacy selectors or Team routing."
+        "Explicit Personal Project or exact Folder target. Use it by itself to select the recall scope."
       )
   })
   .strict()
@@ -230,19 +230,23 @@ export const memoryAnswerAdapterInputSchema =
   });
 
 export const memoryAnswerMcpSchema = (
-  adapterSchema: z.ZodObject = memoryAnswerAdapterInputSchema
+  advertiseTeamRecall: boolean
 ): StandardSchemaWithJSON => {
+  const adapterSchema = memoryAnswerAdapterInputSchema;
   const publicSchema = z.strictObject(
     Object.fromEntries(
       Object.entries(adapterSchema.shape).filter(
         ([field]) =>
           field !== "conversation_id" &&
           field !== "conversation_source" &&
-          field !== "conversation_cwd"
+          field !== "conversation_cwd" &&
+          (advertiseTeamRecall ||
+            (field !== "team_workspace_id" && field !== "team_backend_id"))
       )
     )
   );
-  // Capture Hooks still add context to the actual request after the model calls.
+  // Keep validating the wire request, including Capture Hook context and
+  // Team selectors from older clients, against the full adapter schema.
   return {
     "~standard": {
       ...adapterSchema["~standard"],

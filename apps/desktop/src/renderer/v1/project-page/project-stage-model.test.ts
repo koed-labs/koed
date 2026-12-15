@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  INGOT_SIZE,
+  CHEST_SIZE,
   LOOSE_COIN_LIMIT,
-  MIN_ROLL_SIZE,
   ROLL_SIZE,
   buildProjectStage,
   coinAge,
@@ -205,27 +204,77 @@ describe("cluster compression", () => {
     }));
 
   it("keeps small clusters loose", () => {
-    const small = compressCluster(coins(LOOSE_COIN_LIMIT + MIN_ROLL_SIZE - 1));
+    const small = compressCluster(coins(LOOSE_COIN_LIMIT + ROLL_SIZE - 1));
     expect(small.rolls).toEqual([]);
-    expect(small.coins).toHaveLength(LOOSE_COIN_LIMIT + MIN_ROLL_SIZE - 1);
+    expect(small.coins).toHaveLength(LOOSE_COIN_LIMIT + ROLL_SIZE - 1);
   });
 
-  it("packs everything past the loose limit, the last roll short", () => {
-    const packed = compressCluster(coins(82));
-    expect(packed.coins).toHaveLength(LOOSE_COIN_LIMIT);
-    expect(packed.rolls.map((r) => r.coins.length)).toEqual([20, 20, 18]);
+  it("keeps recent and undated coins loose even past the newest 24", () => {
+    const threads = Array.from({ length: 64 }, (_, i) =>
+      stageThread(String(i), [git], {
+        latestAt: i < 40 ? "2026-11-22" : i === 40 ? "" : "2026-09-01"
+      })
+    );
+    const packed = cluster(
+      buildProjectStage(stageProject(threads), now),
+      "git"
+    );
+    expect(packed.coins).toHaveLength(44);
+    expect(packed.rolls).toHaveLength(1);
+    expect(packed.rolls[0]!.coins).toHaveLength(ROLL_SIZE);
+    expect(packed.rolls[0]!.coins.every((c) => c.age === "aged")).toBe(true);
   });
 
-  it("packs the oldest coins into full ingots and rolls, newest stay loose", () => {
-    const total = LOOSE_COIN_LIMIT + INGOT_SIZE + 2 * ROLL_SIZE + 7;
+  it.each([
+    [10, 0, 10],
+    [13, 0, 13],
+    [14, 1, 4],
+    [15, 1, 5],
+    [23, 1, 13],
+    [24, 2, 4]
+  ])(
+    "packs %i full rolls into %i chests plus %i loose rolls",
+    (count, chests, loose) => {
+      const packed = compressCluster(
+        coins(LOOSE_COIN_LIMIT + count * ROLL_SIZE + 7)
+      );
+      expect(packed.coins).toHaveLength(LOOSE_COIN_LIMIT + 7);
+      expect(packed.rolls.map((r) => r.kind)).toEqual([
+        ...Array(loose).fill("roll"),
+        ...Array(chests).fill("chest")
+      ]);
+      for (const group of packed.rolls)
+        expect(group.coins).toHaveLength(group.kind === "chest" ? 200 : 20);
+    }
+  );
+
+  it("opens only the chosen full chest without regrouping its neighbours", () => {
+    const all = coins(LOOSE_COIN_LIMIT + 2 * CHEST_SIZE + 4 * ROLL_SIZE + 7);
+    const packed = compressCluster(all);
+    const opened = compressCluster(all, packed.rolls[4]!.id);
+    expect(opened.rolls.slice(0, 4)).toEqual(packed.rolls.slice(0, 4));
+    expect(opened.rolls.at(-1)).toEqual(packed.rolls.at(-1));
+    const rolls = opened.rolls.slice(4, -1);
+    expect(rolls).toHaveLength(10);
+    expect(
+      rolls.every((r) => r.kind === "roll" && r.coins.length === ROLL_SIZE)
+    ).toBe(true);
+    expect(ids(rolls.flatMap((r) => r.coins))).toEqual(
+      ids(packed.rolls[4]!.coins)
+    );
+    expect(
+      ids([...opened.coins, ...opened.rolls.flatMap((r) => r.coins)])
+    ).toEqual(ids(all).reverse());
+  });
+
+  it("packs the oldest coins into full rolls and leaves the remainder loose", () => {
+    const total = LOOSE_COIN_LIMIT + 5 * ROLL_SIZE + 7;
     const packed = compressCluster(coins(total));
-    expect(packed.rolls.map((r) => [r.kind, r.coins.length])).toEqual([
-      ["ingot", INGOT_SIZE],
-      ["roll", ROLL_SIZE],
-      ["roll", ROLL_SIZE],
-      ["roll", 7]
-    ]);
-    expect(packed.coins).toHaveLength(LOOSE_COIN_LIMIT);
+    expect(packed.rolls.map((r) => r.coins.length)).toEqual(
+      Array(5).fill(ROLL_SIZE)
+    );
+    expect(packed.coins).toHaveLength(LOOSE_COIN_LIMIT + 7);
+    expect(packed.coins.at(-1)!.sessionId).toBe("c0100");
     expect(packed.coins[0]!.sessionId).toBe(
       `c${String(total - 1).padStart(4, "0")}`
     );

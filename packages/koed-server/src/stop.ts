@@ -54,6 +54,7 @@ export interface KoedServerStopResult {
 }
 
 export interface KoedServerStopOptions {
+  restarting?: boolean;
   environment?: NodeJS.ProcessEnv;
   existsSync?: typeof nodeExistsSync;
   readFileSync?: typeof readFileSync;
@@ -269,6 +270,7 @@ export const stopKoedServer = ({
     process.kill(pid, signal);
   },
   checkPid = defaultCheckPid,
+  restarting = false,
   waitForExitMs: requestedWait,
   pollIntervalMs = 100,
   sleepSync = defaultSleepSync,
@@ -430,6 +432,7 @@ export const stopKoedServer = ({
     } else {
       expectedSupervisorIdentity = lock.processIdentity;
       requestSupervisorExit(paths, {
+        ...(restarting ? { restart: true } : {}),
         pid: runtime.pid,
         startedAt: runtime.startedAt
       });

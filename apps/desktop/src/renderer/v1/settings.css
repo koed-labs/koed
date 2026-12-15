@@ -374,23 +374,6 @@
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
   }
-  .link-icon,
-  .client-icon {
-    display: grid;
-    place-items: center;
-    width: 33px;
-    height: 33px;
-    flex: none;
-    border-radius: 8px;
-    background: var(--v1-rail);
-    border: 1px solid var(--border);
-    color: var(--v1-fg2);
-  }
-  .link-icon svg,
-  .client-icon svg {
-    width: 17px;
-    height: 17px;
-  }
   .trailing-icon {
     margin-left: auto !important;
     color: var(--muted-foreground);
@@ -415,36 +398,19 @@
     align-items: center;
     gap: 10px;
   }
-  .client-model-note {
-    grid-column: 2;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    text-wrap: pretty;
-    display: grid;
-    gap: 4px;
-    color: var(--muted-foreground);
+  .client-action {
+    inline-size: 6.25em;
+    padding-inline: 0.25em;
   }
   @container (width < 410px) {
     .client-row .row-copy,
-    .client-actions,
-    .client-model-note {
+    .client-actions {
       grid-column: 2 / -1;
     }
     .client-actions {
       flex-wrap: wrap;
+      justify-content: flex-end;
     }
-  }
-  .client-model-note > div {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .client-icon svg {
-    fill: currentColor;
-  }
-  .client-icon.claude {
-    color: #c27352;
   }
   .status-dot {
     width: 6px;
