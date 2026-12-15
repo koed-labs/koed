@@ -152,7 +152,10 @@ export const resolvePiExecutable = (
   if (configured && !path.isAbsolute(configured)) {
     throw new Error("KOED_PI_EXECUTABLE must be an absolute path.");
   }
-  const candidate = configured || executableOnPath(env, platform);
+  // Finder may supply a blank override. Preserve explicit blanks elsewhere.
+  const override =
+    platform === "darwin" && !configured ? undefined : configured;
+  const candidate = override ?? executableOnPath(env, platform);
   if (!candidate)
     throw new Error(
       "Pi was not found. Install and authenticate Pi, or set KOED_PI_EXECUTABLE to its absolute path."

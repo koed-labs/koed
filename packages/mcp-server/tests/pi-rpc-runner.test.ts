@@ -56,6 +56,28 @@ describe("Pi RPC runtime boundaries", () => {
     }
   );
 
+  it.each(["", "  "])(
+    "only falls back for blank Pi overrides on macOS (%j)",
+    (override) => {
+      const root = mkdtempSync(join(tmpdir(), "koed-pi-override-"));
+      try {
+        const env = { PATH: root, KOED_PI_EXECUTABLE: override };
+        const launcher = join(root, "pi");
+        writeFileSync(launcher, "#!/bin/sh\n", { mode: 0o700 });
+        expect(resolvePiExecutable(env, { platform: "darwin" })).toBe(
+          realpathSync(launcher)
+        );
+        for (const platform of ["linux", "win32"] as const) {
+          expect(() => resolvePiExecutable(env, { platform })).toThrow(
+            "Pi was not found"
+          );
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it("canonicalizes configured executable discovery", () => {
     const root = mkdtempSync(join(tmpdir(), "koed-pi-discovery-"));
     const executable = join(root, "pi-real");

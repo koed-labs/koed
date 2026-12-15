@@ -5,16 +5,20 @@ import { describe, expect, it, vi } from "vitest";
 import { createPiCommandDiscoveryAdapter } from "./command-discovery-adapter-pi.js";
 
 describe("Pi command discovery adapter", () => {
-  it.skipIf(process.platform === "win32")(
-    "discovers global commands when a registered Pi needs a macOS fallback tool",
-    async () => {
+  it.skipIf(process.platform === "win32").each([
+    ["pi.fixture", undefined],
+    ["pi.default", ""],
+    ["pi.default", "  "]
+  ] as const)(
+    "discovers global commands via macOS fallback tools for %s with override %j",
+    async (aiClientInstanceId, override) => {
       const root = mkdtempSync(join(tmpdir(), "koed-pi-draft-"));
       const platform = vi
         .spyOn(process, "platform", "get")
         .mockReturnValue("darwin");
       try {
         const bin = join(root, ".local/bin");
-        const executablePath = join(root, "pi");
+        const executablePath = join(override === undefined ? root : bin, "pi");
         const registry = join(root, "instances.json");
         mkdirSync(bin, { recursive: true });
         writeFileSync(
@@ -47,11 +51,12 @@ printf '{"id":"%s","type":"response","success":true,"data":{"commands":[{"name":
         );
         const adapter = createPiCommandDiscoveryAdapter({
           HOME: root,
+          KOED_PI_EXECUTABLE: override,
           PATH: "tools::/usr/bin:/bin",
           KOED_AI_CLIENT_INSTANCE_REGISTRY: registry
         });
         const result = await adapter.discoverCommands({
-          aiClientInstanceId: "pi.fixture"
+          aiClientInstanceId
         });
         expect(result.map((command) => command.name)).toContain("fixture");
       } finally {
