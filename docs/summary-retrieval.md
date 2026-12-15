@@ -46,13 +46,43 @@ That time is included in the stage duration.
 PostgreSQL uses an index of Conversation items that carry approval metadata
 when it checks whether a source links to approval activity.
 
-Personal searches across all stages run raw fallback alongside the primary
-searches. Scoped leaf search starts as soon as its authorized rollup parents
-are available, including during a score scan. Once the primary stages fill
-the requested limit after filtering
-and deduplication, Recall cancels raw fallback if it is still running. The
-stage diagnostics record the cancellation. Score scans collect raw fallback
-counts for routing, and a request for raw fallback runs that stage directly.
+## Raw fallback and cancellation
+
+Raw fallback searches the original events and messages. A Personal search
+across all stages starts this work alongside the primary searches. Scoped
+leaf search starts when the parent summaries become available. A score scan
+needs fallback counts to select stages. An explicit request for raw fallback
+also waits for that stage.
+
+Once enough distinct primary results qualify, Koed returns them and cancels
+any pending fallback. The stage records `cancelled: true`. Its duration ends
+at the cancellation request. It excludes background cleanup. If the primary
+results fall short, Koed waits for fallback and reports any error.
+
+A timeout alone cannot tell when the primary results are ready. Koed uses
+a read-only transaction and a unique name for each cancellable database read.
+A separate connection asks PostgreSQL to stop that read with
+`pg_cancel_backend`. The name and backend ID identify the active read.
+
+A connection pool lets requests reuse database connections. Koed opens up to
+two extra control connections per pool so cancellation can run when the pool
+is full. Allow for these connections when sizing PostgreSQL. Koed waits for
+cancellation and rollback before it reuses a connection. If both control
+slots are busy or cancellation fails, Koed discards the affected connection.
+
+## Approval index during upgrades
+
+Migration `0007_recall_approval_item_index.sql` builds an index on
+`conversation_items`. PostgreSQL blocks writes to this table while it builds
+the index and holds the lock until the transaction ends. Schedule the upgrade
+during a quiet period if capture or history import uses this table.
+
+On a local PostgreSQL 17 copy with 39,162 rows, five index builds took
+204 to 491 ms. The median was 207 ms. These times exclude the wait for a lock
+and the rest of the migration. Larger databases or concurrent writes can
+extend the interruption.
+
+## Evidence delivery
 
 For fresh and fallback Recall within a Conversation, PostgreSQL starts with
 that session's event and message embeddings. Curated Memory candidates still

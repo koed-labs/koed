@@ -68,37 +68,56 @@ Final selected support must still fit the normal answer item and evidence-token
 limits; retaining history does not allow fabricated references or a different
 visibility to pass validation. Retrieval authorization boundaries are unchanged.
 
-A validation retry shares the execution's prompt-token budget. If its full
-prompt would lose every source, Koed can omit repeated diagnostics and carry
-one complete source or event context window that fits. For Desktop Ask
-follow-ups, the compact retry keeps a short excerpt of the last question
-and answer to identify the subject. Prior answers cannot serve as evidence.
-The AI Client selects the evidence. Koed resolves each selection before
-publishing citations. For an insufficient answer, the relevance flag reflects
-whether the answer selected partial evidence.
+The worker keeps this history only for the current task. It grants no extra
+access. Each new Memory Answer starts a fresh task and checks access again.
+Later searches use the saved sources and the final Memory Question.
 
-Before a worker follow-up, Koed estimates the delivery cost of the tool response
-and uses retrieved evidence groups to estimate the cost of a complete source.
-When a broad search looks too large, Koed offers known source selectors for
-targeted expansion or reduces the search to at most one result. A reduced
-search can return an empty result successfully. A search can be deferred
-when the response itself would consume the remaining prompt budget. Expansion
-still authorizes the requested node and its sources within the accepted scope.
+### Follow-up searches and retries
 
-Personal Project recall can use stage results prepared by the score scan
-for the original query. This applies to requests for ten results or fewer
-and allows fixed date bounds. The worker reserves one pass for each scan.
-Only the original query can use the remaining budget to prepare results.
-Hint scans return counts. The worker fetches their selected stages on demand.
-The database applies the same authorization, ranking and evidence checks
-to prepared results. The worker keeps the same search budget and
-searches again for any stage without a matching prepared result for its
-query. Scoped leaves still check their parent nodes in a separate search.
+Koed estimates how much space a reply needs before it includes any evidence.
+If that reply leaves no room for evidence, Koed defers the search.
+Otherwise, the worker uses the requested result limit to select candidates.
+A candidate is a possible source for the answer.
 
-This history is execution-local, not another durable evidence store or an access
-grant. A separate Memory Answer starts a new helper task and retrieves evidence
-again through the normal authorized pipeline. Existing durable source records
-and final Memory Question persistence remain the source of later retrieval.
+For Global Recall, Koed can reserve candidates for the current repository.
+That requires a known repository, a limit above one and two available search
+passes. A large earlier result does not change the limit for the next search.
+
+After ranking, Koed measures the actual evidence against the remaining
+prompt budget. A prompt budget limits how much text the AI Client can receive.
+Koed keeps each group of related events intact and reports omitted sources.
+The AI Client can request a specific source within the original access scope.
+
+If the AI Client retries an answer, both attempts share the prompt budget.
+If the full retry leaves no room for evidence, Koed removes repeated
+diagnostics and search history. It tries to keep one complete source or
+group of events. For Desktop Ask, Koed keeps up to 512 characters each from
+the last question and answer. If necessary, it tries 128 characters each.
+The AI Client can use that exchange to identify the subject of a follow-up.
+It cannot cite prior answers as evidence.
+
+For an `insufficient` answer, Koed sets `relevant_memory_found` from the
+evidence selection. Koed corrects a conflicting flag without another attempt.
+Koed still validates each citation before it publishes the answer.
+
+### Personal Project searches
+
+A score scan counts matches across search stages. On `/v1/memory/search`,
+a Personal Project score scan can also return source text. The caller sets
+`project_stage_budget` to an integer from 1 to 6. The request must specify
+`score_scan`, a result limit of at most 10 and no parent IDs. Fixed dates
+are valid. A rolling window such as `recent_days` prevents reuse.
+
+The optional `projectStages` field can contain decrypted results for up to
+that many stages. Treat the response as Personal Memory. The database applies
+the same access rules and ranking as a separate search. Without this option,
+the scan returns no prepared stages.
+
+The worker reserves one pass per scan. Only the original question can use
+the remaining budget to prepare results. The worker fetches results for
+search hints on demand. If a stage or limit does not match, the worker
+requests that stage separately. Scoped leaf searches always use a separate
+request to validate access to the parent nodes.
 
 ## Queue And Failure Ownership
 
