@@ -1206,6 +1206,14 @@ million UTF-16 code units of text and model names. It is discarded with the
 pass. Explicit encoding overrides bypass it, and heuristic results are not
 cached. Chunk boundaries still use the same tokenizer and limits.
 
+For repetitive historical text, Projection also reuses counts for individual
+pieces identified by the tokenizer's encoding pattern. Each pass samples the
+first 2,048 pieces per encoding. If fewer than a third are distinct, the pass
+can retain up to 20,000 short pieces per encoding, with a separate limit of
+one million input code units across both encodings. Special tokens or
+ambiguous piece boundaries use normal whole-text counting. No text or
+counts are shared between passes.
+
 Koed's operational Qwen cap is 32768 tokens. Runtime configuration defaults
 semantic Memory Event bundle rollover to 2048 tokens and embedding requests to
 4096 tokens. Values above 32768 are clamped. Projection keeps source-item

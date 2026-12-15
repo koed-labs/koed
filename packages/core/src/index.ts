@@ -275,7 +275,15 @@ export const countTokensForModel = (
 // A tokenizer applies byte-pair encoding independently to each regex match.
 // Retain only counts for this pass. Never split the input for actual chunking.
 export const createBatchTokenCounter = (): typeof countTokensForModel => {
-  const caches = new Map<TokenizerEncoding, Map<string, number>>();
+  const sampleSize = 2048;
+  const caches = new Map<
+    TokenizerEncoding,
+    {
+      sample: Set<string>;
+      sampled: number;
+      counts?: Map<string, number>;
+    }
+  >();
   let remaining = 1_000_000;
   return (text, options = {}) => {
     const resolution = resolveTokenEncodingForModel(
@@ -284,7 +292,9 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     );
     const { encoding } = resolution;
     const ranks = tokenRanks[encoding];
+    let cache = caches.get(encoding);
     if (
+      (cache?.sampled === sampleSize && !cache.counts) ||
       text.length < 64 ||
       text.length > remaining ||
       Object.keys(ranks.special_tokens).some((token) => text.includes(token))
@@ -293,14 +303,27 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     }
     // Sliced strings can keep their entire input alive.
     remaining -= text.length;
-    let counts = caches.get(encoding);
-    if (!counts) {
-      counts = new Map();
-      caches.set(encoding, counts);
+    if (!cache) {
+      cache = { sample: new Set(), sampled: 0 };
+      caches.set(encoding, cache);
     }
     try {
-      const tokenizer = tokenizerForEncoding(encoding);
       const pieces = new RegExp(ranks.pat_str, "gu");
+      // Only pay for separate encode calls when most pieces repeat. Count
+      // the sampled inputs in the ordinary way while deciding.
+      if (!cache.counts) {
+        for (const match of text.matchAll(pieces)) {
+          cache.sample.add(match[0]);
+          if (++cache.sampled === sampleSize) {
+            if (cache.sample.size < cache.sampled / 3) cache.counts = new Map();
+            cache.sample.clear();
+            break;
+          }
+        }
+        return countTokensForModel(text, options);
+      }
+      const { counts } = cache;
+      const tokenizer = tokenizerForEncoding(encoding);
       const isolated = new RegExp(ranks.pat_str, "u");
       let tokens = 0;
       let offset = 0;
