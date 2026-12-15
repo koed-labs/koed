@@ -1,5 +1,6 @@
 import {
   chunkTextForModel,
+  createBatchTokenCounter,
   countTokensForModel,
   estimateTokens,
   type MemoryActor,
@@ -11,6 +12,7 @@ import { isRecord } from "./value-helpers.js";
 // One historical pass only. Keep counts, not token arrays, and bound both
 // retained text and per-entry overhead even for very short messages.
 export const createProjectionTokenCounter = (): typeof countTokensForModel => {
+  const count = createBatchTokenCounter();
   const counts = new Map<
     string,
     { model?: string; result: TokenCountResult }
@@ -21,7 +23,7 @@ export const createProjectionTokenCounter = (): typeof countTokensForModel => {
       return countTokensForModel(text, options);
     const cached = counts.get(text);
     if (cached && cached.model === options.model) return cached.result;
-    const result = countTokensForModel(text, options);
+    const result = count(text, options);
     const size = text.length + (options.model?.length ?? 0);
     if (
       !cached &&

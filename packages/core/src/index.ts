@@ -1,4 +1,6 @@
-import { getEncoding, type Tiktoken } from "js-tiktoken";
+import { Tiktoken } from "js-tiktoken/lite";
+import cl100k from "js-tiktoken/ranks/cl100k_base";
+import o200k from "js-tiktoken/ranks/o200k_base";
 import { z } from "zod";
 import type {
   AiClientSourceRuntime,
@@ -173,6 +175,7 @@ const explicitCodexModelEncodings = new Map<string, TokenizerEncoding>([
 ]);
 
 const tokenizers = new Map<TokenizerEncoding, Tiktoken>();
+const tokenRanks = { cl100k_base: cl100k, o200k_base: o200k };
 
 const normalizeModel = (model?: string): string =>
   (model?.trim() || DEFAULT_CODEX_TOKEN_MODEL).toLowerCase();
@@ -185,7 +188,7 @@ const tokenizerForEncoding = (encoding: TokenizerEncoding): Tiktoken => {
   if (existing) {
     return existing;
   }
-  const tokenizer = getEncoding(encoding);
+  const tokenizer = new Tiktoken(tokenRanks[encoding]);
   tokenizers.set(encoding, tokenizer);
   return tokenizer;
 };
@@ -267,6 +270,62 @@ export const countTokensForModel = (
       tokenizer: "heuristic"
     };
   }
+};
+
+// A tokenizer applies byte-pair encoding independently to each regex match.
+// Retain only counts for this pass. Never split the input for actual chunking.
+export const createBatchTokenCounter = (): typeof countTokensForModel => {
+  const caches = new Map<TokenizerEncoding, Map<string, number>>();
+  let remaining = 1_000_000;
+  return (text, options = {}) => {
+    const resolution = resolveTokenEncodingForModel(
+      options.model,
+      options.encoding
+    );
+    const { encoding } = resolution;
+    const ranks = tokenRanks[encoding];
+    if (
+      text.length < 64 ||
+      text.length > remaining ||
+      Object.keys(ranks.special_tokens).some((token) => text.includes(token))
+    ) {
+      return countTokensForModel(text, options);
+    }
+    // Sliced strings can keep their entire input alive.
+    remaining -= text.length;
+    let counts = caches.get(encoding);
+    if (!counts) {
+      counts = new Map();
+      caches.set(encoding, counts);
+    }
+    try {
+      const tokenizer = tokenizerForEncoding(encoding);
+      const pieces = new RegExp(ranks.pat_str, "gu");
+      const isolated = new RegExp(ranks.pat_str, "u");
+      let tokens = 0;
+      let offset = 0;
+      for (const match of text.matchAll(pieces)) {
+        const piece = match[0];
+        if (match.index !== offset) return countTokensForModel(text, options);
+        offset += piece.length;
+        let count = counts.get(piece);
+        if (count === undefined) {
+          // A lookahead can change the boundary when read out of context.
+          if (isolated.exec(piece)?.[0] !== piece || counts.size >= 20_000) {
+            return countTokensForModel(text, options);
+          }
+          count = tokenizer.encode(piece).length;
+          if (piece.length < 80) counts.set(piece, count);
+        }
+        tokens += count;
+      }
+      if (offset === text.length)
+        return { ...resolution, tokens, tokenizer: "js-tiktoken" };
+    } catch {
+      // Preserve the usual fallback for an unencodable input.
+    }
+    return countTokensForModel(text, options);
+  };
 };
 
 export const chunkTextForModel = (
