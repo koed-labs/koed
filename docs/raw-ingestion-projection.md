@@ -122,7 +122,7 @@ test tool and disposable Folders. They do not establish Koed support.
 
 | Observation                    | Unified CLI 2.0.21                                         | Desktop 3.34.23                                                                              |
 | ------------------------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Registration tested            | User hooks and MCP in an isolated `GROK_HOME`              | Project hooks and MCP in `.cursor`                                                           |
+| Registration tested            | User hooks and MCP in an isolated `GROK_HOME`              | User and Project hooks and MCP in `.cursor`                                                  |
 | Transcript root                | `$GROK_HOME/agent-host/projects`                           | `~/.cursor/projects`                                                                         |
 | Request                        | `UserPromptSubmit` with `sessionId` and `promptId`         | `beforeSubmitPrompt` with `conversation_id` and `generation_id`                              |
 | Completed turn                 | Matching `Stop` with `reason=end_turn`. Ignore `shutdown`. | Matching `stop` with `status=completed` and a successful `turn_ended` record                 |
@@ -132,6 +132,16 @@ With default compatibility settings the CLI also ran the User's Claude
 hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
 Claude and Codex paths before it records a Folder, signals a watcher or
 changes a Recall request. Leave the User's Claude configuration in place.
+
+In a CLI test with `--add-dir`, both `cwd` and `workspaceRoot` pointed to
+the primary Folder. The transcript path was the same as for a single Folder.
+Only `$GROK_HOME/agent-host/sessions/<id>/meta.json` listed both Folders.
+The [event decoder](../packages/mcp-server/src/grok-build-events.ts) checks
+the session ID and `workspacePaths` on submission and completion. It accepts
+only one matching Folder. Desktop supplies `workspace_roots` directly.
+A change to the Folder, profile, installation, consent revision or turn ID
+invalidates the pair. Interrupting a CLI request produced only shutdown
+events, which cannot complete a turn.
 
 The first request can lack a transcript path. On resume the request pointed
 to the previous end of the file. A later completion cannot authorize an
@@ -143,6 +153,14 @@ The MCP progress token differed from that ID and repeated across servers.
 Desktop ignored an argument change from `beforeMCPExecution`. Never put a
 Conversation ID in a call based only on a tool name. A skipped call still
 reached the execution hook, so that hook alone cannot prove approval.
+
+Desktop loaded a temporary User registration without a restart and kept it
+after a window reload. A random value added to a test tool at `preToolUse`
+reached both `beforeMCPExecution` and the local MCP server after approval.
+The `command` field contained the server name, so it cannot verify which
+executable ran. A future binding must verify the registration independently
+and consume the value once. The test tool accepted an extra argument. Other
+servers with the same tool name may reject one.
 
 The [experimental reader](../packages/mcp-server/src/grok-build-transcript.ts)
 keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one

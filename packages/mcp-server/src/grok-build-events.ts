@@ -1,0 +1,272 @@
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import {
+  grokBuildBoundary,
+  grokBuildDigest,
+  grokBuildTranscriptPath,
+  grokBuildTurnLimit,
+  type GrokBuildInstallation,
+  type GrokBuildTranscript,
+  type GrokBuildBoundary
+} from "./grok-build-transcript.js";
+
+// A hook reports the primary Folder even for a CLI session with --add-dir.
+// Check the native session at both ends. A later metadata snapshot alone
+// cannot establish the scope of earlier turns.
+const cliSession = z.object({
+  schemaVersion: z.literal(1),
+  origin: z.literal("host-native"),
+  sessionId: z.uuid(),
+  workspacePaths: z.tuple([z.string()])
+});
+async function matchesCliSession(source: GrokBuildTranscript) {
+  const target = path.join(
+    source.profile,
+    "agent-host",
+    "sessions",
+    source.sessionId,
+    "meta.json"
+  );
+  if ((await realpath(target)) !== target) return false;
+  const file = await open(
+    target,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const before = await file.stat({ bigint: true });
+    if (
+      !before.isFile() ||
+      before.nlink !== 1n ||
+      before.size < 1n ||
+      before.size > 65536n
+    )
+      return false;
+    const bytes = Buffer.alloc(Number(before.size));
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+    const after = await lstat(target, { bigint: true });
+    if (
+      bytesRead !== bytes.length ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      after.ctimeNs !== before.ctimeNs ||
+      (await realpath(target)) !== target
+    )
+      return false;
+    const session = cliSession.safeParse(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    );
+    return (
+      session.success &&
+      session.data.sessionId === source.sessionId &&
+      session.data.workspacePaths[0] === source.folder
+    );
+  } finally {
+    await file.close();
+  }
+}
+
+const nativePath = z.string().min(1).max(4096);
+const text = z.string().min(1).max(grokBuildTurnLimit);
+const cli = z.object({
+  sessionId: z.uuid(),
+  session_id: z.uuid(),
+  promptId: z.uuid(),
+  cwd: nativePath,
+  workspaceRoot: nativePath
+});
+const desktop = z.object({
+  conversation_id: z.uuid(),
+  session_id: z.uuid(),
+  generation_id: z.uuid(),
+  workspace_roots: z.tuple([nativePath]),
+  cursor_version: z.string().min(1)
+});
+
+const cliEvent = z.discriminatedUnion("hook_event_name", [
+  cli.extend({
+    hook_event_name: z.literal("UserPromptSubmit"),
+    prompt: text,
+    transcriptPath: nativePath.optional(),
+    transcript_path: nativePath.optional()
+  }),
+  cli.extend({
+    hook_event_name: z.literal("Stop"),
+    reason: z.literal("end_turn"),
+    lastAssistantMessage: text,
+    transcriptPath: nativePath,
+    transcript_path: nativePath
+  })
+]);
+const desktopEvent = z.discriminatedUnion("hook_event_name", [
+  desktop.extend({
+    hook_event_name: z.literal("beforeSubmitPrompt"),
+    prompt: text,
+    transcript_path: nativePath.optional()
+  }),
+  desktop.extend({
+    hook_event_name: z.literal("stop"),
+    status: z.literal("completed"),
+    transcript_path: nativePath
+  })
+]);
+
+export interface GrokBuildRegistration {
+  installation: GrokBuildInstallation;
+  profile: string;
+  revision: number;
+}
+
+function decode(installation: GrokBuildInstallation, payload: unknown) {
+  if (installation === "cli") {
+    const result = cliEvent.safeParse(payload);
+    if (!result.success) return null;
+    const event = result.data;
+    if (
+      event.sessionId !== event.session_id ||
+      event.cwd !== event.workspaceRoot ||
+      event.transcriptPath !== event.transcript_path
+    )
+      return null;
+    return {
+      sessionId: event.sessionId,
+      turnId: event.promptId,
+      folder: event.cwd,
+      event
+    };
+  }
+  const result = desktopEvent.safeParse(payload);
+  if (!result.success) return null;
+  const event = result.data;
+  if (event.session_id !== event.conversation_id) return null;
+  return {
+    sessionId: event.conversation_id,
+    turnId: event.generation_id,
+    folder: event.workspace_roots[0],
+    event
+  };
+}
+
+interface Identity extends GrokBuildTranscript {
+  revision: number;
+  turnId: string;
+}
+export interface GrokBuildRequest extends Identity {
+  kind: "request";
+  promptDigest: string;
+  start: GrokBuildBoundary | null;
+}
+export interface GrokBuildCompletion extends Identity {
+  kind: "completion";
+  answerDigest?: string;
+  end: GrokBuildBoundary;
+}
+
+async function observe(
+  registration: GrokBuildRegistration,
+  payload: unknown
+): Promise<GrokBuildRequest | GrokBuildCompletion | null> {
+  const decoded = decode(registration.installation, payload);
+  if (
+    !decoded ||
+    !Number.isSafeInteger(registration.revision) ||
+    registration.revision < 0
+  )
+    return null;
+  const { event, sessionId, turnId, folder } = decoded;
+  const identity = {
+    installation: registration.installation,
+    profile: registration.profile,
+    revision: registration.revision,
+    sessionId,
+    turnId,
+    folder
+  };
+  const target = grokBuildTranscriptPath(identity);
+  if (
+    !target ||
+    (await realpath(folder)) !== folder ||
+    !(await lstat(folder)).isDirectory()
+  )
+    return null;
+  if (
+    registration.installation === "cli" &&
+    !(await matchesCliSession(identity))
+  )
+    return null;
+  const boundary =
+    event.transcript_path === undefined
+      ? null
+      : await grokBuildBoundary(identity, event.transcript_path);
+  if (event.transcript_path !== undefined && !boundary) return null;
+  if ("prompt" in event) {
+    // A missing path cannot turn an existing file into a first-turn range.
+    if (!boundary) {
+      try {
+        await lstat(target);
+        return null;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    return {
+      ...identity,
+      kind: "request",
+      promptDigest: grokBuildDigest(event.prompt),
+      start: boundary
+    };
+  }
+  if (!boundary) return null;
+  return {
+    ...identity,
+    kind: "completion",
+    end: boundary,
+    ...("lastAssistantMessage" in event
+      ? { answerDigest: grokBuildDigest(event.lastAssistantMessage) }
+      : {})
+  };
+}
+
+/** Call only with an active, independently verified registration. No transcript bytes enter a signal. */
+export async function observeGrokBuildEvent(
+  registration: GrokBuildRegistration,
+  payload: unknown
+) {
+  try {
+    return await observe(registration, payload);
+  } catch (error) {
+    if (
+      error instanceof SyntaxError ||
+      (error as NodeJS.ErrnoException).code ===
+        "ERR_ENCODING_INVALID_ENCODED_DATA" ||
+      ["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes(
+        (error as NodeJS.ErrnoException).code ?? ""
+      )
+    )
+      return null;
+    throw error;
+  }
+}
+
+export function matchGrokBuildTurn(
+  request: GrokBuildRequest,
+  completion: GrokBuildCompletion
+) {
+  const { start } = request;
+  const { end, answerDigest } = completion;
+  const length = end.offset - (start?.offset ?? 0);
+  if (
+    request.installation !== completion.installation ||
+    request.profile !== completion.profile ||
+    request.revision !== completion.revision ||
+    request.sessionId !== completion.sessionId ||
+    request.turnId !== completion.turnId ||
+    request.folder !== completion.folder ||
+    (start && start.fileId !== end.fileId) ||
+    length < 1 ||
+    length > grokBuildTurnLimit
+  )
+    return null;
+  return { ...request, end, answerDigest };
+}

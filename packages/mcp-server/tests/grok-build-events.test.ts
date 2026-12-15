@@ -1,0 +1,189 @@
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+  observeGrokBuildEvent,
+  matchGrokBuildTurn
+} from "../src/grok-build-events.js";
+import {
+  grokBuildTranscriptPath,
+  readGrokBuildTurn,
+  type GrokBuildInstallation
+} from "../src/grok-build-transcript.js";
+import {
+  cliEvents,
+  desktopEvents,
+  exampleTurn,
+  prompt,
+  reply,
+  session,
+  first,
+  second
+} from "./grok-build-fixtures.js";
+
+async function fixture(installation: GrokBuildInstallation) {
+  const profile = await realpath(
+    await mkdtemp(path.join(tmpdir(), "koed-grok-"))
+  );
+  onTestFinished(() => rm(profile, { force: true, recursive: true }));
+  const folder = path.join(profile, "demo");
+  await mkdir(folder);
+  const registration = { profile, installation, revision: 2 };
+  const cli = installation === "cli";
+  const source = { ...registration, folder, sessionId: session };
+  const target = grokBuildTranscriptPath(source)!;
+  await mkdir(path.dirname(target), { recursive: true });
+  const meta = path.join(
+    profile,
+    "agent-host",
+    "sessions",
+    session,
+    "meta.json"
+  );
+  const metadata = {
+    schemaVersion: 1,
+    origin: "host-native",
+    sessionId: session,
+    workspacePaths: [folder]
+  };
+  if (cli) {
+    await mkdir(path.dirname(meta), { recursive: true });
+    await writeFile(meta, JSON.stringify(metadata));
+  }
+  const events = (resumed = false) => {
+    const base = cli ? cliEvents("", resumed) : desktopEvents("", resumed);
+    const scope = cli
+      ? { cwd: folder, workspaceRoot: folder }
+      : { workspace_roots: [folder] };
+    const file = cli
+      ? { transcript_path: target, transcriptPath: target }
+      : { transcript_path: target };
+    return {
+      request: {
+        ...base.request,
+        ...scope,
+        ...(resumed ? file : {}),
+        user_email: "discard",
+        extra: "not a signal"
+      },
+      complete: { ...base.complete, ...scope, ...file },
+      failure: { ...base.failure, ...scope, ...file }
+    };
+  };
+  const observe = (event: unknown) =>
+    observeGrokBuildEvent(registration, event);
+  const append = () => appendFile(target, exampleTurn(!cli));
+  return { observe, events, append, target, folder, meta, metadata };
+}
+
+describe.each(["cli", "desktop"] as const)(
+  "Grok Build %s event pairs",
+  (installation) => {
+    it("bounds a first and resumed turn without retaining hook content", async () => {
+      const { events, observe, append } = await fixture(installation);
+      let offset = 0;
+      for (const resumed of [false, true]) {
+        const { request, complete, failure } = events(resumed);
+        const start = await observe(request);
+        if (start?.kind !== "request") throw new Error("missing request");
+        expect(start.turnId).toBe(resumed ? second : first);
+        expect(start.start?.offset ?? 0).toBe(offset);
+        await append();
+        expect(await observe(failure)).toBeNull();
+        const stop = await observe(complete);
+        if (stop?.kind !== "completion") throw new Error("missing completion");
+        for (const value of [prompt, reply, "discard", "not a signal"])
+          expect(JSON.stringify([start, stop])).not.toContain(value);
+        const turn = matchGrokBuildTurn(start, stop)!;
+        expect(
+          await readGrokBuildTurn(turn, turn.start, turn.end, turn)
+        ).toMatchObject({ prompt, answer: reply, startOffset: offset });
+        offset = stop.end.offset;
+        for (const changes of [
+          { profile: "/other" },
+          { revision: 3 },
+          { sessionId: second },
+          { turnId: session },
+          { folder: "/other" },
+          {
+            installation:
+              installation === "cli" ? ("desktop" as const) : ("cli" as const)
+          }
+        ])
+          expect(matchGrokBuildTurn(start, { ...stop, ...changes })).toBeNull();
+      }
+    });
+    it("does not recover unobserved history or accept ambiguous scope", async () => {
+      const { events, observe, append, folder } = await fixture(installation);
+      const { request, complete } = events();
+      expect(await observe({ ...request, session_id: first })).toBeNull();
+      for (const dirs of [[], [folder, "/other"], ["/other"]]) {
+        expect(
+          await observe({
+            ...request,
+            workspaceRoot: "/other",
+            workspace_roots: dirs
+          })
+        ).toBeNull();
+      }
+      await append();
+      expect(await observe(request)).toBeNull();
+      expect(
+        await observe({ ...complete, transcript_path: "/elsewhere" })
+      ).toBeNull();
+      expect(
+        await observe({ ...complete, status: "cancelled", reason: "shutdown" })
+      ).toBeNull();
+    });
+    it("cannot authorize a gap when a later completion arrives", async () => {
+      const { events, observe, append } = await fixture(installation);
+      const start = await observe(events().request);
+      await append();
+      await append();
+      const stop = await observe(events().complete);
+      if (start?.kind !== "request" || stop?.kind !== "completion")
+        throw new Error("missing events");
+      const pair = matchGrokBuildTurn(start, stop)!;
+      expect(
+        await readGrokBuildTurn(pair, pair.start, pair.end, pair)
+      ).toBeNull();
+    });
+  }
+);
+
+it("checks CLI session scope at both boundaries even when the hook reports only cwd", async () => {
+  const { observe, events, append, folder, metadata, meta } =
+    await fixture("cli");
+  const { request, complete } = events();
+  expect(await observe(request)).toMatchObject({ kind: "request" });
+  await append();
+  for (const changes of [
+    { workspacePaths: [] },
+    { workspacePaths: [folder, "/extra"] },
+    { workspacePaths: ["/other"] },
+    { origin: "imported" },
+    { schemaVersion: 2 },
+    { sessionId: second }
+  ]) {
+    await writeFile(meta, JSON.stringify({ ...metadata, ...changes }));
+    expect(await observe(complete)).toBeNull();
+    expect(await observe(events(true).request)).toBeNull();
+  }
+  await writeFile(meta, "{");
+  expect(await observe(complete)).toBeNull();
+  await writeFile(meta, JSON.stringify(metadata));
+  await rename(meta, meta + ".old");
+  expect(await observe(complete)).toBeNull();
+  await symlink(meta + ".old", meta);
+  expect(await observe(complete)).toBeNull();
+});
