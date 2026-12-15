@@ -6449,7 +6449,29 @@ export const createMemorySourceRepository = (
         pending_memory_event_generations: string[];
       }>(
         `
-          with pending_events as (
+          -- Exclude covered events before inspecting payloads and evidence.
+          -- Keep both stages in the same snapshot: invalidating a leaf must
+          -- immediately make its events eligible for a new dispatch.
+          with uncovered as materialized (
+            select me.id, me.owner_user_id, me.session_id, me.visibility,
+              me.captured_at, me.payload
+            from memory_events me
+            where me.visibility = 'personal'
+              and me.owner_user_id is not null
+              and ($2::uuid is null or me.owner_user_id = $2)
+              and me.invalidated_at is null
+              and me.personal_deleted_at is null
+              and me.include_in_lcm
+              and not exists (
+                select 1
+                from memory_node_sources mns
+                join memory_nodes mn on mn.id = mns.memory_node_id
+                where mns.memory_event_id = me.id
+                  and mn.kind = 'leaf'
+                  and mn.invalidated_at is null
+                  and mn.personal_deleted_at is null
+              )
+          ), pending_events as (
             select
               me.owner_user_id,
               me.visibility,
@@ -6471,21 +6493,15 @@ export const createMemorySourceRepository = (
                   coalesce(processing.work_class, 'normal_embedding_lcm')
                 order by me.captured_at asc, me.id asc
               ) as pending_rank
-            from memory_events me
+            from uncovered me
             left join conversation_projection_processing_outbox processing
               on processing.event_id = me.id
-            where me.visibility = 'personal'
-              and me.owner_user_id is not null
-              and ($2::uuid is null or me.owner_user_id = $2)
-              and ($3::text is null or coalesce(
+            where ($3::text is null or coalesce(
                 processing.work_class,
                 'normal_embedding_lcm'
               ) = $3)
-              and me.invalidated_at is null
-            and pds_session_recall_ready(me.session_id)
-              and me.personal_deleted_at is null
-              and me.include_in_lcm = true
-              and ${semanticMemoryEventEligibleSql("me")}
+              and pds_session_recall_ready(me.session_id)
+              and ${semanticMemoryEventEligibleSql("me", true)}
               and (
                 not exists (
                   select 1
@@ -6500,15 +6516,6 @@ export const createMemorySourceRepository = (
                     and source_authority.replica_role = 'origin_local'
                     and source_authority.lifecycle = 'active'
                 )
-              )
-              and not exists (
-                select 1
-                from memory_node_sources mns
-                join memory_nodes mn on mn.id = mns.memory_node_id
-                where mns.memory_event_id = me.id
-                  and mn.kind = 'leaf'
-                  and mn.invalidated_at is null
-                  and mn.personal_deleted_at is null
               )
           )
           select

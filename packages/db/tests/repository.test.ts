@@ -36341,6 +36341,15 @@ describeDb("memory repository visibility", () => {
     expect(afterInvalidation[0]?.pendingMemoryEventIds).toEqual(expectedIds);
     expect(afterInvalidation[0]?.dispatchKey).not.toBe(first[0]?.dispatchKey);
 
+    await pool.query(
+      "update memory_events set payload = payload || jsonb_build_object('metadata', jsonb_build_object('approvalReview',true)) where id = $1",
+      [expectedIds[0]]
+    );
+    const eligible = await repo.listPendingLcmDispatchScopes({
+      ownerUserId: owner.id
+    });
+    expect(eligible[0]?.pendingMemoryEventIds).toEqual([expectedIds[1]]);
+
     const previousMaxEvents = process.env.MEMORY_LCM_COMPACTION_MAX_EVENTS;
     process.env.MEMORY_LCM_COMPACTION_MAX_EVENTS = "1";
     try {
