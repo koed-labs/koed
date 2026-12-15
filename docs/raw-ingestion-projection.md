@@ -143,6 +143,19 @@ A change to the Folder, profile, installation, consent revision or turn ID
 invalidates the pair. Interrupting a CLI request produced only shutdown
 events, which cannot complete a turn.
 
+With the same MCP server name in three configurations, the CLI chose its
+own entry first, then Claude's, then Cursor's. Reversing installation order
+gave the same result. The [registration checks](../packages/koed-server/src/grok-build-registration.ts)
+compare `grok inspect --json` with `grok mcp list --json`. The first command
+reports the source file. The second reports the arguments, environment and
+enabled state. An inherited entry cannot verify a CLI installation.
+
+In a disposable profile, `grok mcp add` removed a comment from the TOML file.
+The registration code prepares a separate block for Koed. Removal requires
+an exact match. Desktop uses the User's `.cursor/hooks.json` and
+`.cursor/mcp.json`. The code prepares file changes in memory. It cannot
+write them or grant consent.
+
 The first request can lack a transcript path. On resume the request pointed
 to the previous end of the file. A later completion cannot authorize an
 unobserved range. Desktop shares its storage with Cursor. The pathname alone
