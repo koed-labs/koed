@@ -11,7 +11,7 @@ import {
   type PersonalSelectionSnapshot,
   type PersonalFolderReference
 } from "@koed-labs/shared";
-import type pg from "pg";
+import type { DatabaseRead } from "./cancellable-read.js";
 import { semanticMemoryEventEligibleSql } from "./approval-activity-sql.js";
 
 export type PersonalSourceSelection = {
@@ -248,7 +248,7 @@ export const personalSourceSelectionSql = (
 
 /** Recheck current authorization after candidate selection and before source decryption. */
 export const authorizedPersonalRawEvidence = async (
-  pool: Pick<pg.Pool, "query">,
+  pool: DatabaseRead,
   selection: PersonalSourceSelection,
   rows: Array<{ source_type: string; source_id: string }>,
   sourceAfter: Date | null,

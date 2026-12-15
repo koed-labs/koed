@@ -85,6 +85,10 @@
     height: 31px;
     color: var(--history-ink);
   }
+  .history-ring .lucide-search {
+    /* Centre the lens at (11, 11) in Lucide’s 24-unit viewBox. */
+    translate: calc(100% / 24) calc(100% / 24);
+  }
   .history-ring svg + svg {
     position: absolute;
     inset: 0;
@@ -93,6 +97,12 @@
     stroke: currentColor;
     stroke-width: 2.2;
     stroke-linecap: round;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .history-ring svg[data-indeterminate="true"] circle:last-child {
+      transform-origin: center;
+      animation: history-ring-spin 1s linear infinite;
+    }
   }
   .history-ring circle:first-child {
     opacity: 0.2;
@@ -111,6 +121,11 @@
   &[data-compact="true"] .history-ring {
     width: 25px;
     height: 25px;
+  }
+}
+@keyframes history-ring-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 .sidebar-history-position {

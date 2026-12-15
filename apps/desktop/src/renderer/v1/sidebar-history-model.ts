@@ -4,7 +4,7 @@ import {
   FileClock,
   History,
   Radio,
-  ScanSearch,
+  Search,
   TriangleAlert
 } from "lucide-react";
 import {
@@ -86,6 +86,7 @@ type SidebarSummary = {
   Icon: typeof History;
   tone: "quiet" | "warn" | "live" | "active";
   fraction: number | null;
+  indeterminate?: boolean;
   counts: HistoryCounts | null;
 };
 export function summarize(
@@ -245,9 +246,10 @@ export function summarize(
         ? (range ?? "Looking for conversations")
         : (count ?? "Checking progress"),
       detail,
-      Icon: finding ? ScanSearch : History,
+      Icon: finding ? Search : History,
       tone: "active",
-      fraction,
+      fraction: finding ? null : fraction,
+      indeterminate: finding || (!waiting && !count),
       counts
     };
   }

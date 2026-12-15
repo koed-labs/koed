@@ -9,6 +9,7 @@ import {
   useState,
   type RefObject
 } from "react";
+import { kinReactionTiming } from "@koed-labs/kin-engine";
 import type {
   FloatingKinBridge,
   KinActivityBridge,
@@ -21,6 +22,10 @@ import {
 } from "../v1/home/use-recall-visit.js";
 import { KoedLogo } from "../KoedLogo.js";
 import { useConversationSummaryCards } from "../v1/conversation/use-conversation-summary.js";
+import {
+  pixelkinEngineAvailable,
+  type RecallCue
+} from "../v1/pixelkin/stage.js";
 import { Pixelkin } from "../v1/pixelkin/Pixelkin.js";
 import {
   DEFAULT_AGENT_LOOK,
@@ -210,6 +215,24 @@ function ActivityPill({ state }: { state: keyof typeof states }) {
 // before resting as the Koed logo.
 const restAfterHoverMs = 3_000;
 
+function useOverheadGesture(reaction: RecallCue | null | undefined) {
+  const overhead =
+    reaction?.kind === "thinking" || reaction?.kind === "puzzled";
+  // A result first seen after completion plays the gesture before its ending.
+  const delay =
+    overhead && reaction.outcome
+      ? kinReactionTiming.outcomeMs - (reaction.fromMs ?? 0)
+      : 0;
+  const key = reaction?.key;
+  const [ended, setEnded] = useState<RecallCue["key"]>();
+  useEffect(() => {
+    if (delay <= 0) return;
+    const timer = window.setTimeout(() => setEnded(key), delay);
+    return () => window.clearTimeout(timer);
+  }, [delay, key]);
+  return overhead && (!reaction.outcome || (delay > 0 && ended !== key));
+}
+
 /**
  * The Floating Kin. Each time it appears, and whenever the pointer leaves, it
  * stays live for three seconds, then glances up and fades to the Koed logo.
@@ -257,6 +280,10 @@ export function StandaloneKin({
   const project = recall?.widgetProject;
   const visit = useRecallVisit(recall, !!project && !reduced);
   const visiting = !!visit;
+  const [canRenderGesture] = useState(pixelkinEngineAvailable);
+  const overhead = useOverheadGesture(
+    canRenderGesture ? visit?.reaction : null
+  );
   const openRecall =
     visit && recall && onOpenRecall
       ? () => onOpenRecall(recall.key)
@@ -276,6 +303,7 @@ export function StandaloneKin({
     <Avatar
       className="fk-kin-avatar fk-resting"
       data-phase={phase}
+      data-overhead={overhead || undefined}
       data-recall={visiting ? (project ? "project" : "global") : undefined}
       data-fk-hit
       data-fk-handle

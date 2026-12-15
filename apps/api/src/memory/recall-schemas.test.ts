@@ -240,4 +240,24 @@ describe("searchMemorySchema", () => {
       })
     ).toThrow();
   });
+
+  it("accepts prepared stages only for a bounded Personal Project score scan", () => {
+    const scan = {
+      query: "Release scope",
+      search_domain: "project",
+      project_id: "release",
+      retrieval_stage: "score_scan",
+      project_stage_budget: 4
+    };
+    expect(searchMemorySchema.parse(scan).project_stage_budget).toBe(4);
+    for (const input of [
+      { ...scan, search_domain: "global" },
+      { ...scan, team_workspace_id: "00000000-0000-4000-8000-000000000001" },
+      { ...scan, retrieval_stage: "leaf_search" },
+      { ...scan, recent_days: 7 },
+      { ...scan, limit: 11 }
+    ]) {
+      expect(searchMemorySchema.safeParse(input).success).toBe(false);
+    }
+  });
 });

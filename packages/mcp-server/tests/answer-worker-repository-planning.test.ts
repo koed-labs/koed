@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RepositoryIdentity } from "@koed-labs/shared";
+import * as reads from "../../db/src/cancellable-read.js";
 import { createMemorySourceRepository } from "../../db/src/repository.js";
 import { runScriptedMemoryAnswerFirstPass } from "../src/answer-worker.js";
 
@@ -12,7 +13,10 @@ const repositoryInput = (
 ): RepositorySearchInput => ({
   query: input.query as string,
   scope: "personal",
-  searchDomain: "global",
+  searchDomain:
+    (input.search_domain as RepositorySearchInput["searchDomain"]) ?? "global",
+  projectId: input.project_id as string | undefined,
+  projectStageBudget: input.project_stage_budget as number | undefined,
   repositoryContext: input.repository_context as
     | RepositoryIdentity
     | null
@@ -42,7 +46,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const repositoryFixture = (candidateCount = 3) => {
+const repositoryFixture = (
+  candidateCount = 3,
+  onCandidateQuery?: (stage: string) => Promise<void>
+) => {
   vi.stubEnv("EMBEDDING_SERVICE_URL", "http://embedding.fixture");
   vi.stubGlobal(
     "fetch",
@@ -70,6 +77,7 @@ const repositoryFixture = (candidateCount = 3) => {
           global: Number(args[3]),
           current: Number(args[12])
         });
+        await onCandidateQuery?.(stage);
         const stageIndex = stageIds.indexOf(stage);
         if (stageIndex === -1) return { rows: [] };
         return {
@@ -129,6 +137,198 @@ const repositoryFixture = (candidateCount = 3) => {
 };
 
 describe("Memory Answer repository pass planning", () => {
+  it("returns complete primary results while cancelled fallback cleans up", async () => {
+    vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
+    const { repository } = repositoryFixture();
+    let finish!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const aborted = vi.fn();
+    const read = vi
+      .spyOn(reads, "cancellableRead")
+      .mockImplementation((_, signal) => ({
+        async query() {
+          signal.addEventListener("abort", aborted, { once: true });
+          await cleanup;
+          throw new Error("late cancellation failure");
+        }
+      }));
+    try {
+      const result = await repository.searchMemoryNodes(actor, {
+        query: "release guidance",
+        scope: "personal",
+        searchDomain: "project",
+        projectId: "release",
+        limit: 2
+      });
+      expect(aborted).toHaveBeenCalledOnce();
+      expect(result.results).toHaveLength(2);
+      expect(result.metadata.stages).toContainEqual(
+        expect.objectContaining({
+          name: "raw_fallback_search",
+          cancelled: true
+        })
+      );
+    } finally {
+      finish();
+      read.mockRestore();
+    }
+  });
+
+  it("starts scoped leaves while a score scan is still collecting raw counts", async () => {
+    vi.stubEnv("MEMORY_RAG_RAW_FALLBACK_ENABLED", "true");
+    let releaseRaw!: () => void;
+    const raw = new Promise<void>((resolve) => {
+      releaseRaw = resolve;
+    });
+    const { repository, plannedStages } = repositoryFixture(
+      3,
+      async (stage) => {
+        if (stage === "raw_fallback_search") await raw;
+      }
+    );
+    const scan = repository.searchMemoryNodes(actor, {
+      query: "release guidance",
+      scope: "personal",
+      searchDomain: "project",
+      projectId: "release",
+      retrievalStage: "score_scan",
+      limit: 10
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(plannedStages.map(({ stage }) => stage)).toContain(
+          "scoped_leaf_search"
+        )
+      );
+    } finally {
+      releaseRaw();
+      await scan;
+    }
+  });
+
+  it.each([
+    { candidateCount: 3, semantic: [], scans: 1, routed: 2 },
+    { candidateCount: 22, semantic: [], scans: 1, routed: 2 },
+    { candidateCount: 3, semantic: ["shipping decision"], scans: 2, routed: 3 },
+    {
+      candidateCount: 22,
+      semantic: ["shipping decision", "launch criteria"],
+      scans: 3,
+      routed: 2
+    }
+  ])(
+    "preserves routed evidence with $candidateCount candidates and $scans scans",
+    async ({ candidateCount, semantic, scans, routed }) => {
+      const { repository, plannedStages } = repositoryFixture(candidateCount);
+      const requests: Record<string, unknown>[] = [];
+      const firstPass = (reuse: boolean) =>
+        runScriptedMemoryAnswerFirstPass({
+          query: "release guidance",
+          retrievalHints: { semantic },
+          retrievalScope: "personal",
+          searchDomain: "project",
+          projectId: "release",
+          limit: 10,
+          maxSearches: 6,
+          client: {
+            async search(input) {
+              requests.push(input);
+              const args = repositoryInput(input);
+              if (!reuse) delete args.projectStageBudget;
+              const response = await repository.searchMemoryNodes(actor, args);
+              return {
+                hits: response.results,
+                retrieval: response.metadata,
+                projectStages: response.projectStages
+              };
+            },
+            async expand() {
+              throw new Error("Unexpected expansion");
+            }
+          }
+        });
+
+      const original = await firstPass(false);
+      expect(
+        requests.filter((input) => input.retrieval_stage === "score_scan")
+      ).toHaveLength(scans);
+      expect(requests).toHaveLength(scans + routed);
+      const originalQueryCount = plannedStages.length;
+      requests.length = 0;
+      plannedStages.length = 0;
+      const reused = await firstPass(true);
+      // Both fixture stages match every query. Only the original query
+      // prepares them. A third routed task fetches the hint on demand.
+      const prepared = 2;
+      expect(
+        requests.slice(0, scans).map((input) => input.project_stage_budget)
+      ).toEqual([
+        5 - scans,
+        ...Array.from({ length: scans - 1 }, () => undefined)
+      ]);
+      expect(requests.slice(scans).map((input) => input.query)).toEqual(
+        routed > prepared ? [semantic[0]] : []
+      );
+      expect(plannedStages).toHaveLength(originalQueryCount - prepared);
+      expect(reused.errors).toEqual([]);
+      expect(reused.evidence.length).toBeGreaterThan(0);
+      expect(reused.evidence).toEqual(original.evidence);
+      expect(reused.citations).toEqual(original.citations);
+      expect(
+        reused.searches.filter((search) => search.reusedScoreScan)
+      ).toHaveLength(prepared);
+      expect(reused.searches.map((search) => search.searchPasses)).toEqual(
+        original.searches.map((search) => search.searchPasses)
+      );
+    }
+  );
+
+  it.each([
+    { recentDays: 7, limit: 10, retrievalHints: undefined },
+    { recentDays: undefined, limit: 11, retrievalHints: undefined }
+  ])(
+    "keeps normal Project routing when the scan cannot be reused (%j)",
+    async (input) => {
+      const { repository } = repositoryFixture();
+      const requests: Record<string, unknown>[] = [];
+      const result = await runScriptedMemoryAnswerFirstPass({
+        ...input,
+        query: "release guidance",
+        retrievalScope: "personal",
+        searchDomain: "project",
+        projectId: "release",
+        maxSearches: 6,
+        client: {
+          async search(args) {
+            requests.push(args);
+            const response = await repository.searchMemoryNodes(actor, {
+              ...repositoryInput(args),
+              recentDays: args.recent_days as number | undefined
+            });
+            return {
+              hits: response.results,
+              retrieval: response.metadata,
+              projectStages: response.projectStages
+            };
+          },
+          async expand() {
+            throw new Error("Unexpected expansion");
+          }
+        }
+      });
+      expect(result.errors).toEqual([]);
+      expect(result.evidence.length).toBeGreaterThan(0);
+      expect(
+        requests.some((args) => args.retrieval_stage === "leaf_search")
+      ).toBe(true);
+      expect(
+        requests.every((args) => args.project_stage_budget === undefined)
+      ).toBe(true);
+    }
+  );
+
   it.each([
     { context: repositoryContext, allowance: 2 as const },
     { context: null, allowance: 2 as const },

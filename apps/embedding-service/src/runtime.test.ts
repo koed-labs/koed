@@ -166,6 +166,42 @@ describe("EmbeddingRuntime", () => {
     ]);
   });
 
+  it("embeds a one-chunk query before starting the next background batch", async () => {
+    const firstBatchStarted = deferred();
+    const releaseFirstBatch = deferred();
+    const server = new FakeLlamaServer();
+    const embed = server.embed.bind(server);
+    server.embed = async (texts) => {
+      if (texts[0] === "one two three four five") {
+        firstBatchStarted.resolve();
+        await releaseFirstBatch.promise;
+      }
+      return embed(texts);
+    };
+    const runtime = new EmbeddingRuntime(testConfig(), testLogger());
+    runtime.embeddingServer = server;
+
+    const background = runtime.embedText(
+      ["one two three four five", "six seven eight nine ten"],
+      "background"
+    );
+    await firstBatchStarted.promise;
+    const query = runtime.embedText(["release decision"], "interactive");
+    try {
+      await vi.waitFor(() =>
+        expect(runtime.scheduler.snapshot().waiting_interactive).toBe(1)
+      );
+    } finally {
+      releaseFirstBatch.resolve();
+      await Promise.all([background, query]);
+    }
+    expect(server.embedInputs).toEqual([
+      ["one two three four five"],
+      ["release decision"],
+      ["six seven eight nine ten"]
+    ]);
+  });
+
   it("uses detokenize for chunk text and drops empty detokenized chunks", async () => {
     class UnicodeSplitServer extends FakeLlamaServer {
       override async tokenize(): Promise<TokenPiece[]> {

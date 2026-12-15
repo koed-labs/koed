@@ -66,6 +66,7 @@ import { createRepositoryReviewRepository } from "./repository-review-repository
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
+import { cancellableRead, type DatabaseRead } from "./cancellable-read.js";
 import {
   createAuditRepository,
   recordAuditEventWithClient
@@ -11634,6 +11635,8 @@ export const createMemorySourceRepository = (
         source_chunk_index: number;
         source_chunk_count: number;
         repository_contexts?: unknown[];
+        selected_repository_contexts?: unknown[];
+        source_link_count?: number;
         candidate_pool?: "global" | "current";
         observed_references?: MemorySearchResult["citation"][];
         summary_representation?: "complete_summary" | "filtered_sources";
@@ -11642,7 +11645,9 @@ export const createMemorySourceRepository = (
         name: RetrievalStageName;
         rows: VectorRow[];
         durationMs: number;
+        candidateRetryDurationMs?: number;
         parentNodeIds?: string[];
+        cancelled?: true;
       };
       const stageDiagnostics: NonNullable<RetrievalMetadata["stages"]> = [];
       const stagePriority: Record<RetrievalStageName, number> = {
@@ -11784,12 +11789,40 @@ export const createMemorySourceRepository = (
         }
         return rows;
       };
+      const primaryEvidenceRows = (
+        rowsByStage: (stage: RetrievalStageName) => VectorRow[]
+      ) => [
+        ...selectStageRowsForEvidence(
+          "rollup_search",
+          rowsByStage("rollup_search")
+        ),
+        ...rowsByStage("scoped_leaf_search"),
+        ...rowsByStage("leaf_search"),
+        ...rowsByStage("curated_memory_search"),
+        ...rowsByStage("fresh_pending_search")
+      ];
+      const aboveThreshold = (stage: StageResult) =>
+        stage.rows.filter(
+          (row) => Number(row.score) >= scoreThresholds[stage.name]
+        );
+      const searchResultText = (row: VectorRow) =>
+        (row.source_type === "memory_node"
+          ? row.summary_text
+          : codexIdePromptUserText(row.summary_text)
+        ).trim();
+      const searchResultKey = (row: VectorRow, text: string) =>
+        searchDomain === "global" || row.source_type === "memory_node"
+          ? canonicalGlobalCandidateKey(row)
+          : input.includeEventContext || !text
+            ? `${row.source_type}:${row.source_id}`
+            : `${row.visibility}:${text.toLowerCase()}`;
       const hydrateSearchRows = async (
-        rows: VectorRow[]
+        rows: VectorRow[],
+        read: DatabaseRead
       ): Promise<VectorRow[]> => {
         hydrationCount += rows.length;
         const authorizedRaw = await authorizedPersonalRawEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11804,7 +11837,7 @@ export const createMemorySourceRepository = (
         )
           databaseReads += 1;
         const authorizedDerived = await authorizedPersonalDerivedEvidence(
-          pool,
+          read,
           personalSourceSelection,
           rows,
           sourceAfter,
@@ -11890,7 +11923,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const sourceText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: row.owner_user_id,
@@ -11918,7 +11951,7 @@ export const createMemorySourceRepository = (
                 );
               }
               const summaryText = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -11951,7 +11984,7 @@ export const createMemorySourceRepository = (
                 );
               }
               structuredSummary = await decryptAuthorizedEncryptedFieldPayload(
-                pool,
+                read,
                 options.envelopeEncryptionProvider,
                 {
                   ownerUserId: hydrated.owner_user_id,
@@ -11997,9 +12030,11 @@ export const createMemorySourceRepository = (
             const runStage = async (
               stage: RetrievalStageName,
               limit: number,
-              parentNodeIds: string[] = []
+              parentNodeIds: string[] = [],
+              signal?: AbortSignal
             ): Promise<StageResult> => {
               const started = Date.now();
+              const read = signal ? cancellableRead(pool, signal) : pool;
               // Cost follows the requested operation, not stage over-fetching.
               const pools = planRepositorySearch({
                 retrievalScope: "personal",
@@ -12011,15 +12046,71 @@ export const createMemorySourceRepository = (
                 maxSearchPasses: input.maxSearchPasses
               });
               if (pools.current > 0) searchPasses = 2;
-              databaseReads += 1;
               // Admit summary generations, then retain their chunks as citations.
               const candidates = personalSearchCandidatesSql(
                 searchDomain,
                 stage
               );
-              const vectorResult = await pool.query<VectorRow>(
-                `
-              with ${candidates.ctes} candidates as (
+              const useRawFallbackPlan =
+                stage === "raw_fallback_search" &&
+                (searchDomain === "project" ||
+                  (searchDomain === "global" && pools.current === 0));
+              const queryCandidates = (optimizeRawFallback: boolean) => {
+                databaseReads += 1;
+                // The same Project membership check applies to every chunk of
+                // every source in a Captured Session.
+                // A current-repository pool uses provenance to admit candidates.
+                // Otherwise resolve provenance only for the selected Global rows.
+                const deferRepositoryContext =
+                  optimizeRawFallback && searchDomain === "global";
+                const selectedSessions = optimizeRawFallback
+                  ? `selected_raw_sessions as materialized (
+                    select scoped_session.id from sessions scoped_session
+                    where ${personalSourceSelectionSql("scoped_session", "$14")}
+                  ),`
+                  : "";
+                const selectedSourceSession = (
+                  alias: "ev_session" | "msg_session"
+                ) => {
+                  if (!optimizeRawFallback)
+                    return personalSourceSelectionSql(alias, "$14");
+                  const selected = `${alias}.id in (select id from selected_raw_sessions)`;
+                  // NULL IN an empty set is false. Global recall admits
+                  // standalone sources even when there are no eligible sessions.
+                  return searchDomain === "global"
+                    ? `(${alias}.id is null or ${selected})`
+                    : `coalesce(${selected}, false)`;
+                };
+                const eligibleEvents = deferRepositoryContext
+                  ? `eligible_raw_events as materialized (
+                      select ev.id from memory_events ev
+                      where ev.owner_user_id = $1 and ev.visibility = 'personal'
+                        and ev.invalidated_at is null and ev.personal_deleted_at is null
+                        and ev.include_in_embedding = true
+                        and (${semanticMemoryEventEligibleSql("ev")})
+                    ),`
+                  : "";
+                const eligibleEvent = deferRepositoryContext
+                  ? "ev.id in (select id from eligible_raw_events)"
+                  : semanticMemoryEventEligibleSql("ev");
+                // Each embedding references exactly one source. Separate the
+                // lookups so the event arm can use its source-link index.
+                const sourceLinksJoin = optimizeRawFallback
+                  ? `left join lateral (
+                    select memory_node_id, (count(*) over ())::integer as source_link_count
+                    from (
+                      select link.memory_node_id from memory_node_sources link
+                      where me.memory_event_id is not null and link.memory_event_id = me.memory_event_id
+                      union all
+                      select link.memory_node_id from memory_node_sources link
+                      where me.message_id is not null and link.message_id = me.message_id
+                    ) links
+                    offset 0
+                  ) mns on true`
+                  : "left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id";
+                return read.query<VectorRow>(
+                  `
+              with ${selectedSessions}${eligibleEvents}${candidates.ctes} candidates as (
                 select
                   coalesce(cma.id, mns.memory_node_id, me.memory_node_id, me.memory_event_id, me.message_id) as id,
                   me.id::text as embedding_id,
@@ -12097,7 +12188,8 @@ export const createMemorySourceRepository = (
                     case when me.memory_node_id is not null then 1 else coalesce(me.source_chunk_count, 1) end,
                     case when me.memory_node_id is not null then mn.summary_embedding_revision else null end
                   ) as candidate_key,
-                  ${candidates.repositoryContexts} as repository_contexts
+                  ${optimizeRawFallback ? "mns.source_link_count," : ""}
+                  ${deferRepositoryContext ? "null::jsonb" : candidates.repositoryContexts} as repository_contexts
                 from ${candidates.from}
                 join ${embeddingTable} v on v.memory_embedding_id = me.id
                 left join memory_nodes mn on mn.id = me.memory_node_id and mn.invalidated_at is null and mn.personal_deleted_at is null
@@ -12108,17 +12200,17 @@ export const createMemorySourceRepository = (
                  and cma.status = 'current'
                  and cma.suppressed_at is null
                  and (cma.expires_at is null or cma.expires_at > now())
-                ${candidates.contextJoin}
+                ${deferRepositoryContext ? "" : candidates.contextJoin}
                 left join sessions ev_session on ev_session.id = ev.session_id
                 left join sessions msg_session on msg_session.id = msg.session_id
-                left join memory_node_sources mns on mns.memory_event_id = me.memory_event_id or mns.message_id = me.message_id
+                ${sourceLinksJoin}
                 left join memory_nodes linked_mn on linked_mn.id = mns.memory_node_id and linked_mn.invalidated_at is null and linked_mn.personal_deleted_at is null
                 where me.invalidated_at is null
-                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${personalSourceSelectionSql("ev_session", "$14")}))
-                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${personalSourceSelectionSql("msg_session", "$14")}))
+                  and (me.memory_event_id is null or (ev.owner_user_id=$1 and ev.visibility='personal' and ev.personal_deleted_at is null and ${selectedSourceSession("ev_session")}))
+                  and (me.message_id is null or (msg.owner_user_id=$1 and msg.visibility='personal' and ${selectedSourceSession("msg_session")}))
                   and not (
                     me.memory_event_id is not null
-                    and not (${semanticMemoryEventEligibleSql("ev")})
+                    and not (${eligibleEvent})
                   )
                   and not (
                     me.message_id is not null
@@ -12207,6 +12299,7 @@ export const createMemorySourceRepository = (
                     )
                   )
               )
+              ${deferRepositoryContext ? ", selected_global_candidates as materialized (" : ""}
               select * from (
                 ${
                   searchDomain === "global" || candidates.summaryStage
@@ -12236,28 +12329,69 @@ export const createMemorySourceRepository = (
                       where not coalesce(repository_scope_matches(context->'identity',$12::text),false))
                   order by score desc, created_at desc, source_id limit $13)`
                 }
-              ) pooled order by score desc, created_at desc, source_id
+              ) pooled
+              ${
+                deferRepositoryContext
+                  ? `)
+                     select pooled.*, resolved.contexts as selected_repository_contexts
+                     from selected_global_candidates pooled
+                     join lateral (
+                       select repo_context.contexts from memory_embeddings me
+                       left join memory_events ev on ev.id = me.memory_event_id
+                       left join messages msg on msg.id = me.message_id
+                       left join curated_memory_assertions cma on cma.id = me.curated_memory_assertion_id
+                       ${candidates.contextJoin}
+                       where me.id = pooled.embedding_id::uuid
+                       offset 0
+                     ) resolved on true`
+                  : ""
+              }
+              order by score desc, created_at desc, source_id
             `,
-                [
-                  actor.userId,
-                  visibility,
-                  vectorLiteral(queryVector),
-                  // Over-fetch Global by the current pool so overlap can be backfilled.
-                  pools.global + pools.current,
-                  embedded.model,
-                  embedded.dimensions,
-                  localEmbeddingVersion(),
-                  stage,
-                  sourceAfter,
-                  sourceBefore,
-                  parentNodeIds,
-                  currentRepositoryScope,
-                  pools.current,
-                  JSON.stringify(personalSourceSelection)
-                ]
-              );
+                  [
+                    actor.userId,
+                    visibility,
+                    vectorLiteral(queryVector),
+                    // Over-fetch Global by the current pool so overlap can be backfilled.
+                    pools.global + pools.current,
+                    embedded.model,
+                    embedded.dimensions,
+                    localEmbeddingVersion(),
+                    stage,
+                    sourceAfter,
+                    sourceBefore,
+                    parentNodeIds,
+                    currentRepositoryScope,
+                    pools.current,
+                    JSON.stringify(personalSourceSelection)
+                  ]
+                );
+              };
+              let vectorResult = await queryCandidates(useRawFallbackPlan);
+              let candidateRetryDurationMs: number | undefined;
+              // Multiple links for a raw source can tie on all ranking keys.
+              // Use the original plan to preserve which link becomes the
+              // primary citation when a selected source has that ambiguity.
+              if (
+                vectorResult.rows.some(
+                  (row) => (row.source_link_count ?? 0) > 1
+                )
+              ) {
+                const retryStarted = performance.now();
+                vectorResult = await queryCandidates(false);
+                candidateRetryDurationMs = Math.round(
+                  performance.now() - retryStarted
+                );
+              }
               const uniqueRows = new Map<string, VectorRow>();
-              for (const row of vectorResult.rows) {
+              for (const candidate of vectorResult.rows) {
+                const row = candidate.selected_repository_contexts
+                  ? {
+                      ...candidate,
+                      repository_contexts:
+                        candidate.selected_repository_contexts
+                    }
+                  : candidate;
                 const key = canonicalGlobalCandidateKey(row);
                 const previous = uniqueRows.get(key);
                 const reference: MemorySearchResult["citation"] = {
@@ -12332,12 +12466,15 @@ export const createMemorySourceRepository = (
                         summary_representation: "filtered_sources" as const
                       }
                     : row;
-                })
+                }),
+                read
               );
+              signal?.throwIfAborted();
               return {
                 name: stage,
                 rows,
                 durationMs: Date.now() - started,
+                candidateRetryDurationMs,
                 parentNodeIds
               };
             };
@@ -12408,46 +12545,93 @@ export const createMemorySourceRepository = (
             const runDefaultSemanticStages = async (): Promise<
               StageResult[]
             > => {
-              const [rollups, leaves, curated, fresh, rawFallback] =
-                await Promise.all([
-                  runStage("rollup_search", rollupCandidateLimit),
-                  runStage("leaf_search", leafCandidateLimit),
-                  runStage(
-                    "curated_memory_search",
-                    curatedMemoryCandidateLimit
-                  ),
-                  runStage("fresh_pending_search", freshCandidateLimit),
+              const rollups = runStage("rollup_search", rollupCandidateLimit);
+              const primary = Promise.all([
+                rollups,
+                runStage("leaf_search", leafCandidateLimit),
+                runStage("curated_memory_search", curatedMemoryCandidateLimit),
+                runStage("fresh_pending_search", freshCandidateLimit)
+              ] as const);
+              const scopedLeaves = rollups.then((result) =>
+                runScopedLeaves(
+                  requestedParentNodeIds.length > 0
+                    ? visibleParentNodeIds
+                    : result.rows
+                        .slice(0, rollupResultLimit)
+                        .map((row) => row.source_id)
+                )
+              );
+              if (scanOnly || !rawFallbackEnabled) {
+                const [stages, scoped, raw] = await Promise.all([
+                  primary,
+                  scopedLeaves,
                   rawFallbackEnabled
                     ? runStage("raw_fallback_search", rawCandidateLimit)
-                    : Promise.resolve(skippedRawFallback)
+                    : skippedRawFallback
                 ]);
-              const selectedRollupIds =
-                requestedParentNodeIds.length > 0
-                  ? visibleParentNodeIds
-                  : rollups.rows
-                      .slice(0, rollupResultLimit)
-                      .map((row) => row.source_id);
-              const scopedLeaves = await runScopedLeaves(selectedRollupIds);
-              return [
-                rollups,
-                leaves,
-                curated,
-                fresh,
-                rawFallback,
-                scopedLeaves
-              ];
+                return [...stages, raw, scoped];
+              }
+
+              const controller = new AbortController();
+              const rawStarted = Date.now();
+              let rawFinished = false;
+              const raw = runStage(
+                "raw_fallback_search",
+                rawCandidateLimit,
+                [],
+                controller.signal
+              )
+                .then(
+                  (result) => ({ result }),
+                  (error: unknown) => ({ error })
+                )
+                .finally(() => {
+                  rawFinished = true;
+                });
+              try {
+                const [stages, scoped] = await Promise.all([
+                  primary,
+                  scopedLeaves
+                ]);
+                if (!rawFinished) {
+                  const available = [...stages, scoped];
+                  const rows = primaryEvidenceRows((name) => {
+                    const stage = available.find(
+                      (entry) => entry.name === name
+                    );
+                    return stage ? aboveThreshold(stage) : [];
+                  });
+                  const distinct = new Set(
+                    rows.map((row) =>
+                      searchResultKey(row, searchResultText(row))
+                    )
+                  );
+                  if (distinct.size >= requestedLimit) {
+                    // The raw promise handles late failures. Each read owns its
+                    // connection until cancellation and rollback finish.
+                    return [
+                      ...stages,
+                      {
+                        ...skippedRawFallback,
+                        durationMs: Date.now() - rawStarted,
+                        cancelled: true
+                      },
+                      scoped
+                    ];
+                  }
+                }
+                const outcome = await raw;
+                if ("error" in outcome) throw outcome.error;
+                return [...stages, outcome.result, scoped];
+              } finally {
+                if (!rawFinished) controller.abort();
+              }
             };
             const stages = requestedStage
               ? await runRequestedSemanticStage()
               : await runDefaultSemanticStages();
             if (stages.length > 0) {
-              vectorRows.push(
-                ...stages.flatMap((stage) =>
-                  stage.rows.filter(
-                    (row) => Number(row.score) >= scoreThresholds[stage.name]
-                  )
-                )
-              );
+              vectorRows.push(...stages.flatMap(aboveThreshold));
               embeddingMetadata = defaultRetrievalMetadata({
                 retrievalMode: "semantic_vector",
                 vectorHitsCount: vectorRows.length,
@@ -12467,14 +12651,17 @@ export const createMemorySourceRepository = (
               stageDiagnostics.push(
                 ...stages.map((stage) => ({
                   name: stage.name,
-                  ran:
-                    stage.name !== "raw_fallback_search" || rawFallbackEnabled
-                      ? true
-                      : false,
+                  ran: stage !== skippedRawFallback,
+                  ...(stage.cancelled ? { cancelled: true } : {}),
                   used: false,
                   candidateCount: stage.rows.length,
                   selectedCount: 0,
                   durationMs: stage.durationMs,
+                  ...(stage.candidateRetryDurationMs === undefined
+                    ? {}
+                    : {
+                        candidateRetryDurationMs: stage.candidateRetryDurationMs
+                      }),
                   parallelGroup:
                     stage.name === "scoped_leaf_search"
                       ? "post_rollup"
@@ -12531,194 +12718,130 @@ export const createMemorySourceRepository = (
           error: semanticRetrievalError
         });
       }
-      const merged = new Map<
-        string,
-        MemorySearchResult & {
-          createdAt: Date;
-          stagePriority: number;
-          baseScore: number;
-          repositoryContexts: unknown[];
-          selectedEmbeddingId: string | null;
-        }
-      >();
-      const addRow = (
-        row: {
-          id: string;
-          embedding_id: string | null;
-          source_type:
-            | "memory_node"
-            | "memory_event"
-            | "message"
-            | "curated_memory";
-          source_id: string;
-          retrieval_stage: RetrievalStageName;
-          parent_node_ids?: string[] | null;
-          visibility: Visibility;
-          summary_text: string;
-          lexical_anchors?: string[] | null;
-          lcm_summary_model?: string | null;
-          lcm_summary_pending?: boolean;
-          source_generation?: string | number | null;
-          occurred_at?: Date | null;
-          source_chunk_index?: number | null;
-          source_chunk_count?: number | null;
-          score: number;
-          created_at: Date;
-          repository_contexts?: unknown[];
-          observed_references?: MemorySearchResult["citation"][];
-          summary_representation?: "complete_summary" | "filtered_sources";
-        },
-        weight: number
-      ) => {
-        const summaryText = (
-          row.source_type === "memory_node"
-            ? row.summary_text
-            : codexIdePromptUserText(row.summary_text)
-        ).trim();
-        const exactAnchorMatches = (input.exactHints ?? []).filter((hint) =>
-          [summaryText, ...(row.lexical_anchors ?? [])].some((text) =>
-            text.includes(hint)
-          )
-        );
-        const normalizedText = summaryText.toLowerCase();
-        const key =
-          searchDomain === "global" || row.source_type === "memory_node"
-            ? canonicalGlobalCandidateKey(row)
-            : input.includeEventContext || !normalizedText
-              ? `${row.source_type}:${row.source_id}`
-              : `${row.visibility}:${normalizedText}`;
-        const baseScore =
-          Number(row.score) * weight +
-          Math.min(exactAnchorMatches.length, 4) * 0.25;
-        const priority = stagePriority[row.retrieval_stage];
-        const existing = merged.get(key);
-        const repositoryContexts = [
-          ...(existing?.repositoryContexts ?? []),
-          ...(row.repository_contexts ?? [])
-        ];
-        const affinity = classifyRepositoryEvidence(
-          repositoryContexts,
-          repositoryContext
-        );
-        const provenance =
-          searchDomain === "global"
-            ? {
-                project: {
-                  classification: affinity.classification,
-                  label: affinity.label,
-                  branch: affinity.branch
-                },
-                repositoryPreference: {
-                  repository: affinity.repositoryBonus,
-                  branch: affinity.branchBonus
-                },
-                sourceAssignments: repositoryContexts.flatMap((context) => {
-                  const row =
-                    context && typeof context === "object"
-                      ? (context as Record<string, unknown>)
-                      : {};
-                  if (typeof row.sessionId !== "string") return [];
-                  return [
-                    {
-                      sessionId: row.sessionId,
-                      assignmentSource:
-                        row.assignmentSource === "manual_override"
-                          ? "manual_override"
-                          : "automatic",
-                      capturedProjectLabel:
-                        typeof row.capturedProjectLabel === "string"
-                          ? row.capturedProjectLabel
-                          : null,
-                      effectiveProjectLabel: classifyRepositoryEvidence(
-                        [context],
-                        repositoryContext
-                      ).label
-                    }
-                  ];
-                }),
-                projectSources: [
-                  ...new Map(
-                    repositoryContexts.map((context) => {
-                      const source = classifyRepositoryEvidence(
-                        [context],
-                        repositoryContext
-                      );
-                      return [
-                        JSON.stringify(source),
-                        {
-                          classification: source.classification,
-                          label: source.label,
-                          branch: source.branch
-                        }
-                      ];
-                    })
-                  ).values()
-                ],
-                lineageSessionIds: [
-                  ...new Set(
-                    repositoryContexts.flatMap((context) =>
-                      typeof (context as { sessionId?: unknown })?.sessionId ===
-                      "string"
-                        ? [(context as { sessionId: string }).sessionId]
-                        : []
-                    )
-                  )
-                ]
-              }
-            : undefined;
-        const observedReferences =
-          searchDomain === "global" || row.source_type === "memory_node"
-            ? [
-                ...new Map(
-                  [
-                    ...(existing?.observedReferences ?? []),
-                    ...(row.observed_references ?? [])
-                  ].map((reference) => [JSON.stringify(reference), reference])
-                ).values()
-              ]
-            : undefined;
-        const score =
-          baseScore + affinity.repositoryBonus + affinity.branchBonus;
-        if (
-          !existing ||
-          baseScore > existing.baseScore ||
-          (baseScore === existing.baseScore &&
-            priority > existing.stagePriority)
-        ) {
-          merged.set(key, {
-            selectedEmbeddingId: row.embedding_id,
-            nodeId: row.id,
-            sourceType: row.source_type,
-            sourceId: row.source_id,
-            sourceChunkIndex: row.source_chunk_index ?? undefined,
-            sourceChunkCount: row.source_chunk_count ?? undefined,
-            retrievalStage: row.retrieval_stage,
-            parentNodeIds: [
-              ...new Set([
-                ...(existing?.parentNodeIds ?? []),
-                ...(row.parent_node_ids ?? [])
-              ])
-            ],
-            sourceGeneration: row.source_generation ?? undefined,
-            occurredAt: row.occurred_at?.toISOString(),
-            visibility: row.visibility,
-            summaryText,
-            summaryRepresentation: row.summary_representation,
-            lexicalAnchors: row.lexical_anchors ?? undefined,
-            exactAnchorMatches:
-              exactAnchorMatches.length > 0 ? exactAnchorMatches : undefined,
-            lcmNodeSummaryStatus: row.lcm_summary_pending
-              ? "pending"
-              : row.lcm_summary_model
-                ? "summarized"
-                : undefined,
-            lcmNodeSummaryModel: row.lcm_summary_model ?? undefined,
-            score,
-            baseScore,
+      const rowsByStage = (stage: RetrievalStageName): VectorRow[] =>
+        vectorRows.filter((row) => row.retrieval_stage === stage);
+      const renderResults = async (
+        stage: RetrievalStageName | null,
+        resultLimit: number
+      ): Promise<MemorySearchResult[]> => {
+        const merged = new Map<
+          string,
+          MemorySearchResult & {
+            createdAt: Date;
+            stagePriority: number;
+            baseScore: number;
+            repositoryContexts: unknown[];
+            selectedEmbeddingId: string | null;
+          }
+        >();
+        const addRow = (row: VectorRow, weight: number) => {
+          const summaryText = searchResultText(row);
+          const exactAnchorMatches = (input.exactHints ?? []).filter((hint) =>
+            [summaryText, ...(row.lexical_anchors ?? [])].some((text) =>
+              text.includes(hint)
+            )
+          );
+          const key = searchResultKey(row, summaryText);
+          const baseScore =
+            Number(row.score) * weight +
+            Math.min(exactAnchorMatches.length, 4) * 0.25;
+          const priority = stagePriority[row.retrieval_stage];
+          const existing = merged.get(key);
+          const repositoryContexts = [
+            ...(existing?.repositoryContexts ?? []),
+            ...(row.repository_contexts ?? [])
+          ];
+          const affinity = classifyRepositoryEvidence(
             repositoryContexts,
-            observedReferences,
-            provenance,
-            citation: {
+            repositoryContext
+          );
+          const provenance =
+            searchDomain === "global"
+              ? {
+                  project: {
+                    classification: affinity.classification,
+                    label: affinity.label,
+                    branch: affinity.branch
+                  },
+                  repositoryPreference: {
+                    repository: affinity.repositoryBonus,
+                    branch: affinity.branchBonus
+                  },
+                  sourceAssignments: repositoryContexts.flatMap((context) => {
+                    const row =
+                      context && typeof context === "object"
+                        ? (context as Record<string, unknown>)
+                        : {};
+                    if (typeof row.sessionId !== "string") return [];
+                    return [
+                      {
+                        sessionId: row.sessionId,
+                        assignmentSource:
+                          row.assignmentSource === "manual_override"
+                            ? "manual_override"
+                            : "automatic",
+                        capturedProjectLabel:
+                          typeof row.capturedProjectLabel === "string"
+                            ? row.capturedProjectLabel
+                            : null,
+                        effectiveProjectLabel: classifyRepositoryEvidence(
+                          [context],
+                          repositoryContext
+                        ).label
+                      }
+                    ];
+                  }),
+                  projectSources: [
+                    ...new Map(
+                      repositoryContexts.map((context) => {
+                        const source = classifyRepositoryEvidence(
+                          [context],
+                          repositoryContext
+                        );
+                        return [
+                          JSON.stringify(source),
+                          {
+                            classification: source.classification,
+                            label: source.label,
+                            branch: source.branch
+                          }
+                        ];
+                      })
+                    ).values()
+                  ],
+                  lineageSessionIds: [
+                    ...new Set(
+                      repositoryContexts.flatMap((context) =>
+                        typeof (context as { sessionId?: unknown })
+                          ?.sessionId === "string"
+                          ? [(context as { sessionId: string }).sessionId]
+                          : []
+                      )
+                    )
+                  ]
+                }
+              : undefined;
+          const observedReferences =
+            searchDomain === "global" || row.source_type === "memory_node"
+              ? [
+                  ...new Map(
+                    [
+                      ...(existing?.observedReferences ?? []),
+                      ...(row.observed_references ?? [])
+                    ].map((reference) => [JSON.stringify(reference), reference])
+                  ).values()
+                ]
+              : undefined;
+          const score =
+            baseScore + affinity.repositoryBonus + affinity.branchBonus;
+          if (
+            !existing ||
+            baseScore > existing.baseScore ||
+            (baseScore === existing.baseScore &&
+              priority > existing.stagePriority)
+          ) {
+            merged.set(key, {
+              selectedEmbeddingId: row.embedding_id,
               nodeId: row.id,
               sourceType: row.source_type,
               sourceId: row.source_id,
@@ -12734,35 +12857,191 @@ export const createMemorySourceRepository = (
               sourceGeneration: row.source_generation ?? undefined,
               occurredAt: row.occurred_at?.toISOString(),
               visibility: row.visibility,
-              provenance
-            },
-            createdAt: row.occurred_at ?? row.created_at,
-            stagePriority: priority
-          });
-        } else if (
-          existing &&
-          (searchDomain === "global" || row.source_type === "memory_node")
-        ) {
-          existing.repositoryContexts = repositoryContexts;
-          existing.score =
-            existing.baseScore +
-            affinity.repositoryBonus +
-            affinity.branchBonus;
-          existing.provenance = provenance;
-          existing.citation.provenance = provenance;
-          existing.observedReferences = observedReferences;
-          existing.parentNodeIds = [
-            ...new Set([
-              ...(existing.parentNodeIds ?? []),
-              ...(row.parent_node_ids ?? [])
-            ])
-          ];
-          existing.citation.parentNodeIds = existing.parentNodeIds;
+              summaryText,
+              summaryRepresentation: row.summary_representation,
+              lexicalAnchors: row.lexical_anchors ?? undefined,
+              exactAnchorMatches:
+                exactAnchorMatches.length > 0 ? exactAnchorMatches : undefined,
+              lcmNodeSummaryStatus: row.lcm_summary_pending
+                ? "pending"
+                : row.lcm_summary_model
+                  ? "summarized"
+                  : undefined,
+              lcmNodeSummaryModel: row.lcm_summary_model ?? undefined,
+              score,
+              baseScore,
+              repositoryContexts,
+              observedReferences,
+              provenance,
+              citation: {
+                nodeId: row.id,
+                sourceType: row.source_type,
+                sourceId: row.source_id,
+                sourceChunkIndex: row.source_chunk_index ?? undefined,
+                sourceChunkCount: row.source_chunk_count ?? undefined,
+                retrievalStage: row.retrieval_stage,
+                parentNodeIds: [
+                  ...new Set([
+                    ...(existing?.parentNodeIds ?? []),
+                    ...(row.parent_node_ids ?? [])
+                  ])
+                ],
+                sourceGeneration: row.source_generation ?? undefined,
+                occurredAt: row.occurred_at?.toISOString(),
+                visibility: row.visibility,
+                provenance
+              },
+              createdAt: row.occurred_at ?? row.created_at,
+              stagePriority: priority
+            });
+          } else if (
+            existing &&
+            (searchDomain === "global" || row.source_type === "memory_node")
+          ) {
+            existing.repositoryContexts = repositoryContexts;
+            existing.score =
+              existing.baseScore +
+              affinity.repositoryBonus +
+              affinity.branchBonus;
+            existing.provenance = provenance;
+            existing.citation.provenance = provenance;
+            existing.observedReferences = observedReferences;
+            existing.parentNodeIds = [
+              ...new Set([
+                ...(existing.parentNodeIds ?? []),
+                ...(row.parent_node_ids ?? [])
+              ])
+            ];
+            existing.citation.parentNodeIds = existing.parentNodeIds;
+          }
+        };
+
+        if (stage) {
+          for (const row of rowsByStage(stage)) {
+            addRow(row, stageWeight[stage]);
+          }
+        } else {
+          for (const row of primaryEvidenceRows(rowsByStage)) {
+            addRow(row, stageWeight[row.retrieval_stage]);
+          }
+          if (merged.size < resultLimit) {
+            for (const row of rowsByStage("raw_fallback_search")) {
+              addRow(row, stageWeight.raw_fallback_search);
+            }
+          }
         }
+
+        const selectedEmbeddingIds = new Map(
+          [...merged.values()].map((result) => [
+            retrievalContextKey(result),
+            result.selectedEmbeddingId
+          ])
+        );
+        let results: MemorySearchResult[] = [...merged.values()]
+          .sort(
+            (left, right) =>
+              right.score - left.score ||
+              right.stagePriority - left.stagePriority ||
+              right.createdAt.getTime() - left.createdAt.getTime() ||
+              (left.sourceId ?? left.nodeId).localeCompare(
+                right.sourceId ?? right.nodeId
+              )
+          )
+          .slice(0, resultLimit)
+          .map((result) => ({
+            nodeId: result.nodeId,
+            sourceType: result.sourceType,
+            sourceId: result.sourceId,
+            sourceChunkIndex: result.sourceChunkIndex,
+            sourceChunkCount: result.sourceChunkCount,
+            retrievalStage: result.retrievalStage,
+            parentNodeIds: result.parentNodeIds,
+            sourceGeneration: result.sourceGeneration,
+            occurredAt: result.occurredAt,
+            visibility: result.visibility,
+            summaryText: result.summaryText,
+            summaryRepresentation: result.summaryRepresentation,
+            lexicalAnchors: result.lexicalAnchors,
+            exactAnchorMatches: result.exactAnchorMatches,
+            lcmNodeSummaryStatus: result.lcmNodeSummaryStatus,
+            lcmNodeSummaryModel: result.lcmNodeSummaryModel,
+            score: result.score,
+            citation: result.citation,
+            provenance: result.provenance,
+            observedReferences: result.observedReferences
+          }));
+
+        if (input.includeEventContext && results.length > 0) {
+          const context = await retrieveCanonicalEventContext(
+            pool,
+            {
+              userId: actor.userId,
+              hits: results
+                .filter((result) => result.sourceType === "memory_event")
+                .map((result) => ({
+                  ...result,
+                  embeddingId: selectedEmbeddingIds.get(
+                    retrievalContextKey(result)
+                  )
+                })),
+              selection: personalSourceSelection,
+              searchDomain,
+              sessionId: input.sessionId,
+              projectId: input.projectId,
+              sourceAfter,
+              sourceBefore
+            },
+            async (event) => {
+              if (
+                event.payload.content !== ENCRYPTED_MEMORY_EVENT_TEXT &&
+                event.payload.contentEncrypted !== true
+              ) {
+                return event;
+              }
+              if (!hasMemoryEventEncryptionProvider) {
+                throw new Error(
+                  "Encryption provider is required to retrieve canonical Memory Events"
+                );
+              }
+              const payload = await decryptAuthorizedMemoryEventPayload(
+                pool,
+                await resolveMemoryEventEncryptionProvider(event.id),
+                { ownerUserId: event.owner_user_id, memoryEventId: event.id }
+              );
+              if (!payload || payload.content === ENCRYPTED_MEMORY_EVENT_TEXT) {
+                throw new Error("Encrypted canonical Memory Event is missing");
+              }
+              return {
+                ...event,
+                payload: { ...payload, contentEncrypted: false }
+              };
+            }
+          );
+          results = results.flatMap((result) => {
+            if (result.sourceType !== "memory_event") {
+              return [result];
+            }
+            const sourceItems = context.get(retrievalContextKey(result)) ?? [];
+            const matched = sourceItems.filter(
+              (item) => item.provenance?.contextRole === "matched"
+            );
+            // A stale or inaccessible source must not survive as an embedding fragment.
+            if (matched.length === 0) {
+              return [];
+            }
+            return [
+              {
+                ...result,
+                summaryText: matched[0]!.text ?? "",
+                sourceItems
+              }
+            ];
+          });
+        }
+
+        return results;
       };
 
-      const rowsByStage = (stage: RetrievalStageName): VectorRow[] =>
-        vectorRows.filter((row) => row.retrieval_stage === stage);
       const requestedStageDiagnostics = requestedStage
         ? stageDiagnostics.find((stage) => stage.name === requestedStage)
         : undefined;
@@ -12808,8 +13087,79 @@ export const createMemorySourceRepository = (
         }
       }
       if (scanOnly) {
+        // With the default candidate floors, an explicit stage with a result
+        // limit of ten or less reads the same candidate pool as this scan.
+        const projectStageBudget = Math.min(input.projectStageBudget ?? 0, 6);
+        const projectStages =
+          searchDomain === "project" &&
+          requestedLimit <= 10 &&
+          !requestedParentNodeIds.length &&
+          input.recentDays === undefined &&
+          embeddingMetadata.semanticRetrievalComplete &&
+          projectStageBudget > 0
+            ? Object.fromEntries(
+                (
+                  await Promise.allSettled(
+                    stageDiagnostics
+                      .filter((detail) => (detail.countAboveThreshold ?? 0) > 0)
+                      .slice(0, projectStageBudget)
+                      .flatMap((detail) => {
+                        const stage = vectorRows.find(
+                          (row) => row.retrieval_stage === detail.name
+                        )?.retrieval_stage;
+                        // The explicit scoped leaf search rechecks its parent
+                        // nodes and builds a pool from those authorized IDs.
+                        if (!stage || stage === "scoped_leaf_search") return [];
+                        const limit = Math.min(
+                          requestedLimit,
+                          stageMaxAllowed[stage],
+                          detail.countAboveThreshold ?? 0
+                        );
+                        return [
+                          renderResults(stage, limit).then(
+                            (hits) =>
+                              [
+                                stage,
+                                {
+                                  limit,
+                                  hits,
+                                  retrieval: defaultRetrievalMetadata({
+                                    retrievalMode: "semantic_vector",
+                                    semanticRetrievalComplete: true,
+                                    embeddingModel:
+                                      embeddingMetadata.embeddingModel,
+                                    embeddingDimensions:
+                                      embeddingMetadata.embeddingDimensions,
+                                    embeddingCalls: 0,
+                                    searchPasses: 1,
+                                    vectorHitsCount: rowsByStage(stage).length,
+                                    vectorCandidateCount:
+                                      rowsByStage(stage).length,
+                                    temporalFilter,
+                                    stages: [
+                                      {
+                                        ...detail,
+                                        durationMs: 0,
+                                        candidateRetryDurationMs: undefined,
+                                        used: hits.length > 0,
+                                        selectedCount: hits.length
+                                      }
+                                    ]
+                                  })
+                                }
+                              ] as const
+                          )
+                        ];
+                      })
+                  )
+                ).flatMap((result) =>
+                  result.status === "fulfilled" ? [result.value] : []
+                )
+              )
+            : undefined;
         return {
           results: [],
+          ...(projectStages ? { projectStages } : {}),
           metadata: {
             ...embeddingMetadata,
             searchPasses,
@@ -12826,139 +13176,7 @@ export const createMemorySourceRepository = (
           }
         };
       }
-      for (const row of [
-        ...selectStageRowsForEvidence(
-          "rollup_search",
-          rowsByStage("rollup_search")
-        ),
-        ...rowsByStage("scoped_leaf_search"),
-        ...rowsByStage("leaf_search"),
-        ...rowsByStage("curated_memory_search"),
-        ...rowsByStage("fresh_pending_search")
-      ]) {
-        if (!requestedStage || row.retrieval_stage === requestedStage) {
-          addRow(row, stageWeight[row.retrieval_stage]);
-        }
-      }
-
-      if (!requestedStage && merged.size < requestedLimit) {
-        for (const row of rowsByStage("raw_fallback_search")) {
-          addRow(row, stageWeight.raw_fallback_search);
-        }
-      } else if (requestedStage === "raw_fallback_search") {
-        for (const row of rowsByStage("raw_fallback_search")) {
-          addRow(row, stageWeight.raw_fallback_search);
-        }
-      }
-
-      const selectedEmbeddingIds = new Map(
-        [...merged.values()].map((result) => [
-          retrievalContextKey(result),
-          result.selectedEmbeddingId
-        ])
-      );
-      let results: MemorySearchResult[] = [...merged.values()]
-        .sort(
-          (left, right) =>
-            right.score - left.score ||
-            right.stagePriority - left.stagePriority ||
-            right.createdAt.getTime() - left.createdAt.getTime() ||
-            (left.sourceId ?? left.nodeId).localeCompare(
-              right.sourceId ?? right.nodeId
-            )
-        )
-        .slice(0, requestedLimit)
-        .map((result) => ({
-          nodeId: result.nodeId,
-          sourceType: result.sourceType,
-          sourceId: result.sourceId,
-          sourceChunkIndex: result.sourceChunkIndex,
-          sourceChunkCount: result.sourceChunkCount,
-          retrievalStage: result.retrievalStage,
-          parentNodeIds: result.parentNodeIds,
-          sourceGeneration: result.sourceGeneration,
-          occurredAt: result.occurredAt,
-          visibility: result.visibility,
-          summaryText: result.summaryText,
-          summaryRepresentation: result.summaryRepresentation,
-          lexicalAnchors: result.lexicalAnchors,
-          exactAnchorMatches: result.exactAnchorMatches,
-          lcmNodeSummaryStatus: result.lcmNodeSummaryStatus,
-          lcmNodeSummaryModel: result.lcmNodeSummaryModel,
-          score: result.score,
-          citation: result.citation,
-          provenance: result.provenance,
-          observedReferences: result.observedReferences
-        }));
-
-      if (input.includeEventContext && results.length > 0) {
-        const context = await retrieveCanonicalEventContext(
-          pool,
-          {
-            userId: actor.userId,
-            hits: results
-              .filter((result) => result.sourceType === "memory_event")
-              .map((result) => ({
-                ...result,
-                embeddingId: selectedEmbeddingIds.get(
-                  retrievalContextKey(result)
-                )
-              })),
-            selection: personalSourceSelection,
-            searchDomain,
-            sessionId: input.sessionId,
-            projectId: input.projectId,
-            sourceAfter,
-            sourceBefore
-          },
-          async (event) => {
-            if (
-              event.payload.content !== ENCRYPTED_MEMORY_EVENT_TEXT &&
-              event.payload.contentEncrypted !== true
-            ) {
-              return event;
-            }
-            if (!hasMemoryEventEncryptionProvider) {
-              throw new Error(
-                "Encryption provider is required to retrieve canonical Memory Events"
-              );
-            }
-            const payload = await decryptAuthorizedMemoryEventPayload(
-              pool,
-              await resolveMemoryEventEncryptionProvider(event.id),
-              { ownerUserId: event.owner_user_id, memoryEventId: event.id }
-            );
-            if (!payload || payload.content === ENCRYPTED_MEMORY_EVENT_TEXT) {
-              throw new Error("Encrypted canonical Memory Event is missing");
-            }
-            return {
-              ...event,
-              payload: { ...payload, contentEncrypted: false }
-            };
-          }
-        );
-        results = results.flatMap((result) => {
-          if (result.sourceType !== "memory_event") {
-            return [result];
-          }
-          const sourceItems = context.get(retrievalContextKey(result)) ?? [];
-          const matched = sourceItems.filter(
-            (item) => item.provenance?.contextRole === "matched"
-          );
-          // A stale or inaccessible source must not survive as an embedding fragment.
-          if (matched.length === 0) {
-            return [];
-          }
-          return [
-            {
-              ...result,
-              summaryText: matched[0]!.text ?? "",
-              sourceItems
-            }
-          ];
-        });
-      }
-
+      const results = await renderResults(requestedStage, requestedLimit);
       for (const stage of stageDiagnostics) {
         const count = results.filter(
           (result) => result.retrievalStage === stage.name

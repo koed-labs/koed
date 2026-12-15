@@ -6,6 +6,7 @@ import {
   type EnvelopeEncryptionProviderMode
 } from "@koed-labs/shared";
 import type { ActorContext, Visibility } from "./types.js";
+import type { DatabaseRead } from "./cancellable-read.js";
 
 export type EncryptedFieldSourceTable =
   | "conversation_items"
@@ -808,7 +809,7 @@ export const upsertEncryptedFieldPayloadWithClient = async (
 };
 
 export const decryptAuthorizedEncryptedFieldPayload = async (
-  pool: pg.Pool | pg.PoolClient,
+  pool: DatabaseRead,
   provider: EnvelopeEncryptionProvider | undefined,
   input: {
     ownerUserId: string | null;

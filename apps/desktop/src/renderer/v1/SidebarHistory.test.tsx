@@ -124,6 +124,44 @@ describe("Sidebar history", () => {
     }
   );
 
+  it.each([false, true])(
+    "spins through discovery and import startup until progress is known (compact: %s)",
+    async (compact) => {
+      const icon = () => button().querySelector(".history-ring > svg")!;
+      const spinner = () =>
+        button().querySelector('[data-indeterminate="true"]');
+      await render(
+        status({ ...reading, phase: "discovering", selected: null }),
+        compact
+      );
+      expect(icon().classList.contains("lucide-search")).toBe(true);
+      expect(icon().getAttribute("width")).toBe(compact ? "13" : "15");
+      expect(spinner()?.querySelectorAll("circle")).toHaveLength(2);
+
+      await render(status({ ...reading, phase: "discovering" }), compact);
+      expect(
+        spinner()
+          ?.querySelector("[stroke-dasharray]")
+          ?.getAttribute("stroke-dasharray")
+      ).toBe("25 100");
+
+      await render(status({ ...reading, activity: undefined }), compact);
+      expect(spinner()?.querySelectorAll("circle")).toHaveLength(2);
+      expect(icon().getAttribute("width")).toBe(compact ? "13" : "15");
+
+      await render(status({ ...reading, activity: activity(0) }), compact);
+      expect(spinner()).toBeNull();
+      expect(
+        button().querySelectorAll(".history-ring > svg + svg circle")
+      ).toHaveLength(1);
+      expect(button().getAttribute("aria-label")).toContain("0/10 imported");
+
+      await render(null, compact);
+      expect(icon().getAttribute("width")).toBe(compact ? "13" : "15");
+      expect(button().querySelector(".history-ring > svg + svg")).toBeNull();
+    }
+  );
+
   it("shows cumulative progress and opens the active client through Show more", async () => {
     await render(status());
     expect(button().textContent).toContain("5/10 imported");
@@ -187,7 +225,9 @@ describe("Sidebar history", () => {
         claude: { ...reading, phase: "discovering", selected: null }
       }
     });
-    expect(button().querySelector("circle")).toBeNull();
+    expect(
+      button().querySelector('[data-indeterminate="true"]')
+    ).not.toBeNull();
     expect(button().textContent).not.toContain("/");
   });
   it("shows when history is searchable and summaries are pending", async () => {
@@ -201,7 +241,9 @@ describe("Sidebar history", () => {
     );
     expect(button().textContent).toContain("10/10 imported");
     expect(button().textContent).toContain("6 awaiting summaries");
-    expect(button().querySelector(".lucide-file-clock")).not.toBeNull();
+    expect(
+      button().querySelector(".lucide-file-clock")?.getAttribute("width")
+    ).toBe("19");
     expect(button().querySelector(".lucide-check")).toBeNull();
     await click(button());
     expect(popup()?.querySelector(".lucide-file-clock")).not.toBeNull();
@@ -259,7 +301,9 @@ describe("Sidebar history", () => {
     expect(button().textContent).toContain("5/10 imported");
     await render(other({ ...reading, activity: undefined }));
     expect(button().textContent).not.toContain("imported");
-    expect(button().querySelector("circle")).toBeNull();
+    expect(
+      button().querySelector('[data-indeterminate="true"]')
+    ).not.toBeNull();
   });
   it("holds live priority through brief gaps and clears it immediately on completion or stale status", async () => {
     vi.useFakeTimers();

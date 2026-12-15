@@ -126,6 +126,8 @@ export interface MemoryAnswerAppServerExecution {
   transport?: AiClientTransport;
   answerJobId?: string;
   attemptIndex?: number;
+  durationMs?: number;
+  toolDurationMs?: number;
   status?: "succeeded" | "failed";
   errorMessage?: string;
   model: string;
@@ -441,15 +443,12 @@ const structuredMemoryAnswerSchema = z
         "not_found requires relevant_memory_found=false and no selected evidence"
       );
     }
-    if (
-      answer.memory_status === "insufficient" &&
-      answer.relevant_memory_found !== hasEvidence
-    ) {
-      contradiction(
-        "insufficient requires relevant_memory_found to match selected partial evidence"
-      );
-    }
-  });
+  })
+  .transform((answer) =>
+    answer.memory_status === "insufficient"
+      ? { ...answer, relevant_memory_found: answer.evidence.length > 0 }
+      : answer
+  );
 
 export type StructuredMemoryAnswer = z.infer<
   typeof structuredMemoryAnswerSchema
@@ -763,6 +762,7 @@ interface ToolSearchRecord {
   searchPasses?: number;
   phase?: "first_pass" | "worker";
   durationMs?: number;
+  reusedScoreScan?: true;
   errorClass?: string;
 }
 
@@ -781,6 +781,7 @@ interface MemoryAnswerBudgetLedger {
   deliveryTruncated: boolean;
   startedAt: number;
   deadlineAt: number;
+  firstPassDurationMs?: number;
   searchAttempts: number;
   expansionAttempts: number;
   workerAttempts: number;
@@ -870,6 +871,11 @@ interface MemoryAnswerToolState {
 interface MemoryAnswerAttemptRun {
   result: CodexAnswerResult;
   state: MemoryAnswerToolState;
+}
+
+interface MemoryAnswerAttemptTiming {
+  toolDurationMs: number;
+  activeToolStartedAt: number | null;
 }
 
 interface ValidatedMemoryAnswerRun {
@@ -1231,6 +1237,7 @@ const workerRetrievalDiagnostic = (value: unknown): unknown => {
             select(recordFromUnknown(stage), [
               "name",
               "ran",
+              "cancelled",
               "used",
               "candidateCount",
               "selectedCount",
@@ -2056,11 +2063,14 @@ const workerEvidenceView = (item: unknown): Record<string, unknown> => {
 
 const evidenceTokenCost = (
   item: unknown,
-  config: MemoryAnswerWorkerConfig
-): number =>
-  countTokensForModel(JSON.stringify(workerEvidenceView(item)), {
-    model: config.model
-  }).tokens;
+  config: MemoryAnswerWorkerConfig,
+  countTokens?: (text: string) => number
+): number => {
+  const text = JSON.stringify(workerEvidenceView(item));
+  return countTokens
+    ? countTokens(text)
+    : countTokensForModel(text, { model: config.model }).tokens;
+};
 
 const expansionSourceSelectorSchema = z
   .object({
@@ -2202,7 +2212,11 @@ const boundRequestedEvidence = (
 const boundEvidence = (
   evidence: unknown[],
   config: MemoryAnswerWorkerConfig,
-  options: { allowEmpty?: boolean; workerView?: boolean } = {}
+  options: {
+    allowEmpty?: boolean;
+    workerView?: boolean;
+    countWorkerTokens?: (text: string) => number;
+  } = {}
 ): {
   evidence: unknown[];
   tokenEstimate: number;
@@ -2282,7 +2296,7 @@ const boundEvidence = (
           ? { summaryText, lexicalAnchors, supportingContext }
           : safeCandidate;
       const tokens = options.workerView
-        ? evidenceTokenCost(safeCandidate, config)
+        ? evidenceTokenCost(safeCandidate, config, options.countWorkerTokens)
         : countTokensForModel(JSON.stringify(budgetContent), {
             model: config.model
           }).tokens;
@@ -2407,7 +2421,9 @@ const mergeObservedEvidence = (existing: unknown[], items: unknown[]) => {
 const indexedEvidenceObservation = (
   evidence: unknown[],
   items: unknown[],
-  config: MemoryAnswerWorkerConfig
+  config: MemoryAnswerWorkerConfig,
+  countTokens = (text: string) =>
+    countTokensForModel(text, { model: config.model }).tokens
 ) => {
   const indexes = new Map(
     evidence.map((candidate, index) => [observedEvidenceKey(candidate), index])
@@ -2416,9 +2432,7 @@ const indexedEvidenceObservation = (
     evidence_index: indexes.get(observedEvidenceKey(item)) ?? -1,
     ...(isCompleteEvidence(item)
       ? {
-          finalEvidenceTokens: countTokensForModel(JSON.stringify(item), {
-            model: config.model
-          }).tokens
+          finalEvidenceTokens: countTokens(JSON.stringify(item))
         }
       : {}),
     item: workerEvidenceView(item)
@@ -2844,6 +2858,40 @@ const dynamicToolResult = (
   text: JSON.stringify(value)
 });
 
+const hasFollowUpPromptRoom = (
+  state: MemoryAnswerToolState,
+  config: MemoryAnswerWorkerConfig,
+  stage: string,
+  query: string
+) => {
+  const priorRetrieval = [...state.retrievals].reverse().find((value) => {
+    const stages = recordFromUnknown(value).stages;
+    return (
+      Array.isArray(stages) &&
+      stages.length === 1 &&
+      recordFromUnknown(stages[0]).name === stage
+    );
+  });
+  const envelopeTokens = countTokensForModel(
+    JSON.stringify({
+      kind: "search_result",
+      query,
+      stage,
+      hits: [],
+      omittedEvidenceCount: 0,
+      retrieval: workerRetrievalDiagnostic(priorRetrieval),
+      state: toolStateSummary(state, config, true)
+    }),
+    { model: config.model }
+  ).tokens;
+  // Only defer when even the observation envelope cannot fit. Previous
+  // evidence sizes do not predict the size of the next search results.
+  return (
+    state.ledger.promptTokenEstimateConsumed + envelopeTokens <
+    config.maxPromptTokens
+  );
+};
+
 const searchPassesFromResult = (result: Record<string, unknown>): number =>
   recordFromUnknown(result.retrieval).searchPasses === 2 ? 2 : 1;
 const globalSearchContext = (
@@ -3073,7 +3121,18 @@ const createMemoryAnswerDynamicToolHandler = (
         MEMORY_RETRIEVAL_EXACT_HINT_MAX_COUNT
       );
       const { searchDomain, sessionId, projectId } = normalizeDomain(args);
+      // Use the caller's limit for both pool selection and retrieval. The
+      // evidence and prompt budgets apply to complete groups after ranking.
       const limit = clampLimit(args.limit, options.limit);
+      if (!hasFollowUpPromptRoom(state, options.config, stage, searchQuery)) {
+        const message =
+          "There is too little prompt budget for another search observation. Use supporting evidence already observed, or report what is missing.";
+        if (!state.errors.includes(message)) state.errors.push(message);
+        return dynamicToolResult(
+          { kind: "follow_up_budget", reason: "prompt_tokens", message },
+          false
+        );
+      }
       const started = Date.now();
       const context = globalSearchContext(
         searchDomain,
@@ -3412,25 +3471,49 @@ const buildDynamicMemoryAnswerPrompt = (
     .filter(Boolean)
     .join("\n");
 
-  const render = (): string => {
+  // Each trimming pass can render the same evidence in both its full and
+  // compact forms. Cache counts by exact text for this prompt build only.
+  let evidenceTokenCounts: Map<string, number> | undefined;
+  const countEvidenceTokens = (text: string): number => {
+    const cached = evidenceTokenCounts?.get(text);
+    if (cached !== undefined) return cached;
+    const tokens = countTokensForModel(text, { model: config.model }).tokens;
+    if (
+      evidenceTokenCounts &&
+      evidenceTokenCounts.size < config.maxEvidenceItems * 2
+    )
+      evidenceTokenCounts.set(text, tokens);
+    return tokens;
+  };
+  const render = (retryContextLimit?: number): string => {
+    const compactRetry = retryContextLimit !== undefined;
+    const observations = indexedEvidenceObservation(
+      mergeObservedEvidence(state.observedEvidence, state.evidence),
+      state.evidence,
+      config,
+      countEvidenceTokens
+    );
+    const admission = toolStateSummary(state, config, true);
     const firstPassContext = recordFromUnknown(
       boundedUnknown(
         {
-          evidence: indexedEvidenceObservation(
-            mergeObservedEvidence(state.observedEvidence, state.evidence),
-            state.evidence,
-            config
-          ),
-          retrievals: state.retrievals.map(workerRetrievalDiagnostic),
+          evidence: observations,
+          retrievals: compactRetry
+            ? undefined
+            : state.retrievals.map(workerRetrievalDiagnostic),
           retrievalHints: state.retrievalHints,
-          conversationContext: state.conversationContext,
+          conversationContext: compactRetry
+            ? boundedUnknown(state.conversationContext?.slice(-1), {
+                maxStringLength: retryContextLimit
+              })
+            : state.conversationContext,
           evaluationController: isDefaultMemoryAnswerEvaluation(
             state.evaluation
           )
             ? undefined
             : state.evaluation,
           orderedErrors: state.errors.slice(0, 20),
-          searchHistory: state.searches,
+          searchHistory: compactRetry ? undefined : state.searches,
           retrievalCoverage: {
             scanPositiveStages: [...availableCandidateStages(state.retrievals)],
             inspectedStages: [...inspectedSearchStages(state.searches)],
@@ -3462,11 +3545,6 @@ const buildDynamicMemoryAnswerPrompt = (
         }
       )
     );
-    const observations = indexedEvidenceObservation(
-      mergeObservedEvidence(state.observedEvidence, state.evidence),
-      state.evidence,
-      config
-    );
     const boundedObservations: unknown[] = Array.isArray(
       firstPassContext.evidence
     )
@@ -3477,7 +3555,12 @@ const buildDynamicMemoryAnswerPrompt = (
         ? observation
         : boundedObservations[index]
     );
-    firstPassContext.admission = toolStateSummary(state, config, true);
+    firstPassContext.admission = compactRetry
+      ? {
+          remainingBudgets: admission.remainingBudgets,
+          omittedSourceCount: admission.omittedSourceCount
+        }
+      : admission;
     const initialEvidenceSection = [
       state.evidence.length > 0
         ? "Initial evidence and first-pass diagnostics JSON:"
@@ -3512,6 +3595,7 @@ const buildDynamicMemoryAnswerPrompt = (
     state.ledger.eventContextPromptAdmissionOnly !== true;
   let trimmedWindowsOnly = true;
   let trimmedWindow = false;
+  const originalEvidence = state.evidence;
   let prompt = render();
   let promptTokenEstimate = countTokensForModel(prompt, {
     model: config.model
@@ -3520,13 +3604,21 @@ const buildDynamicMemoryAnswerPrompt = (
     promptTokenEstimate.tokens > promptTokenLimit &&
     state.evidence.length > 0
   ) {
+    evidenceTokenCounts ??= new Map();
     markBudgetExhausted(state.ledger, "prompt_tokens");
     const groups = rankedEvidenceGroups(state.evidence);
     const group = groups.at(-1)!;
-    retainAdmissionOmissions(
-      state,
-      omittedEvidence(group.items, "prompt_tokens", config)
+    const omitted = omittedEvidence(
+      group.items,
+      "prompt_tokens",
+      config,
+      group.items.reduce<number>(
+        (total, item) =>
+          total + evidenceTokenCost(item, config, countEvidenceTokens),
+        0
+      )
     );
+    retainAdmissionOmissions(state, omitted);
     trimmedWindowsOnly &&=
       group.windowId !== undefined || group.items.every(isCompleteEvidence);
     trimmedWindow ||=
@@ -3550,16 +3642,59 @@ const buildDynamicMemoryAnswerPrompt = (
     }
     const bounded = boundEvidence(state.evidence, config, {
       allowEmpty: true,
-      workerView: true
+      workerView: true,
+      countWorkerTokens: countEvidenceTokens
     });
     state.evidence = bounded.evidence;
     retainAdmissionOmissions(state, [
       ...(state.admissionOmissions ?? []),
-      ...omittedEvidence(group.items, "prompt_tokens", config)
+      ...omitted
     ]);
     state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
     prompt = render();
     promptTokenEstimate = countTokensForModel(prompt, { model: config.model });
+  }
+  if (promptSuffix && state.evidence.length === 0) {
+    // A fresh provider attempt needs the source body again. Spend the
+    // remaining budget on one complete group before repeating diagnostics.
+    const retryGroups = rankedEvidenceGroups(
+      mergeObservedEvidence(originalEvidence, state.observedEvidence)
+    );
+    for (const group of retryGroups) {
+      if (!group.windowId && !group.items.every(isCompleteEvidence)) continue;
+      const groupEvidence = retainEventWindowMemberships(
+        group.items,
+        new Set(group.windowId ? [group.windowId] : [])
+      );
+      const bounded = boundEvidence(groupEvidence, config, {
+        allowEmpty: true,
+        workerView: true,
+        countWorkerTokens: countEvidenceTokens
+      });
+      if (bounded.evidence.length !== groupEvidence.length) continue;
+      state.evidence = bounded.evidence;
+      state.ledger.evidenceTokenEstimate = bounded.tokenEstimate;
+      // Count only sources still missing from this candidate prompt.
+      const priorOmissions = state.admissionOmissions;
+      retainAdmissionOmissions(state, []);
+      // A fresh session needs the last exchange to resolve follow-up questions.
+      for (const limit of state.conversationContext?.length
+        ? [512, 128]
+        : [0]) {
+        const retryPrompt = render(limit);
+        const retryTokens = countTokensForModel(retryPrompt, {
+          model: config.model
+        });
+        if (retryTokens.tokens <= promptTokenLimit) {
+          if (!priorOperationalPromptFailure)
+            state.ledger.eventContextPromptAdmissionOnly = true;
+          return { prompt: retryPrompt, promptTokens: retryTokens };
+        }
+      }
+      state.admissionOmissions = priorOmissions;
+    }
+    state.evidence = [];
+    state.ledger.evidenceTokenEstimate = 0;
   }
   if (promptTokenEstimate.tokens > promptTokenLimit) {
     throw new Error(
@@ -3577,7 +3712,8 @@ const runCodexWithRetries = async (
   config: MemoryAnswerWorkerConfig,
   runner: (
     timeoutMs: number,
-    validationFeedback?: string
+    validationFeedback: string | undefined,
+    timing: MemoryAnswerAttemptTiming
   ) => Promise<MemoryAnswerAttemptRun>,
   validate: (run: MemoryAnswerAttemptRun) => ValidatedMemoryAnswerRun,
   attempts: MemoryAnswerAppServerExecution[],
@@ -3598,18 +3734,36 @@ const runCodexWithRetries = async (
     if (attempt > 1 && !canStartAttempt()) {
       break;
     }
+    const startedAt = performance.now();
+    const timing: MemoryAnswerAttemptTiming = {
+      toolDurationMs: 0,
+      activeToolStartedAt: null
+    };
+    const executionFields = () => {
+      const finishedAt = performance.now();
+      return {
+        ...executionIdentity,
+        answerJobId,
+        attemptIndex: attempt,
+        durationMs: Math.round(finishedAt - startedAt),
+        toolDurationMs: Math.round(
+          timing.toolDurationMs +
+            (timing.activeToolStartedAt === null
+              ? 0
+              : finishedAt - timing.activeToolStartedAt)
+        )
+      };
+    };
     let run: MemoryAnswerAttemptRun | undefined;
     try {
-      run = await runner(config.timeoutMs, lastErrorMessage);
+      run = await runner(config.timeoutMs, lastErrorMessage, timing);
       const result = run.result;
       if (result.text.trim().length === 0) {
         throw new Error("Codex memory answer produced empty output");
       }
       const validated = validate(run);
       attempts.push({
-        ...executionIdentity,
-        answerJobId,
-        attemptIndex: attempt,
+        ...executionFields(),
         status: "succeeded",
         model: result.model,
         tokenUsage: result.tokenUsage,
@@ -3644,9 +3798,7 @@ const runCodexWithRetries = async (
           : undefined;
       if (run) {
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: errorMessage(error),
           model: run.result.model,
@@ -3662,9 +3814,7 @@ const runCodexWithRetries = async (
         error instanceof AiClientUsageError
       ) {
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: error.message,
           model: error.model,
@@ -3694,9 +3844,7 @@ const runCodexWithRetries = async (
               ).codexAppServerProcessMetrics
             : undefined;
         attempts.push({
-          ...executionIdentity,
-          answerJobId,
-          attemptIndex: attempt,
+          ...executionFields(),
           status: "failed",
           errorMessage: errorMessage(error),
           model: config.model,
@@ -3877,6 +4025,7 @@ const memoryAnswerTrace = (options: {
 }): Record<string, unknown> => {
   const trace: Record<string, unknown> = {
     version: 2,
+    firstPassDurationMs: options.state.ledger.firstPassDurationMs,
     ...(!isDefaultMemoryAnswerEvaluation(options.state.evaluation)
       ? { evaluationController: options.state.evaluation }
       : {}),
@@ -3918,6 +4067,8 @@ const memoryAnswerTrace = (options: {
       .map((attempt) => ({
         attemptIndex: attempt.attemptIndex,
         status: attempt.status,
+        durationMs: attempt.durationMs,
+        toolDurationMs: attempt.toolDurationMs,
         errorClass: traceErrorClass(attempt.errorMessage),
         model: attempt.model.slice(0, 128),
         tokenUsage: boundedUnknown(attempt.tokenUsage, {
@@ -4074,6 +4225,7 @@ const runClaudeMemoryAnswer = async (
         dynamicToolSpecs()[2]!.description,
         {
           nodeId: z.string(),
+          sources: expansionSourceSelectorsSchema.optional(),
           search_domain: z.enum(["project", "session", "global"]).optional(),
           project_id: z.string().optional(),
           session_id: z.string().optional()
@@ -4541,12 +4693,23 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
     Math.max(1, Math.ceil(firstPassBudget / (1 + passCost)))
   );
   const scanQueries = queries.slice(0, scanCount);
+  const preparationBudget =
+    options.retrievalScope === "personal" &&
+    options.searchDomain === "project" &&
+    !options.teamWorkspaceId &&
+    options.limit <= 10 &&
+    options.recentDays === undefined
+      ? Math.min(6, firstPassBudget - scanCount)
+      : 0;
   const skippedQueries = queries.slice(scanCount).map((candidate) => ({
     ...candidate,
     reason: "search_budget" as const
   }));
   const scans = await Promise.all(
-    scanQueries.map(async ({ query }) => {
+    scanQueries.map(async ({ query }, index) => {
+      // Routing prefers the original query for each distinct stage. Spend the
+      // shared preparation budget once. Fetch selected hint stages on demand.
+      const projectStageBudget = index === 0 ? preparationBudget : 0;
       const started = Date.now();
       try {
         const result = await beforeDeadline(() =>
@@ -4555,6 +4718,9 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
             ...common,
             retrieval_stage: "score_scan",
             max_search_passes: 1,
+            ...(projectStageBudget > 0
+              ? { project_stage_budget: projectStageBudget }
+              : {}),
             limit: options.limit
           })
         );
@@ -4563,6 +4729,10 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
         return {
           query,
           hits,
+          projectStages:
+            projectStageBudget > 0 && !retrievalFailure
+              ? recordFromUnknown(result.projectStages)
+              : undefined,
           retrieval: retrievalDiagnosticFromSearchResult(result),
           record: {
             query,
@@ -4704,17 +4874,30 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
           throw new Error(
             "Scoped leaf retrieval requires parent references from its scan"
           );
-        const result = await beforeDeadline(() =>
-          options.client.search({
-            query: task.query,
-            ...common,
-            retrieval_stage: task.stage,
-            strict_limit: true,
-            parent_node_ids: task.parentNodeIds,
-            max_search_passes: task.maxSearchPasses,
-            limit
-          })
+        const prepared = recordFromUnknown(
+          scans.find((scan) => scan.query === task.query)?.projectStages?.[
+            task.stage
+          ]
         );
+        const reused =
+          task.stage !== "scoped_leaf_search" &&
+          prepared.limit === limit &&
+          Array.isArray(prepared.hits) &&
+          recordFromUnknown(prepared.retrieval).semanticRetrievalComplete ===
+            true;
+        const result = reused
+          ? prepared
+          : await beforeDeadline(() =>
+              options.client.search({
+                query: task.query,
+                ...common,
+                retrieval_stage: task.stage,
+                strict_limit: true,
+                parent_node_ids: task.parentNodeIds,
+                max_search_passes: task.maxSearchPasses,
+                limit
+              })
+            );
         const hits = hitsFromSearch(result);
         const retrievalFailure = semanticRetrievalFailure(result);
         return {
@@ -4736,6 +4919,7 @@ export const runScriptedMemoryAnswerFirstPass = async (options: {
             hitCount: hits.length,
             searchPasses: searchPassesFromResult(result),
             phase: "first_pass" as const,
+            ...(reused ? { reusedScoreScan: true as const } : {}),
             durationMs: Date.now() - started
           },
           error: retrievalFailure
@@ -4901,6 +5085,7 @@ const runDynamicToolMemoryAnswer = async (
     promptTokenEstimateConsumed: 0,
     budgetExhaustions: []
   };
+  const firstPassStartedAt = performance.now();
   const firstPass = options.evaluation.scriptedFirstPass
     ? await runScriptedMemoryAnswerFirstPass({
         client: options.client,
@@ -4929,6 +5114,11 @@ const runDynamicToolMemoryAnswer = async (
         errors: [],
         skippedQueries: []
       };
+  if (options.evaluation.scriptedFirstPass) {
+    ledger.firstPassDurationMs = Math.round(
+      performance.now() - firstPassStartedAt
+    );
+  }
   ledger.deliveryOperations = firstPass.searches
     .slice(0, 100)
     .map((search) => ({
@@ -5009,7 +5199,8 @@ const runDynamicToolMemoryAnswer = async (
 
   const runner = async (
     _timeoutMs: number,
-    validationFeedback?: string
+    validationFeedback: string | undefined,
+    timing: MemoryAnswerAttemptTiming
   ): Promise<MemoryAnswerAttemptRun> => {
     if (options.signal?.aborted) {
       throw new Error("Memory answer request was cancelled");
@@ -5058,7 +5249,7 @@ const runDynamicToolMemoryAnswer = async (
       state,
       options
     );
-    const dynamicToolHandler: typeof handleDynamicTool = async (call) => {
+    const respondToDynamicTool: typeof handleDynamicTool = async (call) => {
       const previousOmissions = new Set(
         (state.admissionOmissions ?? []).map((entry) =>
           JSON.stringify(entry.source)
@@ -5074,6 +5265,20 @@ const runDynamicToolMemoryAnswer = async (
         state.ledger.eventContextPromptAdmissionOnly !== true;
       let response = await handleDynamicTool(call);
       const observation = recordFromUnknown(JSON.parse(response.text));
+      if (observation.kind === "follow_up_budget") {
+        const available =
+          options.config.maxPromptTokens -
+          state.ledger.promptTokenEstimateConsumed;
+        const responseTokens = () =>
+          countTokensForModel(response.text, { model: options.config.model })
+            .tokens;
+        if (responseTokens() > available)
+          response = dynamicToolResult(
+            { kind: observation.kind, reason: observation.reason },
+            false
+          );
+        state.ledger.promptTokenEstimateConsumed += responseTokens();
+      }
       const field = Array.isArray(observation.hits)
         ? "hits"
         : "expandedEvidence";
@@ -5089,9 +5294,11 @@ const runDynamicToolMemoryAnswer = async (
             .filter((item) => item !== undefined)
         : [];
       const observedCount = items.length;
+      const initiallyOmitted = Number(observation.omittedEvidenceCount ?? 0);
       if (
         Array.isArray(observedItems) &&
-        (items.some(isCompleteEvidence) ||
+        (observation.kind === "search_result" ||
+          items.some(isCompleteEvidence) ||
           (state.admissionOmissions?.length ?? 0) > 0)
       ) {
         const expansionRecord =
@@ -5112,6 +5319,9 @@ const runDynamicToolMemoryAnswer = async (
             record.sourceItemCount = items.length;
             record.omittedSourceCount = requestedSourceCount - items.length;
           }
+          if (observation.kind === "search_result")
+            observation.omittedEvidenceCount =
+              initiallyOmitted + observedCount - items.length;
           observation[field] = indexedEvidenceObservation(
             state.observedEvidence,
             items,
@@ -5322,8 +5532,7 @@ const runDynamicToolMemoryAnswer = async (
         const admissionOmitted =
           field === "expandedEvidence"
             ? (state.expansionRecords.at(-1)?.omittedSourceCount ?? 0)
-            : Number(observation.omittedEvidenceCount ?? 0) +
-              Math.max(0, observedCount - items.length);
+            : initiallyOmitted + Math.max(0, observedCount - items.length);
         const operation: RecallDeliveryOperation = {
           kind,
           attempt: state.ledger.workerAttempts,
@@ -5347,7 +5556,14 @@ const runDynamicToolMemoryAnswer = async (
                   requested?.includes(JSON.stringify(entry.source))
                 )
                 .map((entry) => entry.reason)
-            )
+            ),
+            ...(observation.kind === "follow_up_budget"
+              ? [
+                  observation.reason === "evidence_tokens"
+                    ? ("evidence_tokens" as const)
+                    : ("prompt_tokens" as const)
+                ]
+              : [])
           ],
           // Only a targeted expansion is a recovery; another search or expand
           // that happens to return an earlier omission is ordinary delivery.
@@ -5366,6 +5582,19 @@ const runDynamicToolMemoryAnswer = async (
       }
       state.ledger.workingSetTokens = state.ledger.evidenceTokenEstimate;
       return response;
+    };
+    let activeTools = 0;
+    const dynamicToolHandler: typeof handleDynamicTool = async (call) => {
+      if (activeTools++ === 0) timing.activeToolStartedAt = performance.now();
+      try {
+        return await respondToDynamicTool(call);
+      } finally {
+        if (--activeTools === 0 && timing.activeToolStartedAt !== null) {
+          timing.toolDurationMs +=
+            performance.now() - timing.activeToolStartedAt;
+          timing.activeToolStartedAt = null;
+        }
+      }
     };
     if (options.config.provider === "antigravity") {
       const result = await runAiClientJsonTask(
@@ -5871,6 +6100,7 @@ export const answerWithMemoryWorker = async (
                 limit: search.limit,
                 hitCount: search.hitCount,
                 phase: search.phase,
+                reusedScoreScan: search.reusedScoreScan,
                 durationMs: search.durationMs,
                 errorClass: search.errorClass
               })),
@@ -5886,6 +6116,7 @@ export const answerWithMemoryWorker = async (
                 return {
                   nodeId: detail.nodeId,
                   visibility: detail.visibility,
+                  durationMs: detail.durationMs,
                   sourceItemCount:
                     typeof detail.sourceItemCount === "number"
                       ? detail.sourceItemCount
@@ -6071,6 +6302,7 @@ export const answerWithMemoryWorker = async (
                     limit: search.limit,
                     hitCount: search.hitCount,
                     phase: search.phase,
+                    reusedScoreScan: search.reusedScoreScan,
                     durationMs: search.durationMs,
                     errorClass: search.errorClass
                   })),

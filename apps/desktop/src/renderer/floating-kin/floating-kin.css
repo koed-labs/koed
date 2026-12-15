@@ -47,6 +47,7 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
 @media (prefers-reduced-motion: no-preference) {
   .fk-surface[data-fk-placement="desktop"] {
     transition:
+      row-gap 180ms ease,
       transform 220ms ease,
       opacity 220ms ease;
   }
@@ -457,7 +458,7 @@ body:has(.fk-surface[data-fk-placement="desktop"]) {
   width: 56px;
   height: 56px;
 }
-.fk-surface[data-fk-placement="desktop"]:has(.fk-kin-avatar[data-recall]) {
+.fk-surface[data-fk-placement="desktop"]:has(.fk-kin-avatar[data-overhead]) {
   /* Leave room above the hat, including when Conversation chips are present. */
   padding-top: 58px;
   row-gap: 56px;
