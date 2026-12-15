@@ -1012,6 +1012,12 @@ turn boundaries and byte limits still apply. If the selected sessions do not
 cover all pending work and cannot supply enough eligible rows or an actionable
 segment, Koed discards that selection and retries over the full queue. It also
 uses the full selection for sessionless historical rows.
+
+Personal Selection reads owner and session IDs directly from source rows
+instead of converting complete transcript payloads to JSON. An edit still
+records the previous session before the new one, even when both are the same.
+Unchanged rows do not generate changes.
+
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and

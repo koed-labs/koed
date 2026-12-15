@@ -88,3 +88,37 @@ for each statement execute function maintain_historical_projection_backlog();
 --> statement-breakpoint
 create trigger historical_backlog_truncate after truncate on conversation_items
 for each statement execute function maintain_historical_projection_backlog();
+--> statement-breakpoint
+-- Source rows may contain large transcripts. Read only the two identifiers
+-- needed for Personal Selection, preserving old-before-new change ordering.
+create function personal_selection_observe_source() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and new is not distinct from old then return null; end if;
+  if tg_op <> 'INSERT' then
+    insert into personal_selection_changes (owner_user_id, kind, local_session_id)
+    select id, 'source', old.session_id from users where id = old.owner_user_id;
+  end if;
+  if tg_op <> 'DELETE' then
+    insert into personal_selection_changes (owner_user_id, kind, local_session_id)
+    select id, 'source', new.session_id from users where id = new.owner_user_id;
+  end if;
+  return null;
+end $$;
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on conversation_items
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on conversation_item_observations
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on messages
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on tool_events
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on memory_events
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on memory_nodes
+for each row execute function personal_selection_observe_source();
