@@ -2840,6 +2840,53 @@ const rawConversationItemIdsFromMetadata = (
   return [...ids];
 };
 
+// Both paths bind the same authority checks. Historical inserts use the
+// event statement's owner/session parameters and its RETURNING rows.
+const writableEventSessionSql = (historical: boolean) => `
+  select s.id from sessions s
+  where s.id = ${historical ? "$7" : "$2"}
+    and s.invalidated_at is null and s.personal_deleted_at is null
+    and s.visibility = 'personal'
+    and s.owner_user_id = ${historical ? "$2" : "$1"}
+    and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
+`;
+
+const eventSourceInsertSql = (historical: boolean) => `
+  insert into memory_event_sources (
+    memory_event_id, conversation_item_id, source_order, source_role
+  )
+  select me.id, ci.id, ${historical ? "0" : "$3::integer"} + requested.position::integer - 1,
+    ${historical ? "$24" : "$4"}
+  from ${historical ? "inserted" : "memory_events"} me
+  cross join unnest(${historical ? "$23" : "$2"}::uuid[]) with ordinality as requested(id, position)
+  join conversation_items ci on ci.id = requested.id
+  where ${historical ? "" : "me.id = $1 and"} ci.visibility = me.visibility
+    and ci.owner_user_id = me.owner_user_id
+  on conflict do nothing
+`;
+
+const writeProjectionOutbox = async (
+  pool: pg.Pool,
+  ownerUserId: string,
+  scopes: ConversationProjectionResult["memoryEventScopes"]
+) => {
+  await pool.query(
+    `insert into conversation_projection_processing_outbox (
+      event_id, owner_user_id, visibility, work_class,
+      include_in_embedding, include_in_lcm, source_event_time
+    )
+    select "eventId", $1, visibility, "workClass", "includeInEmbedding",
+      "includeInLcm", "sourceEventTime"
+    from jsonb_to_recordset($2::jsonb) as work(
+      "eventId" uuid, visibility visibility_scope, "workClass" text,
+      "includeInEmbedding" boolean, "includeInLcm" boolean,
+      "sourceEventTime" timestamptz
+    )
+    on conflict (event_id) do nothing`,
+    [ownerUserId, JSON.stringify(scopes)]
+  );
+};
+
 const linkMemoryEventSources = async (
   pool: pg.Pool,
   memoryEventId: string,
@@ -2848,24 +2895,12 @@ const linkMemoryEventSources = async (
   sourceOrderOffset = 0
 ): Promise<void> => {
   if (conversationItemIds.length === 0) return;
-  await pool.query(
-    `
-        insert into memory_event_sources (
-          memory_event_id,
-          conversation_item_id,
-          source_order,
-          source_role
-        )
-        select $1, ci.id, $3::integer + requested.position::integer - 1, $4
-        from unnest($2::uuid[]) with ordinality as requested(id, position)
-        join conversation_items ci on ci.id = requested.id
-        join memory_events me on me.id = $1
-        where ci.visibility = me.visibility
-          and ci.owner_user_id = me.owner_user_id
-        on conflict do nothing
-      `,
-    [memoryEventId, conversationItemIds, sourceOrderOffset, sourceRole]
-  );
+  await pool.query(eventSourceInsertSql(false), [
+    memoryEventId,
+    conversationItemIds,
+    sourceOrderOffset,
+    sourceRole
+  ]);
 };
 
 const scheduleSemanticMemoryRebuilds = async (
@@ -5484,35 +5519,19 @@ const buildMemorySourceRepository = (
                   chunk.sourceIds.length
                 );
               }
-              await pool.query(
-                `
-                insert into conversation_projection_processing_outbox (
-                  event_id, owner_user_id, visibility, work_class,
-                  include_in_embedding, include_in_lcm, source_event_time
-                )
-                values ($1, $2, $3, $4, $5, $6, $7)
-                on conflict (event_id) do nothing
-              `,
-                [
-                  event.id,
-                  actor.userId,
-                  first.row.visibility,
-                  first.row.projection_work_class,
-                  includeInEmbedding,
-                  includeInLcm,
-                  chunk.sourceEventTime?.toISOString() ?? null
-                ]
-              );
-              result.memoryEventsCreated += 1;
-              result.memoryEventIds.push(event.id);
-              result.memoryEventScopes.push({
+              const scope = {
                 eventId: event.id,
                 visibility: first.row.visibility,
                 includeInEmbedding,
                 includeInLcm,
                 workClass: first.row.projection_work_class,
                 sourceEventTime: chunk.sourceEventTime?.toISOString() ?? null
-              });
+              };
+              if (!historicalBatch)
+                await writeProjectionOutbox(pool, actor.userId, [scope]);
+              result.memoryEventsCreated += 1;
+              result.memoryEventIds.push(event.id);
+              result.memoryEventScopes.push(scope);
             }
           }
           if (createdEventIds.length > 0 && supportingSourceIds.length > 0) {
@@ -6539,6 +6558,19 @@ const buildMemorySourceRepository = (
               code: "conversation_presentation_policy_changed"
             }
           );
+        }
+        if (historicalBatch && result.memoryEventScopes.length) {
+          try {
+            await writeProjectionOutbox(
+              pool,
+              actor.userId,
+              result.memoryEventScopes
+            );
+          } catch (error) {
+            throw new RetryProjectionItems("Retry event dispatch", {
+              cause: error
+            });
+          }
         }
         if (
           input.includeProgressedSessionIds &&
@@ -11290,19 +11322,9 @@ const buildMemorySourceRepository = (
     },
 
     async createMemoryEvent(actor, input) {
-      if (input.sessionId) {
+      if (!historicalBatch && input.sessionId) {
         const visibleSession = await pool.query<{ id: string }>(
-          `
-          select s.id
-          from sessions s
-          where s.id = $2
-            and s.invalidated_at is null
-            and s.personal_deleted_at is null
-            and s.visibility = 'personal'
-            and s.owner_user_id = $1
-            and coalesce((s.metadata->>'syncReplica')::boolean, false) = false
-          limit 1
-        `,
+          writableEventSessionSql(false),
           [actor.userId, input.sessionId]
         );
         if (visibleSession.rowCount === 0) {
@@ -11358,6 +11380,7 @@ const buildMemorySourceRepository = (
         stringField(input.metadata ?? {}, "projectionVersion") ?? null;
       const tokenCounter = tokenCounterIdentity(tokenCountResult);
       const previousProjection =
+        !historicalBatch &&
         input.idempotencyKey?.startsWith("projection:") === true
           ? (
               await pool.query<{ id: string; source_hash: string | null }>(
@@ -11424,7 +11447,9 @@ const buildMemorySourceRepository = (
         );
       };
 
-      const upsertMemoryEventSql = `
+      // Historical passes try a fresh insert only. An identity collision rolls
+      // back the pass so ordinary refresh and derived-memory invalidation run.
+      const refreshSql = `
       with refreshed as (
         update memory_events
         set
@@ -11455,7 +11480,9 @@ const buildMemorySourceRepository = (
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
           token_count, seal_reason, payload, created_at
-      ),
+      ),`;
+      const upsertMemoryEventSql = `
+      ${historicalBatch ? "with" : refreshSql}
       inserted as (
         insert into memory_events (
           actor_user_id,
@@ -11485,14 +11512,13 @@ const buildMemorySourceRepository = (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
           $17, $18, $19, $20, $21, $22, $12, $13,
           coalesce($14::timestamptz, now()), $15, $16
-        where not exists (select 1 from refreshed)
+        where ${historicalBatch ? `($7::uuid is null or exists (${writableEventSessionSql(true)}))` : "not exists (select 1 from refreshed)"}
         on conflict do nothing
         returning
           id, owner_user_id, visibility, event_type, session_id, turn_id,
           token_count, seal_reason, payload, created_at
       )
-      select * from refreshed
-      union all
+      ${historicalBatch ? `, linked as (${eventSourceInsertSql(true)})` : "select * from refreshed union all"}
       select * from inserted
     `;
       const upsertMemoryEventParams = [
@@ -11517,7 +11543,10 @@ const buildMemorySourceRepository = (
         projectionPolicyKey,
         projectionPolicyRevision,
         projectionAlgorithmVersion,
-        tokenCounter
+        tokenCounter,
+        ...(historicalBatch
+          ? [rawConversationItemIds, DERIVED_SOURCE_ROLE]
+          : [])
       ];
 
       const upsertedRow = suppressPlaintextPayload
@@ -11556,6 +11585,10 @@ const buildMemorySourceRepository = (
           })();
 
       const insertedRow = upsertedRow;
+      if (historicalBatch && !insertedRow)
+        throw new Error(
+          "Historical event requires ordinary validation or refresh"
+        );
       if (insertedRow) {
         if (
           previousProjection &&
@@ -11568,11 +11601,12 @@ const buildMemorySourceRepository = (
           ...insertedRow,
           payload
         };
-        await linkMemoryEventSources(
-          pool,
-          insertedRow.id,
-          rawConversationItemIds
-        );
+        if (!historicalBatch)
+          await linkMemoryEventSources(
+            pool,
+            insertedRow.id,
+            rawConversationItemIds
+          );
         await applyProvisionalCapturedSessionTitle(pool, {
           ownerUserId,
           sessionId: insertedRow.session_id,

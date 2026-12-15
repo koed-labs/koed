@@ -946,6 +946,12 @@ two operations preserves Personal Selection change tracking and graph
 notifications. Encrypted display writes and mixed histories use ordered
 upserts. A conflict rolls back the pass before per-item retry.
 
+Historical Projection checks session access and links evidence in the
+statement inserting each new Memory Event. It writes processing outbox
+records together before the pass commits. If an event already exists,
+the pass rolls back and retries with the usual refresh and invalidation
+rules. Dispatch still starts from committed work.
+
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
 capacity, or dynamic dispatch priority. KOE-355 owns those guarantees.

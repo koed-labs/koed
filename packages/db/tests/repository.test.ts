@@ -30690,6 +30690,82 @@ describeDb("memory repository visibility", () => {
   it("preserves historical call timing and output on same-pass Projection and replay", () =>
     checkToolOutput(true, true));
 
+  it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
+    const owner = await repo.createUser({
+      email: `historical-replay-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
+    });
+    await repo.createConversationItems(actor, {
+      items: ["first", "second"].map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    const project = async () => {
+      await pool.query(
+        "update conversation_items set projection_work_class = 'historical_import_backfill', projection_status = 'pending' where session_id = $1",
+        [session.id]
+      );
+      const result = await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(2);
+      return (
+        await pool.query<{
+          id: string;
+          source_hash: string;
+          source_sequence: string | null;
+          source_order: number | null;
+          work_class: string | null;
+          dispatched_at: Date | null;
+        }>(
+          `select e.id, e.source_hash, ci.source_sequence, link.source_order,
+                job.work_class, job.dispatched_at
+         from memory_events e
+         left join memory_event_sources link on link.memory_event_id = e.id
+         left join conversation_items ci on ci.id = link.conversation_item_id
+         left join conversation_projection_processing_outbox job on job.event_id = e.id
+         where e.session_id = $1 order by ci.source_sequence`,
+          [session.id]
+        )
+      ).rows;
+    };
+    const initial = await project();
+    expect(initial).toHaveLength(2);
+    for (const [index, row] of initial.entries()) {
+      expect(Number(row.source_sequence)).toBe(index);
+      expect(row).toMatchObject({
+        source_order: 0,
+        work_class: "historical_import_backfill",
+        dispatched_at: null
+      });
+    }
+    await pool.query(
+      "update memory_events set source_hash = $2 where id = $1",
+      [initial[0]!.id, randomUUID()]
+    );
+    expect(await project()).toEqual(initial);
+  });
+
   it("merges tool outputs that arrive before the matching call", async () => {
     const alice = await repo.createUser({
       email: `alice-projection-output-first-tool-${randomUUID()}@example.com`
