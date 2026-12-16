@@ -1233,7 +1233,8 @@ boundary.
 ## Token Bounds
 
 Within one historical Projection transaction, Koed can reuse exact counts
-for the same text and model. The lookup holds at most 4,096 entries and one
+for the same text and resolved model. An omitted model and the explicit
+default share an entry. The lookup holds at most 4,096 entries and one
 million UTF-16 code units of text and model names. It is discarded with the
 pass. Explicit encoding overrides bypass it, and heuristic results are not
 cached. Chunk boundaries still use the same tokenizer and limits.

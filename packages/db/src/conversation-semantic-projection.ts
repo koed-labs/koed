@@ -1,6 +1,7 @@
 import {
   chunkTextForModel,
   countTokensForModel,
+  resolveTokenEncodingForModel,
   estimateTokens,
   type MemoryActor,
   type TokenCountResult
@@ -11,30 +12,32 @@ import { isRecord } from "./value-helpers.js";
 // One historical pass only. Keep counts, not token arrays, and bound both
 // retained text and per-entry overhead even for very short messages.
 export const createProjectionTokenCounter = (): typeof countTokensForModel => {
-  const counts = new Map<
-    string,
-    { model?: string; result: TokenCountResult }
-  >();
+  const byModel = new Map<string, Map<string, TokenCountResult>>();
+  let entries = 0;
   let remaining = 1_000_000;
   return (text, options = {}) => {
     if (options.encoding !== undefined)
       return countTokensForModel(text, options);
-    const cached = counts.get(text);
-    if (cached && cached.model === options.model) return cached.result;
+    const { model } = resolveTokenEncodingForModel(options.model);
+    const counts = byModel.get(model);
+    const cached = counts?.get(text);
+    if (cached) return cached;
     const result = countTokensForModel(text, options);
-    const size = text.length + (options.model?.length ?? 0);
+    const size = text.length + model.length;
     if (
-      !cached &&
       size <= remaining &&
-      counts.size < 4096 &&
+      entries < 4096 &&
       result.tokenizer === "js-tiktoken"
     ) {
-      counts.set(text, { model: options.model, result });
+      if (counts) counts.set(text, result);
+      else byModel.set(model, new Map([[text, result]]));
       remaining -= size;
+      entries++;
     }
     return result;
   };
 };
+
 export type ConversationSemanticUnitType = "user_turn" | "agent_turn";
 export const CURRENT_CONVERSATION_PROJECTION_VERSION =
   "conversation-projection-v3";
