@@ -53,6 +53,7 @@ import { loadPrompt } from "../src/prompt-loader.js";
 import { aiClientDriverFor } from "../src/ai-client-runner.js";
 import { AntigravityMemoryProviderError } from "../src/antigravity-memory-runner.js";
 import { withProcessExecutionBackend } from "../src/process-execution.js";
+import { CodexAppServerClient } from "../src/codex-app-server-runner.js";
 
 afterEach(() => {
   sdk.query.mockReset();
@@ -527,6 +528,40 @@ interface ExpansionObservation {
 }
 
 describe("memory answer worker", () => {
+  it("does not submit a model turn when thread startup consumes the request budget", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-answer-"));
+    const original = CodexAppServerClient.prototype.startThread;
+    const startThread = vi
+      .spyOn(CodexAppServerClient.prototype, "startThread")
+      .mockImplementation(async function (this: CodexAppServerClient, ...args) {
+        const thread = await original.apply(this, args);
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+        return thread;
+      });
+    const startTurn = vi.spyOn(CodexAppServerClient.prototype, "startTurn");
+    try {
+      const response = await answerWithMemoryWorker(payload, {
+        client: {
+          search: async () => ({ hits: [] }),
+          expand: async () => ({ sourceItems: [] })
+        },
+        config: resolveMemoryAnswerWorkerTestConfig(directory, {
+          MEMORY_ANSWER_PROVIDER: "codex",
+          MEMORY_CODEX_APP_SERVER_BINARY:
+            writeFakeDynamicMemoryAnswerAppServer(directory),
+          MEMORY_ANSWER_HARD_TIMEOUT_MS: "30000",
+          MEMORY_ANSWER_MAX_ATTEMPTS: "2"
+        })
+      });
+      expect(startThread).toHaveBeenCalledOnce();
+      expect(startTurn).not.toHaveBeenCalled();
+      expect(response.localMemoryWorker.usedFallback).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(["cancel", "expire"] as const)(
     "does not launch after %s during authority admission",
     async (mode) => {

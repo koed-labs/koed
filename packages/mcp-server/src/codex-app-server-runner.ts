@@ -2160,10 +2160,11 @@ export class CodexAppServerThreadSession {
 
   async runTurn(
     prompt: string,
-    timeoutMs: number
+    timeoutMs: number,
+    deadlineAt?: number
   ): Promise<CodexAppServerRunResult> {
     const operation = this.turnQueue.then(() =>
-      this.runTurnSerialized(prompt, timeoutMs)
+      this.runTurnSerialized(prompt, timeoutMs, deadlineAt)
     );
     this.turnQueue = operation.then(
       () => undefined,
@@ -2174,7 +2175,8 @@ export class CodexAppServerThreadSession {
 
   private async runTurnSerialized(
     prompt: string,
-    timeoutMs: number
+    timeoutMs: number,
+    deadlineAt?: number
   ): Promise<CodexAppServerRunResult> {
     if (this.closed) {
       throw new Error("Codex app-server thread session is closed");
@@ -2182,7 +2184,7 @@ export class CodexAppServerThreadSession {
 
     const initialClient = this.client;
     const initialEventCount = initialClient.rawEventCount();
-    const threadId = await this.ensureThread();
+    const threadId = await this.ensureThreadBeforeDeadline(deadlineAt);
     const rawEventStartIndex =
       this.client === initialClient ? initialEventCount : 0;
     const totalBeforeTurn = this.cumulativeTokenUsage;
@@ -2193,7 +2195,17 @@ export class CodexAppServerThreadSession {
     let turnId: string | null = null;
     let timedOut = false;
     let timeout: NodeJS.Timeout | undefined;
-    const effectiveTimeoutMs = positiveFiniteInteger(timeoutMs, 1);
+    // A delayed timer may not have fired when the thread/start response arrives.
+    const remaining =
+      deadlineAt === undefined ? Infinity : deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.close();
+      throw new Error("Codex app-server timed out before turn/start");
+    }
+    const effectiveTimeoutMs = Math.min(
+      positiveFiniteInteger(timeoutMs, 1),
+      remaining
+    );
     const timeoutPromise = new Promise<never>((_resolve, reject) => {
       timeout = setTimeout(() => {
         timedOut = true;
@@ -2303,6 +2315,34 @@ export class CodexAppServerThreadSession {
 
   processMetrics(): CodexAppServerProcessMetrics | undefined {
     return this.client.processMetrics();
+  }
+
+  private async ensureThreadBeforeDeadline(
+    deadlineAt?: number
+  ): Promise<string> {
+    if (deadlineAt === undefined) return this.ensureThread();
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) {
+      this.close();
+      throw new Error("Codex app-server timed out before thread setup");
+    }
+    // Closing rejects pending RPCs and prevents another initialization attempt.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      this.close();
+    }, remaining);
+    try {
+      return await this.ensureThread();
+    } catch (error) {
+      if (timedOut || Date.now() >= deadlineAt)
+        throw new Error("Codex app-server timed out during thread setup", {
+          cause: error
+        });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async ensureThread(): Promise<string> {

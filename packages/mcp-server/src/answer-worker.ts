@@ -4959,7 +4959,11 @@ const runDynamicToolMemoryAnswer = async (
       let result: Awaited<ReturnType<typeof session.runTurn>> | undefined;
       let failure: unknown;
       try {
-        result = await session.runTurn(prompt, admittedRemaining);
+        result = await session.runTurn(
+          prompt,
+          admittedRemaining,
+          state.ledger.deadlineAt
+        );
       } catch (error) {
         failure = error;
       } finally {

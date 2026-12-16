@@ -296,6 +296,34 @@ describe("Codex app-server runner", () => {
     }
   });
 
+  it("closes a stalled handshake at the request deadline before the initialization retry", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "koed-startup-"));
+    const home = path.join(directory, "real-home");
+    fs.mkdirSync(home);
+    const session = new CodexAppServerThreadSession({
+      appServerBinary: writeFakeAppServer(directory, { stalledStartup: "all" }),
+      model: "gpt-5.4-mini",
+      cwd: directory,
+      env: { ...process.env, CODEX_HOME: home, FAKE_REAL_CODEX_HOME: home },
+      clientName: "koed-test",
+      baseInstructions: "Return the answer.",
+      initializeRequestTimeoutMs: 30_000
+    });
+    try {
+      await expect(
+        session.runTurn("Use the request budget", 30_000, Date.now() + 1000)
+      ).rejects.toThrow("timed out during thread setup");
+      await session.closeAndWait();
+      const trace = fs
+        .readFileSync(path.join(directory, "startup-rpc.jsonl"), "utf8")
+        .trim();
+      expect(JSON.parse(trace)).toMatchObject({ method: "initialize" });
+    } finally {
+      await session.closeAndWait();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(["first", "all"] as const)(
     "uses a fresh process only once when the %s app-server handshake stalls",
     async (stalledStartup) => {
