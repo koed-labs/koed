@@ -966,9 +966,11 @@ roll back the pass before per-item retry.
 Historical Projection inserts up to 32 new Memory Events per statement,
 checking session access and linking evidence in the same statement. It
 matches returned IDs by idempotency key before storing encrypted content
-and supporting evidence within the transaction. It writes processing outbox
-records together before the pass commits. Existing events use the usual
-refresh and invalidation rules individually inside that transaction. Failed
+and supporting evidence within the transaction. A time-bounded pass finishes
+the current segment’s event writes and encryption before checking whether
+another segment fits. It writes processing outbox records together before
+the pass commits. Existing events reuse their prepared data with the usual
+refresh and invalidation rules inside that transaction. Failed
 validation still rolls back the page and retries individually. Successful
 inserts and refreshes reuse the submitted payload instead
 of fetching the same JSON again. Duplicate recovery still reads the stored

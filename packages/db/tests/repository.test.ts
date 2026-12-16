@@ -32796,6 +32796,48 @@ describeDb("memory repository visibility", () => {
       { timeout: 3000 }
     );
 
+  it("accounts for historical event encryption before admitting another turn", async () => {
+    const { actor, session } = await historicalMessages();
+    const provider = createLocalTestKeyEnvelopeEncryptionProvider(
+      Buffer.alloc(32, 11).toString("base64")
+    );
+    let now = Date.now();
+    const repository = createMemorySourceRepository(pool, {
+      envelopeEncryptionProvider: {
+        ...provider,
+        encrypt(input) {
+          if (input.provenance.sourceTable === "memory_events") now += 101;
+          return provider.encrypt(input);
+        }
+      }
+    });
+    const pass = () =>
+      repository.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill",
+        maxRuntimeMs: 100
+      });
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const first = await pass();
+      expect(first.rawItemsProjected).toBe(1);
+      expect(first.memoryEventIds).toHaveLength(1);
+      const statuses = await pool.query(
+        "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+        [session.id]
+      );
+      expect(statuses.rows).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "pending" }
+      ]);
+      const second = await pass();
+      expect(second.rawItemsProjected).toBe(1);
+      expect(second.memoryEventIds).toHaveLength(1);
+      expect(second.memoryEventIds).not.toEqual(first.memoryEventIds);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("honors the historical deadline when the first actionable turn is locked", async () => {
     const actor = {
       userId: (

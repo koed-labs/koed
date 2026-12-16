@@ -4050,6 +4050,252 @@ const buildMemorySourceRepository = (
     }
     return requireEnvelopeEncryptionProvider();
   };
+  const writeMemoryEvent = async (
+    actor: ActorContext,
+    input: EventWriteInput,
+    prepared?: ReturnType<typeof prepareEvent>
+  ) => {
+    if (input.sessionId) {
+      const visibleSession = await pool.query<{ id: string }>(
+        writableEventSessionSql(false),
+        [actor.userId, input.sessionId]
+      );
+      if (visibleSession.rowCount === 0) {
+        throw new Error(
+          "Session not found or not visible; synchronized replica is read-only"
+        );
+      }
+    }
+
+    const ownerUserId = actor.userId;
+    const {
+      payload,
+      suppressPlaintextPayload,
+      rawConversationItemIds,
+      persistMemoryEventEncryptedPayload,
+      upsertMemoryEventParams
+    } = prepared ?? prepareEvent(actor, input);
+    const previousProjection =
+      input.idempotencyKey?.startsWith("projection:") === true
+        ? (
+            await pool.query<{ id: string; source_hash: string | null }>(
+              `
+                  select id, source_hash
+                  from memory_events
+                  where owner_user_id = $1
+                    and visibility = $2::visibility_scope
+                    and idempotency_key = $3
+                    and invalidated_at is null
+                  limit 1
+                `,
+              [ownerUserId, input.visibility, input.idempotencyKey]
+            )
+          ).rows[0]
+        : undefined;
+
+    const refreshSql = `
+      with refreshed as (
+        update memory_events
+        set
+          source_runtime = $5,
+          capture_method = $6,
+          session_id = coalesce($7, memory_events.session_id),
+          turn_id = coalesce($8, memory_events.turn_id),
+          source_hash = $10,
+          payload = $11,
+          include_in_embedding = $17,
+          include_in_lcm = $18,
+          projection_policy_key = $19,
+          projection_policy_revision = $20,
+          projection_algorithm_version = $21,
+          token_counter = $22,
+          token_count = $12,
+          seal_reason = coalesce($13, memory_events.seal_reason),
+          captured_at = coalesce($14::timestamptz, now()),
+          source_event_time = coalesce($15, memory_events.source_event_time),
+          source_sequence = coalesce($16, memory_events.source_sequence),
+          invalidated_at = null,
+          invalidation_reason = null,
+          updated_at = now()
+        where $9::text like 'projection:%'
+          and memory_events.idempotency_key = $9
+          and memory_events.visibility = $3::visibility_scope
+          and memory_events.owner_user_id = $2
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      ),`;
+    const upsertMemoryEventSql = `
+      ${refreshSql}
+      inserted as (
+        insert into memory_events (
+          actor_user_id,
+          owner_user_id,
+          visibility,
+          event_type,
+          source_runtime,
+          capture_method,
+          session_id,
+          turn_id,
+          idempotency_key,
+          source_hash,
+          payload,
+          include_in_embedding,
+          include_in_lcm,
+          projection_policy_key,
+          projection_policy_revision,
+          projection_algorithm_version,
+          token_counter,
+          token_count,
+          seal_reason,
+          captured_at,
+          source_event_time,
+          source_sequence
+        )
+        select
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+          $17, $18, $19, $20, $21, $22, $12, $13,
+          coalesce($14::timestamptz, now()), $15, $16
+        where not exists (select 1 from refreshed)
+        on conflict do nothing
+        returning
+          id, owner_user_id, visibility, event_type, session_id, turn_id,
+          token_count, seal_reason, created_at
+      )
+      select * from refreshed union all
+      select * from inserted
+    `;
+
+    const upsertedRow = suppressPlaintextPayload
+      ? await (async (): Promise<MemoryEventRow | undefined> => {
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            const result = await client.query<MemoryEventRow>(
+              upsertMemoryEventSql,
+              upsertMemoryEventParams
+            );
+            const row = result.rows[0];
+            if (row) {
+              await persistMemoryEventEncryptedPayload(row, payload, client);
+            }
+            await client.query("commit");
+            return row;
+          } catch (error) {
+            await client.query("rollback");
+            throw error;
+          } finally {
+            client.release();
+          }
+        })()
+      : await (async (): Promise<MemoryEventRow | undefined> => {
+          const result = await pool.query<MemoryEventRow>({
+            text: upsertMemoryEventSql,
+            values: upsertMemoryEventParams
+          });
+          const row = result.rows[0];
+          if (row) {
+            await persistMemoryEventEncryptedPayload(row, payload);
+          }
+          return row;
+        })();
+
+    const insertedRow = upsertedRow;
+
+    if (insertedRow) {
+      if (
+        previousProjection &&
+        previousProjection.id === insertedRow.id &&
+        previousProjection.source_hash !== (input.sourceHash ?? null)
+      ) {
+        await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
+      }
+      const hydratedRow = {
+        ...insertedRow,
+        payload
+      };
+      await linkMemoryEventSources(
+        pool,
+        insertedRow.id,
+        rawConversationItemIds
+      );
+      await applyProvisionalCapturedSessionTitle(pool, {
+        ownerUserId,
+        sessionId: insertedRow.session_id,
+        actor: input.actor,
+        content: input.content,
+        metadata: input.metadata
+      });
+      return mapMemoryEvent(hydratedRow);
+    }
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const duplicate = await pool.query<
+        MemoryEventRow & { payload: MemoryEventPayload }
+      >(
+        `
+          select
+            me.id, me.owner_user_id, me.visibility, me.event_type,
+            me.session_id, me.turn_id, me.token_count, me.seal_reason,
+            me.payload, me.created_at
+          from memory_events me
+          where (
+              ($2::text is not null and me.idempotency_key = $2)
+              or ($3::text is not null and me.source_hash = $3)
+            )
+            and me.visibility = 'personal'
+            and me.owner_user_id = $1
+          order by
+            case
+              when $2::text is not null and me.idempotency_key = $2 then 0
+              when $3::text is not null and me.source_hash = $3 then 1
+              else 2
+            end,
+            me.created_at desc
+          limit 1
+        `,
+        [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
+      );
+      const duplicateRow = duplicate.rows[0];
+      if (duplicateRow) {
+        const duplicatePayload =
+          duplicateRow.payload.contentEncrypted === true
+            ? ((await decryptAuthorizedMemoryEventPayload(
+                pool,
+                await resolveMemoryEventEncryptionProvider(duplicateRow.id),
+                {
+                  ownerUserId: duplicateRow.owner_user_id,
+                  memoryEventId: duplicateRow.id
+                }
+              )) ?? payload)
+            : duplicateRow.payload;
+        await linkMemoryEventSources(
+          pool,
+          duplicateRow.id,
+          rawConversationItemIds
+        );
+        await persistMemoryEventEncryptedPayload(
+          duplicateRow,
+          duplicatePayload
+        );
+        return mapMemoryEvent({
+          ...duplicateRow,
+          payload: duplicatePayload
+        });
+      }
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+      }
+    }
+
+    throw Object.assign(
+      new Error(
+        "Duplicate memory event conflicts with memory outside caller visibility"
+      ),
+      { statusCode: 409 }
+    );
+  };
+
   const resolveMemoryNodeEncryptionProvider = async (
     memoryNodeId: string
   ): Promise<EnvelopeEncryptionProvider> => {
@@ -5462,7 +5708,7 @@ const buildMemorySourceRepository = (
               if (!row) {
                 // Refresh only the replayed event, including visibility checks,
                 // invalidation and evidence links, within this transaction.
-                const existing = await this.createMemoryEvent(actor, input);
+                const existing = await writeMemoryEvent(actor, input, write);
                 await record(existing.id);
                 continue;
               }
@@ -6109,10 +6355,12 @@ const buildMemorySourceRepository = (
             activeSelectionUnitId !== null &&
             candidate.selectionUnitId !== activeSelectionUnitId &&
             firstActionableUnitId === undefined &&
-            deadlineAt &&
-            Date.now() >= deadlineAt
+            deadlineAt
           ) {
-            break;
+            // Pay for the completed segment, including encryption and
+            // replay refreshes, before admitting another one.
+            if (pendingEvents.length) await flushEvents();
+            if (Date.now() >= deadlineAt) break;
           }
           if (skipLocked) visitedSourceIds.push(candidate.row.id);
           activeSelectionUnitId = candidate.selectionUnitId;
@@ -11744,249 +11992,7 @@ const buildMemorySourceRepository = (
       });
     },
 
-    async createMemoryEvent(actor, input) {
-      if (input.sessionId) {
-        const visibleSession = await pool.query<{ id: string }>(
-          writableEventSessionSql(false),
-          [actor.userId, input.sessionId]
-        );
-        if (visibleSession.rowCount === 0) {
-          throw new Error(
-            "Session not found or not visible; synchronized replica is read-only"
-          );
-        }
-      }
-
-      const ownerUserId = actor.userId;
-      const {
-        payload,
-        suppressPlaintextPayload,
-        rawConversationItemIds,
-        persistMemoryEventEncryptedPayload,
-        upsertMemoryEventParams
-      } = prepareEvent(actor, input);
-      const previousProjection =
-        input.idempotencyKey?.startsWith("projection:") === true
-          ? (
-              await pool.query<{ id: string; source_hash: string | null }>(
-                `
-                  select id, source_hash
-                  from memory_events
-                  where owner_user_id = $1
-                    and visibility = $2::visibility_scope
-                    and idempotency_key = $3
-                    and invalidated_at is null
-                  limit 1
-                `,
-                [ownerUserId, input.visibility, input.idempotencyKey]
-              )
-            ).rows[0]
-          : undefined;
-
-      const refreshSql = `
-      with refreshed as (
-        update memory_events
-        set
-          source_runtime = $5,
-          capture_method = $6,
-          session_id = coalesce($7, memory_events.session_id),
-          turn_id = coalesce($8, memory_events.turn_id),
-          source_hash = $10,
-          payload = $11,
-          include_in_embedding = $17,
-          include_in_lcm = $18,
-          projection_policy_key = $19,
-          projection_policy_revision = $20,
-          projection_algorithm_version = $21,
-          token_counter = $22,
-          token_count = $12,
-          seal_reason = coalesce($13, memory_events.seal_reason),
-          captured_at = coalesce($14::timestamptz, now()),
-          source_event_time = coalesce($15, memory_events.source_event_time),
-          source_sequence = coalesce($16, memory_events.source_sequence),
-          invalidated_at = null,
-          invalidation_reason = null,
-          updated_at = now()
-        where $9::text like 'projection:%'
-          and memory_events.idempotency_key = $9
-          and memory_events.visibility = $3::visibility_scope
-          and memory_events.owner_user_id = $2
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, created_at
-      ),`;
-      const upsertMemoryEventSql = `
-      ${refreshSql}
-      inserted as (
-        insert into memory_events (
-          actor_user_id,
-          owner_user_id,
-          visibility,
-          event_type,
-          source_runtime,
-          capture_method,
-          session_id,
-          turn_id,
-          idempotency_key,
-          source_hash,
-          payload,
-          include_in_embedding,
-          include_in_lcm,
-          projection_policy_key,
-          projection_policy_revision,
-          projection_algorithm_version,
-          token_counter,
-          token_count,
-          seal_reason,
-          captured_at,
-          source_event_time,
-          source_sequence
-        )
-        select
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $17, $18, $19, $20, $21, $22, $12, $13,
-          coalesce($14::timestamptz, now()), $15, $16
-        where not exists (select 1 from refreshed)
-        on conflict do nothing
-        returning
-          id, owner_user_id, visibility, event_type, session_id, turn_id,
-          token_count, seal_reason, created_at
-      )
-      select * from refreshed union all
-      select * from inserted
-    `;
-
-      const upsertedRow = suppressPlaintextPayload
-        ? await (async (): Promise<MemoryEventRow | undefined> => {
-            const client = await pool.connect();
-            try {
-              await client.query("begin");
-              const result = await client.query<MemoryEventRow>(
-                upsertMemoryEventSql,
-                upsertMemoryEventParams
-              );
-              const row = result.rows[0];
-              if (row) {
-                await persistMemoryEventEncryptedPayload(row, payload, client);
-              }
-              await client.query("commit");
-              return row;
-            } catch (error) {
-              await client.query("rollback");
-              throw error;
-            } finally {
-              client.release();
-            }
-          })()
-        : await (async (): Promise<MemoryEventRow | undefined> => {
-            const result = await pool.query<MemoryEventRow>({
-              text: upsertMemoryEventSql,
-              values: upsertMemoryEventParams
-            });
-            const row = result.rows[0];
-            if (row) {
-              await persistMemoryEventEncryptedPayload(row, payload);
-            }
-            return row;
-          })();
-
-      const insertedRow = upsertedRow;
-
-      if (insertedRow) {
-        if (
-          previousProjection &&
-          previousProjection.id === insertedRow.id &&
-          previousProjection.source_hash !== (input.sourceHash ?? null)
-        ) {
-          await invalidateDerivedMemoryForMemoryEvents(pool, [insertedRow.id]);
-        }
-        const hydratedRow = {
-          ...insertedRow,
-          payload
-        };
-        await linkMemoryEventSources(
-          pool,
-          insertedRow.id,
-          rawConversationItemIds
-        );
-        await applyProvisionalCapturedSessionTitle(pool, {
-          ownerUserId,
-          sessionId: insertedRow.session_id,
-          actor: input.actor,
-          content: input.content,
-          metadata: input.metadata
-        });
-        return mapMemoryEvent(hydratedRow);
-      }
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const duplicate = await pool.query<
-          MemoryEventRow & { payload: MemoryEventPayload }
-        >(
-          `
-          select
-            me.id, me.owner_user_id, me.visibility, me.event_type,
-            me.session_id, me.turn_id, me.token_count, me.seal_reason,
-            me.payload, me.created_at
-          from memory_events me
-          where (
-              ($2::text is not null and me.idempotency_key = $2)
-              or ($3::text is not null and me.source_hash = $3)
-            )
-            and me.visibility = 'personal'
-            and me.owner_user_id = $1
-          order by
-            case
-              when $2::text is not null and me.idempotency_key = $2 then 0
-              when $3::text is not null and me.source_hash = $3 then 1
-              else 2
-            end,
-            me.created_at desc
-          limit 1
-        `,
-          [actor.userId, input.idempotencyKey ?? null, input.sourceHash ?? null]
-        );
-        const duplicateRow = duplicate.rows[0];
-        if (duplicateRow) {
-          const duplicatePayload =
-            duplicateRow.payload.contentEncrypted === true
-              ? ((await decryptAuthorizedMemoryEventPayload(
-                  pool,
-                  await resolveMemoryEventEncryptionProvider(duplicateRow.id),
-                  {
-                    ownerUserId: duplicateRow.owner_user_id,
-                    memoryEventId: duplicateRow.id
-                  }
-                )) ?? payload)
-              : duplicateRow.payload;
-          await linkMemoryEventSources(
-            pool,
-            duplicateRow.id,
-            rawConversationItemIds
-          );
-          await persistMemoryEventEncryptedPayload(
-            duplicateRow,
-            duplicatePayload
-          );
-          return mapMemoryEvent({
-            ...duplicateRow,
-            payload: duplicatePayload
-          });
-        }
-        if (attempt < 2) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, 10 * (attempt + 1))
-          );
-        }
-      }
-
-      throw Object.assign(
-        new Error(
-          "Duplicate memory event conflicts with memory outside caller visibility"
-        ),
-        { statusCode: 409 }
-      );
-    },
+    createMemoryEvent: (actor, input) => writeMemoryEvent(actor, input),
 
     async searchMemoryNodes(actor, input) {
       const projected = projectPersonalSelectionQuery(actor.userId, input);
