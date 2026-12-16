@@ -49,7 +49,7 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
-In a source build with `KOED_GROK_PREVIEW=1`, select
+On an Apple silicon Mac, select
 [Grok Build · Preview](grok-build-integration.md) to manage each installation.
 On Home, select the Grok Build square to open the same dialog.
 You can also open it during the AI Client step in onboarding.

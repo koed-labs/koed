@@ -19,8 +19,8 @@ A [Supported AI Client Integration](../CONTEXT.md) needs all three features.
 The MCP Server provides access to Koed tools. An MCP connection alone covers
 only Recall. The examples below link to the current code for each step.
 
-A developer preview lets contributors test a limited integration. Document
-how to enable it, which installations work and which tests remain open.
+A preview lets Users test a limited integration. Document where it appears
+by default, which installations work and which tests remain open.
 Before you claim support, run the [installed client tests](#test-the-installed-client)
 for each platform and installation. Report the results separately from tests
 that simulate client behavior. See the [Grok Build preview](grok-build-integration.md)
@@ -124,6 +124,13 @@ for [Home](../apps/desktop/src/renderer/v1/home/Home.tsx) and
 [Settings](../apps/desktop/src/renderer/v1/settings-ai.tsx).
 Compare [onboarding](../apps/desktop/src/renderer/v1/onboarding/ClientSetup.tsx)
 and both screens with the JSON results from `setup`, `check`, `repair` and `remove`.
+
+Test source builds and the packaged app separately. Start with the default
+environment and check which clients appear in Desktop and CLI help.
+If Connect or Repair needs the packaged runtime, use the
+[private Desktop supervisor](../packages/koed-server/src/desktop-status-rpc.ts).
+It can verify the runtime that Desktop owns. Test each installation separately.
+Opening the controls must leave client files and permissions unchanged.
 
 Test Disconnect while Setup or Repair prepares the runtime. Repeat during
 file changes and verification. Start each test through the same operation

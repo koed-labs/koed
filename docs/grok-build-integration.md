@@ -1,13 +1,12 @@
-# Test the Grok Build developer preview
+# Connect Grok Build
 
-The signed-in CLI and Desktop each recalled the correct fact from two
-separate Projects. Both cited the original Conversation in each Project.
-Grok Build remains a developer preview.
+On Apple silicon Macs, both the packaged app and source builds of Koed Desktop
+show Grok Build · Preview by default. Choose which installations to connect.
+Koed needs separate permission to import earlier Conversations.
 See the [test results](#evidence-and-open-tests) and the [AI Client guide](adding-an-ai-client.md).
 
-Use a separate macOS account with disposable Folders. Grok Build Desktop
-and Cursor share `~/.cursor`. A User registration can affect both applications.
-Use only test data in that account. When you allow Desktop Historical Import,
+Grok Build Desktop and Cursor share `~/.cursor`. A User registration can
+affect both applications. When you allow Desktop Historical Import,
 Koed treats compatible Cursor Conversations as Grok Build Desktop history.
 
 ## What the preview does
@@ -49,31 +48,21 @@ This preview offers no Managed Conversations, remote Capture, Team source
 access or Personal Device Sync for these sources. Connect leaves Historical Import
 off. Each installation needs separate permission to import earlier Conversations.
 
-## Set up the test account
+## Connect an installation
 
-1. On Apple silicon, install Grok Build CLI or Grok Build Desktop.
-2. Open each installation that you want to test.
+1. Install Grok Build CLI or Grok Build Desktop.
+2. Open each installation that you want to connect.
 3. Sign in to Grok Build.
-4. In the test account, follow the [source Quickstart](../README.md#quickstart).
-5. Select an existing Memory Model in Koed.
-6. From the repository root, start Koed Desktop with the preview flag.
+4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
+5. Select Grok Build · Preview on Home or in Settings → AI models.
+6. Choose Connect for one installation and review the permission request.
+7. Repeat for the other installation if you want to connect both.
+
+For a source build, you can also use the CLI with the same account and
+`KOED_HOME`. The following command connects both installations. For one
+installation, omit the other option.
 
 ```sh
-export KOED_GROK_PREVIEW=1
-pnpm desktop:start
-```
-
-In the source build, select Grok Build · Preview on Home or in Settings → AI models.
-Choose Connect for one installation. Review the permission request.
-Repeat for the other installation if you want to test both.
-The packaged app does not offer this preview.
-
-For the same operations from a terminal, use the same test account and
-`KOED_HOME`. The following command grants both permissions. For one
-installation, omit the other flag.
-
-```sh
-export KOED_GROK_PREVIEW=1
 pnpm koed setup grok-build --cli --desktop --json
 pnpm koed check grok-build --json
 ```
@@ -92,6 +81,9 @@ found the application and profile. `connected` means that Koed recorded consent.
 CLI registration. Only a real request can demonstrate that Desktop permits the call.
 
 ## Test Historical Import
+
+For the tests below, use a separate macOS account with disposable Folders
+and made-up Conversations.
 
 Before connecting, save a complete Conversation in a single local Folder.
 Use the CLI or the editor chat. Give the Conversation a unique test fact.
@@ -217,9 +209,6 @@ fails, inspect the reported installation for remaining entries. Restart
 Grok Build after removal. Make sure that a new turn creates no Memory.
 Another authorized client can still recall earlier Memory.
 
-Remove each connection before you turn off the preview. Removing
-`KOED_GROK_PREVIEW` hides the controls but leaves existing grants in place.
-
 ## Evidence and open tests
 
 On 16 December 2026, we tested Grok Build with a Plus account on
@@ -289,8 +278,9 @@ They match evidence to Memory Event IDs, reject repeated calls and cancel
 a task that the test keeps pending. Separate tests cover Disconnect during
 Repair and a CLI Conversation that starts during a Capture Pause.
 
-Before adding Grok Build to the supported list, test the remaining
+Before removing the Preview label, test the remaining
 [installed client cases](adding-an-ai-client.md#test-the-installed-client).
+Repeat Connect and Repair in the packaged app for both installations.
 These include Capture Pause, denied Folders, Disconnect, rejected calls
 and concurrent Conversations. Repeat signed-in Recall with the current
 evidence tools, including collection and cancellation. Test CLI-authored

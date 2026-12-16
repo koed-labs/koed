@@ -96,7 +96,7 @@ Artifacts, access grants, exports, and Fork Snapshots.
 > [!IMPORTANT]  
 > Codex, Claude Code, Pi, and Antigravity are AI Client integrations. Antigravity has one connection for the CLI and standalone App. See their client-specific guides for platform support, setup, and limitations.
 
-For the [Grok Build developer preview](grok-build-integration.md), use a source build and a separate macOS account.
+On Apple silicon Macs, open [Grok Build · Preview](grok-build-integration.md) on Home or in Settings → AI models. Connect the CLI and Desktop separately.
 
 Koed's server deployment unit is `koed-server` plus dependencies. Internally,
 `koed-server` supervises API, Worker, and the local Transcript Watcher, and connects

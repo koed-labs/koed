@@ -185,7 +185,10 @@ an exact match. Desktop uses the User's `.cursor/hooks.json` and
 checks all selected files before writing any of them. It inspects the effective CLI registration and the Desktop files.
 Grok Build Desktop can still require approval. If verification fails, it
 restores files that still match its edits and leaves concurrent edits alone.
-The [developer preview](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
+The [Grok Build preview](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
+For Connect and Repair, the packaged app sends the selected installation
+to the [private Desktop supervisor](../packages/koed-server/src/desktop-status-rpc.ts).
+The supervisor verifies the Desktop runtime before Koed registers its commands.
 
 Grok Build Desktop 3.35.4 omitted empty Git configuration values from
 the hook environment. Git then rejected even a local checkout lookup.
