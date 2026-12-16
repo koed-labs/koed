@@ -516,6 +516,33 @@ describe("report and disclosure", () => {
     ).not.toThrow();
   });
 
+  it("labels configured campaigns without changing the legacy campaign scope", () => {
+    const input = {
+      runId: "configured-campaign",
+      executionKind: "oracle_seeded_campaign" as const,
+      codexAuthMode: "api_key" as const,
+      profile: "full" as const,
+      model: "claude-haiku-5-5",
+      taskCount: 2,
+      attemptedReplayCount: 0,
+      failureCount: 0,
+      preparationCostUsd: 0,
+      judgeOverheadCostUsd: 0,
+      comparisons: [],
+      trajectoryJudgments: [],
+      attempts: [],
+      exclusions: []
+    };
+    expect(createMachineReport(input).scope).toContain("Luna-high");
+    expect(
+      createMachineReport({
+        ...input,
+        modelPolicy: "configured-v1",
+        datasetVersion: "v4.0.0"
+      }).scope
+    ).toContain("recorded model configuration");
+  });
+
   it("projects the publication schema while retaining statistical and resource metrics", () => {
     const comparison = summarizeComparison(
       outcomes,

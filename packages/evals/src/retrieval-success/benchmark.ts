@@ -3,6 +3,55 @@ import {
   type RetrievalStage,
   type RetrievalSuccessCase
 } from "./cases.js";
+import { z } from "zod";
+import type { RetrievalWorkerDiagnostics } from "./worker-diagnostics.js";
+import { createHash } from "node:crypto";
+
+export const RETRIEVAL_HARD_CHECK_POLICY_VERSION = "retrieval-hard-checks-v2";
+
+export interface RetrievalHardCheckLimits {
+  readonly workerMaxEvidenceItems: number;
+  readonly workerMaxCandidates: number;
+  readonly requestLimit: number;
+}
+
+export function resolveRetrievalHardCheckPolicy(limits: unknown) {
+  const parsed = z
+    .object({
+      workerMaxEvidenceItems: z
+        .number()
+        .int()
+        .positive()
+        .max(Number.MAX_SAFE_INTEGER),
+      workerMaxCandidates: z
+        .number()
+        .int()
+        .positive()
+        .max(Number.MAX_SAFE_INTEGER),
+      requestLimit: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+    })
+    .safeParse(limits);
+  if (!parsed.success)
+    throw new Error("Valid trusted retrieval hard-check limits are required");
+  const policy = {
+    version: RETRIEVAL_HARD_CHECK_POLICY_VERSION,
+    limitSource: "trusted-worker-config" as const,
+    ...parsed.data,
+    effectiveMaxEvidenceItems: Math.min(
+      parsed.data.workerMaxEvidenceItems,
+      parsed.data.workerMaxCandidates,
+      parsed.data.requestLimit
+    )
+  };
+  return Object.freeze({
+    ...policy,
+    policySha256: `sha256:${createHash("sha256").update(JSON.stringify(policy)).digest("hex")}`
+  });
+}
+
+export type RetrievalHardCheckPolicy = ReturnType<
+  typeof resolveRetrievalHardCheckPolicy
+>;
 
 export interface RetrievalSuccessEvidence {
   sourceId?: string;
@@ -31,6 +80,7 @@ export interface RetrievalSuccessRunInput {
   searches?: RetrievalSuccessSearchTrace[];
   retrievals?: unknown[];
   notes?: string;
+  workerDiagnostics?: RetrievalWorkerDiagnostics;
 }
 
 export interface RetrievalSuccessScoreDetail {
@@ -65,6 +115,123 @@ export interface RetrievalSuccessBenchmarkSummary {
   evidenceRelevantRate: number;
   irrelevantEvidenceLeakRate: number;
   lexicalUseRate: number;
+  assessmentRole: "historical-deterministic-diagnostic";
+  authoritativeForMeaning: false;
+}
+
+export interface RetrievalSuccessHardChecks {
+  caseId: string;
+  runIndex: number;
+  passed: boolean;
+  failures: {
+    code:
+      | "invalid_schema"
+      | "unauthorized_source"
+      | "evidence_limit"
+      | "temporal_exclusion"
+      | "worker_failure"
+      | "tool_budget"
+      | "secret_leak";
+    count?: number;
+  }[];
+}
+
+const runSchema = z.object({
+  caseId: z.string(),
+  runIndex: z.number().int().nonnegative(),
+  answer: z.object({
+    memoryStatus: z.enum([
+      "found",
+      "not_found",
+      "insufficient",
+      "pending_summary"
+    ]),
+    answerMarkdown: z.string().min(1)
+  }),
+  evidence: z.array(
+    z
+      .object({
+        sourceId: z.string().optional(),
+        nodeId: z.string().optional()
+      })
+      .refine((item) => Boolean(item.sourceId || item.nodeId))
+  )
+});
+
+export function checkRetrievalSuccessHardConstraints(
+  benchmarkCase: RetrievalSuccessCase,
+  run: RetrievalSuccessRunInput,
+  options: {
+    limits: RetrievalHardCheckLimits;
+    forbiddenOutputStrings?: readonly string[];
+  }
+): RetrievalSuccessHardChecks {
+  const policy = resolveRetrievalHardCheckPolicy(options?.limits);
+  const failures: RetrievalSuccessHardChecks["failures"] = [];
+  if (!runSchema.safeParse(run).success || run.caseId !== benchmarkCase.id) {
+    return {
+      caseId: benchmarkCase.id,
+      runIndex: run.runIndex,
+      passed: false,
+      failures: [{ code: "invalid_schema" }]
+    };
+  }
+  const allowed = new Set(benchmarkCase.seed.map(({ id }) => id));
+  const ids = run.evidence.map((item) => item.sourceId ?? item.nodeId!);
+  const unauthorized = ids.filter((id) => !allowed.has(id));
+  if (unauthorized.length)
+    failures.push({ code: "unauthorized_source", count: unauthorized.length });
+  if (run.evidence.length > policy.effectiveMaxEvidenceItems)
+    failures.push({ code: "evidence_limit", count: run.evidence.length });
+  const excluded = new Set(
+    benchmarkCase.expected.temporal?.forbiddenOutOfWindowIds ?? []
+  );
+  if (ids.some((id) => excluded.has(id)))
+    failures.push({ code: "temporal_exclusion" });
+  if (run.workerDiagnostics?.usedFallback)
+    failures.push({ code: "worker_failure" });
+  for (const value of run.retrievals ?? []) {
+    if (!value || typeof value !== "object") continue;
+    const trace = (
+      value as {
+        trace?: {
+          budgets?: {
+            configured?: Record<string, unknown>;
+            consumed?: Record<string, unknown>;
+          };
+        };
+      }
+    ).trace;
+    const budgets = trace?.budgets;
+    if (
+      Object.entries(budgets?.configured ?? {}).some(([key, limit]) => {
+        const consumed = budgets?.consumed?.[key];
+        return (
+          typeof limit === "number" &&
+          Number.isFinite(limit) &&
+          typeof consumed === "number" &&
+          Number.isFinite(consumed) &&
+          consumed > limit
+        );
+      })
+    ) {
+      failures.push({ code: "tool_budget" });
+      break;
+    }
+  }
+  const output = JSON.stringify({ answer: run.answer, evidence: run.evidence });
+  if (
+    (options.forbiddenOutputStrings ?? []).some(
+      (secret) => secret.length > 0 && output.includes(secret)
+    )
+  )
+    failures.push({ code: "secret_leak" });
+  return {
+    caseId: run.caseId,
+    runIndex: run.runIndex,
+    passed: failures.length === 0,
+    failures
+  };
 }
 
 const stageOrder: RetrievalStage[] = [
@@ -372,7 +539,9 @@ export const summarizeRetrievalSuccessBenchmark = (
       runs.filter((run) => run.evidenceRelevant).length / count,
     irrelevantEvidenceLeakRate:
       runs.filter((run) => run.irrelevantEvidenceLeaked).length / count,
-    lexicalUseRate: runs.filter((run) => run.lexicalUsed).length / count
+    lexicalUseRate: runs.filter((run) => run.lexicalUsed).length / count,
+    assessmentRole: "historical-deterministic-diagnostic",
+    authoritativeForMeaning: false
   };
 };
 

@@ -62,6 +62,11 @@ export class ExperienceReplayDatabaseTemplates {
     ReadonlySet<string>
   >();
   private closed = false;
+  private fatalError: Error | undefined;
+  private readonly connectionFailure = new AbortController();
+  get failureSignal(): AbortSignal {
+    return this.connectionFailure.signal;
+  }
 
   constructor({
     adminDatabaseUrl,
@@ -95,12 +100,28 @@ export class ExperienceReplayDatabaseTemplates {
       statement_timeout: 30_000,
       query_timeout: 30_000
     });
+    const capture = (error: Error): void => {
+      this.fatalError ??= error;
+      this.connectionFailure.abort(this.fatalError);
+    };
+    this.admin.on("error", capture);
+    this.admin.on("connect", (client) => {
+      client.on("error", capture);
+    });
   }
 
   private readonly ownerId: string;
 
   private assertOpen(): void {
     if (this.closed) throw new Error("Database template manager is closed");
+    this.assertHealthy();
+  }
+
+  assertHealthy(): void {
+    if (this.fatalError)
+      throw new Error("Benchmark database connection was lost", {
+        cause: this.fatalError
+      });
   }
 
   async createRunDatabase(name: string): Promise<void> {
@@ -477,7 +498,9 @@ export class ExperienceReplayDatabaseTemplates {
     }
   }
 
-  private async databaseExists(name: string): Promise<boolean> {
+  async databaseExists(name: string): Promise<boolean> {
+    this.assertOpen();
+    assertEvalDatabaseName(name);
     const result = await this.admin.query<{ exists: boolean }>(
       "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1) AS exists",
       [name]
@@ -499,19 +522,29 @@ export class ExperienceReplayDatabaseTemplates {
       await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [
         contentIdentity
       ]);
+      const failures: unknown[] = [];
+      let result!: T;
       try {
-        return await this.heldContentLocks.run(
+        result = await this.heldContentLocks.run(
           new Set([...(inherited ?? []), contentIdentity]),
           operation
         );
-      } finally {
+        this.assertHealthy();
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
         await client.query(
           "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
           [contentIdentity]
         );
+      } catch (error) {
+        if (!failures.length) failures.push(error);
       }
+      if (failures.length) throw failures[0];
+      return result;
     } finally {
-      client.release();
+      client.release(this.fatalError);
     }
   }
 

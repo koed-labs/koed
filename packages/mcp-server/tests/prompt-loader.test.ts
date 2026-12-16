@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PROMPT_OVERRIDE_DIR_ENV,
+  lcmSummaryPromptIds,
   loadPrompt,
   promptFileNames,
   renderPrompt,
@@ -85,6 +86,12 @@ describe("prompt loader", () => {
     expect(prompt.body).toContain(
       "Do not reduce a concrete working record to broad advice merely for brevity"
     );
+  });
+
+  it("loads one compatible LCM bundle version", () => {
+    for (const id of lcmSummaryPromptIds) {
+      expect(loadPrompt(id).version).toBe("lcm-ai-client-summary-json-v5");
+    }
   });
 
   it("uses an override prompt file when KOED_PROMPT_DIR contains a matching path", async () => {
@@ -221,6 +228,33 @@ describe("prompt loader", () => {
     ).toThrow(
       /missing required placeholders for session-title: .*conversation_excerpts/
     );
+  });
+
+  it("supports legacy partial overrides while bundling layer-specific attribution", async () => {
+    const directory = await tempPromptDir();
+    const prompt = loadPrompt("lcm-summary-partial");
+    expect(prompt.version).toBe("lcm-ai-client-summary-json-v5");
+    expect(prompt.body).toContain("{{attribution_guidance}}");
+    await writeFile(
+      path.join(directory, "lcm-summary-partial.md"),
+      [
+        "---",
+        "id: lcm-summary-partial",
+        "version: custom-partial",
+        "output_schema: lcm-semantic-summary-v1",
+        "---",
+        "Summarize this shard."
+      ].join("\n")
+    );
+    expect(
+      renderPrompt(
+        "lcm-summary-partial",
+        { attribution_guidance: "Preserve attribution." },
+        {
+          env: { [PROMPT_OVERRIDE_DIR_ENV]: directory }
+        }
+      )
+    ).toBe("Summarize this shard.");
   });
 
   it("renders explicit placeholders and fails on missing values", () => {

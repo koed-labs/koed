@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ExperienceReplayDatabaseTemplates } from "./database-templates.js";
+import { MemoryApiClient } from "@koed-labs/mcp-server";
 import { immutableHash } from "./core/hash.js";
 import { normalizedImportSourceIdentity } from "./ingestion.js";
 import { createLocalExperienceReplayProductAdapter } from "./local-product-adapter.js";
@@ -15,6 +17,65 @@ const base = {
 } as const;
 
 describe("local Experience Replay product adapter guards", () => {
+  it.each(["export", "import"] as const)(
+    "preserves the %s failure when archive stage cleanup also fails",
+    async (kind) => {
+      const primary = new Error(`${kind} transport failed`);
+      const cleanup = new Error("PostgreSQL owner already closed");
+      const adapter = createLocalExperienceReplayProductAdapter({
+        ...base,
+        mode: "smoke",
+        databaseArchive: {
+          exportDatabase: async () => {
+            throw primary;
+          },
+          importDatabase: async () => {
+            throw primary;
+          }
+        }
+      });
+      const template = { templateId: "koed_eval_campaign_test" } as never;
+      vi.spyOn(adapter, "adoptTemplate").mockResolvedValue(template);
+      vi.spyOn(
+        ExperienceReplayDatabaseTemplates.prototype,
+        "cloneCachedTemplate"
+      ).mockResolvedValue(undefined);
+      vi.spyOn(
+        ExperienceReplayDatabaseTemplates.prototype,
+        "databaseExists"
+      ).mockResolvedValue(false);
+      vi.spyOn(
+        ExperienceReplayDatabaseTemplates.prototype,
+        "createRunDatabase"
+      ).mockResolvedValue(undefined);
+      vi.spyOn(
+        ExperienceReplayDatabaseTemplates.prototype,
+        "drop"
+      ).mockRejectedValue(cleanup);
+      try {
+        const operation =
+          kind === "export"
+            ? adapter.exportCachedCampaignTemplate(
+                template,
+                `sha256:${"a".repeat(64)}`,
+                "/private/archive.dump"
+              )
+            : adapter.restoreCachedCampaignTemplate(
+                template,
+                `sha256:${"a".repeat(64)}`,
+                "/private/archive.dump"
+              );
+        await expect(operation).rejects.toMatchObject({
+          cause: primary,
+          errors: [primary, cleanup]
+        });
+      } finally {
+        vi.restoreAllMocks();
+        await adapter.close();
+      }
+    }
+  );
+
   it("rejects remote or credential-bearing PostgreSQL targets", () => {
     expect(() =>
       createLocalExperienceReplayProductAdapter({
@@ -301,9 +362,7 @@ const integrationUrl = process.env.KOED_EXPERIENCE_REPLAY_DATABASE_URL;
             dimensions: 1024
           }
         });
-        expect(template.attestation.project.id).toMatch(
-          /^eval:\/\/experience-replay\//
-        );
+        expect(template.attestation.project.id).toMatch(/^repository:/);
         expect(template.attestation.project.ownerUserId).toBeTruthy();
         expect(JSON.stringify(template)).not.toContain("pepper");
         expect(JSON.stringify(template)).not.toContain("Bearer ");
@@ -485,7 +544,7 @@ const integrationUrl = process.env.KOED_EXPERIENCE_REPLAY_DATABASE_URL;
             cutoffAttested: true,
             rejectionReason: null
           },
-          trajectory: {},
+          trajectory: { agent: { name: "codex", version: "fixture" } },
           canonicalJson: "{}"
         } as never
       });
@@ -515,19 +574,74 @@ const integrationUrl = process.env.KOED_EXPERIENCE_REPLAY_DATABASE_URL;
           );
           try {
             expect(replay.projectId).toBe(selected.projectId);
-            const response = (await replay.api.request({
-              method: "POST",
-              path: "/v1/memory/search",
-              headers: { authorization: replay.authorization },
-              body: {
-                query: selected.taskDigest === taskA ? "cobalt" : "saffron",
-                retrieval_scope: "personal",
-                search_domain: "project",
-                project_id: selected.projectId,
-                limit: 20,
-                strict_limit: true
+            expect(replay.callerConversation?.sessionId).toBeTruthy();
+            expect(replay.callerConversation?.sessionId).not.toBe(
+              selected.project.anchorSessionId
+            );
+            expect(replay.callerConversation?.sessionId).not.toBe(
+              other.project.anchorSessionId
+            );
+            const recallClient = new MemoryApiClient({
+              apiUrl: replay.api.url,
+              authorizationProvider: () => Promise.resolve(replay.authorization)
+            });
+            const resolution = await recallClient.resolvePersonalProjectRecall(
+              replay.callerConversation!
+            );
+            expect(resolution.target.projects).toContainEqual({
+              ownerUserId: replay.actor.userId,
+              projectId: selected.project.canonicalProjectId
+            });
+            expect(resolution.target.projects).not.toContainEqual({
+              ownerUserId: replay.actor.userId,
+              projectId: other.project.canonicalProjectId
+            });
+            const authenticated = (await replay.api.request({
+              method: "GET",
+              path: `/v1/sessions/${selected.project.anchorSessionId}`,
+              headers: { authorization: replay.authorization }
+            })) as {
+              session: {
+                id: string;
+                ownerUserId: string;
+                visibility: string;
+                cwd: string | null;
+              };
+            };
+            expect(authenticated.session).toMatchObject({
+              id: selected.project.anchorSessionId,
+              ownerUserId: template.attestation.identity.user.id,
+              visibility: "personal",
+              cwd: null
+            });
+            const sourceContext = await replay.api.request({
+              method: "GET",
+              path: `/v1/personal/sessions/${selected.project.anchorSessionId}/source-context`,
+              headers: { authorization: replay.authorization }
+            });
+            expect(sourceContext).toMatchObject({
+              context: {
+                git: {
+                  original: {
+                    state: "unresolved",
+                    reason: "missing"
+                  }
+                },
+                folder: {
+                  original: {
+                    state: "unresolved",
+                    reason: "missing"
+                  }
+                }
               }
-            })) as { hits: Array<{ nodeId: string; sourceId: string }> };
+            });
+            await expect(
+              replay.api.request({
+                method: "GET",
+                path: `/v1/sessions/${selected.project.anchorSessionId}?project_id=${encodeURIComponent(other.projectId)}`,
+                headers: { authorization: replay.authorization }
+              })
+            ).rejects.toThrow("HTTP 404");
             const selectedIds = new Set([
               ...selected.normalizedImport.projection.dispositions.map(
                 (item) => item.eventId
@@ -540,17 +654,42 @@ const integrationUrl = process.env.KOED_EXPERIENCE_REPLAY_DATABASE_URL;
               ),
               ...other.readiness.summarizedLcmNodeIds
             ]);
-            expect(
-              response.hits.some(
-                (hit) =>
-                  selectedIds.has(hit.sourceId) || selectedIds.has(hit.nodeId)
-              )
-            ).toBe(true);
-            expect(
-              response.hits.some(
-                (hit) => otherIds.has(hit.sourceId) || otherIds.has(hit.nodeId)
-              )
-            ).toBe(false);
+            for (const searchDomain of ["project", "global"]) {
+              const canonical = (await replay.api.request({
+                method: "POST",
+                path: "/v1/memory/search",
+                headers: { authorization: replay.authorization },
+                body: {
+                  query: "shared verification message",
+                  retrieval_scope: "personal",
+                  search_domain: searchDomain,
+                  ...(searchDomain === "project"
+                    ? {
+                        personal_selection: {
+                          version: 1,
+                          ownerUserId: replay.actor.userId,
+                          target: resolution.target,
+                          callerRepositoryContext: null
+                        }
+                      }
+                    : {}),
+                  limit: 20,
+                  strict_limit: true
+                }
+              })) as { hits: Array<{ nodeId: string; sourceId: string }> };
+              expect(
+                canonical.hits.some(
+                  (hit) =>
+                    selectedIds.has(hit.sourceId) || selectedIds.has(hit.nodeId)
+                )
+              ).toBe(true);
+              expect(
+                canonical.hits.some(
+                  (hit) =>
+                    otherIds.has(hit.sourceId) || otherIds.has(hit.nodeId)
+                )
+              ).toBe(searchDomain === "global");
+            }
           } finally {
             await replay.close();
           }

@@ -1,6 +1,7 @@
 import {
   chmod,
   mkdtemp,
+  open,
   readFile,
   rm,
   stat,
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { canonicalJson } from "./core/hash.js";
 import {
   OracleCampaignTemplateCache,
+  MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES,
   oracleCampaignTemplateContentIdentity,
   type OracleCampaignTemplateIdentity
 } from "./oracle-campaign-template-cache.js";
@@ -51,6 +53,256 @@ afterEach(async () => {
 });
 
 describe("oracle campaign template cache", () => {
+  it("rejects oversized sparse archives before hashing or publishing ready metadata", async () => {
+    const { cache } = await fixture();
+    await expect(
+      cache.publishArchive({
+        identity,
+        databaseName: template.templateId,
+        template,
+        exportDatabase: async (filePath) => {
+          const file = await open(filePath, "r+");
+          try {
+            await file.truncate(MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES + 1);
+          } finally {
+            await file.close();
+          }
+        }
+      })
+    ).rejects.toThrow("size limit");
+    expect(await cache.lookup(identity)).toBeNull();
+  });
+
+  it("cancels archive hashing without publishing a ready entry", async () => {
+    const { cache } = await fixture();
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const started = Date.now();
+    try {
+      await expect(
+        cache.publishArchive({
+          identity,
+          databaseName: template.templateId,
+          template,
+          signal: controller.signal,
+          exportDatabase: async (filePath) => {
+            const file = await open(filePath, "r+");
+            try {
+              await file.truncate(512 * 1024 * 1024);
+            } finally {
+              await file.close();
+            }
+            timer = setTimeout(
+              () => controller.abort(new Error("hash stopped")),
+              10
+            );
+          }
+        })
+      ).rejects.toThrow(/aborted|hash stopped/u);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(await cache.lookup(identity)).toBeNull();
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it("does not publish a completed export after job cancellation", async () => {
+    const { cache } = await fixture();
+    const controller = new AbortController();
+    await expect(
+      cache.publishArchive({
+        identity,
+        databaseName: template.templateId,
+        template,
+        signal: controller.signal,
+        exportDatabase: async (filePath) => {
+          await writeFile(filePath, "prepared bytes");
+          controller.abort(new Error("job cancelled"));
+        }
+      })
+    ).rejects.toThrow("job cancelled");
+    expect(await cache.lookup(identity)).toBeNull();
+  });
+
+  it("cancels a real waiting lock process without releasing the current holder", async () => {
+    const { cache, directory } = await fixture();
+    const other = await OracleCampaignTemplateCache.open({
+      cacheDirectory: directory,
+      repositoryRoot: process.cwd()
+    });
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const holder = cache.withLock(identity, async () => {
+      entered();
+      await gate;
+    });
+    await started;
+    const controller = new AbortController();
+    let waiterEntered = false;
+    const waiting = other.withLock(
+      identity,
+      async () => {
+        waiterEntered = true;
+      },
+      controller.signal
+    );
+    // Allow the real flock child to start and block on the holder.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const cancelledAt = Date.now();
+    controller.abort(new Error("preparation deadline"));
+    try {
+      await expect(waiting).rejects.toThrow("preparation deadline");
+      expect(Date.now() - cancelledAt).toBeLessThan(1000);
+      expect(waiterEntered).toBe(false);
+      let nextEntered = false;
+      const next = other.withLock(identity, async () => {
+        nextEntered = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(nextEntered).toBe(false);
+      release();
+      await Promise.all([holder, next]);
+      expect(nextEntered).toBe(true);
+    } finally {
+      release();
+      await holder;
+    }
+  });
+
+  it("fences ready publication when the preparation lock becomes unhealthy", async () => {
+    const { cache } = await fixture();
+    await expect(
+      cache.withLock(identity, () =>
+        cache.publishArchive({
+          identity,
+          databaseName: template.templateId,
+          template,
+          exportDatabase: async (filePath) => {
+            await writeFile(filePath, "prepared database bytes");
+          },
+          beforePublish: () => {
+            throw new Error("database lock lost");
+          }
+        })
+      )
+    ).rejects.toThrow("database lock lost");
+    expect(await cache.lookup(identity)).toBeNull();
+  });
+
+  it("restores a checksum-bound portable archive across cache instances and rejects corruption", async () => {
+    const { cache, directory } = await fixture();
+    const entry = await cache.withLock(identity, () =>
+      cache.publishArchive({
+        identity,
+        databaseName: template.templateId,
+        template,
+        exportDatabase: async (filePath) => {
+          await writeFile(filePath, "prepared database bytes");
+        }
+      })
+    );
+    const reopened = await OracleCampaignTemplateCache.open({
+      cacheDirectory: directory,
+      repositoryRoot: process.cwd()
+    });
+    expect(await reopened.lookup(identity)).toEqual(entry);
+    expect(
+      await readFile(await reopened.verifyArchive(identity, entry), "utf8")
+    ).toBe("prepared database bytes");
+    await writeFile(reopened.archivePath(identity), "damaged database bytes");
+    await expect(reopened.verifyArchive(identity, entry)).rejects.toThrow(
+      "checksum mismatch"
+    );
+  });
+
+  it("serializes preparation across independent cache instances and releases locks on failure", async () => {
+    const { cache, directory } = await fixture();
+    const other = await OracleCampaignTemplateCache.open({
+      cacheDirectory: directory,
+      repositoryRoot: process.cwd()
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const order: string[] = [];
+    const first = cache.withLock(identity, async () => {
+      order.push("first");
+      entered();
+      await gate;
+    });
+    await started;
+    const second = other.withLock(identity, async () => {
+      order.push("second");
+    });
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first", "second"]);
+    await expect(
+      cache.withLock(identity, async () => {
+        throw new Error("interrupted preparation");
+      })
+    ).rejects.toThrow("interrupted preparation");
+    await expect(
+      other.withLock(identity, async () => "recovered")
+    ).resolves.toBe("recovered");
+  });
+
+  it("permits independent content identities to prepare concurrently", async () => {
+    const { cache } = await fixture();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const first = cache.withLock(identity, async () => {
+      entered();
+      await gate;
+    });
+    await started;
+    try {
+      await expect(
+        cache.withLock(
+          { ...identity, campaignHash: "different source" },
+          async () => "independent"
+        )
+      ).resolves.toBe("independent");
+    } finally {
+      release();
+      await first;
+    }
+  });
+
+  it("does not publish a ready entry when archive export fails", async () => {
+    const { cache } = await fixture();
+    await expect(
+      cache.withLock(identity, () =>
+        cache.publishArchive({
+          identity,
+          databaseName: template.templateId,
+          template,
+          exportDatabase: async () => {
+            throw new Error("database unavailable");
+          }
+        })
+      )
+    ).rejects.toThrow("database unavailable");
+    expect(await cache.lookup(identity)).toBeNull();
+  });
+
   it("atomically publishes canonical 0600 entries in a private 0700 directory", async () => {
     const { cache, directory } = await fixture();
     const entry = await cache.publish({

@@ -125,9 +125,9 @@ export const retrievalSuccessCases: RetrievalSuccessCase[] = [
     notes: "Covers direct LCM leaf retrieval."
   },
   {
-    id: "rollup-to-scoped-leaf-decision",
+    id: "rollup-to-scoped-leaf-decision-v2",
     prompt:
-      "What did we decide about where the browser question answering bridge should run?",
+      "What did we decide about Local AI Runtime ownership and backend LLM synthesis?",
     runs,
     boundaryProfile: "post-koe-166-defaults",
     seed: [
@@ -171,7 +171,8 @@ export const retrievalSuccessCases: RetrievalSuccessCase[] = [
       forbiddenEvidenceIds: ["leaf-unrelated-bridge"],
       maxEvidenceItems: 3
     },
-    notes: "Covers rollup discovery followed by scoped leaf retrieval."
+    notes:
+      "Version 2 aligns the question with the recorded runtime-ownership and synthesis decision. Covers rollup discovery followed by scoped leaf retrieval; earlier case results remain a separate revision."
   },
   {
     id: "lexical-exact-filename",

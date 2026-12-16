@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "task_hardware": "cpu-only",
+  "output_directory": "/replace-with-private-benchmark-inputs/source-results",
+  "limits": {
+    "max_tasks": 1,
+    "max_total_model_sessions": 7,
+    "max_sessions_per_harness": { "codex": 7 }
+  },
+  "profiles": {},
+  "benchmarks": [
+    {
+      "suite": "experience-replay",
+      "mode": "run",
+      "config": "terminal-bench-4-source.native.json",
+      "repeats": 1,
+      "options": {
+        "protocol": "oracle-qualify",
+        "codex-subscription": false,
+        "oracle-qualification-manifest": "/replace-with-private-benchmark-inputs/qualification.json",
+        "oracle-corpus": "/replace-with-private-benchmark-inputs/qualified-source-collection"
+      }
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import type { BootstrapInterval } from "./bootstrap.js";
 import type { ExperienceReplayProfile } from "./config.js";
+import type { TaskHardwareCohort } from "./hardware.js";
 import type { ExperienceReplayExecutionKind } from "./execution-plan.js";
 import type { ExperienceReplayCodexAuthMode } from "./execution-plan.js";
 import type {
@@ -8,6 +9,12 @@ import type {
   SourceSplitIdentifiers
 } from "./metrics.js";
 import type { TrajectoryJudgeResult } from "../trajectory-judge.js";
+import {
+  nativeUsageTotals,
+  parseNativeUsage,
+  priceNativeUsage,
+  summarizeNativeUsageCosts
+} from "./native-usage.js";
 
 export const SCIENTIFIC_DISCLOSURE =
   "This is not a standard Terminal-Bench leaderboard evaluation. Relevant Koed conditions intentionally received the AI Client-visible trajectory of an earlier attempt on the same task. Every replay used a clean task environment and a fresh AI Client session. Verifier output, hidden tests and reference solutions were excluded from Memory. This experiment measures episodic experience reuse, not first-encounter generalisation.";
@@ -36,7 +43,10 @@ export interface ExperienceReplayReportInput {
   codexAuthMode: ExperienceReplayCodexAuthMode;
   profile: ExperienceReplayProfile;
   model: string;
+  modelPolicy?: "configured-v1";
+  datasetVersion?: string;
   taskCount: number;
+  taskCohort?: Readonly<TaskHardwareCohort>;
   attemptedReplayCount: number;
   failureCount: number;
   preparationCostUsd: number | null;
@@ -59,9 +69,17 @@ export interface ExperienceReplayReportInput {
 }
 
 export interface ExperienceReplayMachineReport extends ExperienceReplayReportInput {
+  baselineSummary?: {
+    attempted: number;
+    scored: number;
+    passed: number;
+    passRateOverAllAttempts: number | null;
+    meanScoredReward: number | null;
+  };
   report_version: 1;
   benchmark_kind:
     | "koed_experience_replay"
+    | "koed_cold_baseline"
     | "koed_oracle_seeded_experience_reuse";
   standard_leaderboard_comparable: false;
   disclosure: string;
@@ -74,8 +92,11 @@ const scopeFor = (
   executionKind: ExperienceReplayExecutionKind,
   profile: ExperienceReplayProfile,
   attemptedReplayCount: number,
-  taskCount: number
+  taskCount: number,
+  configuredCampaign = false
 ): string => {
+  if (executionKind === "cold_baseline")
+    return `Cold no-Memory baseline over ${taskCount} selected tasks; no source attempts or Memory preparation, and no Memory-effect estimate. Not an official leaderboard submission.`;
   if (executionKind === "product_path_proof") {
     return "Manual two-source, one-target Terminal-Bench 3.0 product-path integration proof; not a benchmark estimate.";
   }
@@ -87,23 +108,35 @@ const scopeFor = (
     return `One-task, four-arm, ${repeats}-repeat oracle-seeded calibration study; estimates stochastic behavior for this task only, not leaderboard or task-population performance.`;
   }
   if (executionKind === "oracle_seeded_campaign") {
+    if (configuredCampaign)
+      return `Treatment-only, one-attempt-per-task experience-reuse challenge using the recorded model configuration over ${taskCount} privately qualified pinned Terminal-Bench task corpora; not an official leaderboard submission or a causal no-Memory comparison.`;
     return `Treatment-only, one-attempt-per-task Luna-high experience-reuse challenge over ${taskCount} privately qualified Terminal-Bench 3.0 task corpora; not an official leaderboard submission or a causal no-Memory comparison.`;
   }
   switch (profile) {
     case "smoke":
       return "Synthetic orchestration check; no Terminal-Bench estimate.";
     case "quick":
-      return "Directional estimate for the fixed 12-task CPU subset; no confidence interval or significance claim.";
+      return `Directional estimate for the selected ${taskCount}-task subset; no confidence interval or significance claim.`;
     case "standard":
-      return "Fixed 24-task CPU-subset estimate; intervals describe CPU-subset uncertainty, not full-corpus uncertainty.";
+      return `Selected ${taskCount}-task subset estimate; intervals describe subset uncertainty, not full-corpus uncertainty.`;
     case "full":
-      return "Paired estimate for the pinned 74-task corpus under the recorded configuration.";
+      return `Paired estimate for the selected ${taskCount}-task cohort under the recorded configuration.`;
   }
 };
 
 export const createMachineReport = (
   input: ExperienceReplayReportInput
 ): ExperienceReplayMachineReport => {
+  if (
+    input.executionKind === "cold_baseline" &&
+    (input.comparisons.length ||
+      input.trajectoryJudgments.length ||
+      input.preparationCostUsd !== 0 ||
+      input.attempts.some((attempt) => attempt.condition !== "cold"))
+  )
+    throw new Error(
+      "Cold baseline reports require only cold attempts and no preparation or paired comparisons"
+    );
   if (input.attempts.length !== input.attemptedReplayCount) {
     throw new Error("Attempt ledger must represent every replay attempt");
   }
@@ -175,26 +208,61 @@ export const createMachineReport = (
   }
   return {
     ...input,
+    ...(input.executionKind === "cold_baseline"
+      ? {
+          baselineSummary: {
+            attempted: input.attempts.length,
+            scored: input.attempts.filter((attempt) => attempt.reward !== null)
+              .length,
+            passed: input.attempts.filter((attempt) => attempt.passed === true)
+              .length,
+            passRateOverAllAttempts: input.attempts.length
+              ? input.attempts.filter((attempt) => attempt.passed === true)
+                  .length / input.attempts.length
+              : null,
+            meanScoredReward: input.attempts.some(
+              (attempt) => attempt.reward !== null
+            )
+              ? input.attempts.reduce(
+                  (sum, attempt) => sum + (attempt.reward ?? 0),
+                  0
+                ) /
+                input.attempts.filter((attempt) => attempt.reward !== null)
+                  .length
+              : null
+          }
+        }
+      : {}),
     report_version: 1,
     benchmark_kind:
-      input.executionKind === "oracle_seeded_product_proof" ||
-      input.executionKind === "oracle_seeded_repeated_study" ||
-      input.executionKind === "oracle_seeded_campaign"
-        ? "koed_oracle_seeded_experience_reuse"
-        : "koed_experience_replay",
+      input.executionKind === "cold_baseline"
+        ? "koed_cold_baseline"
+        : input.executionKind === "oracle_seeded_product_proof" ||
+            input.executionKind === "oracle_seeded_repeated_study" ||
+            input.executionKind === "oracle_seeded_campaign"
+          ? "koed_oracle_seeded_experience_reuse"
+          : "koed_experience_replay",
     standard_leaderboard_comparable: false,
     disclosure:
-      input.executionKind === "oracle_seeded_product_proof" ||
-      input.executionKind === "oracle_seeded_repeated_study" ||
-      input.executionKind === "oracle_seeded_campaign"
-        ? ORACLE_SCIENTIFIC_DISCLOSURE
-        : SCIENTIFIC_DISCLOSURE,
-    scope: scopeFor(
-      input.executionKind,
-      input.profile,
-      input.attemptedReplayCount,
-      input.taskCount
-    )
+      input.executionKind === "cold_baseline"
+        ? "Each measured attempt used a clean task environment and fresh AI Client session without Koed Memory or source guidance. This baseline does not estimate a Memory treatment effect and is not an official leaderboard submission."
+        : input.executionKind === "oracle_seeded_product_proof" ||
+            input.executionKind === "oracle_seeded_repeated_study" ||
+            input.executionKind === "oracle_seeded_campaign"
+          ? ORACLE_SCIENTIFIC_DISCLOSURE
+          : SCIENTIFIC_DISCLOSURE,
+    scope:
+      (input.taskCohort
+        ? `Hardware policy ${input.taskCohort.policy}: ${input.taskCohort.selectedTaskCount} selected of ${input.taskCohort.universeTaskCount} pinned corpus tasks; ${input.taskCohort.exclusions.length} GPU tasks excluded. `
+        : "") +
+      scopeFor(
+        input.executionKind,
+        input.profile,
+        input.attemptedReplayCount,
+        input.taskCount,
+        input.modelPolicy === "configured-v1" ||
+          input.datasetVersion !== undefined
+      )
   };
 };
 
@@ -204,6 +272,36 @@ const display = (value: number | null): string =>
 export const renderMarkdownReport = (
   report: ExperienceReplayMachineReport
 ): string => {
+  if (report.executionKind === "cold_baseline")
+    return [
+      "# Cold No-Memory Baseline",
+      "",
+      report.disclosure,
+      "",
+      report.scope,
+      "",
+      `- Run: ${report.runId}`,
+      `- Model: ${report.model}`,
+      `- Tasks: ${report.taskCount}`,
+      `- Measured attempts: ${report.attemptedReplayCount}`,
+      `- Scored attempts: ${report.baselineSummary?.scored ?? 0}`,
+      `- Passed attempts: ${report.baselineSummary?.passed ?? 0}`,
+      `- Pass rate over all attempts: ${display(report.baselineSummary?.passRateOverAllAttempts ?? null)}`,
+      `- Mean reward over scored attempts: ${display(report.baselineSummary?.meanScoredReward ?? null)}`,
+      `- Failures and missing outcomes: ${report.failureCount}`,
+      ...(report.taskCohort
+        ? [
+            `- Hardware policy: ${report.taskCohort.policy}`,
+            `- Corpus coverage: ${report.taskCohort.selectedTaskCount}/${report.taskCohort.universeTaskCount}`,
+            `- Cohort SHA-256: ${report.taskCohort.cohortHash}`,
+            ...report.taskCohort.exclusions.map(
+              (task) =>
+                `- Excluded GPU task: ${task.taskName} (${task.taskDigest})`
+            )
+          ]
+        : []),
+      ""
+    ].join("\n");
   const lines = [
     report.disclosure,
     "",
@@ -217,14 +315,40 @@ export const renderMarkdownReport = (
     `- Profile policy: ${report.profile}`,
     `- Model: ${report.model}`,
     `- Tasks: ${report.taskCount}`,
+    ...(report.taskCohort
+      ? [
+          `- Hardware policy: ${report.taskCohort.policy}`,
+          `- Corpus coverage: ${report.taskCohort.selectedTaskCount}/${report.taskCohort.universeTaskCount}`,
+          `- Cohort SHA-256: ${report.taskCohort.cohortHash}`,
+          ...report.taskCohort.exclusions.map(
+            (task) =>
+              `- Excluded GPU task: ${task.taskName} (${task.taskDigest})`
+          )
+        ]
+      : []),
     `- Replay attempts: ${report.attemptedReplayCount}`,
     `- Failures and missing outcomes: ${report.failureCount}`,
-    `- One-time Memory preparation cost (USD): ${display(report.preparationCostUsd)}`,
+    `- One-time Memory preparation admission estimate (USD; not observed API cost): ${display(report.preparationCostUsd)}`,
     `- Trajectory judge overhead (USD, excluded from treatment costs): ${display(report.judgeOverheadCostUsd)}`,
+    "- Cost fields are estimates, not subscription charges or proof of provider billing. Native CLI estimates are not frozen-rate API equivalents.",
+    "- Provider cache categories and tokenizers differ. Cached input is not an additional token total; reasoning tokens are a subset of output. Cache coldness is not established by a fresh task container.",
     "",
     "## Paired task-first comparisons",
     ""
   ];
+  if (report.attempts.some((attempt) => attempt.codingUsage !== undefined)) {
+    const accounting = summarizeNativeUsageCosts(report.attempts);
+    lines.push(
+      "## Native Coding Usage And API-Equivalent Estimate",
+      "",
+      `Coverage: ${accounting.usageAvailable}/${accounting.attempts} attempts have versioned native usage; ${accounting.pricedAttempts}/${accounting.attempts} are fully priced.`,
+      `Complete API-equivalent total: ${display(accounting.apiEquivalentUsd)} USD; per successful task: ${display(accounting.apiEquivalentUsdPerSuccess)} USD (all attempt costs, including failures, divided by successes).`,
+      `Frozen rate card: ${accounting.rateCardVersion}, ${accounting.rateCardSha256}. This standard/global API scenario is not actual subscription billing.`,
+      "Scope: coding agent only. Memory Answer, LCM, title, judge and one-time source/materialization costs are separate; no hidden amortization. Missing categories, model mapping or cache-write TTL leave cost unavailable.",
+      "ATIF model labels may be adapter-configured, not independently provider-observed identities. Token counts are not comparable tokenizer units across providers; cache fractions use full prompt input, including reads and writes.",
+      ""
+    );
+  }
   for (const comparison of report.comparisons) {
     lines.push(
       `### ${comparison.comparison}`,
@@ -630,6 +754,12 @@ const projectAttempt = (value: unknown): JsonRecord => {
       )
     );
   }
+  if (value.codingUsage !== undefined) {
+    const usage = parseNativeUsage(value.codingUsage);
+    projected.codingUsage = usage;
+    projected.codingUsageTotals = nativeUsageTotals(usage);
+    projected.codingPricing = priceNativeUsage(usage);
+  }
   if (isRecord(value.telemetryStatus)) {
     const telemetryStatus = value.telemetryStatus;
     projected.telemetryStatus = Object.fromEntries(
@@ -720,7 +850,13 @@ const projectTrajectoryJudgment = (value: unknown): JsonRecord => {
       "direct_guidance",
       "tie"
     ]),
-    ...selectNumbers(value, ["repeat", "confidence", "latencyMs", "costUsd"]),
+    ...selectNumbers(value, [
+      "repeat",
+      "confidence",
+      "latencyMs",
+      "costUsd",
+      "admissionCostEstimateUsd"
+    ]),
     ...(typeof value.model === "string" ? { model: value.model } : {}),
     ...(typeof value.rationale === "string"
       ? { rationale: value.rationale }
@@ -767,6 +903,7 @@ const projectPublicationReport = (value: unknown): unknown => {
     ),
     ...selectEnum(value, "executionKind", [
       "benchmark_profile",
+      "cold_baseline",
       "product_path_proof",
       "oracle_seeded_product_proof",
       "oracle_seeded_repeated_study"

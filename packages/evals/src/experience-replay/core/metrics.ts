@@ -1,4 +1,7 @@
 import type { ReplayCondition } from "./schedule.js";
+import type { NativeUsage } from "./native-usage.js";
+import type { HelperUsage } from "./helper-usage.js";
+import type { MemoryAnswerDiagnostics } from "./memory-answer-diagnostics.js";
 
 export type FailureKind = "agent" | "infrastructure";
 export type FailurePhase =
@@ -52,6 +55,7 @@ export interface InteractionTelemetry {
 }
 
 export interface WorkerUsageTelemetry {
+  helperUsage?: HelperUsage;
   calls: number | null;
   failures: number | null;
   durationMs: number | null;
@@ -70,6 +74,8 @@ export interface RecallTelemetry {
   expansions: number | null;
   stages: number | null;
   evidenceCount: number | null;
+  uncollectedMemoryAnswers?: number | null;
+  memoryAnswerDiagnostics?: MemoryAnswerDiagnostics;
 }
 
 export interface EmbeddingTelemetry {
@@ -121,6 +127,8 @@ export interface ReplayOutcome {
   durations?: DurationTelemetry;
   tokenUsage?: TokenTelemetry;
   costs?: CostTelemetry;
+  /** Versioned native categories; legacy aggregate records are not reinterpreted. */
+  codingUsage?: NativeUsage;
   interactions?: InteractionTelemetry;
   workers?: WorkerTelemetry;
   recall?: RecallTelemetry;

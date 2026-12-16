@@ -3,6 +3,9 @@ export type ExperienceReplayCommand =
       name: "preflight" | "run";
       configPath: string;
       confirmPaidRun: boolean;
+      coldBaseline: boolean;
+      baselineRepeats: number;
+      baselineTaskDigests?: readonly string[];
       productPathProof: boolean;
       oracleSeededProof: boolean;
       oracleRepeatedStudy: boolean;
@@ -20,10 +23,14 @@ export type ExperienceReplayCommand =
       manifestPath: string;
       outputDirectory: string;
     }
-  | { name: "resume" | "report" | "sanitize"; runDirectory: string };
+  | {
+      name: "resume" | "report" | "sanitize";
+      runDirectory: string;
+      acknowledgeUnknownQuotaReset?: boolean;
+    };
 
 const usage =
-  "Usage: experience-replay <preflight|run> --config <file> [--confirm-paid-run] [--product-path-proof | --oracle-seeded-proof --oracle-brief <file> --oracle-corpus <absolute-dir> | --oracle-repeated-study --oracle-corpus <absolute-dir> [--oracle-repeats <1..100>] | --oracle-qualify --oracle-qualification-manifest <absolute-file> --oracle-corpus <absolute-collection-dir> | --oracle-campaign --oracle-campaign-manifest <absolute-file> --oracle-corpus <absolute-collection-dir>] [--codex-subscription] | campaign-merge --merge-manifest <file> --output <dir> | <resume|report|sanitize> --run <dir>";
+  "Usage: experience-replay <preflight|run> --config <file> [--confirm-paid-run] [--cold-baseline [--baseline-repeats <1..100>] [--baseline-task-digests <sha256:digest,...>] | --product-path-proof | --oracle-seeded-proof --oracle-brief <file> --oracle-corpus <absolute-dir> | --oracle-repeated-study --oracle-corpus <absolute-dir> [--oracle-repeats <1..100>] | --oracle-qualify --oracle-qualification-manifest <absolute-file> --oracle-corpus <absolute-collection-dir> | --oracle-campaign --oracle-campaign-manifest <absolute-file> --oracle-corpus <absolute-collection-dir>] [--codex-subscription] | campaign-merge --merge-manifest <file> --output <dir> | <resume|report|sanitize> --run <dir>";
 
 export class CommandLineError extends Error {
   override readonly name = "CommandLineError";
@@ -50,6 +57,7 @@ export const parseExperienceReplayCommand = (
   const commandName = name as ExperienceReplayCommand["name"];
   const values = new Map<string, string>();
   let confirmPaidRun = false;
+  let coldBaseline = false;
   let productPathProof = false;
   let oracleSeededProof = false;
   let oracleRepeatedStudy = false;
@@ -58,6 +66,11 @@ export const parseExperienceReplayCommand = (
   let codexSubscription = false;
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index] as string;
+    if (argument === "--cold-baseline") {
+      if (coldBaseline) throw new CommandLineError("Duplicate --cold-baseline");
+      coldBaseline = true;
+      continue;
+    }
     if (argument === "--confirm-paid-run") {
       if (confirmPaidRun)
         throw new CommandLineError("Duplicate --confirm-paid-run");
@@ -100,8 +113,18 @@ export const parseExperienceReplayCommand = (
       codexSubscription = true;
       continue;
     }
+    if (argument === "--acknowledge-unknown-quota-reset") {
+      if (commandName !== "resume" || values.has(argument))
+        throw new CommandLineError(
+          "--acknowledge-unknown-quota-reset is valid once on resume only"
+        );
+      values.set(argument, "true");
+      continue;
+    }
     if (
       argument !== "--config" &&
+      argument !== "--baseline-repeats" &&
+      argument !== "--baseline-task-digests" &&
       argument !== "--run" &&
       argument !== "--oracle-brief" &&
       argument !== "--oracle-corpus" &&
@@ -122,6 +145,16 @@ export const parseExperienceReplayCommand = (
     values.set(argument, value);
     index += 1;
   }
+  if (
+    commandName !== "run" &&
+    commandName !== "preflight" &&
+    (coldBaseline ||
+      values.has("--baseline-repeats") ||
+      values.has("--baseline-task-digests"))
+  )
+    throw new CommandLineError(
+      "Cold baseline options require run or preflight"
+    );
   if (commandName === "campaign-merge") {
     if (
       values.has("--config") ||
@@ -165,6 +198,7 @@ export const parseExperienceReplayCommand = (
       throw new CommandLineError(`${commandName} requires --config`);
     if (
       [
+        coldBaseline,
         productPathProof,
         oracleSeededProof,
         oracleRepeatedStudy,
@@ -177,6 +211,34 @@ export const parseExperienceReplayCommand = (
       );
     }
     const oracleBriefPath = values.get("--oracle-brief") ?? null;
+    if (
+      !coldBaseline &&
+      (values.has("--baseline-repeats") ||
+        values.has("--baseline-task-digests"))
+    )
+      throw new CommandLineError("Baseline options require --cold-baseline");
+    const baselineRepeats = Number(values.get("--baseline-repeats") ?? 1);
+    if (
+      !Number.isSafeInteger(baselineRepeats) ||
+      baselineRepeats < 1 ||
+      baselineRepeats > 100
+    )
+      throw new CommandLineError(
+        "--baseline-repeats must be an integer from 1 to 100"
+      );
+    const baselineTaskDigests = values
+      .get("--baseline-task-digests")
+      ?.split(",");
+    if (
+      baselineTaskDigests &&
+      (new Set(baselineTaskDigests).size !== baselineTaskDigests.length ||
+        baselineTaskDigests.some(
+          (digest) => !/^sha256:[a-f0-9]{64}$/u.test(digest)
+        ))
+    )
+      throw new CommandLineError(
+        "--baseline-task-digests requires unique comma-separated SHA-256 task digests"
+      );
     if (oracleSeededProof !== Boolean(oracleBriefPath)) {
       throw new CommandLineError(
         "--oracle-seeded-proof requires exactly one --oracle-brief <file>"
@@ -231,6 +293,9 @@ export const parseExperienceReplayCommand = (
       name: commandName,
       configPath,
       confirmPaidRun,
+      coldBaseline,
+      baselineRepeats,
+      ...(baselineTaskDigests ? { baselineTaskDigests } : {}),
       productPathProof,
       oracleSeededProof,
       oracleRepeatedStudy,
@@ -266,5 +331,11 @@ export const parseExperienceReplayCommand = (
   const runDirectory = values.get("--run");
   if (!runDirectory)
     throw new CommandLineError(`${commandName} requires --run`);
-  return { name: commandName, runDirectory };
+  return {
+    name: commandName,
+    runDirectory,
+    ...(values.has("--acknowledge-unknown-quota-reset")
+      ? { acknowledgeUnknownQuotaReset: true }
+      : {})
+  };
 };

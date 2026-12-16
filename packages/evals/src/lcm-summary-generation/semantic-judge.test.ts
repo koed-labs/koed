@@ -1,443 +1,205 @@
 import { describe, expect, it } from "vitest";
 import { resolveLcmSummaryWorkerConfig } from "@koed-labs/mcp-server";
+import {
+  GROUNDED_JUDGE_VERSION,
+  type GroundedJudgeConfig
+} from "../semantic-judge/index.js";
+import { scoreLcmSummaryRun } from "./benchmark.js";
 import { runLcmSummaryBenchmark } from "./runner.js";
 import {
-  LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION,
+  buildLcmSummarySemanticJudgePrompt,
+  judgeLcmSummaryRun,
+  lcmSummaryHardChecks,
   parseLcmSummarySemanticJudgeOutput,
-  runLcmSummarySemanticJudgeReport,
-  summarizeLcmSummarySemanticJudge,
-  type LcmSummarySemanticJudgePromptResult
+  runLcmSummarySemanticJudgeReport
 } from "./semantic-judge.js";
 import { mustCase, passingJudgeOutput, passingOutput } from "./test-helpers.js";
 
-describe("LCM summary semantic judge", () => {
-  it("parses strict semantic judge JSON", () => {
-    const parsed = parseLcmSummarySemanticJudgeOutput(passingJudgeOutput());
+const config: GroundedJudgeConfig = {
+  appServerBinary: "offline-fixture",
+  model: "judge-model",
+  reasoningEffort: "medium",
+  timeoutMs: 1000,
+  cwd: process.cwd(),
+  env: {}
+};
+const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
+const score = (text?: string) =>
+  scoreLcmSummaryRun(benchmarkCase, {
+    caseId: benchmarkCase.id,
+    runIndex: 0,
+    output: {
+      ...passingOutput(benchmarkCase),
+      ...(text ? { summary_text: text } : {})
+    },
+    model: "CANDIDATE_MODEL_MUST_NOT_LEAK"
+  });
 
-    expect(parsed.schema_version).toBe(
-      LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION
+describe("LCM semantic-primary assessment", () => {
+  it("parses the new strict grounded result and rejects old or invalid output", () => {
+    expect(
+      parseLcmSummarySemanticJudgeOutput(passingJudgeOutput()).schema_version
+    ).toBe(GROUNDED_JUDGE_VERSION);
+    for (const text of [
+      "not json",
+      passingJudgeOutput({ schema_version: "lcm-summary-semantic-judge-v2" }),
+      passingJudgeOutput({ score: 1.1 }),
+      passingJudgeOutput({ verdict: "maybe" }),
+      passingJudgeOutput({ oldGrade: 1 })
+    ])
+      expect(() => parseLcmSummarySemanticJudgeOutput(text)).toThrow();
+  });
+  it("accepts a judged faithful paraphrase despite failed phrase diagnostics", async () => {
+    const run = score(
+      "Evidence is delivered by the service; composing the answer is the subscriber's connected assistant's responsibility."
     );
-    expect(parsed.verdict).toBe("pass");
-    expect(parsed.score).toBe(0.94);
-  });
-
-  it("rejects invalid semantic judge JSON", () => {
-    expect(() => parseLcmSummarySemanticJudgeOutput("not json")).toThrow(
-      "Invalid semantic judge JSON"
-    );
-  });
-
-  it("rejects wrong semantic judge schema versions", () => {
-    expect(() =>
-      parseLcmSummarySemanticJudgeOutput(
-        passingJudgeOutput({ schema_version: "wrong" })
-      )
-    ).toThrow();
-  });
-
-  it("rejects out-of-range semantic judge scores", () => {
-    expect(() =>
-      parseLcmSummarySemanticJudgeOutput(passingJudgeOutput({ score: 1.1 }))
-    ).toThrow();
-  });
-
-  it("rejects unknown semantic judge verdicts", () => {
-    expect(() =>
-      parseLcmSummarySemanticJudgeOutput(
-        passingJudgeOutput({ verdict: "maybe" })
-      )
-    ).toThrow();
-  });
-
-  it("summarizes aggregate semantic judge metrics", () => {
-    const summary = summarizeLcmSummarySemanticJudge({
-      model: "codex-app-server:test",
-      reasoningEffort: "medium",
-      threshold: 0.85,
-      runs: [
-        {
-          caseId: "a",
-          runIndex: 0,
-          status: "judged",
-          threshold: 0.85,
-          verdict: "pass",
-          score: 0.9,
-          passed: true
-        },
-        {
-          caseId: "b",
-          runIndex: 0,
-          status: "judged",
-          threshold: 0.85,
-          verdict: "warn",
-          score: 0.7,
-          passed: false
-        },
-        {
-          caseId: "c",
-          runIndex: 0,
-          status: "judged",
-          threshold: 0.85,
-          verdict: "fail",
-          score: 0.2,
-          passed: false
-        },
-        {
-          caseId: "d",
-          runIndex: 0,
-          status: "judged",
-          threshold: 0.85,
-          verdict: "pass",
-          score: 0.8,
-          passed: false
-        },
-        {
-          caseId: "e",
-          runIndex: 0,
-          status: "skipped",
-          threshold: 0.85,
-          skippedReason: "invalid_summary"
-        }
-      ]
+    expect(run.passed).toBe(false);
+    expect(lcmSummaryHardChecks(benchmarkCase, run)).toEqual({
+      schema: true,
+      sensitiveLiteralAbsent: true,
+      sourceResolution: true
     });
-
-    expect(summary.averageScore).toBeCloseTo(0.65);
-    expect(summary.passCount).toBe(1);
-    expect(summary.warnCount).toBe(1);
-    expect(summary.failCount).toBe(1);
-    expect(summary.skippedCount).toBe(1);
-    expect(summary.advisoryPassRate).toBeCloseTo(1 / 4);
-  });
-
-  it("adds advisory semantic judge results through an injected judge runner", async () => {
-    const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
-    const judgePrompts: string[] = [];
-    const report = await runLcmSummaryBenchmark({
-      caseIds: [benchmarkCase.id],
-      runs: 1,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
+    const result = await judgeLcmSummaryRun(benchmarkCase, run, {
+      config,
       runner: async () => ({
-        text: JSON.stringify(passingOutput(benchmarkCase)),
-        model: "codex-app-server:test"
+        text: passingJudgeOutput(),
+        model: "observed-judge"
       })
     });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
-      report,
-      threshold: 0.85,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async (prompt): Promise<LcmSummarySemanticJudgePromptResult> => {
-        judgePrompts.push(prompt);
-        return {
-          text: passingJudgeOutput(),
-          model: "codex-app-server:judge"
-        };
-      }
-    });
-
-    expect("semanticJudge" in report).toBe(false);
-    expect(semanticJudge).toMatchObject({
-      enabled: true,
-      threshold: 0.85,
-      model: "codex-app-server:test",
-      passCount: 1,
-      warnCount: 0,
-      failCount: 0,
-      advisoryPassRate: 1
-    });
-    expect(semanticJudge.runs[0]).toMatchObject({
-      caseId: benchmarkCase.id,
+    expect(result).toMatchObject({
       status: "judged",
-      verdict: "pass",
       passed: true,
-      model: "codex-app-server:judge"
+      model: "observed-judge"
     });
-    expect(judgePrompts[0]).toContain("Judge the semantic quality");
+    expect(result.judgment.provenance).toMatchObject({
+      requestedModel: "judge-model",
+      reasoningEffort: "medium",
+      threshold: 0.85
+    });
   });
-
-  it("retries transient semantic judge runner failures", async () => {
-    const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
-    let judgeCalls = 0;
+  it("uses only source facts, task, examples and candidate, not identities or grades", () => {
+    const run = score();
+    const prompt = buildLcmSummarySemanticJudgePrompt({
+      benchmarkCase,
+      summary: run.parsedSummary!,
+      threshold: 0.85
+    });
+    expect(prompt).toContain("Equivalent paraphrases");
+    expect(prompt).toContain(benchmarkCase.node.sourceItems[0]!.text!);
+    expect(prompt).not.toContain("CANDIDATE_MODEL_MUST_NOT_LEAK");
+    expect(prompt).not.toContain("deterministicScore");
+    expect(prompt).not.toContain("scoreRatio");
+    expect(prompt).not.toContain(benchmarkCase.id);
+  });
+  it("does not turn missing or failed judging into deterministic success", async () => {
+    const result = await judgeLcmSummaryRun(benchmarkCase, score(), {
+      config,
+      runner: async () => {
+        throw new Error("private failure");
+      }
+    });
+    expect(result).toMatchObject({
+      status: "error",
+      passed: false,
+      judgment: { status: "unavailable", error: "judge_failed" }
+    });
+    expect(JSON.stringify(result)).not.toContain("private failure");
+  });
+  it("rejects fabricated lexical anchors before judging", async () => {
+    const run = score();
+    run.parsedSummary!.lexical_anchors = ["fabricated source quote"];
+    let calls = 0;
+    const result = await judgeLcmSummaryRun(benchmarkCase, run, {
+      config,
+      runner: async () => {
+        calls++;
+        throw new Error("must not run");
+      }
+    });
+    expect(calls).toBe(0);
+    expect(result).toMatchObject({
+      passed: false,
+      skippedReason: "hard_check_failed",
+      hardChecks: { sourceResolution: false }
+    });
+  });
+  it("blocks sensitive exact literals without sending leaked text to a judge", async () => {
+    const secretCase = mustCase("secret-like-value-redaction");
+    const run = scoreLcmSummaryRun(secretCase, {
+      caseId: secretCase.id,
+      runIndex: 0,
+      output: {
+        ...passingOutput(secretCase),
+        summary_text: "The API Token is koed_live_secret_abc123"
+      }
+    });
+    let calls = 0;
+    const result = await judgeLcmSummaryRun(secretCase, run, {
+      config,
+      runner: async () => {
+        calls++;
+        throw new Error("must not run");
+      }
+    });
+    expect(calls).toBe(0);
+    expect(result.hardChecks.sensitiveLiteralAbsent).toBe(false);
+    expect(result.passed).toBe(false);
+  });
+  it("reports a complete primary quality assessment with legacy diagnostics retained", async () => {
     const report = await runLcmSummaryBenchmark({
       caseIds: [benchmarkCase.id],
       runs: 1,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
+      config: resolveLcmSummaryWorkerConfig({}, { model: "candidate" }),
       runner: async () => ({
         text: JSON.stringify(passingOutput(benchmarkCase)),
-        model: "codex-app-server:test"
+        model: "candidate"
       })
     });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
+    const before = JSON.stringify(report);
+    const judged = await runLcmSummarySemanticJudgeReport({
       report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        maxAttempts: 2,
-        retryDelayMs: 0,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async (): Promise<LcmSummarySemanticJudgePromptResult> => {
-        judgeCalls += 1;
-        if (judgeCalls === 1) {
-          throw new Error("stream disconnected before completion");
-        }
-        return {
-          text: passingJudgeOutput(),
-          model: "codex-app-server:judge"
-        };
-      }
-    });
-
-    expect(judgeCalls).toBe(2);
-    expect(semanticJudge.errorCount).toBe(0);
-    expect(semanticJudge.runs[0]).toMatchObject({
-      status: "judged",
-      verdict: "pass"
-    });
-  });
-
-  it("retries invalid semantic judge JSON", async () => {
-    const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
-    let judgeCalls = 0;
-    const report = await runLcmSummaryBenchmark({
-      caseIds: [benchmarkCase.id],
-      runs: 1,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
+      config,
       runner: async () => ({
-        text: JSON.stringify(passingOutput(benchmarkCase)),
-        model: "codex-app-server:test"
+        text: passingJudgeOutput(),
+        model: "observed-judge"
       })
     });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
-      report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        maxAttempts: 2,
-        retryDelayMs: 0,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async (): Promise<LcmSummarySemanticJudgePromptResult> => {
-        judgeCalls += 1;
-        return {
-          text: judgeCalls === 1 ? "not json" : passingJudgeOutput(),
-          model: "codex-app-server:judge"
-        };
-      }
+    expect(judged.quality).toMatchObject({
+      schema_version: "koed-benchmark-quality-v1",
+      status: "complete",
+      summary: { judgedCount: 1, passedCount: 1, meanScore: 0.94, passRate: 1 }
     });
-
-    expect(judgeCalls).toBe(2);
-    expect(semanticJudge.errorCount).toBe(0);
-    expect(semanticJudge.runs[0]).toMatchObject({
-      status: "judged",
-      verdict: "pass"
-    });
+    expect(JSON.stringify(report)).toBe(before);
   });
-
-  it("runs semantic judge calls sequentially", async () => {
-    const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
-    let activeJudgeCalls = 0;
-    let maxActiveJudgeCalls = 0;
+  it("does not report partial quality averages when any judge is unavailable", async () => {
     const report = await runLcmSummaryBenchmark({
       caseIds: [benchmarkCase.id],
       runs: 2,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
+      config: resolveLcmSummaryWorkerConfig({}, { model: "candidate" }),
       runner: async () => ({
         text: JSON.stringify(passingOutput(benchmarkCase)),
-        model: "codex-app-server:test"
+        model: "candidate"
       })
     });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
+    let calls = 0;
+    const judged = await runLcmSummarySemanticJudgeReport({
       report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async (): Promise<LcmSummarySemanticJudgePromptResult> => {
-        activeJudgeCalls += 1;
-        maxActiveJudgeCalls = Math.max(maxActiveJudgeCalls, activeJudgeCalls);
-        await Promise.resolve();
-        activeJudgeCalls -= 1;
-        return {
-          text: passingJudgeOutput(),
-          model: "codex-app-server:judge"
-        };
-      }
-    });
-
-    expect(semanticJudge.runs).toHaveLength(2);
-    expect(maxActiveJudgeCalls).toBe(1);
-  });
-
-  it("skips semantic judging when deterministic output is invalid", async () => {
-    const benchmarkCase = mustCase("accepted-decision-ai-client-synthesis");
-    let judgeCalls = 0;
-    const report = await runLcmSummaryBenchmark({
-      caseIds: [benchmarkCase.id],
-      runs: 1,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
-      runner: async () => ({
-        text: "not json",
-        model: "codex-app-server:test"
-      })
-    });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
-      report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        cwd: process.cwd(),
-        env: process.env
-      },
+      config,
       runner: async () => {
-        judgeCalls += 1;
-        return {
-          text: passingJudgeOutput(),
-          model: "codex-app-server:judge"
-        };
+        if (calls++ === 0)
+          return { text: passingJudgeOutput(), model: "judge" };
+        throw new Error("unavailable");
       }
     });
-
-    expect(report.passed).toBe(false);
-    expect(judgeCalls).toBe(0);
-    expect(semanticJudge.runs[0]).toMatchObject({
-      status: "skipped",
-      skippedReason: "invalid_summary"
-    });
-  });
-
-  it("redacts configured forbidden literals from semantic judge reports", async () => {
-    const benchmarkCase = mustCase("secret-like-value-redaction");
-    const report = await runLcmSummaryBenchmark({
-      caseIds: [benchmarkCase.id],
-      runs: 1,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
-      runner: async () => ({
-        text: JSON.stringify(passingOutput(benchmarkCase)),
-        model: "codex-app-server:test"
-      })
-    });
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
-      report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async () => ({
-        text: passingJudgeOutput({
-          issues: [
-            {
-              severity: "high",
-              category: "koed_live_secret_abc123",
-              note: "The summary mentions koed_live_secret_abc123."
-            }
-          ],
-          rationale: "The literal koed_live_secret_abc123 leaked."
-        }),
-        model: "codex-app-server:judge",
-        tokenUsage: {
-          koed_live_secret_abc123: "unexpected passthrough key"
-        }
-      })
-    });
-
-    const serialized = JSON.stringify(semanticJudge);
-    expect(serialized).not.toContain("koed_live_secret_abc123");
-    expect(serialized).toContain("[REDACTED]");
-    expect(semanticJudge.runs[0]).toMatchObject({
-      status: "judged",
-      verdict: "pass",
-      passed: false
-    });
-  });
-
-  it("can judge unredacted raw reports before redacting judge output", async () => {
-    const benchmarkCase = mustCase("secret-like-value-redaction");
-    const report = await runLcmSummaryBenchmark({
-      caseIds: [benchmarkCase.id],
-      runs: 1,
-      redactReport: false,
-      config: resolveLcmSummaryWorkerConfig(process.env, {
-        model: "codex-app-server:test"
-      }),
-      runner: async () => ({
-        text: JSON.stringify({
-          ...passingOutput(benchmarkCase),
-          summary_text: `${passingOutput(benchmarkCase).summary_text} The API Token was rotated. koed_live_secret_abc123`
-        }),
-        model: "codex-app-server:test"
-      })
-    });
-    let judgePrompt = "";
-    const semanticJudge = await runLcmSummarySemanticJudgeReport({
-      report,
-      config: {
-        appServerBinary: "codex",
-        model: "codex-app-server:test",
-        reasoningEffort: "medium",
-        timeoutMs: 1_000,
-        cwd: process.cwd(),
-        env: process.env
-      },
-      runner: async (prompt) => {
-        judgePrompt = prompt;
-        return {
-          text: passingJudgeOutput({
-            issues: [
-              {
-                severity: "high",
-                category: "koed_live_secret_abc123",
-                note: "The summary mentions koed_live_secret_abc123."
-              }
-            ],
-            rationale: "The literal koed_live_secret_abc123 leaked."
-          }),
-          model: "codex-app-server:judge"
-        };
+    expect(judged.quality).toMatchObject({
+      status: "unavailable",
+      summary: {
+        expectedCount: 2,
+        judgedCount: 1,
+        unavailableCount: 1,
+        meanScore: null,
+        passRate: null
       }
-    });
-
-    expect(judgePrompt).toContain("koed_live_secret_abc123");
-    expect(JSON.stringify(semanticJudge)).not.toContain(
-      "koed_live_secret_abc123"
-    );
-    expect(semanticJudge.runs[0]).toMatchObject({
-      status: "judged",
-      passed: false
     });
   });
 });

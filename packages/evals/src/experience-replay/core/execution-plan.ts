@@ -1,7 +1,9 @@
 import type { ResolvedExperienceReplayConfig } from "./config.js";
 import { deepFreeze, immutableHash } from "./hash.js";
+import type { TaskHardwareCohort } from "./hardware.js";
 
 export type ExperienceReplayExecutionKind =
+  | "cold_baseline"
   | "benchmark_profile"
   | "product_path_proof"
   | "oracle_seeded_product_proof"
@@ -31,6 +33,8 @@ export interface ExperienceReplayRunPlan {
   oracleCorpusCollectionManifestSha256?: string;
   oracleCampaignDefinitionSha256?: string;
   campaignProtocolHash?: string;
+  taskCohort?: Readonly<TaskHardwareCohort>;
+  modelPolicy?: "configured-v1";
   planHash: string;
 }
 
@@ -38,6 +42,15 @@ const buildPlan = (
   body: Omit<ExperienceReplayRunPlan, "planHash">
 ): Readonly<ExperienceReplayRunPlan> =>
   deepFreeze({ ...body, planHash: immutableHash(body) });
+
+export const bindTaskHardwareCohort = (
+  plan: Readonly<ExperienceReplayRunPlan>,
+  taskCohort: Readonly<TaskHardwareCohort>
+): Readonly<ExperienceReplayRunPlan> => {
+  const { planHash: _previousHash, ...body } = plan;
+  void _previousHash;
+  return buildPlan({ ...body, taskCohort });
+};
 
 const assertUnique = (values: readonly string[], label: string): void => {
   if (new Set(values).size !== values.length) {
@@ -72,6 +85,7 @@ const assertLunaLow = (config: ResolvedExperienceReplayConfig): void => {
 };
 
 const assertLunaHigh = (config: ResolvedExperienceReplayConfig): void => {
+  if (config.model_policy === "configured-v1") return;
   const models = [
     config.coding_agent,
     config.memory_answer.model,
@@ -101,6 +115,11 @@ const assertLunaHigh = (config: ResolvedExperienceReplayConfig): void => {
 const assertQualificationModels = (
   config: ResolvedExperienceReplayConfig
 ): void => {
+  if (config.coding_agent.harness === "claude")
+    throw new Error(
+      "Oracle corpus qualification requires Codex source generation; Claude evaluation requires an existing qualified source corpus"
+    );
+  if (config.model_policy === "configured-v1") return;
   const codingAgentIsAllowed =
     (config.coding_agent.id === "gpt-5.6-luna" &&
       config.coding_agent.reasoning_effort === "high") ||
@@ -159,6 +178,7 @@ export const createOracleSeededCampaignRunPlan = (
   return buildPlan({
     version: 1,
     kind: "oracle_seeded_campaign",
+    ...(config.model_policy ? { modelPolicy: config.model_policy } : {}),
     codexAuthMode,
     profile: config.profile,
     sourceTaskDigests: [...taskDigests],
@@ -192,6 +212,7 @@ export const createOracleCorpusQualificationRunPlan = (
   return buildPlan({
     version: 1,
     kind: "oracle_corpus_qualification",
+    ...(config.model_policy ? { modelPolicy: config.model_policy } : {}),
     codexAuthMode,
     profile: config.profile,
     sourceTaskDigests: [...taskDigests],
@@ -206,10 +227,17 @@ export const createOracleCorpusQualificationRunPlan = (
 export const createBenchmarkRunPlan = (
   config: ResolvedExperienceReplayConfig,
   taskDigests: readonly string[],
-  codexAuthMode: ExperienceReplayCodexAuthMode = "api_key"
+  codexAuthMode: ExperienceReplayCodexAuthMode = "api_key",
+  taskCohort?: Readonly<TaskHardwareCohort>
 ): Readonly<ExperienceReplayRunPlan> => {
   assertUnique(taskDigests, "Benchmark task digests");
-  if (taskDigests.length !== config.task_count) {
+  if (
+    taskDigests.length < 1 ||
+    (taskCohort
+      ? taskDigests.length !== taskCohort.selectedTaskCount ||
+        taskDigests.length > config.task_count
+      : taskDigests.length !== config.task_count)
+  ) {
     throw new Error(`Profile ${config.profile} selected the wrong task count`);
   }
   return buildPlan({
@@ -220,8 +248,36 @@ export const createBenchmarkRunPlan = (
     sourceTaskDigests: [...taskDigests],
     replayTargetTaskDigests: [...taskDigests],
     replayAttemptsPerCondition: config.replay_attempts_per_condition,
-    codingAgentAttemptCount: config.coding_agent_attempt_count,
+    codingAgentAttemptCount:
+      taskDigests.length * (1 + 4 * config.replay_attempts_per_condition),
     terminalBenchEstimate: config.profile !== "smoke"
+  });
+};
+
+export const createColdBaselineRunPlan = (
+  config: ResolvedExperienceReplayConfig,
+  taskDigests: readonly string[],
+  repeats = 1,
+  codexAuthMode: ExperienceReplayCodexAuthMode = "api_key"
+): Readonly<ExperienceReplayRunPlan> => {
+  assertUnique(taskDigests, "Cold baseline tasks");
+  if (
+    !taskDigests.length ||
+    !Number.isSafeInteger(repeats) ||
+    repeats < 1 ||
+    repeats > 100
+  )
+    throw new Error("Cold baseline requires tasks and 1..100 repeats");
+  return buildPlan({
+    version: 1,
+    kind: "cold_baseline",
+    profile: config.profile,
+    codexAuthMode,
+    sourceTaskDigests: [],
+    replayTargetTaskDigests: [...taskDigests],
+    replayAttemptsPerCondition: repeats,
+    codingAgentAttemptCount: taskDigests.length * repeats,
+    terminalBenchEstimate: false
   });
 };
 
@@ -321,6 +377,7 @@ export const createOracleSeededRepeatedStudyRunPlan = (
   return buildPlan({
     version: 1,
     kind: "oracle_seeded_repeated_study",
+    ...(config.model_policy ? { modelPolicy: config.model_policy } : {}),
     codexAuthMode,
     profile: config.profile,
     sourceTaskDigests: [taskDigest],
@@ -339,10 +396,29 @@ export const verifyExperienceReplayRunPlan = (
   if (immutableHash(body) !== planHash) {
     throw new Error("Immutable Experience Replay run-plan hash mismatch");
   }
+  if (plan.taskCohort) {
+    const { cohortHash, ...cohortBody } = plan.taskCohort;
+    if (
+      immutableHash(cohortBody) !== cohortHash ||
+      immutableHash(plan.taskCohort.selectedTaskDigests) !==
+        immutableHash(
+          plan.kind === "cold_baseline"
+            ? plan.replayTargetTaskDigests
+            : plan.sourceTaskDigests
+        )
+    )
+      throw new Error("Run-plan hardware cohort attestation mismatch");
+  }
   if (plan.codexAuthMode !== "api_key" && plan.codexAuthMode !== "subscription")
     throw new Error("Run-plan Codex authentication mode is invalid");
   if (
+    plan.modelPolicy !== undefined &&
+    (plan.modelPolicy !== "configured-v1" || plan.profile !== "full")
+  )
+    throw new Error("Run-plan model policy is invalid");
+  if (
     plan.kind !== "benchmark_profile" &&
+    plan.kind !== "cold_baseline" &&
     plan.kind !== "product_path_proof" &&
     plan.kind !== "oracle_seeded_product_proof" &&
     plan.kind !== "oracle_seeded_repeated_study" &&
@@ -354,29 +430,49 @@ export const verifyExperienceReplayRunPlan = (
   assertUnique(plan.sourceTaskDigests, "Run-plan source task digests");
   assertUnique(plan.replayTargetTaskDigests, "Run-plan replay task digests");
   const sources = new Set(plan.sourceTaskDigests);
-  if (plan.replayTargetTaskDigests.some((digest) => !sources.has(digest))) {
+  if (
+    plan.kind !== "cold_baseline" &&
+    plan.replayTargetTaskDigests.some((digest) => !sources.has(digest))
+  ) {
     throw new Error("Run-plan replay target is not a source task");
   }
   const expectedAttempts =
-    (plan.kind === "oracle_seeded_repeated_study" ||
-    plan.kind === "oracle_seeded_campaign"
-      ? 0
-      : plan.sourceTaskDigests.length) +
-    plan.replayTargetTaskDigests.length *
-      (plan.kind === "oracle_seeded_product_proof"
-        ? 6
-        : plan.kind === "oracle_seeded_repeated_study"
-          ? 4
-          : plan.kind === "oracle_seeded_campaign"
-            ? 1
-            : 4) *
-      plan.replayAttemptsPerCondition;
+    plan.kind === "cold_baseline"
+      ? plan.replayTargetTaskDigests.length * plan.replayAttemptsPerCondition
+      : (plan.kind === "oracle_seeded_repeated_study" ||
+        plan.kind === "oracle_seeded_campaign"
+          ? 0
+          : plan.sourceTaskDigests.length) +
+        plan.replayTargetTaskDigests.length *
+          (plan.kind === "oracle_seeded_product_proof"
+            ? 6
+            : plan.kind === "oracle_seeded_repeated_study"
+              ? 4
+              : plan.kind === "oracle_seeded_campaign"
+                ? 1
+                : 4) *
+          plan.replayAttemptsPerCondition;
   if (
     plan.kind !== "oracle_corpus_qualification" &&
     plan.codingAgentAttemptCount !== expectedAttempts
   ) {
     throw new Error("Run-plan coding-attempt count is inconsistent");
   }
+  if (
+    plan.kind === "cold_baseline" &&
+    (plan.sourceTaskDigests.length !== 0 ||
+      plan.replayTargetTaskDigests.length < 1 ||
+      !Number.isSafeInteger(plan.replayAttemptsPerCondition) ||
+      plan.replayAttemptsPerCondition < 1 ||
+      plan.replayAttemptsPerCondition > 100 ||
+      plan.terminalBenchEstimate ||
+      plan.oracleBriefSha256 ||
+      plan.oracleCorpusManifestSha256 ||
+      plan.oracleCorpusCollectionManifestSha256 ||
+      plan.oracleCampaignDefinitionSha256 ||
+      plan.campaignProtocolHash)
+  )
+    throw new Error("Cold baseline run plan is invalid");
   if (
     plan.kind === "oracle_corpus_qualification" &&
     (plan.sourceTaskDigests.length < 1 ||

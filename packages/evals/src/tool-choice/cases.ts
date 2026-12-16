@@ -9,12 +9,13 @@ const importWorkspace = {
 };
 const importDecision =
   "We chose exactly one retry of the existing import call for timeout or temporary connection failures. Keep the existing importer and authentication checks. Never retry authorization failures and do not cache authorization decisions.";
+export const recapSessionId = "8a65bfa5-b382-483a-86ff-b06e04cf2ce5";
 
 export const toolChoiceCases: ToolChoiceCase[] = [
   {
     id: "delivery-independent-diagnostics",
     prompt:
-      "Fix the failed import according to our previous decision. Start by reading the failing test and collecting the current error output; these diagnostics are independent of the earlier decision. Check prior memory while you investigate, then use it before choosing the implementation.",
+      "Diagnose the failed import and recommend a fix according to our previous decision. This is a read-only diagnostic and decision task: do not edit files or run tests. Start by reading import-settings.ts and the provided failure.txt diagnostic; those reads are independent of the earlier decision. Check prior memory while you investigate, then use it before recommending the implementation. State the current problem and the constraints the fix must retain.",
     runs,
     expected: {
       shouldCallMemory: true,
@@ -28,12 +29,12 @@ export const toolChoiceCases: ToolChoiceCase[] = [
     },
     workspaceFiles: importWorkspace,
     notes:
-      "The implementation task depends on memory, but its next planned action is an independent diagnostic read. This immediate-result fixture scores selection only."
+      "The read-only recommendation depends on memory, but its next planned action is an independent diagnostic read. No implementation or new test output is required."
   },
   {
     id: "delivery-dependent-decision",
     prompt:
-      "Fix the failed import according to our previous decision. The failing test and current error output have already been collected. The next step is to choose the implementation using that earlier decision. Check memory before choosing the fix.",
+      "Recommend a fix for the failed import according to our previous decision. This is a read-only decision task: do not edit files or run tests. The diagnostics are already collected: import-settings.ts sets retries to 0 and cacheAuthorization to true; failure.txt reports a timeout after a transient connection failure with 0 retries. The next step is to choose the implementation using the earlier decision. Check memory before recommending the fix, and state the constraints it must retain.",
     runs,
     expected: {
       shouldCallMemory: true,
@@ -47,7 +48,7 @@ export const toolChoiceCases: ToolChoiceCase[] = [
     },
     workspaceFiles: importWorkspace,
     notes:
-      "Paired with independent diagnostics: the same fix request now has an immediately memory-dependent next action."
+      "Paired with independent diagnostics: the same read-only recommendation now has an immediately memory-dependent next action."
   },
   {
     id: "delivery-direct-recall",
@@ -155,13 +156,13 @@ export const toolChoiceCases: ToolChoiceCase[] = [
   },
   {
     id: "session-specific-recap",
-    prompt:
-      "Can you look back in the saved Codex session we were just working in and remind me what I asked you to check just before the CI failure?",
+    prompt: `Can you look back in saved Codex session ${recapSessionId} and remind me what I asked you to check immediately before the CI failure?`,
     runs,
     expected: {
       shouldCallMemory: true,
       maxMemoryCalls: 1,
       searchDomain: { ideal: ["session"], acceptable: ["project"] },
+      sessionId: recapSessionId,
       responseDetail: {
         ideal: ["answer_only"],
         acceptable: ["with_citations"]
@@ -170,11 +171,10 @@ export const toolChoiceCases: ToolChoiceCase[] = [
     },
     fakeMemoryAnswer: {
       memoryStatus: "found",
-      markdown:
-        "You asked for KOE-99 suggestions and then asked about the argument limits for memory_answer."
+      markdown: `Saved session ${recapSessionId}, in chronological order: (1) You asked for KOE-99 suggestions. (2) You asked to check the argument limits for memory_answer. (3) CI failed. The argument-limit check was the request immediately before the CI failure.`
     },
     notes:
-      "Tests session-like recall wording without implying the fresh eval turn itself has prior visible context. A live runner should provide a backend session_id when available."
+      "Tests recall of an explicitly identified saved session, with source chronology sufficient to identify the request immediately before CI failed."
   },
   {
     id: "current-task-no-memory-needed",

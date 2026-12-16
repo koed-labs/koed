@@ -7,7 +7,6 @@ import {
   createDbPool,
   createMemorySourceRepository,
   runDbMigrations,
-  type EmbeddableSourceRecord,
   type MemorySourceRepository
 } from "@koed-labs/db";
 import {
@@ -17,19 +16,40 @@ import {
   type MemoryAnswerWorkerResponse
 } from "@koed-labs/mcp-server";
 import { resolveSupportedEmbeddingModelConfig } from "@koed-labs/shared";
+import {
+  createEmbeddingWorkflow,
+  type EmbeddingWorkflowEnv
+} from "@koed-labs/worker/embedding-workflow";
 import { retrievalSuccessCases, type RetrievalSuccessCase } from "./cases.js";
 import {
   scoreRetrievalSuccessRun,
   summarizeRetrievalSuccessBenchmark,
+  resolveRetrievalHardCheckPolicy,
+  type RetrievalHardCheckPolicy,
   type RetrievalSuccessBenchmarkSummary,
   type RetrievalSuccessRunInput
 } from "./benchmark.js";
+import {
+  assessRetrievalSuccessQuality,
+  summarizeRetrievalVariantQuality,
+  retrievalQualityPassed,
+  resolveRetrievalSuccessJudgeConfig,
+  type RetrievalJudgingOptions
+} from "./semantic-judge.js";
+import { collectRetrievalWorkerDiagnostics } from "./worker-diagnostics.js";
+import type { BenchmarkQuality } from "../semantic-judge/index.js";
+import {
+  redactRetrievalExecutionCredentials,
+  retrievalExecutionPrivacy,
+  type RetrievalExecutionPrivacy
+} from "./execution-privacy.js";
 
 const EMBEDDING_MODEL = "qwen3-0.6b";
 const EMBEDDING_DIMENSIONS = 1024;
 const EMBEDDING_TOKEN = "koed-retrieval-success-eval";
 const DEFAULT_DATABASE_ENV = "RETRIEVAL_SUCCESS_DATABASE_URL";
 const DEFAULT_SERVICE_EMBED_BATCH_SIZE = 32;
+const RETRIEVAL_REQUEST_LIMIT = 10;
 
 export type EmbeddingProviderOption = "deterministic" | "service";
 export type QueryInstructionOption = "env" | "enabled" | "disabled" | "both";
@@ -40,15 +60,28 @@ interface EmbeddingResponse {
   vectors: number[][];
 }
 
-interface SourceEmbeddingProvider {
-  provider: LiveRetrievalSuccessReport["embedding"]["provider"];
+interface EmbeddingProviderConnection {
   serviceUrl: string;
   serviceToken: string;
   model: string;
   dimensions: number;
   close(): Promise<void>;
-  embed(texts: string[]): Promise<EmbeddingResponse>;
 }
+
+type SourceEmbeddingProvider = EmbeddingProviderConnection &
+  (
+    | {
+        provider: "deterministic-local-http";
+        embed(texts: string[]): Promise<EmbeddingResponse>;
+      }
+    | {
+        provider: "service";
+        modelArtifactHash: string;
+        batchLimit: number;
+        maxTextChars: number;
+        maxRequestChars: number;
+      }
+  );
 
 interface TemporaryDatabase {
   databaseName: string;
@@ -61,7 +94,9 @@ interface DeterministicEmbeddingServer {
   close(): Promise<void>;
 }
 
-export interface LiveRetrievalSuccessOptions {
+export interface LiveRetrievalSuccessOptions extends RetrievalJudgingOptions {
+  model?: string;
+  reasoningEffort?: string;
   databaseUrl?: string;
   keepDatabase?: boolean;
   runs?: number;
@@ -74,6 +109,8 @@ export interface LiveRetrievalSuccessOptions {
 }
 
 export interface LiveRetrievalSuccessReport {
+  passed: boolean | null;
+  schema_version: "retrieval-success-live-v2";
   suite: "retrieval-success-live";
   generatedAt: string;
   boundaryProfile: "post-koe-166-defaults";
@@ -94,15 +131,32 @@ export interface LiveRetrievalSuccessReport {
   cases: string[];
   runInputs: RetrievalSuccessRunInput[];
   summary: RetrievalSuccessBenchmarkSummary;
+  quality: BenchmarkQuality;
+  hardCheckPolicy: RetrievalHardCheckPolicy;
+  hardChecks: Awaited<
+    ReturnType<typeof assessRetrievalSuccessQuality>
+  >["hardChecks"];
+  scoringProvenance: {
+    primary:
+      | "source-grounded-llm-with-exact-hard-checks"
+      | "not-assessed-deterministic-only";
+    historicalSummary: "non-authoritative-diagnostic";
+    hardCheckPolicyVersion: string;
+    hardCheckPolicySha256: string;
+  };
 }
 
 export interface LiveRetrievalSuccessComparisonReport {
+  passed: boolean | null;
+  schema_version: "retrieval-success-live-comparison-v2";
   suite: "retrieval-success-live-comparison";
   generatedAt: string;
   boundaryProfile: "post-koe-166-defaults";
   embedding: LiveRetrievalSuccessReport["embedding"];
   cases: string[];
   variants: LiveRetrievalSuccessReport[];
+  quality: BenchmarkQuality;
+  hardCheckPolicy: RetrievalHardCheckPolicy;
 }
 
 const usage = [
@@ -115,6 +169,11 @@ const usage = [
   "  --embedding-service-url <url>                 Required for service mode unless EMBEDDING_SERVICE_URL is set.",
   "  --embedding-service-token <token>             Required for service mode unless EMBEDDING_SERVICE_TOKEN is set.",
   "  --query-instruction env|enabled|disabled|both Defaults to env. Use both to run comparable enabled and disabled variants.",
+  "  --judge-model <model>                        Independent Codex semantic judge; required for non-Codex candidates.",
+  "  --judge-reasoning-effort <effort>             Defaults to medium, independently of candidate effort.",
+  "  --judge-codex <binary>                       Independent judge executable; otherwise product Codex discovery.",
+  "  --judge-threshold <0..1>                     Defaults to 0.85.",
+  "  --deterministic-only                         Skip LLM judging; historical points are not authoritative for meaning.",
   "",
   `If --database-url is omitted, ${DEFAULT_DATABASE_ENV} is used first, then DATABASE_URL.`,
   "The runner creates a temporary database, applies migrations, seeds benchmark memory, runs real Memory Answer retrieval, scores observed output, and drops the database unless --keep-database is passed.",
@@ -317,58 +376,6 @@ const startDeterministicEmbeddingServer =
     };
   };
 
-const parseEmbeddingResponse = (payload: unknown): EmbeddingResponse => {
-  const record =
-    payload && typeof payload === "object"
-      ? (payload as Record<string, unknown>)
-      : {};
-  if (
-    typeof record.model !== "string" ||
-    typeof record.dimensions !== "number" ||
-    !Array.isArray(record.vectors) ||
-    !record.vectors.every(
-      (vector) =>
-        Array.isArray(vector) &&
-        vector.every((value) => typeof value === "number")
-    )
-  ) {
-    throw new Error("embedding service returned an invalid response");
-  }
-  return {
-    model: record.model,
-    dimensions: record.dimensions,
-    vectors: record.vectors as number[][]
-  };
-};
-
-const postEmbeddings = async (
-  embeddingUrl: string,
-  embeddingToken: string,
-  texts: string[]
-): Promise<EmbeddingResponse> => {
-  const response = await fetch(`${embeddingUrl.replace(/\/+$/, "")}/embed`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-koed-embedding-token": embeddingToken
-    },
-    body: JSON.stringify({ texts })
-  });
-  const payload = (await response.json().catch(() => ({}))) as unknown;
-  if (!response.ok) {
-    const detail =
-      payload && typeof payload === "object"
-        ? (payload as { detail?: unknown }).detail
-        : undefined;
-    throw new Error(
-      typeof detail === "string"
-        ? detail
-        : `embedding service /embed failed with HTTP ${response.status}`
-    );
-  }
-  return parseEmbeddingResponse(payload);
-};
-
 const createDeterministicEmbeddingProvider =
   async (): Promise<SourceEmbeddingProvider> => {
     const server = await startDeterministicEmbeddingServer();
@@ -419,6 +426,10 @@ export const createServiceEmbeddingProvider = async (input: {
     dimensions?: number;
     authRequired?: boolean;
     authValid?: boolean;
+    artifactHash?: string;
+    batchLimit?: number;
+    maxTextChars?: number;
+    maxRequestChars?: number;
     detail?: string;
   };
   if (!healthResponse.ok || health.status !== "ok") {
@@ -435,6 +446,34 @@ export const createServiceEmbeddingProvider = async (input: {
       "embedding service /health returned missing model metadata"
     );
   }
+  const model = resolveSupportedEmbeddingModelConfig(health.modelKey);
+  const artifactHash =
+    process.env.KOED_EMBEDDING_MODEL_SHA256?.trim() ||
+    model.defaultArtifactSha256;
+  if (
+    !/^[a-f0-9]{64}$/u.test(artifactHash) ||
+    health.dimensions !== model.dimensions ||
+    health.artifactHash !== artifactHash
+  ) {
+    throw new Error(
+      "embedding service /health returned mismatched model identity"
+    );
+  }
+  const { batchLimit, maxTextChars, maxRequestChars } = health;
+  if (
+    typeof batchLimit !== "number" ||
+    !Number.isSafeInteger(batchLimit) ||
+    batchLimit < 1 ||
+    typeof maxTextChars !== "number" ||
+    !Number.isSafeInteger(maxTextChars) ||
+    maxTextChars < 1 ||
+    typeof maxRequestChars !== "number" ||
+    !Number.isSafeInteger(maxRequestChars) ||
+    maxRequestChars < maxTextChars
+  )
+    throw new Error(
+      "embedding service /health returned invalid source request limits"
+    );
 
   return {
     provider: "service",
@@ -442,8 +481,11 @@ export const createServiceEmbeddingProvider = async (input: {
     serviceToken,
     model: health.modelKey,
     dimensions: health.dimensions,
-    close: () => Promise.resolve(),
-    embed: (texts) => postEmbeddings(serviceUrl, serviceToken, texts)
+    modelArtifactHash: artifactHash,
+    batchLimit,
+    maxTextChars,
+    maxRequestChars,
+    close: () => Promise.resolve()
   };
 };
 
@@ -670,21 +712,47 @@ const seedCase = async (
   return { userId: user.id, projectId, sourceIdAliases };
 };
 
-interface EmbeddingSourceRepository {
-  listSourcesNeedingEmbeddings(
-    limit?: number
-  ): Promise<EmbeddableSourceRecord[]>;
-  upsertSourceEmbedding: MemorySourceRepository["upsertSourceEmbedding"];
-}
-
 export const embedPendingSources = async (
-  repo: EmbeddingSourceRepository,
-  embeddingProvider: Pick<
-    SourceEmbeddingProvider,
-    "model" | "dimensions" | "embed"
-  >,
+  repo: MemorySourceRepository,
+  embeddingProvider: SourceEmbeddingProvider,
   batchSize = DEFAULT_SERVICE_EMBED_BATCH_SIZE
 ): Promise<void> => {
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1)
+    throw new Error("embedding source batch size must be a positive integer");
+  if (embeddingProvider.provider === "service") {
+    const model = resolveSupportedEmbeddingModelConfig(embeddingProvider.model);
+    const env = {
+      embeddingServiceUrl: embeddingProvider.serviceUrl,
+      embeddingServiceToken: embeddingProvider.serviceToken,
+      embeddingDimensions: embeddingProvider.dimensions,
+      embeddingVersion: model.key,
+      embeddingModelArtifactHash: embeddingProvider.modelArtifactHash,
+      embeddingTokenizer: model.tokenizer,
+      embeddingInputTransform: model.inputTransform,
+      embeddingPooling: model.pooling,
+      embeddingNormalization: model.normalization,
+      embeddingBatchLimit: Math.min(batchSize, embeddingProvider.batchLimit),
+      embeddingMaxTextChars: embeddingProvider.maxTextChars,
+      embeddingMaxRequestChars: embeddingProvider.maxRequestChars,
+      embeddingRequestTimeoutMs: 900_000
+    } satisfies EmbeddingWorkflowEnv;
+    const workflow = createEmbeddingWorkflow({
+      env: env as Parameters<typeof createEmbeddingWorkflow>[0]["env"],
+      repository: () => repo
+    });
+    for (;;) {
+      const sources = await repo.listSourcesNeedingEmbeddings(
+        env.embeddingBatchLimit
+      );
+      if (sources.length === 0) return;
+      await workflow.embedSources(
+        sources.map((source) => ({
+          sourceType: source.sourceType,
+          sourceId: source.sourceId
+        }))
+      );
+    }
+  }
   for (;;) {
     const sources = await repo.listSourcesNeedingEmbeddings(batchSize);
     if (sources.length === 0) {
@@ -810,7 +878,7 @@ const createWorkerRetrievalClient = (
   }
 });
 
-const toRunInput = (
+export const toRunInput = (
   benchmarkCase: RetrievalSuccessCase,
   runIndex: number,
   answer: MemoryAnswerWorkerResponse,
@@ -858,6 +926,7 @@ const toRunInput = (
     retrievals: answer.evidenceBundle?.retrieval
       ? [answer.evidenceBundle.retrieval]
       : [],
+    workerDiagnostics: collectRetrievalWorkerDiagnostics(answer),
     notes:
       "Observed from live temporary-database memory-answer worker retrieval run."
   };
@@ -900,7 +969,9 @@ const queryInstructionReport = (
 const runLiveRetrievalSuccessVariant = async (
   options: LiveRetrievalSuccessOptions,
   embeddingProvider: SourceEmbeddingProvider,
-  queryInstruction: Exclude<QueryInstructionOption, "both">
+  queryInstruction: Exclude<QueryInstructionOption, "both">,
+  judgeConfig: ReturnType<typeof resolveRetrievalSuccessJudgeConfig>,
+  executionPrivacy: RetrievalExecutionPrivacy
 ): Promise<LiveRetrievalSuccessReport> => {
   const baseDatabaseUrl =
     options.databaseUrl ??
@@ -921,6 +992,7 @@ const runLiveRetrievalSuccessVariant = async (
   const pool = createDbPool({ connectionString: tempDb.databaseUrl });
   const repo = createMemorySourceRepository(pool);
   const runInputs: RetrievalSuccessRunInput[] = [];
+  let workerLimits: RetrievalHardCheckPolicy | undefined;
 
   try {
     await runMigrations(tempDb.databaseUrl);
@@ -930,6 +1002,33 @@ const runLiveRetrievalSuccessVariant = async (
       embeddingProvider.model,
       queryInstruction,
       async () => {
+        const candidateConfig = resolveMemoryAnswerWorkerConfig(process.env, {
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.reasoningEffort
+            ? { reasoningEffort: options.reasoningEffort }
+            : {})
+        });
+        workerLimits = resolveRetrievalHardCheckPolicy({
+          workerMaxEvidenceItems: candidateConfig.maxEvidenceItems,
+          workerMaxCandidates: candidateConfig.maxCandidates,
+          requestLimit: RETRIEVAL_REQUEST_LIMIT
+        });
+        const candidatePrivacy = retrievalExecutionPrivacy({
+          candidateEnvironment: candidateConfig.env,
+          judgeEnvironment: judgeConfig?.env,
+          embeddingToken: embeddingProvider.serviceToken,
+          databaseUrl: baseDatabaseUrl
+        });
+        executionPrivacy.environments = [
+          ...executionPrivacy.environments,
+          ...candidatePrivacy.environments
+        ];
+        executionPrivacy.additionalSecrets = [
+          ...new Set([
+            ...executionPrivacy.additionalSecrets,
+            ...candidatePrivacy.additionalSecrets
+          ])
+        ];
         for (const benchmarkCase of casesToRun) {
           const seeded = await seedCase(
             pool,
@@ -952,8 +1051,8 @@ const runLiveRetrievalSuccessVariant = async (
                 client: createWorkerRetrievalClient(repo, seeded.userId),
                 retrievalScope: "personal",
                 responseDetail: "internal",
-                config: resolveMemoryAnswerWorkerConfig(),
-                limit: 10,
+                config: candidateConfig,
+                limit: RETRIEVAL_REQUEST_LIMIT,
                 recentDays: benchmarkCase.expected.temporal?.recentDays,
                 sourceAfter: benchmarkCase.expected.temporal?.sourceAfter,
                 sourceBefore: benchmarkCase.expected.temporal?.sourceBefore,
@@ -987,7 +1086,15 @@ const runLiveRetrievalSuccessVariant = async (
   const scored = runInputs.map((run) =>
     scoreRetrievalSuccessRun(caseById.get(run.caseId)!, run)
   );
+  const { quality, hardChecks, hardCheckPolicy } =
+    await assessRetrievalSuccessQuality(
+      runInputs,
+      { ...options, executionPrivacy, hardCheckLimits: workerLimits },
+      judgeConfig
+    );
   const report: LiveRetrievalSuccessReport = {
+    passed: retrievalQualityPassed(quality),
+    schema_version: "retrieval-success-live-v2",
     suite: "retrieval-success-live",
     generatedAt: new Date().toISOString(),
     boundaryProfile: "post-koe-166-defaults",
@@ -1004,9 +1111,20 @@ const runLiveRetrievalSuccessVariant = async (
     queryInstruction: queryInstructionReport(queryInstruction),
     cases: casesToRun.map((benchmarkCase) => benchmarkCase.id),
     runInputs,
-    summary: summarizeRetrievalSuccessBenchmark(scored)
+    summary: summarizeRetrievalSuccessBenchmark(scored),
+    quality,
+    hardCheckPolicy,
+    hardChecks,
+    scoringProvenance: {
+      primary: options.deterministicOnly
+        ? "not-assessed-deterministic-only"
+        : "source-grounded-llm-with-exact-hard-checks",
+      historicalSummary: "non-authoritative-diagnostic",
+      hardCheckPolicyVersion: hardCheckPolicy.version,
+      hardCheckPolicySha256: hardCheckPolicy.policySha256
+    }
   };
-  return report;
+  return redactRetrievalExecutionCredentials(report, executionPrivacy).value;
 };
 
 export const runLiveRetrievalSuccessBenchmark = async (
@@ -1014,21 +1132,39 @@ export const runLiveRetrievalSuccessBenchmark = async (
 ): Promise<
   LiveRetrievalSuccessReport | LiveRetrievalSuccessComparisonReport
 > => {
+  const judgeConfig = resolveRetrievalSuccessJudgeConfig(options);
   const embeddingProvider = await createEmbeddingProvider(options);
   try {
+    const executionPrivacy = retrievalExecutionPrivacy({
+      candidateEnvironment: process.env,
+      judgeEnvironment: judgeConfig?.env,
+      embeddingToken: embeddingProvider.serviceToken,
+      databaseUrl:
+        options.databaseUrl ??
+        process.env[DEFAULT_DATABASE_ENV] ??
+        process.env.DATABASE_URL
+    });
     const variants: LiveRetrievalSuccessReport[] = [];
     for (const variant of queryInstructionVariants(options.queryInstruction)) {
       variants.push(
         await runLiveRetrievalSuccessVariant(
           options,
           embeddingProvider,
-          variant
+          variant,
+          judgeConfig,
+          executionPrivacy
         )
       );
     }
-    const report =
+    const comparisonQuality =
+      options.queryInstruction === "both"
+        ? summarizeRetrievalVariantQuality(variants)
+        : undefined;
+    const nativeReport =
       options.queryInstruction === "both"
         ? ({
+            passed: retrievalQualityPassed(comparisonQuality!),
+            schema_version: "retrieval-success-live-comparison-v2",
             suite: "retrieval-success-live-comparison",
             generatedAt: new Date().toISOString(),
             boundaryProfile: "post-koe-166-defaults",
@@ -1040,9 +1176,15 @@ export const runLiveRetrievalSuccessBenchmark = async (
             cases: selectedCases(options.caseIds).map(
               (benchmarkCase) => benchmarkCase.id
             ),
-            variants
+            variants,
+            quality: comparisonQuality!,
+            hardCheckPolicy: variants[0]!.hardCheckPolicy
           } satisfies LiveRetrievalSuccessComparisonReport)
         : variants[0]!;
+    const report = redactRetrievalExecutionCredentials(
+      nativeReport,
+      executionPrivacy
+    ).value;
     if (options.outputPath) {
       await writeFile(
         options.outputPath,
@@ -1115,6 +1257,8 @@ const main = async (): Promise<void> => {
     return;
   }
   const report = await runLiveRetrievalSuccessBenchmark({
+    model: optionValue("--model"),
+    reasoningEffort: optionValue("--reasoning-effort"),
     databaseUrl: optionValue("--database-url"),
     keepDatabase: args.includes("--keep-database"),
     runs: parseRuns(),
@@ -1123,11 +1267,31 @@ const main = async (): Promise<void> => {
     embeddingProvider: parseEmbeddingProvider(),
     embeddingServiceUrl: optionValue("--embedding-service-url"),
     embeddingServiceToken: optionValue("--embedding-service-token"),
-    queryInstruction: parseQueryInstruction()
+    queryInstruction: parseQueryInstruction(),
+    deterministicOnly: args.includes("--deterministic-only"),
+    judgeModel: optionValue("--judge-model"),
+    judgeReasoningEffort: optionValue("--judge-reasoning-effort"),
+    judgeCodex: optionValue("--judge-codex"),
+    judgeThreshold:
+      optionValue("--judge-threshold") === undefined
+        ? undefined
+        : Number(optionValue("--judge-threshold"))
   });
   if (!optionValue("--out")) {
     console.log(JSON.stringify(report, null, 2));
   }
+  const variants =
+    report.suite === "retrieval-success-live-comparison"
+      ? report.variants
+      : [report];
+  if (
+    variants.some(
+      (variant) =>
+        variant.passed === false ||
+        (!args.includes("--deterministic-only") && variant.passed !== true)
+    )
+  )
+    process.exitCode = 1;
 };
 
 if (

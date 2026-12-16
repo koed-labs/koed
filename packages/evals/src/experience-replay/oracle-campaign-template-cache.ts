@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   constants,
   link,
@@ -15,6 +16,7 @@ import { assertEvalDatabaseName } from "./database-templates.js";
 
 const ENTRY_SCHEMA = "koed-oracle-campaign-template-cache-v1";
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+export const MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 const noFollow = constants.O_NOFOLLOW ?? 0;
 
 export type OracleCampaignTemplateIdentity = Readonly<
@@ -29,6 +31,7 @@ export interface OracleCampaignTemplateCacheEntry {
   template: JsonValue;
   frozen: { allowConnections: false; isTemplate: true };
   entryHash: string;
+  archive?: { sha256: string; bytes: number };
 }
 
 const contentIdentityFor = (identity: OracleCampaignTemplateIdentity): string =>
@@ -78,17 +81,20 @@ const ensureDirectoryWithoutSymlinks = async (path: string): Promise<void> => {
 const entryBody = ({
   identity,
   databaseName,
-  template
+  template,
+  archive
 }: {
   identity: OracleCampaignTemplateIdentity;
   databaseName: string;
   template: JsonValue;
+  archive?: { sha256: string; bytes: number };
 }) => ({
   schema: ENTRY_SCHEMA as typeof ENTRY_SCHEMA,
   contentIdentity: contentIdentityFor(identity),
   identity,
   databaseName,
   template,
+  ...(archive ? { archive } : {}),
   frozen: { allowConnections: false as const, isTemplate: true as const }
 });
 
@@ -96,6 +102,7 @@ const makeEntry = (input: {
   identity: OracleCampaignTemplateIdentity;
   databaseName: string;
   template: JsonValue;
+  archive?: { sha256: string; bytes: number };
 }): OracleCampaignTemplateCacheEntry => {
   assertEvalDatabaseName(input.databaseName);
   const body = entryBody(input);
@@ -135,6 +142,15 @@ const parseEntry = (
     throw new Error("Campaign template cache entry has an invalid shape");
   }
   assertEvalDatabaseName(value.databaseName);
+  if (
+    value.archive &&
+    (!/^sha256:[a-f0-9]{64}$/u.test(value.archive.sha256) ||
+      !Number.isSafeInteger(value.archive.bytes) ||
+      value.archive.bytes <= 0 ||
+      value.archive.bytes > MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES)
+  ) {
+    throw new Error("Campaign template cache archive descriptor is invalid");
+  }
   const expectedContentIdentity = contentIdentityFor(expectedIdentity);
   if (
     value.contentIdentity !== expectedContentIdentity ||
@@ -145,7 +161,8 @@ const parseEntry = (
   const expected = makeEntry({
     identity: value.identity,
     databaseName: value.databaseName,
-    template: value.template as JsonValue
+    template: value.template as JsonValue,
+    ...(value.archive ? { archive: value.archive } : {})
   });
   if (
     value.entryHash !== expected.entryHash ||
@@ -212,6 +229,207 @@ export class OracleCampaignTemplateCache {
     return join(this.directory, `${digest}.json`);
   }
 
+  archivePath(identity: OracleCampaignTemplateIdentity): string {
+    return `${this.entryPath(identity)}.dump`;
+  }
+
+  /** Kernel lock is released on controller death; no stale PID/lease guessing. */
+  async withLock<T>(
+    identity: OracleCampaignTemplateIdentity,
+    operation: () => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    await this.assertRoot();
+    const lockPath = `${this.entryPath(identity)}.lock`;
+    const file = await open(
+      lockPath,
+      constants.O_WRONLY | constants.O_CREAT | noFollow,
+      0o600
+    );
+    const stats = await file.stat();
+    if (
+      !stats.isFile() ||
+      mode(stats.mode) !== 0o600 ||
+      stats.nlink !== 1 ||
+      stats.uid !== process.getuid?.()
+    ) {
+      await file.close();
+      throw new Error("Campaign template lock must be a private regular file");
+    }
+    // Pass the already validated descriptor, never a shell-interpolated path.
+    const lock = spawn(
+      "sh",
+      [
+        "-c",
+        "flock --exclusive --timeout 86400 3 || exit; printf ready; cat >/dev/null"
+      ],
+      { stdio: ["pipe", "pipe", "ignore", file.fd], detached: true }
+    );
+    // The detached group contains only this waiter's shell/flock/cat, never
+    // another holder. Killing the group also closes inherited descriptors.
+    const stop = (): void => {
+      if (lock.pid && lock.exitCode === null && lock.signalCode === null) {
+        try {
+          process.kill(-lock.pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    };
+    const closed = new Promise<void>((resolve) => {
+      lock.once("close", () => resolve());
+    });
+    lock.stdin!.on("error", () => undefined);
+    let abort: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        abort = () => {
+          stop();
+          reject(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new Error("Campaign template lock wait cancelled", {
+                  cause: signal?.reason
+                })
+          );
+        };
+        signal?.addEventListener("abort", abort, { once: true });
+        lock.once("error", reject);
+        lock.once("exit", () =>
+          reject(new Error("Campaign template lock acquisition failed"))
+        );
+        lock.stdout!.once("data", () => resolve());
+        if (signal?.aborted) abort();
+      });
+      if (abort) signal?.removeEventListener("abort", abort);
+      signal?.throwIfAborted();
+      const result = await operation();
+      signal?.throwIfAborted();
+      return result;
+    } finally {
+      if (abort) signal?.removeEventListener("abort", abort);
+      stop();
+      await closed;
+      await file.close();
+    }
+  }
+
+  private async archiveDigest(
+    filePath: string,
+    signal?: AbortSignal
+  ): Promise<{ sha256: string; bytes: number }> {
+    signal?.throwIfAborted();
+    const stats = await lstat(filePath);
+    if (
+      !stats.isFile() ||
+      stats.isSymbolicLink() ||
+      mode(stats.mode) !== 0o600 ||
+      stats.size === 0
+    ) {
+      throw new Error(
+        "Campaign template archive must be a nonempty private regular file"
+      );
+    }
+    if (stats.size > MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES)
+      throw new Error("Campaign template archive exceeds the size limit");
+    const handle = await open(filePath, constants.O_RDONLY | noFollow);
+    try {
+      const opened = await handle.stat();
+      if (opened.ino !== stats.ino || opened.dev !== stats.dev)
+        throw new Error("Campaign template archive changed while opening");
+      if (opened.size > MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES)
+        throw new Error("Campaign template archive exceeds the size limit");
+      const hash = createHash("sha256");
+      let bytes = 0;
+      const buffer = Buffer.alloc(64 * 1024);
+      while (true) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        signal?.throwIfAborted();
+        if (bytesRead === 0) break;
+        bytes += bytesRead;
+        if (bytes > MAX_CAMPAIGN_TEMPLATE_ARCHIVE_BYTES)
+          throw new Error("Campaign template archive exceeds the size limit");
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+      signal?.throwIfAborted();
+      return { sha256: `sha256:${hash.digest("hex")}`, bytes: opened.size };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async verifyArchive(
+    identity: OracleCampaignTemplateIdentity,
+    entry: OracleCampaignTemplateCacheEntry,
+    signal?: AbortSignal
+  ): Promise<string> {
+    await this.assertRoot();
+    if (!entry.archive)
+      throw new Error(
+        "Campaign template cache has no portable archive; explicit migration required"
+      );
+    const filePath = this.archivePath(identity);
+    if (
+      canonicalJson(await this.archiveDigest(filePath, signal)) !==
+      canonicalJson(entry.archive)
+    )
+      throw new Error("Campaign template archive checksum mismatch");
+    return filePath;
+  }
+
+  async publishArchive(input: {
+    identity: OracleCampaignTemplateIdentity;
+    databaseName: string;
+    template: JsonValue;
+    exportDatabase(path: string): Promise<void>;
+    beforePublish?(): void;
+    signal?: AbortSignal;
+  }): Promise<OracleCampaignTemplateCacheEntry> {
+    await this.assertRoot();
+    const existing = await this.lookup(input.identity);
+    if (existing) {
+      if (
+        existing.databaseName !== input.databaseName ||
+        canonicalJson(existing.template) !== canonicalJson(input.template)
+      )
+        throw new Error("Campaign template cache publication collision");
+      await this.verifyArchive(input.identity, existing, input.signal);
+      return existing;
+    }
+    const temp = join(this.directory, `.${randomUUID()}.dump.tmp`);
+    const handle = await open(
+      temp,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow,
+      0o600
+    );
+    await handle.close();
+    try {
+      input.signal?.throwIfAborted();
+      await input.exportDatabase(temp);
+      input.signal?.throwIfAborted();
+      const archive = await this.archiveDigest(temp, input.signal);
+      const completed = await open(temp, constants.O_RDONLY | noFollow);
+      try {
+        await completed.sync();
+      } finally {
+        await completed.close();
+      }
+      // JSON is the commit marker. An unreferenced archive from an interrupted
+      // publication can safely be replaced while holding the identity lock.
+      input.beforePublish?.();
+      input.signal?.throwIfAborted();
+      await rename(temp, this.archivePath(input.identity));
+      input.beforePublish?.();
+      return await this.publish({ ...input, archive });
+    } finally {
+      await unlink(temp).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
+  }
+
   private async assertRoot(): Promise<void> {
     const stats = await lstat(this.directory);
     const real = await realpath(this.directory);
@@ -276,6 +494,9 @@ export class OracleCampaignTemplateCache {
     identity: OracleCampaignTemplateIdentity;
     databaseName: string;
     template: JsonValue;
+    archive?: { sha256: string; bytes: number };
+    beforePublish?(): void;
+    signal?: AbortSignal;
   }): Promise<OracleCampaignTemplateCacheEntry> {
     await this.assertRoot();
     const entry = makeEntry(input);
@@ -297,6 +518,8 @@ export class OracleCampaignTemplateCache {
       await handle.close();
     }
     try {
+      input.beforePublish?.();
+      input.signal?.throwIfAborted();
       await link(temp, destination);
       const directory = await open(this.directory, constants.O_RDONLY);
       try {
