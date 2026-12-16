@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { grantAiClientConnection } from "@koed-labs/shared/ai-client-connections";
+import {
+  grantAiClientConnection,
+  revokeAiClientConnection
+} from "@koed-labs/shared/ai-client-connections";
 import { runRecommendationReview } from "../src/recommendation-review.js";
 import { defaultConfig } from "../src/index.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   checkCodexAppServerAvailability,
   CodexAppServerClient,
@@ -1311,11 +1314,33 @@ describe("Codex app-server runner", () => {
   });
 });
 
-it.each([true, false])(
-  "runs one isolated recommendation turn and settles malformed output too (valid=%s)",
-  async (valid) => {
+const reviewScenarios = [
+  "valid",
+  "malformed",
+  "cancelled",
+  "disconnected",
+  "disconnected after turn"
+] as const;
+it.each(reviewScenarios)(
+  "settles a single recommendation claim when %s",
+  async (scenario) => {
+    const valid = scenario === "valid";
+    const controller = new AbortController();
+    const shouldRun = scenario !== "cancelled" && scenario !== "disconnected";
+    const tokens = shouldRun ? 3 : null;
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "koed-review-test-"));
+    const run = CodexAppServerThreadSession.prototype.runTurn;
+    const turns = vi.spyOn(CodexAppServerThreadSession.prototype, "runTurn");
     try {
+      if (scenario === "disconnected after turn")
+        turns.mockImplementationOnce(async function (
+          this: CodexAppServerThreadSession,
+          ...args
+        ) {
+          const result = await run.apply(this, args);
+          revokeAiClientConnection(home, "codex");
+          return result;
+        });
       grantAiClientConnection(home, "codex", 0);
       const model = "gpt-6-luna";
       const server = writeFakeAppServer(home, {
@@ -1334,9 +1359,10 @@ it.each([true, false])(
             }
           }
         ],
-        reviewAnswer: valid
-          ? '{"votes":["support"]}'
-          : '{"votes":["support","support"]}'
+        reviewAnswer:
+          scenario !== "malformed"
+            ? '{"votes":["support"]}'
+            : '{"votes":["support","support"]}'
       });
       const input = {
         action: "review",
@@ -1358,7 +1384,10 @@ it.each([true, false])(
           recommendationReview: async (request, auth) => {
             steps.push(request.action);
             expect(auth).toBe("runtime");
-            if (request.action === "claim")
+            if (request.action === "claim") {
+              if (scenario === "cancelled") controller.abort();
+              if (scenario === "disconnected")
+                revokeAiClientConnection(home, "codex");
               return {
                 ...scope,
                 state: "packet",
@@ -1366,9 +1395,10 @@ it.each([true, false])(
                 prompt: "Classify sample",
                 count: 1
               };
+            }
             expect(request.votes).toEqual(valid ? ["support"] : null);
-            expect(request.tokens).toBe(3);
-            return { ...scope, state: "receipt", tokens: 3, accepted: valid };
+            expect(request.tokens).toBe(tokens);
+            return { ...scope, state: "receipt", tokens, accepted: valid };
           }
         },
         "runtime",
@@ -1379,15 +1409,17 @@ it.each([true, false])(
           PATH: process.env.PATH,
           MEMORY_CODEX_APP_SERVER_BINARY: server
         },
-        new AbortController().signal
+        controller.signal
       );
+      expect(turns).toHaveBeenCalledTimes(shouldRun ? 1 : 0);
       expect(steps).toEqual(["claim", "settle"]);
       expect(result).toMatchObject({
         state: "receipt",
         accepted: valid,
-        tokens: 3
+        tokens
       });
     } finally {
+      turns.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }
   }
