@@ -30630,7 +30630,11 @@ describeDb("memory repository visibility", () => {
     expect(result.rows.map((row) => row.tool_name)).toEqual(names);
   });
 
-  const checkToolOutput = async (historical: boolean, together = false) => {
+  const checkToolOutput = async (
+    historical: boolean,
+    together = false,
+    canonical = false
+  ) => {
     const alice = await repo.createUser({
       email: `alice-projection-delayed-tool-${randomUUID()}@example.com`
     });
@@ -30653,7 +30657,7 @@ describeDb("memory repository visibility", () => {
       const result = await repo.projectPendingConversationItems(
         { userId: alice.id },
         {
-          limit: together ? 2 : 1,
+          limit: together ? 10 : 1,
           workClass: historical
             ? "historical_import_backfill"
             : "live_capture_projection"
@@ -30662,104 +30666,155 @@ describeDb("memory repository visibility", () => {
       expect(result.rawItemsScanned).toBeGreaterThan(0);
       return result;
     };
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call",
-            sourceSequence: 1,
-            eventTime: "2026-04-01T12:00:00.000Z",
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call",
-                call_id: callId,
-                name: "exec_command",
-                arguments: { cmd: "date -u +%s" }
-              }
-            },
-            rawText: "Tool call: exec_command",
-            sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call",
-              toolName: "exec_command",
-              toolCall: {
-                kind: "call",
-                id: callId,
-                name: "exec_command",
-                input: { cmd: "date -u +%s" }
-              }
-            }
-          }
-        ]
-      }
-    );
-    if (!together) {
-      await project();
-
-      expect(
-        (
-          await pool.query(
-            "select tool_name, tool_response from tool_events where session_id = $1",
-            [session.id]
-          )
-        ).rows
-      ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
-    }
-
-    await repo.createConversationItems(
-      { userId: alice.id },
-      {
-        items: [
-          {
-            sessionId: session.id,
-            sourceKind: "codex",
-            sourceAdapterVersion: "codex-app-server-v1",
-            sourceTransport: "app_server",
-            sourceRecordType: "response_item",
-            sourceEventType: "function_call_output",
-            sourceSequence: 2,
-            eventTime: "2026-04-01T12:00:02.000Z",
-            rawJson: {
-              type: "response_item",
-              payload: {
-                type: "function_call_output",
-                call_id: callId,
-                output: "1780026861"
-              }
-            },
-            rawText: "Tool output: 1780026861",
-            sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
-            idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
-            metadata: {
-              transcriptType: "function_call_output",
-              toolCall: {
-                kind: "output",
-                id: callId,
-                output: "1780026861"
+    const addPair = async (callId: string, sequence: number) => {
+      const origin = (component: "tool_call" | "tool_result") => {
+        if (!canonical) return {};
+        const identity = {
+          externalThreadId: session.externalSessionId!,
+          externalTurnId: "turn",
+          stableItemId: callId,
+          component
+        };
+        return {
+          sourceAdapterVersion: "codex-transcript-v1",
+          sourceTransport: "historical_import" as const,
+          externalThreadId: identity.externalThreadId,
+          externalTurnId: identity.externalTurnId,
+          canonicalStableItemId: callId,
+          canonicalItemKey: codexCanonicalConversationItemKey(identity),
+          observationComponent: component,
+          observationKind: "reconciliation" as const
+        };
+      };
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call",
+              sourceSequence: sequence,
+              ...origin("tool_call"),
+              eventTime: "2026-04-01T12:00:00.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call",
+                  call_id: callId,
+                  name: "exec_command",
+                  arguments: { cmd: "date -u +%s" }
+                }
+              },
+              rawText: "Tool call: exec_command",
+              sourceHash: `projection-delayed-tool-call-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-call-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call",
+                toolName: "exec_command",
+                toolCall: {
+                  kind: "call",
+                  id: callId,
+                  name: "exec_command",
+                  input: { cmd: "date -u +%s" }
+                }
               }
             }
-          }
-        ]
-      }
-    );
-    const projected = await project();
-    if (together) {
-      expect(projected.toolEventsCreated).toBe(1);
-      expect(projected.rawItemsScanned).toBe(2);
-      await pool.query(
-        "update conversation_items set projection_status = 'pending' where session_id = $1",
-        [session.id]
+          ]
+        }
       );
-      const replay = await project();
-      expect(replay.toolEventsCreated).toBe(0);
+      if (!together) {
+        await project();
+
+        expect(
+          (
+            await pool.query(
+              "select tool_name, tool_response from tool_events where session_id = $1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([{ tool_name: "exec_command", tool_response: null }]);
+      }
+
+      await repo.createConversationItems(
+        { userId: alice.id },
+        {
+          items: [
+            {
+              sessionId: session.id,
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-app-server-v1",
+              sourceTransport: "app_server",
+              sourceRecordType: "response_item",
+              sourceEventType: "function_call_output",
+              sourceSequence: sequence + 1,
+              ...origin("tool_result"),
+              eventTime: "2026-04-01T12:00:02.000Z",
+              rawJson: {
+                type: "response_item",
+                payload: {
+                  type: "function_call_output",
+                  call_id: callId,
+                  output: "1780026861"
+                }
+              },
+              rawText: "Tool output: 1780026861",
+              sourceHash: `projection-delayed-tool-output-${randomUUID()}`,
+              idempotencyKey: `projection-delayed-tool-output-${randomUUID()}`,
+              metadata: {
+                transcriptType: "function_call_output",
+                toolCall: {
+                  kind: "output",
+                  id: callId,
+                  output: "1780026861"
+                }
+              }
+            }
+          ]
+        }
+      );
+    };
+    await addPair(callId, 1);
+    const queries = vi.spyOn(pg.Client.prototype, "query");
+    try {
+      const projected = await project();
+      if (together) {
+        expect(projected.toolEventsCreated).toBe(1);
+        expect(projected.rawItemsScanned).toBe(2);
+        await pool.query(
+          "update conversation_items set projection_status = 'pending' where session_id = $1",
+          [session.id]
+        );
+        const statements = () =>
+          queries.mock.calls.map(([query]) => String(query).trim());
+        expect(
+          statements().some((sql) =>
+            /update tool_events t\s+set tool_response/i.test(sql)
+          )
+        ).toBe(true);
+        expect(statements()).not.toContain("rollback");
+        if (canonical) {
+          // A partial insert must not roll back unrelated evidence.
+          await addPair("fresh-" + callId, 3);
+          await historicalMessages({ userId: alice.id });
+        }
+        queries.mockClear();
+        const replay = await project();
+        expect(replay.toolEventsCreated).toBe(canonical ? 1 : 0);
+        if (canonical) {
+          expect(replay.rawItemsProjected).toBe(6);
+          expect(replay.memoryEventIds.length).toBeGreaterThanOrEqual(2);
+        }
+        expect(statements()).toContain(
+          "rollback to savepoint historical_tool_pairs"
+        );
+        expect(statements()).not.toContain("rollback");
+      }
+    } finally {
+      queries.mockRestore();
     }
 
     const toolEvents = await pool.query<{
@@ -30779,7 +30834,7 @@ describeDb("memory repository visibility", () => {
       [session.id]
     );
 
-    expect(toolEvents.rows).toHaveLength(1);
+    expect(toolEvents.rows).toHaveLength(canonical ? 2 : 1);
     expect(toolEvents.rows[0]).toMatchObject({
       started_at: new Date("2026-04-01T12:00:00.000Z"),
       completed_at: new Date("2026-04-01T12:00:02.000Z"),
@@ -30787,7 +30842,9 @@ describeDb("memory repository visibility", () => {
       tool_input: { cmd: "date -u +%s" },
       tool_response: "1780026861"
     });
-    expect(toolEvents.rows[0]?.transcript_item_id).toBe("1");
+    expect(toolEvents.rows[0]?.transcript_item_id).toBe(
+      canonical ? `${callId}:tool_call` : "1"
+    );
   };
 
   it("keeps delayed tool output names linked to the original call id", () =>
@@ -30796,6 +30853,9 @@ describeDb("memory repository visibility", () => {
     checkToolOutput(true));
   it("preserves historical call timing and output on same-pass Projection and replay", () =>
     checkToolOutput(true, true));
+
+  it("batches canonical historical tool pairs and preserves their transcript identity", () =>
+    checkToolOutput(true, true, true));
 
   it("merges tool outputs that arrive before the matching call", async () => {
     const alice = await repo.createUser({
@@ -32574,6 +32634,67 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  const waitForWaiter = async (pid: number) =>
+    vi.waitFor(
+      async () => {
+        const waiting = await pool.query<{ pid: number }>(
+          "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+          [pid]
+        );
+        expect(waiting.rowCount).toBeGreaterThan(0);
+        return waiting.rows[0]!.pid;
+      },
+      { timeout: 3000 }
+    );
+
+  it.each(["publication", "exclusion"] as const)(
+    "allows concurrent %s to finish before historical Projection locks its dependencies",
+    async (operation) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      const client = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await client.query("begin");
+        // Reproduce the lock taken by PDS close or a source exclusion.
+        const locked = await client.query<{ pid: number }>(
+          operation === "publication"
+            ? "select pg_backend_pid() as pid from sessions where id=$1 for update"
+            : "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill"
+        });
+        await waitForWaiter(locked.rows[0]!.pid);
+        if (operation === "publication") {
+          const raw = await client.query(
+            "select id from conversation_items where session_id=$1 order by source_sequence for update nowait",
+            [second.session.id]
+          );
+          expect(raw.rowCount).toBe(2);
+        } else {
+          await client.query("set local lock_timeout = '500ms'");
+          await client.query(
+            "update conversation_items set memory_excluded_at=now() where session_id=$1",
+            [second.session.id]
+          );
+        }
+        await client.query("commit");
+      } finally {
+        await client.query("rollback");
+        client.release();
+        await pass;
+      }
+      const counts = await pool.query(
+        "select session_id, count(*)::int as n from messages where session_id=any($1::uuid[]) group by session_id",
+        [[session.id, second.session.id]]
+      );
+      expect(counts.rows).toContainEqual({ session_id: session.id, n: 2 });
+      expect(counts.rows).toHaveLength(operation === "publication" ? 2 : 1);
+    }
+  );
+
   it("lets Approval Activity correction finish alongside a multi-session historical pass", async () => {
     const { actor, session } = await historicalMessages();
     const second = await historicalMessages(actor);
@@ -32585,22 +32706,10 @@ describeDb("memory repository visibility", () => {
       [session.id, second.session.id, actor.userId]
     );
     const blocker = await pool.connect();
-    const waitForWaiter = async (pid: number) =>
-      vi.waitFor(
-        async () => {
-          const waiting = await pool.query<{ pid: number }>(
-            "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
-            [pid]
-          );
-          expect(waiting.rowCount).toBeGreaterThan(0);
-          return waiting.rows[0]!.pid;
-        },
-        { timeout: 3000 }
-      );
     const tasks: Promise<unknown>[] = [];
     try {
       await blocker.query("begin");
-      // Pause Projection at the first source row after it has locked both counters.
+      // Pause Projection while it holds the shared correction lock.
       const locked = await blocker.query<{ pid: number }>(
         "select pg_backend_pid() as pid from conversation_items where session_id=$1 for update",
         [session.id]

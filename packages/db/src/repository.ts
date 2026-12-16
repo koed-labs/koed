@@ -5173,25 +5173,6 @@ const buildMemorySourceRepository = (
           );
           presentationPolicyLockAcquired = true;
         }
-        // The backlog trigger orders locks per statement. Across statements
-        // the page's chronological order can be the reverse of that order.
-        if (historicalBatch && projectionSessionLockKeys.length > 1) {
-          await projectionCoordinatorClient.query(
-            `select session_id from historical_projection_backlog
-             where owner_user_id = $1 and session_id = any($2::uuid[])
-             order by session_id, visibility for update`,
-            [
-              actor.userId,
-              [
-                ...new Set(
-                  rows.rows.flatMap((row) =>
-                    row.session_id ? [row.session_id] : []
-                  )
-                )
-              ]
-            ]
-          );
-        }
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5789,24 +5770,46 @@ const buildMemorySourceRepository = (
                 projection_policy_revision::text as projection_policy_revision
               from conversation_items
               where id = any($1::uuid[]) and owner_user_id = $2
-              order by id ${lock ? "for update" : ""}`,
+                and memory_excluded_at is null and personal_deleted_at is null
+              order by id ${lock ? "for no key update" : ""}`,
             [ids, actor.userId]
           );
-        // Ordinary items have one candidate per row. Lock them in stable order
-        // so their revision stays current until this historical pass commits.
-        const ordinaryIds = historicalBatch
-          ? candidates
-              .filter(({ row }) => row.logical_source_id === null)
-              .map(({ row }) => row.id)
+        // PDS publication locks Sessions before their items. Exclusion writes
+        // lock items before the backlog trigger updates session counters.
+        const sessionIds = historicalBatch
+          ? uniqueOrderedStrings(
+              candidates.flatMap(({ row }) =>
+                row.session_id ? [row.session_id] : []
+              )
+            )
           : [];
-        const lockedRows = ordinaryIds.length
+        if (sessionIds.length) {
+          await projectionCoordinatorClient.query(
+            "select id from sessions where id = any($1::uuid[]) order by id for key share",
+            [sessionIds]
+          );
+        }
+        // Protect every physical source, including transport chunks. Only
+        // ordinary items reuse this snapshot for their revision checks.
+        const selectedIds = historicalBatch
+          ? candidates.flatMap(({ sourceIds }) => sourceIds)
+          : [];
+        const lockedRows = selectedIds.length
           ? new Map(
-              (await readFreshness(ordinaryIds, true)).rows.map((row) => [
+              (await readFreshness(selectedIds, true)).rows.map((row) => [
                 row.id,
                 row
               ])
             )
           : null;
+        if (sessionIds.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [actor.userId, sessionIds]
+          );
+        }
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
@@ -5836,6 +5839,9 @@ const buildMemorySourceRepository = (
             disposition
           } = candidate;
           try {
+            // An exclusion can commit while we wait for the source locks.
+            if (lockedRows && sourceIds.some((id) => !lockedRows.has(id)))
+              continue;
             const current =
               lockedRows && row.logical_source_id === null
                 ? lockedRows.get(row.id)

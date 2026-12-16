@@ -941,9 +941,11 @@ multi-session pass locks those counters in session and visibility order.
 Projection waits for all encrypted chunk reads before releasing the connection.
 Live and targeted Projection keep their per-item behaviour.
 
-Historical Projection checks ordinary item revisions together under row locks
-in ID order. Logical items assembled from multiple records retain individual
-checks. Repeated plaintext display and event writes use named statements on
+Historical Projection locks Captured Sessions before their Conversation Items
+and then locks the backlog counters. This matches the order used by Personal
+Device Sync publication and source exclusion. It checks ordinary item revisions
+together under row locks in ID order. Logical items assembled from multiple
+records retain individual checks. Repeated plaintext display and event writes use named statements on
 the transaction connection. A tool name on the current item takes precedence
 over lookup by call ID. Historical plaintext tool writes resolve missing names
 in one query per pass, matching each call within its owner and session and
@@ -954,7 +956,9 @@ For small batches of new, ordered plaintext tool pairs, Historical Projection
 inserts calls together and then updates them with their outputs. Keeping the
 two operations preserves Personal Selection change tracking and graph
 notifications. Encrypted display writes and mixed histories use ordered
-upserts. A conflict rolls back the pass before per-item retry.
+upserts. If a call already exists, a savepoint rolls back just the tool inserts
+before ordered upserts resume in the same pass. Other write failures still
+roll back the pass before per-item retry.
 
 This fixed-class and bounded-admission foundation does not implement aging,
 token-cost fairness, per-User or tenant shares, reserved interactive serving
