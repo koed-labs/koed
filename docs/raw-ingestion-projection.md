@@ -1070,7 +1070,9 @@ the current Projection, Embedding, and LCM state.
 Projection writes durable processing-outbox rows before marking raw rows
 projected. For untargeted historical batches without logical chunks, Koed
 marks successful rows together only in the transaction that writes their
-events and outbox. Individual retries update status immediately. Chunked
+events and outbox. If a source row rejects that update, Koed rolls back the
+page and retries with immediate per-item status writes so other rows can
+progress. A database interruption leaves the page pending for retry. Chunked
 sources still update immediately so lower-priority copies are superseded
 before processing continues.
 

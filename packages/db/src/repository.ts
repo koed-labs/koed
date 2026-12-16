@@ -6529,8 +6529,14 @@ const buildMemorySourceRepository = (
         }
         if (!presentationOnly) await flushStaleAgentBundles();
         if (batchStatuses && projectedStatusSourceIds.size > 0) {
-          await writeProjected([...projectedStatusSourceIds]);
-          result.rawItemsProjected = projectedStatusSourceIds.size;
+          const sourceIds = [...projectedStatusSourceIds];
+          try {
+            await writeProjected(sourceIds);
+            result.rawItemsProjected = sourceIds.length;
+          } catch (error) {
+            // Preserve the same interruption and isolation rules as immediate writes.
+            await markProjectionError(sourceIds, error);
+          }
         }
         const waitingSourceIds = [...waitingForAgentSealSourceIds].filter(
           (sourceId) => !projectedStatusSourceIds.has(sourceId)

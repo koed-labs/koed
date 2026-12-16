@@ -32355,6 +32355,7 @@ describeDb("memory repository visibility", () => {
 
       if (backend === "local") {
         const cleanup = await installRejectingTrigger({
+          sqlState: "57014",
           table: "conversation_items",
           operation: "update",
           predicate: `new.session_id = '${session.id}' and new.projection_status = 'projected'`
@@ -32766,6 +32767,43 @@ describeDb("memory repository visibility", () => {
           )
         ).rows
       ).toEqual([{ id: result.memoryEventIds[0] }]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("isolates a persistent rejection of a deferred historical status write", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "conversation_items",
+      operation: "update",
+      predicate: `new.session_id = '${session.id}' and new.source_sequence = 0 and new.projection_status = 'projected'`
+    });
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+    try {
+      expect((await project()).rawItemsProjected).toBe(1);
+      expect((await project()).rawItemsProjected).toBe(0);
+      const { rows } = await pool.query(
+        `select projection_status from conversation_items where session_id=$1 order by source_sequence`,
+        [session.id]
+      );
+      expect(rows).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+      const healthy = await pool.query(
+        `select me.id
+         from conversation_items ci
+         join memory_event_sources mes on mes.conversation_item_id=ci.id
+         join memory_events me on me.id=mes.memory_event_id
+         join conversation_projection_processing_outbox o on o.event_id=me.id
+         where ci.session_id=$1 and ci.source_sequence=1`,
+        [session.id]
+      );
+      expect(healthy.rowCount).toBe(1);
     } finally {
       await cleanup();
     }
