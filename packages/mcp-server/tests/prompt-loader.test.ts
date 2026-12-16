@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PROMPT_OVERRIDE_DIR_ENV,
+  lcmSummaryPromptIds,
   loadPrompt,
   promptFileNames,
   renderPrompt,
@@ -47,6 +48,9 @@ describe("prompt loader", () => {
     expect(prompt.id).toBe("memory-answer-worker");
     expect(prompt.version).toBe("memory-answer-worker-v13-project-membership");
     expect(prompt.body).toContain(
+      "For personalised answers, prioritise relevant user-stated preferences over earlier agent suggestions."
+    );
+    expect(prompt.body).toContain(
       "do not preemptively decide which directly useful details"
     );
     expect(prompt.body).toContain("working code or patches");
@@ -84,6 +88,23 @@ describe("prompt loader", () => {
     expect(prompt.body).toContain("concise but operationally complete");
     expect(prompt.body).toContain(
       "Do not reduce a concrete working record to broad advice merely for brevity"
+    );
+  });
+
+  it("loads one compatible LCM bundle version and both recall routing contracts", () => {
+    for (const id of lcmSummaryPromptIds) {
+      expect(loadPrompt(id).version).toBe("lcm-ai-client-summary-json-v5");
+    }
+    const prompt = loadPrompt("memory-answer-tool-description");
+    expect(prompt.version).toBe("memory-answer-tool-description-v18");
+    expect(prompt.body).toContain(
+      "Use search_domain=global for general implementation help or experience from other projects."
+    );
+    expect(prompt.body).toContain(
+      "Default to search_domain=project: all Projects containing this Conversation, using UI membership."
+    );
+    expect(prompt.body).toContain(
+      "Explicit recall_target kind project/folder requires a full owner-scoped reference; omit search_domain/project_id/session_id and Team fields."
     );
   });
 
@@ -220,6 +241,31 @@ describe("prompt loader", () => {
       })
     ).toThrow(
       /missing required placeholders for session-title: .*conversation_excerpts/
+    );
+  });
+
+  it("requires layer-specific attribution in partial-summary overrides", async () => {
+    const directory = await tempPromptDir();
+    const prompt = loadPrompt("lcm-summary-partial");
+    expect(prompt.version).toBe("lcm-ai-client-summary-json-v5");
+    expect(prompt.body).toContain("{{attribution_guidance}}");
+    await writeFile(
+      path.join(directory, "lcm-summary-partial.md"),
+      [
+        "---",
+        "id: lcm-summary-partial",
+        "version: custom-partial",
+        "output_schema: lcm-semantic-summary-v1",
+        "---",
+        "Summarize this shard."
+      ].join("\n")
+    );
+    expect(() =>
+      loadPrompt("lcm-summary-partial", {
+        env: { [PROMPT_OVERRIDE_DIR_ENV]: directory }
+      })
+    ).toThrow(
+      /missing required placeholders for lcm-summary-partial: attribution_guidance/
     );
   });
 
