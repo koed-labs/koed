@@ -135,6 +135,9 @@
   width: 100%;
   height: 100%;
 }
+.lp-kin-scene[data-kin-state="fallback"] canvas {
+  display: none;
+}
 .lp-kin-scene
   canvas:is([data-kin-resolution="classic"], [data-kin-resolution="balanced"]) {
   image-rendering: pixelated;
