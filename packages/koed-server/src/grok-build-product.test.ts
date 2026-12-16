@@ -154,18 +154,38 @@ it.each(["cli", "desktop"] as const)(
     expect(readGrokBuildRegistration(home, other)).toEqual(original);
   }
 );
-it("preserves a conflicting Desktop entry and defers history for the connected CLI", async () => {
-  const { run, profiles } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
-  const file = path.join(profiles.desktop, "mcp.json");
-  const bytes = '{"mcpServers":{"koed":{"command":"custom"}}}';
-  writeFileSync(file, bytes);
-  const result = await run("setup", ["cli", "desktop"]);
-  expect(result.installations).toMatchObject([
-    { connected: true, configured: true, historyPending: true },
-    { connected: false }
-  ]);
-  expect(readFileSync(file, "utf8")).toBe(bytes);
-});
+it.each([
+  {
+    id: "cli",
+    name: "config.toml",
+    bytes: '[mcp_servers.koed]\ncommand = "custom"'
+  },
+  {
+    id: "desktop",
+    name: "mcp.json",
+    bytes: '{"mcpServers":{"koed":{"command":"custom"}}}'
+  }
+] as const)(
+  "preserves a conflicting $id entry and defers history for the other installation",
+  async ({ id, name, bytes }) => {
+    const { run, profiles } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
+    const file = path.join(profiles[id], name);
+    writeFileSync(file, bytes);
+    const result = await run("setup", ["cli", "desktop"]);
+    expect(result.ok).toBe(false);
+    expect(
+      result.installations.find((e) => e.installation === id)?.connected
+    ).toBe(false);
+    expect(
+      result.installations.find((e) => e.installation !== id)
+    ).toMatchObject({
+      connected: true,
+      configured: true,
+      historyPending: true
+    });
+    expect(readFileSync(file, "utf8")).toBe(bytes);
+  }
+);
 it("does not retry a revoked grant while connecting both installations", async () => {
   const { run } = fixture({ KOED_ONBOARDING_DEFER_HISTORY: "1" });
   const setup = run("setup", ["cli", "desktop"]);

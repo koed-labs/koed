@@ -669,29 +669,41 @@ describe("desktop onboarding", () => {
     };
     return status;
   }
+  async function connectWithGrokConflict(failed: string) {
+    const status = grokStatus(["cli", "desktop"]);
+    const { click, invoke } = await render({ status });
+    await click("Next");
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "setup_grok_build" && args?.installation === "both") {
+        await original(command, {
+          installation: failed === "cli" ? "desktop" : "cli"
+        });
+        return { ok: false, error: "Conflicting entry." };
+      }
+      return original(command, args);
+    });
+    await click("Connect");
+    expect(text()).toContain(
+      failed === "cli"
+        ? "Desktop connected. CLI needs attention."
+        : "CLI connected. Desktop needs attention."
+    );
+    return { click, invoke };
+  }
   it.each(["cli", "desktop"])(
-    "offers Continue and retries only the failed Grok Build %s",
+    "continues to history without retrying the failed Grok Build %s",
     async (failed) => {
-      const status = grokStatus(["cli", "desktop"]);
-      const { click, invoke } = await render({ status });
-      await click("Next");
-      const original = invoke.getMockImplementation()!;
-      invoke.mockImplementation(async (command, args) => {
-        if (command === "setup_grok_build" && args?.installation === "both") {
-          await original(command, {
-            installation: failed === "cli" ? "desktop" : "cli"
-          });
-          return { ok: false, error: "Conflicting entry." };
-        }
-        return original(command, args);
-      });
-      await click("Connect");
-      expect(text()).toContain(
-        failed === "cli"
-          ? "Desktop connected. CLI needs attention."
-          : "CLI connected. Desktop needs attention."
-      );
-      expect(text()).toContain("Continue");
+      const { click, invoke } = await connectWithGrokConflict(failed);
+      await click("Continue");
+      expect(text()).toContain("Where shall we start?");
+      expect(setupCalls(invoke)).toHaveLength(1);
+    }
+  );
+  it.each(["cli", "desktop"])(
+    "retries only the failed Grok Build %s",
+    async (failed) => {
+      const { click, invoke } = await connectWithGrokConflict(failed);
       await click("Retry failed");
       expect(setupCalls(invoke).map(([, args]) => args)).toEqual(
         ["both", failed].map((installation) => ({
