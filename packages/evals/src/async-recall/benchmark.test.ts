@@ -168,6 +168,32 @@ describe("submit/collect recall traces", () => {
 });
 
 describe("delayed synthetic recall fixture", () => {
+  it("retains exact returned diagnostic and memory payloads as event evidence", async () => {
+    vi.useFakeTimers();
+    const events: RecallEvent[] = [];
+    const host = new RecallFixture(independent, (event) => events.push(event));
+    try {
+      const diagnostic = host.diagnostics();
+      expect(
+        events.find((event) => event.kind === "independent_action")?.result
+      ).toEqual(diagnostic);
+      const answer = host.submit("primary", "blocking", "Recall", {
+        response_detail: "with_citations"
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      const returned = await answer;
+      expect(
+        events.find((event) => event.kind === "collected")?.result
+      ).toEqual(returned);
+      expect(returned).toEqual({
+        markdown: independent.phases[0]!.memory,
+        citations: [{ sourceId: "fixture-primary" }]
+      });
+    } finally {
+      host.close();
+    }
+  });
+
   it.each([
     [{}, false, false],
     [{ response_detail: "with_citations" }, true, false],

@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { PreparedArtifactCompatibilityProvenance } from "./prepared-artifact-reuse.js";
+import { open, rename } from "node:fs/promises";
+import { parseHarborFailureDiagnostic } from "./harbor-client.js";
 import path from "node:path";
 import {
   assignMatchedPlacebos,
@@ -8,6 +11,7 @@ import {
   createOracleCampaignShard,
   createReplaySchedule,
   conditionUsesKoed,
+  COLD_BASELINE_CONDITIONS,
   immutableHash,
   redactPublicationReport,
   renderMarkdownReport,
@@ -37,7 +41,7 @@ import {
 } from "./core/index.js";
 import {
   materializeSanitizedAtifTrajectory,
-  sanitizeAtifTrajectory,
+  sanitizeAtifTrajectoryAsync,
   type AtifSanitizationResult,
   type HarborFreezeManifest
 } from "./atif/index.js";
@@ -48,8 +52,11 @@ import {
   type OracleCorpus
 } from "./oracle-corpus.js";
 import { SafeRunDirectory } from "./output-path.js";
+import { sourcePathPolicyForReplay } from "./source-path-policy.js";
 import {
   EXPERIENCE_REPLAY_REPOSITORY_ROOT,
+  TERMINAL_BENCH_COMMIT,
+  TERMINAL_BENCH_4_COMMIT,
   ProductPathPrerequisiteError,
   preflightExperienceReplay,
   type PreflightResult,
@@ -63,6 +70,7 @@ import {
   type RunJournalEntry
 } from "./journal.js";
 import {
+  assertNoSymlinkComponents,
   readJsonArtifact,
   readTextFileNoFollow,
   validateArtifactRelativePath,
@@ -73,6 +81,7 @@ import { createCoordinatorHarborLifecycle } from "./harbor-lifecycle.js";
 import { CostAdmissionController } from "./cost-admission.js";
 import type { LocalProductTemplateAttestation } from "./local-product-adapter.js";
 import {
+  isCleanupUnconfirmedError,
   scheduleReplayJobs,
   type ReplaySchedulerJob
 } from "./replay-scheduler.js";
@@ -82,6 +91,11 @@ import {
   type ReplayTelemetryMergeInput
 } from "./telemetry.js";
 import { acquireRunLease, type RunLeaseSystem } from "./run-lease.js";
+import {
+  failureDiagnostic,
+  persistFailureDiagnostic,
+  rememberFailureDiagnostic
+} from "./failure-diagnostics.js";
 import type {
   TrajectoryJudgeInput,
   TrajectoryJudgeResult
@@ -94,6 +108,13 @@ import {
   type OracleCorpusArtifactLocation
 } from "./oracle-corpus-artifact.js";
 import { createOracleCorpusCollectionManifest } from "./oracle-corpus-collection.js";
+import {
+  assertSubscriptionPauseResumable,
+  readSubscriptionPause,
+  subscriptionQuotaSignalFromError,
+  SubscriptionQuotaExhaustedError,
+  writeSubscriptionPause
+} from "./subscription-pause.js";
 
 export const campaignTemplateMaximumCost = (
   config: ResolvedExperienceReplayConfig,
@@ -173,6 +194,12 @@ export interface PreparedTemplate {
   sourceStateHash: string;
   attestation: LocalProductTemplateAttestation;
   preparationCostUsd: number;
+  preparationCache?: {
+    disposition: "created" | "reused";
+    contentIdentity: string;
+    physicalPreparationId: string;
+    compatibility?: PreparedArtifactCompatibilityProvenance;
+  };
 }
 
 export interface ReplayExecutionHandle {
@@ -181,6 +208,14 @@ export interface ReplayExecutionHandle {
   productPathAttestation: ReplayProductPathAttestation | null;
   activateCredential(): void | Promise<void>;
   revokeCredential(): void | Promise<void>;
+  /** Private Operator diagnostic work under the normal recorded observers. */
+  withObservation?<T>(
+    operation: (bridge: {
+      bridgeUrl: string;
+      bridgeContainerUrl?: string;
+      bridgeToken: string;
+    }) => Promise<T>
+  ): Promise<T>;
   run(input: {
     lifecycle: ReturnType<typeof createCoordinatorHarborLifecycle>;
     signal?: AbortSignal;
@@ -202,7 +237,16 @@ export interface ExperienceReplayCoordinatorDependencies {
   readonly repositoryCommit?: string;
   /** Host process identity used by the run lease; production uses Linux. */
   readonly runLeaseSystem?: RunLeaseSystem;
-  countEmbeddingTokens(text: string): number;
+  countEmbeddingTokens(
+    text: string,
+    signal?: AbortSignal
+  ): number | Promise<number>;
+  tokenAccounting?: Readonly<
+    import("./exact-embedding-tokenizer.js").ExactEmbeddingTokenAccounting
+  >;
+  embeddingTokenTelemetry?(): Readonly<
+    import("./exact-embedding-tokenizer.js").ExactTokenizerTelemetry
+  >;
   runSource(input: {
     task: CoordinatorTask;
     attemptId: string;
@@ -256,6 +300,12 @@ export interface ExperienceReplayCoordinatorDependencies {
   }): Promise<ReplayExecutionHandle>;
   judgeTrajectory(input: TrajectoryJudgeInput): Promise<TrajectoryJudgeResult>;
   adoptTemplate?(template: PreparedTemplate): Promise<PreparedTemplate>;
+  restoreCampaignTemplate?(input: {
+    template: PreparedTemplate;
+    config: ResolvedExperienceReplayConfig;
+    corpusCollectionManifestSha256: string;
+    signal?: AbortSignal;
+  }): Promise<PreparedTemplate>;
   teardown(options?: { preserveTemplates?: boolean }): Promise<void>;
   /** Redacted cleanup proofs exposed by concrete product adapters. */
   cleanupAttestations?(): readonly unknown[];
@@ -306,7 +356,7 @@ const attemptId = (
 const safeTaskName = (name: string): string =>
   name.replace(/^terminal-bench\//, "").replace(/[^a-zA-Z0-9._-]/g, "-");
 
-const phase = async (
+const recordPhase = async (
   journal: RunJournal,
   name: RunPhase,
   status: "started" | "completed" | "skipped" | "blocked",
@@ -408,7 +458,8 @@ const reportFromOutcomes = async (
 ): Promise<void> => {
   const contracts = taskContracts(tasks);
   const requiredComparisons =
-    runPlan.kind === "oracle_seeded_campaign"
+    runPlan.kind === "oracle_seeded_campaign" ||
+    runPlan.kind === "cold_baseline"
       ? []
       : runPlan.kind === "oracle_seeded_product_proof"
         ? ORACLE_REQUIRED_COMPARISONS
@@ -436,7 +487,10 @@ const reportFromOutcomes = async (
     codexAuthMode: runPlan.codexAuthMode,
     profile: config.profile,
     model: config.coding_agent.id,
+    ...(runPlan.modelPolicy ? { modelPolicy: runPlan.modelPolicy } : {}),
+    ...(config.dataset ? { datasetVersion: config.dataset.version } : {}),
     taskCount: tasks.length,
+    ...(runPlan.taskCohort ? { taskCohort: runPlan.taskCohort } : {}),
     attemptedReplayCount: outcomes.length,
     failureCount: outcomes.filter((outcome) => outcome.reward === null).length,
     preparationCostUsd,
@@ -665,6 +719,18 @@ const schedulerTelemetry = <T>(
     };
   });
 
+const throwFatalSchedulerFailure = <T>(
+  results: readonly import("./replay-scheduler.js").ReplaySchedulerJobResult<T>[]
+): void => {
+  for (const result of results) {
+    if (
+      (result.status === "failed" || result.status === "cancelled") &&
+      isCleanupUnconfirmedError(result.error)
+    )
+      throw result.error;
+  }
+};
+
 const readAttestedResult = async <T>(
   runRoot: string,
   entry: Extract<RunJournalEntry, { type: "attempt_result" }>
@@ -691,10 +757,12 @@ const completedEntry = (
   entries: readonly RunJournalEntry[],
   id: string
 ): Extract<RunJournalEntry, { type: "attempt_result" }> | undefined =>
-  entries.find(
-    (entry): entry is Extract<RunJournalEntry, { type: "attempt_result" }> =>
-      entry.type === "attempt_result" && entry.attemptId === id
-  );
+  [...entries]
+    .reverse()
+    .find(
+      (entry): entry is Extract<RunJournalEntry, { type: "attempt_result" }> =>
+        entry.type === "attempt_result" && entry.attemptId === id
+    );
 
 const artifactExists = async (
   runRoot: string,
@@ -714,9 +782,11 @@ const artifactExists = async (
 export const runExperienceReplay = async (
   config: ResolvedExperienceReplayConfig,
   options: {
+    signal?: AbortSignal;
     preflight?: PreflightResult;
     dependencies?: ExperienceReplayCoordinatorDependencies;
     resumeRunDirectory?: string;
+    acknowledgeUnknownQuotaReset?: boolean;
     oracleBrief?: string;
     oracleCorpusArtifactEntry?: OracleCorpusArtifactEntry;
     oracleCorpusArtifactEntries?: ReadonlyMap<
@@ -729,6 +799,10 @@ export const runExperienceReplay = async (
     };
   } = {}
 ): Promise<ExperienceReplayRunResult> => {
+  const phase = (...args: Parameters<typeof recordPhase>) => {
+    options.signal?.throwIfAborted();
+    return recordPhase(...args);
+  };
   const dependencies = options.dependencies ?? defaultDependencies;
   if (!options.dependencies) missingDependencies();
   const admitted =
@@ -739,7 +813,11 @@ export const runExperienceReplay = async (
   const tasks = selectedTasks(admitted);
   if (
     immutableHash(tasks.map((task) => task.taskDigest)) !==
-    immutableHash(admitted.runPlan.sourceTaskDigests)
+    immutableHash(
+      admitted.runPlan.kind === "cold_baseline"
+        ? admitted.runPlan.replayTargetTaskDigests
+        : admitted.runPlan.sourceTaskDigests
+    )
   ) {
     throw new Error(
       "Preflight source tasks differ from the immutable run plan"
@@ -751,11 +829,41 @@ export const runExperienceReplay = async (
   const oracleRepeated =
     admitted.runPlan.kind === "oracle_seeded_repeated_study";
   const oracleCampaign = admitted.runPlan.kind === "oracle_seeded_campaign";
+  const coldBaseline = admitted.runPlan.kind === "cold_baseline";
   const oracleSeeded = oracleProductProof || oracleRepeated || oracleCampaign;
   const oracleFromArtifacts = oracleRepeated || oracleCampaign;
   let oracleBrief = options.oracleBrief;
   const oracleCorpusArtifactEntry = options.oracleCorpusArtifactEntry;
   const oracleCorpusArtifactEntries = options.oracleCorpusArtifactEntries;
+  if (
+    config.coding_agent.harness === "claude" &&
+    !oracleFromArtifacts &&
+    !coldBaseline
+  ) {
+    throw new Error(
+      "Claude evaluation requires a verified frozen Codex source corpus; Claude source generation is not supported"
+    );
+  }
+  if (
+    coldBaseline &&
+    (options.oracleBrief ||
+      options.oracleCorpusArtifactEntry ||
+      options.oracleCorpusArtifactEntries ||
+      options.oracleCorpusArtifactTarget)
+  )
+    throw new Error(
+      "Cold baseline cannot use source, guidance, or Memory corpus artifacts"
+    );
+  for (const entry of [
+    ...(oracleCorpusArtifactEntry ? [oracleCorpusArtifactEntry] : []),
+    ...(oracleCorpusArtifactEntries?.values() ?? [])
+  ]) {
+    if (entry.source.sanitization.trajectory.agent.name !== "codex") {
+      throw new Error(
+        "Evaluation requires a verified Codex source corpus; Claude source ingestion is not supported"
+      );
+    }
+  }
   if (!oracleProductProof && options.oracleCorpusArtifactTarget) {
     throw new Error(
       "Oracle corpus generation target is valid only for an oracle-seeded proof"
@@ -771,6 +879,10 @@ export const runExperienceReplay = async (
   }
 
   const outputPath = options.resumeRunDirectory ?? config.output_dir;
+  if (options.resumeRunDirectory)
+    await assertSubscriptionPauseResumable(outputPath, {
+      acknowledgeUnknownReset: options.acknowledgeUnknownQuotaReset
+    });
   if (
     options.resumeRunDirectory &&
     path.resolve(options.resumeRunDirectory) !== path.resolve(config.output_dir)
@@ -915,6 +1027,9 @@ export const runExperienceReplay = async (
   let productPathExercised = false;
   let primaryFailure: unknown;
   let cleanupFailure: unknown;
+  let activePreparationSequence: number | undefined;
+  let failureDiagnosticPath: string | undefined;
+  const diagnosticAttempt = String(priorEntries.length).padStart(6, "0");
   const priorManifest = options.resumeRunDirectory
     ? await readJsonArtifact<
         {
@@ -1022,9 +1137,11 @@ export const runExperienceReplay = async (
   };
   const proposedManifest = {
     manifest_version: 1,
-    benchmark_kind: oracleSeeded
-      ? "koed_oracle_seeded_experience_reuse"
-      : "koed_experience_replay",
+    benchmark_kind: coldBaseline
+      ? "koed_cold_baseline"
+      : oracleSeeded
+        ? "koed_oracle_seeded_experience_reuse"
+        : "koed_experience_replay",
     execution_kind: admitted.runPlan.kind,
     run_id: runId,
     standard_leaderboard_comparable: false,
@@ -1037,7 +1154,9 @@ export const runExperienceReplay = async (
     ...(oracleCampaign ? { campaign_created_at: campaignCreatedAt } : {}),
     pins: {
       harbor_commit: "64afbbcb62165950301e1a6407c729aa26d844ff",
-      terminal_bench_commit: "2b0442c3c583b710ca8da14c8e601b99f2f1f244",
+      terminal_bench_commit: config.dataset
+        ? TERMINAL_BENCH_4_COMMIT
+        : TERMINAL_BENCH_COMMIT,
       corpus_hash: admitted.pins.corpusHash,
       subset_hash: admitted.pins.subsetHash,
       uv_lock_hash: admitted.pins.uvLockHash
@@ -1045,7 +1164,7 @@ export const runExperienceReplay = async (
     capacity: admitted.capacity,
     execution_boundary: {
       deterministic_no_paid_or_network_calls: config.profile === "smoke",
-      product_path_attestation_required: true,
+      product_path_attestation_required: !coldBaseline,
       terminal_bench_estimate: admitted.runPlan.terminalBenchEstimate
     }
   };
@@ -1128,21 +1247,34 @@ export const runExperienceReplay = async (
       replayTasks.map((task) => task.taskDigest),
       admitted.runPlan.replayAttemptsPerCondition,
       config.seed,
-      oracleProductProof
-        ? ORACLE_CONDITIONS
-        : oracleRepeated
-          ? ORACLE_REPEATED_CONDITIONS
-          : oracleCampaign
-            ? ORACLE_CAMPAIGN_CONDITIONS
-            : undefined
+      coldBaseline
+        ? COLD_BASELINE_CONDITIONS
+        : oracleProductProof
+          ? ORACLE_CONDITIONS
+          : oracleRepeated
+            ? ORACLE_REPEATED_CONDITIONS
+            : oracleCampaign
+              ? ORACLE_CAMPAIGN_CONDITIONS
+              : undefined
     );
     verifyReplaySchedule(schedule);
+    journal.setProgressTotals({
+      source_attempts: oracleFromArtifacts || coldBaseline ? 0 : tasks.length,
+      replay_execution: expectedReplayAttempts(schedule).length
+    });
     await phase(journal, "replay_schedule", "started");
     await publishOrVerifyJson(directory.root, "schedule.json", schedule);
     await phase(journal, "replay_schedule", "completed");
 
     await phase(journal, "source_attempts", "started");
-    if (oracleFromArtifacts) {
+    if (coldBaseline) {
+      await phase(
+        journal,
+        "source_attempts",
+        "skipped",
+        "cold baseline has no source generation"
+      );
+    } else if (oracleFromArtifacts) {
       if (oracleRepeated) {
         const task = replayTasks[0];
         if (!task) throw new Error("Oracle repeated study task is missing");
@@ -1217,7 +1349,8 @@ export const runExperienceReplay = async (
             Number.EPSILON,
             config.maximum_top_level_attempt_cost_usd
           ),
-          async run({ signal }) {
+          async run({ signal, reportError }) {
+            const startedAt = Date.now();
             await journal.append({
               type: "attempt_state",
               attemptId: id,
@@ -1235,18 +1368,49 @@ export const runExperienceReplay = async (
               throw new Error(
                 "Source attempt was cancelled before Harbor start"
               );
-            const source = await dependencies.runSource({
-              task,
-              attemptId: id,
-              executionGeneration: generation,
-              runRoot: directory.root,
-              freezeTrajectoryPath: `${taskRoot}/frozen-trajectory.json`,
-              freezeManifestPath: `${taskRoot}/freeze-manifest.json`,
-              lifecycle,
-              config,
-              ...(oracleSeeded ? { developerInstructions: oracleBrief! } : {}),
-              signal
-            });
+            const source = await dependencies
+              .runSource({
+                task,
+                attemptId: id,
+                executionGeneration: generation,
+                runRoot: directory.root,
+                freezeTrajectoryPath: `${taskRoot}/frozen-trajectory.json`,
+                freezeManifestPath: `${taskRoot}/freeze-manifest.json`,
+                lifecycle,
+                config,
+                ...(oracleSeeded
+                  ? { developerInstructions: oracleBrief! }
+                  : {}),
+                signal
+              })
+              .catch(async (error: unknown) => {
+                const signal = subscriptionQuotaSignalFromError(error);
+                const pause = await readSubscriptionPause(directory.root);
+                if (pause && Date.parse(pause.pausedAt) >= startedAt)
+                  reportError(
+                    new SubscriptionQuotaExhaustedError(pause.signal)
+                  );
+                if (signal) {
+                  await writeSubscriptionPause(directory.root, signal);
+                  await publishAttemptResult(directory, journal, {
+                    attemptId: id,
+                    executionGeneration: generation,
+                    resultPath: sourceResultPathFor(task, generation),
+                    artifact: {
+                      reward: null,
+                      passed: null,
+                      failureCategory: "missing_outcome",
+                      infrastructureCode: "SUBSCRIPTION_QUOTA_EXHAUSTED"
+                    },
+                    reward: null,
+                    failureCategory:
+                      signal.kind === "subscription_exhausted"
+                        ? "subscription_quota_interrupted"
+                        : "missing_outcome"
+                  });
+                }
+                throw error;
+              });
             if (source.failureCategory === "other")
               throw new Error(
                 `Source ${task.name} failed in Harbor runtime or environment setup`
@@ -1260,6 +1424,9 @@ export const runExperienceReplay = async (
               reward: source.reward,
               failureCategory: source.failureCategory
             });
+            const pause = await readSubscriptionPause(directory.root);
+            if (pause && Date.parse(pause.pausedAt) >= startedAt)
+              reportError(new SubscriptionQuotaExhaustedError(pause.signal));
             return {
               value: { ...source, task },
               observedCostUsd: source.costUsd
@@ -1268,6 +1435,7 @@ export const runExperienceReplay = async (
         });
       }
       const sourceSchedule = await scheduleReplayJobs({
+        signal: options.signal,
         jobs: sourceJobs,
         concurrency: config.concurrency,
         ...(config.profile === "smoke"
@@ -1282,6 +1450,18 @@ export const runExperienceReplay = async (
                 costAdmission
               })
       });
+      if (sourceSchedule.snapshot.stopReason === "cleanup_unconfirmed") {
+        await directory.writeJson("source-scheduler-failure.json", {
+          ...sourceSchedule.snapshot,
+          jobs: schedulerTelemetry(sourceSchedule.results)
+        });
+        throwFatalSchedulerFailure(sourceSchedule.results);
+      }
+      if (sourceSchedule.snapshot.stopReason === "subscription_exhausted") {
+        const pause = await readSubscriptionPause(directory.root);
+        if (pause) throw new SubscriptionQuotaExhaustedError(pause.signal);
+      }
+      options.signal?.throwIfAborted();
       for (const result of sourceSchedule.results) {
         if (result.status === "completed")
           sources.set(result.value.task.taskDigest, result.value);
@@ -1293,7 +1473,7 @@ export const runExperienceReplay = async (
     }
 
     await phase(journal, "atif_sanitization", "started");
-    if (oracleFromArtifacts) {
+    if (oracleFromArtifacts || coldBaseline) {
       await phase(
         journal,
         "atif_sanitization",
@@ -1304,12 +1484,25 @@ export const runExperienceReplay = async (
       for (const task of tasks) {
         const source = sources.get(task.taskDigest);
         if (!source) throw new Error(`Missing source attempt for ${task.name}`);
-        const sanitization = sanitizeAtifTrajectory(source.frozenTrajectory, {
-          taskDigest: task.taskDigest,
-          sourceAttemptId: `source:${task.taskDigest}`,
-          countEmbeddingTokens: dependencies.countEmbeddingTokens,
-          freezeManifest: source.freezeManifest
-        });
+        const sanitization = await sanitizeAtifTrajectoryAsync(
+          source.frozenTrajectory,
+          {
+            taskDigest: task.taskDigest,
+            sourceAttemptId: `source:${task.taskDigest}`,
+            countEmbeddingTokens: dependencies.countEmbeddingTokens,
+            tokenAccounting: dependencies.tokenAccounting,
+            signal: options.signal,
+            onAccounting: (report) =>
+              directory.writeJson(
+                `source/${safeTaskName(task.name)}/token-accounting/${randomUUID()}.json`,
+                {
+                  ...report,
+                  tokenizerCumulative: dependencies.embeddingTokenTelemetry?.()
+                }
+              ),
+            freezeManifest: source.freezeManifest
+          }
+        );
         source.sanitization = sanitization;
         const taskRoot = `source/${safeTaskName(task.name)}`;
         await publishOrVerifyJson(
@@ -1376,21 +1569,22 @@ export const runExperienceReplay = async (
     }
 
     await phase(journal, "placebo_assignment", "started");
-    const placeboCandidates = oracleFromArtifacts
-      ? []
-      : tasks.map((task) => {
-          const source = sources.get(task.taskDigest)!;
-          return {
-            taskDigest: task.taskDigest,
-            category: task.category,
-            sourcePassed: source.passed,
-            sanitizedTokenQuartile: source.sanitizedTokenQuartile,
-            expertTimeSeconds: task.expertTimeSeconds,
-            resourceClass: task.resourceClass
-          };
-        });
+    const placeboCandidates =
+      oracleFromArtifacts || coldBaseline
+        ? []
+        : tasks.map((task) => {
+            const source = sources.get(task.taskDigest)!;
+            return {
+              taskDigest: task.taskDigest,
+              category: task.category,
+              sourcePassed: source.passed,
+              sanitizedTokenQuartile: source.sanitizedTokenQuartile,
+              expertTimeSeconds: task.expertTimeSeconds,
+              resourceClass: task.resourceClass
+            };
+          });
     let assignment = null;
-    if (oracleSeeded) {
+    if (oracleSeeded || coldBaseline) {
       await phase(journal, "placebo_assignment", "skipped");
     } else if (admitted.runPlan.kind === "product_path_proof") {
       const targetDigest = admitted.runPlan.replayTargetTaskDigests[0];
@@ -1417,13 +1611,23 @@ export const runExperienceReplay = async (
       await phase(journal, "placebo_assignment", "completed");
     }
 
-    await phase(journal, "canonical_koed_ingestion", "started");
-    await phase(journal, "semantic_readiness", "started");
+    await phase(
+      journal,
+      "canonical_koed_ingestion",
+      coldBaseline ? "skipped" : "started"
+    );
+    await phase(
+      journal,
+      "semantic_readiness",
+      coldBaseline ? "skipped" : "started"
+    );
     const templateCreationStart = await phase(
       journal,
       "template_creation",
-      "started"
+      coldBaseline ? "skipped" : "started"
     );
+    if (!coldBaseline)
+      activePreparationSequence = templateCreationStart.sequence;
     const replayDecisions = new Map(
       planAttemptResume(expectedReplayAttempts(schedule), priorEntries).map(
         (decision) => [decision.attemptId, decision]
@@ -1457,8 +1661,9 @@ export const runExperienceReplay = async (
       }
     }
     const templateJobs: ReplaySchedulerJob<PersistedTemplate>[] = [];
-    const memoryConditions: readonly MemoryReplayCondition[] =
-      oracleProductProof
+    const memoryConditions: readonly MemoryReplayCondition[] = coldBaseline
+      ? []
+      : oracleProductProof
         ? (ORACLE_CONDITIONS.filter(
             conditionUsesKoed
           ) as readonly MemoryReplayCondition[])
@@ -1505,12 +1710,24 @@ export const runExperienceReplay = async (
             neededTemplateKeys.has(`${taskDigest}:relevant_full`)
           )
         ) {
-          if (!dependencies.adoptTemplate) {
+          if (
+            dependencies.restoreCampaignTemplate &&
+            persisted.template.preparationCache
+          ) {
+            adopted = await dependencies.restoreCampaignTemplate({
+              template: persisted.template,
+              config,
+              corpusCollectionManifestSha256: campaignIdentity,
+              signal: options.signal
+            });
+          } else if (dependencies.adoptTemplate) {
+            options.signal?.throwIfAborted();
+            adopted = await dependencies.adoptTemplate(persisted.template);
+          } else {
             throw new Error(
               "Runtime adapter cannot re-attest persisted templates"
             );
           }
-          adopted = await dependencies.adoptTemplate(persisted.template);
           assertTemplateAttestation(
             adopted.attestation,
             "adopted full-corpus campaign template"
@@ -1687,6 +1904,7 @@ export const runExperienceReplay = async (
                 throw new Error(
                   "Runtime adapter cannot re-attest persisted templates"
                 );
+              options.signal?.throwIfAborted();
               adopted = await dependencies.adoptTemplate(persisted.template);
               assertTemplateAttestation(
                 adopted.attestation,
@@ -1758,6 +1976,7 @@ export const runExperienceReplay = async (
       }
     }
     const templateSchedule = await scheduleReplayJobs({
+      signal: options.signal,
       jobs: templateJobs,
       // Template creation shares the embedding and AI-client preparation plane.
       // Keep it serial; campaign concurrency applies to the measured replays.
@@ -1797,6 +2016,8 @@ export const runExperienceReplay = async (
         (sum, result) => sum + result.observedCostUsd,
         0
       );
+    throwFatalSchedulerFailure(templateSchedule.results);
+    options.signal?.throwIfAborted();
     for (const result of templateSchedule.results) {
       if (result.status === "failed" || result.status === "cancelled")
         throw result.error;
@@ -1848,8 +2069,10 @@ export const runExperienceReplay = async (
         )
       });
     }
-    await phase(journal, "canonical_koed_ingestion", "completed");
-    await phase(journal, "semantic_readiness", "completed");
+    if (!coldBaseline) {
+      await phase(journal, "canonical_koed_ingestion", "completed");
+      await phase(journal, "semantic_readiness", "completed");
+    }
     templateRecords.sort((left, right) =>
       `${left.taskDigest}:${left.condition}`.localeCompare(
         `${right.taskDigest}:${right.condition}`
@@ -1860,7 +2083,8 @@ export const runExperienceReplay = async (
       "templates.json",
       templateRecords
     );
-    await phase(journal, "template_creation", "completed");
+    if (!coldBaseline) await phase(journal, "template_creation", "completed");
+    activePreparationSequence = undefined;
 
     await phase(journal, "replay_execution", "started");
     const taskByDigest = new Map(tasks.map((task) => [task.taskDigest, task]));
@@ -1894,7 +2118,11 @@ export const runExperienceReplay = async (
             entry.repeat,
             prior.executionGeneration
           );
-          if (await artifactExists(directory.root, sanitizedPath)) {
+          if (
+            !coldBaseline &&
+            !oracleCampaign &&
+            (await artifactExists(directory.root, sanitizedPath))
+          ) {
             const sanitized = await readJsonArtifact<
               AtifSanitizationResult["trajectory"]
             >(directory.root, sanitizedPath);
@@ -1942,7 +2170,9 @@ export const runExperienceReplay = async (
             Number.EPSILON,
             config.maximum_top_level_attempt_cost_usd
           ),
-          async run({ signal }) {
+          async run({ signal, reportError }) {
+            const startedAt = Date.now();
+            signal.throwIfAborted();
             const template = !conditionUsesKoed(condition)
               ? null
               : (templates.get(`${task.taskDigest}:${condition}`) ?? null);
@@ -1966,6 +2196,7 @@ export const runExperienceReplay = async (
               executionGeneration: generation,
               state: "admitted"
             });
+            signal.throwIfAborted();
             const replay = await dependencies.createReplay({
               task,
               condition,
@@ -2069,28 +2300,65 @@ export const runExperienceReplay = async (
                   ),
                   config.admission.maximum_trajectory_bytes
                 );
-                const sanitizedReplay = sanitizeAtifTrajectory(
-                  frozenTrajectory,
-                  {
-                    taskDigest: task.taskDigest,
-                    sourceAttemptId: id,
-                    freezeManifest:
-                      execution.replayTrajectoryArtifact.freezeManifest,
-                    countEmbeddingTokens: dependencies.countEmbeddingTokens
-                  }
-                );
-                const sanitizedPath = replaySanitizedTrajectoryPathFor(
-                  task,
-                  condition,
-                  entry.repeat,
-                  generation
-                );
-                await publishOrVerifyArtifact(
-                  directory.root,
-                  sanitizedPath,
-                  `${sanitizedReplay.canonicalJson}\n`
-                );
-                replayTrajectories.set(id, sanitizedReplay.trajectory);
+                const freeze =
+                  execution.replayTrajectoryArtifact.freezeManifest;
+                if (
+                  freeze.schema_version !== "koed-harbor-freeze-v1" ||
+                  freeze.adapter.name !==
+                    `harbor-${config.coding_agent.harness ?? "codex"}` ||
+                  coordinatorArtifactHash(frozenTrajectory) !==
+                    execution.replayTrajectoryArtifact.sha256 ||
+                  freeze.frozen_artifact.sha256 !==
+                    execution.replayTrajectoryArtifact.sha256 ||
+                  freeze.frozen_artifact.size_bytes !==
+                    Buffer.byteLength(frozenTrajectory) ||
+                  freeze.source_attempt.task_name !== task.name
+                )
+                  throw new Error(
+                    "Frozen replay artifact differs from native capture attestation"
+                  );
+                // Native-outcome-only runs do not feed target captures to a judge
+                // or reuse them as Memory sources.
+                if (!coldBaseline && !oracleCampaign) {
+                  const sanitizedReplay = await sanitizeAtifTrajectoryAsync(
+                    frozenTrajectory,
+                    {
+                      taskDigest: task.taskDigest,
+                      sourceAttemptId: id,
+                      freezeManifest:
+                        execution.replayTrajectoryArtifact.freezeManifest,
+                      countEmbeddingTokens: dependencies.countEmbeddingTokens,
+                      tokenAccounting: dependencies.tokenAccounting,
+                      sourcePathPolicy: sourcePathPolicyForReplay(
+                        oracleCorpusArtifactEntries?.get(task.taskDigest)
+                          ?.identity.sourcePathPolicy ??
+                          oracleCorpusArtifactEntry?.identity.sourcePathPolicy
+                      ),
+                      signal,
+                      onAccounting: (report) =>
+                        directory.writeJson(
+                          `attempts/${safeTaskName(task.name)}/${condition}/${entry.repeat}/generation-${generation}/token-accounting/${randomUUID()}.json`,
+                          {
+                            ...report,
+                            tokenizerCumulative:
+                              dependencies.embeddingTokenTelemetry?.()
+                          }
+                        )
+                    }
+                  );
+                  const sanitizedPath = replaySanitizedTrajectoryPathFor(
+                    task,
+                    condition,
+                    entry.repeat,
+                    generation
+                  );
+                  await publishOrVerifyArtifact(
+                    directory.root,
+                    sanitizedPath,
+                    `${sanitizedReplay.canonicalJson}\n`
+                  );
+                  replayTrajectories.set(id, sanitizedReplay.trajectory);
+                }
                 postAgentStage = "product_path_validation";
                 if (
                   admitted.runPlan.kind === "product_path_proof" &&
@@ -2104,22 +2372,61 @@ export const runExperienceReplay = async (
                   );
                 }
                 postAgentStage = "cost_validation";
-                const observedCostUsd = merged.outcome.costUsd;
-                if (observedCostUsd === null || observedCostUsd === undefined)
-                  throw new Error("Replay cost telemetry is incomplete");
+                // Unknown helper pricing does not invalidate the native verifier.
+                // Charge the admission ceiling without publishing it as observed cost.
+                const observedCostUsd =
+                  merged.outcome.costUsd ??
+                  (config.profile === "smoke"
+                    ? 0
+                    : Math.max(
+                        config.maximum_top_level_attempt_cost_usd,
+                        merged.apiEquivalentCostLowerBoundUsd
+                      ));
                 completedExecution = {
                   value: merged.outcome,
                   observedCostUsd
                 };
                 completedReplayTelemetry.set(id, completedExecution);
               } catch (error) {
+                if (
+                  isCleanupUnconfirmedError(error) ||
+                  subscriptionQuotaSignalFromError(error)
+                )
+                  throw error;
                 if (!lifecycleState.activated) throw error;
                 const harborFailure = error as {
                   category?: string;
                   contractCode?: string;
+                  nativeDiagnostic?: unknown;
                 };
+                const nativeDiagnostic =
+                  harborFailure.nativeDiagnostic === undefined
+                    ? undefined
+                    : parseHarborFailureDiagnostic(
+                        harborFailure.nativeDiagnostic
+                      );
+                if (nativeDiagnostic) {
+                  const diagnosticPath = failureResultPathFor(
+                    task,
+                    condition,
+                    entry.repeat,
+                    generation
+                  ).replace(/failure-result\.json$/u, "native-failure.json");
+                  await publishOrVerifyArtifact(
+                    directory.root,
+                    diagnosticPath,
+                    `${JSON.stringify(nativeDiagnostic)}\n`
+                  );
+                }
                 const postVerifierFailure =
-                  harborFailure.contractCode === "HARBOR_POST_VERIFIER_FAILURE";
+                  harborFailure.contractCode ===
+                    "HARBOR_POST_VERIFIER_FAILURE" ||
+                  (nativeDiagnostic !== undefined &&
+                    [
+                      "verification",
+                      "postprocessing",
+                      "result_publication"
+                    ].includes(nativeDiagnostic.stage));
                 const category =
                   harborFailure.category === "timeout"
                     ? "agent_timeout"
@@ -2150,13 +2457,21 @@ export const runExperienceReplay = async (
                 completedReplayTelemetry.set(id, completedExecution);
               }
             } catch (error) {
+              reportError(error);
               replayFailure = error;
               replayFailed = true;
             }
-            const cleanup = await Promise.allSettled([
-              Promise.resolve().then(() => replay.revokeCredential()),
-              Promise.resolve().then(() => replay.close())
-            ]);
+            const cleanup = await Promise.allSettled(
+              [
+                Promise.resolve().then(() => replay.revokeCredential()),
+                Promise.resolve().then(() => replay.close())
+              ].map((operation) =>
+                operation.catch((error: unknown) => {
+                  reportError(error);
+                  throw error;
+                })
+              )
+            );
             const failures = cleanup
               .filter(
                 (result): result is PromiseRejectedResult =>
@@ -2165,7 +2480,10 @@ export const runExperienceReplay = async (
               .map((result) => result.reason as unknown);
             if (failures.length) {
               throw Object.assign(
-                new AggregateError(failures, "Replay cleanup failed"),
+                new AggregateError(
+                  replayFailed ? [replayFailure, ...failures] : failures,
+                  "Replay cleanup failed"
+                ),
                 {
                   category: "teardown",
                   completedExecution
@@ -2194,12 +2512,16 @@ export const runExperienceReplay = async (
               failureCategory: completedExecution.value.failureCategory ?? null
             });
             await writeCampaignProgress(completedExecution.value);
+            const pause = await readSubscriptionPause(directory.root);
+            if (pause && Date.parse(pause.pausedAt) >= startedAt)
+              reportError(new SubscriptionQuotaExhaustedError(pause.signal));
             return completedExecution;
           }
         });
       }
     }
     const scheduled = await scheduleReplayJobs({
+      signal: options.signal,
       jobs: replayJobs,
       concurrency: config.concurrency,
       ...(config.profile === "smoke"
@@ -2214,12 +2536,29 @@ export const runExperienceReplay = async (
               costAdmission
             })
     });
+    if (scheduled.snapshot.stopReason === "cleanup_unconfirmed") {
+      await directory.writeJson("replay-scheduler-failure.json", {
+        ...scheduled.snapshot,
+        jobs: schedulerTelemetry(scheduled.results)
+      });
+      throwFatalSchedulerFailure(scheduled.results);
+    }
+    options.signal?.throwIfAborted();
     for (const result of scheduled.results) {
       if (result.status === "completed") {
         outcomes.push(result.value);
         continue;
       }
       const metadata = replayJobMetadata[result.index]!;
+      if (
+        result.status === "not_started" &&
+        result.reason === "subscription_exhausted"
+      )
+        continue;
+      const quotaSignal =
+        result.status === "not_started"
+          ? undefined
+          : subscriptionQuotaSignalFromError(result.error);
       if (
         result.status !== "not_started" &&
         process.env.KOED_EXPERIENCE_REPLAY_DEBUG_SETUP_ERRORS === "1"
@@ -2285,6 +2624,9 @@ export const runExperienceReplay = async (
                   phase: "setup",
                   costUsd: result.observedCostUsd,
                   infrastructureCode:
+                    (quotaSignal
+                      ? "SUBSCRIPTION_QUOTA_EXHAUSTED"
+                      : undefined) ??
                     contractCode ??
                     (errorCategory
                       ? `HARBOR_${errorCategory.toUpperCase().replaceAll("-", "_")}`
@@ -2311,12 +2653,34 @@ export const runExperienceReplay = async (
           cloneId: null
         },
         reward: null,
-        failureCategory: failure.failureCategory!
+        failureCategory:
+          quotaSignal?.kind === "subscription_exhausted"
+            ? "subscription_quota_interrupted"
+            : failure.failureCategory!
       });
       outcomes.push(failure);
       await writeCampaignProgress(failure);
     }
     await campaignProgressWrite;
+    if (scheduled.snapshot.stopReason === "subscription_exhausted") {
+      const signal =
+        scheduled.results
+          .flatMap((result) =>
+            result.status === "failed" || result.status === "cancelled"
+              ? [subscriptionQuotaSignalFromError(result.error)]
+              : []
+          )
+          .find((value) => value !== undefined) ??
+        (await readSubscriptionPause(directory.root))?.signal;
+      if (!signal)
+        throw new Error("Subscription stop is missing quota evidence");
+      await writeSubscriptionPause(directory.root, signal);
+      await directory.writeJson("replay-scheduler-failure.json", {
+        ...scheduled.snapshot,
+        jobs: schedulerTelemetry(scheduled.results)
+      });
+      throw new SubscriptionQuotaExhaustedError(signal);
+    }
     if (
       !options.resumeRunDirectory ||
       !(await artifactExists(directory.root, "cost-admission.json"))
@@ -2395,7 +2759,11 @@ export const runExperienceReplay = async (
     }
     await phase(journal, "metric_merge", "started");
     await phase(journal, "metric_merge", "completed");
-    await phase(journal, "trajectory_judging", "started");
+    await phase(
+      journal,
+      "trajectory_judging",
+      coldBaseline ? "skipped" : "started"
+    );
     for (const task of replayTasks) {
       const sourceTrajectory = oracleSeeded
         ? oracleCampaign
@@ -2411,13 +2779,14 @@ export const runExperienceReplay = async (
         repeat < admitted.runPlan.replayAttemptsPerCondition;
         repeat += 1
       ) {
-        const requiredComparisons = oracleCampaign
-          ? []
-          : oracleSeeded
-            ? oracleRepeated
-              ? ORACLE_REPEATED_REQUIRED_COMPARISONS
-              : ORACLE_REQUIRED_COMPARISONS
-            : REQUIRED_COMPARISONS;
+        const requiredComparisons =
+          oracleCampaign || coldBaseline
+            ? []
+            : oracleSeeded
+              ? oracleRepeated
+                ? ORACLE_REPEATED_REQUIRED_COMPARISONS
+                : ORACLE_REQUIRED_COMPARISONS
+              : REQUIRED_COMPARISONS;
         for (const comparison of requiredComparisons) {
           const resultPath = judgeResultPathFor(task, comparison, repeat);
           if (
@@ -2481,6 +2850,7 @@ export const runExperienceReplay = async (
               error: "A sanitized pre-verifier trajectory is unavailable"
             };
           } else {
+            options.signal?.throwIfAborted();
             let admittedJudge = false;
             try {
               if (costAdmission) {
@@ -2568,7 +2938,7 @@ export const runExperienceReplay = async (
         crossing: null
       }
     );
-    await phase(journal, "trajectory_judging", "completed");
+    if (!coldBaseline) await phase(journal, "trajectory_judging", "completed");
     await phase(journal, "report_generation", "started");
     await reportFromOutcomes(
       directory.root,
@@ -2583,29 +2953,180 @@ export const runExperienceReplay = async (
     await phase(journal, "report_generation", "completed");
   } catch (error) {
     primaryFailure = error;
+    try {
+      const artifactPath = `diagnostics/failures/attempt-${diagnosticAttempt}-primary.json`;
+      await persistFailureDiagnostic(directory.root, artifactPath, {
+        schema: "koed-experience-replay-failure-diagnostics-v1",
+        attemptSequence: priorEntries.length,
+        phase:
+          activePreparationSequence === undefined
+            ? "execution"
+            : "template_creation",
+        primary: failureDiagnostic(error)
+      });
+      failureDiagnosticPath = artifactPath;
+      rememberFailureDiagnostic(error, artifactPath);
+    } catch (diagnosticError) {
+      cleanupFailure = new AggregateError(
+        [diagnosticError],
+        "Failed to persist private failure diagnostics"
+      );
+    }
+    if (activePreparationSequence !== undefined) {
+      const evidence = await Promise.allSettled([
+        recordPhase(
+          journal,
+          "template_creation",
+          "blocked",
+          "Template preparation failed before replay admission"
+        ),
+        directory.writeJson(
+          `preparation-failures/attempt-${String(activePreparationSequence).padStart(6, "0")}.json`,
+          {
+            schema: "koed-experience-replay-preparation-failure-v1",
+            status: "failed",
+            phase: "template_creation",
+            attemptSequence: activePreparationSequence,
+            failureCategory: "preparation_failed",
+            cancelled: options.signal?.aborted ?? false,
+            ...(failureDiagnosticPath ? { failureDiagnosticPath } : {}),
+            recordedAt: new Date().toISOString()
+          }
+        )
+      ]);
+      const failures = evidence
+        .filter(
+          (result): result is PromiseRejectedResult =>
+            result.status === "rejected"
+        )
+        .map((result) => result.reason as unknown);
+      if (failures.length)
+        cleanupFailure = new AggregateError(
+          [
+            ...(cleanupFailure === undefined ? [] : [cleanupFailure]),
+            ...failures
+          ],
+          "Failed to persist preparation failure evidence"
+        );
+    }
+    const quotaSignal = subscriptionQuotaSignalFromError(error);
+    if (quotaSignal) await writeSubscriptionPause(directory.root, quotaSignal);
   } finally {
-    await phase(journal, "teardown", "started").catch(() => undefined);
+    await recordPhase(journal, "teardown", "started").catch(() => undefined);
     try {
       await dependencies.teardown({
         preserveTemplates: primaryFailure !== undefined
       });
-      await phase(journal, "teardown", "completed");
+      await recordPhase(journal, "teardown", "completed");
     } catch (cleanupError) {
-      cleanupFailure = cleanupError;
-      await phase(
+      cleanupFailure = cleanupFailure
+        ? new AggregateError(
+            [cleanupFailure, cleanupError],
+            "Failure evidence persistence and resource teardown failed"
+          )
+        : cleanupError;
+      await recordPhase(
         journal,
         "teardown",
         "blocked",
         "Resource teardown failed"
       ).catch(() => undefined);
     }
-    await directory
-      .writeJson("attestations/cleanup.json", {
+    if (primaryFailure !== undefined || cleanupFailure !== undefined) {
+      try {
+        const artifactPath = `diagnostics/failures/attempt-${diagnosticAttempt}.json`;
+        await persistFailureDiagnostic(directory.root, artifactPath, {
+          schema: "koed-experience-replay-failure-diagnostics-v1",
+          attemptSequence: priorEntries.length,
+          phase: "teardown",
+          ...(primaryFailure === undefined
+            ? {}
+            : { primary: failureDiagnostic(primaryFailure) }),
+          ...(cleanupFailure === undefined
+            ? {}
+            : { cleanup: failureDiagnostic(cleanupFailure) })
+        });
+        failureDiagnosticPath = artifactPath;
+      } catch (diagnosticError) {
+        cleanupFailure = new AggregateError(
+          [
+            ...(cleanupFailure === undefined ? [] : [cleanupFailure]),
+            diagnosticError
+          ],
+          "Failed to persist private failure diagnostics"
+        );
+      }
+    }
+    try {
+      const attemptSequence = priorEntries.length;
+      const attemptPath = `attestations/cleanup/attempt-${String(attemptSequence).padStart(6, "0")}.json`;
+      const receipt = {
         schema: "koed-experience-replay-cleanup-v1",
-        complete: cleanupFailure === undefined,
+        attemptSequence,
+        attemptPath,
+        ...(failureDiagnosticPath ? { failureDiagnosticPath } : {}),
+        complete:
+          cleanupFailure === undefined &&
+          !isCleanupUnconfirmedError(primaryFailure),
         replays: dependencies.cleanupAttestations?.() ?? []
-      })
-      .catch(() => undefined);
+      };
+      const contents = `${JSON.stringify(receipt, null, 2)}\n`;
+      if (options.resumeRunDirectory) {
+        const previous = await readJsonArtifact<Record<string, unknown>>(
+          directory.root,
+          "attestations/cleanup.json"
+        ).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+            return Promise.reject(
+              error instanceof Error ? error : new Error(String(error))
+            );
+          return undefined;
+        });
+        if (previous && typeof previous.attemptPath !== "string") {
+          await writeTextArtifactAtomic(
+            directory.root,
+            `attestations/cleanup/legacy-before-attempt-${attemptSequence}.json`,
+            `${JSON.stringify(previous, null, 2)}\n`
+          );
+        }
+      }
+      await writeTextArtifactAtomic(directory.root, attemptPath, contents);
+      const historyDirectory = await open(
+        path.join(directory.root, "attestations/cleanup"),
+        "r"
+      );
+      try {
+        await historyDirectory.sync();
+      } finally {
+        await historyDirectory.close();
+      }
+      const temporary = `attestations/.cleanup-attempt-${attemptSequence}.json`;
+      await writeTextArtifactAtomic(directory.root, temporary, contents);
+      await assertNoSymlinkComponents(
+        path.join(directory.root, "attestations"),
+        directory.root
+      );
+      await rename(
+        path.join(directory.root, temporary),
+        path.join(directory.root, "attestations/cleanup.json")
+      );
+      const receiptDirectory = await open(
+        path.join(directory.root, "attestations"),
+        "r"
+      );
+      try {
+        await receiptDirectory.sync();
+      } finally {
+        await receiptDirectory.close();
+      }
+    } catch (receiptError) {
+      cleanupFailure = cleanupFailure
+        ? new AggregateError(
+            [cleanupFailure, receiptError],
+            "Resource teardown and cleanup receipt persistence failed"
+          )
+        : receiptError;
+    }
     try {
       await lease.release();
     } catch (releaseError) {
@@ -2619,14 +3140,25 @@ export const runExperienceReplay = async (
   }
 
   if (primaryFailure !== undefined && cleanupFailure !== undefined) {
-    throw new AggregateError(
+    const error = new AggregateError(
       [primaryFailure, cleanupFailure],
       "Experience Replay execution and cleanup failed",
       { cause: primaryFailure }
     );
+    if (failureDiagnosticPath)
+      rememberFailureDiagnostic(error, failureDiagnosticPath);
+    throw error;
   }
-  if (primaryFailure !== undefined) throw primaryFailure;
-  if (cleanupFailure !== undefined) throw cleanupFailure;
+  if (primaryFailure !== undefined) {
+    if (failureDiagnosticPath)
+      rememberFailureDiagnostic(primaryFailure, failureDiagnosticPath);
+    throw primaryFailure;
+  }
+  if (cleanupFailure !== undefined) {
+    if (failureDiagnosticPath)
+      rememberFailureDiagnostic(cleanupFailure, failureDiagnosticPath);
+    throw cleanupFailure;
+  }
 
   return {
     runDirectory: directory.root,
@@ -2740,6 +3272,12 @@ const tasksFromManifest = async (
     requireRunnable: false,
     confirmPaidRun: config.profile !== "smoke",
     executionKind: manifest.run_plan.kind,
+    ...(manifest.run_plan.kind === "cold_baseline"
+      ? {
+          baselineTaskDigests: manifest.run_plan.replayTargetTaskDigests,
+          baselineRepeats: manifest.run_plan.replayAttemptsPerCondition
+        }
+      : {}),
     oracleBriefSha256: manifest.run_plan.oracleBriefSha256,
     oracleCorpusManifestSha256: manifest.run_plan.oracleCorpusManifestSha256,
     oracleCorpusCollectionManifestSha256:
@@ -2826,6 +3364,8 @@ export const reportExistingRun = async (
 export const resumeExperienceReplay = async (
   runDirectory: string,
   options: {
+    signal?: AbortSignal;
+    acknowledgeUnknownQuotaReset?: boolean;
     dependencies?: ExperienceReplayCoordinatorDependencies;
     preflight?: PreflightResult;
     oracleCorpusArtifactEntry?: OracleCorpusArtifactEntry;
@@ -2846,6 +3386,7 @@ export const resumeExperienceReplay = async (
   );
   verifyResolvedConfig(config);
   const result = await runExperienceReplay(config, {
+    signal: options.signal,
     dependencies: options.dependencies,
     ...(options.preflight ? { preflight: options.preflight } : {}),
     ...(options.oracleCorpusArtifactEntry
@@ -2854,7 +3395,8 @@ export const resumeExperienceReplay = async (
     ...(options.oracleCorpusArtifactEntries
       ? { oracleCorpusArtifactEntries: options.oracleCorpusArtifactEntries }
       : {}),
-    resumeRunDirectory: runRoot
+    resumeRunDirectory: runRoot,
+    acknowledgeUnknownQuotaReset: options.acknowledgeUnknownQuotaReset
   });
   return result.reportPath;
 };

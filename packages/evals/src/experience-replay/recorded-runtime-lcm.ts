@@ -1,4 +1,5 @@
 import { countTokensForModel } from "@koed-labs/core";
+import { randomUUID } from "node:crypto";
 import type { ActorContext, MemorySourceRepository } from "@koed-labs/db";
 import {
   executeLcmSummaryNode,
@@ -13,9 +14,31 @@ import type { ResolvedExperienceReplayConfig } from "./core/index.js";
 import type { ScheduledLcmJobAttestation } from "./local-product-adapter.js";
 
 export interface RecordedLcmJobRunnerOptions {
-  config: ResolvedExperienceReplayConfig;
+  config: {
+    lcm_summary: ResolvedExperienceReplayConfig["lcm_summary"];
+    timeouts: Pick<
+      ResolvedExperienceReplayConfig["timeouts"],
+      "preparation_seconds"
+    >;
+    admission: Pick<
+      ResolvedExperienceReplayConfig["admission"],
+      "max_input_tokens_per_call"
+    >;
+  };
   environment: NodeJS.ProcessEnv;
   runner?: LcmSummaryRunner;
+  onNativePromptAttempt?: (
+    attempt: RecordedLcmNativePromptAttempt
+  ) => Promise<void>;
+}
+
+export interface RecordedLcmNativePromptAttempt {
+  attemptId: string;
+  nodeId: string;
+  status: "returned" | "failed";
+  model: string;
+  promptVersion: string;
+  measuredUsage: ReturnType<typeof usage> | null;
 }
 
 const usage = (result: Awaited<ReturnType<LcmSummaryRunner>>) => {
@@ -31,15 +54,36 @@ const usage = (result: Awaited<ReturnType<LcmSummaryRunner>>) => {
     throw new Error("Codex LCM result lacks measured input/output token usage");
   }
   return {
+    scope: result.tokenUsage?.total
+      ? ("cumulative-total" as const)
+      : ("last-only" as const),
     inputTokens: inputTokens as number,
-    outputTokens: outputTokens as number
+    outputTokens: outputTokens as number,
+    cachedInputTokens:
+      Number.isSafeInteger(measured?.cachedInputTokens) &&
+      measured!.cachedInputTokens! >= 0
+        ? measured!.cachedInputTokens!
+        : null,
+    cacheWriteInputTokens: (() => {
+      const value = (measured as Record<string, unknown> | undefined)
+        ?.cacheWriteInputTokens;
+      return Number.isSafeInteger(value) && (value as number) >= 0
+        ? (value as number)
+        : null;
+    })(),
+    reasoningOutputTokens:
+      Number.isSafeInteger(measured?.reasoningOutputTokens) &&
+      measured!.reasoningOutputTokens! >= 0
+        ? measured!.reasoningOutputTokens!
+        : null
   };
 };
 
 const createNodes = async (
   repository: MemorySourceRepository,
   actor: ActorContext,
-  scheduledEventIds: readonly string[]
+  scheduledEventIds: readonly string[],
+  signal?: AbortSignal
 ): Promise<string[]> => {
   if (scheduledEventIds.length === 0) {
     return [];
@@ -47,6 +91,7 @@ const createNodes = async (
   const observedPending = new Set<string>();
   const nodeIds: string[] = [];
   while (true) {
+    signal?.throwIfAborted();
     const scopes = await repository.listPendingLcmDispatchScopes({
       ownerUserId: actor.userId
     });
@@ -61,6 +106,7 @@ const createNodes = async (
       observedPending.add(eventId);
     }
     for (const scope of scopes) {
+      signal?.throwIfAborted();
       const created = await repository.createLcmNodes(actor, {
         visibility: scope.visibility,
         workClass: scope.workClass,
@@ -82,7 +128,8 @@ const createNodes = async (
 export const createRecordedLcmJobRunner = ({
   config,
   environment,
-  runner = runLcmSummary
+  runner = runLcmSummary,
+  onNativePromptAttempt
 }: RecordedLcmJobRunnerOptions) => {
   if (
     config.lcm_summary.output_schema_version !==
@@ -124,12 +171,15 @@ export const createRecordedLcmJobRunner = ({
   return async ({
     repository,
     actor,
-    scheduledEventIds
+    scheduledEventIds,
+    signal
   }: {
     repository: MemorySourceRepository;
     actor: ActorContext;
     scheduledEventIds: readonly string[];
+    signal?: AbortSignal;
   }): Promise<ScheduledLcmJobAttestation> => {
+    signal?.throwIfAborted();
     if (scheduledEventIds.length === 0) {
       return {
         nodeIds: [],
@@ -139,12 +189,23 @@ export const createRecordedLcmJobRunner = ({
         outputTokens: 0
       };
     }
-    await createNodes(repository, actor, scheduledEventIds);
+    const persistenceAbort = new AbortController();
+    const invocationSignal = signal
+      ? AbortSignal.any([signal, persistenceAbort.signal])
+      : persistenceAbort.signal;
+    await createNodes(repository, actor, scheduledEventIds, invocationSignal);
+    const invocationConfig = { ...workerConfig, signal: invocationSignal };
     const nodeIds: string[] = [];
     const processedNodeIds = new Set<string>();
     let inputTokens = 0;
     let outputTokens = 0;
+    const nativePromptUsage: NonNullable<
+      ScheduledLcmJobAttestation["nativePromptUsage"]
+    > = [];
+    let nativePromptAttemptCount = 0;
+    let nativePromptUsageComplete = true;
     while (true) {
+      invocationSignal.throwIfAborted();
       const pending = await repository.listLcmNodesNeedingSummaries(actor, {
         limit: 50
       });
@@ -153,18 +214,76 @@ export const createRecordedLcmJobRunner = ({
         throw new Error("Recorded LCM summary queue repeated pending work");
       }
       for (const node of pending) {
+        invocationSignal.throwIfAborted();
         processedNodeIds.add(node.id);
+        const observedResults: Awaited<ReturnType<LcmSummaryRunner>>[] = [];
+        const trackedRunner: LcmSummaryRunner = async (...args) => {
+          invocationSignal.throwIfAborted();
+          nativePromptAttemptCount += 1;
+          let result: Awaited<ReturnType<LcmSummaryRunner>> | undefined;
+          let providerFailure: unknown;
+          let failed = false;
+          try {
+            result = await runner(...args);
+            observedResults.push(result);
+          } catch (error) {
+            failed = true;
+            providerFailure = error;
+            if (error && typeof error === "object" && "tokenUsage" in error) {
+              result = {
+                text: "",
+                model: workerConfig.model,
+                tokenUsage: error.tokenUsage as Awaited<
+                  ReturnType<LcmSummaryRunner>
+                >["tokenUsage"]
+              };
+              observedResults.push(result);
+            } else nativePromptUsageComplete = false;
+          }
+          let measuredUsage: RecordedLcmNativePromptAttempt["measuredUsage"] =
+            null;
+          try {
+            if (result) measuredUsage = usage(result);
+          } catch {
+            nativePromptUsageComplete = false;
+          }
+          try {
+            await onNativePromptAttempt?.({
+              attemptId: randomUUID(),
+              nodeId: node.id,
+              status: failed ? "failed" : "returned",
+              model: config.lcm_summary.model.id,
+              promptVersion: config.lcm_summary.prompt_version,
+              measuredUsage
+            });
+          } catch (persistenceFailure) {
+            const failure = failed
+              ? new AggregateError(
+                  [providerFailure, persistenceFailure],
+                  "LCM attempt usage persistence failed"
+                )
+              : persistenceFailure;
+            persistenceAbort.abort(failure);
+            throw failure;
+          }
+          if (failed) throw providerFailure;
+          return result!;
+        };
         const execution = await executeLcmSummaryNode(
           node,
-          workerConfig,
-          runner
+          invocationConfig,
+          trackedRunner,
+          undefined,
+          () => invocationSignal.throwIfAborted()
         );
+        invocationSignal.throwIfAborted();
         const structured = execution.result.structuredSummary;
         if (!structured) {
           throw new Error("Recorded LCM result lacks a structured summary");
         }
-        for (const promptResult of execution.promptResults) {
+        for (const promptResult of observedResults) {
           const measured = usage(promptResult);
+          nativePromptUsage.push(measured);
           inputTokens += measured.inputTokens;
           outputTokens += measured.outputTokens;
         }
@@ -187,7 +306,10 @@ export const createRecordedLcmJobRunner = ({
       model: config.lcm_summary.model.id,
       promptVersion: config.lcm_summary.prompt_version,
       inputTokens,
-      outputTokens
+      outputTokens,
+      nativePromptUsage,
+      nativePromptAttemptCount,
+      nativePromptUsageComplete
     };
   };
 };

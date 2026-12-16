@@ -23,6 +23,7 @@ export const ORACLE_REPEATED_CONDITIONS = [
   "empty"
 ] as const;
 export const ORACLE_CAMPAIGN_CONDITIONS = ["relevant_full"] as const;
+export const COLD_BASELINE_CONDITIONS = ["cold"] as const;
 export type NaturalReplayCondition = (typeof NATURAL_CONDITIONS)[number];
 export type OracleReplayCondition = (typeof ORACLE_CONDITIONS)[number];
 export type OracleRepeatedReplayCondition =
@@ -114,6 +115,9 @@ const designFor = (conditions: readonly ExperienceReplayCondition[]) => {
   }
   if (sameConditions(conditions, ORACLE_CAMPAIGN_CONDITIONS)) {
     return { conditions: ORACLE_CAMPAIGN_CONDITIONS, rows: ["A"] } as const;
+  }
+  if (sameConditions(conditions, COLD_BASELINE_CONDITIONS)) {
+    return { conditions: COLD_BASELINE_CONDITIONS, rows: ["A"] } as const;
   }
   throw new Error(
     "Replay conditions must be the natural, oracle proof, oracle repeated, or oracle campaign condition set"
@@ -211,7 +215,8 @@ export const verifyReplaySchedule = <
     NATURAL_CONDITIONS,
     ORACLE_CONDITIONS,
     ORACLE_REPEATED_CONDITIONS,
-    ORACLE_CAMPAIGN_CONDITIONS
+    ORACLE_CAMPAIGN_CONDITIONS,
+    COLD_BASELINE_CONDITIONS
   ].find(
     (conditions) =>
       assigned.length === conditions.length &&

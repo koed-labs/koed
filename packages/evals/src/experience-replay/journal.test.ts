@@ -249,7 +249,7 @@ describe("strict Experience Replay journal generations", () => {
     ).resolves.toHaveLength(3);
   });
 
-  it("does not retry a setup-labelled result after the agent started", () => {
+  it("only retries an attested quota interruption after the agent started", async () => {
     const entries = [
       {
         ...base,
@@ -291,5 +291,30 @@ describe("strict Experience Replay journal generations", () => {
         nextExecutionGeneration: 1
       }
     ]);
+    const interrupted = structuredClone(entries);
+    const terminal = interrupted[2]!;
+    if (terminal.type !== "attempt_result")
+      throw new Error("Missing terminal fixture");
+    terminal.failureCategory = "subscription_quota_interrupted";
+    expect(planAttemptResume(["replay:task:empty:0"], interrupted)).toEqual([
+      {
+        attemptId: "replay:task:empty:0",
+        action: "rerun_before_agent",
+        nextExecutionGeneration: 2
+      }
+    ]);
+    await expect(
+      readEntries([
+        ...interrupted,
+        {
+          ...base,
+          sequence: 3,
+          type: "attempt_state",
+          attemptId: "replay:task:empty:0",
+          executionGeneration: 2,
+          state: "admitted"
+        }
+      ])
+    ).resolves.toHaveLength(4);
   });
 });

@@ -61,7 +61,16 @@ export const assertImmutableImageReference = (reference: string): string => {
   return match[2]!;
 };
 
-/** Pull and inspect an image by exact registry digest, never by a mutable tag. */
+const canonicalRepositoryDigest = (reference: string): string => {
+  const digest = assertImmutableImageReference(reference);
+  const name = reference.slice(0, reference.lastIndexOf("@"));
+  // Docker omits an optional tag from RepoDigests, but preserves registry ports.
+  const tag = name.lastIndexOf(":");
+  const repository = tag > name.lastIndexOf("/") ? name.slice(0, tag) : name;
+  return `${repository}@${digest}`;
+};
+
+/** Inspect an exact local digest; fetch only when that immutable image is absent. */
 export const inspectImmutableOciImage = async ({
   immutableReference,
   dockerExecutable = "docker",
@@ -72,12 +81,54 @@ export const inspectImmutableOciImage = async ({
   executor?: BoundedCommandExecutor;
 }): Promise<OciImageInspection> => {
   const contentDigest = assertImmutableImageReference(immutableReference);
-  await executor({
+  // A successful structured inventory distinguishes absence from daemon errors.
+  // The generic executor does not expose stderr from a failed image inspect.
+  const inventory = await executor({
     file: dockerExecutable,
-    args: ["pull", immutableReference],
-    timeoutMs: 30 * 60_000,
+    args: ["image", "ls", "--digests", "--no-trunc", "--format", "{{json .}}"],
+    timeoutMs: 30_000,
     maxOutputBytes: 1024 * 1024
   });
+  const localIds = new Set<string>();
+  for (const line of inventory.stdout
+    .split("\n")
+    .filter((line) => line.trim())) {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      throw new Error("Docker image inventory returned malformed JSON");
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error("Docker image inventory returned a malformed object");
+    const image = value as Record<string, unknown>;
+    if (
+      typeof image.Repository !== "string" ||
+      typeof image.Digest !== "string" ||
+      (image.Digest !== "<none>" && !OCI_DIGEST.test(image.Digest)) ||
+      typeof image.ID !== "string" ||
+      !OCI_DIGEST.test(image.ID)
+    )
+      throw new Error(
+        "Docker image inventory returned malformed identity fields"
+      );
+    if (
+      `${image.Repository}@${image.Digest}` ===
+      canonicalRepositoryDigest(immutableReference)
+    )
+      localIds.add(image.ID);
+  }
+  if (localIds.size > 1)
+    throw new Error(
+      "Docker image inventory returned ambiguous immutable identity"
+    );
+  if (localIds.size === 0)
+    await executor({
+      file: dockerExecutable,
+      args: ["pull", immutableReference],
+      timeoutMs: 30 * 60_000,
+      maxOutputBytes: 1024 * 1024
+    });
   const result = await executor({
     file: dockerExecutable,
     args: ["image", "inspect", immutableReference, "--format", "{{json .}}"],
@@ -97,10 +148,15 @@ export const inspectImmutableOciImage = async ({
   if (typeof record.Id !== "string" || !OCI_DIGEST.test(record.Id)) {
     throw new Error("Docker image inspection returned a malformed image ID");
   }
+  if (localIds.size && !localIds.has(record.Id))
+    throw new Error("Docker image identity changed during local inspection");
   if (
     !Array.isArray(record.RepoDigests) ||
     !record.RepoDigests.every((value) => typeof value === "string") ||
-    !record.RepoDigests.includes(immutableReference)
+    (!record.RepoDigests.includes(
+      canonicalRepositoryDigest(immutableReference)
+    ) &&
+      !record.RepoDigests.includes(immutableReference))
   ) {
     throw new Error(
       "Docker image inspection did not attest the exact immutable reference"

@@ -6,6 +6,54 @@ import {
 } from "./codex-config.js";
 
 describe("isolated Codex replay configuration", () => {
+  it("configures the supported native tool budget only for connected Memory arms", () => {
+    const input = {
+      condition: "relevant" as const,
+      model: "fixture",
+      reasoningEffort: "low" as const,
+      bridgeUrl: "http://127.0.0.1:4567",
+      bridgeToken: "token",
+      mcpToolTimeoutSeconds: 1830
+    };
+    const config = createTrialCodexConfiguration(input);
+    expect(config.serialized).toContain("tool_timeout_sec = 1830");
+    expect(config.inline.mcp_servers).toMatchObject({
+      koed: {
+        tool_timeout_sec: 1830,
+        enabled_tools: [
+          "memory_answer",
+          "memory_answer_result",
+          "memory_answer_cancel",
+          "memory_answer_evidence"
+        ]
+      }
+    });
+    expect(config.serialized).toContain(
+      'enabled_tools = ["memory_answer","memory_answer_result","memory_answer_cancel","memory_answer_evidence"]'
+    );
+    expect(
+      createTrialCodexConfiguration({
+        condition: "cold",
+        model: input.model,
+        reasoningEffort: input.reasoningEffort,
+        mcpToolTimeoutSeconds: input.mcpToolTimeoutSeconds
+      }).serialized
+    ).not.toContain("tool_timeout_sec");
+    expect(() =>
+      createTrialCodexConfiguration({ ...input, mcpToolTimeoutSeconds: 0 })
+    ).toThrow();
+  });
+  it("requests max reasoning without capturing reasoning summaries", () => {
+    const config = createTrialCodexConfiguration({
+      condition: "cold",
+      model: "gpt-5.6-sol",
+      reasoningEffort: "max"
+    });
+    expect(config.serialized).toContain('model_reasoning_effort = "max"');
+    expect(config.inline.model_reasoning_effort).toBe("max");
+    expect(config.serialized).toContain('model_reasoning_summary = "none"');
+    expect(config.inline.model_reasoning_summary).toBe("none");
+  });
   it("keeps the active credential out of serialized Harbor/Codex config", () => {
     const token = "super-secret-active-token";
     const config = createTrialCodexConfiguration({
@@ -24,7 +72,13 @@ describe("isolated Codex replay configuration", () => {
     });
     expect(config.serialized).toContain("enabled = false");
     expect(config.serialized).toContain('web_search = "disabled"');
-    expect(config.inline.features).toEqual({ mcp_2026_07_28: true });
+    expect(config.inline.features).toEqual({
+      apps: false,
+      plugins: false,
+      mcp_2026_07_28: true
+    });
+    expect(config.serialized).toContain("apps = false");
+    expect(config.serialized).toContain("plugins = false");
     expect(config.inline.suppress_unstable_features_warning).toBe(true);
     expect(config.inline).not.toHaveProperty("developer_instructions");
     expect(config.serialized).not.toContain("developer_instructions");

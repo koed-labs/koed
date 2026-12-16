@@ -1,0 +1,13 @@
+The adjacent codex-seccomp-profile.json derives from the Moby Profiles project:
+https://github.com/moby/profiles/tree/4b8214fc4971e06172938a1f1554ccff6647ee80
+
+Upstream source: seccomp/default.json, licensed under the Apache License,
+Version 2.0. The upstream license is available at:
+https://github.com/moby/profiles/blob/4b8214fc4971e06172938a1f1554ccff6647ee80/LICENSE
+The repository's Apache-2.0 LICENSE also contains the applicable license text.
+
+Koed modification: append 15 syscall rules for the pinned Codex 0.163.0
+bubblewrap namespace sandbox. Existing upstream rules/settings are unchanged.
+Exact source hashes, binary identities and rule delta are recorded in
+codex-seccomp-profile.ts. The profile is not the daemon's asserted built-in
+profile and does not authorize privileged containers or host policy changes.

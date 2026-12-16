@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { HarborFreezeManifest } from "./atif/index.js";
 import { createTrialCodexConfiguration } from "./codex-config.js";
+import { replayMemoryTimeouts } from "./core/memory-timeouts.js";
 import type { CoordinatorTask, SourceAttemptExecution } from "./coordinator.js";
 import type {
   ReplayCondition,
@@ -14,6 +15,7 @@ import {
   HarborClientError,
   type HarborClientOptions,
   type HarborRunRequest,
+  type HarborHarnessPins,
   type HarborRunResult,
   type JsonValue,
   type SubprocessExecutor
@@ -25,18 +27,79 @@ import type {
   TelemetryEnvelope
 } from "./telemetry.js";
 import { assertCompleteReplayTelemetry } from "./telemetry.js";
+import { parseTaskInstructionAdaptation } from "./task-instruction-adaptation.js";
+import { parseCodexCaBundle, type CodexCaBundle } from "./codex-ca-bundle.js";
+import { parseNativeUsage, type NativeUsage } from "./core/native-usage.js";
+import {
+  emitSubscriptionQuotaEvidence,
+  type SubscriptionQuotaSignal
+} from "../benchmark/subscription-quota.js";
+import {
+  isSubscriptionAdmissionBlocked,
+  writeSubscriptionPause
+} from "./subscription-pause.js";
 
 const sha256 = (value: string | Buffer): string =>
   `sha256:${createHash("sha256").update(value).digest("hex")}`;
 
 const SHA256 = /^sha256:[a-f0-9]{64}$/u;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const TASK_INSTRUCTION_POLICY = "koed-memory-eval-task-instruction-v2";
+
+const assertFrozenGuidance = (
+  manifest: HarborFreezeManifest,
+  captured: CapturedHarborExecutionResult,
+  harness: "codex" | "claude"
+): void => {
+  if (
+    manifest?.schema_version !== "koed-harbor-freeze-v1" ||
+    manifest.source_attempt?.trial_id !== captured.trial.trialId ||
+    manifest.source_attempt?.task_name !== captured.trial.taskName ||
+    manifest.adapter?.name !== `harbor-${harness}`
+  )
+    throw new Error("Frozen native trial identity differs from capture");
+  const frozenCa =
+    manifest.adapter.name === "harbor-codex"
+      ? manifest.adapter.codex_ca_bundle
+      : undefined;
+  if (
+    (frozenCa !== undefined) !==
+    (captured.runtime.codexCaBundle !== undefined)
+  )
+    throw new Error("Frozen Codex CA provenance differs from runtime");
+  if (frozenCa !== undefined) parseCodexCaBundle(frozenCa);
+  const runtime = captured.runtime.taskInstructionAdaptation;
+  if (
+    ![
+      "koed-memory-eval-task-instruction-v3",
+      "koed-memory-eval-task-instruction-v4"
+    ].includes(runtime.policy)
+  )
+    return;
+  const frozen = parseTaskInstructionAdaptation(
+    manifest.task_instruction_adaptation
+  );
+  if (
+    frozen.policy !== runtime.policy ||
+    frozen.original_sha256 !== runtime.originalSha256 ||
+    frozen.adapted_sha256 !== runtime.adaptedSha256 ||
+    frozen.agent_guidance_sha256 !== runtime.agentGuidanceSha256 ||
+    frozen.task_agent_guidance_sha256 !== runtime.taskAgentGuidanceSha256 ||
+    frozen.injected_agent_guidance_sha256 !==
+      runtime.injectedAgentGuidanceSha256 ||
+    frozen.guidance_policy !== runtime.guidancePolicy ||
+    frozen.native_instruction_channel !== runtime.nativeInstructionChannel ||
+    frozen.native_instruction_sha256 !== runtime.nativeInstructionSha256 ||
+    frozen.native_instruction_delivery !== runtime.nativeInstructionDelivery
+  )
+    throw new Error(
+      "Frozen installed task guidance differs from runtime attestation"
+    );
+};
 
 type NonHarborTelemetry = Omit<
   ReplayTelemetryMergeInput,
   "identity" | "harbor"
->;
+> & { subscriptionQuotaSignals?: SubscriptionQuotaSignal[] };
 
 export interface CapturedHarborExecutionResult {
   schemaVersion: "koed-harbor-execution-capture-v1";
@@ -47,11 +110,23 @@ export interface CapturedHarborExecutionResult {
     harborVersion: string | null;
     harborCommit: string | null;
     uvLockSha256: string | null;
+    codexCaBundle?: CodexCaBundle;
     taskInstructionAdaptation: {
       policy: string;
       originalSha256: string;
       adaptedSha256: string;
-      agentGuidanceSha256: string;
+      agentGuidanceSha256: string | null;
+      taskAgentGuidanceSha256?: string | null;
+      injectedAgentGuidanceSha256?: string | null;
+      guidancePolicy?:
+        | "koed-mcp-exposed-v1"
+        | "koed-native-instructions-v1"
+        | "task-only-v1";
+      nativeInstructionChannel?:
+        | "codex-developer-instructions"
+        | "claude-append-system-prompt";
+      nativeInstructionSha256?: string | null;
+      nativeInstructionDelivery?: "observed";
     };
   };
   trial: {
@@ -63,11 +138,12 @@ export interface CapturedHarborExecutionResult {
     passed: boolean;
     failureCategory: string | null;
     usage: {
-      inputTokens: number;
-      cachedInputTokens: number;
-      outputTokens: number;
-      costUsd: number;
+      inputTokens: number | null;
+      cachedInputTokens: number | null;
+      outputTokens: number | null;
+      costUsd: number | null;
     };
+    nativeUsage?: NativeUsage;
     phaseTimings: {
       setupMs: number;
       agentMs: number;
@@ -75,7 +151,8 @@ export interface CapturedHarborExecutionResult {
     };
     interactions: { turns: number; toolCalls: number };
   };
-  codexConfigSha256: string;
+  codexConfigSha256?: string;
+  claudeConfigSha256?: string;
 }
 
 export interface HarborReplayExecution {
@@ -92,11 +169,18 @@ export interface HarborExecutionAdapterOptions {
   /** Smoke requires an executor; recorded mode always launches the locked runner. */
   mode: "smoke" | "recorded";
   corpusManifest: string;
+  taskHardware?: "cpu-only" | "all";
   providerApiKey?: string;
   /** Host subscription credential uploaded by Harbor into each ephemeral trial. */
   codexAuthJsonPath?: string;
+  codexAuthAuthorityFile?: string;
+  privateTempRoot?: string;
+  dockerRunLabel?: string;
   /** Preflight-approved Linux Codex binary uploaded into each Harbor trial. */
   containerCodexBinary?: string;
+  codingHarness?: "codex" | "claude";
+  claudeOAuthToken?: string;
+  containerClaudeBinary?: string;
   /** Preflight-approved immutable task image by canonical task name. */
   frozenTaskImages?: Readonly<Record<string, string>>;
   /** Requires one real relevant-arm recall only for the non-estimate proof. */
@@ -169,7 +253,8 @@ const extractCapturedResult = (
   output: HarborRunResult,
   task: CoordinatorTask,
   attemptKind: "source" | "replay",
-  codexConfigSha256: string
+  codexConfigSha256: string,
+  harness: "codex" | "claude" = "codex"
 ): CapturedHarborExecutionResult => {
   if (!SHA256.test(output.job_lock_sha256))
     throw new Error("Harbor result has an invalid job lock digest");
@@ -200,6 +285,7 @@ const extractCapturedResult = (
       "phase_timings",
       "interactions",
       "usage",
+      ...(output.result.native_usage === undefined ? [] : ["native_usage"]),
       "trials"
     ],
     "Harbor result"
@@ -251,7 +337,19 @@ const extractCapturedResult = (
     ["input_tokens", "cached_input_tokens", "output_tokens", "cost_usd"],
     "Harbor usage"
   );
+  const nativeUsage =
+    result.native_usage === undefined
+      ? undefined
+      : parseNativeUsage(result.native_usage);
   if (
+    nativeUsage &&
+    (nativeUsage.provider !== (harness === "claude" ? "anthropic" : "openai") ||
+      nativeUsage.phase !==
+        (attemptKind === "source" ? "source" : "evaluation"))
+  )
+    throw new Error("Native usage provider or phase differs from request");
+  if (
+    !nativeUsage &&
     trial.errored &&
     Object.values(usage).some((value) => typeof value !== "number")
   ) {
@@ -273,6 +371,7 @@ const extractCapturedResult = (
     "Harbor ATIF interactions"
   );
   for (const [key, value] of Object.entries(usage)) {
+    if (value === null && nativeUsage && trial.errored) continue;
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
       throw new Error(`Harbor usage ${key} is invalid`);
   }
@@ -303,7 +402,12 @@ const extractCapturedResult = (
       "harbor_version",
       "harbor_commit",
       "uv_lock_sha256",
-      "task_instruction_adaptation"
+      "task_instruction_adaptation",
+      ...(typeof output.runtime === "object" &&
+      output.runtime !== null &&
+      Object.hasOwn(output.runtime, "codex_ca_bundle")
+        ? ["codex_ca_bundle"]
+        : [])
     ],
     "Harbor runtime attestation"
   );
@@ -319,25 +423,13 @@ const extractCapturedResult = (
     return value;
   };
   const uvLockSha256 = nullableRuntimeString("uv_lock_sha256");
+  if (harness !== "codex" && runtime.codex_ca_bundle !== undefined)
+    throw new Error("Codex CA provenance is invalid for another harness");
   if (uvLockSha256 !== null && !SHA256.test(uvLockSha256))
     throw new Error("Harbor runtime uv lock digest is invalid");
-  const taskInstructionAdaptation = exactRecord(
-    runtime.task_instruction_adaptation,
-    ["policy", "original_sha256", "adapted_sha256", "agent_guidance_sha256"],
-    "Harbor task instruction adaptation"
+  const taskInstructionAdaptation = parseTaskInstructionAdaptation(
+    runtime.task_instruction_adaptation
   );
-  const instructionPolicy = safeString(
-    taskInstructionAdaptation.policy,
-    "Harbor task instruction adaptation policy"
-  );
-  if (instructionPolicy !== TASK_INSTRUCTION_POLICY)
-    throw new Error("Harbor task instruction adaptation policy is unsupported");
-  const instructionDigest = (key: string): string => {
-    const value = taskInstructionAdaptation[key];
-    if (typeof value !== "string" || !SHA256.test(value))
-      throw new Error(`Harbor task instruction adaptation ${key} is invalid`);
-    return value;
-  };
 
   return {
     schemaVersion: "koed-harbor-execution-capture-v1",
@@ -350,11 +442,35 @@ const extractCapturedResult = (
       harborVersion: nullableRuntimeString("harbor_version"),
       harborCommit: nullableRuntimeString("harbor_commit"),
       uvLockSha256,
+      ...(runtime.codex_ca_bundle !== undefined
+        ? { codexCaBundle: parseCodexCaBundle(runtime.codex_ca_bundle) }
+        : {}),
       taskInstructionAdaptation: {
-        policy: instructionPolicy,
-        originalSha256: instructionDigest("original_sha256"),
-        adaptedSha256: instructionDigest("adapted_sha256"),
-        agentGuidanceSha256: instructionDigest("agent_guidance_sha256")
+        policy: taskInstructionAdaptation.policy,
+        originalSha256: taskInstructionAdaptation.original_sha256,
+        adaptedSha256: taskInstructionAdaptation.adapted_sha256,
+        agentGuidanceSha256: taskInstructionAdaptation.agent_guidance_sha256,
+        ...(taskInstructionAdaptation.policy !==
+        "koed-memory-eval-task-instruction-v2"
+          ? {
+              taskAgentGuidanceSha256:
+                taskInstructionAdaptation.task_agent_guidance_sha256,
+              injectedAgentGuidanceSha256:
+                taskInstructionAdaptation.injected_agent_guidance_sha256,
+              guidancePolicy: taskInstructionAdaptation.guidance_policy
+            }
+          : {}),
+        ...(taskInstructionAdaptation.policy ===
+        "koed-memory-eval-task-instruction-v4"
+          ? {
+              nativeInstructionChannel:
+                taskInstructionAdaptation.native_instruction_channel,
+              nativeInstructionSha256:
+                taskInstructionAdaptation.native_instruction_sha256,
+              nativeInstructionDelivery:
+                taskInstructionAdaptation.native_instruction_delivery
+            }
+          : {})
       }
     },
     trial: {
@@ -366,11 +482,12 @@ const extractCapturedResult = (
       passed: primary.passed,
       failureCategory: failureCategory as string | null,
       usage: {
-        inputTokens: usage.input_tokens as number,
-        cachedInputTokens: usage.cached_input_tokens as number,
-        outputTokens: usage.output_tokens as number,
-        costUsd: usage.cost_usd as number
+        inputTokens: usage.input_tokens as number | null,
+        cachedInputTokens: usage.cached_input_tokens as number | null,
+        outputTokens: usage.output_tokens as number | null,
+        costUsd: usage.cost_usd as number | null
       },
+      ...(nativeUsage ? { nativeUsage } : {}),
       phaseTimings: {
         setupMs: phaseTimings.setup_ms as number,
         agentMs: phaseTimings.agent_ms as number,
@@ -381,7 +498,9 @@ const extractCapturedResult = (
         toolCalls: interactions.tool_calls as number
       }
     },
-    codexConfigSha256
+    ...(harness === "claude"
+      ? { claudeConfigSha256: codexConfigSha256 }
+      : { codexConfigSha256 })
   };
 };
 
@@ -395,6 +514,36 @@ export const recordedCodexAllowedHosts = (
     ? ["api.openai.com"]
     : ["chatgpt.com", "auth.openai.com"];
 
+export const createTrialClaudeConfiguration = (
+  input: Parameters<typeof createTrialCodexConfiguration>[0] & {
+    version: string;
+  }
+): ReturnType<typeof createTrialCodexConfiguration> => {
+  if (input.reasoningEffort === "xhigh")
+    throw new Error("Claude does not support xhigh effort");
+  const validated = createTrialCodexConfiguration(input);
+  const inline = {
+    version: input.version,
+    effort: input.reasoningEffort,
+    config: {
+      disableAutoMemory: true,
+      enableAllProjectMcpServers: false,
+      enabledMcpjsonServers: [],
+      permissions: { defaultMode: "bypassPermissions" },
+      env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }
+    },
+    ...(validated.inline.developer_instructions
+      ? { append_system_prompt: validated.inline.developer_instructions }
+      : {}),
+    ...(input.bridgeUrl ? { koed_mcp_url: input.bridgeUrl } : {})
+  };
+  return {
+    serialized: JSON.stringify(inline),
+    inline,
+    agentEnvironment: validated.agentEnvironment
+  };
+};
+
 export const createHarborJobConfig = (
   input: CommonExecutionInput,
   jobName: string,
@@ -402,52 +551,96 @@ export const createHarborJobConfig = (
   codex: ReturnType<typeof createTrialCodexConfiguration>,
   authentication: "api_key" | "subscription",
   mode: "smoke" | "recorded"
-): Record<string, JsonValue> => ({
-  job_name: jobName,
-  quiet: true,
-  retry: { max_retries: 0 },
-  environment: { delete: true },
-  verifier: {
-    disable: false,
-    ...(mode === "smoke"
-      ? { override_timeout_sec: input.config.timeouts.verifier_seconds }
-      : {})
-  },
-  agents: [
-    {
-      name: "codex",
-      model_name: input.config.coding_agent.id,
-      n_concurrent: 1,
+): Record<string, JsonValue> => {
+  if (input.config.coding_agent.harness === "claude") {
+    const bridge = codex.inline.koed_mcp_url as string | undefined;
+    return {
+      job_name: jobName,
+      quiet: true,
+      retry: { max_retries: 0 },
+      environment: { delete: true },
+      verifier: { disable: false },
+      agents: [
+        {
+          name: "claude-code",
+          model_name: input.config.coding_agent.id.startsWith("anthropic/")
+            ? input.config.coding_agent.id
+            : `anthropic/${input.config.coding_agent.id}`,
+          n_concurrent: 1,
+          extra_allowed_hosts: [
+            "api.anthropic.com",
+            "claude.ai",
+            "platform.claude.com",
+            "console.anthropic.com",
+            ...(bridge ? [new URL(bridge).hostname] : [])
+          ],
+          env: {
+            CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN}",
+            CLAUDE_FORCE_OAUTH: "1",
+            ...(bridge
+              ? {
+                  MCP_TOOL_TIMEOUT: String(
+                    replayMemoryTimeouts(input.config.timeouts).transportMs
+                  )
+                }
+              : {}),
+            ...(codex.agentEnvironment
+              ? { KOED_BENCHMARK_MCP_TOKEN: "${KOED_BENCHMARK_MCP_TOKEN}" }
+              : {})
+          },
+          kwargs: codex.inline as JsonValue
+        }
+      ]
+    };
+  }
+  return {
+    job_name: jobName,
+    quiet: true,
+    retry: { max_retries: 0 },
+    environment: { delete: true },
+    verifier: {
+      disable: false,
       ...(mode === "smoke"
-        ? { override_timeout_sec: input.config.timeouts.agent_seconds }
-        : {}),
-      extra_allowed_hosts: [
-        ...(!conditionUsesKoed(condition)
-          ? []
-          : [
-              new URL(
-                (codex.inline.mcp_servers as { koed: { url: string } }).koed.url
-              ).hostname
-            ]),
-        ...(input.config.profile === "smoke"
-          ? []
-          : recordedCodexAllowedHosts(authentication))
-      ],
-      env: {
-        ...(input.config.profile === "smoke" || authentication !== "api_key"
-          ? {}
-          : { OPENAI_API_KEY: "${OPENAI_API_KEY}" }),
-        ...(codex.agentEnvironment
-          ? { KOED_BENCHMARK_MCP_TOKEN: "${KOED_BENCHMARK_MCP_TOKEN}" }
-          : {})
-      },
-      kwargs: {
-        config: codex.inline as JsonValue,
-        version: input.config.codex_cli.version
+        ? { override_timeout_sec: input.config.timeouts.verifier_seconds }
+        : {})
+    },
+    agents: [
+      {
+        name: "codex",
+        model_name: input.config.coding_agent.id,
+        n_concurrent: 1,
+        ...(mode === "smoke"
+          ? { override_timeout_sec: input.config.timeouts.agent_seconds }
+          : {}),
+        extra_allowed_hosts: [
+          ...(!conditionUsesKoed(condition)
+            ? []
+            : [
+                new URL(
+                  (codex.inline.mcp_servers as { koed: { url: string } }).koed
+                    .url
+                ).hostname
+              ]),
+          ...(input.config.profile === "smoke"
+            ? []
+            : recordedCodexAllowedHosts(authentication))
+        ],
+        env: {
+          ...(input.config.profile === "smoke" || authentication !== "api_key"
+            ? {}
+            : { OPENAI_API_KEY: "${OPENAI_API_KEY}" }),
+          ...(codex.agentEnvironment
+            ? { KOED_BENCHMARK_MCP_TOKEN: "${KOED_BENCHMARK_MCP_TOKEN}" }
+            : {})
+        },
+        kwargs: {
+          config: codex.inline as JsonValue,
+          version: input.config.codex_cli.version
+        }
       }
-    }
-  ]
-});
+    ]
+  };
+};
 
 const available = (
   identity: AttemptTelemetryIdentity,
@@ -537,6 +730,7 @@ export class HarborExecutionAdapter {
       throw new Error("Recorded mode requires preflight-approved task images");
     if (
       options.mode === "recorded" &&
+      options.codingHarness !== "claude" &&
       Boolean(options.providerApiKey) === Boolean(options.codexAuthJsonPath)
     )
       throw new Error(
@@ -544,12 +738,22 @@ export class HarborExecutionAdapter {
       );
     if (
       options.mode === "recorded" &&
+      options.codingHarness !== "claude" &&
       !path.isAbsolute(options.containerCodexBinary ?? "")
     ) {
       throw new Error(
         "Recorded mode requires an absolute pinned container Codex binary"
       );
     }
+    if (
+      options.mode === "recorded" &&
+      options.codingHarness === "claude" &&
+      (!options.claudeOAuthToken ||
+        !path.isAbsolute(options.containerClaudeBinary ?? ""))
+    )
+      throw new Error(
+        "Recorded Claude requires explicit OAuth credentials and a pinned container binary"
+      );
   }
 
   private taskImage(task: CoordinatorTask): string {
@@ -577,6 +781,9 @@ export class HarborExecutionAdapter {
     const clientOptions: HarborClientOptions = {
       environment,
       timeoutMs,
+      terminationGraceMs:
+        Math.min(input.config.timeouts.teardown_seconds * 1_000, 300_000) +
+        1_000,
       lifecycle: input.lifecycle,
       ...(this.options.executor ? { executor: this.options.executor } : {}),
       ...(this.options.harborProject
@@ -607,7 +814,13 @@ export class HarborExecutionAdapter {
     developerInstructions?: string,
     requireMemoryAnswer = false
   ) {
-    return createTrialCodexConfiguration({
+    if (
+      this.options.mode === "recorded" &&
+      (input.config.coding_agent.harness ?? "codex") !==
+        (this.options.codingHarness ?? "codex")
+    )
+      throw new Error("Coding harness differs from the runtime adapter");
+    const arguments_ = {
       condition,
       model: input.config.coding_agent.id,
       reasoningEffort: input.config.coding_agent.reasoning_effort,
@@ -616,14 +829,86 @@ export class HarborExecutionAdapter {
         (this.options.productPathProof === true &&
           (condition === "relevant" || condition.startsWith("relevant_"))),
       ...(bridgeUrl ? { bridgeUrl } : {}),
+      ...(bridgeUrl
+        ? {
+            mcpToolTimeoutSeconds:
+              replayMemoryTimeouts(input.config.timeouts).transportMs / 1_000
+          }
+        : {}),
       ...(bridgeToken ? { bridgeToken } : {}),
       ...(developerInstructions ? { developerInstructions } : {})
+    };
+    if (input.config.coding_agent.harness !== "claude")
+      return createTrialCodexConfiguration(arguments_);
+    if (!input.config.claude_cli)
+      throw new Error("Claude CLI pins are required");
+    return createTrialClaudeConfiguration({
+      ...arguments_,
+      version: input.config.claude_cli.version
     });
+  }
+
+  private harnessPins(input: CommonExecutionInput): HarborHarnessPins {
+    if (input.config.coding_agent.harness === "claude") {
+      if (!input.config.claude_cli)
+        throw new Error("Claude CLI pins are required");
+      return {
+        harness: "claude",
+        claude_version: input.config.claude_cli.version,
+        claude_binary_sha256: `sha256:${input.config.claude_cli.container_sha256}`
+      };
+    }
+    return {
+      codex_version: input.config.codex_cli.version,
+      codex_binary_sha256: `sha256:${input.config.codex_cli.container_sha256}`,
+      codex_code_mode_host_sha256: `sha256:${input.config.codex_cli.container_code_mode_host_sha256}`
+    };
+  }
+
+  private codingEnvironment(): NodeJS.ProcessEnv {
+    if (this.options.codingHarness === "claude")
+      return {
+        ...(this.options.dockerRunLabel
+          ? { KOED_BENCHMARK_DOCKER_RUN_LABEL: this.options.dockerRunLabel }
+          : {}),
+        ...(this.options.privateTempRoot
+          ? { KOED_BENCHMARK_PRIVATE_TEMP: this.options.privateTempRoot }
+          : {}),
+        CLAUDE_CODE_OAUTH_TOKEN: this.options.claudeOAuthToken,
+        KOED_HARBOR_CLAUDE_BINARY: this.options.containerClaudeBinary
+      };
+    return {
+      ...(this.options.dockerRunLabel
+        ? { KOED_BENCHMARK_DOCKER_RUN_LABEL: this.options.dockerRunLabel }
+        : {}),
+      ...(this.options.privateTempRoot
+        ? { KOED_BENCHMARK_PRIVATE_TEMP: this.options.privateTempRoot }
+        : {}),
+      ...(this.options.providerApiKey
+        ? { OPENAI_API_KEY: this.options.providerApiKey }
+        : {}),
+      ...(this.options.codexAuthJsonPath
+        ? { CODEX_AUTH_JSON_PATH: this.options.codexAuthJsonPath }
+        : {}),
+      ...(this.options.codexAuthAuthorityFile
+        ? {
+            KOED_BENCHMARK_CODEX_AUTHORITY_FILE:
+              this.options.codexAuthAuthorityFile
+          }
+        : {}),
+      ...(this.options.containerCodexBinary
+        ? { KOED_HARBOR_CODEX_BINARY: this.options.containerCodexBinary }
+        : {})
+    };
   }
 
   async runSource(
     input: HarborSourceExecutionInput
   ): Promise<SourceAttemptExecution> {
+    if (input.config.coding_agent.harness === "claude")
+      throw new Error(
+        "Claude evaluation requires a verified frozen Codex source collection; Claude source generation is not supported"
+      );
     const codex = this.codex(
       input,
       "cold",
@@ -631,17 +916,17 @@ export class HarborExecutionAdapter {
       undefined,
       input.developerInstructions
     );
+    const sourceJobName = `source-${safeJobPart(input.task.name)}-${input.executionGeneration}${input.attemptId.startsWith("qualify:") ? `-${createHash("sha256").update(input.attemptId).digest("hex").slice(0, 12)}` : ""}`;
     const request: HarborRunRequest = {
       schema_version: "koed-harbor-run-v1",
       attempt_kind: "source",
       task_name: input.task.name,
       task_image: this.taskImage(input.task),
-      codex_version: input.config.codex_cli.version,
-      codex_binary_sha256: `sha256:${input.config.codex_cli.container_sha256}`,
-      codex_code_mode_host_sha256: `sha256:${input.config.codex_cli.container_code_mode_host_sha256}`,
+      task_hardware: this.options.taskHardware ?? "cpu-only",
+      ...this.harnessPins(input),
       job_config: createHarborJobConfig(
         input,
-        `source-${safeJobPart(input.task.name)}-${input.executionGeneration}`,
+        sourceJobName,
         "cold",
         codex,
         this.options.codexAuthJsonPath ? "subscription" : "api_key",
@@ -649,7 +934,7 @@ export class HarborExecutionAdapter {
       ),
       corpus_manifest: this.options.corpusManifest,
       run_root: input.runRoot,
-      result_path: `harbor-results/source-${safeJobPart(input.task.name)}-${input.executionGeneration}.json`,
+      result_path: `harbor-results/${sourceJobName}.json`,
       freeze_manifest_path: input.freezeManifestPath,
       freeze_trajectory_to: input.freezeTrajectoryPath,
       ...(input.developerInstructions
@@ -661,21 +946,14 @@ export class HarborExecutionAdapter {
         : {})
     };
     const output = await this.client(input, input.task, {
-      ...(this.options.providerApiKey
-        ? { OPENAI_API_KEY: this.options.providerApiKey }
-        : {}),
-      ...(this.options.codexAuthJsonPath
-        ? { CODEX_AUTH_JSON_PATH: this.options.codexAuthJsonPath }
-        : {}),
-      ...(this.options.containerCodexBinary
-        ? { KOED_HARBOR_CODEX_BINARY: this.options.containerCodexBinary }
-        : {})
+      ...this.codingEnvironment()
     }).run(request, input.signal);
     const captured = extractCapturedResult(
       output,
       input.task,
       "source",
-      sha256(codex.serialized)
+      sha256(codex.serialized),
+      input.config.coding_agent.harness ?? "codex"
     );
     const [frozenTrajectory, manifestText] = await Promise.all([
       readFile(path.join(input.runRoot, input.freezeTrajectoryPath), "utf8"),
@@ -686,6 +964,11 @@ export class HarborExecutionAdapter {
         "Frozen source manifest differs from the Harbor result digest"
       );
     const freezeManifest = JSON.parse(manifestText) as HarborFreezeManifest;
+    assertFrozenGuidance(
+      freezeManifest,
+      captured,
+      input.config.coding_agent.harness ?? "codex"
+    );
     if (
       freezeManifest?.schema_version !== "koed-harbor-freeze-v1" ||
       freezeManifest.source_attempt?.task_name !== input.task.name ||
@@ -700,7 +983,10 @@ export class HarborExecutionAdapter {
       reward: captured.trial.reward,
       passed: captured.trial.passed,
       failureCategory: captured.trial.failureCategory,
-      costUsd: captured.trial.usage.costUsd,
+      // Numeric source ledger is an admission estimate, not observed billing.
+      costUsd:
+        captured.trial.usage.costUsd ??
+        input.config.maximum_top_level_attempt_cost_usd,
       sanitizedTokenQuartile: input.sanitizedTokenQuartile,
       result: captured as unknown as Record<string, unknown>
     };
@@ -729,9 +1015,8 @@ export class HarborExecutionAdapter {
       attempt_kind: "replay",
       task_name: input.task.name,
       task_image: this.taskImage(input.task),
-      codex_version: input.config.codex_cli.version,
-      codex_binary_sha256: `sha256:${input.config.codex_cli.container_sha256}`,
-      codex_code_mode_host_sha256: `sha256:${input.config.codex_cli.container_code_mode_host_sha256}`,
+      task_hardware: this.options.taskHardware ?? "cpu-only",
+      ...this.harnessPins(input),
       job_config: createHarborJobConfig(
         input,
         `replay-${safeJobPart(input.task.name)}-${input.condition}-${input.repeat}-${input.executionGeneration}`,
@@ -747,31 +1032,31 @@ export class HarborExecutionAdapter {
       result_path:
         input.resultPath ??
         `harbor-results/replay-${safeJobPart(input.task.name)}-${input.condition}-${input.repeat}-${input.executionGeneration}.json`,
-      ...(input.developerInstructions
+      ...(input.config.coding_agent.harness === "claude" &&
+      typeof codex.inline.append_system_prompt === "string"
         ? {
             developer_instructions_sha256: createHash("sha256")
-              .update(input.developerInstructions)
+              .update(codex.inline.append_system_prompt)
               .digest("hex")
           }
-        : {})
+        : input.developerInstructions
+          ? {
+              developer_instructions_sha256: createHash("sha256")
+                .update(input.developerInstructions)
+                .digest("hex")
+            }
+          : {})
     };
     const output = await this.client(input, input.task, {
-      ...(this.options.providerApiKey
-        ? { OPENAI_API_KEY: this.options.providerApiKey }
-        : {}),
-      ...(this.options.codexAuthJsonPath
-        ? { CODEX_AUTH_JSON_PATH: this.options.codexAuthJsonPath }
-        : {}),
-      ...(this.options.containerCodexBinary
-        ? { KOED_HARBOR_CODEX_BINARY: this.options.containerCodexBinary }
-        : {}),
+      ...this.codingEnvironment(),
       ...(codex.agentEnvironment ?? {})
     }).run(request, input.signal);
     const captured = extractCapturedResult(
       output,
       input.task,
       "replay",
-      sha256(codex.serialized)
+      sha256(codex.serialized),
+      input.config.coding_agent.harness ?? "codex"
     );
     if (!("replay_trajectory_sha256" in output))
       throw new Error("Harbor replay result has no trajectory digest");
@@ -803,6 +1088,11 @@ export class HarborExecutionAdapter {
       replayFreezeManifest = JSON.parse(
         rawManifest.toString("utf8")
       ) as HarborFreezeManifest;
+      assertFrozenGuidance(
+        replayFreezeManifest,
+        captured,
+        input.config.coding_agent.harness ?? "codex"
+      );
     } catch (error) {
       throw new HarborClientError(
         "invalid-output",
@@ -828,6 +1118,13 @@ export class HarborExecutionAdapter {
         "invalid-output",
         "Recorded replay requires complete non-Harbor telemetry collectors"
       );
+    const { subscriptionQuotaSignals = [], ...nonHarborTelemetry } = observers;
+    emitSubscriptionQuotaEvidence(subscriptionQuotaSignals);
+    const blockedHelperQuota = subscriptionQuotaSignals.find((signal) =>
+      isSubscriptionAdmissionBlocked(signal)
+    );
+    if (blockedHelperQuota)
+      await writeSubscriptionPause(input.runRoot, blockedHelperQuota);
     const telemetry: ReplayTelemetryMergeInput = {
       identity,
       harbor: available(identity, {
@@ -848,7 +1145,7 @@ export class HarborExecutionAdapter {
             : "verifier"
           : null
       }),
-      ...observers
+      ...nonHarborTelemetry
     };
     assertCompleteReplayTelemetry(telemetry);
     return {

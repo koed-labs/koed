@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "task_hardware": "cpu-only",
+  "output_directory": "/replace-with-private-benchmark-inputs/memory-results",
+  "limits": {
+    "max_tasks": 1,
+    "max_total_model_sessions": 7,
+    "max_sessions_per_harness": { "claude": 1, "codex": 6 }
+  },
+  "profiles": {},
+  "benchmarks": [
+    {
+      "suite": "experience-replay",
+      "mode": "run",
+      "config": "terminal-bench-4-memory.native.json",
+      "repeats": 1,
+      "options": {
+        "protocol": "oracle-campaign",
+        "codex-subscription": false,
+        "oracle-campaign-manifest": "/replace-with-private-benchmark-inputs/campaign.json",
+        "oracle-corpus": "/replace-with-private-benchmark-inputs/qualified-source-collection"
+      }
+    }
+  ]
+}

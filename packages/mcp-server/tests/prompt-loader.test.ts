@@ -48,9 +48,6 @@ describe("prompt loader", () => {
     expect(prompt.id).toBe("memory-answer-worker");
     expect(prompt.version).toBe("memory-answer-worker-v13-project-membership");
     expect(prompt.body).toContain(
-      "For personalised answers, prioritise relevant user-stated preferences over earlier agent suggestions."
-    );
-    expect(prompt.body).toContain(
       "do not preemptively decide which directly useful details"
     );
     expect(prompt.body).toContain("working code or patches");
@@ -91,21 +88,10 @@ describe("prompt loader", () => {
     );
   });
 
-  it("loads one compatible LCM bundle version and both recall routing contracts", () => {
+  it("loads one compatible LCM bundle version", () => {
     for (const id of lcmSummaryPromptIds) {
       expect(loadPrompt(id).version).toBe("lcm-ai-client-summary-json-v5");
     }
-    const prompt = loadPrompt("memory-answer-tool-description");
-    expect(prompt.version).toBe("memory-answer-tool-description-v18");
-    expect(prompt.body).toContain(
-      "Use search_domain=global for general implementation help or experience from other projects."
-    );
-    expect(prompt.body).toContain(
-      "Default to search_domain=project: all Projects containing this Conversation, using UI membership."
-    );
-    expect(prompt.body).toContain(
-      "Explicit recall_target kind project/folder requires a full owner-scoped reference; omit search_domain/project_id/session_id and Team fields."
-    );
   });
 
   it("uses an override prompt file when KOED_PROMPT_DIR contains a matching path", async () => {

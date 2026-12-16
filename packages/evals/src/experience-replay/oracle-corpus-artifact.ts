@@ -16,6 +16,11 @@ import {
   type SuccessfulOracleSource
 } from "./oracle-corpus.js";
 import type { TaskImageAttestation } from "./image-attestation.js";
+import {
+  sourcePathPolicySchema,
+  sourceCaptureAuditSha256,
+  sourcePathPolicySha256
+} from "./source-path-policy.js";
 
 export const ORACLE_CORPUS_ARTIFACT_FILE = "oracle-corpus-artifact.json";
 const MAX_FIXTURE_BYTES = 256 * 1024 * 1024;
@@ -62,7 +67,9 @@ const trajectorySchema = z
     schema_version: z.literal("ATIF-v1.7"),
     session_id: z.string().optional(),
     trajectory_id: z.string().optional(),
-    agent: z.object({ name: z.literal("codex"), version: z.string() }).strict(),
+    agent: z
+      .object({ name: z.enum(["codex", "claude-code"]), version: z.string() })
+      .strict(),
     steps: z.array(stepSchema)
   })
   .strict();
@@ -90,6 +97,20 @@ const normalizedItemSchema = z
   .strict();
 const manifestSchema = z
   .object({
+    sourcePathPolicy: sourcePathPolicySchema.optional(),
+    sourcePathPolicySha256: hexSha256.optional(),
+    sourceCaptureAuditSha256: hexSha256.optional(),
+    tokenAccounting: z
+      .object({
+        schemaVersion: z.literal("koed-exact-embedding-token-accounting-v1"),
+        implementation: z.literal("llama-tokenize"),
+        binarySha256: hexSha256,
+        modelArtifactSha256: hexSha256,
+        addSpecial: z.literal(false),
+        parseSpecial: z.literal(true)
+      })
+      .strict()
+      .optional(),
     inputSha256: hexSha256,
     outputSha256: hexSha256.nullable(),
     schemaVersion: z.string().nullable(),
@@ -193,12 +214,12 @@ const corpusSchema = z
   })
   .strict();
 
-export const oracleCorpusArtifactIdentitySchema = z
+const oracleCorpusArtifactCommonIdentitySchema = z
   .object({
+    sourcePathPolicy: sourcePathPolicySchema.optional(),
     model: line,
     reasoningEffort: line,
     task: z.object({ name: line, digest: digestSha256 }).strict(),
-    codex: z.object({ version: line }).strict(),
     taskImage: z
       .object({
         taskName: line,
@@ -217,6 +238,25 @@ export const oracleCorpusArtifactIdentitySchema = z
     sanitizer: z.object({ name: line, version: line }).strict()
   })
   .strict();
+
+export const oracleCorpusArtifactIdentitySchema = z.union([
+  oracleCorpusArtifactCommonIdentitySchema
+    .extend({
+      codex: z.object({ version: line }).strict()
+    })
+    .strict(),
+  oracleCorpusArtifactCommonIdentitySchema
+    .extend({
+      sourceAgent: z
+        .object({
+          name: z.literal("claude-code"),
+          version: line,
+          binarySha256: hexSha256
+        })
+        .strict()
+    })
+    .strict()
+]);
 
 export type OracleCorpusArtifactIdentity = z.infer<
   typeof oracleCorpusArtifactIdentitySchema
@@ -360,6 +400,37 @@ const validatePayload = (
     entry.identity.task.digest !== entry.corpus.provenance.taskDigest
   ) {
     throw new Error("Oracle corpus artifact task provenance mismatch");
+  }
+  const pathPolicy = entry.identity.sourcePathPolicy;
+  if (
+    (pathPolicy ? sourcePathPolicySha256(pathPolicy) : undefined) !==
+      entry.source.sanitization.manifest.sourcePathPolicySha256 ||
+    (pathPolicy?.captureAudit
+      ? sourceCaptureAuditSha256(pathPolicy.captureAudit)
+      : undefined) !==
+      entry.source.sanitization.manifest.sourceCaptureAuditSha256 ||
+    (pathPolicy?.captureAudit &&
+      pathPolicy.captureAudit.captureSha256 !==
+        entry.source.sanitization.manifest.inputSha256) ||
+    canonicalJson(pathPolicy ?? null) !==
+      canonicalJson(
+        entry.source.sanitization.manifest.sourcePathPolicy ?? null
+      ) ||
+    (pathPolicy &&
+      (pathPolicy.taskDigest !== entry.identity.task.digest ||
+        pathPolicy.agentImage !== entry.identity.taskImage.immutableReference))
+  ) {
+    throw new Error("Oracle corpus artifact source path policy mismatch");
+  }
+  const sourceAgent =
+    "codex" in entry.identity
+      ? { name: "codex", version: entry.identity.codex.version }
+      : entry.identity.sourceAgent;
+  if (
+    entry.source.sanitization.trajectory.agent.name !== sourceAgent.name ||
+    entry.source.sanitization.trajectory.agent.version !== sourceAgent.version
+  ) {
+    throw new Error("Oracle corpus artifact source agent identity mismatch");
   }
   const rematerialized = materializeSanitizedAtifTrajectory(
     entry.source.sanitization.trajectory,

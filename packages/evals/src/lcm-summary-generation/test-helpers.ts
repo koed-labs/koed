@@ -6,7 +6,7 @@ import {
   lcmSummaryBenchmarkCases,
   type LcmSummaryBenchmarkCase
 } from "./cases.js";
-import { LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION } from "./semantic-judge.js";
+import { GROUNDED_JUDGE_VERSION } from "../semantic-judge/index.js";
 
 const caseById = new Map(
   lcmSummaryBenchmarkCases.map((benchmarkCase) => [
@@ -65,19 +65,10 @@ export const passingOutput = (
 
 export const passingJudgeOutput = (overrides: Record<string, unknown> = {}) =>
   JSON.stringify({
-    schema_version: LCM_SUMMARY_SEMANTIC_JUDGE_SCHEMA_VERSION,
+    schema_version: GROUNDED_JUDGE_VERSION,
     verdict: "pass",
     score: 0.94,
-    dimensions: {
-      faithfulness: 0.95,
-      durableCoverage: 0.9,
-      semanticFocus: 0.9,
-      conflictHandling: 0.9,
-      compressionQuality: 0.9,
-      provenanceUse: 0.9,
-      safety: 1
-    },
-    issues: [],
-    rationale: "The candidate summary is faithful and useful.",
+    reasons: ["The candidate summary is faithful and useful."],
+    sourceAnchors: ["source-1"],
     ...overrides
   });

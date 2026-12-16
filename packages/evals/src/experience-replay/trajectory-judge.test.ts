@@ -171,7 +171,8 @@ describe("blinded Experience Replay trajectory judge", () => {
       output: 20,
       reasoning: 5
     });
-    expect(assessment.costUsd).toBeCloseTo(0.000144);
+    expect(assessment.costUsd).toBeNull();
+    expect(assessment.admissionCostEstimateUsd).toBeCloseTo(0.000144);
   });
 
   it("keeps judge errors as missing secondary outcomes", async () => {
@@ -193,6 +194,41 @@ describe("blinded Experience Replay trajectory judge", () => {
       preferredCondition: null,
       costUsd: null,
       error: "judge unavailable"
+    });
+  });
+
+  it("retains observed usage from a paid failed judge turn without inventing cost", async () => {
+    const assessment = await runTrajectoryJudge(input(), {
+      config: {
+        appServerBinary: "/bin/codex",
+        model: "gpt-6-luna",
+        reasoningEffort: "medium",
+        timeoutMs: 1000,
+        cwd: "/tmp",
+        env: {}
+      },
+      runner: async () => {
+        throw Object.assign(new Error("failed turn"), {
+          tokenUsage: {
+            total: {
+              inputTokens: 100,
+              cachedInputTokens: 20,
+              outputTokens: 10,
+              reasoningOutputTokens: 3
+            }
+          }
+        });
+      }
+    });
+    expect(assessment).toMatchObject({
+      status: "error",
+      costUsd: null,
+      tokenUsage: {
+        uncachedInput: 80,
+        cachedInput: 20,
+        output: 10,
+        reasoning: 3
+      }
     });
   });
 

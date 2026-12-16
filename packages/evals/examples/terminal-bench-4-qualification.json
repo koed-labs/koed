@@ -1,0 +1,10 @@
+{
+  "schema_version": "koed-oracle-qualification-manifest-v1",
+  "tasks": [
+    {
+      "task_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "oracle_brief": "Replace with privately reviewed implementation guidance for the selected task; never include private verifier or cache paths.",
+      "maximum_attempts": 3
+    }
+  ]
+}

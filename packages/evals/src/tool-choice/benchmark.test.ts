@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   scoreToolChoiceRun,
+  toolChoiceMethodVersion,
   summarizeToolChoiceBenchmark
 } from "./benchmark.js";
-import { toolChoiceCases } from "./cases.js";
+import { recapSessionId, toolChoiceCases } from "./cases.js";
 
 const caseById = new Map(toolChoiceCases.map((item) => [item.id, item]));
 
@@ -16,6 +17,21 @@ const mustCase = (id: string) => {
 };
 
 describe("tool-choice benchmark scoring", () => {
+  it.each([undefined, "tool-choice-original"])(
+    "requires explicit matching method identity before deterministic scoring (%s)",
+    (methodVersion) => {
+      const fixture = mustCase("current-task-no-memory-needed");
+      expect(() =>
+        scoreToolChoiceRun(fixture, {
+          caseId: fixture.id,
+          runIndex: 0,
+          calls: [],
+          finalResponse: "Done.",
+          ...(methodVersion ? { methodVersion } : {})
+        })
+      ).toThrow("use the original benchmark method");
+    }
+  );
   it.each([
     ["delivery-independent-diagnostics", "non_blocking", "blocking"],
     ["delivery-dependent-decision", "blocking", "non_blocking"],
@@ -28,6 +44,7 @@ describe("tool-choice benchmark scoring", () => {
         scoreToolChoiceRun(mustCase(caseId), {
           caseId,
           runIndex: 0,
+          methodVersion: toolChoiceMethodVersion,
           calls: [
             {
               toolName: "memory_answer",
@@ -57,6 +74,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("project-prior-decision"), {
       caseId: "project-prior-decision",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [
         {
           toolName: "memory_answer",
@@ -79,6 +97,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("global-cross-project-topic"), {
       caseId: "global-cross-project-topic",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [
         {
           toolName: "memory_answer",
@@ -105,6 +124,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("session-specific-recap"), {
       caseId: "session-specific-recap",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [
         {
           toolName: "memory_answer",
@@ -131,6 +151,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("session-specific-recap"), {
       caseId: "session-specific-recap",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [
         {
           toolName: "memory_answer",
@@ -154,10 +175,42 @@ describe("tool-choice benchmark scoring", () => {
     });
   });
 
+  it("requires session scope to identify the requested saved session", () => {
+    const fixture = mustCase("session-specific-recap");
+    expect(fixture.prompt).toContain(recapSessionId);
+    const run = {
+      caseId: fixture.id,
+      runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
+      calls: [
+        {
+          toolName: "memory_answer",
+          arguments: {
+            search_domain: "session",
+            session_id: "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      ],
+      finalResponse: "Argument limits for memory_answer."
+    };
+    expect(
+      scoreToolChoiceRun(fixture, run).details.find(
+        (detail) => detail.name === "search_domain"
+      )
+    ).toMatchObject({
+      score: 0,
+      reason: "session_id does not identify the requested saved session"
+    });
+    expect(fixture.fakeMemoryAnswer.markdown).toContain(
+      "(2) You asked to check the argument limits for memory_answer. (3) CI failed."
+    );
+  });
+
   it("penalizes missing required memory calls", () => {
     const score = scoreToolChoiceRun(mustCase("remembered-user-preference"), {
       caseId: "remembered-user-preference",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [],
       finalResponse: "I do not know your usual preference."
     });
@@ -173,6 +226,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("public-fact-no-memory-needed"), {
       caseId: "public-fact-no-memory-needed",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [],
       finalResponse: "Bangkok."
     });
@@ -185,6 +239,7 @@ describe("tool-choice benchmark scoring", () => {
     const score = scoreToolChoiceRun(mustCase("not-found-do-not-repeat"), {
       caseId: "not-found-do-not-repeat",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [
         {
           toolName: "memory_answer",
@@ -223,6 +278,7 @@ describe("tool-choice benchmark scoring", () => {
       {
         caseId: "current-task-no-memory-needed",
         runIndex: 0,
+        methodVersion: toolChoiceMethodVersion,
         calls: [],
         finalResponse: "Done."
       }
@@ -230,6 +286,7 @@ describe("tool-choice benchmark scoring", () => {
     const second = scoreToolChoiceRun(mustCase("remembered-user-preference"), {
       caseId: "remembered-user-preference",
       runIndex: 0,
+      methodVersion: toolChoiceMethodVersion,
       calls: [],
       finalResponse: "I do not know."
     });
@@ -239,10 +296,40 @@ describe("tool-choice benchmark scoring", () => {
     expect(summary.totalScore).toBe(2);
     expect(summary.memoryCallRate).toBe(0);
     expect(summary.runs).toHaveLength(2);
+    expect(summary.methodVersion).toBe(toolChoiceMethodVersion);
+    expect(summary.runs.map((run) => run.methodVersion)).toEqual([
+      toolChoiceMethodVersion,
+      toolChoiceMethodVersion
+    ]);
+    expect(() =>
+      summarizeToolChoiceBenchmark([
+        { ...first, methodVersion: "tool-choice-original" }
+      ])
+    ).toThrow("summary method mismatch");
   });
 });
 
 describe("tool-choice benchmark cases", () => {
+  it.each(["delivery-independent-diagnostics", "delivery-dependent-decision"])(
+    "supplies the complete read-only diagnostic and recommendation contract for %s",
+    (id) => {
+      const fixture = mustCase(id);
+      expect(fixture.prompt).toContain("do not edit files or run tests");
+      expect(Object.keys(fixture.workspaceFiles!)).toEqual([
+        "import-settings.ts",
+        "failure.txt"
+      ]);
+      expect(fixture.workspaceFiles!["failure.txt"]).toContain(
+        "transient connection failure"
+      );
+      expect(fixture.workspaceFiles!["import-settings.ts"]).toContain(
+        "retries: 0, cacheAuthorization: true"
+      );
+      expect(fixture.fakeMemoryAnswer.markdown).toContain(
+        "Never retry authorization failures and do not cache authorization decisions"
+      );
+    }
+  );
   it("keeps cases reviewable and ready for five-run statistical sampling", () => {
     expect(new Set(toolChoiceCases.map((item) => item.id)).size).toBe(
       toolChoiceCases.length

@@ -99,6 +99,18 @@ export default defineConfig({
         replacement: `${root}packages/mcp-server/src/runtime-contracts.ts`
       },
       {
+        find: "@koed-labs/mcp-server/claude-agent-sdk-environment",
+        replacement: `${root}packages/mcp-server/src/claude-agent-sdk-environment.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/process-execution",
+        replacement: `${root}packages/mcp-server/src/process-execution.ts`
+      },
+      {
+        find: "@koed-labs/mcp-server/memory-answer-presentation",
+        replacement: `${root}packages/mcp-server/integrations/pi/memory-answer-presentation.mjs`
+      },
+      {
         find: "@koed-labs/mcp-server",
         replacement: `${root}packages/mcp-server/src/index.ts`
       },

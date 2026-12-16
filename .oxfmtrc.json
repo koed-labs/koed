@@ -10,6 +10,8 @@
     "node_modules",
     ".pnpm-store",
     ".venv",
+    ".pytest_cache",
+    ".benchmark-runs",
     "scratch/",
     "dist",
     "dist-validation",
@@ -26,6 +28,7 @@
     "pnpm-*",
     "benchmarks/**/artifacts/",
     "prompts/**/*.md",
-    "packages/evals/src/experience-replay/harbor/pyproject.toml"
+    "packages/evals/src/experience-replay/harbor/pyproject.toml",
+    "packages/evals/src/benchmark/codex-seccomp-profile.json"
   ]
 }

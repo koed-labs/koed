@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { codexCanonicalConversationItemKey } from "@koed-labs/shared";
+import {
+  codexCanonicalConversationItemKey,
+  hmacProjectValue,
+  repositoryScopeId,
+  type RepositoryIdentity
+} from "@koed-labs/shared";
 import { NORMALIZED_IMPORT_SOURCE_ADAPTER } from "@koed-labs/db";
 import type {
   AtifSanitizationManifest,
@@ -60,11 +65,29 @@ export interface ImportNormalizedAttemptInput {
   client: NormalizedImportClient;
   projectId: string;
   projectCwd: string;
+  repositoryIdentity: Exclude<RepositoryIdentity, { kind: "unresolved" }>;
   taskDigest: string;
   sourceAttemptId: string;
   items: readonly NormalizedTranscriptItem[];
   sanitizationManifest: AtifSanitizationManifest;
+  sourceAgent?: { name: "codex" | "claude-code"; version: string };
 }
+
+/** Synthetic benchmark grouping key, never a source-time capture observation. */
+export const normalizedImportRepositoryIdentity = (
+  originatingDeviceId: string,
+  cwd: string
+): Exclude<RepositoryIdentity, { kind: "unresolved" }> => ({
+  kind: "non_git_project",
+  key: `ng_${hmacProjectValue(originatingDeviceId, JSON.stringify(["historical_folder", cwd])).slice(12)}`,
+  root: cwd,
+  branch: null,
+  reason: "non_git",
+  checkoutId: null,
+  originatingDeviceId,
+  selectedRemote: null,
+  anchorDisplay: null
+});
 
 export const normalizedImportThreadId = (
   taskDigest: string,
@@ -192,6 +215,16 @@ export const importNormalizedAttempt = async (
   conversationItemIds: string[];
   projection: NormalizedProjectionAttestation;
 }> => {
+  if (repositoryScopeId(input.repositoryIdentity) !== input.projectId) {
+    throw new Error(
+      "Normalized import Project does not match its benchmark grouping"
+    );
+  }
+  if (input.sourceAgent && input.sourceAgent.name !== "codex") {
+    throw new Error(
+      "Claude source ingestion is not supported by the production normalized-import adapter; use a verified Codex source corpus"
+    );
+  }
   if (input.items.length === 0)
     throw new Error("Normalized attempt has no items");
   if (
@@ -236,12 +269,17 @@ export const importNormalizedAttempt = async (
     externalSessionId: externalThreadId,
     sourceRuntime: "codex-cli",
     captureMethod: "api",
-    cwd: input.projectCwd,
     idempotencyKey: `normalized-import-session:${externalThreadId}`,
     sourceHash: `sha256:${sha256(`${input.taskDigest}\0${input.sourceAttemptId}`)}`,
     metadata: {
       projectName: `Experience Replay ${input.projectId}`,
-      sourceKind: "benchmark_normalized_import"
+      sourceKind: "benchmark_normalized_import",
+      benchmarkContextMapping: {
+        relation: "synthetic_replay_grouping",
+        historicalSourceFolderClaimed: false,
+        taskDigest: input.taskDigest,
+        sourceAttemptId: input.sourceAttemptId
+      }
     }
   });
   if (created.skipped || !created.session?.id) {

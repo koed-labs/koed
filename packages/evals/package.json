@@ -8,6 +8,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -b tsconfig.json",
+    "benchmark": "tsc -b tsconfig.json && node dist/benchmark/cli.js",
     "eval": "tsc -b tsconfig.json && node dist/index.js",
     "eval:memory-recall:live": "tsc -b tsconfig.json && node dist/memory-recall/live-runner.js",
     "eval:tool-choice": "tsc -b tsconfig.json && node dist/tool-choice/index.js",
@@ -40,6 +41,7 @@
     "fastify": "^5.8.5",
     "ioredis": "^5.10.1",
     "pg": "^8.20.0",
+    "undici": "^7.28.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
