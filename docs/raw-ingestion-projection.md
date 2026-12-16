@@ -945,6 +945,12 @@ and raw-only rows, and turns are scoped to their owning User. Without this exclu
 would pause history indefinitely. When the turn completes or goes stale, its
 rows count again, and the live pass still runs before every historical batch.
 
+For Codex, the Local AI Runtime groups the source setup transitions from
+discovered through importing into one admitted metadata pass. Each conditional
+request still uses the normal rate limiter and the preceding API response.
+An interruption resumes from the stored source state. Setup yields to the
+scheduler before any raw batch, which checks policy and admission again.
+
 Before producing each raw historical batch, the Local AI Runtime calls the
 authenticated, local-only `GET /v1/historical-import-admission` contract. Its
 content-free `{ admitted, reason }` response applies the same shared admission

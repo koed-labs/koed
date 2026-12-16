@@ -17,7 +17,8 @@ import {
   isHistoricalSourceFrontierConflict,
   resumeHistoricalSourceExcludedByRange,
   skipAutomaticHistoricalSource,
-  skippedHistoricalSourceResult
+  skippedHistoricalSourceResult,
+  transitionAutomaticHistoricalSource
 } from "./automatic-historical-provider.js";
 import {
   CODEX_HISTORICAL_FRONTIER_CONFLICT,
@@ -206,29 +207,6 @@ const journalRepairMustWait = (error: unknown): boolean =>
   (("code" in error && error.code === "ENOENT") ||
     error.message === CODEX_HISTORICAL_SOURCE_UNAVAILABLE ||
     error.message === "transcript_truncated");
-
-const transitionSourceOneStep = async (
-  client: MemoryApiClient,
-  source: HistoricalSource
-): Promise<HistoricalSource> => {
-  const next =
-    source.state === "discovered"
-      ? "eligible"
-      : source.state === "eligible"
-        ? "queued"
-        : source.state === "queued"
-          ? "importing"
-          : null;
-  if (!next) return source;
-  return objectValue<HistoricalSource>(
-    await client.transitionHistoricalImportSource(source.id, {
-      expectedState: source.state,
-      state: next
-    }),
-    "source",
-    "historical_source_transition_response_missing"
-  );
-};
 
 const historicalItem = codexHistoricalImportItem;
 
@@ -1203,7 +1181,16 @@ export const createCodexHistoricalProviderAdapter = (input: {
         };
       }
       if (["discovered", "eligible", "queued"].includes(source.state)) {
-        await transitionSourceOneStep(input.client, source);
+        // One bounded metadata pass, like run setup. Each conditional PATCH
+        // uses the previous receipt. Yield before reading or importing data
+        // so the next batch checks policy and admission against fresh state.
+        for (const expected of ["discovered", "eligible", "queued"]) {
+          if (source.state === expected)
+            source = await transitionAutomaticHistoricalSource(
+              input.client,
+              source
+            );
+        }
         return {
           state: "progress",
           selection: currentSelection,
