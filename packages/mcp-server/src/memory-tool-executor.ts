@@ -1,6 +1,7 @@
 import {
   RECALL_CALLER_NAME_MAX_LENGTH,
   RECALL_CALLER_VERSION_MAX_LENGTH,
+  isSupportedMemoryModelDriverId,
   recallCallerLabel,
   recallMemoryStatusSchema,
   recallCallerSchema
@@ -888,12 +889,7 @@ export class MemoryToolExecutor {
         const lastUsage = execution.tokenUsage?.last;
         const provider =
           execution.provider ?? answer.localMemoryWorker.provider;
-        if (
-          provider !== "codex" &&
-          provider !== "claude" &&
-          provider !== "pi" &&
-          provider !== "antigravity"
-        ) {
+        if (!isSupportedMemoryModelDriverId(provider)) {
           throw new Error(
             "Cannot attribute Memory Answer usage to an unknown worker"
           );

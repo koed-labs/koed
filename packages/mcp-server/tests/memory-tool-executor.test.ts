@@ -1,4 +1,8 @@
-import { personalFolderScopeId } from "@koed-labs/shared";
+import {
+  personalFolderScopeId,
+  supportedMemoryModelDriverIds,
+  type SupportedMemoryModelDriverId
+} from "@koed-labs/shared";
 import {
   repositoryScopeId,
   snapshotPinnedPersonalSelection,
@@ -248,7 +252,7 @@ describe("MemoryToolExecutor", () => {
   });
 
   const usageExecutor = (
-    provider: "codex" | "claude" | "pi",
+    provider: SupportedMemoryModelDriverId,
     recordTokenUsage: (
       input: Record<string, unknown>
     ) => Promise<Record<string, unknown>>,
@@ -312,7 +316,7 @@ describe("MemoryToolExecutor", () => {
       repository_context: null
     });
 
-  it.each(["codex", "claude", "pi"] as const)(
+  it.each(supportedMemoryModelDriverIds)(
     "attributes %s usage while retaining the actual flow for both question origins",
     async (provider) => {
       for (const origin of ["mcp_memory_answer", "desktop_ask"] as const) {
@@ -359,12 +363,26 @@ describe("MemoryToolExecutor", () => {
         expect(record.mock.calls[0]![0]).toMatchObject({
           workflowType: "mcp_memory_answer",
           connectorClient: provider,
-          sourceRuntime: provider === "claude" ? "claude-code" : provider,
-          sourceKind: provider === "claude" ? "claude-code" : provider,
+          sourceRuntime: {
+            codex: "codex",
+            claude: "claude-code",
+            pi: "pi",
+            antigravity: "antigravity-cli",
+            "grok-build": "grok-build-cli"
+          }[provider],
+          sourceKind: {
+            codex: "codex",
+            claude: "claude-code",
+            pi: "pi",
+            antigravity: "antigravity",
+            "grok-build": "grok-build-cli"
+          }[provider],
           sourceAdapterVersion: {
             codex: "codex-app-server-v1",
             claude: "claude-agent-sdk-v1",
-            pi: "pi-rpc-v1"
+            pi: "pi-rpc-v1",
+            antigravity: "antigravity-cli-transcript-v1",
+            "grok-build": "grok-build-cli-transcript-v1"
           }[provider],
           usageSource: provider === "codex" ? "app_server" : "connector_native",
           usageAccuracy: "provider_reported",
@@ -381,7 +399,7 @@ describe("MemoryToolExecutor", () => {
     }
   );
 
-  it.each(["codex", "claude", "pi"] as const)(
+  it.each(supportedMemoryModelDriverIds)(
     "preserves %s observed usage through cancellation, escaping callbacks, persistence failure and fallback",
     async (provider) => {
       for (const failure of ["cancel", "callback", "history"] as const) {

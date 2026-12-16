@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  grokBuildSourceAdapters,
   antigravityCliSourceAdapter,
   antigravityAppSourceAdapter,
   findAntigravitySourceAdapter,
@@ -708,7 +709,8 @@ export const tokenUsageSchema = z.object({
       "claude-code",
       "pi",
       antigravityCliSourceAdapter.sourceRuntime,
-      antigravityAppSourceAdapter.sourceRuntime
+      antigravityAppSourceAdapter.sourceRuntime,
+      grokBuildSourceAdapters.cli.sourceRuntime
     ])
     .optional(),
   sourceKind: z.string().min(1).optional(),
