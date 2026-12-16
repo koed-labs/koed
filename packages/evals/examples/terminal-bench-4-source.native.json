@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "profile": "full",
+  "task_hardware": "cpu-only",
+  "model_policy": "configured-v1",
+  "dataset": {
+    "version": "v4.0.0",
+    "corpus_manifest": "/replace-with-private-benchmark-inputs/tb4-manifest.json",
+    "corpus_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "seed": "tb4-independent-source-example-v1",
+  "output_dir": "/replace-with-private-benchmark-inputs/source-run",
+  "codex_cli": {
+    "version": "replace-with-pinned-codex-version",
+    "host_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "container_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "container_code_mode_host_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "coding_agent": {
+    "harness": "codex",
+    "id": "gpt-6-luna",
+    "reasoning_effort": "high"
+  },
+  "memory_answer": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "low" },
+    "prompt_version": "replace-with-reviewed-memory-prompt-version",
+    "output_schema_version": "replace-with-reviewed-memory-schema-version"
+  },
+  "lcm_summary": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "low" },
+    "prompt_version": "replace-with-reviewed-lcm-prompt-version",
+    "output_schema_version": "replace-with-reviewed-lcm-schema-version"
+  },
+  "session_title": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "low" },
+    "prompt_version": "replace-with-reviewed-title-prompt-version",
+    "output_schema_version": "replace-with-reviewed-title-schema-version"
+  },
+  "trajectory_judge": {
+    "model": { "id": "gpt-6-luna", "reasoning_effort": "medium" },
+    "prompt_version": "experience-replay-trajectory-judge-v1",
+    "output_schema_version": "experience-replay-trajectory-judge-v1"
+  },
+  "embedding": {
+    "model": "replace-with-pinned-embedding-model",
+    "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "tokenizer": "replace-with-pinned-tokenizer",
+    "tokenizer_binary_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "transform": "replace-with-pinned-transform",
+    "dimensions": 1024
+  },
+  "price_table": {
+    "version": "replace-with-reviewed-prices-illustrative-not-approved",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "models": {
+      "gpt-6-luna": {
+        "uncached_input_usd_per_million": 1,
+        "cached_input_usd_per_million": 0.1,
+        "output_usd_per_million": 5
+      }
+    }
+  },
+  "timeouts": {
+    "agent_seconds": 28800,
+    "setup_seconds": 900,
+    "verifier_seconds": 900,
+    "preparation_seconds": 900,
+    "judge_seconds": 900,
+    "teardown_seconds": 120
+  },
+  "admission": {
+    "maximum_trajectory_bytes": 536870912,
+    "estimated_attempt_artifact_bytes": 134217728,
+    "estimated_image_bytes_per_task": 0,
+    "scratch_multiplier": 3,
+    "minimum_free_space_reserve_bytes": 10737418240,
+    "max_input_tokens_per_call": 32768,
+    "max_output_tokens_per_call": 8192,
+    "max_memory_answer_calls_per_attempt": 2,
+    "max_preparation_calls_per_source": 2,
+    "provider_spending_limit_usd": 10
+  },
+  "paid_cost_stop_usd": 10,
+  "concurrency": 1
+}

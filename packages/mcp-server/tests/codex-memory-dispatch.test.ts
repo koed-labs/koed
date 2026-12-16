@@ -50,7 +50,18 @@ async function connect(runtimeClient?: LocalAiRuntimeClient) {
       memoryAnswerTeamBackendAvailable: true
     }),
     callTool,
-    startMemoryAnswerTask: start
+    startMemoryAnswerTask: start,
+    getMemoryAnswerTask: async (id: string) => {
+      const accepted = await (start.mock.results.at(-1)?.value as
+        | ReturnType<LocalAiRuntimeClient["startMemoryAnswerTask"]>
+        | undefined);
+      if (accepted?.id !== id) throw new Error("Unknown fixture task.");
+      return {
+        ...accepted,
+        status: "completed",
+        result: { markdown: "blocking" }
+      };
+    }
   } as unknown as LocalAiRuntimeClient;
   const [a, b] = InMemoryTransport.createLinkedPair();
   const server = serveStdio(
@@ -96,11 +107,11 @@ describe("shared MCP recall dispatch boundary", () => {
       });
       expect(result.isError).not.toBe(true);
       expect(JSON.stringify(result.content)).toContain("blocking");
-      expect(f.callTool).toHaveBeenCalledTimes(1);
-      expect(
-        memoryAnswerInputSchema.parse(f.callTool.mock.calls[0]![1])
-      ).toEqual(f.callTool.mock.calls[0]![1]);
-      expect(f.start).not.toHaveBeenCalled();
+      expect(f.callTool).not.toHaveBeenCalled();
+      expect(f.start).toHaveBeenCalledOnce();
+      expect(memoryAnswerInputSchema.parse(f.start.mock.calls[0]![0])).toEqual(
+        f.start.mock.calls[0]![0]
+      );
     }
   );
   it("submits explicit non-blocking recall with a compact durable receipt", async () => {

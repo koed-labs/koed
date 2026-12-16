@@ -163,6 +163,7 @@ export const startLcmSummaryService = (
   options: {
     serviceConfig?: LcmSummaryServiceConfig;
     workerConfig?: LcmSummaryWorkerConfig;
+    titleWorkerConfig?: LcmSummaryWorkerConfig;
   } = {}
 ): LcmSummaryServiceHandle | null => {
   const serviceConfig =
@@ -249,7 +250,7 @@ export const startLcmSummaryService = (
         client,
         process.env,
         {},
-        fallbackWorkerConfig,
+        options.titleWorkerConfig ?? fallbackWorkerConfig,
         "session_title"
       );
       const sessionTitles = await generatePendingSessionTitles(client, {

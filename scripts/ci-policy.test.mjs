@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -303,20 +309,106 @@ test("backend workspace source alone does not select packaged smoke", () => {
   );
 });
 
-test("release workflow dispatches full CI for the generated version branch", () => {
-  const release = readFileSync(
-    resolve(".github/workflows/release.yml"),
-    "utf8"
+test("version PR preparation and stable releases have separate queues", () => {
+  const version = parse(readFileSync(".github/workflows/version.yml", "utf8"));
+  const release = parse(readFileSync(".github/workflows/release.yml", "utf8"));
+  assert.deepEqual(version.on, {
+    push: { branches: ["main"] },
+    workflow_dispatch: null
+  });
+  assert.deepEqual(version.concurrency, {
+    group: "koed-version-pr",
+    queue: "max"
+  });
+  assert.deepEqual(Object.keys(version.jobs), ["version"]);
+  const job = version.jobs.version;
+  assert.equal(job.environment, undefined);
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job.steps[0].id, "prepare");
+  const currentIndex = job.steps.findIndex((step) => step.id === "current");
+  assert.ok(
+    currentIndex >
+      job.steps.findIndex((step) => step.name === "Install dependencies")
   );
-  const step = release
-    .split("- name: Dispatch release-candidate CI for the version branch")[1]
-    .split("- name: Read product version")[0];
+  for (const step of job.steps.slice(1, currentIndex + 1)) {
+    assert.equal(step.if, "steps.prepare.outputs.current == 'true'");
+  }
+  const changesets = job.steps.find((step) => step.id === "changesets");
+  assert.equal(changesets.with.publish, undefined);
+  assert.equal(changesets.if, "steps.current.outputs.current == 'true'");
+  assert.deepEqual(release.on, {
+    push: { branches: ["main"], paths: ["packages/koed/package.json"] }
+  });
+  assert.deepEqual(release.concurrency, {
+    group: "koed-stable-release",
+    queue: "max"
+  });
+  assert.deepEqual(release.permissions, { contents: "write" });
+  const steps = release.jobs.release.steps;
+  assert.ok(!steps.some((step) => step.uses?.startsWith("changesets/action@")));
+  assert.equal(
+    steps.find((step) => step.id === "product").env.BEFORE,
+    "${{ github.event.before }}"
+  );
+  assert.equal(
+    steps.find((step) => step.id === "release").if,
+    "steps.product.outputs.version != ''"
+  );
+  assert.equal(
+    steps.find((step) => step.id === "create_release").if,
+    "steps.release.outputs.exists == 'false'"
+  );
+});
 
-  assert.ok(release.includes("permissions:\n  actions: write"));
-  assert.match(step, /if: steps\.changesets\.outputs\.pullRequestNumber != ''/);
-  assert.doesNotMatch(step, /hasChangesets/);
+test("stale version runs skip setup and recheck main before Changesets", (t) => {
+  const version = parse(readFileSync(".github/workflows/version.yml", "utf8"));
+  const prepare = version.jobs.version.steps.find(
+    (step) => step.id === "prepare"
+  );
+  const current = version.jobs.version.steps.find(
+    (step) => step.id === "current"
+  );
+  mkdirSync("scratch", { recursive: true });
+  const directory = mkdtempSync(resolve("scratch/release-steps-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const run = (step, mock, sha) => {
+    const output = resolve(directory, "output");
+    writeFileSync(output, "");
+    const result = spawnSync("bash", ["-c", mock + "\n" + step.run], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: REPOSITORY_FULL_NAME,
+        GITHUB_SHA: sha
+      }
+    });
+    return { ...result, output: readFileSync(output, "utf8") };
+  };
+  for (const [step, mock] of [
+    [prepare, 'gh() { echo "new"; }'],
+    [current, 'git() { printf "new\\trefs/heads/main\\n"; }']
+  ]) {
+    const fresh = run(step, mock, "new");
+    assert.equal(fresh.status, 0, fresh.stderr);
+    assert.equal(fresh.output, "current=true\n");
+    const stale = run(step, mock, "old");
+    assert.equal(stale.status, 0, stale.stderr);
+    assert.equal(stale.output, "");
+  }
+});
+
+test("version workflow dispatches full CI for the generated version branch", () => {
+  const version = parse(readFileSync(".github/workflows/version.yml", "utf8"));
+  const step = version.jobs.version.steps.find(
+    (step) =>
+      step.name === "Dispatch release-candidate CI for the version branch"
+  );
+
+  assert.equal(version.permissions.actions, "write");
+  assert.equal(step.if, "steps.changesets.outputs.pullRequestNumber != ''");
   assert.match(
-    step,
+    step.run,
     /gh workflow run ci\.yml --ref changeset-release\/main -f validation_level=full/
   );
   assert.deepEqual(

@@ -10,6 +10,7 @@ export interface BridgeCallTelemetry {
   stages: number | null;
   evidenceCount: number | null;
   workerPeakRssBytes: number | null;
+  uncollectedMemoryAnswers?: number;
   memoryAnswerRequests: readonly {
     responseDetail: string | null;
     searchDomain: string | null;
@@ -18,11 +19,14 @@ export interface BridgeCallTelemetry {
 
 interface BridgeCallDescriptor {
   memoryAnswer: boolean;
+  evidenceRead: boolean;
+  collectionTaskId?: string;
   responseDetail: string | null;
   searchDomain: string | null;
 }
 
 const readers = new Map<string, () => BridgeCallTelemetry>();
+const MAX_TRACKED_RECEIPTS = 256;
 
 const jsonRpcObjects = (text: string): unknown[] => {
   const trimmed = text.trim();
@@ -68,6 +72,8 @@ export class BridgeTelemetryCollector {
     memoryAnswerRequests: []
   };
   private collectionFailure: Error | undefined;
+  private uncollected = new Set<string>();
+  private receiptTracking: "unused" | "active" | "overflow" = "unused";
 
   describe(body: Uint8Array | undefined): BridgeCallDescriptor | undefined {
     if (!body) return undefined;
@@ -85,6 +91,12 @@ export class BridgeTelemetryCollector {
       const arguments_ = record(params?.arguments);
       return {
         memoryAnswer: params?.name === "memory_answer",
+        evidenceRead: params?.name === "memory_answer_evidence",
+        ...((params?.name === "memory_answer_result" ||
+          params?.name === "memory_answer_cancel") &&
+        typeof arguments_?.task_id === "string"
+          ? { collectionTaskId: arguments_.task_id.toLowerCase() }
+          : {}),
         responseDetail:
           typeof arguments_?.response_detail === "string"
             ? arguments_.response_detail
@@ -130,6 +142,45 @@ export class BridgeTelemetryCollector {
           const result = record(item?.result);
           return item?.error !== undefined || result?.isError === true;
         });
+        if (!failed && this.receiptTracking !== "overflow") {
+          for (const message of messages) {
+            const result = record(record(message)?.result);
+            if (!result) continue;
+            const payload = record(result.structuredContent);
+            const id =
+              typeof payload?.task_id === "string"
+                ? payload.task_id.toLowerCase()
+                : undefined;
+            if (
+              descriptor.memoryAnswer &&
+              typeof id === "string" &&
+              payload?.status === "pending"
+            ) {
+              if (
+                !this.uncollected.has(id) &&
+                this.uncollected.size >= MAX_TRACKED_RECEIPTS
+              ) {
+                this.receiptTracking = "overflow";
+                this.uncollected.clear();
+                break;
+              }
+              this.receiptTracking = "active";
+              this.uncollected.add(id);
+            } else if (
+              descriptor.collectionTaskId &&
+              ((!payload && Array.isArray(result.content)) ||
+                (id === descriptor.collectionTaskId &&
+                  [
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "cancel_requested"
+                  ].includes(String(payload?.status))))
+            ) {
+              this.uncollected.delete(descriptor.collectionTaskId);
+            }
+          }
+        }
         if (descriptor.memoryAnswer) {
           for (const message of messages) {
             const result = record(record(message)?.result);
@@ -137,15 +188,18 @@ export class BridgeTelemetryCollector {
               ? result.content
               : [];
             const answers: unknown[] = [];
-            // Compact recall omits structuredContent; its retrieval summary
-            // stays in _meta, out of the model's context.
+            // Completed recall keeps retrieval metrics in _meta and task
+            // identity in the structured receipt.
             const retrievalMeta = record(result?._meta)?.[
               MEMORY_ANSWER_RETRIEVAL_META
             ];
-            if (result?.structuredContent !== undefined)
+            if (retrievalMeta !== undefined)
+              answers.push({
+                ...record(result?.structuredContent),
+                retrieval: retrievalMeta
+              });
+            else if (result?.structuredContent !== undefined)
               answers.push(result.structuredContent);
-            else if (retrievalMeta !== undefined)
-              answers.push({ retrieval: retrievalMeta });
             else {
               for (const item of content) {
                 const text = record(item)?.text;
@@ -234,7 +288,12 @@ export class BridgeTelemetryCollector {
 
   snapshot(): BridgeCallTelemetry {
     if (this.collectionFailure) throw this.collectionFailure;
-    return { ...this.metrics };
+    return {
+      ...this.metrics,
+      ...(this.receiptTracking === "active"
+        ? { uncollectedMemoryAnswers: this.uncollected.size }
+        : {})
+    };
   }
 }
 

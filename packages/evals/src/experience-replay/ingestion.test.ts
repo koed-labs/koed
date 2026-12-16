@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { repositoryScopeId } from "@koed-labs/shared";
 import {
   importNormalizedAttempt,
   normalizedImportPayload,
+  normalizedImportRepositoryIdentity,
   normalizedImportThreadId
 } from "./ingestion.js";
 import type { NormalizedTranscriptItem } from "./atif/index.js";
 
 const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
+const repositoryIdentity = normalizedImportRepositoryIdentity(
+  "benchmark-device",
+  "/benchmark/task-a"
+);
+const projectId = repositoryScopeId(repositoryIdentity);
 const sourceIdentity = (sequence: number, atifIdentity: string): string =>
   `harbor-atif:1.0.0:${sha256(
     JSON.stringify({
@@ -51,6 +58,34 @@ const item: NormalizedTranscriptItem = {
 };
 
 describe("normalized experience import", () => {
+  it("pins import-local source context to the device and exact Folder", () => {
+    expect(repositoryIdentity).toMatchObject({
+      kind: "non_git_project",
+      root: "/benchmark/task-a",
+      checkoutId: null,
+      selectedRemote: null,
+      reason: "non_git"
+    });
+    expect(
+      normalizedImportRepositoryIdentity(
+        "benchmark-device",
+        "/benchmark/task-a"
+      )
+    ).toEqual(repositoryIdentity);
+    expect(
+      repositoryScopeId(
+        normalizedImportRepositoryIdentity("other-device", "/benchmark/task-a")
+      )
+    ).not.toBe(projectId);
+    expect(
+      repositoryScopeId(
+        normalizedImportRepositoryIdentity(
+          "benchmark-device",
+          "/benchmark/task-a/sub"
+        )
+      )
+    ).not.toBe(projectId);
+  });
   it("builds deterministic truthful canonical payloads", () => {
     const externalThreadId = normalizedImportThreadId(
       "sha256:task",
@@ -152,7 +187,9 @@ describe("normalized experience import", () => {
   });
 
   it("uses the API boundary and projects every returned canonical item", async () => {
-    const createSession = vi.fn(async () => ({ session: { id: "session-a" } }));
+    const createSession = vi.fn<
+      (input: Record<string, unknown>) => Promise<{ session: { id: string } }>
+    >(async () => ({ session: { id: "session-a" } }));
     const createTrustedNormalizedImport = vi.fn<
       (
         input: Record<string, unknown>
@@ -185,8 +222,9 @@ describe("normalized experience import", () => {
           createTrustedNormalizedImport,
           projectConversationItems
         },
-        projectId: "/benchmark/task-a",
+        projectId,
         projectCwd: "/benchmark/task-a",
+        repositoryIdentity,
         taskDigest: "sha256:task",
         sourceAttemptId: "source-1",
         sanitizationManifest: manifest,
@@ -222,9 +260,19 @@ describe("normalized experience import", () => {
       }
     });
     expect(createTrustedNormalizedImport).toHaveBeenCalledOnce();
+    expect(createSession).toHaveBeenCalledOnce();
+    expect(createSession.mock.calls[0]![0]).toMatchObject({
+      projectId,
+      metadata: {
+        benchmarkContextMapping: {
+          relation: "synthetic_replay_grouping",
+          historicalSourceFolderClaimed: false
+        }
+      }
+    });
     const trustedImportInput = createTrustedNormalizedImport.mock.calls[0]![0];
     expect(trustedImportInput.attestation).toMatchObject({
-      projectId: "/benchmark/task-a",
+      projectId,
       sequenceStart: 0
     });
     expect(trustedImportInput.attestation).toHaveProperty(
@@ -254,8 +302,9 @@ describe("normalized experience import", () => {
           })),
           projectConversationItems: vi.fn(async () => ({ ok: true }))
         },
-        projectId: "/benchmark/task-a",
+        projectId,
         projectCwd: "/benchmark/task-a",
+        repositoryIdentity,
         taskDigest: "sha256:task",
         sourceAttemptId: "source-1",
         sanitizationManifest: manifest,
@@ -272,12 +321,30 @@ describe("normalized experience import", () => {
         createTrustedNormalizedImport,
         projectConversationItems: vi.fn()
       },
-      projectId: "/benchmark/task-a",
+      projectId,
       projectCwd: "/benchmark/task-a",
+      repositoryIdentity,
       taskDigest: "sha256:task",
       sourceAttemptId: "source-1",
       sanitizationManifest: manifest
     };
+    await expect(
+      importNormalizedAttempt({
+        ...base,
+        projectId: repositoryScopeId(
+          normalizedImportRepositoryIdentity("other-device", base.projectCwd)
+        ),
+        items: [item]
+      })
+    ).rejects.toThrow("Project does not match its benchmark grouping");
+    await expect(
+      importNormalizedAttempt({
+        ...base,
+        sourceAgent: { name: "claude-code", version: "2.0.1" },
+        items: [item]
+      })
+    ).rejects.toThrow("Claude source ingestion is not supported");
+    expect(base.client.createSession).not.toHaveBeenCalled();
     await expect(
       importNormalizedAttempt({
         ...base,

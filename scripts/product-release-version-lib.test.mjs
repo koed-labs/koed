@@ -9,12 +9,14 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { productOutputs } from "./release-push.mjs";
 import {
   assertChangesetReleasePolicy,
   assertProductPackageVersions,
   assertReleaseWorkflowVersionPropagation,
   internalWorkspacePackageNames,
   productReleasePackagePath,
+  releaseVersionForPush,
   synchronizedProductPackagePaths,
   syncProductPackageVersions
 } from "./product-release-version-lib.mjs";
@@ -35,21 +37,28 @@ const writeText = (root, relativePath, value) => {
   writeFileSync(target, value);
 };
 
+const validVersionWorkflow = [
+  "jobs:",
+  "  version:",
+  "    steps:",
+  "      - name: Create release pull request",
+  "        uses: changesets/action@fixture",
+  "        with:",
+  "          version: pnpm release:version",
+  ""
+].join("\n");
+
 const validReleaseWorkflow = [
   "jobs:",
   "  release:",
   "    outputs:",
   "      version: ${{ steps.product.outputs.version }}",
   "    steps:",
-  "      - name: Create release pull request",
-  "        uses: changesets/action@fixture",
-  "        with:",
-  "          version: pnpm release:version",
   "      - name: Read product version",
   "        id: product",
-  "        run: |",
-  '          version="$(node -e "require(\'./packages/koed/package.json\')")"',
-  '          echo "version=${version}" >> "${GITHUB_OUTPUT}"',
+  "        env:",
+  "          BEFORE: ${{ github.event.before }}",
+  "        run: node scripts/release-push.mjs version",
   "  standalone-koed-server-release-assets:",
   "    needs: release",
   "    steps:",
@@ -76,6 +85,7 @@ const validReleaseWorkflow = [
 ].join("\n");
 
 const writeWorkflowFixture = (root, releaseWorkflow = validReleaseWorkflow) => {
+  writeText(root, ".github/workflows/version.yml", validVersionWorkflow);
   writeText(root, ".github/workflows/release.yml", releaseWorkflow);
 };
 
@@ -352,11 +362,71 @@ test("uses one strict SemVer policy for Koed product versions", () => {
   }
 });
 
+test("only a coordinated stable bump with consumed changesets can release", () => {
+  const root = fixture();
+  try {
+    assert.throws(() => releaseVersionForPush(root, "1.3.2"), /out of sync/);
+    syncProductPackageVersions(root);
+    writeText(root, ".changeset/README.md", "Retained");
+    assert.deepEqual(productOutputs(root, "1.3.2"), {
+      version: "1.4.0",
+      tag: "v1.4.0",
+      previous: "1.3.2"
+    });
+    assert.deepEqual(productOutputs(root, "1.4.0"), {});
+    assert.equal(releaseVersionForPush(root, "1.3.2+build.1"), "1.4.0");
+    for (const previous of [
+      "1.4.0+build.1",
+      "1.4.1+build.1",
+      "1.4.1+old-build"
+    ]) {
+      assert.throws(
+        () => releaseVersionForPush(root, previous),
+        /newer stable/
+      );
+    }
+    assert.throws(() => releaseVersionForPush(root, "1.5.0"), /newer stable/);
+    assert.throws(() => releaseVersionForPush(root, ""), /valid SemVer/);
+    writeText(
+      root,
+      ".changeset/patch.md",
+      '---\n"@koed-labs/koed": patch\n---\n'
+    );
+    assert.throws(() => releaseVersionForPush(root, "1.3.2"), /patch\.md/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("validates release version propagation in the owning workflow steps", () => {
   const root = fixture();
   try {
     writeWorkflowFixture(root);
     assert.equal(assertReleaseWorkflowVersionPropagation(root), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a workflow that emits the previous version instead of running the push gate", () => {
+  const root = fixture();
+  try {
+    writeWorkflowFixture(
+      root,
+      validReleaseWorkflow.replace(
+        "run: node scripts/release-push.mjs version",
+        [
+          "run: |",
+          '          previous="$(git show "$BEFORE:packages/koed/package.json")"',
+          '          version="$previous"',
+          '          echo "version=${version}" >> "$GITHUB_OUTPUT"'
+        ].join("\n")
+      )
+    );
+    assert.throws(
+      () => assertReleaseWorkflowVersionPropagation(root),
+      /release push gate/
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

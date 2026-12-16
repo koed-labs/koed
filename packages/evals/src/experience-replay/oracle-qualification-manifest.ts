@@ -6,8 +6,13 @@ import {
   readTextFileNoFollow
 } from "./artifacts.js";
 import { canonicalJson, sha256 } from "./core/hash.js";
+import {
+  parseSourcePathPolicy,
+  type SourcePathPolicy
+} from "./source-path-policy.js";
 
 export interface OracleQualificationTask {
+  sourcePathPolicy?: SourcePathPolicy;
   taskDigest: string;
   oracleBrief: string;
   maximumAttempts: number;
@@ -25,6 +30,7 @@ interface SerializedManifest {
     task_digest: string;
     oracle_brief: string;
     maximum_attempts: number;
+    public_test_path_policy?: SourcePathPolicy;
   }[];
 }
 
@@ -57,7 +63,14 @@ export const parseOracleQualificationManifest = (
     ) {
       throw new Error("Oracle qualification maximum attempts must be 1 to 10");
     }
+    const sourcePathPolicy =
+      task.public_test_path_policy === undefined
+        ? undefined
+        : parseSourcePathPolicy(task.public_test_path_policy);
+    if (sourcePathPolicy && sourcePathPolicy.taskDigest !== task.task_digest)
+      throw new Error("Oracle qualification source path policy task mismatch");
     return {
+      ...(sourcePathPolicy ? { sourcePathPolicy } : {}),
       taskDigest: task.task_digest,
       oracleBrief: task.oracle_brief,
       maximumAttempts: task.maximum_attempts
@@ -70,7 +83,10 @@ export const parseOracleQualificationManifest = (
     tasks: tasks.map((task) => ({
       task_digest: task.taskDigest,
       oracle_brief: task.oracleBrief,
-      maximum_attempts: task.maximumAttempts
+      maximum_attempts: task.maximumAttempts,
+      ...(task.sourcePathPolicy
+        ? { public_test_path_policy: task.sourcePathPolicy }
+        : {})
     }))
   };
   return Object.freeze({

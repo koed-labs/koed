@@ -100,58 +100,191 @@ const environment = {
 };
 
 describe("recorded preflight runtime", () => {
-  it("provisions selected images only through the locked Harbor runner and reinspects OCI identity", async () => {
-    const executor = vi.fn<BoundedCommandExecutor>(async (command) => {
-      if (command.file === "git") return { stdout: "", stderr: "" };
-      if (command.file === "/tools/uv") {
-        const taskName = command.args[command.args.indexOf("--task-name") + 1]!;
-        const taskDigest =
-          command.args[command.args.indexOf("--task-digest") + 1]!;
-        return {
-          stdout: JSON.stringify({
-            schema_version: "koed-harbor-task-image-v1",
-            task_name: taskName,
-            task_digest: taskDigest,
-            immutable_reference: `registry.example/koed/task@${digest("e")}`,
-            image_id: digest("f"),
-            content_digest: digest("e"),
-            resolved_base_image_digests: [digest("1")],
-            dockerfile_sha256: digest("2"),
-            docker_version: "Docker 29.0.0",
-            buildkit_version: "BuildKit 0.24.0",
-            provenance_sha256: digest("3")
-          }),
-          stderr: ""
-        };
+  it("constructs Claude cold preflight with only Claude and Harbor prerequisites", () => {
+    const executor = vi.fn<BoundedCommandExecutor>();
+    const coldConfig = {
+      ...config,
+      coding_agent: {
+        id: "claude-haiku-pinned",
+        reasoning_effort: "low" as const,
+        harness: "claude" as const
+      },
+      claude_cli: {
+        version: "2.1.118",
+        host_sha256: "c".repeat(64),
+        container_sha256: "d".repeat(64)
       }
-      if (command.file === "/tools/docker") {
-        return {
-          stdout: JSON.stringify({
-            Id: digest("f"),
-            RepoDigests: [`registry.example/koed/task@${digest("e")}`]
-          }),
-          stderr: ""
-        };
-      }
-      throw new Error(`unexpected command ${command.file}`);
-    });
-    const runtime = createRecordedPreflightRuntime(config, environment, {
-      executor
-    });
-    const pins = await attestPinnedInputs("quick");
-    const images = await runtime.adapters.attestTaskImages(pins.selectedTasks);
-    expect(images).toHaveLength(12);
-    const uvCommands = executor.mock.calls
-      .map(([command]) => command)
-      .filter((command) => command.file === "/tools/uv");
-    expect(uvCommands).toHaveLength(12);
-    const firstUvCommand = uvCommands[0];
-    expect(firstUvCommand?.args).toContain("run");
-    expect(firstUvCommand?.args).toContain("--locked");
-    expect(firstUvCommand?.args).toContain("runner.py");
-    expect(firstUvCommand?.args).toContain("provision-task-image");
-    expect(firstUvCommand?.env?.PATH).toBe(`/tools${path.delimiter}/usr/bin`);
+    };
+    const coldEnvironment = {
+      KOED_EXPERIENCE_REPLAY_HARBOR_UV_BINARY: "/tools/uv",
+      KOED_EXPERIENCE_REPLAY_DOCKER_BINARY: "/tools/docker",
+      KOED_EXPERIENCE_REPLAY_OCI_REGISTRY: "registry.example/koed",
+      KOED_EXPERIENCE_REPLAY_HOST_CLAUDE_BINARY: "/tools/host-claude",
+      KOED_EXPERIENCE_REPLAY_CONTAINER_CLAUDE_BINARY: "/tools/container-claude",
+      CLAUDE_CODE_OAUTH_TOKEN: "explicit-test-token"
+    };
+    expect(() =>
+      createRecordedPreflightRuntime(
+        coldConfig,
+        coldEnvironment,
+        { executor },
+        "api_key",
+        undefined,
+        "cold_baseline"
+      )
+    ).not.toThrow();
+    expect(executor).not.toHaveBeenCalled();
+    expect(() =>
+      createRecordedPreflightRuntime(
+        coldConfig,
+        { ...coldEnvironment, CLAUDE_CODE_OAUTH_TOKEN: undefined },
+        { executor },
+        "api_key",
+        undefined,
+        "cold_baseline"
+      )
+    ).toThrow("explicit");
+    expect(executor).not.toHaveBeenCalled();
   });
+
+  it("does not require a writable image registry for published Hub task images", () => {
+    const executor = vi.fn<BoundedCommandExecutor>();
+    expect(() =>
+      createRecordedPreflightRuntime(
+        {
+          ...config,
+          profile: "full",
+          dataset: {
+            version: "v4.0.0",
+            corpus_manifest: "/pinned/published-hub.json",
+            corpus_sha256: "e".repeat(64)
+          }
+        },
+        { ...environment, KOED_EXPERIENCE_REPLAY_OCI_REGISTRY: undefined },
+        { executor }
+      )
+    ).not.toThrow();
+    expect(executor).not.toHaveBeenCalled();
+  });
+  it("requires explicit container Claude credentials independently of Codex worker credentials", () => {
+    const claudeConfig = {
+      ...config,
+      profile: "full" as const,
+      coding_agent: {
+        id: "claude-haiku-pinned",
+        reasoning_effort: "low" as const,
+        harness: "claude" as const
+      },
+      claude_cli: {
+        version: "2.1.118",
+        host_sha256: "c".repeat(64),
+        container_sha256: "d".repeat(64)
+      }
+    };
+    const executor = vi.fn<BoundedCommandExecutor>();
+    expect(() =>
+      createRecordedPreflightRuntime(claudeConfig, environment, { executor })
+    ).toThrow("explicit");
+    const runtime = createRecordedPreflightRuntime(
+      claudeConfig,
+      {
+        ...environment,
+        KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_BINARY: undefined,
+        KOED_EXPERIENCE_REPLAY_CONTAINER_CODEX_HOME: undefined,
+        KOED_EXPERIENCE_REPLAY_HOST_CLAUDE_BINARY: "/tools/host-claude",
+        KOED_EXPERIENCE_REPLAY_CONTAINER_CLAUDE_BINARY:
+          "/tools/container-claude",
+        KOED_EXPERIENCE_REPLAY_CLAUDE_OAUTH_TOKEN: "explicit-test-token"
+      },
+      { executor }
+    );
+    expect(runtime.productPathReady).toBe(true);
+    expect(executor).not.toHaveBeenCalled();
+  });
+  it.each([undefined, "all"] as const)(
+    "forwards task hardware %s through image provisioning and reinspects OCI identity",
+    async (taskHardware) => {
+      const runLabel =
+        taskHardware === "all" ? "image-provision-test" : undefined;
+      const executor = vi.fn<BoundedCommandExecutor>(async (command) => {
+        if (command.file === "git") return { stdout: "", stderr: "" };
+        if (command.file === "/tools/uv") {
+          const taskName =
+            command.args[command.args.indexOf("--task-name") + 1]!;
+          const taskDigest =
+            command.args[command.args.indexOf("--task-digest") + 1]!;
+          return {
+            stdout: JSON.stringify({
+              schema_version: "koed-harbor-task-image-v1",
+              task_name: taskName,
+              task_digest: taskDigest,
+              immutable_reference: `registry.example/koed/task@${digest("e")}`,
+              image_id: digest("f"),
+              content_digest: digest("e"),
+              resolved_base_image_digests: [digest("1")],
+              dockerfile_sha256: digest("2"),
+              docker_version: "Docker 29.0.0",
+              buildkit_version: "BuildKit 0.24.0",
+              provenance_sha256: digest("3")
+            }),
+            stderr: ""
+          };
+        }
+        if (command.file === "/tools/docker") {
+          if (command.args[1] === "ls")
+            return {
+              stdout: JSON.stringify({
+                Repository: "registry.example/koed/task",
+                Digest: digest("e"),
+                ID: digest("f")
+              }),
+              stderr: ""
+            };
+          return {
+            stdout: JSON.stringify({
+              Id: digest("f"),
+              RepoDigests: [`registry.example/koed/task@${digest("e")}`]
+            }),
+            stderr: ""
+          };
+        }
+        throw new Error(`unexpected command ${command.file}`);
+      });
+      const runtime = createRecordedPreflightRuntime(
+        { ...config, task_hardware: taskHardware },
+        { ...environment, KOED_BENCHMARK_DOCKER_RUN_LABEL: runLabel },
+        {
+          executor
+        }
+      );
+      const pins = await attestPinnedInputs("quick");
+      const images = await runtime.adapters.attestTaskImages(
+        pins.selectedTasks
+      );
+      expect(images).toHaveLength(12);
+      const uvCommands = executor.mock.calls
+        .map(([command]) => command)
+        .filter((command) => command.file === "/tools/uv");
+      expect(uvCommands).toHaveLength(12);
+      const firstUvCommand = uvCommands[0];
+      expect(firstUvCommand?.args).toContain("run");
+      expect(firstUvCommand?.args).toContain("--locked");
+      expect(firstUvCommand?.args).toContain("runner.py");
+      expect(firstUvCommand?.args).toContain("provision-task-image");
+      expect(firstUvCommand?.env?.KOED_BENCHMARK_DOCKER_RUN_LABEL).toBe(
+        runLabel
+      );
+      if (runLabel)
+        expect(firstUvCommand?.args).toEqual(
+          expect.arrayContaining(["--run-root", config.output_dir])
+        );
+      else expect(firstUvCommand?.args).not.toContain("--run-root");
+      expect(
+        firstUvCommand?.args[firstUvCommand.args.indexOf("--task-hardware") + 1]
+      ).toBe(taskHardware ?? "cpu-only");
+      expect(firstUvCommand?.env?.PATH).toBe(`/tools${path.delimiter}/usr/bin`);
+    }
+  );
 
   it("requires explicit and distinct host/container auth contexts", () => {
     expect(() =>

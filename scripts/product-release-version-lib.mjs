@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import parseChangeset from "@changesets/parse";
 import { parse } from "yaml";
 import { assertKoedReleaseVersion } from "../packages/koed/release-version.mjs";
+import { compareVersions } from "./release-promotion-lib.mjs";
 
 export const productReleasePackagePath = "packages/koed/package.json";
 
@@ -108,6 +109,26 @@ export const assertProductPackageVersions = (root) => {
   if (mismatches.length > 0) {
     throw new Error(
       `Koed product release versions are out of sync:\n- ${mismatches.join("\n- ")}\nRun Changesets before \`pnpm release:version\` to synchronize release artifacts.`
+    );
+  }
+  return version;
+};
+
+// A manifest edit without a version bump must never resume a draft from
+// another commit. Compare the push endpoints, even if main has moved on.
+export const releaseVersionForPush = (root, previous) => {
+  const version = assertProductPackageVersions(root);
+  assertKoedReleaseVersion(previous, "Previous product version");
+  if (version === previous) return "";
+  if (/[+-]/.test(version) || compareVersions(version, previous) <= 0) {
+    throw new Error("Expected a newer stable product version.");
+  }
+  const pending = readdirSync(resolve(root, ".changeset")).filter(
+    (name) => name !== "README.md" && name.endsWith(".md")
+  );
+  if (pending.length) {
+    throw new Error(
+      "Unconsumed changesets in release commit: " + pending.join(", ")
     );
   }
   return version;
@@ -259,10 +280,17 @@ export const assertReleaseWorkflowVersionPropagation = (root) => {
     releaseWorkflowPath,
     failures
   );
+  const versionPath = ".github/workflows/version.yml";
+  const versionJob = findWorkflowJob(
+    parseWorkflow(root, versionPath),
+    "version",
+    versionPath,
+    failures
+  );
   const changesetsStep = findWorkflowStep(
-    releaseJob,
+    versionJob,
     "Create release pull request",
-    "release",
+    "version",
     failures
   );
   if (
@@ -272,7 +300,7 @@ export const assertReleaseWorkflowVersionPropagation = (root) => {
     changesetsStep.with.version !== "pnpm release:version"
   ) {
     failures.push(
-      "release/Create release pull request must run changesets/action with pnpm release:version"
+      "version/Create release pull request must run changesets/action with pnpm release:version"
     );
   }
   const productStep = findWorkflowStep(
@@ -283,13 +311,11 @@ export const assertReleaseWorkflowVersionPropagation = (root) => {
   );
   if (
     productStep?.id !== "product" ||
-    !executableRun(productStep).includes("packages/koed/package.json") ||
-    !/echo\s+["']?version=\$\{version\}["']?\s*>>\s*["']?\$\{GITHUB_OUTPUT\}["']?/.test(
-      executableRun(productStep)
-    )
+    productStep.env?.BEFORE !== "${{ github.event.before }}" ||
+    productStep.run?.trim() !== "node scripts/release-push.mjs version"
   ) {
     failures.push(
-      "release/Read product version must read packages/koed/package.json and publish the product step version"
+      "release/Read product version must run the release push gate against github.event.before"
     );
   }
   if (

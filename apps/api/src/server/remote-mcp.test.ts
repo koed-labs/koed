@@ -220,7 +220,8 @@ describe("API remote MCP bridge", () => {
     expect(payload.result.tools.map((tool) => tool.name)).toEqual([
       "memory_answer",
       "memory_answer_result",
-      "memory_answer_cancel"
+      "memory_answer_cancel",
+      "memory_answer_evidence"
     ]);
     expect(f.apiCalls).toHaveBeenCalledOnce();
     expect(f.resolvePrincipal).toHaveBeenCalledTimes(2);

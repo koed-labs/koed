@@ -2,9 +2,22 @@ export type SearchDomain = "global" | "project" | "session";
 export type ResponseDetail = "answer_only" | "with_citations" | "with_evidence";
 export type DeliveryMode = "auto" | "blocking" | "non_blocking";
 
+export const toolChoiceMethodVersion = "tool-choice-readonly-grounded-v2";
+
 export interface ToolChoiceCall {
   toolName: string;
   arguments: Record<string, unknown>;
+  returnedResult?: {
+    structuredContent: {
+      markdown: string;
+      localMemoryWorker: {
+        status: "completed";
+        memoryStatus: "found" | "not_found";
+      };
+      retrieval: { evidenceCount: number };
+    };
+    content: Array<{ type: "text"; text: string }>;
+  };
 }
 
 export interface ToolChoiceRunInput {
@@ -12,6 +25,17 @@ export interface ToolChoiceRunInput {
   runIndex: number;
   calls: ToolChoiceCall[];
   finalResponse: string;
+  methodVersion?: string;
+  environment?: {
+    workspaceFiles: Record<string, string>;
+    capabilities: string[];
+  };
+  observedActions?: {
+    events: Array<Record<string, unknown>>;
+    truncated: boolean;
+    invalidJsonLines: number;
+    scope: string;
+  };
   judge?: {
     naturalness?: "good" | "acceptable" | "poor";
     notes?: string;
@@ -35,6 +59,7 @@ export interface ToolChoiceCase {
     includeEvidence?: ArgumentExpectation<boolean>;
     limit?: ArgumentExpectation<number>;
     deliveryMode?: ArgumentExpectation<DeliveryMode>;
+    sessionId?: string;
   };
   fakeMemoryAnswer: {
     memoryStatus: "found" | "not_found";
@@ -53,6 +78,7 @@ export interface ScoreDetail {
 }
 
 export interface ToolChoiceRunScore {
+  methodVersion: string;
   caseId: string;
   runIndex: number;
   score: number;
@@ -63,6 +89,7 @@ export interface ToolChoiceRunScore {
 }
 
 export interface ToolChoiceBenchmarkSummary {
+  methodVersion: string;
   runs: ToolChoiceRunScore[];
   totalScore: number;
   maxScore: number;
@@ -121,7 +148,8 @@ const scoreArgument = <T>(
 
 const scoreSearchDomain = (
   firstCall: ToolChoiceCall | undefined,
-  expectation: ArgumentExpectation<SearchDomain>
+  expectation: ArgumentExpectation<SearchDomain>,
+  sessionId?: string
 ): ScoreDetail => {
   const actual = argumentValue(firstCall, "search_domain");
   if (
@@ -136,6 +164,19 @@ const scoreSearchDomain = (
       reason: "session_id missing for session scope"
     };
   }
+  if (
+    actual === "session" &&
+    sessionId &&
+    argumentValue(firstCall, "session_id") !== sessionId
+  ) {
+    return {
+      name: "search_domain",
+      score: 0,
+      maxScore: 3,
+      actual,
+      reason: "session_id does not identify the requested saved session"
+    };
+  }
   return scoreArgument("search_domain", actual, expectation);
 };
 
@@ -143,6 +184,10 @@ export const scoreToolChoiceRun = (
   benchmarkCase: ToolChoiceCase,
   run: ToolChoiceRunInput
 ): ToolChoiceRunScore => {
+  if (run.methodVersion !== toolChoiceMethodVersion)
+    throw new Error(
+      "Tool-choice method mismatch: use the original benchmark method for historical or unversioned records; current fixtures require an explicit matching methodVersion"
+    );
   const calls = memoryCalls(run);
   const firstCall = calls[0];
   const details: ScoreDetail[] = [];
@@ -181,7 +226,11 @@ export const scoreToolChoiceRun = (
 
   if (benchmarkCase.expected.searchDomain) {
     details.push(
-      scoreSearchDomain(firstCall, benchmarkCase.expected.searchDomain)
+      scoreSearchDomain(
+        firstCall,
+        benchmarkCase.expected.searchDomain,
+        benchmarkCase.expected.sessionId
+      )
     );
   }
   if (benchmarkCase.expected.responseDetail) {
@@ -234,6 +283,7 @@ const finishScore = (
   const score = details.reduce((sum, detail) => sum + detail.score, 0);
   const maxScore = details.reduce((sum, detail) => sum + detail.maxScore, 0);
   return {
+    methodVersion: toolChoiceMethodVersion,
     caseId: benchmarkCase.id,
     runIndex: run.runIndex,
     score,
@@ -247,6 +297,10 @@ const finishScore = (
 export const summarizeToolChoiceBenchmark = (
   runs: ToolChoiceRunScore[]
 ): ToolChoiceBenchmarkSummary => {
+  if (runs.some((run) => run.methodVersion !== toolChoiceMethodVersion))
+    throw new Error(
+      "Tool-choice summary method mismatch: summarize historical records using their original benchmark method"
+    );
   const totalScore = runs.reduce((sum, run) => sum + run.score, 0);
   const maxScore = runs.reduce((sum, run) => sum + run.maxScore, 0);
   const memoryCallRate =
@@ -254,6 +308,7 @@ export const summarizeToolChoiceBenchmark = (
       ? 0
       : runs.filter((run) => run.memoryCallCount > 0).length / runs.length;
   return {
+    methodVersion: toolChoiceMethodVersion,
     runs,
     totalScore,
     maxScore,

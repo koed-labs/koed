@@ -6,6 +6,15 @@ the backend stores, projects, embeds, and retrieves memory, while the connected
 AI Client performs Answer Synthesis and creates LCM Summaries through the Local
 AI Runtime.
 
+LCM leaf summaries preserve speaker attribution and the order of decisions.
+Rollups carry those distinctions forward, including revisions and unresolved
+questions. Later statements do not automatically supersede earlier ones.
+
+The [benchmark CLI](benchmarks.md) can supply a controlled execution backend
+for Codex. It holds a worker slot until the session closes. An unsupported
+provider must not fall back to a host process in this mode. Normal local
+execution does not require the benchmark runtime.
+
 Sections describing Managed Conversation execution reflect existing implementation,
 not current product direction. [ADR 0065](adr/0065-capture-and-recall-without-managed-conversation-execution.md)
 removes Koed-managed Conversation execution from scope; retirement and a detailed

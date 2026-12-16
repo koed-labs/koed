@@ -70,6 +70,179 @@ const base = {
 };
 
 describe("recorded Experience Replay policy", () => {
+  it("binds an optional exact tokenizer binary pin into semantic configuration", () => {
+    const legacy = resolveExperienceReplayConfig(base);
+    expect(legacy.embedding).not.toHaveProperty("tokenizer_binary_sha256");
+    const pinned = resolveExperienceReplayConfig({
+      ...base,
+      embedding: { ...base.embedding, tokenizer_binary_sha256: hash }
+    });
+    expect(pinned.embedding.tokenizer_binary_sha256).toBe(hash);
+    expect(pinned.semantic_config_hash).not.toBe(legacy.semantic_config_hash);
+    const changed = resolveExperienceReplayConfig({
+      ...base,
+      embedding: { ...base.embedding, tokenizer_binary_sha256: "b".repeat(64) }
+    });
+    expect(changed.semantic_config_hash).not.toBe(pinned.semantic_config_hash);
+    expect(() =>
+      resolveExperienceReplayConfig({
+        ...base,
+        embedding: { ...base.embedding, tokenizer_binary_sha256: "bad" }
+      })
+    ).toThrow();
+  });
+  it("requires explicit full-profile opt-in for independently configured modern models", () => {
+    const modern = {
+      ...base,
+      profile: "full",
+      concurrency: 1,
+      model_policy: "configured-v1",
+      coding_agent: { id: "gpt-6-luna", reasoning_effort: "max" },
+      price_table: {
+        ...base.price_table,
+        models: {
+          ...base.price_table.models,
+          "gpt-6-luna": base.price_table.models["gpt-5.6-luna"]
+        }
+      }
+    };
+    const resolved = resolveExperienceReplayConfig(modern);
+    expect(resolved).toMatchObject({
+      model_policy: "configured-v1",
+      coding_agent: { id: "gpt-6-luna", reasoning_effort: "max" },
+      memory_answer: { model: worker.model }
+    });
+    expect(resolveExperienceReplayConfig(base)).not.toHaveProperty(
+      "model_policy"
+    );
+    expect(() =>
+      resolveExperienceReplayConfig({
+        ...modern,
+        profile: "quick",
+        coding_agent: base.coding_agent
+      })
+    ).toThrow("requires the full profile");
+    expect(() =>
+      resolveExperienceReplayConfig({
+        ...modern,
+        model_policy: "configured-v2"
+      })
+    ).toThrow();
+    const { model_policy: _policy, ...legacy } = modern;
+    void _policy;
+    expect(resolveExperienceReplayConfig(legacy).semantic_config_hash).not.toBe(
+      resolved.semantic_config_hash
+    );
+  });
+  it("budgets only the coding provider for a cold baseline without helper prices", () => {
+    const cold = {
+      ...base,
+      profile: "full",
+      concurrency: 2,
+      memory_answer: {
+        ...worker,
+        model: { id: "unused-memory-model", reasoning_effort: "low" }
+      },
+      lcm_summary: {
+        ...worker,
+        model: { id: "unused-summary-model", reasoning_effort: "low" }
+      },
+      session_title: {
+        ...worker,
+        model: { id: "unused-title-model", reasoning_effort: "low" }
+      },
+      trajectory_judge: {
+        ...trajectoryJudge,
+        model: { id: "unused-judge-model", reasoning_effort: "medium" }
+      },
+      admission: { ...base.admission, provider_spending_limit_usd: 10 }
+    };
+    const resolved = resolveExperienceReplayConfig(cold, {
+      coldBaseline: true
+    });
+    expect(resolved.maximum_top_level_attempt_cost_usd).toBeCloseTo(0.005);
+    expect(resolved.maximum_judge_call_cost_usd).toBe(0);
+    expect(resolved.maximum_concurrent_overshoot_usd).toBeCloseTo(0.01);
+    expect(() => resolveExperienceReplayConfig(cold)).toThrow("missing price");
+  });
+  it("requires independent Claude coding pins while retaining Codex helper models", () => {
+    const full = {
+      ...base,
+      profile: "full",
+      concurrency: 1,
+      price_table: {
+        ...base.price_table,
+        models: {
+          ...base.price_table.models,
+          "claude-haiku-pinned": base.price_table.models["gpt-5.6-luna"]
+        }
+      },
+      coding_agent: {
+        id: "claude-haiku-pinned",
+        reasoning_effort: "low",
+        harness: "claude"
+      }
+    };
+    expect(() => resolveExperienceReplayConfig(full)).toThrow(
+      "Claude CLI pins"
+    );
+    const resolved = resolveExperienceReplayConfig({
+      ...full,
+      claude_cli: {
+        version: "2.1.118",
+        host_sha256: hash,
+        container_sha256: hash
+      }
+    });
+    expect(resolved.coding_agent.harness).toBe("claude");
+    expect(resolved.memory_answer.model.id).toBe("gpt-5.6-luna");
+    expect(resolved.trajectory_judge.model.id).toBe("gpt-5.6-luna");
+    expect(() =>
+      resolveExperienceReplayConfig({
+        ...full,
+        claude_cli: {
+          version: "2.1.118",
+          host_sha256: hash,
+          container_sha256: hash
+        },
+        coding_agent: { ...full.coding_agent, reasoning_effort: "xhigh" }
+      })
+    ).toThrow("xhigh");
+  });
+  it("selects the explicit TB4 full inventory without changing TB3 profile counts", () => {
+    const full = { ...base, profile: "full", concurrency: 1 };
+    const tb3 = resolveExperienceReplayConfig(full);
+    const dataset = {
+      version: "v4.0.0",
+      corpus_manifest: "/pinned/tb4.json",
+      corpus_sha256: hash
+    };
+    const tb4 = resolveExperienceReplayConfig({ ...full, dataset });
+    expect(tb3.task_count).toBe(74);
+    expect(tb3.coding_agent_attempt_count).toBe(962);
+    expect(tb4.task_count).toBe(66);
+    expect(tb4.coding_agent_attempt_count).toBe(858);
+    expect(tb4.semantic_config_hash).not.toBe(tb3.semantic_config_hash);
+    expect(() => resolveExperienceReplayConfig({ ...base, dataset })).toThrow(
+      "full profile"
+    );
+  });
+  it("supports explicit max reasoning in full while preserving pinned quick policy", () => {
+    const config = {
+      ...base,
+      coding_agent: { id: "gpt-5.6-luna", reasoning_effort: "max" }
+    };
+    expect(() => resolveExperienceReplayConfig(config)).toThrow(
+      "low reasoning"
+    );
+    expect(
+      resolveExperienceReplayConfig({
+        ...config,
+        profile: "full",
+        concurrency: 1
+      }).coding_agent.reasoning_effort
+    ).toBe("max");
+  });
   it("pins low-cost models, workers, embedding identity, prices and cost overshoot", () => {
     const resolved = resolveExperienceReplayConfig(base);
     expect(resolved.maximum_top_level_attempt_cost_usd).toBeCloseTo(0.025);

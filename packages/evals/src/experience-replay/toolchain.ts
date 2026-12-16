@@ -107,6 +107,12 @@ export interface CodexToolchainAttestation {
   models: readonly CodexAppServerModelOption[];
 }
 
+export interface ClaudeToolchainAttestation {
+  executable: ExecutableAttestation;
+  requestedModel: string;
+  modelVerification: "requested_only";
+}
+
 export const sha256File = async (filename: string): Promise<string> => {
   const digest = createHash("sha256");
   await new Promise<void>((resolve, reject) => {
@@ -123,12 +129,17 @@ const regexEscape = (value: string): string =>
 
 export const assertExactVersionOutput = (
   versionOutput: string,
-  expectedVersion: string
+  expectedVersion: string,
+  kind: "codex" | "claude" = "codex"
 ): void => {
   const expected = regexEscape(expectedVersion);
   if (
     versionOutput !== expectedVersion &&
-    !new RegExp(`^codex(?:-cli)?[ \\t]+${expected}$`, "u").test(versionOutput)
+    !(
+      kind === "claude"
+        ? new RegExp(`^${expected}(?: \\(Claude Code\\))?$`, "u")
+        : new RegExp(`^codex(?:-cli)?[ \\t]+${expected}$`, "u")
+    ).test(versionOutput)
   ) {
     throw new Error(
       `Executable version mismatch: expected exact version ${expectedVersion}`
@@ -141,12 +152,14 @@ export const attestExecutable = async ({
   versionArguments,
   expectedSha256,
   expectedVersion,
+  kind = "codex",
   executor = executeBoundedCommand
 }: {
   binary: string;
   versionArguments: readonly string[];
   expectedSha256: string;
   expectedVersion: string;
+  kind?: "codex" | "claude";
   executor?: BoundedCommandExecutor;
 }): Promise<ExecutableAttestation> => {
   if (!SHA256.test(expectedSha256))
@@ -174,7 +187,7 @@ export const attestExecutable = async ({
     maxOutputBytes: DEFAULT_OUTPUT_BYTES
   });
   const versionOutput = `${stdout}${stderr}`.trim();
-  assertExactVersionOutput(versionOutput, expectedVersion);
+  assertExactVersionOutput(versionOutput, expectedVersion, kind);
   const after = await stat(canonicalBinary);
   const afterHash = await sha256File(canonicalBinary);
   if (
@@ -192,6 +205,31 @@ export const attestExecutable = async ({
     sizeBytes: before.size,
     version: expectedVersion,
     versionOutput
+  });
+};
+
+/** Claude has no offline model/list: the exact requested model remains unverified until execution. */
+export const attestClaudeToolchain = async (input: {
+  binary: string;
+  expectedSha256: string;
+  expectedVersion: string;
+  requestedModel: string;
+  executor?: BoundedCommandExecutor;
+}): Promise<ClaudeToolchainAttestation> => {
+  if (
+    !input.requestedModel ||
+    input.requestedModel.trim() !== input.requestedModel
+  )
+    throw new Error("Claude requested model must be an exact identity");
+  const executable = await attestExecutable({
+    ...input,
+    kind: "claude",
+    versionArguments: ["--version"]
+  });
+  return Object.freeze({
+    executable,
+    requestedModel: input.requestedModel,
+    modelVerification: "requested_only"
   });
 };
 

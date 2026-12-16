@@ -24,7 +24,9 @@ process.once("disconnect", () => void close().finally(() => process.exit(0)));
 
 try {
   const { buildServer } = await import("@koed-labs/api");
-  app = await buildServer({ runMemoryJobsInlineForTests: true });
+  app = await buildServer({
+    runMemoryJobsInlineForTests: true
+  });
   await app.listen({ host: "127.0.0.1", port: 0 });
   const address = app.server.address();
   if (!address || typeof address === "string") {
@@ -34,8 +36,19 @@ try {
     type: "listening",
     url: `http://127.0.0.1:${address.port}`
   });
-} catch {
-  process.send?.({ type: "startup-error" });
+} catch (error) {
+  const startupCode =
+    error instanceof Error &&
+    /Failed to load native module: [A-Za-z0-9_-]+\.node/.test(error.message)
+      ? "native_dependency_unavailable"
+      : error &&
+          typeof error === "object" &&
+          "code" in error &&
+          (error.code === "MODULE_NOT_FOUND" ||
+            error.code === "ERR_MODULE_NOT_FOUND")
+        ? "module_unavailable"
+        : "startup_failed";
+  process.send?.({ type: "startup-error", startupCode });
   await close().catch(() => undefined);
   process.exit(1);
 }

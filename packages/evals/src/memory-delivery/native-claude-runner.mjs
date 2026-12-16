@@ -30,6 +30,7 @@ const cases = option("--case")?.split(",") ?? ["background_enabled"];
 if (cases.some((c) => !claudeDeliveryScenarios.includes(c)))
   throw new Error("Unknown Claude delivery case");
 const binary = option("--claude") ?? "claude";
+const requestedModel = option("--model");
 const version = spawnSync(binary, ["--version"], { encoding: "utf8" });
 if (version.status !== 0) throw new Error("Claude version check failed");
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -192,6 +193,7 @@ async function runCase(scenario) {
   ].join("\n");
   const command = [
     "--print",
+    ...(requestedModel ? ["--model", requestedModel] : []),
     "--verbose",
     "--output-format",
     "stream-json",

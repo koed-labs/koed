@@ -73,7 +73,10 @@ import {
   resolveLcmSummaryServiceConfig,
   startLcmSummaryService
 } from "./lcm-summary-service.js";
-import { resolveLcmSummaryWorkerConfig } from "./lcm-summary-worker.js";
+import {
+  resolveLcmSummaryWorkerConfig,
+  type LcmSummaryWorkerConfig
+} from "./lcm-summary-worker.js";
 import {
   LOCAL_AI_RUNTIME_PROTOCOL_VERSION,
   localRuntimeConversationBindingSchema,
@@ -364,6 +367,7 @@ export interface StartLocalAiRuntimeOptions {
   host?: "127.0.0.1";
   port?: number;
   serviceFactory?: LocalAiRuntimeServiceFactory;
+  sessionTitleWorkerConfig?: LcmSummaryWorkerConfig;
   allowTeamRuntime?: boolean;
 }
 
@@ -404,6 +408,7 @@ export type LocalAiRuntimeServiceFactory = (options: {
   environment: NodeJS.ProcessEnv;
   koedHome: string;
   teamRecallAvailable?: boolean;
+  sessionTitleWorkerConfig?: LcmSummaryWorkerConfig;
 }) => Promise<LocalAiRuntimeServices>;
 
 export interface LocalAiRuntimeServiceDependencies {
@@ -459,7 +464,8 @@ export const startDefaultLocalAiRuntimeServices = async (
     apiClient,
     environment,
     koedHome,
-    teamRecallAvailable
+    teamRecallAvailable,
+    sessionTitleWorkerConfig
   }: Parameters<LocalAiRuntimeServiceFactory>[0],
   dependencies: LocalAiRuntimeServiceDependencies = defaultServiceDependencies
 ): Promise<LocalAiRuntimeServices> => {
@@ -474,7 +480,10 @@ export const startDefaultLocalAiRuntimeServices = async (
     backgroundClient,
     {
       serviceConfig: resolveLcmSummaryServiceConfig(environment),
-      workerConfig: resolveLcmSummaryWorkerConfig(environment)
+      workerConfig: resolveLcmSummaryWorkerConfig(environment),
+      ...(sessionTitleWorkerConfig
+        ? { titleWorkerConfig: sessionTitleWorkerConfig }
+        : {})
     }
   );
   let lcmWorkWatcher: Awaited<ReturnType<typeof watchKoedLocalWork>> | null =
@@ -938,6 +947,7 @@ export const startLocalAiRuntime = async ({
   host = "127.0.0.1",
   port = 0,
   serviceFactory = startDefaultLocalAiRuntimeServices,
+  sessionTitleWorkerConfig,
   allowTeamRuntime = false
 }: StartLocalAiRuntimeOptions = {}): Promise<LocalAiRuntimeHandle> => {
   const koedHome = resolveKoedHome(environment);
@@ -955,7 +965,8 @@ export const startLocalAiRuntime = async ({
     apiClient,
     environment,
     koedHome,
-    teamRecallAvailable
+    teamRecallAvailable,
+    ...(sessionTitleWorkerConfig ? { sessionTitleWorkerConfig } : {})
   });
   const executor = services.executor;
   const maxActiveAnswers = positiveInteger(
