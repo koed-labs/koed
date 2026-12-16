@@ -5,6 +5,7 @@ import {
 } from "./ai-client-authorization.js";
 import { setupClaude } from "./claude-setup.js";
 import { setupPi } from "./pi-setup.js";
+import { manageGrokBuild } from "./grok-build-product.js";
 import { setupAntigravityProduct } from "./antigravity-integration.js";
 import {
   changeAntigravityPreference,
@@ -35,6 +36,16 @@ export const createDesktopStatusRpcHandler = (options: {
 }): ((message: unknown) => boolean) => {
   const dependencies = { desktopRuntimeCapability: options.capability };
   const setupOptions = { ...dependencies, environment: options.environment };
+  const grokBuild = (
+    operation: "setup" | "repair",
+    installation: "cli" | "desktop"
+  ) =>
+    manageGrokBuild(
+      operation,
+      [installation],
+      options.environment,
+      options.capability
+    );
   const antigravityPreference = (action: AntigravityPreferenceAction) =>
     Promise.resolve().then(() =>
       changeAntigravityPreference(
@@ -94,6 +105,10 @@ export const createDesktopStatusRpcHandler = (options: {
       });
     },
     "setup-core": () => setupCore(setupOptions),
+    "setup-grok-build-cli": () => grokBuild("setup", "cli"),
+    "repair-grok-build-cli": () => grokBuild("repair", "cli"),
+    "setup-grok-build-desktop": () => grokBuild("setup", "desktop"),
+    "repair-grok-build-desktop": () => grokBuild("repair", "desktop"),
     "setup-codex": (_startup: boolean, deferHistory: boolean) =>
       connect(deferHistory, "codex", () => setupCodex(setupOptions)),
     "repair-codex": (_startup: boolean, deferHistory: boolean) =>

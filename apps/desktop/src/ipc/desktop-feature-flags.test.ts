@@ -35,13 +35,3 @@ describe("Desktop feature flags", () => {
     }
   );
 });
-
-it("enables Grok Build only for the explicit preview flag", () => {
-  expect(
-    desktopFeatureFlagsFromEnvironment({}).grokBuildPreview
-  ).toBeUndefined();
-  expect(
-    desktopFeatureFlagsFromEnvironment({ KOED_GROK_PREVIEW: "1" })
-      .grokBuildPreview
-  ).toBe(true);
-});

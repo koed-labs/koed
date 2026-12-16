@@ -2943,7 +2943,7 @@ describe("Home", () => {
     });
     vi.stubGlobal("koedDesktop", {
       invoke,
-      featureFlags: { grokBuildPreview: true }
+      appleSilicon: true
     });
     await render({
       entries: [entry("koed", "2026-11-03T11:00:00Z")],

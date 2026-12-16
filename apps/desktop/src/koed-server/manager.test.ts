@@ -215,73 +215,88 @@ const createLifecycleRaceSpawn = (requests: Record<string, unknown>[]) => {
 };
 
 describe("Koed server desktop manager", () => {
-  it("limits Grok Build preview mutations to the selected installation", async () => {
-    const result = { ok: false, client: "grok-build", installations: [] };
-    const execFile = vi.fn((_command, _args, _options, callback) =>
-      callback(null, JSON.stringify(result), "")
-    );
-    const make = (environment: NodeJS.ProcessEnv, packaged = false) =>
-      createKoedServerManager({
+  it.each([false, true])(
+    "limits Grok Build changes to the selected installation (packaged=%s)",
+    async (packaged) => {
+      const requests: Record<string, unknown>[] = [];
+      const result = { ok: false, client: "grok-build", installations: [] };
+      const execFile = vi.fn((_command, _args, _options, callback) =>
+        callback(null, JSON.stringify(result), "")
+      );
+      const handlers = createKoedServerManager({
         repoRoot: "/repo",
         cliPath: "/repo/cli.js",
-        environment,
+        environment: {},
         createCliInvocation: (args) => ({
           command: "/node",
           args,
-          env: environment
+          env: {}
         }),
         ...(packaged
-          ? { packagedResourcesPath: "/app/Contents/Resources" }
+          ? {
+              packagedResourcesPath: "/app/Contents/Resources",
+              createSupervisorInvocation: () => ({
+                command: "/electron",
+                args: ["private-entry.js"],
+                env: {}
+              })
+            }
           : {}),
         existsSync: () => true,
         execFile,
-        spawn: vi.fn(),
+        spawn: createLifecycleRaceSpawn(requests) as never,
         openExternal: async () => undefined
       }).handlers;
-    const env = { KOED_GROK_PREVIEW: "1" };
-    expect(() => make({}).check_grok_build()).toThrow(/disabled/);
-    expect(() => make(env, true).check_grok_build()).toThrow(/disabled/);
-    const handlers = make(env);
-    expect(() => handlers.setup_grok_build({ installation: "cli" })).toThrow(
-      /confirm/
-    );
-    expect(() =>
-      handlers.remove_grok_build({
-        operatorConsented: true,
-        installation: "both"
-      })
-    ).toThrow(/confirm/);
-    expect(execFile).not.toHaveBeenCalled();
-    expect(await handlers.check_grok_build()).toEqual(result);
-    for (const installation of ["cli", "desktop"]) {
-      for (const choice of ["enable", "disable"] as const) {
-        const action = handlers[`${choice}_grok_build_history`];
-        expect(() => action({ installation })).toThrow(/confirm/);
-        await action({ installation, operatorConsented: true });
-        expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
-          "setup",
-          "grok-build",
-          "--" + installation,
-          choice === "enable" ? "--import-history" : "--without-history",
-          "--json"
-        ]);
-      }
-      for (const operation of ["setup", "repair", "remove"] as const) {
-        const supplied = await handlers[`${operation}_grok_build`]({
-          installation,
+      expect(() => handlers.setup_grok_build({ installation: "cli" })).toThrow(
+        /confirm/
+      );
+      expect(() =>
+        handlers.remove_grok_build({
           operatorConsented: true,
-          profile: "/ignored"
-        });
-        expect(supplied).toEqual(result);
-        expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
-          operation,
-          "grok-build",
-          "--" + installation,
-          "--json"
-        ]);
+          installation: "both"
+        })
+      ).toThrow(/confirm/);
+      expect(execFile).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(0);
+      expect(await handlers.check_grok_build()).toEqual(result);
+      for (const installation of ["cli", "desktop"]) {
+        for (const choice of ["enable", "disable"] as const) {
+          const action = handlers[`${choice}_grok_build_history`];
+          expect(() => action({ installation })).toThrow(/confirm/);
+          await action({ installation, operatorConsented: true });
+          expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
+            "setup",
+            "grok-build",
+            "--" + installation,
+            choice === "enable" ? "--import-history" : "--without-history",
+            "--json"
+          ]);
+        }
+        for (const operation of ["setup", "repair", "remove"] as const) {
+          const supplied = await handlers[`${operation}_grok_build`]({
+            installation,
+            operatorConsented: true,
+            profile: "/ignored"
+          });
+          if (packaged && operation !== "remove") {
+            expect(requests.at(-1)).toMatchObject({
+              type: "koed.desktop.status.request",
+              action: `${operation}-grok-build-${installation}`
+            });
+            expect(requests.at(-1)).not.toHaveProperty("profile");
+            continue;
+          }
+          expect(supplied).toEqual(result);
+          expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
+            operation,
+            "grok-build",
+            "--" + installation,
+            "--json"
+          ]);
+        }
       }
     }
-  });
+  );
 
   it("routes Recall activity through bounded Personal API Token operations", async () => {
     const base = resolve(

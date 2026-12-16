@@ -452,8 +452,7 @@ function Keycaps({
   onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
-  if (!clients.length && !window.koedDesktop?.featureFlags?.grokBuildPreview)
-    return null;
+  if (!clients.length && !window.koedDesktop?.appleSilicon) return null;
   return (
     <ul className="v1-home-keycaps" aria-label="AI Clients">
       {clients.map((client) => (

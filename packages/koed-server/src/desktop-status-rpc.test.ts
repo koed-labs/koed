@@ -12,12 +12,16 @@ const setup = vi.hoisted(() => ({
   home: "",
   verified: true,
   doctorOk: true,
+  grokBuild: vi.fn(async () => ({ ok: true, client: "grok-build" })),
   claude: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
   pi: vi.fn(async () => ({ ok: true, koedHome: setup.home })),
   antigravity: vi.fn(async () => ({ ok: true, koedHome: setup.home }))
 }));
 vi.mock("./claude-setup.js", () => ({ setupClaude: setup.claude }));
 vi.mock("./pi-setup.js", () => ({ setupPi: setup.pi }));
+vi.mock("./grok-build-product.js", () => ({
+  manageGrokBuild: setup.grokBuild
+}));
 vi.mock("./antigravity-integration.js", () => ({
   setupAntigravityProduct: setup.antigravity,
   configureAntigravityMemoryProfile: (_home: string, enabled: boolean) =>
@@ -89,6 +93,28 @@ const runSetup = async (
 };
 
 describe("private Desktop AI Client setup", () => {
+  it.each([
+    ["setup", "cli"],
+    ["repair", "cli"],
+    ["setup", "desktop"],
+    ["repair", "desktop"]
+  ])(
+    "runs Grok Build %s only for %s with Desktop authority",
+    async (operation, installation) => {
+      const { send, capability, environment } = await runSetup(
+        `${operation}-grok-build-${installation}`
+      );
+      expect(setup.grokBuild).toHaveBeenLastCalledWith(
+        operation,
+        [installation],
+        environment,
+        capability
+      );
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        result: { ok: true, client: "grok-build" }
+      });
+    }
+  );
   it("holds history when onboarding connects Antigravity, including after a repair", async () => {
     await runSetup("setup-antigravity", true);
     expect(

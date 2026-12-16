@@ -79,7 +79,7 @@ function confirmation(operation: Mutation, entry: Entry) {
 }
 
 export function GrokBuildPreview({ home = false }: { home?: boolean }) {
-  if (!window.koedDesktop?.featureFlags?.grokBuildPreview) return null;
+  if (!window.koedDesktop?.appleSilicon) return null;
   return <Preview home={home} />;
 }
 
@@ -164,11 +164,10 @@ function Preview({ home }: { home: boolean }) {
           <DialogHeader>
             <DialogTitle>Grok Build</DialogTitle>
             <DialogDescription>
-              Developer preview. Use disposable profiles and keep your existing
-              Memory Model. Koed captures new turns in the CLI and the Desktop
-              editor chat. The Agents Window does not provide the required
-              transcript. Historical Import stays off until you choose Import
-              history.
+              Keep your existing Memory Model. Koed captures new turns in the
+              CLI and the Desktop editor chat. The Agents Window does not
+              provide the required transcript. Historical Import stays off until
+              you choose Import history.
             </DialogDescription>
           </DialogHeader>
           {busy && <p role="status">Checking Grok Build settings…</p>}

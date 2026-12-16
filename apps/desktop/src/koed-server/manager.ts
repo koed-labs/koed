@@ -5428,6 +5428,7 @@ export const createKoedServerManager = ({
       | "repair-pi"
       | "setup-antigravity"
       | "repair-antigravity"
+      | `${"setup" | "repair"}-grok-build-${"cli" | "desktop"}`
       | AntigravityPreferenceAction,
     startup = false,
     mutation: { deferHistory?: true; replaceMcpEntryNamed?: string } = {}
@@ -6914,14 +6915,11 @@ export const createKoedServerManager = ({
           }
         });
 
-  // Only the development build exposes the preview. Keep the renderer
-  // away from profile paths, hook commands and the CLI argument list.
+  // Keep profile paths, hook commands and CLI arguments out of the renderer.
   const runGrokBuild = (
     operation: "enable" | "disable" | "check" | "setup" | "repair" | "remove",
     args?: Record<string, unknown>
   ) => {
-    if (packagedResourcesPath || environment.KOED_GROK_PREVIEW !== "1")
-      throw new Error("Grok Build preview is disabled.");
     if (operation === "check") return runJson(["check", "grok-build"], 90_000);
     const installation = args?.installation;
     if (
@@ -6929,6 +6927,13 @@ export const createKoedServerManager = ({
       (installation !== "cli" && installation !== "desktop")
     )
       throw new Error("Choose a Grok Build installation and confirm access.");
+    if (
+      createSupervisorInvocation &&
+      (operation === "setup" || operation === "repair")
+    )
+      return runPrivateAiClientAction(
+        `${operation}-grok-build-${installation}`
+      );
     if (operation === "enable" || operation === "disable")
       return runJson(
         [

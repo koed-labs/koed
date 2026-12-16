@@ -39,15 +39,16 @@ it("checks each installation on demand and confirms only the selected one", asyn
       error: "Check conflicting entries."
     })
     .mockRejectedValueOnce(new Error("unavailable"));
-  vi.stubGlobal("koedDesktop", { invoke });
+  vi.stubGlobal("koedDesktop", { invoke, appleSilicon: false });
 
   act(() => root.render(<GrokBuildPreview />));
   expect(host.textContent).toBe("");
   vi.stubGlobal("koedDesktop", {
     invoke,
-    featureFlags: { grokBuildPreview: true }
+    appleSilicon: true
   });
   act(() => root.render(<GrokBuildPreview />));
+  expect(invoke).not.toHaveBeenCalled();
   const click = async (button: HTMLButtonElement | null) => {
     expect(button).toBeTruthy();
     await act(async () => {
