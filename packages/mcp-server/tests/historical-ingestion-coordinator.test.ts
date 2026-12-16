@@ -27,6 +27,7 @@ import {
 } from "../src/historical-ingestion-coordinator.js";
 import { MemoryApiError, type MemoryApiClient } from "../src/index.js";
 import { buildCodexHistoricalJournalRange } from "../src/codex-transcript-parser.js";
+import { readCodexWatcherActivation } from "../src/codex-transcript-watcher.js";
 import * as codexJournal from "../src/codex-transcript-journal.js";
 import { historicalCompletionOutcome } from "../src/automatic-historical-provider.js";
 import {
@@ -488,6 +489,68 @@ describe("provider-owned historical discovery", () => {
       }
     }
   );
+
+  it("resumes a frozen selection after the legacy activation checkpoint is repaired", async () => {
+    const koedHome = temporaryDirectory();
+    const directory = path.join(koedHome, "state");
+    mkdirSync(directory);
+    const activation = path.join(directory, "codex-transcript-watcher.json");
+    writeFileSync(activation, "{");
+    const saved = {
+      candidateId: "saved",
+      aiClient: "codex",
+      frontierOffset: 123,
+      frontierLine: 2,
+      latestActivityAt: "2026-01-01T00:00:00.000Z"
+    };
+    writeFileSync(
+      path.join(directory, "codex-historical-ingestion.json"),
+      JSON.stringify({
+        version: 1,
+        selectionFrozen: true,
+        runCompleted: false,
+        selections: [saved]
+      })
+    );
+    const onError = vi.fn();
+    const seen: number[] = [];
+    const adapter: HistoricalProviderAdapter<string> = {
+      aiClient: "codex",
+      legacyActivationAt: readCodexWatcherActivation,
+      candidateId: (id) => id,
+      selectCandidates: () => [{ ...saved, frontierOffset: 999 }],
+      async processNextBatch({ selection }) {
+        seen.push(selection.frontierOffset);
+        return { state: "completed", selection };
+      }
+    };
+    vi.useFakeTimers();
+    try {
+      const coordinator = startHistoricalIngestionCoordinator({
+        adapter,
+        koedHome,
+        retryMs: 1000,
+        onError
+      });
+      try {
+        coordinator.offerCandidates(["saved"]);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(onError).toHaveBeenCalledWith(
+          "codex_activation_checkpoint_unreadable"
+        );
+        expect(seen).toEqual([]);
+        const activatedAt = "2026-01-02T00:00:00.000Z";
+        writeFileSync(activation, JSON.stringify({ version: 5, activatedAt }));
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(coordinator.snapshot().history?.anchorAt).toBe(activatedAt);
+        expect(seen).toEqual([123]);
+      } finally {
+        await coordinator.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each([0, 1])(
     "finishes %i skipped selections locally without scheduling retries",
