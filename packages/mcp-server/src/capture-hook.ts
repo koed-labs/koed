@@ -238,6 +238,29 @@ export const recordCaptureHookFolder = async (
   }
 };
 
+// Desktop drops empty environment values. Git needs the empty reset before
+// a replacement credential helper or even a local rev-parse fails. Repair
+// only that pair in the short-lived hook process. Leave other gaps to Git.
+export function restoreGrokDesktopGitConfig(env: NodeJS.ProcessEnv) {
+  const count = Number(env.GIT_CONFIG_COUNT);
+  if (!Number.isSafeInteger(count) || count < 2) return;
+  for (const name of Object.keys(env)) {
+    const match = /^GIT_CONFIG_KEY_(\d+)$/.exec(name);
+    if (!match) continue;
+    const index = Number(match[1]);
+    const key = env[name];
+    if (
+      index + 1 < count &&
+      key &&
+      /^credential\..+\.helper$/i.test(key) &&
+      env[`GIT_CONFIG_KEY_${index + 1}`] === key &&
+      env[`GIT_CONFIG_VALUE_${index + 1}`] &&
+      env[`GIT_CONFIG_VALUE_${index}`] === undefined
+    )
+      env[`GIT_CONFIG_VALUE_${index}`] = "";
+  }
+}
+
 const main = async (): Promise<void> => {
   const args = process.argv.slice(2);
   const grok = args.includes("--source=grok-build-cli")
@@ -261,7 +284,8 @@ const main = async (): Promise<void> => {
               : undefined;
           const request =
             typeof sessionId === "string" ? signals.active(sessionId) : null;
-          if (request)
+          if (request) {
+            if (grok === "desktop") restoreGrokDesktopGitConfig(process.env);
             await resolveCaptureFolderObservation({
               cwd: request.folder,
               env,
@@ -269,6 +293,7 @@ const main = async (): Promise<void> => {
               externalSessionId: grokBuildExternalSessionId(request),
               newConversation: !request.start?.offset
             });
+          }
           await requestKoedLocalWork(
             koedHome,
             grok === "cli"
