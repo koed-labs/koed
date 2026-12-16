@@ -398,7 +398,7 @@ const insertUsageRows = (
 };
 
 // Projection supplies deterministic identities and ordinary transcript sources.
-// A conflict or an extended reference needs the normal per-record validation.
+// Extended references still need the normal per-record validation.
 export const insertProjectedUsage = async (
   pool: pg.Pool,
   actor: ActorContext,
@@ -424,8 +424,18 @@ export const insertProjectedUsage = async (
   for (let i = 0; i < rows.length; i += 128) {
     const page = rows.slice(i, i + 128);
     const result = await insertUsageRows(pool, actor.userId, page);
-    if (result.rowCount !== page.length)
-      throw new Error("Retry existing usage");
+    if (result.rowCount === page.length) continue;
+    // As on the individual path, a conflict is a replay only if the
+    // original usage is visible to this owner under the same key.
+    const keys = [...new Set(page.map((row) => row.idempotencyKey))];
+    const visible = await pool.query(
+      `select distinct idempotency_key from workflow_token_usage
+       where owner_user_id = $1 and visibility = $2::visibility_scope
+         and idempotency_key = any($3::text[])`,
+      [actor.userId, visibility, keys]
+    );
+    if (visible.rowCount !== keys.length)
+      throw new Error("Token usage requires individual validation");
   }
 };
 

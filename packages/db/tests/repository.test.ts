@@ -36322,6 +36322,14 @@ describeDb("memory repository visibility", () => {
         [session.id]
       );
       await project();
+      // The recovered usage and both source statuses must commit together.
+      const committed = await pool.query(
+        `select 1 from workflow_token_usage u
+         join conversation_items ci on ci.session_id = u.session_id and ci.xmin = u.xmin
+         where u.owner_user_id=$1 and ci.projection_status='projected'`,
+        [owner.id]
+      );
+      expect(committed.rowCount).toBe(2);
     }
     const usage = await pool.query<{
       idempotency_key: string;
