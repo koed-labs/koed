@@ -58,6 +58,7 @@ export const isAntigravityConnectionId = (
 // One local product revision serializes setup and removal. The installations
 // keep independent live boundaries. Do not put these in the remote harness list.
 const grokBuildGrant = z.strictObject({
+  historyId: z.uuid().optional(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   revision: z.number().int().positive(),
   updatedAt: z.iso.datetime()
@@ -524,6 +525,29 @@ export function readGrokBuildConsent(
 }
 
 const installations = ["cli", "desktop"] as const;
+// Changing history must not invalidate pending live turns or move the cutoff.
+export function setGrokBuildHistory(
+  koedHome: string,
+  installation: GrokBuildInstallation,
+  expectedRevision: number,
+  enabled: boolean
+) {
+  return withConnectionsLock(koedHome, () => {
+    const state = parse(koedHome);
+    if (state.kind !== "valid") return false;
+    const product = state.record.clients["grok-build"];
+    const grant = product?.[installation];
+    if (!product || !grant || product.revision !== expectedRevision)
+      return false;
+    if (Boolean(grant.historyId) === enabled) return true;
+    if (enabled) grant.historyId = randomUUID();
+    else delete grant.historyId;
+    product.revision++;
+    write(koedHome, { ...state.record, updatedAt: new Date().toISOString() });
+    return true;
+  });
+}
+
 type GrokBuildChange = Partial<Record<GrokBuildInstallation, string | null>>;
 
 function updateGrokBuild(

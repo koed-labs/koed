@@ -20,17 +20,23 @@ const cliSession = z.object({
   schemaVersion: z.literal(1),
   origin: z.literal("host-native"),
   sessionId: z.uuid(),
-  workspacePaths: z.tuple([z.string()])
+  workspacePaths: z.tuple([z.string()]),
+  createdAtMs: z.int().positive().optional(),
+  updatedAtMs: z.int().positive().optional()
 });
-async function matchesCliSession(source: GrokBuildTranscript) {
+export async function readGrokBuildCliSession(
+  profile: string,
+  sessionId: string
+) {
+  if (!z.uuid().safeParse(sessionId).success) return null;
   const target = path.join(
-    source.profile,
+    profile,
     "agent-host",
     "sessions",
-    source.sessionId,
+    sessionId,
     "meta.json"
   );
-  if ((await realpath(target)) !== target) return false;
+  if ((await realpath(target)) !== target) return null;
   const file = await open(
     target,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -43,7 +49,7 @@ async function matchesCliSession(source: GrokBuildTranscript) {
       before.size < 1n ||
       before.size > 65536n
     )
-      return false;
+      return null;
     const bytes = Buffer.alloc(Number(before.size));
     const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
     const after = await lstat(target, { bigint: true });
@@ -54,18 +60,24 @@ async function matchesCliSession(source: GrokBuildTranscript) {
       after.ctimeNs !== before.ctimeNs ||
       (await realpath(target)) !== target
     )
-      return false;
+      return null;
     const session = cliSession.safeParse(
       JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
     );
-    return (
-      session.success &&
-      session.data.sessionId === source.sessionId &&
-      session.data.workspacePaths[0] === source.folder
-    );
+    return session.success && session.data.sessionId === sessionId
+      ? session.data
+      : null;
   } finally {
     await file.close();
   }
+}
+
+async function matchesCliSession(source: GrokBuildTranscript) {
+  const session = await readGrokBuildCliSession(
+    source.profile,
+    source.sessionId
+  );
+  return session?.workspacePaths[0] === source.folder;
 }
 
 const nativePath = z.string().min(1).max(4096);

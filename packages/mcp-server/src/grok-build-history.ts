@@ -1,0 +1,366 @@
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import {
+  readAiClientConnections,
+  type GrokBuildInstallation
+} from "@koed-labs/shared/ai-client-connections";
+import { activeGrokBuildRegistration } from "./grok-build-signals.js";
+import {
+  grokBuildExternalSessionId,
+  readGrokBuildCliSession
+} from "./grok-build-events.js";
+import {
+  grokBuildDigest,
+  grokBuildTranscriptPath,
+  grokBuildTurnLimit,
+  parseGrokBuildTurn,
+  type GrokBuildTranscript
+} from "./grok-build-transcript.js";
+import { grokBuildItems } from "./grok-build-items.js";
+
+export function grokBuildHistoryGrant(
+  home: string,
+  installation: GrokBuildInstallation,
+  historyId: string
+) {
+  const registration = activeGrokBuildRegistration(home, installation);
+  const grant =
+    readAiClientConnections(home)?.clients["grok-build"]?.[installation];
+  if (
+    !registration ||
+    !historyId ||
+    grant?.historyId !== historyId ||
+    grant.revision !== registration.revision
+  )
+    return null;
+  return { ...registration, historyId, cutoff: Date.parse(grant.updatedAt) };
+}
+export type GrokHistoryGrant = NonNullable<
+  ReturnType<typeof grokBuildHistoryGrant>
+>;
+
+const header = z.object({
+  composerId: z.uuid(),
+  workspaceId: z.string().regex(/^[a-f0-9]{32}$/),
+  createdAt: z.int().positive(),
+  lastUpdatedAt: z.int().positive(),
+  folder: z.string(),
+  workspace: z.string(),
+  scheme: z.literal("file"),
+  fsPath: z.string().nullable(),
+  authority: z.string().nullish()
+});
+
+// Read only the per-Conversation workspace reference, never message bodies
+// or the credentials and settings in the same database.
+async function desktopHeaders(profile: string, id?: string) {
+  const file = path.join(
+    path.dirname(profile),
+    "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+  );
+  if (
+    (await realpath(file).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    })) !== file ||
+    !(await lstat(file)).isFile()
+  )
+    return [];
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(file, {
+    readOnly: true,
+    enableDoubleQuotedStringLiterals: false
+  });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF");
+    const sql = `select composerId, workspaceId, createdAt, lastUpdatedAt,
+      json_extract(value,'$.workspaceIdentifier.id') workspace,
+      json_extract(value,'$.workspaceIdentifier.uri.scheme') scheme,
+      json_extract(value,'$.workspaceIdentifier.uri.authority') authority,
+      json_extract(value,'$.workspaceIdentifier.uri.path') folder,
+      json_extract(value,'$.workspaceIdentifier.uri.fsPath') fsPath
+      from composerHeaders where isSubagent=0 and json_valid(value)
+      and json_extract(value,'$.isWorktree')=0 and json_extract(value,'$.composerId')=composerId`;
+    const rows = id
+      ? db.prepare(sql + " and composerId=?").all(id)
+      : db.prepare(sql).all();
+    return rows.flatMap((row) => {
+      const parsed = header.safeParse(row);
+      if (!parsed.success) return [];
+      const h = parsed.data;
+      if (
+        h.workspace !== h.workspaceId ||
+        h.authority ||
+        (h.fsPath !== null && h.fsPath !== h.folder)
+      )
+        return [];
+      return [
+        {
+          sessionId: h.composerId,
+          folder: h.folder,
+          created: h.createdAt,
+          updated: h.lastUpdatedAt
+        }
+      ];
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export interface GrokHistoryCandidate extends GrokBuildTranscript {
+  sourceSessionId: string;
+  latestActivityAt: string;
+  frontierOffset: number;
+  snapshot: string;
+  created: number;
+}
+
+async function unredirected(folder: string) {
+  for (let current = folder; ; current = path.dirname(current)) {
+    try {
+      return (
+        (await lstat(current)).isDirectory() &&
+        (await realpath(current)) === current
+      );
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+        path.dirname(current) === current
+      )
+        return false;
+    }
+  }
+}
+
+export async function discoverGrokBuildHistory(
+  grant: GrokHistoryGrant,
+  check: () => void,
+  only?: readonly string[],
+  diagnostic?: (code: string) => void
+) {
+  const { profile, installation, cutoff } = grant;
+  const wanted = only && new Set(only);
+  const ids = only
+    ?.map((id) => id.split(":").at(-1)!)
+    .filter((id) => z.uuid().safeParse(id).success);
+  const candidates: GrokHistoryCandidate[] = [];
+  check();
+  const desktop =
+    installation === "desktop"
+      ? await desktopHeaders(profile, ids?.length === 1 ? ids[0] : undefined)
+      : undefined;
+  const sessions = desktop
+    ? desktop.map((entry) => entry.sessionId)
+    : (ids ??
+      (await readdir(path.join(profile, "agent-host/sessions")).catch(
+        (error) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        }
+      )));
+  for (const [index, sessionId] of sessions.entries()) {
+    if (!z.uuid().safeParse(sessionId).success) continue;
+    const sourceSessionId = grokBuildExternalSessionId({ ...grant, sessionId });
+    if (wanted && !wanted.has(sourceSessionId)) continue;
+    check();
+    try {
+      const entry = desktop?.[index];
+      const cli = desktop
+        ? null
+        : await readGrokBuildCliSession(profile, sessionId);
+      const folder = entry?.folder ?? cli?.workspacePaths[0];
+      const created = entry?.created ?? cli?.createdAtMs;
+      const updated = entry?.updated ?? cli?.updatedAtMs;
+      if (
+        !folder ||
+        !created ||
+        !updated ||
+        created > updated ||
+        updated >= cutoff
+      )
+        continue;
+      const source = { profile, installation, sessionId, folder };
+      const file = grokBuildTranscriptPath(source);
+      if (
+        !file ||
+        (await realpath(file)) !== file ||
+        !(await unredirected(folder))
+      )
+        continue;
+      const stat = await lstat(file, { bigint: true });
+      if (
+        !stat.isFile() ||
+        stat.nlink !== 1n ||
+        stat.size <= 0n ||
+        stat.size > grokBuildTurnLimit ||
+        stat.mtimeMs >= cutoff
+      )
+        continue;
+      const snapshot = grokBuildDigest(
+        [
+          file,
+          created,
+          updated,
+          stat.dev,
+          stat.ino,
+          stat.size,
+          stat.ctimeNs
+        ].join("\0")
+      );
+      candidates.push({
+        ...source,
+        sourceSessionId,
+        latestActivityAt: new Date(updated).toISOString(),
+        created,
+        frontierOffset: Number(stat.size),
+        snapshot
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        diagnostic?.("grok_history_metadata_invalid");
+    }
+  }
+  check();
+  return candidates;
+}
+
+// The caller checks Capture Policy before opening a transcript. Recheck
+// native scope and file generation after reading and before publishing.
+export async function readGrokBuildHistory(
+  grant: GrokHistoryGrant,
+  candidate: GrokHistoryCandidate,
+  check: () => void
+) {
+  check();
+  const file = grokBuildTranscriptPath(candidate)!;
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  );
+  try {
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      stat.size !== candidate.frontierOffset ||
+      stat.size > grokBuildTurnLimit
+    )
+      return null;
+    const bytes = Buffer.alloc(stat.size);
+    if (
+      (await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length
+    )
+      return null;
+    const [after] = await discoverGrokBuildHistory(grant, check, [
+      candidate.sourceSessionId
+    ]);
+    if (after?.snapshot !== candidate.snapshot) return null;
+    const parsed = parseGrokBuildHistory(candidate.installation, bytes);
+    if (
+      !parsed ||
+      parsed.turns.some(
+        (turn) =>
+          turn.time + 60000 <= candidate.created ||
+          turn.time > Date.parse(candidate.latestActivityAt)
+      )
+    )
+      return null;
+    return { bytes, lines: parsed.lines };
+  } finally {
+    await handle.close();
+  }
+}
+
+export function parseGrokBuildHistory(
+  installation: GrokBuildInstallation,
+  bytes: Buffer
+) {
+  if (!bytes.length || bytes.length > grokBuildTurnLimit || bytes.at(-1) !== 10)
+    return null;
+  const turns: {
+    turn: NonNullable<ReturnType<typeof parseGrokBuildTurn>>;
+    time: number;
+    start: number;
+    line: number;
+  }[] = [];
+  let lines = 0;
+  let start = 0;
+  let time = 0;
+  function finish(end: number) {
+    const turn = parseGrokBuildTurn(installation, bytes.subarray(start, end));
+    if (!turn || turns.length >= 500) return false;
+    turns.push({ turn, time, start, line: lines });
+    lines += turn.lines;
+    start = end;
+    return true;
+  }
+  for (let offset = 0; offset < bytes.length;) {
+    const end = bytes.indexOf(10, offset);
+    let record: {
+      role?: unknown;
+      message?: { content?: { text?: unknown }[] };
+    } | null;
+    try {
+      record = JSON.parse(bytes.toString("utf8", offset, end)) as typeof record;
+    } catch {
+      return null;
+    }
+    if (record?.role === "user") {
+      if (offset && !finish(offset)) return null;
+      const text = record.message?.content?.[0]?.text;
+      const match =
+        typeof text === "string" &&
+        /^<timestamp>([A-Za-z]+, [A-Za-z]{3} \d{1,2}, \d{4}, \d{1,2}:\d\d [AP]M) \(UTC\)<\/timestamp>/.exec(
+          text
+        );
+      if (!match) return null;
+      const next = Date.parse(match[1] + " UTC");
+      if (!Number.isFinite(next) || next < time) return null;
+      time = next;
+    }
+    offset = end + 1;
+  }
+  if (!finish(bytes.length)) return null;
+  return { turns, lines };
+}
+
+export function buildGrokBuildHistory(
+  installation: GrokBuildInstallation,
+  bytes: Buffer,
+  source: {
+    sessionId: string;
+    sourceSessionId: string;
+    sourceFingerprint: string;
+  }
+) {
+  const parsed = parseGrokBuildHistory(installation, bytes);
+  if (!parsed) throw new Error("grok_history_invalid");
+  const items = parsed.turns.flatMap(({ turn, time, start, line }) =>
+    grokBuildItems({
+      installation,
+      sessionId: source.sessionId,
+      externalSessionId: source.sourceSessionId,
+      sourceFingerprint: source.sourceFingerprint,
+      turnId: "history-" + start,
+      observedAt: new Date(time).toISOString(),
+      lineIndexOffset: line,
+      turn
+    }).map(
+      ({
+        sourceKind: _sourceKind,
+        sourceAdapterVersion: _sourceAdapterVersion,
+        sourceTransport: _sourceTransport,
+        externalSessionId: _externalSessionId,
+        observedAt: _observedAt,
+        ...item
+      }) => ({
+        ...item,
+        metadata: { ...item.metadata, transcriptByteOffset: start }
+      })
+    )
+  );
+  return { items, sourceLine: parsed.lines, parserState: {} };
+}
