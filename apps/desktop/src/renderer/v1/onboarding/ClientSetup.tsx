@@ -1,9 +1,10 @@
-import { GrokBuildPreview } from "../GrokBuildPreview.js";
 import { useEffect, useRef, useState } from "react";
 import type { DesktopStatusStore } from "../../services/desktop-commands.js";
 import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
+  grokEntries,
+  type GrokInstallation,
   antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
@@ -64,6 +65,8 @@ function ResultIcon({ success }: { success: boolean }) {
 export function ClientSetup({
   statusStore,
   selected,
+  grokInstallations,
+  onGrokInstallations,
   selectionInitialized,
   onSelection,
   onFeedback,
@@ -71,6 +74,8 @@ export function ClientSetup({
 }: {
   statusStore: DesktopStatusStore;
   selected: ClientId[];
+  grokInstallations?: GrokInstallation[];
+  onGrokInstallations: (ids: GrokInstallation[]) => void;
   selectionInitialized: boolean;
   onSelection: (ids: ClientId[]) => void;
   onFeedback: (state: {
@@ -96,6 +101,10 @@ export function ClientSetup({
   const selectionCallback = useRef(onSelection);
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
+  const grok = grokEntries(status).filter((e) => e.installed);
+  const chosenGrok = grok.filter((e) =>
+    grokInstallations?.includes(e.installation)
+  );
   const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
@@ -128,8 +137,25 @@ export function ClientSetup({
         );
       if (!mounted.current || sequence.current !== request) return;
       setScanned(true);
+      if (
+        initialized.current &&
+        selected.includes("grok-build") &&
+        !grokEntries(next).some(
+          (entry) =>
+            entry.installed && grokInstallations?.includes(entry.installation)
+        )
+      ) {
+        // A rescan may find a different installation. Ask the User to select it.
+        selectionCallback.current(selected.filter((id) => id !== "grok-build"));
+        onGrokInstallations([]);
+      }
       if (!initialized.current) {
         initialized.current = true;
+        onGrokInstallations(
+          grokEntries(next)
+            .filter((e) => e.installed)
+            .map((e) => e.installation)
+        );
         selectionCallback.current(
           clients.filter((c) => clientDetected(c.id, next)).map((c) => c.id)
         );
@@ -179,6 +205,46 @@ export function ClientSetup({
         [id]: { state: "connecting" }
       }));
       try {
+        if (id === "grok-build") {
+          if (!chosenGrok.length)
+            throw new Error("Choose a Grok Build installation.");
+          let next = status;
+          for (const entry of chosenGrok) {
+            if (!mounted.current || request !== sequence.current) return;
+            if (entry.connected && entry.configured) continue;
+            const { result, status: fresh } =
+              await statusStore.runWithStatus<unknown>(
+                entry.connected ? "repair_grok_build" : "setup_grok_build",
+                {
+                  installation: entry.installation,
+                  operatorConsented: true,
+                  deferHistory: true
+                }
+              );
+            const error = operationError(result);
+            if (error) throw new Error(error);
+            next = fresh;
+          }
+          if (
+            !chosenGrok.every((e) =>
+              grokEntries(next).some(
+                (row) =>
+                  row.installation === e.installation &&
+                  row.connected &&
+                  row.configured
+              )
+            )
+          )
+            throw new Error(
+              "Check the selected Grok Build installations and try again."
+            );
+          if (mounted.current && request === sequence.current)
+            setResults((previous) => ({
+              ...previous,
+              [id]: { state: "success" }
+            }));
+          continue;
+        }
         const command = clientCommand(
           id,
           id === "antigravity" ? status : statusStore.current().status
@@ -232,7 +298,7 @@ export function ClientSetup({
             ? "We couldn’t check this device. Try scanning again."
             : !detected.length
               ? clients.every((c) =>
-                  c.id === "antigravity"
+                  c.id === "antigravity" || c.id === "grok-build"
                     ? !clientDetected(c.id, status)
                     : status?.aiClients?.[c.id]?.installed.state ===
                       "not_configured"
@@ -242,7 +308,11 @@ export function ClientSetup({
               : selected.length
                 ? "Koed will save new conversations from the clients you connect. You can choose how much history to import next."
                 : "Choose at least one AI Client to continue.";
-  const chosen = selected.filter((id) => detected.some((c) => c.id === id));
+  const chosen = selected.filter(
+    (id) =>
+      (id !== "grok-build" || chosenGrok.length) &&
+      detected.some((c) => c.id === id)
+  );
   return (
     <div className="lp-client-panel">
       <h1 ref={heading} tabIndex={-1}>
@@ -258,6 +328,7 @@ export function ClientSetup({
       )}
       <div className="lp-client-list" aria-label="Available AI Clients">
         {clients.map((client) => {
+          if (client.id === "grok-build" && !status?.grokBuild) return null;
           const label =
             client.id === "codex" && navigator.platform.startsWith("Mac")
               ? "Codex (available in ChatGPT)"
@@ -283,25 +354,33 @@ export function ClientSetup({
             failed && result?.detail !== message ? result?.detail : null;
           const availability = scanning
             ? "Checking this device…"
-            : client.id === "antigravity" && scanned && status
-              ? found
-                ? antigravityVersion
-                  ? `v${antigravityVersion}`
-                  : "Installed"
-                : "Not found on this device"
-              : !scanned ||
-                  !observed ||
-                  observed.snapshotState === "stale" ||
-                  (observed.snapshotState === "unknown" &&
-                    observed.installed.state !== "healthy")
-                ? "Availability unknown"
-                : observed.installed.state === "not_configured"
-                  ? "Not found on this device"
-                  : observed.installed.state !== "healthy"
-                    ? (observed.installed.message ?? "Check availability")
-                    : observed.version
-                      ? `v${observed.version}`
-                      : "Installed";
+            : client.id === "grok-build"
+              ? grok
+                  .map((e) =>
+                    [e.installation === "cli" ? "CLI" : "Desktop", e.version]
+                      .filter(Boolean)
+                      .join(" ")
+                  )
+                  .join(" · ") || "Not found on this device"
+              : client.id === "antigravity" && scanned && status
+                ? found
+                  ? antigravityVersion
+                    ? `v${antigravityVersion}`
+                    : "Installed"
+                  : "Not found on this device"
+                : !scanned ||
+                    !observed ||
+                    observed.snapshotState === "stale" ||
+                    (observed.snapshotState === "unknown" &&
+                      observed.installed.state !== "healthy")
+                  ? "Availability unknown"
+                  : observed.installed.state === "not_configured"
+                    ? "Not found on this device"
+                    : observed.installed.state !== "healthy"
+                      ? (observed.installed.message ?? "Check availability")
+                      : observed.version
+                        ? `v${observed.version}`
+                        : "Installed";
           return (
             <div
               key={client.id}
@@ -310,10 +389,10 @@ export function ClientSetup({
               data-connection={resultState ?? "idle"}
             >
               <label className="lp-client-card-top">
-                {client.id === "antigravity" ? (
+                {client.id === "antigravity" || client.id === "grok-build" ? (
                   <AiClientLogo
                     id={client.id}
-                    className="lp-client-icon lp-client-icon-antigravity"
+                    className="lp-client-icon lp-client-mark"
                   />
                 ) : (
                   <span
@@ -332,13 +411,18 @@ export function ClientSetup({
                     aria-label={`Enable ${label}`}
                     checked={selected.includes(client.id)}
                     disabled={busy || !found}
-                    onChange={() =>
+                    onChange={() => {
+                      if (
+                        client.id === "grok-build" &&
+                        !selected.includes(client.id)
+                      )
+                        onGrokInstallations(grok.map((e) => e.installation));
                       onSelection(
                         selected.includes(client.id)
                           ? selected.filter((id) => id !== client.id)
                           : [...selected, client.id]
-                      )
-                    }
+                      );
+                    }}
                   />
                 ) : (
                   <span
@@ -358,6 +442,47 @@ export function ClientSetup({
                   </span>
                 )}
               </label>
+              {client.id === "grok-build" &&
+                choosing &&
+                selected.includes(client.id) &&
+                found && (
+                  <div className="lp-grok-options">
+                    {grok.length > 1 &&
+                      grok.map(({ installation }) => (
+                        <label key={installation}>
+                          <input
+                            type="checkbox"
+                            disabled={busy}
+                            checked={chosenGrok.some(
+                              (e) => e.installation === installation
+                            )}
+                            onChange={(event) => {
+                              const next = event.target.checked
+                                ? [
+                                    ...chosenGrok.map((e) => e.installation),
+                                    installation
+                                  ]
+                                : chosenGrok
+                                    .map((e) => e.installation)
+                                    .filter((id) => id !== installation);
+                              onGrokInstallations(next);
+                              if (!next.length)
+                                onSelection(
+                                  selected.filter((id) => id !== "grok-build")
+                                );
+                            }}
+                          />
+                          {installation === "cli" ? "CLI" : "Desktop"}
+                        </label>
+                      ))}
+                    {chosenGrok.some((e) => e.installation === "desktop") && (
+                      <small>
+                        Desktop shares settings with Cursor. Your history choice
+                        also applies to compatible Cursor conversations.
+                      </small>
+                    )}
+                  </div>
+                )}
               {detail && (
                 <details className="lp-client-details" key={detail}>
                   <summary aria-label={`${label} connection details`}>
@@ -370,7 +495,7 @@ export function ClientSetup({
           );
         })}
       </div>
-      {phase === "choose" && <GrokBuildPreview />}
+
       <div className="lp-client-actions">
         {phase === "choose" ? (
           <>

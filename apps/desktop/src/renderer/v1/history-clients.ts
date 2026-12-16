@@ -18,6 +18,26 @@ export function historyClients(
 ): Client[] {
   const items: Client[] = [];
   for (const { id, label } of clients) {
+    if (id === "grok-build") {
+      for (const installation of ["cli", "desktop"] as const) {
+        const source = `grok-build-${installation}` as const;
+        const entry = status?.grokBuild?.installations.find(
+          (e) => e.installation === installation
+        );
+        const progress = history?.[source];
+        const configured = !!(entry?.connected && entry.configured);
+        if (configured || progress || live.includes(source))
+          items.push({
+            id: source,
+            logo: id,
+            name:
+              installation === "cli" ? "Grok Build CLI" : "Grok Build Desktop",
+            configured,
+            progress
+          });
+      }
+      continue;
+    }
     const progress = history?.[id];
     const configured =
       id === "antigravity"

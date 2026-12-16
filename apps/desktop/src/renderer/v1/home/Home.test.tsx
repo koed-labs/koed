@@ -2927,34 +2927,23 @@ describe("Home", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("opens Grok Build status on demand from Home even without other clients", async () => {
-    const invoke = vi.fn().mockResolvedValue({
-      client: "grok-build",
-      installations: [
+  it("renders a single Grok Build keycap with the standard connected label", async () => {
+    await render({
+      entries: [entry("koed", "2026-11-03T11:00:00Z")],
+      clients: [
         {
-          installation: "cli",
-          version: "2.0.21",
-          profileKind: "custom",
-          installed: true,
-          connected: true,
-          configured: true
+          id: "grok-build",
+          name: "Grok Build",
+          label: "Connected",
+          state: "connected",
+          version: null
         }
       ]
     });
-    vi.stubGlobal("koedDesktop", {
-      invoke,
-      appleSilicon: true
-    });
-    await render({
-      entries: [entry("koed", "2026-11-03T11:00:00Z")],
-      clients: []
-    });
-    expect(invoke).not.toHaveBeenCalledWith("check_grok_build", undefined);
-    await click("Manage Grok Build preview", container);
-    expect(invoke).toHaveBeenCalledWith("check_grok_build", undefined);
-    expect(document.body.textContent).toContain("CLI 2.0.21");
-    expect(document.body.textContent).toContain("Custom GROK_HOME");
-    await click("Done");
+    expect(
+      container.querySelectorAll('button[aria-label="Select Grok Build"]')
+    ).toHaveLength(1);
+    expect(container.textContent).not.toContain("Preview");
   });
 
   it("offers to connect detected AI Clients on an empty stage", async () => {

@@ -112,6 +112,7 @@ export interface KoedServerStatus {
   claudeCode?: ComponentStatus & { configured: boolean; detected?: boolean };
   pi?: ComponentStatus & { configured: boolean; detected?: boolean };
   antigravity?: ComponentStatus & { configured: boolean; detected?: boolean };
+  grokBuild?: import("@koed-labs/server").GrokBuildReport;
   antigravityApp?: ComponentStatus & { configured: boolean; detected: boolean };
   aiClients?: Record<string, AiClientReadiness>;
   aiClientInstances?: Record<string, AiClientReadiness>;
@@ -203,7 +204,6 @@ export interface DesktopLaunchAtStartupState {
 
 export interface DesktopApi {
   macTitleBar?: boolean;
-  appleSilicon?: boolean;
   account?: AccountDesktopApi;
   featureFlags?: DesktopFeatureFlags;
   previewSidebarTour?: boolean;

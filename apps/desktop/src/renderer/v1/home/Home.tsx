@@ -1,4 +1,3 @@
-import { GrokBuildPreview } from "../GrokBuildPreview.js";
 import {
   LIGHT,
   HEAVY,
@@ -212,11 +211,13 @@ function Hinted({
 
 // A detected client can be connected and a client needing attention repaired.
 const clientCommand = (client: HomeClient): IntegrationMutationCommand | null =>
-  client.state === "detected"
-    ? `setup_${client.id}`
-    : client.repairable
-      ? `repair_${client.id}`
-      : null;
+  client.id === "grok-build"
+    ? null
+    : client.state === "detected"
+      ? `setup_${client.id}`
+      : client.repairable
+        ? `repair_${client.id}`
+        : null;
 
 function ClientAction({
   client,
@@ -224,11 +225,13 @@ function ClientAction({
   onProfile,
   variant,
   label,
+  onOpen,
   reasons = []
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
   onProfile: () => void;
+  onOpen?: OpenAiClient;
   // A pill under a keycap or a caption button.
   variant: "pill" | "primary" | "secondary";
   label?: string;
@@ -246,6 +249,17 @@ function ClientAction({
     setOpen(false);
     setError(null);
   });
+  if (client.id === "grok-build" && onOpen)
+    return (
+      <button
+        type="button"
+        className={`v1-home-${variant}`}
+        aria-label="Manage Grok Build"
+        onClick={(event) => onOpen(client.id, event.currentTarget)}
+      >
+        {label ?? (client.repairable ? "Repair" : "Connect")}
+      </button>
+    );
   if (!command) return null;
   const connect = client.state === "detected";
   const direct = command === "setup_antigravity";
@@ -405,12 +419,14 @@ type OpenAiClient = (id: ClientId, opener: HTMLButtonElement) => void;
 
 function KeycapPill({
   client,
+  onOpen,
   statusStore,
   onProfile
 }: {
   client: HomeClient;
   statusStore: DesktopStatusStore;
   onProfile: () => void;
+  onOpen?: OpenAiClient;
 }) {
   const { action, text, reasons } = keycapPill(client);
   if (action)
@@ -419,6 +435,7 @@ function KeycapPill({
         client={client}
         statusStore={statusStore}
         onProfile={onProfile}
+        onOpen={onOpen}
         variant="pill"
         reasons={reasons}
       />
@@ -452,7 +469,7 @@ function Keycaps({
   onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
-  if (!clients.length && !window.koedDesktop?.appleSilicon) return null;
+  if (!clients.length) return null;
   return (
     <ul className="v1-home-keycaps" aria-label="AI Clients">
       {clients.map((client) => (
@@ -480,6 +497,7 @@ function Keycaps({
             <AiClientLogo id={client.id} />
           </button>
           <KeycapPill
+            onOpen={onOpen}
             client={client}
             statusStore={statusStore}
             onProfile={onProfile}
@@ -501,7 +519,6 @@ function Keycaps({
           )}
         </li>
       ))}
-      <GrokBuildPreview home />
     </ul>
   );
 }
@@ -2516,7 +2533,6 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
         {view.kind === "ingesting" && (
           <>
             <HomeWarnings problems={view.warnings} statusStore={statusStore} />
-            <GrokBuildPreview />
           </>
         )}
         <div className="v1-home-stage v1-home-startup">
@@ -2645,6 +2661,7 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
                   {connectable.map((client, index) => (
                     <ClientAction
                       key={client.id}
+                      onOpen={onOpenAiClient}
                       client={client}
                       statusStore={statusStore}
                       onProfile={onProfile}

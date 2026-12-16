@@ -15,10 +15,50 @@ export const clients = [
   { id: "codex", label: "Codex" },
   { id: "claude", label: "Claude Code" },
   { id: "pi", label: "Pi" },
-  { id: "antigravity", label: "Antigravity" }
+  { id: "antigravity", label: "Antigravity" },
+  { id: "grok-build", label: "Grok Build" }
 ] as const;
 export type ClientId = (typeof clients)[number]["id"];
+export type GrokInstallation = "cli" | "desktop";
+export function grokEntries(status: KoedServerStatus | null) {
+  return status?.grokBuild?.installations ?? [];
+}
+export function grokIntegrationStatus(
+  status: KoedServerStatus | null
+): KoedServerStatus["antigravity"] {
+  const entries = grokEntries(status);
+  if (!entries.length) return undefined;
+  const detected = entries.some((e) => e.installed);
+  const connected = entries.some((e) => e.connected && e.configured);
+  const needsRepair = entries.some((e) => e.connected && !e.configured);
+  return {
+    detected,
+    configured: connected,
+    state: needsRepair
+      ? "needs_attention"
+      : connected
+        ? "healthy"
+        : "not_configured",
+    message: needsRepair
+      ? "Check the Grok Build installations in AI models."
+      : undefined,
+    details: {
+      captureConnected: connected,
+      captureConfigured: connected,
+      needsRepair,
+      version: entries
+        .filter((e) => e.installed)
+        .map((e) =>
+          [e.installation === "cli" ? "CLI" : "Desktop", e.version]
+            .filter(Boolean)
+            .join(" ")
+        )
+        .join(" · ")
+    }
+  };
+}
 export type OnboardingDraft = {
+  grokInstallations?: GrokInstallation[];
   version: 2;
   step:
     | "setup"
@@ -48,6 +88,13 @@ export function restoreOnboarding(value: unknown): OnboardingDraft {
         draft.step === "complete")
         ? draft.step
         : "setup",
+    ...(Array.isArray(draft.grokInstallations)
+      ? {
+          grokInstallations: draft.grokInstallations.filter(
+            (id): id is GrokInstallation => id === "cli" || id === "desktop"
+          )
+        }
+      : {}),
     selected: Array.isArray(draft.selected)
       ? clients
           .filter(
@@ -314,6 +361,7 @@ export function clientDetected(
   id: ClientId,
   status: KoedServerStatus | null
 ): boolean {
+  if (id === "grok-build") return grokEntries(status).some((e) => e.installed);
   if (id === "antigravity")
     return (
       antigravityIntegrationStatus(status)?.detected === true ||
@@ -339,6 +387,8 @@ export function clientReady(
     status.api.state !== "healthy"
   )
     return false;
+  if (id === "grok-build")
+    return grokEntries(status).some((e) => e.connected && e.configured);
   if (id === "antigravity")
     return (
       antigravityIntegrationStatus(status)?.details.captureConnected === true
@@ -352,7 +402,10 @@ export function clientReady(
     client.authentication === "authenticated"
   );
 }
-export function clientCommand(id: ClientId, status: KoedServerStatus | null) {
+export function clientCommand(
+  id: Exclude<ClientId, "grok-build">,
+  status: KoedServerStatus | null
+) {
   if (id === "antigravity") {
     const integration = antigravityIntegrationStatus(status);
     if (integration?.details.needsRepair) return "repair_antigravity";

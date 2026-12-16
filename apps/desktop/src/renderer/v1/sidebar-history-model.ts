@@ -28,12 +28,24 @@ export function showHistoryClient(
   status: KoedServerStatus | null,
   liveIds: readonly string[]
 ) {
+  const grok = status?.grokBuild?.installations.find(
+    (e) => client.id === `grok-build-${e.installation}`
+  );
   const integration =
-    client.id === "antigravity-app"
-      ? status?.antigravityApp
-      : client.logo === "antigravity"
-        ? status?.antigravity
-        : clientIntegrationStatus(client.logo, status);
+    client.logo === "grok-build"
+      ? {
+          state:
+            grok?.connected && grok.configured ? "healthy" : "not_configured",
+          details: {
+            captureConnected: grok?.connected,
+            needsRepair: !grok?.configured
+          }
+        }
+      : client.id === "antigravity-app"
+        ? status?.antigravityApp
+        : client.logo === "antigravity"
+          ? status?.antigravity
+          : clientIntegrationStatus(client.logo, status);
   if (
     !client.configured ||
     status?.diagnostic ||
@@ -44,7 +56,7 @@ export function showHistoryClient(
     integration.details?.needsRepair === true
   )
     return false;
-  if (client.logo !== "antigravity") {
+  if (client.logo !== "antigravity" && client.logo !== "grok-build") {
     const health = aiClientHealth(client.logo, status);
     if (health.state !== "connected") return false;
   }
