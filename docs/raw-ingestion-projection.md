@@ -950,9 +950,10 @@ Historical Projection inserts up to 32 new Memory Events per statement,
 checking session access and linking evidence in the same statement. It
 matches returned IDs by idempotency key before storing encrypted content
 and supporting evidence within the transaction. It writes processing outbox
-records together before the pass commits. If an event already exists,
-the pass rolls back and retries with the usual refresh and invalidation
-rules. Successful inserts and refreshes reuse the submitted payload instead
+records together before the pass commits. Existing events use the usual
+refresh and invalidation rules individually inside that transaction. Failed
+validation still rolls back the page and retries individually. Successful
+inserts and refreshes reuse the submitted payload instead
 of fetching the same JSON again. Duplicate recovery still reads the stored
 payload. Dispatch still starts from committed work.
 

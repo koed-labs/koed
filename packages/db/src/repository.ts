@@ -5351,17 +5351,21 @@ const buildMemorySourceRepository = (
             const byKey = new Map(
               rows.rows.map((row) => [row.idempotency_key, row])
             );
-            if (byKey.size !== writes.length)
-              throw new Error(
-                "Historical events require ordinary validation or refresh"
-              );
             // RETURNING has no ordering guarantee. Only use actual inserted IDs.
             for (const [i, { input, record }] of pendingEvents.entries()) {
               const write = writes[i];
-              const row =
-                input.idempotencyKey && byKey.get(input.idempotencyKey);
-              if (!row || !write)
-                throw new Error("Missing historical Memory Event");
+              const key = input.idempotencyKey;
+              if (!key || !write)
+                throw new Error("Missing historical Memory Event key");
+              const row = byKey.get(key);
+              if (!row) {
+                // Refresh only the replayed event, including visibility checks,
+                // invalidation and evidence links, within this transaction.
+                const existing = await this.createMemoryEvent(actor, input);
+                await record(existing.id);
+                continue;
+              }
+              byKey.delete(key);
               await write.persistMemoryEventEncryptedPayload(
                 row,
                 write.payload

@@ -30769,12 +30769,32 @@ describeDb("memory repository visibility", () => {
       );
       expect(await project()).toEqual(initial);
     };
-    return { actor, initial, replay };
+    return { actor, initial, replay, project, session };
   };
 
   it("refreshes historical events without duplicating evidence or dispatch on replay", async () => {
     const { replay } = await checkHistoricalReplay(repo, ["first", "second"]);
     await replay();
+  });
+
+  it("commits fresh historical events with the page when a sibling is replayed", async () => {
+    const { initial, project, session } = await checkHistoricalReplay(repo, [
+      "existing",
+      "fresh"
+    ]);
+    await pool.query("delete from memory_events where id=$1", [initial[1]!.id]);
+    const mixed = await project();
+    expect(mixed).toHaveLength(2);
+    expect(mixed[0]).toEqual(initial[0]);
+    expect(mixed[1]!.id).not.toBe(initial[1]!.id);
+    const committed = await pool.query(
+      `select 1 from memory_events e
+       join conversation_items ci on ci.session_id=e.session_id and ci.xmin=e.xmin
+       join conversation_projection_processing_outbox o on o.event_id=e.id and o.xmin=e.xmin
+       where e.session_id=$1 and e.id=$2 and ci.projection_status='projected'`,
+      [session.id, mixed[1]!.id]
+    );
+    expect(committed.rowCount).toBe(2);
   });
 
   it("keeps historical event ciphertext attached to the right evidence across pages and replay", async () => {
