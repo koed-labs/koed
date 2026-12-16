@@ -704,6 +704,99 @@ describe("raw Projection historical priority", () => {
     }
   });
 
+  it("waits for sibling finalization writes after an enqueue fails", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    repository.reconcileHistoricalImportProgress
+      .mockResolvedValueOnce({ finalizations: [], nextRecoverySourceId: null })
+      .mockResolvedValueOnce({
+        finalizations: ["a", "b"].map((sourceId) => ({
+          sourceId,
+          ownerUserId: "historical-user",
+          sessionId: "second"
+        })),
+        nextRecoverySourceId: null
+      });
+    options.enqueueLcmCompaction
+      .mockRejectedValueOnce(new Error("queue unavailable"))
+      .mockReturnValueOnce(blocked);
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(options.enqueueLcmCompaction).toHaveBeenCalledTimes(2);
+      const stopped = vi.fn();
+      const stopping = service.stop().then(stopped);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).not.toHaveBeenCalled();
+      release();
+      await stopping;
+      expect(options.logger.warn).toHaveBeenCalled();
+    } finally {
+      release();
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports the pass and the outstanding dispatch when both fail", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    const dispatchError = new Error("dispatch failed");
+    const passError = new Error("rebuild scan failed");
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(dispatchError);
+    repository.listSemanticMemoryRebuildActors
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(passError);
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const err of [dispatchError, passError]) {
+        expect(options.logger.warn).toHaveBeenCalledWith(
+          expect.objectContaining({ err }),
+          expect.any(String)
+        );
+      }
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("increases backoff when consecutive overlapping dispatches fail", async () => {
+    vi.useFakeTimers();
+    const { service, repository, options } = automaticHistory();
+    repository.projectPendingConversationItems.mockResolvedValue(
+      historicalProjectionResult("historical_import_backfill")
+    );
+    options.enqueueProjectedMemoryEventProcessing
+      .mockResolvedValueOnce({})
+      .mockRejectedValue(new Error("queue unavailable"));
+    try {
+      service.start();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        options.enqueueProjectedMemoryEventProcessing
+      ).toHaveBeenCalledTimes(4);
+    } finally {
+      await service.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("logs a late dispatch failure without rejecting shutdown", async () => {
     vi.useFakeTimers();
     const { service, repository, options } = automaticHistory();

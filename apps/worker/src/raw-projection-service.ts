@@ -9,6 +9,7 @@ import {
   type KoedWorkClass
 } from "@koed-labs/shared";
 import type { Logger } from "pino";
+import { settleAll } from "./settle-all.js";
 import { createHistoricalFollowUp } from "./historical-follow-up.js";
 import {
   decideHistoricalAdmission,
@@ -208,8 +209,8 @@ const enqueueHistoricalFinalizations = async (
     ReturnType<MemorySourceRepository["reconcileHistoricalImportProgress"]>
   >["finalizations"]
 ): Promise<void> => {
-  await Promise.all(
-    sources.map((source) =>
+  await settleAll(
+    sources.map(async (source) =>
       config.enqueueLcmCompaction(
         { userId: source.ownerUserId },
         "personal",
@@ -581,7 +582,20 @@ export const createRawProjectionService = (
           (backlog.historicalImportRows > 0 && !historical.decision.admitted)
       };
     } catch (error) {
-      await followUp.finish();
+      try {
+        await followUp.finish();
+      } catch (err) {
+        config.logger.warn(
+          {
+            event: {
+              name: "worker.raw_projection.follow_up.failed",
+              category: "projection"
+            },
+            err
+          },
+          "historical follow-up also failed during projection catch-up"
+        );
+      }
       config.logger.warn(
         {
           event: {
@@ -664,10 +678,13 @@ export const createRawProjectionService = (
         if (currentRun) runAgain = true;
         return;
       }
+      const joiningFollowUp = followUp.active;
       currentRun = runOnce(recoveryPass, true)
         .then((result) => {
           if (stopped) return;
-          recoveryAttempt = 0;
+          // A successful pass joins any prior dispatch. Merely starting
+          // the first one after a failure does not confirm recovery.
+          if (joiningFollowUp || !followUp.active) recoveryAttempt = 0;
           if (!result.recoveryNeeded && recoveryTimer) {
             clearTimeout(recoveryTimer);
             recoveryTimer = null;

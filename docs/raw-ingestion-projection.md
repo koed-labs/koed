@@ -1092,9 +1092,11 @@ historical work on the local PostgreSQL queue, job admission and outbox
 acknowledgement commit in one statement. Queue IDs preserve admission order;
 conflict locks use queue name and job key order. A failed statement leaves the batch
 available for retry. Other dispatch paths acknowledge the outbox only after
-every required job is admitted. Worker startup and each catch-up
-pass replay unacknowledged rows, so a queue failure or process restart cannot
-strand a projected Memory Event. Graceful Worker shutdown stops new catch-up
+every required job is admitted. The Worker replays unacknowledged rows at startup
+and on catch-up passes after the previous dispatch has settled. While Historical
+Import dispatch overlaps Projection, the Worker defers replay to avoid racing
+the active dispatch. Periodic recovery joins that dispatch before replay.
+Graceful Worker shutdown stops new catch-up
 passes and waits for all started queue writes to settle, even if one fails.
 A failed dispatch is logged and remains recoverable. Shutdown still closes
 the queues and then the database connections. A stopped
