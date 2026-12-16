@@ -298,6 +298,18 @@ describe("Koed server desktop manager", () => {
       }
     };
     const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      if (new URL(String(url)).pathname === "/v1/desktop/recommendations") {
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+          "Bearer " + "x".repeat(43)
+        );
+        return Response.json({
+          ownerUserId: id,
+          projectId: id,
+          state: "receipt",
+          accepted: true,
+          tokens: 6040
+        });
+      }
       expect(new Headers(init?.headers).get("authorization")).toBe(
         "Bearer recall_personal_fixture"
       );
@@ -413,6 +425,44 @@ describe("Koed server desktop manager", () => {
       expect(
         await suggestions(id, "00000000-0000-4000-8000-000000000088")
       ).toMatchObject({ ok: false });
+      mkdirSync(resolve(koedHome, "run"), { recursive: true });
+      writeFileSync(
+        resolve(koedHome, "run/local-ai-runtime.json"),
+        JSON.stringify({
+          protocolVersion: 1,
+          url: "http://127.0.0.1:9021",
+          authorization: "Bearer " + "x".repeat(43)
+        }),
+        { mode: 0o600 }
+      );
+      const approval = {
+        action: "review" as const,
+        projectId: id,
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+        fence: "a".repeat(43)
+      };
+      const confirm = (owner: string) =>
+        manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recommendations",
+          input: {
+            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner),
+            request: approval
+          }
+        });
+      expect(await confirm("other")).toMatchObject({ ok: false });
+      expect(await confirm(id)).toMatchObject({
+        ok: true,
+        data: { accepted: true, tokens: 6040 }
+      });
+      const reviews = fetcher.mock.calls.filter(([url]) =>
+        String(url).endsWith("/v1/desktop/recommendations")
+      );
+      expect(reviews).toHaveLength(1);
+      expect(JSON.parse(String(reviews[0]![1]?.body))).toEqual({
+        input: approval,
+        apiOrigin: "http://localhost:4170"
+      });
       const live = (owner: string) =>
         manager.personalMemory({
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,

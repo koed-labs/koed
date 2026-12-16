@@ -5,6 +5,12 @@ import {
 import { randomUUID, createHmac } from "node:crypto";
 import type pg from "pg";
 import {
+  reviewLeads,
+  reviewText,
+  planPreferenceReview,
+  reviewRevision,
+  type ReviewLead,
+  type ReviewRule,
   preferenceDetectorVersion,
   preferenceLimits,
   preferencePosting,
@@ -18,10 +24,16 @@ import {
 import {
   decryptEnvelopeToUtf8,
   type RecommendationInput,
+  type RuntimeReviewInput,
+  type ReviewPacket,
   type RecommendationResult,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider
 } from "@koed-labs/shared";
+import {
+  handlePreferenceReview,
+  settleReviewUsage
+} from "./recommendation-review.js";
 import { createDb } from "./connection.js";
 import { CURRENT_CONVERSATION_PROJECTION_VERSION } from "./conversation-semantic-projection.js";
 import { decryptAuthorizedEncryptedFieldPayloadWithClient } from "./encrypted-payload-repository.js";
@@ -62,7 +74,11 @@ type State = {
   selection: string;
   preferences: EncryptedPayloadEnvelope | null;
 };
-type Observation = { exact?: PreferencePosting; activity?: ActivitySignal };
+type Observation = {
+  exact?: PreferencePosting;
+  activity?: ActivitySignal;
+  leads?: ReviewLead[];
+};
 type EventRow = RecommendationStorageSnapshot["events"][number];
 type Link = RecommendationStorageSnapshot["projectionLinks"][number];
 type Source = Omit<EventRow, "payload"> &
@@ -251,7 +267,12 @@ async function hydrate(
   };
   const exact = preferencePosting(input, digest);
   const activity = activitySignal(input, digest);
-  return { posting: exact || activity ? { exact, activity } : undefined };
+  const leads = reviewLeads(input, digest);
+  return {
+    body: leads.length ? reviewText(input.text) : undefined,
+    posting:
+      exact || activity || leads.length ? { exact, activity, leads } : undefined
+  };
 }
 
 async function checkScan(client: pg.PoolClient, scan: RecommendationPilotScan) {
@@ -588,42 +609,64 @@ async function readIndex(
 
 // This path cannot register, resume or advance discovery. Only the worker can
 // establish a selection. An old receipt never serves as evidence of access.
+type PilotAccess = Omit<RecommendationPilotScan, "projectIds">;
 export function readRecommendationPilot(
   pool: pg.Pool,
-  access: Omit<RecommendationPilotScan, "projectIds">,
+  access: PilotAccess,
   input: RecommendationInput
-): Promise<RecommendationResult> {
-  return transaction<RecommendationResult>(pool, access, async (client) => {
-    const started = performance.now();
-    const owner = access.ownerUserId;
-    const { projectId } = input;
-    const response = { ownerUserId: owner, projectId };
-    const state = (
-      await client.query<State>(
-        "select * from recommendation_pilots where owner_user_id=$1",
-        [owner]
+): Promise<RecommendationResult>;
+export function readRecommendationPilot(
+  pool: pg.Pool,
+  access: PilotAccess,
+  input: RuntimeReviewInput
+): Promise<RecommendationResult | ReviewPacket>;
+export function readRecommendationPilot(
+  pool: pg.Pool,
+  access: PilotAccess,
+  input: RecommendationInput | RuntimeReviewInput
+): Promise<RecommendationResult | ReviewPacket> {
+  return transaction<RecommendationResult | ReviewPacket>(
+    pool,
+    access,
+    async (client) => {
+      const started = performance.now();
+      const owner = access.ownerUserId;
+      const { projectId } = input;
+      const response = { ownerUserId: owner, projectId };
+      if (input.action === "review") return { ...response, state: "stale" };
+      // Account for dispatched work even if the source or pilot has since gone away.
+      if (
+        input.action === "settle" &&
+        !(await settleReviewUsage(client, owner, input))
       )
-    ).rows[0];
-    if (!state?.preferences) return { ...response, state: "off" };
-    const preferences = await openPreferences(
-      access.provider,
-      owner,
-      state.selection,
-      state.preferences
-    );
-    if (!preferences.projects.includes(projectId))
-      return { ...response, state: "off" };
-    const scan = { ...access, projectIds: preferences.projects };
-    const { digest, selection } = await checkScan(client, scan);
-    if (state.selection !== selection) return { ...response, state: "off" };
-    if (!state.run_id) return { ...response, state: "paused" };
-    if (input.action === "status") return { ...response, state: "available" };
-    const now = (await client.query<{ at_time: Date }>("select now() at_time"))
-      .rows[0]!.at_time;
-    const from = new Date(now.getTime() - windowMs);
-    const coverage = (
-      await client.query<{ dirty: boolean; gap: boolean }>(
-        `
+        return { ...response, state: "stale" };
+      const state = (
+        await client.query<State>(
+          "select * from recommendation_pilots where owner_user_id=$1",
+          [owner]
+        )
+      ).rows[0];
+      if (!state?.preferences) return { ...response, state: "off" };
+      const preferences = await openPreferences(
+        access.provider,
+        owner,
+        state.selection,
+        state.preferences
+      );
+      if (!preferences.projects.includes(projectId))
+        return { ...response, state: "off" };
+      const scan = { ...access, projectIds: preferences.projects };
+      const { digest, selection } = await checkScan(client, scan);
+      if (state.selection !== selection) return { ...response, state: "off" };
+      if (!state.run_id) return { ...response, state: "paused" };
+      if (input.action === "status") return { ...response, state: "available" };
+      const now = (
+        await client.query<{ at_time: Date }>("select now() at_time")
+      ).rows[0]!.at_time;
+      const from = new Date(now.getTime() - windowMs);
+      const coverage = (
+        await client.query<{ dirty: boolean; gap: boolean }>(
+          `
     select exists(select 1 from recommendation_observations where owner_user_id=$1
       and (generation<>$2 or retry_at<=$3)) or exists(
      select 1 from memory_events me where me.owner_user_id=$1 and me.visibility='personal'
@@ -631,176 +674,304 @@ export function readRecommendationPilot(
       and coalesce(me.source_event_time,me.captured_at)<$3 and not exists(
        select 1 from recommendation_observations o where o.owner_user_id=$1 and o.event_id=me.id)) dirty,
      exists(select 1 from recommendation_observations where owner_user_id=$1 and gap) gap`,
-        [owner, state.generation, now, from]
-      )
-    ).rows[0]!;
-    if (!state.seeded || coverage.dirty)
-      return { ...response, state: "pending" };
-    if (coverage.gap) return { ...response, state: "partial" };
-    const index = await readIndex(client, scan, state, started);
-    if (!index) return { ...response, state: "partial" };
-    const scope = digest("project", projectId);
-    const ids = [...index]
-      .filter(
-        ([, o]) =>
-          o.activity?.scopes.includes(scope) &&
-          o.activity.at >= from.getTime() &&
-          o.activity.at < now.getTime()
-      )
-      .map(([id]) => id);
-    const settings = createSettingsRepository(createDb(client));
-    const checked = new Set<string>();
-    const sources = new Map<ActivitySignal, Source>();
-    // Recheck the complete contributing set, including contrary observations.
-    // Never publish a subset when a scope, policy or source has changed.
-    for (let i = 0; i < ids.length; i += pageSize) {
-      const page = ids.slice(i, i + pageSize);
-      const rows = await authorizedSources(
-        client,
-        owner,
-        [projectId],
-        page,
-        from,
-        now
-      );
-      for (const id of page) {
-        if (performance.now() - started > pageDeadlineMs)
-          return { ...response, state: "partial" };
-        const row = rows.get(id),
-          signal = index.get(id)!.activity!;
-        if (
-          !row ||
-          !row.bytes ||
-          row.bytes > byteLimit ||
-          row.occurred_at.getTime() !== signal.at ||
-          digest("conversation", row.logical_session_id) !== signal.conversation
+          [owner, state.generation, now, from]
         )
-          return { ...response, state: "pending" };
-        if (!checked.has(row.session_id)) {
-          const policy = await settings.getEffectiveCapturePolicy(
-            { userId: owner },
-            { sessionId: row.session_id },
-            now.getTime()
-          );
-          if (
-            policy.paused ||
-            policy.captureState !== "enabled" ||
-            policy.visibility !== "personal"
-          )
-            return { ...response, state: "pending" };
-          checked.add(row.session_id);
-        }
-        sources.set(signal, row);
-      }
-    }
-    const ranked = activityRecommendations([...sources.keys()], scope, digest);
-    const cards = () =>
-      ranked.map(({ card, support }) => {
-        const saved = preferences.decisions.find(
-          (d) => d.id === card.id && d.projectId === projectId
+      ).rows[0]!;
+      if (!state.seeded || coverage.dirty)
+        return { ...response, state: "pending" };
+      if (coverage.gap) return { ...response, state: "partial" };
+      const index = await readIndex(client, scan, state, started);
+      if (!index) return { ...response, state: "partial" };
+      const scope = digest("project", projectId);
+      const relevant = (s: ActivitySignal | ReviewLead) =>
+        s.scopes.includes(scope) &&
+        s.at >= from.getTime() &&
+        s.at < now.getTime();
+      const ids = [...index]
+        .filter(
+          ([, o]) =>
+            (o.activity && relevant(o.activity)) || o.leads?.some(relevant)
+        )
+        .map(([id]) => id);
+      const settings = createSettingsRepository(createDb(client));
+      const checked = new Set<string>();
+      const sources = new Map<ActivitySignal | ReviewLead, Source>();
+      const activity: ActivitySignal[] = [],
+        leads: ReviewLead[] = [];
+      // Recheck the complete contributing set, including contrary observations.
+      // Never publish a subset when a scope, policy or source has changed.
+      for (let i = 0; i < ids.length; i += pageSize) {
+        const page = ids.slice(i, i + pageSize);
+        const rows = await authorizedSources(
+          client,
+          owner,
+          [projectId],
+          page,
+          from,
+          now
         );
-        return {
-          ...card,
-          version: digest(
-            "version",
-            state.run_id!,
-            state.generation,
-            card.version,
-            digest(
-              "source-revisions",
-              ...support.map((signal) => {
-                const row = sources.get(signal)!;
-                return digest(
-                  "revision",
-                  row.id,
-                  row.source_id,
-                  row.item_hash,
-                  row.source_hash
-                );
-              })
-            ),
-            saved?.expectedVersion ?? "",
-            saved?.requestId ?? ""
+        for (const id of page) {
+          if (performance.now() - started > pageDeadlineMs)
+            return { ...response, state: "partial" };
+          const row = rows.get(id),
+            entry = index.get(id)!;
+          const signals = [
+            ...(entry.activity ? [entry.activity] : []),
+            ...(entry.leads ?? [])
+          ].filter(relevant);
+          for (const signal of signals) {
+            if (
+              !row ||
+              !row.bytes ||
+              row.bytes > byteLimit ||
+              row.occurred_at.getTime() !== signal.at ||
+              digest("conversation", row.logical_session_id) !==
+                signal.conversation
+            )
+              return { ...response, state: "pending" };
+            if (!checked.has(row.session_id)) {
+              const policy = await settings.getEffectiveCapturePolicy(
+                { userId: owner },
+                { sessionId: row.session_id },
+                now.getTime()
+              );
+              if (
+                policy.paused ||
+                policy.captureState !== "enabled" ||
+                policy.visibility !== "personal"
+              )
+                return { ...response, state: "pending" };
+              checked.add(row.session_id);
+            }
+            sources.set(signal, row);
+            if ("rule" in signal) leads.push(signal);
+            else activity.push(signal);
+          }
+        }
+      }
+      const local = activityRecommendations(activity, scope, digest);
+      const covered = new Set<ReviewRule>();
+      for (const { support } of local) {
+        const x = support[0]!;
+        if (x.choices.includes("redundant")) covered.add("copy");
+        if (x.target !== "pull" && x.choices.includes("plain"))
+          covered.add("plain");
+      }
+      const revision = (x: ReviewLead) => {
+        const row = sources.get(x)!;
+        return reviewRevision(
+          x,
+          scope,
+          digest(
+            "source",
+            row.id,
+            row.source_id,
+            row.source_hash,
+            row.item_hash,
+            state.generation
           ),
-          decision: saved?.decision ?? ("new" as const)
-        };
-      });
-    if (input.action === "feed")
-      return { ...response, state: "ready", cards: cards() };
-    const current = cards().find((c) => c.id === input.id);
-    if (!current) return { ...response, state: "stale" };
-    if (input.action === "feedback") {
-      const receipt = preferences.decisions.find(
-        (d) => d.requestId === input.requestId
+          digest
+        );
+      };
+      const plan = planPreferenceReview(
+        leads,
+        scope,
+        covered,
+        revision,
+        digest
       );
-      if (receipt) {
-        if (
-          receipt.expectedVersion !== input.version ||
-          receipt.id !== input.id ||
-          receipt.projectId !== projectId ||
-          receipt.decision !== input.decision
-        )
+      if (
+        input.action === "previewReview" ||
+        input.action === "claim" ||
+        input.action === "settle"
+      ) {
+        let bytes = 0;
+        return handlePreferenceReview(
+          client,
+          {
+            ...response,
+            now,
+            selection,
+            run: state.run_id,
+            generation: state.generation,
+            plan,
+            digest,
+            revision,
+            inventory: leads.map((x) =>
+              digest("entry", revision(x), x.decisions?.[scope]?.vote ?? "")
+            ),
+            readText: async (x) => {
+              const row = sources.get(x)!;
+              bytes += row.bytes;
+              if (
+                bytes > byteLimit ||
+                performance.now() - started > pageDeadlineMs
+              )
+                return;
+              const fresh = await hydrate(client, scan, row, digest);
+              if (
+                fresh.posting?.leads?.some(
+                  (y) =>
+                    y.occurrence === x.occurrence &&
+                    y.wording === x.wording &&
+                    y.rule === x.rule
+                )
+              )
+                return fresh.body;
+            },
+            persist: async (rows) => {
+              for (const id of new Set(rows.map((x) => sources.get(x)!.id))) {
+                const posting = await scan.provider.encrypt({
+                  plaintext: JSON.stringify(index.get(id)),
+                  scope: {
+                    tenantId: owner,
+                    objectClass: "recommendation_observation"
+                  },
+                  provenance: { rowFamily: "recommendation_observations" },
+                  ciphertextLocation: "recommendation_observations",
+                  aad: {
+                    owner,
+                    event: id,
+                    selection,
+                    generation: state.generation
+                  }
+                });
+                await client.query(
+                  "update recommendation_observations set posting=$3 where owner_user_id=$1 and event_id=$2",
+                  [owner, id, posting]
+                );
+              }
+            }
+          },
+          input
+        );
+      }
+      const ranked = [...local, ...plan.cards].slice(0, preferenceLimits.slots);
+      const cards = () =>
+        ranked.map(({ card, support }) => {
+          const saved = preferences.decisions.find(
+            (d) => d.id === card.id && d.projectId === projectId
+          );
+          return {
+            ...card,
+            version: digest(
+              "version",
+              state.run_id!,
+              state.generation,
+              card.version,
+              digest(
+                "source-revisions",
+                ...support.map((signal) => {
+                  const row = sources.get(signal)!;
+                  return digest(
+                    "revision",
+                    row.id,
+                    row.source_id,
+                    row.item_hash,
+                    row.source_hash
+                  );
+                })
+              ),
+              saved?.expectedVersion ?? "",
+              saved?.requestId ?? ""
+            ),
+            decision: saved?.decision ?? ("new" as const)
+          };
+        });
+      if (input.action === "feed")
+        return { ...response, state: "ready", cards: cards() };
+      const current = cards().find((c) => c.id === input.id);
+      if (!current) return { ...response, state: "stale" };
+      if (input.action === "feedback") {
+        const receipt = preferences.decisions.find(
+          (d) => d.requestId === input.requestId
+        );
+        if (receipt) {
+          if (
+            receipt.expectedVersion !== input.version ||
+            receipt.id !== input.id ||
+            receipt.projectId !== projectId ||
+            receipt.decision !== input.decision
+          )
+            return { ...response, state: "stale" };
+          return { ...response, state: "ready", cards: cards() };
+        }
+        if (current.version !== input.version)
           return { ...response, state: "stale" };
+        preferences.decisions = preferences.decisions.filter(
+          (d) => d.id !== input.id
+        );
+        preferences.decisions.push({
+          id: current.id,
+          title: current.title,
+          proposal: current.proposal,
+          projectId,
+          requestId: input.requestId,
+          expectedVersion: input.version,
+          decision: input.decision
+        });
+        const envelope = await protectPreferences(
+          access.provider,
+          owner,
+          selection,
+          preferences
+        );
+        await client.query(
+          "update recommendation_pilots set preferences=$2 where owner_user_id=$1",
+          [owner, envelope]
+        );
         return { ...response, state: "ready", cards: cards() };
       }
       if (current.version !== input.version)
         return { ...response, state: "stale" };
-      preferences.decisions = preferences.decisions.filter(
-        (d) => d.id !== input.id
-      );
-      preferences.decisions.push({
+      const support = ranked.find((r) => r.card.id === input.id)!.support;
+      const seen = new Set<string>();
+      const examples = [];
+      for (const signal of support) {
+        if (seen.has(signal.conversation)) continue;
+        seen.add(signal.conversation);
+        const row = sources.get(signal)!;
+        const { posting } = await hydrate(client, scan, row, digest);
+        if ("rule" in signal) {
+          if (
+            !posting?.leads?.some(
+              (y) =>
+                y.rule === signal.rule &&
+                y.occurrence === signal.occurrence &&
+                y.wording === signal.wording
+            )
+          )
+            return { ...response, state: "stale" };
+          examples.push({
+            sessionId: row.session_id,
+            at: row.occurred_at.toISOString()
+          });
+          if (examples.length === 3) break;
+          continue;
+        }
+        const fresh = posting?.activity;
+        if (
+          !fresh ||
+          fresh.occurrence !== signal.occurrence ||
+          fresh.wording !== signal.wording ||
+          fresh.opposed ||
+          fresh.target !== signal.target ||
+          fresh.choices.join() !== signal.choices.join()
+        )
+          return { ...response, state: "stale" };
+        examples.push({
+          sessionId: row.session_id,
+          at: row.occurred_at.toISOString()
+        });
+        if (examples.length === 3) break;
+      }
+      return {
+        ...response,
+        state: "evidence",
         id: current.id,
-        title: current.title,
-        proposal: current.proposal,
-        projectId,
-        requestId: input.requestId,
-        expectedVersion: input.version,
-        decision: input.decision
-      });
-      const envelope = await protectPreferences(
-        access.provider,
-        owner,
-        selection,
-        preferences
-      );
-      await client.query(
-        "update recommendation_pilots set preferences=$2 where owner_user_id=$1",
-        [owner, envelope]
-      );
-      return { ...response, state: "ready", cards: cards() };
+        version: current.version,
+        examples
+      };
     }
-    if (current.version !== input.version)
-      return { ...response, state: "stale" };
-    const support = ranked.find((r) => r.card.id === input.id)!.support;
-    const seen = new Set<string>();
-    const examples = [];
-    for (const signal of support) {
-      if (seen.has(signal.conversation)) continue;
-      seen.add(signal.conversation);
-      const row = sources.get(signal)!;
-      const { posting } = await hydrate(client, scan, row, digest);
-      const fresh = posting?.activity;
-      if (
-        !fresh ||
-        fresh.occurrence !== signal.occurrence ||
-        fresh.wording !== signal.wording ||
-        fresh.opposed ||
-        fresh.target !== signal.target ||
-        fresh.choices.join() !== signal.choices.join()
-      )
-        return { ...response, state: "stale" };
-      examples.push({
-        sessionId: row.session_id,
-        at: row.occurred_at.toISOString()
-      });
-      if (examples.length === 3) break;
-    }
-    return {
-      ...response,
-      state: "evidence",
-      id: current.id,
-      version: current.version,
-      examples
-    };
-  });
+  );
 }

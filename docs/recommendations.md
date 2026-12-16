@@ -2,15 +2,15 @@
 
 **Implementation status · 16 December 2026.** The branch has an
 [offline evaluator](../packages/evals/src/recommendations/README.md) and an
-opt-in local pilot with a Desktop preview. Portable results and optional AI
-Client review remain proposals. This document grants no permission
+opt-in local pilot with a Desktop preview and a one-time Codex review.
+Scheduled review and portable results remain proposals. This document grants no permission
 to read history or invoke an AI Client.
 
 ## Running the local pilot
 
 The [worker command](../apps/worker/src/recommendation-pilot.ts) runs separately
 from normal worker startup. It reports aggregate counts only. Desktop can read
-qualifying suggestions after the scan. The pilot calls no model and schedules
+qualifying suggestions after the scan. The scan calls no model and schedules
 no embeddings or LCM Summaries.
 
 Use a migrated, standalone `local_personal` deployment with an existing local
@@ -38,13 +38,14 @@ pnpm --filter @koed-labs/worker run recommendations:pilot --erase --user-id "$OW
 
 - **Scan** registers or resumes discovery for this selection. PostgreSQL
   records changes to projected User turns for the enrolled owner between
-  invocations. Only a scan can hydrate eligible sources. Nothing runs on a
+  invocations. Only a scan can build the local index. Nothing runs on a
   timer. Repeating the command replaces the previous run identifier.
 - **Pause** stops recording new work and fences old workers. Encrypted local
   observations remain. A subsequent explicit scan rechecks the window.
   A Capture Pause also excludes the affected sources without changing
   recommendation settings.
-- **Erase** removes registration and all derived rows for this owner. Use it
+- **Erase** removes registration, observations and feedback for this owner.
+  Content-free review usage survives erasure to enforce the rolling allowance. Use it
   before changing Projects, detector version or index key. Pause and erase
   require owner authentication and work without the data key. Neither
   operation changes capture, original Memory or other Users' indexes.
@@ -72,7 +73,7 @@ start a scan. After a source change, repeat the worker scan if the feed reports
 pending work. The pilot intentionally has no background schedule.
 
 - The [activity matcher](#activity-preference-matcher) supplies the cards.
-  `suggestions` counts distinct suggested activities across the worker selection.
+  `suggestions` counts distinct locally matched activities across the worker selection.
   The existing `candidates` count measures exact suffix matches separately.
 - **Show evidence** rechecks the current card and opens a list of up to three
   dated Conversations. Desktop resolves their titles from the current Project
@@ -85,6 +86,59 @@ pending work. The pilot intentionally has no background schedule.
   and hidden decisions. Erasing the pilot removes all decisions.
 - To turn off the UI, unset the preview flag and restart Desktop. Use the
   worker's pause command to stop recording work, or erase to remove it.
+
+### One-time AI review in Desktop
+
+Apply the review migration and rescan enrolled Projects after upgrading.
+The migration marks earlier postings for local recomputation and retains
+feedback. Use the same API origin for Desktop and the Local AI Runtime.
+Review requires a connected Codex installation with a ChatGPT account,
+GPT-6 Luna and medium reasoning. The pilot checks the model and quota
+before claiming work. It declines unknown quota, reported credits, or
+usage of 97% or more in either reported window. There is no fallback.
+
+1. In **Suggestions**, choose **Preview AI review**. The API rechecks
+   eligibility and prepares the sample locally. Desktop receives the topics,
+   count, destination, estimated usage and remaining allowance. The preview
+   expires after five minutes. Previewing, cancelling and refreshing do not
+   invoke an AI Client.
+2. **Send and review once** authorises one batch for this Project. The Local
+   AI Runtime uses its private registration and Personal API Token to claim
+   the exact sample. The API checks the owner, scope, evidence, current scan,
+   expiry and budget again. The API sends redacted examples only to the
+   runtime. Codex sends the examples to OpenAI. Redaction is best effort.
+   Personal details can remain. Closing the section after confirming does
+   not recall an already dispatched request.
+3. The runtime uses an isolated ephemeral read-only Codex thread and accepts
+   only a bounded list of votes. An unexpected tool event, a malformed vote
+   list or missing usage prevents publication. The API checks the current
+   evidence again before storing decisions. Only fixed proposals can appear.
+   A reviewed card has the same evidence, save and hide controls as a local
+   card. No preference is applied automatically.
+
+The first version checks separate commits, testing during ticket work,
+plain English outside pull requests and redundant interface text. It uses
+up to ten examples per rule. It omits choices already matched locally.
+Each card needs supporting requests from at least four Conversations,
+three UTC dates and three wordings in this Project. Opposing votes and
+unresolved possible contradictions withhold the card. Votes and sample
+fingerprints live in the encrypted observation, scoped to the Project,
+source revision and review contract. Unchanged samples do not trigger
+another call, including inconclusive samples with unreviewed examples.
+The scan stores no request text in these observations.
+
+The allowance is **five attempts and 40,000 tokens per owner over 30 days**
+across Projects. Only one claim can be open per owner. Input estimation
+adds 9,000 tokens of context allowance to the local tokenizer estimate.
+Inputs above 14,000 estimated tokens or 32,000 characters are withheld.
+Each claim reserves 20,000 tokens. This controls admission. The AI Client
+can report higher actual usage. Settled attempts count reported totals,
+including rejected results. An unknown or over-reservation result prevents
+new work for the remainder of its window. A lost receipt leaves the
+reservation in place. There is no automatic retry. The usage table holds
+only the owner, opaque attempt digest, time, settlement state and count.
+Expired entries stop counting immediately and are pruned at the next claim.
+Deleting the owner removes them.
 
 ### What the pilot measures
 
@@ -446,9 +500,10 @@ excludes choices already established in the Project, bounds numbered evidence
 and validates the entire response against the current evidence. A change
 to one review criterion can reuse decisions for unchanged rules under the
 same authority and shared contract. The evaluator separates diagnostic
-calls from review costs and records incomplete usage as unknown. It does not
-enable model calls in the API, worker or Desktop. The following design
-describes the additional controls required for live review.
+calls from review costs and records incomplete usage as unknown. The [Desktop pilot](#one-time-ai-review-in-desktop) uses the shared
+commit cues and a narrower set of single-request rules. The following
+design describes the broader rollout, including additional providers and
+scheduled work. Those features remain disabled.
 
 Use a new, independently configurable review assignment following
 [Local AI Runtime settings](local-memory-agent-settings.md) and the

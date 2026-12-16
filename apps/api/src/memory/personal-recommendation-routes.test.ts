@@ -91,3 +91,36 @@ it("requires a Personal token and limits actions to the authenticated owner", as
     await app.close();
   }
 });
+
+it("requires the current runtime registration as well as the owner token for private packets", async () => {
+  const app = setup();
+  try {
+    const approval = {
+      projectId,
+      fence: "a".repeat(43),
+      expiresAt: new Date().toISOString()
+    };
+    const claim = await app.inject({
+      ...request,
+      payload: { ...approval, action: "claim" }
+    });
+    expect(claim.statusCode).toBe(403);
+    const settle = await app.inject({
+      ...request,
+      payload: {
+        ...approval,
+        action: "settle",
+        tokens: 123,
+        votes: ["support"]
+      }
+    });
+    expect(settle.statusCode).toBe(403);
+    const confirm = await app.inject({
+      ...request,
+      payload: { ...approval, action: "review" }
+    });
+    expect(confirm.statusCode).toBe(400);
+  } finally {
+    await app.close();
+  }
+});

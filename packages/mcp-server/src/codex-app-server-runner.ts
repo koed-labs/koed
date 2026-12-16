@@ -67,6 +67,7 @@ export interface CodexAppServerThreadStartOptions {
   minimalContext?: boolean;
   additionalConfig?: Record<string, unknown>;
   verifyEphemeralReadOnly?: boolean;
+  requireExactModel?: boolean;
 }
 
 export interface CodexAppServerReasoningEffortOption {
@@ -836,6 +837,20 @@ export class CodexAppServerClient {
     return asRecord(result).config;
   }
 
+  async reviewQuotaAvailable() {
+    const { result } = await this.request("account/rateLimits/read", {});
+    const limits = asRecord(asRecord(result).rateLimits);
+    const available = (window: unknown) => {
+      const used = asRecord(window).usedPercent;
+      return typeof used === "number" && used >= 0 && used < 97;
+    };
+    return (
+      available(limits.primary) &&
+      (limits.secondary == null || available(limits.secondary)) &&
+      asRecord(limits.credits).hasCredits === false
+    );
+  }
+
   async readAccount(): Promise<Record<string, unknown>> {
     const response = await this.request("account/read", {
       refreshToken: false
@@ -941,6 +956,11 @@ export class CodexAppServerClient {
         : {})
     };
     const response = await this.request("thread/start", params);
+    if (
+      options.requireExactModel &&
+      asRecord(response.result).model !== config.model
+    )
+      throw new Error("Codex model unavailable");
     if (options.verifyEphemeralReadOnly) {
       const effective = asRecord(response.result);
       const sandbox = asRecord(effective.sandbox);
@@ -2184,6 +2204,51 @@ export class CodexAppServerThreadSession {
 
   processMetrics(): CodexAppServerProcessMetrics | undefined {
     return this.client.processMetrics();
+  }
+
+  // Prepare an empty, verified thread before reserving any review work.
+  async prepareRecommendationReview() {
+    if (
+      this.closed ||
+      this.initialized ||
+      this.config.dynamicTools?.length ||
+      this.config.providerRequestHandler
+    )
+      throw new Error("Invalid review session");
+    await this.initializeClient();
+    this.initialized = true;
+    const { account } = await this.client.readAccount();
+    if (
+      asRecord(account).type !== "chatgpt" ||
+      !(await this.client.reviewQuotaAvailable())
+    )
+      throw new Error("Review account unavailable");
+    const models = await listModelsWithClient(this.client, true);
+    if (
+      !models.some(
+        (m) =>
+          m.model === this.config.model &&
+          m.supportedReasoningEfforts.some(
+            (e) => e.reasoningEffort === this.config.reasoningEffort
+          )
+      )
+    )
+      throw new Error("Review model unavailable");
+    this.threadId = (
+      await this.client.startThread(this.config, {
+        verifyEphemeralReadOnly: true,
+        requireExactModel: true,
+        additionalConfig: {
+          web_search: "disabled",
+          features: {
+            shell_tool: false,
+            apps: false,
+            plugins: false,
+            multi_agent: false
+          }
+        }
+      })
+    ).id;
   }
 
   private async ensureThread(): Promise<string> {

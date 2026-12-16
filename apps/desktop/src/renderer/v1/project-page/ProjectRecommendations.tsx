@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { RecommendationReview } from "./RecommendationReview.js";
 import { Bookmark, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import type {
   PersonalDesktopApi,
@@ -40,6 +41,11 @@ export function ProjectRecommendations({
   open
 }: Props) {
   const [feed, setFeed] = useState<RecommendationResult | null>(null);
+  const [review, setReview] = useState<Extract<
+    RecommendationResult,
+    { state: "preview" | "receipt" }
+  > | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [evidence, setEvidence] = useState<Extract<
@@ -47,7 +53,7 @@ export function ProjectRecommendations({
     { state: "evidence" }
   > | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<false | "review" | true>(false);
   const sequence = useRef(0);
   // A Project refresh invalidates the old evidence. Preserve the disclosure
   // state, without reading any cards for a collapsed section.
@@ -55,6 +61,8 @@ export function ProjectRecommendations({
   useEffect(() => {
     const ticket = ++sequence.current;
     const reading = showing.current;
+    setReview(null);
+    setReviewing(false);
     setEvidence(null);
     setBusy(reading);
     setError(false);
@@ -100,6 +108,8 @@ export function ProjectRecommendations({
   async function request(input: RecommendationInput) {
     const ticket = ++sequence.current;
     setEvidence(null);
+    setReview(null);
+    setReviewing(input.action === "review");
     setError(false);
     setBusy(true);
     try {
@@ -107,7 +117,19 @@ export function ProjectRecommendations({
       if (sequence.current !== ticket) return;
       if (r.projectId !== projectId || r.ownerUserId !== ownerUserId)
         throw new Error("Invalid scope");
-      if (r.state === "evidence") {
+      if (r.state === "preview" || r.state === "receipt") {
+        setReview(r);
+        if (r.state === "receipt") {
+          const latest = await load(scopeKey, { projectId, action: "feed" });
+          if (sequence.current !== ticket) return;
+          if (
+            latest.projectId !== projectId ||
+            latest.ownerUserId !== ownerUserId
+          )
+            throw new Error("Invalid scope");
+          setFeed(latest);
+        }
+      } else if (r.state === "evidence") {
         if (
           input.action !== "evidence" ||
           input.id !== r.id ||
@@ -117,9 +139,13 @@ export function ProjectRecommendations({
         setEvidence(r);
       } else setFeed(r);
     } catch {
-      if (sequence.current === ticket) setError(true);
+      if (sequence.current === ticket)
+        setError(input.action === "review" ? "review" : true);
     } finally {
-      if (sequence.current === ticket) setBusy(false);
+      if (sequence.current === ticket) {
+        setBusy(false);
+        setReviewing(false);
+      }
     }
   }
   const ownerUserId = feed.ownerUserId;
@@ -128,6 +154,8 @@ export function ProjectRecommendations({
     if (expanded) {
       sequence.current++;
       setBusy(false);
+      setReview(null);
+      setReviewing(false);
       setEvidence(null);
       setFeed({
         state: "available",
@@ -154,11 +182,14 @@ export function ProjectRecommendations({
   const cards = !error && feed.state === "ready" ? feed.cards : [];
   const visible = cards.filter((c) => c.decision !== "hidden");
   const dismissed = cards.filter((c) => c.decision === "hidden");
-  const message = error
-    ? messages.error
-    : feed.state in messages
-      ? messages[feed.state as keyof typeof messages]
-      : null;
+  const message =
+    error === "review"
+      ? "Review unavailable or expired. Refresh and check the allowance before trying again."
+      : error
+        ? messages.error
+        : feed.state in messages
+          ? messages[feed.state as keyof typeof messages]
+          : null;
   return (
     <section aria-label="Project suggestions" className="v1-suggestions">
       <div className="v1-suggestions-heading">
@@ -178,10 +209,23 @@ export function ProjectRecommendations({
         <div aria-busy={busy} className="v1-suggestions-content">
           <p role="status">
             {busy
-              ? "Checking suggestions…"
-              : (message ??
-                "Last 90 days in this Project · Local matching only")}
+              ? reviewing
+                ? "Reviewing with Codex…"
+                : "Checking suggestions…"
+              : (message ?? "Last 90 days in this Project")}
           </p>
+          {!busy && !message && feed.state === "ready" && (
+            <RecommendationReview
+              result={review}
+              preview={() =>
+                void request({ action: "previewReview", projectId })
+              }
+              cancel={() => setReview(null)}
+              confirm={(fence, expiresAt) =>
+                void request({ action: "review", projectId, fence, expiresAt })
+              }
+            />
+          )}
           {!busy && !message && feed.state === "ready" && !visible.length && (
             <p>
               {dismissed.length
@@ -193,6 +237,7 @@ export function ProjectRecommendations({
             <article className="v1-suggestion" key={card.id}>
               <h3>
                 {card.title}
+                {card.reviewed && <span>Reviewed with Codex</span>}
                 {card.decision === "saved" && (
                   <span>
                     <Bookmark size={13} /> Saved

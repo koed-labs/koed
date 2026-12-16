@@ -564,6 +564,164 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
         .recommendationDecisions
     ).toBeUndefined();
   }, 60000);
+  it("reserves once, binds review to live evidence and accounts across Projects and erasure", async () => {
+    await eraseRecommendationPilot(pool, scan);
+    const projectId = projects[0]!;
+    const examples = await Promise.all(
+      ["fix", "issue", "stage", "change"].map((unit, i) =>
+        add(
+          "Please make one commit per " + unit + " when practical.",
+          i + 2,
+          true
+        )
+      )
+    );
+    await start();
+    await drain();
+    const preview = () =>
+      readRecommendationPilot(pool, scan, {
+        action: "previewReview",
+        projectId
+      });
+    const getClaim = async () => {
+      const p = await preview();
+      if (p.state !== "preview") throw new Error(p.state);
+      expect(p.reason).toBe("ready");
+      expect(p.groups).toContain("Separate commits");
+      expect(JSON.stringify(p)).not.toContain("when practical");
+      return {
+        action: "claim" as const,
+        projectId,
+        fence: p.fence,
+        expiresAt: p.expiresAt
+      };
+    };
+    const claim = await getClaim();
+    expect(
+      await readRecommendationPilot(pool, scan, {
+        ...claim,
+        projectId: projects[1]!
+      })
+    ).toMatchObject({ state: "stale" });
+    const packet = await readRecommendationPilot(pool, scan, claim);
+    if (packet.state !== "packet") throw new Error(packet.state);
+    expect(packet.prompt).not.toContain(projectId);
+    expect(packet.prompt).toContain("when practical");
+    expect((await readRecommendationPilot(pool, scan, claim)).state).toBe(
+      "stale"
+    );
+    expect(await preview()).toMatchObject({
+      reason: "pending",
+      callsLeft: 4,
+      tokensLeft: 20000
+    });
+    const settlement = {
+      ...claim,
+      action: "settle" as const,
+      tokens: 6100,
+      votes: Array.from({ length: packet.count }, () => "support" as const)
+    };
+    expect(await readRecommendationPilot(pool, scan, settlement)).toMatchObject(
+      { state: "receipt", accepted: true }
+    );
+    expect((await readRecommendationPilot(pool, scan, settlement)).state).toBe(
+      "stale"
+    );
+    expect(await preview()).toMatchObject({
+      reason: "empty",
+      cached: packet.count,
+      tokensLeft: 33900
+    });
+    const feed = await readRecommendationPilot(pool, scan, {
+      action: "feed",
+      projectId
+    });
+    if (feed.state !== "ready") throw new Error(feed.state);
+    const card = feed.cards.find((x) => x.title === "Separate commits")!;
+    expect(card).toMatchObject({ reviewed: true, conversations: 4 });
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          action: "evidence",
+          projectId,
+          id: card.id,
+          version: card.version
+        })
+      ).state
+    ).toBe("evidence");
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          action: "feedback",
+          projectId,
+          id: card.id,
+          version: card.version,
+          requestId: randomUUID(),
+          decision: "hidden"
+        })
+      ).state
+    ).toBe("ready");
+    const contrary = await add("Please combine everything into one commit.", 1);
+    await drain();
+    const changed = await getClaim();
+    const next = await readRecommendationPilot(pool, scan, changed);
+    expect(next).toMatchObject({ state: "packet", count: 1 });
+    await query("delete from memory_events where id=$1", [contrary.id]);
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          ...changed,
+          action: "settle",
+          tokens: 5555,
+          votes: ["oppose"]
+        })
+      ).state
+    ).not.toBe("receipt");
+    await drain();
+    expect(await preview()).toMatchObject({
+      reason: "empty",
+      tokensLeft: 28345
+    });
+    await eraseRecommendationPilot(pool, scan);
+    await start();
+    await drain();
+    expect(await preview()).toMatchObject({
+      reason: "ready",
+      callsLeft: 3,
+      tokensLeft: 28345,
+      cached: 0
+    });
+    const pending = await getClaim();
+    await query(
+      "insert into recommendation_usage(owner_user_id,attempt,settled,tokens) values($1,'sample',true,10000)",
+      [owner]
+    );
+    expect(await preview()).toMatchObject({
+      reason: "budget",
+      tokensLeft: 18345
+    });
+    expect((await readRecommendationPilot(pool, scan, pending)).state).toBe(
+      "stale"
+    );
+    await query(
+      "update recommendation_usage set started=now()-interval '31 days' where attempt='sample'"
+    );
+    const retry = await getClaim();
+    await readRecommendationPilot(pool, scan, retry);
+    await readRecommendationPilot(pool, scan, {
+      ...retry,
+      action: "settle",
+      tokens: null,
+      votes: null
+    });
+    expect(await preview()).toMatchObject({
+      reason: "unknown",
+      tokensLeft: 8345
+    });
+    await eraseRecommendationPilot(pool, scan);
+    for (const x of examples)
+      await query("delete from memory_events where id=$1", [x.id]);
+  }, 60000);
   it("drains bounded keyset pages after restart, reconciles a missed insert and rejects stale authority", async () => {
     await query("update deployment_identities set profile='local_personal'");
     await query(

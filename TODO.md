@@ -106,9 +106,12 @@ Each later stage depends on the preceding gates.
 - [ ] Evaluate additional local matches against unseen history, including
       ambiguous copy edits, contradictory instructions and coverage by skills.
       Measure refresh latency during ongoing capture before enabling polling.
-- [ ] Qualify optional review through the Local AI Runtime with explicit
-      owner confirmation, isolated provider adapters, durable usage accounting
-      and stale-result rejection. Keep scheduling disabled.
+- [x] Prototype one-time Codex review through the Local AI Runtime with
+      explicit confirmation, durable reservations and stale-result rejection.
+- [ ] Qualify the Desktop path against a disposable study using a live AI
+      Client. Check measured costs, unseen support, opposing requests, loss
+      of authority during dispatch and recovery after interrupted claims.
+      Keep scheduling disabled.
 - [ ] Run blinded comparisons on unseen history before considering scheduled
       review. Require a separate authority and portability design before
       enabling replicated or hosted deployments.

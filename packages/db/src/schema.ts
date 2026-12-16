@@ -16261,6 +16261,28 @@ export const personalProjectDefaultReconciliation = pgTable(
 
 // An opaque selection fingerprint is enough to resume an explicitly invoked
 // pilot. A worker cannot recover a Project list or credentials from this row.
+// Content-free rolling reservations survive pilot erasure. No Project or source identifiers.
+export const recommendationUsage = pgTable(
+  "recommendation_usage",
+  {
+    ownerUserId: uuid("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attempt: text("attempt").primaryKey(),
+    started: timestamp("started", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    tokens: bigint("tokens", { mode: "number" }),
+    settled: boolean("settled").notNull().default(false)
+  },
+  (t) => [
+    index("recommendation_usage_window").on(t.ownerUserId, t.started),
+    uniqueIndex("recommendation_usage_pending")
+      .on(t.ownerUserId)
+      .where(sql`not ${t.settled}`)
+  ]
+);
+
 export const recommendationPilots = pgTable("recommendation_pilots", {
   preferences: jsonb("preferences").$type<EncryptedPayloadEnvelope>(),
   ownerUserId: uuid("owner_user_id")

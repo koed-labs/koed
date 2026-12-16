@@ -171,3 +171,80 @@ it("ignores an old feed after access is withdrawn and keeps closed sections idle
     await act(async () => root.unmount());
   }
 });
+
+it("previews locally and dispatches once only after confirming the current allowance", async () => {
+  const host = document.createElement("div"),
+    root = createRoot(host);
+  const approval = {
+    fence: "f".repeat(43),
+    expiresAt: new Date(Date.now() + 60000).toISOString()
+  };
+  let reason: "ready" | "budget" = "ready";
+  const load = vi.fn(
+    async (
+      _: string,
+      r: RecommendationInput
+    ): Promise<RecommendationResult> => {
+      if (r.action === "status") return { ...scope, state: "available" };
+      if (r.action === "previewReview")
+        return {
+          ...scope,
+          ...approval,
+          state: "preview",
+          requests: 4,
+          cached: 2,
+          groups: ["Separate commits"],
+          estimatedInput: 9600,
+          tokensLeft: 40000,
+          callsLeft: 5,
+          reason
+        };
+      if (r.action === "review")
+        return { ...scope, state: "receipt", accepted: true, tokens: 6000 };
+      return { ...scope, state: "ready", cards: [] };
+    }
+  );
+  const click = (text: string) =>
+    act(async () => {
+      const b = [...host.querySelectorAll("button")].find(
+        (x) => x.textContent?.trim() === text
+      );
+      expect(b).toBeDefined();
+      b!.click();
+    });
+  try {
+    await act(async () =>
+      root.render(
+        <ProjectRecommendations
+          load={load}
+          projectId={scope.projectId}
+          scopeKey="scope"
+          conversations={[]}
+          open={vi.fn()}
+        />
+      )
+    );
+    await click("Suggestions");
+    await click("Preview AI review");
+    expect(host.textContent).toContain("OpenAI");
+    expect(host.textContent).toContain("4 redacted examples");
+    await click("Cancel");
+    expect(load.mock.calls.map((x) => x[1].action)).toEqual([
+      "status",
+      "feed",
+      "previewReview"
+    ]);
+    await click("Preview AI review");
+    await click("Send and review once");
+    expect(load.mock.calls.filter((x) => x[1].action === "review")).toEqual([
+      ["scope", { action: "review", projectId: scope.projectId, ...approval }]
+    ]);
+    expect(host.textContent).toContain("Review complete");
+    reason = "budget";
+    await click("Preview AI review");
+    expect(host.textContent).not.toContain("Send and review once");
+    expect(host.textContent).toContain("30-day allowance");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
