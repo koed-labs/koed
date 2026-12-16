@@ -1068,7 +1068,9 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.hintedTranscriptPaths.clear();
     for (const transcriptPath of transcriptPaths) {
       if (this.stopped || !existsSync(transcriptPath)) continue;
-      await this.processPathOnce(transcriptPath);
+      // A hint can refresh a file already visited by this activation sweep.
+      // Refresh its historical offer whenever we advance the live baseline.
+      await this.processPathOnce(transcriptPath, this.activatedAt === null);
     }
   }
 
@@ -1155,7 +1157,6 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     const { resolvedSource, before } =
       await this.validateConfinedSource(transcriptPath);
     const fileKey = `${before.dev}:${before.ino}`;
-    const fileFrontier = this.baselineFileFrontiers.get(fileKey);
     this.rememberBaselineFile(fileKey);
     await this.compressedReader.withMaterialized(
       transcriptPath,
@@ -1175,6 +1176,7 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
           boundary
         );
         this.rememberBaselineFile(fileKey, boundary);
+        const fileFrontier = this.baselineFileFrontiers.get(fileKey);
         const cachedIdentity = this.identities.get(transcriptPath);
         const identityKey = `${fileKey}:${before.ctimeMs}:${before.mtimeMs}`;
         const parsedIdentity =
