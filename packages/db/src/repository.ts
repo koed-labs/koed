@@ -6718,6 +6718,10 @@ export const createMemorySourceRepository = (
             and projection_work_class = 'historical_import_backfill'
             and projection_status in ('pending', 'error')
             and memory_excluded_at is null and personal_deleted_at is null
+        ), historical_totals as (
+          select coalesce(sum(pending_rows), 0)::text as rows,
+                 coalesce(sum(pending_bytes), 0)::text as bytes
+          from historical
         ), backlog_items as (
           select
             ci.owner_user_id,
@@ -6788,8 +6792,8 @@ export const createMemorySourceRepository = (
           count(*) filter (
             where t.boundary_session is not null
           )::text as parked_live_projection_rows,
-          (select coalesce(sum(pending_rows), 0)::text from historical) as historical_import_rows,
-          (select coalesce(sum(pending_bytes), 0)::text from historical) as historical_import_bytes
+          (select rows from historical_totals) as historical_import_rows,
+          (select bytes from historical_totals) as historical_import_bytes
         from backlog_items bi
         left join open_live_turns t
           on bi.waits_for_agent_seal

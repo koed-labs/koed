@@ -33565,6 +33565,29 @@ describeDb("memory repository visibility", () => {
       .sort();
 
     expect(actors.map((actor) => actor.userId)).toEqual(expected);
+
+    // The historical path combines session minima with sessionless items.
+    await pool.query(
+      `update conversation_items
+       set projection_work_class = 'historical_import_backfill',
+           session_id = case when owner_user_id = $1 then null else session_id end
+       where owner_user_id = any($2::uuid[])`,
+      [expected[1], users.map((user) => user.id)]
+    );
+    const historicalActors = (limit: number) =>
+      repo.listConversationProjectionActors({
+        workClass: "historical_import_backfill",
+        limit
+      });
+    expect(await historicalActors(10)).toEqual(
+      expected.map((userId) => ({ userId }))
+    );
+    expect(await historicalActors(1)).toEqual([{ userId: expected[0] }]);
+    await pool.query(
+      "update conversation_items set observed_at = '2025-12-31T00:00:00Z' where owner_user_id = $1",
+      [expected[1]]
+    );
+    expect(await historicalActors(1)).toEqual([{ userId: expected[1] }]);
   });
 
   it("uses capture-hook subagent actors for generated title eligibility", async () => {
