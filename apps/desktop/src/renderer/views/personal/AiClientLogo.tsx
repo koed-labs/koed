@@ -64,7 +64,11 @@ export function AiClientLogo({
       aria-hidden="true"
       className={className}
       viewBox={`0 0 ${size} ${size}`}
-      fill={logo === "antigravity" ? "currentColor" : undefined}
+      fill={
+        logo === "antigravity" || logo === "grok-build"
+          ? "currentColor"
+          : undefined
+      }
     >
       {AI_CLIENT_LOGO_PATHS[logo].map((path, i) => (
         <path key={i} d={path.d} fillRule={path.fillRule} />

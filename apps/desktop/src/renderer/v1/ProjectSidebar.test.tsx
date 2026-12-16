@@ -139,6 +139,22 @@ afterEach(async () => {
 });
 
 describe("Project sidebar interactions", () => {
+  it("uses the sidebar foreground for Grok Build in light and dark themes", async () => {
+    const project = projectWithConversations("project", "Koed", 1);
+    const data: SidebarProject[] = [
+      {
+        ...project,
+        conversations: project.conversations.map((row) => ({
+          ...row,
+          client: "grok-build"
+        }))
+      }
+    ];
+    await act(async () => root.render(<Harness data={data} />));
+    const mark = container.querySelector(".v1-nav-client-mark.grok-build svg");
+    expect(mark?.getAttribute("fill")).toBe("currentColor");
+  });
+
   it("keeps settings in the Project row actions, without counts", async () => {
     const onProjectSettings = vi.fn();
     const management: SidebarManagement = {
