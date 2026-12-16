@@ -64,6 +64,7 @@ import {
   AntigravityMemoryProviderError,
   resolveAntigravityMemoryConnection
 } from "./antigravity-memory-runner.js";
+import { resolveGrokBuildMemoryConnection } from "./grok-build-memory-runner.js";
 import {
   environmentForLocalAiClientInstance,
   resolveLocalAiClientInstance
@@ -346,7 +347,7 @@ const memoryAnswerStatusSchema = z.enum([
   "pending_summary"
 ]);
 
-const antigravityMemoryAnswerOutputSchema = {
+const nativeMemoryAnswerOutputSchema = {
   type: "object",
   properties: {
     schema_version: {
@@ -662,19 +663,24 @@ export const resolveMemoryAnswerWorkerConfig = (
     provider !== "codex" &&
     provider !== "claude" &&
     provider !== "pi" &&
-    provider !== "antigravity"
+    provider !== "antigravity" &&
+    provider !== "grok-build"
   ) {
     throw new Error(`Unsupported Memory Answer provider: ${provider}`);
   }
   if (
-    (provider === "pi" || provider === "antigravity") &&
+    (provider === "pi" ||
+      provider === "grok-build" ||
+      provider === "antigravity") &&
     !overrides.model &&
     !resolveEnvValue(env, "MEMORY_ANSWER_MODEL")
   ) {
     throw new Error(
       provider === "pi"
         ? "Pi Memory Answer provider requires a full provider/model ID"
-        : "Antigravity Memory Answer provider requires an exact native model ID"
+        : provider === "grok-build"
+          ? "Grok Build requires an exact native model ID"
+          : "Antigravity Memory Answer provider requires an exact native model ID"
     );
   }
   const aiClientInstanceId =
@@ -701,7 +707,9 @@ export const resolveMemoryAnswerWorkerConfig = (
     reasoningEffort:
       overrides.reasoningEffort ??
       resolveEnvValue(env, "MEMORY_ANSWER_REASONING_EFFORT") ??
-      (provider === "antigravity" ? "none" : "low"),
+      (provider === "antigravity" || provider === "grok-build"
+        ? "none"
+        : "low"),
     timeoutMs: parsePositiveInteger(
       overrides.timeoutMs ??
         resolveEnvValue(env, "MEMORY_ANSWER_HARD_TIMEOUT_MS"),
@@ -744,17 +752,20 @@ export const resolveMemoryAnswerWorkerConfig = (
       { min: 512, max: 200_000 }
     ),
     executablePath:
-      provider === "antigravity"
-        ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+      provider === "grok-build"
+        ? resolveGrokBuildMemoryConnection(instanceEnv, aiClientInstanceId)
             .executablePath
-        : (instance?.executablePath ??
-          (provider === "claude"
-            ? resolveClaudeCodeExecutable(instanceEnv)
-            : provider === "pi"
-              ? resolvePiExecutable(instanceEnv)
-              : resolveCodexAppServerBinary(instanceEnv, [
-                  "MEMORY_ANSWER_CODEX_BINARY"
-                ]))),
+        : provider === "antigravity"
+          ? resolveAntigravityMemoryConnection(instanceEnv, aiClientInstanceId)
+              .executablePath
+          : (instance?.executablePath ??
+            (provider === "claude"
+              ? resolveClaudeCodeExecutable(instanceEnv)
+              : provider === "pi"
+                ? resolvePiExecutable(instanceEnv)
+                : resolveCodexAppServerBinary(instanceEnv, [
+                    "MEMORY_ANSWER_CODEX_BINARY"
+                  ]))),
     cwd: process.cwd(),
     env: instanceEnv
   };
@@ -4824,11 +4835,14 @@ const runDynamicToolMemoryAnswer = async (
         "Controlled Memory Answer execution requires a Codex worker"
       );
     }
-    if (options.config.provider === "antigravity") {
+    if (
+      options.config.provider === "antigravity" ||
+      options.config.provider === "grok-build"
+    ) {
       const result = await runAiClientJsonTask(
         prompt,
         {
-          provider: "antigravity",
+          provider: options.config.provider,
           aiClientInstanceId: options.config.aiClientInstanceId,
           executablePath: options.config.executablePath,
           model: options.config.model,
@@ -4839,12 +4853,14 @@ const runDynamicToolMemoryAnswer = async (
           systemPrompt: koedMemoryAnswerBaseInstructions,
           developerInstructions: [
             koedMemoryAnswerDeveloperInstructions,
-            "Koed's scan, search, expand and read_evidence tools are provided by the private MCP server. Return the requested structure through the native finish tool."
+            options.config.provider === "grok-build"
+              ? "Use the JSON evidence request format to call Koed tools."
+              : "Koed's scan, search, expand and read_evidence tools are provided by the private MCP server. Return the requested structure through the native finish tool."
           ].join("\n"),
           signal: options.signal,
           dynamicTools: dynamicToolSpecs(),
           dynamicToolHandler,
-          outputSchema: antigravityMemoryAnswerOutputSchema
+          outputSchema: nativeMemoryAnswerOutputSchema
         },
         remaining
       );

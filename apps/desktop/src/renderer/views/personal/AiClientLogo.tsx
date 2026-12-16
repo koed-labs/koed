@@ -1,6 +1,6 @@
 import type { SupportedMemoryModelDriverId } from "@koed-labs/shared/ai-client-contract";
 
-export type ClientMarkId = SupportedMemoryModelDriverId | "grok-build";
+export type ClientMarkId = SupportedMemoryModelDriverId;
 export type AiClientLogoPath = { d: string; fillRule?: "evenodd" };
 
 /**

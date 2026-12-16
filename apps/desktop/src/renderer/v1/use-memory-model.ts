@@ -260,6 +260,7 @@ export function useMemoryModel(
     if (
       !connectedProviders ||
       instance.driverId === "pi" ||
+      instance.driverId === "grok-build" ||
       instance.driverId === "antigravity"
     ) {
       return selectionFor(instance, models[0]!, previousEffort);
@@ -402,7 +403,10 @@ export function useMemoryModel(
           }))
         : (model?.reasoningEfforts ?? []).map((e) => ({
             value: e,
-            label: reasoningLabel(e)
+            label:
+              instance?.driverId === "grok-build" && e === "none"
+                ? "Default"
+                : reasoningLabel(e)
           })),
       onChange: (value: string) => {
         if (antigravityGroups) {

@@ -782,11 +782,21 @@ export const startDefaultLocalAiRuntimeServices = async (
     // Koed reads an AI Client only while the User has connected it. Koed
     // Server records explicit connections after setup; follow that
     // record so connecting or disconnecting takes effect without a restart.
+    let grokCliRevision: number | undefined;
     let antigravityConnectionRevision: number | undefined;
     let antigravityProfileState: "default" | "isolated" | "invalid" = "default";
     let antigravityDiscoveryAfter = 0;
     const reconcileCaptures = async () => {
       let connections = readAiClientConnections(koedHome);
+      const grokRevision = connections?.clients["grok-build"]?.cli?.revision;
+      if (grokRevision !== grokCliRevision) {
+        grokCliRevision = grokRevision;
+        void capabilityPublisher
+          ?.refresh("grok-build")
+          .catch((error) =>
+            logger.warn({ err: error }, "Grok Build capability refresh failed")
+          );
+      }
       const startGrok = dependencies.startGrokBuildWatcher;
       if (startGrok && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1") {
         for (const installation of ["cli", "desktop"] as const) {
@@ -1211,7 +1221,7 @@ export const startLocalAiRuntime = async ({
             return;
           }
           const driver = z
-            .enum(["codex", "claude", "pi", "antigravity"])
+            .enum(["codex", "claude", "pi", "antigravity", "grok-build"])
             .optional()
             .parse(requestUrl.searchParams.get("driver") ?? undefined);
           const publications =

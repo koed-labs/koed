@@ -1343,7 +1343,7 @@ export class MemoryApiClient {
   async upsertLocalMemoryAgentSetting(
     flowKey: LocalMemoryAgentFlowKey,
     input: {
-      provider: "codex" | "claude" | "pi";
+      provider: SupportedMemoryModelDriverId;
       aiClientInstanceId?: string;
       model: string;
       reasoningEffort: string;

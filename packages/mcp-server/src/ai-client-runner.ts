@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import {
   aiClientCapabilityIds,
   antigravityCliSourceAdapter,
+  grokBuildSourceAdapters,
   nodeCliInvocation,
   nodeCliProcessEnvironment,
   sanitizeAiClientDiagnostics,
@@ -51,6 +52,10 @@ import {
   resolveAntigravityMemoryConnection,
   runAntigravityMemoryTask
 } from "./antigravity-memory-runner.js";
+import {
+  discoverGrokBuildModels,
+  runGrokBuildMemoryTask
+} from "./grok-build-memory-runner.js";
 import { AiClientUsageError } from "./ai-client-usage-error.js";
 
 export type AiClientProvider = SupportedMemoryModelDriverId;
@@ -58,7 +63,8 @@ export type AiClientTransport =
   | "app_server"
   | "agent_sdk"
   | "pi_rpc"
-  | "antigravity_cli";
+  | "antigravity_cli"
+  | "grok_build_cli";
 
 export interface AiClientRunConfig {
   provider: AiClientProvider;
@@ -104,13 +110,19 @@ export interface AiClientExecutionIdentity {
   modelProvider?: string;
   modelId?: string;
   transport: AiClientTransport;
-  sourceRuntime: "codex" | "claude-code" | "pi" | "antigravity-cli";
-  sourceKind: "codex" | "claude-code" | "pi" | "antigravity";
+  sourceRuntime:
+    | "codex"
+    | "claude-code"
+    | "pi"
+    | "antigravity-cli"
+    | "grok-build-cli";
+  sourceKind: "codex" | "claude-code" | "pi" | "antigravity" | "grok-build-cli";
   sourceAdapterVersion:
     | "codex-app-server-v1"
     | "claude-agent-sdk-v1"
     | "pi-rpc-v1"
-    | "antigravity-cli-transcript-v1";
+    | "antigravity-cli-transcript-v1"
+    | "grok-build-cli-transcript-v1";
   usageSource: "app_server" | "connector_native";
   connectorClient: AiClientProvider;
 }
@@ -120,17 +132,22 @@ export const aiClientExecutionIdentity = (
   aiClientInstanceId = `${provider}.default`,
   model?: { provider?: string; id?: string }
 ): AiClientExecutionIdentity => {
-  if (provider === "antigravity") {
+  if (provider === "antigravity" || provider === "grok-build") {
+    const adapter =
+      provider === "grok-build"
+        ? grokBuildSourceAdapters.cli
+        : antigravityCliSourceAdapter;
     return {
       provider,
       driverId: provider,
       aiClientInstanceId,
       ...(model?.provider ? { modelProvider: model.provider } : {}),
       ...(model?.id ? { modelId: model.id } : {}),
-      transport: "antigravity_cli",
-      sourceRuntime: antigravityCliSourceAdapter.sourceRuntime,
-      sourceKind: antigravityCliSourceAdapter.sourceKind,
-      sourceAdapterVersion: antigravityCliSourceAdapter.sourceAdapterVersion,
+      transport:
+        provider === "grok-build" ? "grok_build_cli" : "antigravity_cli",
+      sourceRuntime: adapter.sourceRuntime,
+      sourceKind: adapter.sourceKind,
+      sourceAdapterVersion: adapter.sourceAdapterVersion,
       usageSource: "connector_native",
       connectorClient: provider
     };
@@ -936,7 +953,7 @@ const capabilitySupportFor = (
   id: (typeof aiClientCapabilityIds)[keyof typeof aiClientCapabilityIds],
   driver: AiClientProvider
 ): AiClientCapabilityDescriptor["support"] => {
-  if (driver === "antigravity") {
+  if (driver === "antigravity" || driver === "grok-build") {
     return new Set<string>([
       aiClientCapabilityIds.setup,
       aiClientCapabilityIds.check,
@@ -1492,11 +1509,43 @@ const antigravityDriver: AiClientDriver = {
   }
 };
 
+const grokBuildDriver: AiClientDriver = {
+  id: "grok-build",
+  displayName: "Grok Build",
+  runJsonTask: runGrokBuildMemoryTask,
+  async discover(input) {
+    try {
+      const { executablePath, version, models } = await discoverGrokBuildModels(
+        input.environment,
+        input.instanceId
+      );
+      return {
+        installationIdentityHash: installationIdentityHash(executablePath),
+        clientVersion: version,
+        authenticationState: "authenticated",
+        healthState: "healthy",
+        models: [...models].map((id) => ({
+          ...normalizedModelCapability({
+            id,
+            provider: "xai",
+            displayName: id
+          }),
+          fullId: id,
+          supportedReasoningEfforts: ["none"]
+        })),
+        capabilities: capabilitiesFor("grok-build", true, false),
+        diagnostics: []
+      };
+    } catch (error) {
+      return aiClientDiscoveryError(input, "grok-build", error);
+    }
+  }
+};
+
 export const aiClientDriverRegistry = new Map<AiClientProvider, AiClientDriver>(
-  [codexDriver, claudeDriver, piDriver, antigravityDriver].map((driver) => [
-    driver.id,
-    driver
-  ])
+  [codexDriver, claudeDriver, piDriver, antigravityDriver, grokBuildDriver].map(
+    (driver) => [driver.id, driver]
+  )
 );
 
 export const aiClientDriverFor = (driverId: string): AiClientDriver => {
