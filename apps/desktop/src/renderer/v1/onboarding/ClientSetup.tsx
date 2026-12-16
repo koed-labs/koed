@@ -4,7 +4,6 @@ import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
   grokEntries,
-  type GrokInstallation,
   antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
@@ -65,8 +64,6 @@ function ResultIcon({ success }: { success: boolean }) {
 export function ClientSetup({
   statusStore,
   selected,
-  grokInstallations,
-  onGrokInstallations,
   selectionInitialized,
   onSelection,
   onFeedback,
@@ -74,8 +71,6 @@ export function ClientSetup({
 }: {
   statusStore: DesktopStatusStore;
   selected: ClientId[];
-  grokInstallations?: GrokInstallation[];
-  onGrokInstallations: (ids: GrokInstallation[]) => void;
   selectionInitialized: boolean;
   onSelection: (ids: ClientId[]) => void;
   onFeedback: (state: {
@@ -102,9 +97,6 @@ export function ClientSetup({
   selectionCallback.current = onSelection;
   const detected = clients.filter((c) => clientDetected(c.id, status));
   const grok = grokEntries(status).filter((e) => e.installed);
-  const chosenGrok = grok.filter((e) =>
-    grokInstallations?.includes(e.installation)
-  );
   const antigravityVersion = antigravityInstalledVersion(status);
   // Results for deselected clients must not drive retries or readiness.
   const resultFor = (id: ClientId) =>
@@ -137,25 +129,8 @@ export function ClientSetup({
         );
       if (!mounted.current || sequence.current !== request) return;
       setScanned(true);
-      if (
-        initialized.current &&
-        selected.includes("grok-build") &&
-        !grokEntries(next).some(
-          (entry) =>
-            entry.installed && grokInstallations?.includes(entry.installation)
-        )
-      ) {
-        // A rescan may find a different installation. Ask the User to select it.
-        selectionCallback.current(selected.filter((id) => id !== "grok-build"));
-        onGrokInstallations([]);
-      }
       if (!initialized.current) {
         initialized.current = true;
-        onGrokInstallations(
-          grokEntries(next)
-            .filter((e) => e.installed)
-            .map((e) => e.installation)
-        );
         selectionCallback.current(
           clients.filter((c) => clientDetected(c.id, next)).map((c) => c.id)
         );
@@ -206,10 +181,9 @@ export function ClientSetup({
       }));
       try {
         if (id === "grok-build") {
-          if (!chosenGrok.length)
-            throw new Error("Choose a Grok Build installation.");
+          if (!grok.length) throw new Error("Scan again to find Grok Build.");
           let next = status;
-          for (const entry of chosenGrok) {
+          for (const entry of grok) {
             if (!mounted.current || request !== sequence.current) return;
             if (entry.connected && entry.configured) continue;
             const { result, status: fresh } =
@@ -226,7 +200,7 @@ export function ClientSetup({
             next = fresh;
           }
           if (
-            !chosenGrok.every((e) =>
+            !grok.every((e) =>
               grokEntries(next).some(
                 (row) =>
                   row.installation === e.installation &&
@@ -236,7 +210,7 @@ export function ClientSetup({
             )
           )
             throw new Error(
-              "Check the selected Grok Build installations and try again."
+              "Check the detected Grok Build installations and try again."
             );
           if (mounted.current && request === sequence.current)
             setResults((previous) => ({
@@ -308,11 +282,7 @@ export function ClientSetup({
               : selected.length
                 ? "Koed will save new conversations from the clients you connect. You can choose how much history to import next."
                 : "Choose at least one AI Client to continue.";
-  const chosen = selected.filter(
-    (id) =>
-      (id !== "grok-build" || chosenGrok.length) &&
-      detected.some((c) => c.id === id)
-  );
+  const chosen = selected.filter((id) => detected.some((c) => c.id === id));
   return (
     <div className="lp-client-panel">
       <h1 ref={heading} tabIndex={-1}>
@@ -412,11 +382,6 @@ export function ClientSetup({
                     checked={selected.includes(client.id)}
                     disabled={busy || !found}
                     onChange={() => {
-                      if (
-                        client.id === "grok-build" &&
-                        !selected.includes(client.id)
-                      )
-                        onGrokInstallations(grok.map((e) => e.installation));
                       onSelection(
                         selected.includes(client.id)
                           ? selected.filter((id) => id !== client.id)
@@ -445,43 +410,12 @@ export function ClientSetup({
               {client.id === "grok-build" &&
                 choosing &&
                 selected.includes(client.id) &&
-                found && (
-                  <div className="lp-grok-options">
-                    {grok.length > 1 &&
-                      grok.map(({ installation }) => (
-                        <label key={installation}>
-                          <input
-                            type="checkbox"
-                            disabled={busy}
-                            checked={chosenGrok.some(
-                              (e) => e.installation === installation
-                            )}
-                            onChange={(event) => {
-                              const next = event.target.checked
-                                ? [
-                                    ...chosenGrok.map((e) => e.installation),
-                                    installation
-                                  ]
-                                : chosenGrok
-                                    .map((e) => e.installation)
-                                    .filter((id) => id !== installation);
-                              onGrokInstallations(next);
-                              if (!next.length)
-                                onSelection(
-                                  selected.filter((id) => id !== "grok-build")
-                                );
-                            }}
-                          />
-                          {installation === "cli" ? "CLI" : "Desktop"}
-                        </label>
-                      ))}
-                    {chosenGrok.some((e) => e.installation === "desktop") && (
-                      <small>
-                        Desktop shares settings with Cursor. Your history choice
-                        also applies to compatible Cursor conversations.
-                      </small>
-                    )}
-                  </div>
+                found &&
+                grok.some((entry) => entry.installation === "desktop") && (
+                  <small className="lp-grok-notice">
+                    Desktop shares settings with Cursor. Your history choice
+                    also applies to compatible Cursor conversations.
+                  </small>
                 )}
               {detail && (
                 <details className="lp-client-details" key={detail}>

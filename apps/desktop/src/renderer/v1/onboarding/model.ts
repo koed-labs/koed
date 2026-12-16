@@ -19,7 +19,6 @@ export const clients = [
   { id: "grok-build", label: "Grok Build" }
 ] as const;
 export type ClientId = (typeof clients)[number]["id"];
-export type GrokInstallation = "cli" | "desktop";
 export function grokEntries(status: KoedServerStatus | null) {
   return status?.grokBuild?.installations ?? [];
 }
@@ -58,7 +57,6 @@ export function grokIntegrationStatus(
   };
 }
 export type OnboardingDraft = {
-  grokInstallations?: GrokInstallation[];
   version: 2;
   step:
     | "setup"
@@ -88,13 +86,6 @@ export function restoreOnboarding(value: unknown): OnboardingDraft {
         draft.step === "complete")
         ? draft.step
         : "setup",
-    ...(Array.isArray(draft.grokInstallations)
-      ? {
-          grokInstallations: draft.grokInstallations.filter(
-            (id): id is GrokInstallation => id === "cli" || id === "desktop"
-          )
-        }
-      : {}),
     selected: Array.isArray(draft.selected)
       ? clients
           .filter(

@@ -50,9 +50,9 @@ shows that restriction rather than claiming installation succeeded.
 ## AI models
 
 On Apple silicon Macs, [Grok Build](grok-build-integration.md) has one row
-for the CLI and Desktop. Choose either installation or both during onboarding.
-Use the row menu to manage each connection later. The signed-in CLI provides
-the Memory Model list. Connecting Desktop alone supports Capture and Recall.
+for the CLI and Desktop. One checkbox connects all detected installations
+during onboarding. Use the row menu to connect or disconnect either one later.
+The signed-in CLI provides the Memory Model list. Connecting Desktop alone supports Capture and Recall.
 
 New connections use the history range you confirm. Desktop shares settings
 with Cursor and imports compatible Cursor Conversations. **Import status**

@@ -137,7 +137,8 @@ You can also connect a client from the command line:
 | Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
 
 On Apple silicon Macs, select [Grok Build](docs/grok-build-integration.md)
-during onboarding or in **Settings → AI models**. Choose the CLI, Desktop or both.
+during onboarding to connect all detected installations. Use **Settings → AI models**
+to connect the CLI or Desktop individually.
 New connections use your history range. Desktop shares settings with Cursor
 and can import compatible Cursor Conversations. The signed-in CLI also
 provides Memory Models.

@@ -1,7 +1,7 @@
 # Connect Grok Build
 
 On Apple silicon Macs, both the packaged app and source builds of Koed Desktop
-show Grok Build by default. Choose which installations to connect.
+show Grok Build by default. One onboarding checkbox covers all detected installations.
 New connections use your Koed history range. During onboarding, Koed waits
 for you to confirm the range before it imports earlier Conversations.
 See the [test results](#evidence-and-open-tests) and the [AI Client guide](adding-an-ai-client.md).
@@ -33,7 +33,7 @@ the sources for a completed answer.
 [Call binding](personal-project-recall.md#grok-build-binding-experiment)
 ties each request to the correct Conversation.
 
-Each installation needs separate permission. Koed keeps the CLI and Desktop
+Koed records permission for each installation. It keeps the CLI and Desktop
 sources distinct in Projects and Conversation timelines.
 
 | Installation | Files that Koed updates                                   | Transcript directory              |
@@ -51,7 +51,11 @@ Conversations, remote Capture, Team source access or Personal Device Sync.
 
 Connect the unified CLI and sign in. In onboarding or **Settings → AI models →
 Memory Model**, select **Grok Build** as the AI Client. Choose a model from
-the list that the CLI reports for your account. Reasoning uses the CLI default.
+the list that the CLI reports for your account. Koed shows **Default** for
+reasoning and lets the CLI choose the effort. [Grok Build Plus](https://docs.grok.com/build/agents-window/models-and-pricing)
+sets effort to Medium. [Grok 4.7](https://docs.grok.com/build/agents-window/models/grok-4-7)
+offers four levels on eligible plans. Koed does not yet list those levels.
+
 Saving applies to Memory Answers, LCM Summaries, session titles and Curated
 Memory reviews. These requests use your Grok account and can use subscription
 quota. Connecting Desktop alone lets you keep using another Memory Model.
@@ -71,7 +75,8 @@ files after each turn.
 2. Open each installation that you want to connect.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
-5. During onboarding, select **Grok Build** and check the installations you want.
+5. During onboarding, select **Grok Build** to connect all detected installations.
+   To connect just one, leave Grok Build unchecked and use **Settings → AI models** later.
 6. Choose **Connect**, review the results and confirm your history range.
 7. To change a connection later, open **Settings → AI models** and use the
    Grok Build row. Its menu lists actions for each installation.
@@ -299,8 +304,10 @@ They match evidence to Memory Event IDs, reject repeated calls and cancel
 a task that the test keeps pending. Separate tests cover Disconnect during
 Repair and a CLI Conversation that starts during a Capture Pause.
 
-The signed-in CLI listed four models. With `grok-4.7`, a synthetic summary
-test passed with native tools disabled. The session title worker also generated
+The signed-in CLI listed four models. On Plus, CLI 2.0.21 rejected
+`/effort high` for `grok-4.7`. We did not test effort selection on Premium.
+
+With `grok-4.7`, a synthetic summary test passed with native tools disabled. The session title worker also generated
 a valid title for a made-up Conversation. In a separate test, the Koed driver
 requested synthetic evidence and returned the expected fact and evidence
 index. This test used a simulated search result. It did not query saved Memory.

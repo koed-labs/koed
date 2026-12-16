@@ -643,7 +643,11 @@ describe("desktop onboarding", () => {
       expect(text()).not.toContain("Local setup needs another check");
     }
   );
-  it("offers one Grok Build card and connects just the selected installation", async () => {
+  it.each([
+    { installed: ["cli", "desktop"] },
+    { installed: ["cli"] },
+    { installed: ["desktop"] }
+  ])("uses one Grok Build checkbox for $installed", async ({ installed }) => {
     const status = serverStatus([]);
     status.grokBuild = {
       client: "grok-build",
@@ -654,7 +658,7 @@ describe("desktop onboarding", () => {
         version: "2.0.21",
         connected: false,
         configured: false,
-        installed: true,
+        installed: installed.includes(installation),
         historyEnabled: false,
         historyAllowed: true,
         historyLookbackDays: "all",
@@ -668,19 +672,25 @@ describe("desktop onboarding", () => {
     await click("Next");
     const cards = container.querySelectorAll('[data-provider="grok-build"]');
     expect(cards).toHaveLength(1);
-    expect(cards[0]?.textContent).toContain("Cursor");
-    expect(cards[0]?.textContent).not.toContain("Preview");
-    const boxes = cards[0]!.querySelectorAll<HTMLInputElement>("input");
-    expect([...boxes].map((b) => b.checked)).toEqual([true, true, true]);
-    await act(async () => boxes[2]!.click());
+    expect(cards[0]?.textContent?.includes("Cursor")).toBe(
+      installed.includes("desktop")
+    );
+    const boxes = cards[0]!.querySelectorAll<HTMLInputElement>(
+      'input[type="checkbox"]'
+    );
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]!.checked).toBe(true);
+    await act(async () => boxes[0]!.click());
     expect(cards[0]?.textContent).not.toContain("Cursor");
+    expect(setupCalls(invoke)).toEqual([]);
+    await act(async () => boxes[0]!.click());
     await click("Connect");
-    expect(setupCalls(invoke)).toEqual([
-      [
+    expect(setupCalls(invoke)).toEqual(
+      installed.map((installation) => [
         "setup_grok_build",
-        { installation: "cli", operatorConsented: true, deferHistory: true }
-      ]
-    ]);
+        { installation, operatorConsented: true, deferHistory: true }
+      ])
+    );
     expect(text()).toContain("Everyone’s connected.");
   });
 

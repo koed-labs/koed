@@ -54,9 +54,6 @@ export function V1Onboarding({
   const [agent] = useState(() => restoreAgent(savedAgent, savedDraft));
   const agentSaved = useRef(!!savedAgent?.name.trim());
   const [draftRetry, setDraftRetry] = useState(0);
-  const [grokInstallations, setGrokInstallations] = useState(
-    restored.grokInstallations
-  );
   const [selected, setSelected] = useState(restored.selected);
   const [processing, setProcessing] = useState(restored.processing);
   const [selectionInitialized, setSelectionInitialized] = useState(
@@ -91,7 +88,6 @@ export function V1Onboarding({
       version: 2,
       step: screen,
       selected,
-      grokInstallations,
       selectionInitialized,
       ...(processing ? { processing } : {}),
       agent
@@ -108,15 +104,7 @@ export function V1Onboarding({
         if (mounted.current && sequence === draftSequence.current)
           setDraftError(errorText(cause));
       });
-  }, [
-    screen,
-    selected,
-    grokInstallations,
-    selectionInitialized,
-    agent,
-    draftRetry,
-    processing
-  ]);
+  }, [screen, selected, selectionInitialized, agent, draftRetry, processing]);
   const running =
     setup.busy || (!setup.error && setup.snapshot?.state === "running");
   const failed =
@@ -314,8 +302,6 @@ export function V1Onboarding({
           <ClientSetup
             statusStore={statusStore}
             selected={selected}
-            grokInstallations={grokInstallations}
-            onGrokInstallations={setGrokInstallations}
             selectionInitialized={selectionInitialized}
             onSelection={onSelection}
             onFeedback={onFeedback}
