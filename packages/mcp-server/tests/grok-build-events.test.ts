@@ -359,6 +359,7 @@ describe.each(["cli", "desktop"] as const)(
       }
       await append();
       expect(await observe(request)).toBeNull();
+      expect(await observe({ ...complete, transcript_path: null })).toBeNull();
       expect(
         await observe({ ...complete, transcript_path: "/elsewhere" })
       ).toBeNull();

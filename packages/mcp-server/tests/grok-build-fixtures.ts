@@ -100,7 +100,7 @@ export function desktopEvents(root: string, resumed = false) {
   return {
     request: {
       ...base,
-      ...(resumed ? file : {}),
+      ...(resumed ? file : { transcript_path: null }),
       hook_event_name: "beforeSubmitPrompt",
       prompt
     },

@@ -19,7 +19,9 @@ describe("Grok Build native examples", () => {
       const events = desktop ? desktopEvents : cliEvents;
       const initial = events("/projects");
       const resume = events("/projects", true);
-      expect(initial.request).not.toHaveProperty("transcript_path");
+      if (desktop)
+        expect(initial.request).toHaveProperty("transcript_path", null);
+      else expect(initial.request).not.toHaveProperty("transcript_path");
       expect(resume.request).toHaveProperty(
         "transcript_path",
         initial.complete.transcript_path

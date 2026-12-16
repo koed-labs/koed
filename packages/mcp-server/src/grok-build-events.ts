@@ -104,7 +104,10 @@ const desktopEvent = z.discriminatedUnion("hook_event_name", [
   desktop.extend({
     hook_event_name: z.literal("beforeSubmitPrompt"),
     prompt: text,
-    transcript_path: nativePath.optional()
+    // Desktop 3.34.23 sends null before it creates the first transcript.
+    transcript_path: nativePath
+      .nullish()
+      .transform((value) => value ?? undefined)
   }),
   desktop.extend({
     hook_event_name: z.literal("stop"),

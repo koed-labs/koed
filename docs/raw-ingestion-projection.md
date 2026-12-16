@@ -128,6 +128,11 @@ test tool and disposable Folders. They do not establish Koed support.
 | Completed turn                 | Matching `Stop` with `reason=end_turn`. Ignore `shutdown`. | Matching `stop` with `status=completed` and a successful `turn_ended` record                 |
 | Two servers with the same tool | `PreToolUse` qualified the tool with the server name.      | Only `beforeMCPExecution` named the server. The earlier `preToolUse` could change arguments. |
 
+Desktop 3.34.23 sends `transcript_path: null` on the first prompt. Koed
+treats this like an omitted path. It rejects the request if the expected
+transcript already contains data. The matching `stop` must supply the
+verified path.
+
 With default compatibility settings the CLI also ran the User's Claude
 hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
 Claude and Codex paths before it records a Folder, signals a watcher or
