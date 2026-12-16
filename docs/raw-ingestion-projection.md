@@ -187,6 +187,12 @@ Grok Build Desktop can still require approval. If verification fails, it
 restores files that still match its edits and leaves concurrent edits alone.
 The [developer preview](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
 
+Grok Build Desktop 3.35.4 omitted empty Git configuration values from
+the hook environment. Git then rejected even a local checkout lookup.
+The Desktop Capture Hook restores the empty reset before a replacement
+credential helper for the same scope. This affects only the hook process.
+It leaves existing values and Git configuration files unchanged.
+
 The [connection record](../packages/shared/src/ai-client-connections.ts)
 stores separate CLI and Desktop grants under `grok-build`. Koed saves only its
 own registration for each profile and checks the hook and MCP entries
@@ -261,6 +267,16 @@ Only a full journal range can advance the historical cursor. Stable message
 IDs use the turn’s starting byte and role. A later live append uses the
 same Conversation and an independent cursor. Withdrawal stops import and
 preserves the original live boundary and saved Memory.
+
+For [Git Anchor inference](adr/0070-inferred-git-anchors-for-unresolved-history.md),
+Koed checks the local `history` component for both installations. The
+adapter version, external Conversation ID and recorded directory must
+reproduce the journal fingerprint. The first imported user message must
+start at byte and line zero and fall within the committed historical range.
+The prompt timestamp has minute precision. Koed uses the earlier of that
+time and the native creation time when it checks the age of the checkout.
+Desktop can then match an existing Project Git Anchor without inferring
+an exact Folder or changing the original source facts.
 
 The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
 include hypothetical failures for rejection tests. They contain no account
@@ -1470,25 +1486,19 @@ page or automatically repair historical Sessions.
 ### Historical repository provenance
 
 Historical producers pass recorded source context through the same Session
-registration boundary as live capture. A fresh import prefers a reliable
-source-time Git anchor, then current Git discovery in the recorded absolute
-working folder, then a local folder Project. Missing
-or conflicting context produces an unresolved observation. Codex uses native
-Session metadata. Claude Code reads the main transcript's recorded cwd, including
-for auxiliary components. Pi uses the verified Session header's cwd.
+registration boundary as live Capture. Follow [source-time attribution](source-time-attribution.md).
+Koed preserves original observations and reliable native Git metadata.
+A recorded working directory alone leaves the original Git Anchor and
+exact Folder unresolved. Koed never substitutes the importer’s directory.
 
-Historical assignment never substitutes the importing process's cwd. A recorded
-Git anchor remains authoritative when the folder disappears or changes repositories.
-Without a recorded anchor, discovery uses the same current repository selection
-as live capture, including subdirectory resolution and explicit anchor choices.
-The current branch is not recorded as a historical branch. Git selection conflicts
-remain unresolved. Missing folders and folders without usable Git metadata retain
-the recorded path fallback. Folder groups use normalized recorded paths and the
-local profile's Project salt. They claim no current checkout incarnation and
-remain separate from live checkout identities at the same path.
+Desktop can later [infer an effective Git Anchor](adr/0070-inferred-git-anchors-for-unresolved-history.md)
+for eligible imports. This requires evidence about the original Conversation,
+the local checkout and a matching Project rule. It preserves the original
+assignment. See [Grok Build Historical Import](#grok-build-historical-import)
+for the checks on CLI and Desktop history.
 
-Only initial Session creation records this automatic assignment. Re-import and
-Projection reuse existing assignments and User overrides. Migration 0046's
+Koed records the original assignment when it creates the Session. Re-import
+and Projection reuse existing assignments and User overrides. Migration 0046's
 `historical_unresolved` state remains authoritative through continued capture,
 invalidation recovery, and re-import. Resetting a User override restores the
 recorded automatic assignment or the migration's unresolved state.

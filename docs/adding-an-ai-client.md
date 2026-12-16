@@ -218,6 +218,35 @@ empty range. Koed must still import later eligible records.
 Withdraw permission during an import. Make sure that the import stops.
 Live Capture must continue without another read of excluded history.
 
+#### Check Project membership after import
+
+An imported Conversation can appear in Recents and still be outside the
+calling Conversation’s Projects. Check both membership and Recall.
+
+1. Identify what the client recorded when the Conversation began. Preserve
+   [original source context](source-time-attribution.md). A path alone cannot
+   establish an exact Folder or Git Anchor.
+2. If the client has reliable evidence of a local import, follow
+   [ADR 0070](adr/0070-inferred-git-anchors-for-unresolved-history.md).
+   Add its evidence to the [shared Git Anchor checks](../packages/db/src/personal-git-inference-evidence.ts).
+   Show how Koed verifies the start time, recorded path and imported records.
+   Check the same evidence when Desktop previews and applies the correction.
+3. Use two disposable repositories with distinct remotes. Record a different
+   fact in each before connecting the client. Establish a Project for each
+   Git Anchor through live Capture. Import the earlier Conversations.
+4. Verify that each eligible Conversation joins the matching Project through
+   its Git Anchor. Leave direct membership and Folder rules out of this test.
+   Check that the original Git and Folder records stay unchanged.
+5. In a fresh Conversation in each repository, ask the same question without
+   giving away the answer. Match each citation’s `sourceId` to the imported
+   user message’s Memory Event. Check for evidence from the other Project.
+   Record which installation wrote the history and which requested Recall.
+
+Test a missing checkout, a newer checkout, conflicting evidence, a known
+copy and a previous User correction. None should trigger automatic
+assignment. If the client lacks reliable evidence, document when the User
+needs **Add to Project**. See the [Grok Build example](grok-build-integration.md#check-project-membership).
+
 ### Memory Model
 
 A connected client can request Recall even if a different client produces the answer.
@@ -332,7 +361,9 @@ They use synthetic native events and a loopback API. Each installation
 captures a different fact in two Projects. A new Conversation in each
 Project must retrieve its own fact. Two cases disconnect the original
 installation and ask the other one to recall that fact. The test checks
-the source IDs and
-rejects a second use of the same tool call. Embeddings and Synthesis use
+the source IDs and rejects a second use of the same tool call.
+For both import formats it also checks Git Anchor evidence, rejects a
+changed path and verifies Project membership after the correction.
+Embeddings and Synthesis use
 deterministic test data. Repeat the test with the installed client before
 claiming support.

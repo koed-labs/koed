@@ -124,6 +124,27 @@ accepts up to 4 MiB and 500 turns per Conversation. Desktop needs a matching
 local workspace header. A Conversation visible only in the Agents Window
 cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).
 
+### Check Project membership
+
+Grok Build records a working directory and timestamps. For both CLI and
+Desktop history, Koed Desktop can use this evidence to match a Conversation
+to a Git Anchor that a Project already uses. The checkout and its Git
+directory must predate the Conversation. Koed checks the remote and the
+local import before it applies the match. It preserves the original source
+records and any User correction. See [how Koed checks Git Anchors](organizing-conversations.md).
+
+To test this, use two repositories with different remotes. Save a different
+release code in each before Connect. After Connect, start a new Conversation
+in each repository to let live Capture establish the Git Projects. Import
+the earlier Conversations. Check that each joins its Project through the Git
+Anchor, then use the Recall prompt below in a fresh Conversation in each
+repository. Compare each citation with the **imported** user message.
+
+If a Conversation stays under **No anchor**, check for a missing checkout,
+a repository without a remote or a Project without the matching Git Anchor.
+Use **Add to Project** to include the Conversation without changing its
+source context. Koed never infers an exact Folder from the path alone.
+
 ## Test Capture and Recall
 
 Prepare two unrelated Projects with one Folder each. Use distinct Git
@@ -147,9 +168,11 @@ Conversations. Repeat these steps for each installation with new test facts.
 > did we choose? Return the code and the full sourceId from the citation.
 
 On Desktop, use `bind_call="current"` if Grok Build asks for the value.
-If a call times out before it reaches Koed, open Customize → MCPs → koed in that window.
-Select Reload even if the server shows Connected. Wait for the three Koed tools to appear.
-Retry in a new Conversation.
+If a call times out or fails validation after an update, open Customize →
+MCPs → koed and select Reload even if the server shows Connected.
+The Agents Window can run a separate Koed connection. Reload it there too
+if the editor still fails. Wait for the three Koed tools to appear and
+retry in a new Conversation.
 
 If the call returns a pending task, collect the result with
 `memory_answer_result` and the original `task_id`. If Grok Build reports a
@@ -217,12 +240,23 @@ We copied four CLI and ten Desktop editor transcripts from disposable
 Plus test Projects into isolated profiles. We stopped each import after
 its first Conversation and restarted the coordinator. The local API and
 PostgreSQL recorded 14 Conversations, 28 messages and 28 Memory Events.
-We simulated queue availability. This test ended at Projection.
+We simulated queue availability. On a second run, all 14 imports supplied
+the required start and directory evidence. We used test Git Anchors to
+verify Project membership through the database review and apply steps.
+This replay did not check the age of the original checkouts.
 
 In a separate test, each installation imported a synthetic Conversation,
 replayed it without duplicates and appended a live turn after history
-permission ended. We have not tested older Cursor releases or Recall of
-imported history in a signed-in client.
+permission ended.
+
+For the signed-in historical Recall test, live Capture created two Git
+Projects. We ran Koed Desktop’s inference and review code against two
+imported Desktop Conversations. Each joined its matching Project through
+the Git Anchor alone. The CLI queried one Project and the Desktop editor
+queried the other. Both returned the correct code and the Memory Event ID
+of the original imported user message. We checked the IDs in PostgreSQL.
+This test did not cover the automatic Desktop refresh, signed-in Recall
+from CLI-authored history or older Cursor releases.
 
 The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
 use synthetic events, embeddings and answers. They also cover reuse of
