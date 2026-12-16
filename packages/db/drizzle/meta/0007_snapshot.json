@@ -6040,7 +6040,7 @@
           "name": "conversation_items_sessionless_history_idx",
           "columns": [
             {
-              "expression": "id",
+              "expression": "owner_user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -6068,7 +6068,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"metadata\" #>> '{toolCall,id}')",
+              "expression": "md5(\"metadata\" #>> '{toolCall,id}')",
               "asc": true,
               "isExpression": true,
               "nulls": "last"

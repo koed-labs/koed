@@ -1010,9 +1010,10 @@ The oldest observation per User still wins, breaking ties by User ID.
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
 For historical batches without explicit item IDs, PostgreSQL first estimates
-which Captured Sessions could fill the row limit. It reads pending counts
-and payload byte totals maintained per owner, session and visibility by
-statement triggers on Conversation Items. The migration initializes these
+which Captured Sessions could fill the row limit using only pending row
+counts. Statement triggers on Conversation Items maintain these counts and
+payload byte totals per owner, session and visibility. The final selector
+applies the byte limit to the eligible rows. The migration initializes both
 totals under the index build lock. Changes roll back with the source write;
 drained sessions leave no counter row. A session keeps its first
 import admission time even after earlier pages have been projected. Sessions
@@ -1020,8 +1021,18 @@ with the same admission time stay together so their events can be ordered
 across sessions. This estimate only narrows the search: normal eligibility,
 turn boundaries and byte limits still apply. If the selected sessions do not
 cover all pending work and cannot supply enough eligible rows or an actionable
-segment, Koed discards that selection and retries over the full queue. It also
-uses the full selection for sessionless historical rows.
+segment, PostgreSQL returns no payloads and Koed retries over the full queue.
+Koed also uses the full selection for sessionless historical rows.
+
+The tool name lookup indexes a fixed-size digest of the tool call ID so that
+long imported IDs fit in the index. Projection verifies the full ID before
+using a linked tool name.
+
+Personal Selection reads owner and session IDs directly from source rows
+instead of converting complete transcript payloads to JSON. An edit still
+records the previous session before the new one, even when both are the same.
+Unchanged rows do not generate changes.
+
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and

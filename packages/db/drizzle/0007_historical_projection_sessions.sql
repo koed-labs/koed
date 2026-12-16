@@ -9,9 +9,9 @@ CREATE TABLE "historical_projection_backlog" (
 --> statement-breakpoint
 CREATE INDEX "conversation_items_historical_pending_idx" ON "conversation_items" USING btree ("owner_user_id","session_id","visibility","observed_at") WHERE "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
-CREATE INDEX "conversation_items_sessionless_history_idx" ON "conversation_items" USING btree ("id") WHERE "conversation_items"."session_id" is null and "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
+CREATE INDEX "conversation_items_sessionless_history_idx" ON "conversation_items" USING btree ("owner_user_id") WHERE "conversation_items"."session_id" is null and "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
-CREATE INDEX "conversation_items_tool_call_name_idx" ON "conversation_items" USING btree ("session_id","owner_user_id",("metadata" #>> '{toolCall,id}'),"observed_at","source_sequence","id") WHERE "conversation_items"."metadata" ->> 'toolName' is not null;
+CREATE INDEX "conversation_items_tool_call_name_idx" ON "conversation_items" USING btree ("session_id","owner_user_id",md5("metadata" #>> '{toolCall,id}'),"observed_at","source_sequence","id") WHERE "conversation_items"."metadata" ->> 'toolName' is not null;
 --> statement-breakpoint
 CREATE INDEX "conversation_items_first_import_idx" ON "conversation_items" USING btree ("owner_user_id","session_id","visibility","import_observed_at") WHERE "conversation_items"."import_observed_at" is not null and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
@@ -88,3 +88,37 @@ for each statement execute function maintain_historical_projection_backlog();
 --> statement-breakpoint
 create trigger historical_backlog_truncate after truncate on conversation_items
 for each statement execute function maintain_historical_projection_backlog();
+--> statement-breakpoint
+-- Source rows may contain large transcripts. Read only the two identifiers
+-- needed for Personal Selection, preserving old-before-new change ordering.
+create function personal_selection_observe_source() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'UPDATE' and new is not distinct from old then return null; end if;
+  if tg_op <> 'INSERT' then
+    insert into personal_selection_changes (owner_user_id, kind, local_session_id)
+    select id, 'source', old.session_id from users where id = old.owner_user_id;
+  end if;
+  if tg_op <> 'DELETE' then
+    insert into personal_selection_changes (owner_user_id, kind, local_session_id)
+    select id, 'source', new.session_id from users where id = new.owner_user_id;
+  end if;
+  return null;
+end $$;
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on conversation_items
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on conversation_item_observations
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on messages
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on tool_events
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on memory_events
+for each row execute function personal_selection_observe_source();
+--> statement-breakpoint
+create or replace trigger personal_selection_observe after insert or update or delete on memory_nodes
+for each row execute function personal_selection_observe_source();
