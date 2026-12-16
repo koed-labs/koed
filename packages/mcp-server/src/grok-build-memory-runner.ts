@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -30,6 +37,52 @@ export function resolveGrokBuildMemoryConnection(
 }
 type Connection = ReturnType<typeof resolveGrokBuildMemoryConnection>;
 
+// The unified CLI prints model names, then leaves the account's model
+// definitions in this invocation's private home. Ignore other cache fields.
+const effortLevels = ["low", "medium", "high", "xhigh"] as const;
+const effortParameter = z.object({
+  id: z.enum(["reasoning_effort", "effort"]),
+  parameterType: z.object({
+    enumParameter: z.object({
+      values: z.array(z.object({ value: z.string() }))
+    })
+  })
+});
+const cachedModel = z.object({
+  name: z.string(),
+  parameterDefinitions: z.array(z.unknown())
+});
+const catalog = z.object({ models: z.record(z.string(), z.unknown()) });
+
+async function modelEfforts(home: string) {
+  const result = new Map<string, string[]>();
+  const file = join(home, ".grok", "agent-host", "models_cache.json");
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) return result;
+    const cache = catalog.parse(JSON.parse(await readFile(file, "utf8")));
+    for (const item of Object.values(cache.models)) {
+      const model = cachedModel.safeParse(item);
+      if (!model.success) continue;
+      for (const parameter of model.data.parameterDefinitions) {
+        const definition = effortParameter.safeParse(parameter);
+        if (!definition.success) continue;
+        const choices = definition.data.parameterType.enumParameter.values;
+        // Unknown levels must not turn a configurable model into a fixed one.
+        const levels = effortLevels.filter((level) =>
+          choices.some((entry) => entry.value === level)
+        );
+        if (levels.length && levels.length === choices.length)
+          result.set(model.data.name, levels);
+        break;
+      }
+    }
+  } catch {
+    // An absent or unrecognized CLI cache still permits native defaults.
+  }
+  return result;
+}
+
 // Never pass the worker environment, project directory or ordinary Grok profile
 // to an inference process. Only sign-in survives between isolated turns.
 async function invoke(
@@ -58,7 +111,7 @@ async function invoke(
       args = ["--prompt-file", file, ...args];
     }
     signal.throwIfAborted();
-    return await new Promise<string>((resolve, reject) => {
+    const stdout = await new Promise<string>((resolve, reject) => {
       const child = spawn(connection.executablePath, args, {
         cwd,
         detached: true,
@@ -107,6 +160,10 @@ async function invoke(
         else resolve(Buffer.concat(chunks).toString("utf8"));
       });
     });
+    return {
+      stdout,
+      efforts: args[0] === "models" ? await modelEfforts(home) : undefined
+    };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 2 });
   }
@@ -120,19 +177,31 @@ export async function discoverGrokBuildModels(
   const connection = resolveGrokBuildMemoryConnection(env, instanceId);
   const signal = AbortSignal.timeout(20000);
   const version = /^grok (\d+\.\d+\.\d+) .*\[unified\]$/.exec(
-    (await invoke(connection, ["--version"], signal)).trim()
+    (await invoke(connection, ["--version"], signal)).stdout.trim()
   )?.[1];
   if (!version) throw new Error("Grok Build requires the unified CLI.");
-  const list = await invoke(connection, ["models"], signal);
+  const models = await listGrokBuildModels(connection, signal);
+  return { executablePath: connection.executablePath, version, models };
+}
+
+async function listGrokBuildModels(
+  connection: Connection,
+  signal: AbortSignal
+) {
+  const { stdout: list, efforts } = await invoke(
+    connection,
+    ["models"],
+    signal
+  );
   const available = list.split("Available models:")[1] ?? "";
-  const models = new Set<string>();
+  const models = new Map<string, string[]>();
   for (const line of available.split("\n")) {
     const id = /^\s*[-*]\s+(\S+)(?:\s+\(default\))?\s*$/.exec(line)?.[1];
-    if (id && modelId.test(id)) models.add(id);
+    if (id && modelId.test(id)) models.set(id, efforts?.get(id) ?? []);
   }
   if (!models.size || !/You are logged in\b/i.test(list))
     throw new Error("Sign in to Grok Build CLI to list Memory Models.");
-  return { executablePath: connection.executablePath, version, models };
+  return models;
 }
 
 const count = z.number().int().nonnegative();
@@ -194,11 +263,12 @@ export async function runGrokBuildMemoryTask(
   if (
     !config.outputSchema ||
     !modelId.test(config.model) ||
-    config.reasoningEffort !== "none" ||
+    (config.reasoningEffort !== "none" &&
+      !effortLevels.some((level) => level === config.reasoningEffort)) ||
     Boolean(tools.length) !== Boolean(config.dynamicToolHandler)
   )
     throw new Error(
-      "Grok Build requires a native model, default reasoning and structured output."
+      "Grok Build requires a native model, supported reasoning effort and structured output."
     );
   const schema = z.fromJSONSchema(config.outputSchema);
   const signal = AbortSignal.any([
@@ -218,6 +288,21 @@ export async function runGrokBuildMemoryTask(
     )
       throw new Error("Grok Build CLI connection changed.");
   };
+  // "none" is the persisted native-default choice. Recheck explicit choices
+  // once per task in case the account has changed since the last refresh.
+  const reasoningArgs: string[] = [];
+  if (config.reasoningEffort !== "none") {
+    check();
+    const levels = (await listGrokBuildModels(connection, signal)).get(
+      config.model
+    );
+    if (!levels?.includes(config.reasoningEffort))
+      throw new Error(
+        "Grok Build could not confirm this reasoning level. Refresh Memory Model settings."
+      );
+    if (levels.length > 1)
+      reasoningArgs.push("--reasoning-effort", config.reasoningEffort);
+  }
   const threadId = randomUUID(),
     turnId = randomUUID();
   const total: CodexTokenUsageBreakdown = {};
@@ -243,6 +328,7 @@ export async function runGrokBuildMemoryTask(
         [
           "--model",
           config.model,
+          ...reasoningArgs,
           "--deny",
           "*",
           "--output-format",
@@ -266,7 +352,7 @@ export async function runGrokBuildMemoryTask(
           : instructions
       );
       check();
-      const result = response.safeParse(parseJson(output));
+      const result = response.safeParse(parseJson(output.stdout));
       if (
         !result.success ||
         Object.keys(result.data.modelUsage).length !== 1 ||

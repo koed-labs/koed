@@ -52,8 +52,17 @@ const fs=require("node:fs"),path=require("node:path");
 const args=process.argv.slice(2);
 if(!process.env.GROK_AUTH_PATH || process.env.SECRET || process.env.KOED_HOME || process.env.GROK_SHARED_DAEMON!=="false" || process.env.HOME===__dirname)process.exit(1);
 if(args[0]==="--version")console.log("grok 2.0.21 (mock) [unified]");
-else if(args[0]==="models")console.log("You are logged in with cursor.com.\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6");
+else if(args[0]==="models"){
+ const cache=path.join(__dirname,"catalog");
+ if(fs.existsSync(cache)){
+   const host=path.join(process.env.GROK_HOME,"agent-host");
+   fs.mkdirSync(host,{recursive:true});
+   fs.copyFileSync(cache,path.join(host,"models_cache.json"));
+ }
+ console.log("You are logged in with cursor.com.\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.6");
+}
 else {
+ fs.appendFileSync(path.join(__dirname,"efforts"),(args.includes("--reasoning-effort")?args[args.indexOf("--reasoning-effort")+1]:"default")+"\n");
  for(const flag of ["--no-memory","--no-subagents","--disable-web-search","--verbatim"])if(!args.includes(flag))process.exit(1);
  for(const [key,value] of Object.entries({"--deny":"*","--tools":"","--permission-mode":"dontAsk","--max-turns":"1","--model":"grok-4.7"}))if(args[args.indexOf(key)+1]!==value)process.exit(1);
  if(args.join(" ").includes("TEST_FACT"))process.exit(1);
@@ -85,9 +94,78 @@ else {
       additionalProperties: false
     }
   };
-  return { config, log };
+  const publish = (levels: string[]) =>
+    writeFile(
+      join(root, "catalog"),
+      JSON.stringify({
+        identity: "private account",
+        models: Object.fromEntries(
+          [
+            ["grok-4.7", "reasoning_effort"],
+            ["grok-4.6", "effort"],
+            ["not-listed", "effort"]
+          ].map(([name, id], i) => [
+            String(i).padStart(4, "0"),
+            {
+              name,
+              parameterDefinitions: [
+                { id: "context" },
+                {
+                  id,
+                  parameterType: {
+                    enumParameter: {
+                      values: (i === 0 ? levels : ["medium"]).map((value) => ({
+                        value
+                      }))
+                    }
+                  }
+                }
+              ]
+            }
+          ])
+        )
+      })
+    );
+  const discover = () =>
+    aiClientDriverFor("grok-build").discover({
+      instanceId: "grok-build.default",
+      environment: config.env,
+      executablePath
+    });
+  const calls = () => readFile(join(root, "efforts"), "utf8");
+  return { config, log, publish, discover, calls };
 }
 
+it("uses only the listed account models and the supported levels for each", async () => {
+  const { publish, discover } = await fixture();
+  await publish(["xhigh", "high", "medium", "low"]);
+  const report = await discover();
+  expect(report.models.map((m) => [m.id, m.supportedReasoningEfforts])).toEqual(
+    [
+      ["grok-4.7", ["none", "low", "medium", "high", "xhigh"]],
+      ["grok-4.6", ["none", "medium"]]
+    ]
+  );
+  expect(JSON.stringify(report)).not.toContain("private account");
+  await publish(["low", "future"]);
+  expect((await discover()).models[0]?.supportedReasoningEfforts).toEqual([
+    "none"
+  ]);
+});
+it("rechecks an explicit level before sending data and never downgrades silently", async () => {
+  const { config, publish, calls } = await fixture();
+  const run = (reasoningEffort: string) =>
+    runAiClientJsonTask("TEST_FACT", { ...config, reasoningEffort }, 5000);
+  await expect(run("high")).rejects.toThrow("could not confirm");
+  await publish(["low", "high"]);
+  await run("high");
+  await publish(["medium"]);
+  await expect(run("high")).rejects.toThrow("could not confirm");
+  await run("medium");
+  await run("none");
+  await expect(run("--unknown")).rejects.toThrow("supported reasoning");
+  expect(await calls()).toEqual("high\ndefault\ndefault\n");
+});
 it("lists native models for the verified CLI and resolves all Memory workers", async () => {
   const { config } = await fixture();
   const driver = aiClientDriverFor("grok-build");
@@ -129,12 +207,14 @@ it("lists native models for the verified CLI and resolves all Memory workers", a
   );
 });
 it("limits evidence to the provided handler, accounts for both turns and cleans up", async () => {
-  const { config, log } = await fixture();
+  const { config, log, publish, calls } = await fixture();
+  await publish(["medium", "xhigh"]);
   const handler = vi.fn(async () => ({ success: true, text: "TEST_FACT" }));
   const result = await runAiClientJsonTask(
     "find it",
     {
       ...config,
+      reasoningEffort: "xhigh",
       dynamicTools: [
         {
           name: "search",
@@ -152,6 +232,7 @@ it("limits evidence to the provided handler, accounts for both turns and cleans 
   expect(handler).toHaveBeenCalledWith(
     expect.objectContaining({ tool: "search", arguments: { query: "orchid" } })
   );
+  expect(await calls()).toBe("xhigh\nxhigh\n");
   expect(handler).toHaveBeenCalledTimes(1);
   expect(result).toMatchObject({
     transport: "grok_build_cli",

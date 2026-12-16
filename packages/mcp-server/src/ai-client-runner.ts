@@ -1524,14 +1524,14 @@ const grokBuildDriver: AiClientDriver = {
         clientVersion: version,
         authenticationState: "authenticated",
         healthState: "healthy",
-        models: [...models].map((id) => ({
+        models: [...models].map(([id, efforts]) => ({
           ...normalizedModelCapability({
             id,
             provider: "xai",
             displayName: id
           }),
           fullId: id,
-          supportedReasoningEfforts: ["none"]
+          supportedReasoningEfforts: ["none", ...efforts]
         })),
         capabilities: capabilitiesFor("grok-build", true, false),
         diagnostics: []
