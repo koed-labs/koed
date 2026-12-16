@@ -302,10 +302,29 @@ const validateWorkflowTokenUsageSourceReferences = async (
   }
 };
 
+// Only a replay under the Personal owner/key index may be skipped.
+// Any other conflict must propagate to the isolated retry.
+const projectedUsageConflictSql = `
+    on conflict (owner_user_id, idempotency_key)
+    where visibility = 'personal' and idempotency_key is not null
+    do nothing`;
+const individualUsageResultSql = `
+    on conflict do nothing
+    returning
+      id, workflow_type, workflow_id, session_id, turn_id,
+      conversation_item_id, model, usage_source, usage_accuracy,
+      usage_kind, connector_client, tokenizer_package, tokenizer_encoding,
+      tokenizer_model, tokenizer_exact_model_match,
+      tokenizer_heuristic_fallback, tokenizer_version,
+      input_tokens, cached_input_tokens,
+      output_tokens, reasoning_output_tokens, total_tokens, usage_scope,
+      created_at`;
+
 const insertUsageRows = (
   db: pg.Pool | pg.PoolClient,
   ownerUserId: string,
-  rows: { input: WorkflowTokenUsageInput; idempotencyKey: string }[]
+  rows: { input: WorkflowTokenUsageInput; idempotencyKey: string }[],
+  mode: "projection" | "individual"
 ) => {
   const params: unknown[] = [];
   const tuples = rows.map(({ input, idempotencyKey }) => {
@@ -382,16 +401,7 @@ const insertUsageRows = (
       source_hash
     )
     values ${tuples.join(", ")}
-    on conflict do nothing
-    returning
-      id, workflow_type, workflow_id, session_id, turn_id,
-      conversation_item_id, model, usage_source, usage_accuracy,
-      usage_kind, connector_client, tokenizer_package, tokenizer_encoding,
-      tokenizer_model, tokenizer_exact_model_match,
-      tokenizer_heuristic_fallback, tokenizer_version,
-      input_tokens, cached_input_tokens,
-      output_tokens, reasoning_output_tokens, total_tokens, usage_scope,
-      created_at
+    ${mode === "projection" ? projectedUsageConflictSql : individualUsageResultSql}
 `,
     params
   );
@@ -422,20 +432,12 @@ export const insertProjectedUsage = async (
     usages
   );
   for (let i = 0; i < rows.length; i += 128) {
-    const page = rows.slice(i, i + 128);
-    const result = await insertUsageRows(pool, actor.userId, page);
-    if (result.rowCount === page.length) continue;
-    // As on the individual path, a conflict is a replay only if the
-    // original usage is visible to this owner under the same key.
-    const keys = [...new Set(page.map((row) => row.idempotencyKey))];
-    const visible = await pool.query(
-      `select distinct idempotency_key from workflow_token_usage
-       where owner_user_id = $1 and visibility = $2::visibility_scope
-         and idempotency_key = any($3::text[])`,
-      [actor.userId, visibility, keys]
+    await insertUsageRows(
+      pool,
+      actor.userId,
+      rows.slice(i, i + 128),
+      "projection"
     );
-    if (visible.rowCount !== keys.length)
-      throw new Error("Token usage requires individual validation");
   }
 };
 
@@ -482,9 +484,12 @@ export const createWorkflowTokenUsageRepository = (
         usage: input,
         references: sourceReferences
       });
-      const result = await insertUsageRows(client, ownerUserId, [
-        { input, idempotencyKey }
-      ]);
+      const result = await insertUsageRows(
+        client,
+        ownerUserId,
+        [{ input, idempotencyKey }],
+        "individual"
+      );
       const row =
         result.rows[0] ??
         (

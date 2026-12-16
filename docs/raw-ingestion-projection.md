@@ -927,10 +927,11 @@ source event time, insertion order, source path, or metadata.
 
 During Historical Import, Projection validates token usage against the
 owner, visibility, session, turn and source item together before inserting
-up to 128 records per statement in the same transaction. Existing usage
-must match the same owner, visibility and occurrence key. A match retains
-the fresh rows; additional references or failed validation still require
-individual processing.
+up to 128 records per statement in the same transaction. Projection checks
+integer ranges before queuing each occurrence. The Personal usage index
+skips only duplicate occurrence keys for the same owner, retaining fresh
+rows. Additional references, other conflicts and failed validation still
+require individual processing.
 
 The Worker commits a bounded Historical Import Projection pass in one
 transaction. It holds session, item and shared policy locks until commit.

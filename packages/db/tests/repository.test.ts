@@ -1162,6 +1162,7 @@ describeDb("memory repository visibility", () => {
   const installRejectingTrigger = async (input: {
     table:
       | "team_workspace_access_grants"
+      | "workflow_token_usage"
       | "messages"
       | "team_invites"
       | "collaboration_outbox";
@@ -32563,6 +32564,38 @@ describeDb("memory repository visibility", () => {
     expect(rows).toEqual([{ projection_status: "pending" }]);
   });
 
+  it("isolates out-of-range historical usage before writing later messages", async () => {
+    const { actor, session } = await historicalMessages();
+    await pool.query(
+      `update conversation_items
+       set raw_json = '{"type":"token_count","total_tokens":2147483648}'::jsonb,
+           source_event_type='token_count', source_record_type='token_count',
+           metadata='{"transcriptType":"token_count"}'::jsonb
+       where session_id=$1 and source_sequence=0`,
+      [session.id]
+    );
+    const written = vi.fn();
+    const query = observeMessageInserts(pg.Client.prototype, (values) => {
+      if (values.includes("rejected")) written();
+    });
+    try {
+      await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      const statuses = await pool.query(
+        "select projection_status from conversation_items where session_id=$1 order by source_sequence",
+        [session.id]
+      );
+      expect(statuses.rows).toEqual([
+        { projection_status: "error" },
+        { projection_status: "projected" }
+      ]);
+      expect(written).toHaveBeenCalledOnce();
+    } finally {
+      query.mockRestore();
+    }
+  });
+
   it("advances past a slow historical failure on the next pass", async () => {
     const { actor, session } = await historicalMessages();
     const cleanup = await installRejectingTrigger({
@@ -36688,6 +36721,63 @@ describeDb("memory repository visibility", () => {
     }
   });
 
+  it("rolls back the first historical usage page and source statuses if the second is cancelled", async () => {
+    const owner = await repo.createUser({
+      email: `usage-page-${randomUUID()}@example.com`
+    });
+    const actor = { userId: owner.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    await repo.createConversationItems(actor, {
+      items: Array.from({ length: 129 }, (_, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-conversation-v1",
+        sourceTransport: "historical_import" as const,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "thread/tokenUsage/updated",
+        externalTurnId: "usage-page-turn",
+        sourceSequence: index,
+        rawJson: {
+          method: "thread/tokenUsage/updated",
+          params: { tokenUsage: { last: { totalTokens: index + 1 } } }
+        },
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const project = () =>
+      repo.projectPendingConversationItems(actor, {
+        limit: 200,
+        workClass: "historical_import_backfill"
+      });
+    const counts = async () =>
+      (
+        await pool.query<{ usage: number; pending: number }>(
+          `select
+        (select count(*)::int from workflow_token_usage where session_id=$1) as usage,
+        (select count(*)::int from conversation_items where session_id=$1 and projection_status='pending') as pending`,
+          [session.id]
+        )
+      ).rows[0];
+    const cleanup = await installRejectingTrigger({
+      table: "workflow_token_usage",
+      operation: "insert",
+      sqlState: "57014",
+      predicate: `new.session_id='${session.id}' and new.total_tokens=129`
+    });
+    try {
+      await expect(project()).rejects.toMatchObject({ code: "57014" });
+      expect(await counts()).toEqual({ usage: 0, pending: 129 });
+    } finally {
+      await cleanup();
+    }
+    await project();
+    expect(await counts()).toEqual({ usage: 129, pending: 0 });
+  });
+
   const checkProviderOccurrences = async (historical: boolean) => {
     const owner = await repo.createUser({
       email: `token-occurrences-${randomUUID()}@example.com`
@@ -36799,14 +36889,6 @@ describeDb("memory repository visibility", () => {
         [session.id]
       );
       await project();
-      // The recovered usage and both source statuses must commit together.
-      const committed = await pool.query(
-        `select 1 from workflow_token_usage u
-         join conversation_items ci on ci.session_id = u.session_id and ci.xmin = u.xmin
-         where u.owner_user_id=$1 and ci.projection_status='projected'`,
-        [owner.id]
-      );
-      expect(committed.rowCount).toBe(2);
     }
     const usage = await pool.query<{
       idempotency_key: string;

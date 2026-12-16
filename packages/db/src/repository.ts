@@ -5358,8 +5358,29 @@ const buildMemorySourceRepository = (
           owner: ActorContext,
           input: WorkflowTokenUsageInput
         ) => {
-          if (historicalBatch) pendingUsage.push(input);
-          else await this.recordWorkflowTokenUsage(owner, input);
+          if (!historicalBatch) {
+            await this.recordWorkflowTokenUsage(owner, input);
+            return;
+          }
+          // Isolate malformed counters before doing work for later items.
+          for (const value of [
+            input.modelContextWindow,
+            input.inputTokens,
+            input.cachedInputTokens,
+            input.outputTokens,
+            input.reasoningOutputTokens,
+            input.totalTokens
+          ]) {
+            if (
+              value != null &&
+              (!Number.isInteger(value) ||
+                value < -2_147_483_648 ||
+                value > 2_147_483_647)
+            ) {
+              throw new RangeError("Token usage must fit a PostgreSQL integer");
+            }
+          }
+          pendingUsage.push(input);
         };
         const processedSourceIdentities = new Set<string>();
         const candidates: ConversationProjectionCandidate[] = [];
