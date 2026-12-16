@@ -169,6 +169,53 @@ describe("createWorkerQueueProducer", () => {
 });
 
 describe("createWorkerQueueRuntime", () => {
+  it.each([
+    { priorities: [20, 5, 20], immediate: 2 },
+    { priorities: [20, 20, 20], immediate: 3 },
+    { priorities: [5, 5, 5], immediate: 3 }
+  ])(
+    "gives immediate Recall a turn only after live interrupts history: $priorities",
+    async ({ priorities, immediate }) => {
+      vi.useFakeTimers();
+      const repository = createRepository();
+      let index = 0;
+      repository.claim.mockImplementation(async ({ queueName }) => {
+        if (queueName !== "memory-embed" || index >= priorities.length)
+          return null;
+        const priority = priorities[index++]!;
+        return {
+          id: index,
+          queueName,
+          jobName: "embed-source",
+          data: { sourceId: String(index) },
+          attemptCount: 1,
+          maxAttempts: 5,
+          priority,
+          lockToken: String(index),
+          createdAt: new Date()
+        };
+      });
+      const runtime = await createWorkerQueueRuntime({
+        backend: "local",
+        redisUrl: "redis://localhost:6379",
+        localQueueRepository: repository,
+        logger,
+        lcmEmbedQueue: { add: vi.fn(), getJobCounts: vi.fn(), close: vi.fn() },
+        handleJob: vi.fn().mockResolvedValue({}),
+        isTransientError: () => false
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(5);
+        expect(index).toBe(immediate);
+        await vi.advanceTimersByTimeAsync(20);
+        expect(index).toBe(3);
+      } finally {
+        await runtime.close();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it.each(["completed", "lost lease", "failed"])(
     "polls a busy local queue again after confirmed completion: %s",
     async (outcome) => {

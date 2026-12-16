@@ -7,6 +7,8 @@ import {
 } from "@koed-labs/db";
 import {
   defaultKoedQueuePriority,
+  memoryEmbedQueueName,
+  workClassPriority,
   workerQueueNames,
   type KoedJobQueue,
   type KoedQueueBackend,
@@ -178,18 +180,11 @@ const createLocalQueueWorker = ({
   let stopped = false;
   let timer: NodeJS.Timeout | null = null;
   let current: Promise<void> | null = null;
+  let drainingHistory = false;
 
   const run = () => {
     current = tick();
     void current;
-  };
-
-  const schedule = (completed: boolean) => {
-    if (!stopped) {
-      // Yield to shutdown and other queues, then recheck priority immediately
-      // after a successful claim. Idle or unhealthy queues keep their backoff.
-      timer = setTimeout(run, completed ? 0 : pollIntervalMs);
-    }
   };
 
   const processJob = async (job: LocalWorkQueueJobRecord) => {
@@ -268,11 +263,24 @@ const createLocalQueueWorker = ({
   };
 
   const tick = async () => {
-    let completed = false;
+    let nextDelay = pollIntervalMs;
+    const wasDrainingHistory = drainingHistory;
+    drainingHistory = false;
     try {
       const job = await repository.claim({ queueName, leaseMs });
-      if (job) {
-        completed = await processJob(job);
+      if (job && (await processJob(job))) {
+        nextDelay = 0;
+        if (queueName === memoryEmbedQueueName) {
+          drainingHistory =
+            job.priority === workClassPriority("historical_import_backfill");
+          // An in-flight embedding cannot be preempted. Let an immediate Recall
+          // reach the service when a live message interrupted a history backlog.
+          if (
+            wasDrainingHistory &&
+            job.priority === workClassPriority("live_capture_projection")
+          )
+            nextDelay = Math.min(20, pollIntervalMs);
+        }
       }
     } catch (error) {
       logger.error(
@@ -284,7 +292,7 @@ const createLocalQueueWorker = ({
         "worker queue error"
       );
     } finally {
-      schedule(completed);
+      if (!stopped) timer = setTimeout(run, nextDelay);
     }
   };
 
