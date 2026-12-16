@@ -1,15 +1,16 @@
 # Connect Grok Build
 
 On Apple silicon Macs, both the packaged app and source builds of Koed Desktop
-show Grok Build · Preview by default. Choose which installations to connect.
-Koed needs separate permission to import earlier Conversations.
+show Grok Build by default. Choose which installations to connect.
+New connections use your Koed history range. During onboarding, Koed waits
+for you to confirm the range before it imports earlier Conversations.
 See the [test results](#evidence-and-open-tests) and the [AI Client guide](adding-an-ai-client.md).
 
 Grok Build Desktop and Cursor share `~/.cursor`. A User registration can
 affect both applications. When you allow Desktop Historical Import,
 Koed treats compatible Cursor Conversations as Grok Build Desktop history.
 
-## What the preview does
+## What Koed can save
 
 For live Capture, use the unified CLI or the chat panel inside the
 Grok Build editor. Open one local Folder and start a new Conversation.
@@ -43,10 +44,26 @@ sources distinct in Projects and Conversation timelines.
 The CLI uses `~/.grok` by default. For a custom profile, set `GROK_HOME`
 to the same absolute directory for Koed and Grok Build.
 
-Keep your existing Memory Model. Grok Build runs its own Conversations.
-This preview offers no Managed Conversations, remote Capture, Team source
-access or Personal Device Sync for these sources. Connect leaves Historical Import
-off. Each installation needs separate permission to import earlier Conversations.
+Grok Build runs its own Conversations. These sources do not support Managed
+Conversations, remote Capture, Team source access or Personal Device Sync.
+
+## Choose a Memory Model
+
+Connect the unified CLI and sign in. In onboarding or **Settings → AI models →
+Memory Model**, select **Grok Build** as the AI Client. Choose a model from
+the list that the CLI reports for your account. Reasoning uses the CLI default.
+Saving applies to Memory Answers, LCM Summaries, session titles and Curated
+Memory reviews. These requests use your Grok account and can use subscription
+quota. Connecting Desktop alone lets you keep using another Memory Model.
+
+The [local runner](../packages/mcp-server/src/grok-build-memory-runner.ts)
+runs each turn in an empty temporary Folder with a separate home directory.
+It uses the connected CLI profile for sign-in. It disables native tools,
+web search, subagents and native memory. Koed checks the model ID and JSON
+response before accepting a result. For Memory Answers, the model can
+request evidence through the tools Koed provides for that task. Koed checks
+each request and supplies the result in a new turn. It removes the temporary
+files after each turn.
 
 ## Connect an installation
 
@@ -54,9 +71,10 @@ off. Each installation needs separate permission to import earlier Conversations
 2. Open each installation that you want to connect.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
-5. Select Grok Build · Preview on Home or in Settings → AI models.
-6. Choose Connect for one installation and review the permission request.
-7. Repeat for the other installation if you want to connect both.
+5. During onboarding, select **Grok Build** and check the installations you want.
+6. Choose **Connect**, review the results and confirm your history range.
+7. To change a connection later, open **Settings → AI models** and use the
+   Grok Build row. Its menu lists actions for each installation.
 
 For a source build, you can also use the CLI with the same account and
 `KOED_HOME`. The following command connects both installations. For one
@@ -90,15 +108,18 @@ Use the CLI or the editor chat. Give the Conversation a unique test fact.
 Keep it closed until the import finishes. If you already connected, choose
 an older Conversation that you have not resumed since Connect.
 
-1. Open **Grok Build · Preview** and choose **Import history** beside the
-   connected installation. Check the date and your history range.
-2. Confirm the import. Desktop includes compatible Cursor Conversations.
-3. Choose **Check again** to see how many Conversations finished or were
-   skipped. A Conversation can take time to finish indexing.
-4. Choose **Stop import** to withdraw permission. Koed keeps saved Memory
-   and continues live Capture.
+1. Connect with a history range that includes the test Conversation.
+2. Open **Import status**. Check the CLI and Desktop entries separately.
+   Desktop includes compatible Cursor Conversations.
+3. Check the completed and skipped counts. Indexing can take time.
+4. In **Settings → AI models**, open the Grok Build menu. Choose **Stop import**
+   for one installation. Koed keeps saved Memory and continues live Capture.
 5. Resume an imported Conversation and send a new request. Check that the
    earlier messages and the new turn appear together once.
+
+Repair preserves your choice. If you stopped an import or connected before
+the default changed, choose **Import history** for that installation to start
+it. Koed keeps the original connection date.
 
 From the CLI, choose one connected installation at a time. For Desktop,
 replace `--cli` with `--desktop`.
@@ -117,7 +138,7 @@ while permission remains active.
 Koed selects local transcripts last active before the original connection.
 It skips files that changed since the connection, including Conversations
 you resumed later. Each file needs one recorded local Folder, complete
-turns with UTC timestamps and a supported transcript format. The preview
+turns with UTC timestamps and a supported transcript format. Koed
 accepts up to 4 MiB and 500 turns per Conversation. Desktop needs a matching
 local workspace header. A Conversation visible only in the Agents Window
 cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).
@@ -278,8 +299,13 @@ They match evidence to Memory Event IDs, reject repeated calls and cancel
 a task that the test keeps pending. Separate tests cover Disconnect during
 Repair and a CLI Conversation that starts during a Capture Pause.
 
-Before removing the Preview label, test the remaining
-[installed client cases](adding-an-ai-client.md#test-the-installed-client).
+The signed-in CLI listed four models. With `grok-4.7`, a synthetic summary
+test passed with native tools disabled. The session title worker also generated
+a valid title for a made-up Conversation. In a separate test, the Koed driver
+requested synthetic evidence and returned the expected fact and evidence
+index. This test used a simulated search result. It did not query saved Memory.
+
+Continue testing the remaining [installed client cases](adding-an-ai-client.md#test-the-installed-client).
 Repeat Connect and Repair in the packaged app for both installations.
 These include Capture Pause, denied Folders, Disconnect, rejected calls
 and concurrent Conversations. Repeat signed-in Recall with the current

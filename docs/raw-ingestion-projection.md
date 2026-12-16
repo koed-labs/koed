@@ -185,7 +185,7 @@ an exact match. Desktop uses the User's `.cursor/hooks.json` and
 checks all selected files before writing any of them. It inspects the effective CLI registration and the Desktop files.
 Grok Build Desktop can still require approval. If verification fails, it
 restores files that still match its edits and leaves concurrent edits alone.
-The [Grok Build preview](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
+The [Grok Build](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
 For Connect and Repair, the packaged app sends the selected installation
 to the [private Desktop supervisor](../packages/koed-server/src/desktop-status-rpc.ts).
 The supervisor verifies the Desktop runtime before Koed registers its commands.
@@ -204,8 +204,8 @@ the selected profile, command, arguments, environment and hook. Both grants
 can change in a single write after verification. Disconnect advances the
 product revision before removal. Setup and Repair remember the revision
 before preparing the runtime. They check it before editing files and again
-when granting access. The other installation keeps its original live boundary. These
-grants do not authorize Historical Import or remote Capture.
+when granting access. The other installation keeps its original live boundary. Remote Capture
+remains unavailable.
 
 The first request can lack a transcript path. The CLI sometimes creates
 an empty file first and replaces it on write. Require zero bytes when
@@ -252,7 +252,13 @@ handles verified live turns.
 
 #### Grok Build Historical Import
 
-A separate permission on each installation lets the [history provider](../packages/mcp-server/src/grok-build-historical-import.ts)
+New connections use the saved history range by default. During onboarding,
+Koed defers import until the User confirms a range for the running service.
+Choosing no history clears the pending request. Each installation has a
+separate history ID. Stopping an import clears that ID and hides progress
+from that selection. Repair preserves a previous opt-out.
+
+An active history ID lets the [history provider](../packages/mcp-server/src/grok-build-historical-import.ts)
 select complete local Conversations last active before Connect. CLI metadata must
 identify one local Folder and a native host session. On macOS, the Desktop
 reader matches each Conversation ID to the local Folder in Cursor’s

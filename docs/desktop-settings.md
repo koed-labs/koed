@@ -49,17 +49,16 @@ shows that restriction rather than claiming installation succeeded.
 
 ## AI models
 
-On an Apple silicon Mac, select
-[Grok Build · Preview](grok-build-integration.md) to manage each installation.
-On Home, select the Grok Build square to open the same dialog.
-You can also open it during the AI Client step in onboarding.
-The dialog shows the version when available and the profile type for each
-installation. Koed reads this information when you open the dialog.
-Choose an existing AI Client for your Memory Model. After connecting,
-choose [Import history](grok-build-integration.md#test-historical-import) for
-one installation. Desktop includes compatible Cursor Conversations. Choose
-**Check again** to refresh progress or **Stop import** to withdraw permission
-and keep live Capture.
+On Apple silicon Macs, [Grok Build](grok-build-integration.md) has one row
+for the CLI and Desktop. Choose either installation or both during onboarding.
+Use the row menu to manage each connection later. The signed-in CLI provides
+the Memory Model list. Connecting Desktop alone supports Capture and Recall.
+
+New connections use the history range you confirm. Desktop shares settings
+with Cursor and imports compatible Cursor Conversations. **Import status**
+shows each installation separately. Choose **Stop import** for one installation
+to keep live Capture and stop importing earlier Conversations. Use **Import
+history** to resume. Repair keeps your choice.
 
 Select an AI Client square on Home to open **Settings → AI models** with
 that client’s row focused. A row shows **Connected** when its Capture and MCP

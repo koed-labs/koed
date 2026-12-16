@@ -12,12 +12,12 @@ The runtime recognizes five flow assignments:
 - LCM Summary and Session Title: background LCM Summary and captured-session title work.
 - Curated Memory Review: asynchronous source-linked proposal review.
 
-Codex, Claude, and Pi are supported local providers. Each flow independently
-selects AI Client instance, model, and supported model options. Pi model IDs
-retain full underlying provider/model identity. Capability publication probes only
-instances explicitly listed in `KOED_AI_CLIENT_INSTANCE_REGISTRY`; an empty or
-missing registry publishes zero instances. Setup is responsible for registering
-provider defaults. Flow assignments use each AI Client's executable model ID;
+Each flow selects an AI Client instance, a model and supported options.
+For Codex, Claude Code and Pi, discovery uses the instances in
+`KOED_AI_CLIENT_INSTANCE_REGISTRY`. Pi model IDs include the provider.
+Antigravity and [Grok Build](grok-build-integration.md#choose-a-memory-model)
+use their verified CLI connections for Memory Model tasks. Both require
+an exact model ID. Neither provides Managed Conversations. Flow assignments use each AI Client's executable model ID;
 qualified provider/model IDs remain required for Pi, while Codex and Claude use
 the native IDs reported by their runtimes. Desktop reads persisted settings and latest current or stale
 capability snapshots immediately, then asks the authorized Local AI Runtime to

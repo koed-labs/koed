@@ -23,7 +23,7 @@ A preview lets Users test a limited integration. Document where it appears
 by default, which installations work and which tests remain open.
 Before you claim support, run the [installed client tests](#test-the-installed-client)
 for each platform and installation. Report the results separately from tests
-that simulate client behavior. See the [Grok Build preview](grok-build-integration.md)
+that simulate client behavior. See the [Grok Build](grok-build-integration.md)
 for an example with two installations and a shared profile.
 
 ## 1. Find out what the client supports
@@ -124,6 +124,11 @@ for [Home](../apps/desktop/src/renderer/v1/home/Home.tsx) and
 [Settings](../apps/desktop/src/renderer/v1/settings-ai.tsx).
 Compare [onboarding](../apps/desktop/src/renderer/v1/onboarding/ClientSetup.tsx)
 and both screens with the JSON results from `setup`, `check`, `repair` and `remove`.
+
+Check the shared icon on the onboarding card, Home square, AI Clients row
+and Import status. For a product with two installations, try each one alone
+and then both. Label each action with the installation it affects. Explain
+any shared profile and whose history Koed can read before Connect.
 
 Test source builds and the packaged app separately. Start with the default
 environment and check which clients appear in Desktop and CLI help.
@@ -245,6 +250,10 @@ If the client supports Historical Import, register it with the
 [import coordinator](../packages/mcp-server/src/historical-ingestion-coordinator.ts).
 Document the default behavior, how the User selects a range and how the User withdraws permission.
 Track import progress separately from the live cursor.
+Test the saved range on a new connection. During onboarding, defer import
+until the User confirms the range. Try no history and restart Koed. Stop an
+import, run Repair and check that the import stays off. With two installations,
+verify that Import status keeps each count with its own selection.
 
 Test an import that overlaps live Capture. Restart the import halfway through
 a page of results. Test malformed records, a page of skipped entries and an
@@ -306,7 +315,12 @@ For each task, test timeouts, cancellation and an unavailable model.
 
 A Memory Answer can require more evidence. Apply the original permissions,
 evidence limits and citation rules to each additional request.
-See the [Antigravity runner](../packages/mcp-server/src/antigravity-memory-runner.ts).
+See the [Antigravity runner](../packages/mcp-server/src/antigravity-memory-runner.ts)
+and the [Grok Build runner](../packages/mcp-server/src/grok-build-memory-runner.ts).
+Try a signed-in account with synthetic evidence. Verify the model ID, the
+returned evidence index and cleanup after a failed request. When only one
+installation supplies models, check that disconnecting it removes the choice
+even if the other installation stays connected.
 
 ### Remote Capture, sync and sharing
 

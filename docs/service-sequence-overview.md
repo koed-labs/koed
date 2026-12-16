@@ -941,8 +941,9 @@ signal and every 30 seconds. The headless runtime skips both watchers.
    has its own identity.
 
 Only the local API exposes this operation. Grok Build has no general raw
-message or transfer registration. Each installation can also grant
+message or transfer registration. New installations use the saved range for
 [Historical Import](raw-ingestion-projection.md#grok-build-historical-import).
+Onboarding waits for the User to confirm that range.
 The Local AI Runtime starts a separate coordinator for each permission.
 It shares the batch scheduler with other AI Clients. Stopping the import
 leaves the live watcher running. See [native observations](raw-ingestion-projection.md#grok-build-observations).
