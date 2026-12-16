@@ -84,8 +84,10 @@ needs two hooks because only the second hook names the server.
    locked file. It holds call IDs, hashes and random values for up to two
    minutes. Cancelling the call or ending the request invalidates the value.
 
-The [native tests](raw-ingestion-projection.md#grok-build-observations)
-used local test tools. Koed checks the installation, profile and consent
+The [hook tests](raw-ingestion-projection.md#grok-build-observations)
+used local test tools. The [signed-in tests](grok-build-integration.md#evidence-and-open-tests)
+used Koed to recall facts from separate Projects.
+Koed checks the installation, profile and consent
 revision independently when it accepts the call. The local API resolves
 Project membership under the authenticated User. On the first request,
 Koed can register the Conversation and its recorded Folder without saving

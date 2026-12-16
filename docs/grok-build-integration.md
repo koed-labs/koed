@@ -1,9 +1,9 @@
 # Test the Grok Build developer preview
 
-Grok Build still needs a signed-in Recall test on both installations.
-Keep it off the supported AI Client list until each installation returns
-a citation from the correct Project. Use the [AI Client guide](adding-an-ai-client.md)
-for the full test plan.
+The signed-in CLI and Desktop each recalled the correct fact from two
+separate Projects. Both cited the original Conversation in each Project.
+Grok Build remains a developer preview.
+See the [test results](#evidence-and-open-tests) and the [AI Client guide](adding-an-ai-client.md).
 
 Use a separate macOS account with disposable Folders. Grok Build Desktop
 and Cursor share `~/.cursor`. A User registration can affect both applications.
@@ -89,14 +89,20 @@ Conversations. Repeat these steps for each installation with new test facts.
 4. Restart Koed.
 5. In a new Conversation in A, ask Grok Build to use the prompt below.
 6. If Grok Build asks for tool access, review the tool and its arguments.
-7. Make sure that the citation opens the first Conversation in A.
-8. Repeat the question in B.
-9. Make sure that the answer cites only B.
-10. Repeat with the other installation as the caller.
+7. Compare the citation’s `sourceId` with the Memory Event ID for the fact in the first Conversation in A.
+8. In Koed Desktop, make sure that the citation opens the first Conversation in A.
+9. Repeat the question in B.
+10. Make sure that the answer cites only B.
+11. Repeat with the other installation as the caller.
 
-> Use Koed memory_answer with search_domain=project and
-> response_detail=with_citations. What release code did we choose?
-> Cite the original Conversation.
+> Use Koed memory_answer with search_domain=project,
+> response_detail=with_citations and delivery_mode=blocking. What release code
+> did we choose? Return the code and the full sourceId from the citation.
+
+On Desktop, use `bind_call="current"` if Grok Build asks for the value.
+If a call times out before it reaches Koed, open Customize → MCPs → koed in that window.
+Select Reload even if the server shows Connected. Wait for the three Koed tools to appear.
+Retry in a new Conversation.
 
 If the call returns a pending task, collect the result with
 `memory_answer_result` and the original `task_id`. If Grok Build reports a
@@ -130,14 +136,37 @@ Remove each connection before you turn off the preview. Removing
 
 ## Evidence and open tests
 
-The native tests used macOS 26.6.2 on Apple silicon. The versions below
-identify the installations we tested. We do not know the minimum versions.
+On 16 December 2026, we tested Grok Build with a Plus account on
+macOS 26.6.2 on Apple silicon. We do not know the minimum versions.
+Earlier attempts on the free plan reached a usage limit.
 
-| Test                                                                                 | Result                                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unified CLI 2.0.21                                                                   | The signed-in CLI sent both facts through the built hook to a disposable Koed database. A usage or rate limit interrupted Recall. The test used a local runtime fixture.                                 |
-| Desktop 3.34.23                                                                      | User and Project registrations reached a local test tool. The signed-in test with Koed storage and citations remains open.                                                                               |
-| [Offline Project Recall](adding-an-ai-client.md#run-the-offline-project-recall-test) | Both sources passed with synthetic events, test embeddings and test answers. The tests compare Memory Event IDs and reject reused calls. Each installation can recall the other source after Disconnect. |
+| Installation       | Signed-in result                                                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Unified CLI 2.0.21 | Both answers included the correct code and Memory Event ID.                                                                           |
+| Desktop 3.34.23    | Both answers included the correct code and Memory Event ID after we reloaded the MCP Server. Desktop asked for approval on each call. |
+
+Each installation used two disposable Git repositories and two unique
+codes. The built Capture Hook recorded signals. The test ran the
+Transcript Watcher on those signals with an authenticated local API
+and a disposable PostgreSQL database. A test wrapper limited Desktop hook processing to
+the two test Folders.
+
+After we restarted the test services, we asked the same question in
+four new Conversations. The local test runtime used fixed embeddings
+and Codex as the Memory Model. All four citations matched the stored
+Memory Events in the original Conversations. No answer, evidence or
+citation included another Project’s code or source ID.
+
+These tests covered blocking Recall. We compared IDs directly. We did
+not test citation links in Koed Desktop or the full background service.
+The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
+use synthetic events, embeddings and answers. They also cover reuse of
+a tool call and Recall from the other installation after Disconnect.
+
+Before adding Grok Build to the supported list, test the remaining
+[installed client cases](adding-an-ai-client.md#test-the-installed-client).
+These include Capture Pause, denied Folders, Disconnect, rejected calls
+and concurrent Conversations. Desktop still shares its profile with Cursor.
 
 See [native events](raw-ingestion-projection.md#grok-build-observations)
 and [the Capture sequence](service-sequence-overview.md#experimental-grok-build-capture)
