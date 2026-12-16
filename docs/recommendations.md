@@ -119,6 +119,15 @@ usage of 97% or more in either reported window. There is no fallback.
 The first version checks separate commits, testing during ticket work,
 plain English outside pull requests and redundant interface text. It uses
 up to ten examples per rule. It omits choices already matched locally.
+For review, the local selector strips a leading `/goal` and keeps simple
+visible labels from supported inline Markdown links. Link destinations
+are discarded locally. Images, nested links, residual brackets and unsafe
+text disqualify the example. The 780-character limit applies before and
+after stripping formatting. A bare ticket list named `tickets.md` becomes
+“ticket file”. These cues cannot authorise work or count as votes.
+For interface edits, the selector prioritises explicit reasons to remove
+text and checks for requests to keep the wording.
+
 Each card needs supporting requests from at least four Conversations,
 three UTC dates and three wordings in this Project. Opposing votes and
 unresolved possible contradictions withhold the card. Votes and sample
