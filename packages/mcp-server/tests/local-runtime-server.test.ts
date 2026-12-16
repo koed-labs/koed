@@ -3,6 +3,9 @@ import {
   aiClientConnectionRevision,
   confirmPendingHistory,
   grantAiClientConnection,
+  grantGrokBuildConsent,
+  readAiClientConnections,
+  setGrokBuildHistory,
   revokeAiClientConnection,
   type AiClientConnectionId
 } from "@koed-labs/shared/ai-client-connections";
@@ -636,6 +639,63 @@ describe("Local AI Runtime", () => {
       await services.close();
     }
   );
+
+  it("resumes Grok Build when a range replaces New conversations only, preserving explicit stops", async () => {
+    vi.useFakeTimers();
+    const home = tempHome();
+    const read = () => readAiClientConnections(home)!.clients["grok-build"]!;
+    expect(
+      grantGrokBuildConsent(
+        home,
+        0,
+        { cli: "a".repeat(64), desktop: "b".repeat(64) },
+        "pending"
+      )
+    ).toBe(true);
+    const original = read();
+    const watch = () => ({ stop: vi.fn() });
+    const dependencies = {
+      startLcmSummaryService: vi.fn(() => null),
+      watchKoedLocalWork: vi.fn(),
+      startCuratedMemoryReviewService: vi.fn(watch),
+      startGrokBuildWatcher: vi.fn(watch),
+      createExecutor: vi.fn(() => defaultExecutor())
+    } as unknown as LocalAiRuntimeServiceDependencies;
+    const apiClient = new MemoryApiClient({
+      apiUrl: "http://127.0.0.1:3300",
+      apiToken: "test-token"
+    });
+    const restart = async (range: string) => {
+      const service = await startDefaultLocalAiRuntimeServices(
+        {
+          apiClient,
+          koedHome: home,
+          environment: {
+            KOED_HOME: home,
+            MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: range
+          }
+        },
+        dependencies
+      );
+      await service.close();
+    };
+    await restart("30");
+    expect(read().cli?.historyId).toBeUndefined();
+    confirmPendingHistory(home, false);
+    await restart("none");
+    expect(read().cli?.historyId).toBeUndefined();
+    expect(setGrokBuildHistory(home, "desktop", read().revision, false)).toBe(
+      true
+    );
+    await restart("30");
+    const resumed = read().cli!;
+    expect(resumed.historyId).toBeTruthy();
+    expect(resumed.updatedAt).toBe(original.cli?.updatedAt);
+    expect(resumed.revision).toBe(original.cli?.revision);
+    await restart("all");
+    expect(read().cli).toEqual(resumed);
+    expect(read().desktop?.historyId).toBeUndefined();
+  });
 
   it("keeps new clients live across a restart and starts their history only after confirmation", async () => {
     vi.useFakeTimers();

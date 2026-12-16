@@ -215,6 +215,9 @@ it.each([true, false])(
       allow
     ]);
     expect(repaired.installations.some((e) => e.historyPending)).toBe(false);
+    const record = readAiClientConnections(home)?.clients["grok-build"];
+    expect(record?.cli?.historyAwaitingRange).toBeUndefined();
+    expect(Boolean(record?.desktop?.historyAwaitingRange)).toBe(!allow);
   }
 );
 it("changes history on an existing connection without reinstalling or exposing its consent ID", async () => {

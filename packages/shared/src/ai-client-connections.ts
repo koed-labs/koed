@@ -59,6 +59,9 @@ export const isAntigravityConnectionId = (
 // keep independent live boundaries. Do not put these in the remote harness list.
 const grokBuildGrant = z.strictObject({
   historyPending: z.literal(true).optional(),
+  // The User confirmed New conversations only. No grant is active until
+  // the runtime starts with a range that includes earlier Conversations.
+  historyAwaitingRange: z.literal(true).optional(),
   historyId: z.uuid().optional(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   revision: z.number().int().positive(),
@@ -430,6 +433,7 @@ export const confirmPendingHistory = (
         if (!grant?.historyPending) continue;
         delete grant.historyPending;
         if (allowGrokHistory) grant.historyId = randomUUID();
+        else grant.historyAwaitingRange = true;
         grok.revision++;
         changed = true;
       }
@@ -557,9 +561,14 @@ export function setGrokBuildHistory(
     let changed = false;
     for (const id of targets) {
       const grant = product[id]!;
-      if (!grant.historyPending && Boolean(grant.historyId) === enabled)
+      if (
+        !grant.historyPending &&
+        !grant.historyAwaitingRange &&
+        Boolean(grant.historyId) === enabled
+      )
         continue;
       delete grant.historyPending;
+      delete grant.historyAwaitingRange;
       if (enabled) grant.historyId = randomUUID();
       else delete grant.historyId;
       changed = true;
@@ -571,7 +580,25 @@ export function setGrokBuildHistory(
   });
 }
 
-export type GrokBuildHistoryChoice = "enabled" | "pending" | "off";
+export type GrokBuildHistoryChoice =
+  | "enabled"
+  | "pending"
+  | "awaitRange"
+  | "off";
+
+function grokHistoryChoice(
+  previous: GrokBuildConnection["cli"],
+  initial: GrokBuildHistoryChoice
+) {
+  if (previous?.historyPending || (!previous && initial === "pending"))
+    return { historyPending: true as const };
+  if (previous?.historyAwaitingRange || (!previous && initial === "awaitRange"))
+    return { historyAwaitingRange: true as const };
+  if (previous?.historyId || (!previous && initial === "enabled"))
+    return { historyId: randomUUID() };
+  // Existing grants without a history choice may be explicit opt-outs.
+  return {};
+}
 
 type GrokBuildChange = Partial<Record<GrokBuildInstallation, string | null>>;
 
@@ -606,13 +633,7 @@ function updateGrokBuild(
           revision: next.revision,
           // Only a new connection gets the default. A repaired registration
           // retains the previous choice, with a fresh scope for changed files.
-          ...(prior?.[installation]?.historyPending ||
-          (!prior?.[installation] && history === "pending")
-            ? { historyPending: true as const }
-            : prior?.[installation]?.historyId ||
-                (!prior?.[installation] && history === "enabled")
-              ? { historyId: randomUUID() }
-              : {})
+          ...grokHistoryChoice(prior?.[installation], history)
         };
       changed = true;
     }

@@ -93,6 +93,7 @@ import {
   isAiClientConnected,
   connectionForAiClient,
   readAiClientConnections,
+  setGrokBuildHistory,
   readAntigravityHistoricalImportConsent,
   readAntigravityLiveCaptureConsent,
   type AiClientConnectionId
@@ -799,7 +800,20 @@ export const startDefaultLocalAiRuntimeServices = async (
       }
       const startGrok = dependencies.startGrokBuildWatcher;
       if (startGrok && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1") {
-        for (const installation of ["cli", "desktop"] as const) {
+        const installations = ["cli", "desktop"] as const;
+        const grok = connections?.clients["grok-build"];
+        if (grok && historicalEnabled) {
+          const waiting = installations.filter(
+            (id) => grok[id]?.historyAwaitingRange
+          );
+          if (waiting.length) {
+            // Promote only the confirmed range choice. An explicit Stop import
+            // or Disconnect changes the revision and wins over this read.
+            setGrokBuildHistory(koedHome, waiting, grok.revision, true);
+            connections = readAiClientConnections(koedHome);
+          }
+        }
+        for (const installation of installations) {
           const grant = connections?.clients["grok-build"]?.[installation];
           const id = historicalEnabled ? grant?.historyId : undefined;
           const previous = grokHistory.get(installation);

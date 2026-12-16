@@ -437,7 +437,7 @@ export async function manageGrokBuild(
       specs,
       verify,
       revision,
-      historyAllowed ? "enabled" : "off"
+      historyAllowed ? "enabled" : "awaitRange"
     );
     return report(result.ok ? undefined : conflict);
   } catch {
