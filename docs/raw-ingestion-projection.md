@@ -1058,13 +1058,15 @@ the current Projection, Embedding, and LCM state.
 
 Projection writes durable processing-outbox rows before marking raw rows
 projected. For untargeted historical batches without logical chunks, Koed
-marks successful rows together before releasing the Projection locks. Chunked
+marks successful rows together only in the transaction that writes their
+events and outbox. Individual retries update status immediately. Chunked
 sources still update immediately so lower-priority copies are superseded
 before processing continues.
 
 Policy-eligible embedding and compaction jobs use deterministic ids. For
 historical work on the local PostgreSQL queue, job admission and outbox
-acknowledgement commit in one statement. A failed statement leaves the batch
+acknowledgement commit in one statement. Queue IDs preserve admission order;
+conflict locks use queue name and job key order. A failed statement leaves the batch
 available for retry. Other dispatch paths acknowledge the outbox only after
 every required job is admitted. Worker startup and each catch-up
 pass replay unacknowledged rows, so a queue failure or process restart cannot

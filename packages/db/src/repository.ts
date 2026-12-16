@@ -5218,6 +5218,7 @@ const buildMemorySourceRepository = (
         // Only plain historical rows can wait until the end of the pass.
         // Logical chunks need immediate supersession before the next freshness check.
         const batchStatuses =
+          historicalBatch !== undefined &&
           workClass === "historical_import_backfill" &&
           !conversationItemIds &&
           rows.rows.every((row) => row.logical_source_id === null);

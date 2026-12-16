@@ -1161,6 +1161,7 @@ describeDb("memory repository visibility", () => {
 
   const installRejectingTrigger = async (input: {
     table:
+      | "conversation_items"
       | "team_workspace_access_grants"
       | "messages"
       | "team_invites"
@@ -32302,6 +32303,33 @@ describeDb("memory repository visibility", () => {
         }
       );
 
+      if (backend === "local") {
+        const cleanup = await installRejectingTrigger({
+          table: "conversation_items",
+          operation: "update",
+          predicate: `new.session_id = '${session.id}' and new.projection_status = 'projected'`
+        });
+        try {
+          await expect(
+            repo.projectPendingConversationItems(
+              { userId: alice.id },
+              { workClass: "historical_import_backfill", limit: 10 }
+            )
+          ).rejects.toThrow("repository test failure injection");
+          const state = await pool.query(
+            `select projection_status,
+              (select count(*)::int from memory_events where session_id=$1) as events,
+              (select count(*)::int from conversation_projection_processing_outbox where owner_user_id=$2) as jobs
+              from conversation_items where session_id=$1`,
+            [session.id, alice.id]
+          );
+          expect(state.rows).toEqual([
+            { projection_status: "pending", events: 0, jobs: 0 }
+          ]);
+        } finally {
+          await cleanup();
+        }
+      }
       const projection = await repo.projectPendingConversationItems(
         { userId: alice.id },
         { workClass: "historical_import_backfill", limit: 10 }
@@ -32544,6 +32572,54 @@ describeDb("memory repository visibility", () => {
     } finally {
       await cleanup();
     }
+  });
+
+  it("orders conflicting dispatch locks without changing first admission order", async () => {
+    const prefix = randomUUID();
+    const job = (key: string) => ({
+      queueName: "memory-embed",
+      jobName: "embed-source",
+      jobKey: prefix + key,
+      data: {},
+      priority: 20,
+      maxAttempts: 5,
+      backoffMs: 10_000
+    });
+    const jobs = [job("z"), job("a")];
+    await dispatchLocalProjectionJobs(pool, [], jobs);
+    const keys = jobs.map((j) => j.jobKey);
+    const recovery = await pool.connect();
+    let fresh: Promise<void> | undefined;
+    try {
+      await recovery.query("begin");
+      const lock = await recovery.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from local_work_queue where job_key=$1 for update",
+        [keys[1]]
+      );
+      fresh = dispatchLocalProjectionJobs(pool, [], jobs);
+      await vi.waitFor(
+        async () => {
+          const waiters = await pool.query(
+            "select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid))",
+            [lock.rows[0]!.pid]
+          );
+          expect(waiters.rowCount).toBeGreaterThan(0);
+        },
+        { timeout: 3000 }
+      );
+      await recovery.query("set local lock_timeout = '250ms'");
+      await dispatchLocalProjectionJobs(recovery, [], [...jobs].reverse());
+      await recovery.query("commit");
+    } finally {
+      await recovery.query("rollback");
+      recovery.release();
+      await fresh;
+    }
+    const rows = await pool.query<{ job_key: string }>(
+      "select job_key from local_work_queue where job_key=any($1::text[]) order by id",
+      [keys]
+    );
+    expect(rows.rows.map((row) => row.job_key)).toEqual(keys);
   });
 
   it("serializes historical Projection batches with a database lease", async () => {

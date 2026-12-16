@@ -168,7 +168,7 @@ const localJobConflictSql = `
 // Both writes succeed or neither does. A failed statement leaves the outbox
 // available for the same recovery pass as an interrupted remote dispatch.
 export const dispatchLocalProjectionJobs = async (
-  pool: pg.Pool,
+  pool: Pick<pg.Pool, "query">,
   eventIds: string[],
   jobs: Array<{
     queueName: string;
@@ -189,16 +189,20 @@ export const dispatchLocalProjectionJobs = async (
   }
   await pool.query(
     `
-      with queued as (
-        insert into local_work_queue (
-          queue_name, job_name, job_key, data, priority, max_attempts, backoff_ms, available_at
-        )
-        select "queueName", "jobName", "jobKey", data, priority, "maxAttempts", "backoffMs", now()
-        from rows from (jsonb_to_recordset($1::jsonb) as (
+      with admitted as materialized (
+        -- Reserve FIFO ids before sorting the unique keys for conflict locks.
+        select nextval(pg_get_serial_sequence('local_work_queue', 'id')) as id, jobs.*
+        from jsonb_to_recordset($1::jsonb) as jobs(
           "queueName" text, "jobName" text, "jobKey" text, data jsonb,
           priority integer, "maxAttempts" integer, "backoffMs" integer
-        )) with ordinality
-        order by ordinality
+        )
+      ), queued as (
+        insert into local_work_queue (
+          id, queue_name, job_name, job_key, data, priority, max_attempts, backoff_ms, available_at
+        )
+        select id, "queueName", "jobName", "jobKey", data, priority, "maxAttempts", "backoffMs", now()
+        from admitted
+        order by "queueName" collate "C", "jobKey" collate "C"
         ${localJobConflictSql}
       )
       update conversation_projection_processing_outbox
