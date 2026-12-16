@@ -147,7 +147,7 @@ Claude and Codex paths before it records a Folder, signals a watcher or
 changes a Recall request. Leave the User's Claude configuration in place.
 
 Koed can match a captured Session by User and external ID alone. The
-experimental adapter qualifies the native Conversation UUID with the source
+Grok Build adapter qualifies the native Conversation UUID with the source
 kind and a digest of the device instance ID and canonical profile path.
 Capture and Recall use the same key. Repair changes neither the key nor the
 native UUID. The key contains no local path.
@@ -185,7 +185,7 @@ an exact match. Desktop uses the User's `.cursor/hooks.json` and
 checks all selected files before writing any of them. It inspects the effective CLI registration and the Desktop files.
 Grok Build Desktop can still require approval. If verification fails, it
 restores files that still match its edits and leaves concurrent edits alone.
-The [Grok Build](grok-build-integration.md) uses this operation for both the CLI and Koed Desktop.
+The [Grok Build integration](grok-build-integration.md) uses this operation for the CLI and Desktop editor.
 For Connect and Repair, the packaged app sends the selected installation
 to the [private Desktop supervisor](../packages/koed-server/src/desktop-status-rpc.ts).
 The supervisor verifies the Desktop runtime before Koed registers its commands.
@@ -201,7 +201,9 @@ stores separate CLI and Desktop grants under `grok-build`. Koed saves only its
 own registration for each profile and checks the hook and MCP entries
 against that record and the current grant before handling an event. A grant matches
 the selected profile, command, arguments, environment and hook. Both grants
-can change in a single write after verification. Disconnect advances the
+can change in a single write after verification. During onboarding, Koed
+verifies them independently so a conflict in one profile leaves the other
+available. Disconnect advances the
 product revision before removal. Setup and Repair remember the revision
 before preparing the runtime. They check it before editing files and again
 when granting access. The other installation keeps its original live boundary. Remote Capture
@@ -231,9 +233,9 @@ reached both `beforeMCPExecution` and the local MCP server after approval.
 The `command` field contained the server name, so it cannot verify which
 executable ran. A second test required a placeholder in the intended tool's
 schema. Two concurrent calls reached different servers. Only the one with
-the placeholder changed. See [Personal Project Recall](personal-project-recall.md#grok-build-binding-experiment).
+the placeholder changed. See [Personal Project Recall](personal-project-recall.md#grok-build-call-binding).
 
-The [experimental reader](../packages/mcp-server/src/grok-build-transcript.ts)
+The [Grok Build reader](../packages/mcp-server/src/grok-build-transcript.ts)
 keeps `grok-build-cli` and `grok-build-desktop` separate. It accepts one
 complete turn of up to 4 MiB and 4,096 records. It checks file identity,
 the request digest and, for CLI, the final reply digest. The journal keeps the verified bytes.
@@ -247,16 +249,20 @@ Each source has explicit rules for the two messages. Both appear expanded
 and contribute to Memory Events, embeddings and LCM. Replaying the same
 turn creates no extra Memory Events. The local artifact cannot enter
 Personal Device Sync or execution transfer. The shared adapter registry
-still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#experimental-grok-build-capture)
+still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#grok-build-capture)
 handles verified live turns.
 
 #### Grok Build Historical Import
 
 New connections use the saved history range by default. During onboarding,
 Koed defers import until the User confirms a range for the running service.
-Choosing no history clears the pending request. Each installation has a
-separate history ID. Stopping an import clears that ID and hides progress
-from that selection. Repair preserves a previous opt-out.
+Choosing **New conversations only** records the preference without granting
+history access. When the runtime starts with a history range, it grants
+access only for installations waiting for that range. Each installation has
+a separate history ID. **Stop import** clears the ID or waiting preference
+and hides progress from that selection. Repair preserves a previous opt-out.
+Older connections without an ID or recorded preference stay off until the
+User chooses **Import history**.
 
 An active history ID lets the [history provider](../packages/mcp-server/src/grok-build-historical-import.ts)
 select complete local Conversations last active before Connect. CLI metadata must

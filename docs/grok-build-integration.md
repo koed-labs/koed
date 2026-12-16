@@ -30,7 +30,7 @@ Recall retrieves evidence from Memory. The MCP Server gives Grok Build
 access to `memory_answer` for the Personal Projects of the calling Conversation.
 Koed also provides tools to collect or cancel a pending answer and read
 the sources for a completed answer.
-[Call binding](personal-project-recall.md#grok-build-binding-experiment)
+[Call binding](personal-project-recall.md#grok-build-call-binding)
 ties each request to the correct Conversation.
 
 Koed records permission for each installation. It keeps the CLI and Desktop
@@ -66,8 +66,8 @@ listed models and discards the file. This file format can change across CLI
 versions. If Koed cannot confirm a saved explicit level before a task, it
 stops the task. Reopen **Memory Model** to refresh the list and choose again.
 
-Saving applies to Memory Answers, LCM Summaries, session titles and Curated
-Memory reviews. These requests use your Grok account and can use subscription
+Saving applies to Memory Answers, Project and Conversation summaries,
+LCM Summaries, session titles and Curated Memory reviews. These requests use your Grok account and can use subscription
 quota. Connecting Desktop alone lets you keep using another Memory Model.
 
 The [local runner](../packages/mcp-server/src/grok-build-memory-runner.ts)
@@ -86,7 +86,9 @@ files after each turn.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
 5. During onboarding, select **Grok Build** to connect all detected installations.
-6. Choose **Connect**, review the results and confirm your history range.
+6. Choose **Connect** and review the results. If one installation fails,
+   choose **Retry failed** or **Continue** with the working installation.
+   Confirm your history range.
 7. To change a connection later, open **Settings → AI models** and use the
    Grok Build row. Connect adds any missing installation. Disconnect and
    Historical Import apply to all connected installations.
@@ -132,8 +134,10 @@ an older Conversation that you have not resumed since Connect.
 5. Resume an imported Conversation and send a new request. Check that the
    earlier messages and the new turn appear together once.
 
-Repair preserves your choice. If you stopped an import or connected before
-the default changed, choose **Import history** to start both imports.
+If you choose **New conversations only** on a new connection, changing
+History to a date range starts the import. **Stop import** keeps it off
+across range changes, restarts and Repair. Older connections with no recorded
+history choice also stay off. Choose **Import history** to start both imports.
 Koed uses each installation’s original connection date.
 
 From the CLI, use both options to manage the two installations together.
@@ -323,6 +327,12 @@ a valid title for a made-up Conversation. In a separate test, the Koed driver
 requested synthetic evidence and returned the expected fact and evidence
 index. This test used a simulated search result. It did not query saved Memory.
 
+Offline tests used a simulated Memory Model to generate and reopen Project
+and Conversation summaries with citations. Separate PostgreSQL tests verified
+that both Grok sources supplied local summary evidence and that another User
+could not read it. The tests also covered partial setup, a change from
+**New conversations only** to a date range, and Memory Answer usage reporting.
+
 Continue testing the remaining [installed client cases](adding-an-ai-client.md#test-the-installed-client).
 Repeat Connect and Repair in the packaged app for both installations.
 These include Capture Pause, denied Folders, Disconnect, rejected calls
@@ -331,5 +341,5 @@ evidence tools, including collection and cancellation. Test CLI-authored
 history, citation links in Koed Desktop and older Cursor releases separately.
 
 See [native events](raw-ingestion-projection.md#grok-build-observations)
-and [the Capture sequence](service-sequence-overview.md#experimental-grok-build-capture)
+and [the Capture sequence](service-sequence-overview.md#grok-build-capture)
 for the evidence that Koed requires before it saves a turn.

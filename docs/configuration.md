@@ -266,9 +266,9 @@ process, MCP artifacts, and its local Personal API Token. In `external` runtime
 mode, core does not own a Local AI Runtime and does not require
 `MEMORY_API_TOKEN`; a missing, invalid, or revoked Personal API Token remains
 visible as Diagnostic Status without making the server unhealthy. Zero
-configured AI Clients is healthy core state. Codex, Claude Code, Pi, and Antigravity CLI
-configuration, authentication, Capture Hook, Transcript Watcher, and synthesis
-readiness remain client diagnostics. LCM Summary Service process health is
+configured AI Clients is healthy core state. Koed reports each AI Client’s
+configuration, authentication, Capture Hook, Transcript Watcher, and Synthesis
+readiness separately. LCM Summary Service process health is
 reported separately from any assigned AI Client/model. Doctor prints all client
 diagnostics, but only core failures affect `ok`, `state`, and exit status.
 
@@ -1368,7 +1368,7 @@ These values are copied into the AI Client configuration and are not consumed au
 
 `koed-server` supervises one Local AI Runtime after its startup readiness check
 and local API Token resolution, and stops it before the API. The runtime owns
-Codex, Claude Code, Pi, and Antigravity CLI Transcript Watchers, LCM Summary Service, Curated Memory review, and fresh
+the Transcript Watchers for connected AI Clients, the LCM Summary Service, Curated Memory review, and fresh
 Memory Answer workers. If the API is still recovering, bounded watcher rescans
 keep retrying. Configure each supported AI Client to run its Supported Capture Hook for
 `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `SubagentStart`, and

@@ -67,9 +67,9 @@ Explicit Team Workspace routing remains separately authorized and does not
 resolve a Personal Project union. Personal selections cannot be combined with
 Team routing. These changes do not alter Team membership or sharing authority.
 
-## Grok Build binding experiment
+## Grok Build call binding
 
-The [experimental adapter](../packages/mcp-server/src/grok-build-recall.ts)
+The [Grok Build adapter](../packages/mcp-server/src/grok-build-recall.ts)
 binds one tool call to one active request. The CLI identifies the server in the qualified tool name. Desktop
 needs two hooks because only the second hook names the server.
 

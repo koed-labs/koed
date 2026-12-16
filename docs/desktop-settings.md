@@ -59,6 +59,8 @@ with Cursor and imports compatible Cursor Conversations. **Import status**
 combines the counts for both installations. Choose **Stop import** to stop
 importing earlier Conversations from both and keep live Capture on.
 Use **Import history** to resume. Repair keeps your choice.
+If you chose **New conversations only** when you connected, changing the
+range in History starts imports unless you explicitly stopped them.
 
 Select an AI Client square on Home to open **Settings → AI models** with
 that client’s row focused. A row shows **Connected** when its Capture and MCP

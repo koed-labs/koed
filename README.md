@@ -8,7 +8,7 @@
 
 ### Solve it once. Remember it for good.
 
-Long-term memory for Codex, Claude Code, Pi, and Antigravity. Private, local, and yours.
+Long-term memory for Codex, Claude Code, Pi, Antigravity, and Grok Build. Private, local, and yours.
 
 [![Latest release](https://img.shields.io/github/v/release/koed-labs/koed)](https://github.com/koed-labs/koed/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -48,7 +48,7 @@ without Koed. With Koed, 12 tasks improved with captured knowledge and estimated
 
 ## Features
 
-- **Zero-effort capture.** Koed records Codex, Claude Code, Pi, and Antigravity
+- **Zero-effort capture.** Koed records Codex, Claude Code, Pi, Antigravity, and Grok Build
   conversations in the background. There is nothing to copy, paste, or tag.
 - **Recall with receipts.** The `memory_answer` MCP tool gives your AI Client
   evidence with citations, so you can see where each answer came from.
@@ -135,10 +135,11 @@ You can also connect a client from the command line:
 | Claude Code                       | `2.1.227`                   | Desktop → **Preferences → Agents**   | [Claude Code integration](docs/claude-code-integration.md)                               |
 | Pi                                | `0.84.2`                    | `pnpm koed setup pi --json`          | [Pi integration](docs/pi-integration.md)                                                 |
 | Antigravity (Linux/WSL and macOS) | CLI `1.5.21` / App `2.37.0` | `pnpm koed setup antigravity --json` | [CLI](docs/antigravity-cli-integration.md) or [App](docs/antigravity-app-integration.md) |
+| Grok Build (Apple silicon Macs)   | Not established             | Desktop → **Settings → AI models**   | [Grok Build integration](docs/grok-build-integration.md)                                 |
 
-On Apple silicon Macs, select [Grok Build](docs/grok-build-integration.md)
-during onboarding to connect all detected installations. Use **Settings → AI models**
-to connect the CLI or Desktop individually.
+Select **Grok Build** in onboarding or **Settings → AI models** to connect the
+CLI and Desktop editor together. Use editor chat for Capture. The Agents
+Window did not provide a local transcript in our tests.
 New connections use your history range. Desktop shares settings with Cursor
 and can import compatible Cursor Conversations. The signed-in CLI also
 provides Memory Models.
