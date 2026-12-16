@@ -19,6 +19,13 @@ A [Supported AI Client Integration](../CONTEXT.md) needs all three features.
 The MCP Server provides access to Koed tools. An MCP connection alone covers
 only Recall. The examples below link to the current code for each step.
 
+A developer preview lets contributors test a limited integration. Document
+how to enable it, which installations work and which tests remain open.
+Before you claim support, run the [installed client tests](#test-the-installed-client)
+for each platform and installation. Report the results separately from tests
+that simulate client behavior. See the [Grok Build preview](grok-build-integration.md)
+for an example with two installations and a shared profile.
+
 ## 1. Find out what the client supports
 
 Use a separate test profile with made-up Conversations. Keep temporary files
@@ -118,6 +125,11 @@ for [Home](../apps/desktop/src/renderer/v1/home/Home.tsx) and
 Compare [onboarding](../apps/desktop/src/renderer/v1/onboarding/ClientSetup.tsx)
 and both screens with the JSON results from `setup`, `check`, `repair` and `remove`.
 
+Test Disconnect while Setup or Repair prepares the runtime. Repeat during
+file changes and verification. Start each test through the same operation
+that the CLI or Desktop calls. Make sure that Disconnect still wins when
+the earlier operation finishes. Keep the other installation connected.
+
 If one connection covers two installations, test both installation orders.
 Install the second client while Koed runs. Then test removal of either installation.
 
@@ -166,6 +178,13 @@ for an example.
 6. Keep the same Conversation and all previously signed bytes.
 7. When Capture resumes, leave the records from the pause out of Memory.
 
+Test a pause before the first turn and another pause after a saved turn.
+After each pause, resume Capture in the same Conversation. Send two new
+turns. Make sure that Koed saves each new turn once and skips the paused
+turn. If the client replaces its transcript, repeat with file replacement.
+An earlier signed range can help Koed recognize a replacement. The first
+eligible turn has no such proof. Never read excluded bytes to establish it.
+
 Compare the timeline, text and source with the original Conversation.
 Make sure that Koed preserves the original Folder and Git Anchor.
 The current checkout alone cannot prove the original location.
@@ -198,9 +217,18 @@ to test [non-blocking Recall](async-memory-answer.md) through the new client.
 1. Call `memory_answer` with `delivery_mode=non_blocking`.
 2. Save the `task_id` from the response.
 3. To wait for the answer, call `memory_answer_result` with that `task_id` and `wait=true`.
-4. Make sure that the citations point to the expected Conversation.
+4. Match the source IDs to the original Memory Events.
 5. Submit another request.
 6. While that request is pending, cancel it with `memory_answer_cancel` and its own `task_id`.
+7. Collect the cancelled task again. Make sure that it returns no answer.
+   If it completed before cancellation, repeat the cancellation test.
+
+Both modes use the same task API. Test [evidence delivery](durable-memory-answer.md#evidence-delivery)
+in both modes. Use the original `task_id` with `memory_answer_evidence`.
+If the answer includes `next_evidence_reads`, pass up to eight entries as
+`selections` per call. Follow the returned offsets for longer sources.
+Make sure that each source belongs to the expected Project. Reject a
+second use of any single-use call identifier.
 
 ## 6. Test optional features
 
@@ -234,13 +262,18 @@ calling Conversation’s Projects. Check both membership and Recall.
 3. Use two disposable repositories with distinct remotes. Record a different
    fact in each before connecting the client. Establish a Project for each
    Git Anchor through live Capture. Import the earlier Conversations.
-4. Verify that each eligible Conversation joins the matching Project through
-   its Git Anchor. Leave direct membership and Folder rules out of this test.
-   Check that the original Git and Folder records stay unchanged.
-5. In a fresh Conversation in each repository, ask the same question without
+4. Leave Koed Desktop open until it finishes scanning Folders.
+   Make sure that each eligible Conversation joins its Project through the Git Anchor.
+   Do not add it manually, create a Folder rule or run the correction code yourself.
+5. Compare membership in Desktop with the stored Project membership.
+   Make sure that the original Git and Folder records stay unchanged.
+   Record any window reload or restart that the test required.
+6. In a fresh Conversation in each repository, ask the same question without
    giving away the answer. Match each citation’s `sourceId` to the imported
-   user message’s Memory Event. Check for evidence from the other Project.
-   Record which installation wrote the history and which requested Recall.
+   user message’s Memory Event. Look for evidence from the other Project.
+7. Record which installation wrote the history and which requested Recall.
+   Repeat with history from each installation. A successful query from the CLI
+   proves only that the CLI can request Recall.
 
 Test a missing checkout, a newer checkout, conflicting evidence, a known
 copy and a previous User correction. None should trigger automatic
@@ -362,8 +395,11 @@ captures a different fact in two Projects. A new Conversation in each
 Project must retrieve its own fact. Two cases disconnect the original
 installation and ask the other one to recall that fact. The test checks
 the source IDs and rejects a second use of the same tool call.
-For both import formats it also checks Git Anchor evidence, rejects a
-changed path and verifies Project membership after the correction.
-Embeddings and Synthesis use
-deterministic test data. Repeat the test with the installed client before
-claiming support.
+The test collects non-blocking answers across installations and reads
+evidence for both delivery modes. It uses a simulated pending task to test
+cancellation. For both import formats it also checks Git Anchor evidence,
+rejects a changed path and verifies Project membership after the correction.
+
+The test runs the correction directly. It does not exercise the automatic
+scan in Koed Desktop. Embeddings and Synthesis use deterministic test data.
+Repeat the test with the installed client before claiming support.
