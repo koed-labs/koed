@@ -31279,6 +31279,184 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  it("notifies Personal Selection of both sessions when a source moves", async () => {
+    const user = await repo.createUser({
+      email: `move-${randomUUID()}@example.com`
+    });
+    const session = () =>
+      repo.createCapturedSession(
+        { userId: user.id },
+        {
+          externalSessionId: randomUUID(),
+          sourceRuntime: "codex"
+        }
+      );
+    const before = await session();
+    const after = await session();
+    const start = await pool.query<{ cursor: string }>(
+      "select coalesce(max(change_id),0)::text as cursor from personal_selection_changes where owner_user_id = $1",
+      [user.id]
+    );
+    const id = randomUUID();
+    await pool.query(
+      `insert into messages(id, session_id, owner_user_id, role, content, source_runtime, capture_method)
+       values ($1, $2, $3, 'user', 'example', 'codex', 'mcp')`,
+      [id, before.id, user.id]
+    );
+    await pool.query("update messages set session_id = $2 where id = $1", [
+      id,
+      after.id
+    ]);
+    await pool.query("update messages set content = content where id = $1", [
+      id
+    ]);
+    await pool.query("delete from messages where id = $1", [id]);
+    const changes = await pool.query<{ local_session_id: string }>(
+      `select local_session_id from personal_selection_changes
+       where owner_user_id = $1 and kind = 'source' and change_id > $2 order by change_id`,
+      [user.id, start.rows[0]!.cursor]
+    );
+    expect(changes.rows.map((row) => row.local_session_id)).toEqual([
+      before.id,
+      before.id,
+      after.id,
+      after.id
+    ]);
+  });
+
+  it("maintains historical session totals through concurrent edits and rollback", async () => {
+    const user = await repo.createUser({
+      email: `totals-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const totals = async () =>
+      (
+        await pool.query<{ rows: number; bytes: number }>(
+          "select pending_rows::int as rows, pending_bytes::int as bytes from historical_projection_backlog where session_id = $1",
+          [session.id]
+        )
+      ).rows;
+    const [initial] = await totals();
+    if (!initial) throw new Error("Expected historical backlog");
+    expect(initial.rows).toBe(2);
+    await Promise.all(
+      items.map((item) =>
+        pool.query(
+          "update conversation_items set raw_text = raw_text || 'abc' where id = $1",
+          [item.id]
+        )
+      )
+    );
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(
+        "update conversation_items set projection_status = 'projected' where session_id = $1",
+        [session.id]
+      );
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    expect(await totals()).toEqual([{ rows: 2, bytes: initial.bytes + 6 }]);
+    await pool.query(
+      "update conversation_items set projection_status = 'projected' where session_id = $1",
+      [session.id]
+    );
+    expect(await totals()).toEqual([]);
+  });
+
+  it.each(["admission tie", "invalidated session", "parked turn"])(
+    "keeps historical session prefix selection in order: %s",
+    async (scenario) => {
+      const user = await repo.createUser({
+        email: `historical-prefix-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (day: number, minute: number, parked = false) => {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: "codex"
+        });
+        const type = parked ? "agent_message" : "user_message";
+        const message = `Message ${day}`;
+        const [item] = await repo.createConversationItems(actor, {
+          items: [
+            {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: randomUUID(),
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "historical_import",
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              eventTime: parked
+                ? new Date().toISOString()
+                : `2026-08-${day}T00:00:00Z`,
+              importObservedAt: `2026-09-01T00:0${minute}:00Z`,
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: type }
+            }
+          ]
+        });
+        if (!item) throw new Error("Expected a historical item");
+        return { sessionId: session.id, itemId: item.id };
+      };
+      const first = await add(22, 0, scenario === "parked turn");
+      const next = await add(21, scenario === "admission tie" ? 0 : 1);
+      const last = await add(20, 2);
+      const limit = scenario === "invalidated session" ? 2 : 1;
+      const project = () =>
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit
+        });
+      if (scenario === "invalidated session") {
+        await pool.query(
+          "update sessions set invalidated_at = now() where id = $1",
+          [first.sessionId]
+        );
+      } else if (scenario === "parked turn") {
+        expect(await project()).toMatchObject({
+          rawItemsProjected: 0,
+          rawItemsNewlyWaitingForAgentSeal: 1
+        });
+      }
+      expect(await project()).toMatchObject({ rawItemsProjected: limit });
+      const projected = await pool.query<{ id: string }>(
+        "select id from conversation_items where owner_user_id = $1 and projection_status = 'projected' order by import_observed_at",
+        [user.id]
+      );
+      expect(projected.rows.map((row) => row.id)).toEqual(
+        [next.itemId, last.itemId].slice(0, limit)
+      );
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`

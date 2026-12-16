@@ -1007,6 +1007,25 @@ connected AI Client still performs synthesis.
 
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
+For historical batches without explicit item IDs, PostgreSQL first estimates
+which Captured Sessions could fill the row limit. It reads pending counts
+and payload byte totals maintained per owner, session and visibility by
+statement triggers on Conversation Items. The migration initializes these
+totals under the index build lock. Changes roll back with the source write;
+drained sessions leave no counter row. A session keeps its first
+import admission time even after earlier pages have been projected. Sessions
+with the same admission time stay together so their events can be ordered
+across sessions. This estimate only narrows the search: normal eligibility,
+turn boundaries and byte limits still apply. If the selected sessions do not
+cover all pending work and cannot supply enough eligible rows or an actionable
+segment, Koed discards that selection and retries over the full queue. It also
+uses the full selection for sessionless historical rows.
+
+Personal Selection reads owner and session IDs directly from source rows
+instead of converting complete transcript payloads to JSON. An edit still
+records the previous session before the new one, even when both are the same.
+Unchanged rows do not generate changes.
+
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and
