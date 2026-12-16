@@ -908,11 +908,13 @@ const ensureConversationSourceArtifactWithClient = async (
     if (
       !grok ||
       input.replicaRole !== "origin_local" ||
-      sourceComponentId !== "main" ||
-      sourceComponentRole !== "primary" ||
       contentFraming !== "jsonl" ||
-      input.journalStartOffset !== input.liveStartOffset ||
-      input.journalStartLine !== input.liveStartLine ||
+      (localHistory
+        ? parentSourceComponentId !== "main"
+        : sourceComponentId !== "main" ||
+          sourceComponentRole !== "primary" ||
+          input.journalStartOffset !== input.liveStartOffset ||
+          input.journalStartLine !== input.liveStartLine) ||
       input.sourceRuntime !== grok.sourceRuntime ||
       input.sourceAdapterVersion !== grok.sourceAdapterVersion ||
       input.artifactFormat !== grok.artifactFormat ||
@@ -922,7 +924,7 @@ const ensureConversationSourceArtifactWithClient = async (
         input.externalSessionId.slice(grok.sourceKind.length + 1)
       )
     )
-      throw statusError("Grok Build requires a local live source", 409);
+      throw statusError("Grok Build requires a verified local source", 409);
   } else if (contentFraming === "jsonl") {
     assertSupportedAiClientSourceAdapter({
       sourceKind: input.sourceKind,

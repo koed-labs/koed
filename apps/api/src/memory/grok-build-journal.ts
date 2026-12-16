@@ -15,6 +15,10 @@ import {
   type ConversationSourceReplicationManifest as Manifest
 } from "@koed-labs/shared";
 import {
+  grokBuildHistoryGrant,
+  readGrokBuildHistory,
+  discoverGrokBuildHistory,
+  unresolvedHistoricalRepositoryIdentity,
   grokBuildDigest,
   grokBuildItems,
   grokBuildTurnLimit,
@@ -234,6 +238,48 @@ export async function captureGrokBuildTurn(
   if (artifact && from < artifact.providerCursorOffset && !replay)
     return { status: "excluded" };
   if (!bytesBase64 && !replay) {
+    // The first CLI append replaces the file. The history component can
+    // prove the prior bytes without reopening them in the API.
+    if (
+      installation === "cli" &&
+      artifact?.currentJournalSequence === -1 &&
+      artifact.journalStartOffset > 0
+    ) {
+      const history =
+        await repo.getConversationSourceArtifactByProviderIdentity(actor, {
+          sourceKind: source.sourceKind,
+          externalSessionId,
+          sourceComponentId: "history"
+        });
+      if (
+        history &&
+        history.sourceGenerationId === artifact.sourceGenerationId &&
+        history.providerCursorOffset === artifact.journalStartOffset
+      ) {
+        const [segment] = await repo.listConversationSourceSegmentsByIndex(
+          actor,
+          {
+            artifactId: history.id,
+            afterSegmentIndex: -1,
+            throughSegmentIndex: 0,
+            limit: 1
+          }
+        );
+        if (
+          segment &&
+          segment.sourceStartOffset === 0 &&
+          segment.sourceEndOffset === history.providerCursorOffset
+        )
+          return {
+            status: "ready",
+            prefix: {
+              startOffset: 0,
+              endOffset: segment.sourceEndOffset,
+              digest: segment.plaintextDigest
+            }
+          };
+      }
+    }
     const proof = artifact ? await previous(artifact) : undefined;
     return { status: "ready", prefix: proof?.prefix };
   }
@@ -380,62 +426,18 @@ export async function captureGrokBuildTurn(
           });
     if (artifact.currentJournalSequence >= 0 && last?.sourceEndOffset !== from)
       conflict();
-    const manifest: Manifest = {
-      protocol: "koed.conversation-source-replication/v1",
-      sourceComponentSchemaVersion: 1,
-      sourceComponentId: "main",
-      sourceComponentRole: "primary",
-      parentSourceComponentId: null,
-      contentFraming: "jsonl",
-      logicalSourceId: artifact.logicalSourceId,
-      sourceGenerationId: artifact.sourceGenerationId,
-      originKeyId: artifact.originKeyId,
-      segmentIndex: artifact.currentJournalSequence + 1,
-      startByteCursor: from,
-      endByteCursor: to,
-      startItemCursor: artifact.providerCursorLine,
-      endItemCursor: artifact.providerCursorLine + parsed.lines,
-      previousContentDigest: last?.contentDigest ?? null,
-      plaintextDigest: parsed.digest,
-      sourceFormat: source.artifactFormat,
-      adapterVersion: source.sourceAdapterVersion,
-      sourceCreatedAt: artifact.sourceCreatedAt,
-      priorGenerationClosure:
-        artifact.priorGenerationClosure as Manifest["priorGenerationClosure"]
-    };
-    const signature = signer.sign(
-      Buffer.from(canonicalizeConversationSourceReplicationManifest(manifest))
-    );
-    await guard();
-    const stored = storage.put({
-      artifactId: artifact.id,
-      plaintextDigest: parsed.digest,
-      bytes
+    segment = await appendVerifiedRange({
+      context,
+      storage,
+      actor,
+      signer,
+      artifact,
+      bytes,
+      lines: parsed.lines,
+      last,
+      observedAt,
+      guard
     });
-    segment = (
-      await repo.appendConversationSourceSegment(actor, {
-        ...stored,
-        artifactId: artifact.id,
-        expectedProviderOffset: from,
-        expectedProviderLine: manifest.startItemCursor,
-        sourceEndOffset: to,
-        sourceEndLine: manifest.endItemCursor,
-        plaintextDigest: parsed.digest,
-        plaintextSize: bytes.length,
-        storageProvider: storage.provider,
-        signedManifest: { ...manifest },
-        originSignature: signature,
-        manifestDigest:
-          calculateConversationSourceReplicationManifestDigest(manifest),
-        previousContentDigest: manifest.previousContentDigest,
-        contentDigest: calculateConversationSourceReplicationContentDigest({
-          manifest,
-          signature
-        }),
-        currentSourceLength: to,
-        sourceModifiedAt: observedAt
-      })
-    ).segment;
   }
   const cursorKey = {
     artifactId: artifact.id,
@@ -496,4 +498,285 @@ export async function captureGrokBuildTurn(
     parserState: { turnId }
   });
   return { status: "done" };
+}
+
+async function appendVerifiedRange({
+  context,
+  storage,
+  actor,
+  signer,
+  artifact,
+  bytes,
+  lines,
+  last,
+  observedAt,
+  guard
+}: {
+  context: ApiRouteContext;
+  storage: ConversationSourceStorage;
+  actor: { userId: string };
+  signer: ReturnType<ConversationSourceSignerFactory>;
+  artifact: Artifact;
+  bytes: Buffer;
+  lines: number;
+  last?: Segment;
+  observedAt: string;
+  guard: () => Promise<void>;
+}) {
+  const repo = context.requireRepository();
+  const from = artifact.providerCursorOffset;
+  const to = from + bytes.length;
+  const digest = grokBuildDigest(bytes);
+  const manifest: Manifest = {
+    protocol: "koed.conversation-source-replication/v1",
+    sourceComponentSchemaVersion: 1,
+    sourceComponentId: artifact.sourceComponentId,
+    sourceComponentRole: artifact.sourceComponentRole,
+    parentSourceComponentId: artifact.parentSourceComponentId,
+    contentFraming: "jsonl",
+    logicalSourceId: artifact.logicalSourceId,
+    sourceGenerationId: artifact.sourceGenerationId,
+    originKeyId: artifact.originKeyId,
+    segmentIndex: artifact.currentJournalSequence + 1,
+    startByteCursor: from,
+    endByteCursor: to,
+    startItemCursor: artifact.providerCursorLine,
+    endItemCursor: artifact.providerCursorLine + lines,
+    previousContentDigest: last?.contentDigest ?? null,
+    plaintextDigest: digest,
+    sourceFormat: artifact.artifactFormat,
+    adapterVersion: artifact.sourceAdapterVersion,
+    sourceCreatedAt: artifact.sourceCreatedAt,
+    priorGenerationClosure:
+      artifact.priorGenerationClosure as Manifest["priorGenerationClosure"]
+  };
+  const signature = signer.sign(
+    Buffer.from(canonicalizeConversationSourceReplicationManifest(manifest))
+  );
+  await guard();
+  const stored = storage.put({
+    artifactId: artifact.id,
+    plaintextDigest: digest,
+    bytes
+  });
+  return (
+    await repo.appendConversationSourceSegment(actor, {
+      ...stored,
+      artifactId: artifact.id,
+      expectedProviderOffset: from,
+      expectedProviderLine: manifest.startItemCursor,
+      sourceEndOffset: to,
+      sourceEndLine: manifest.endItemCursor,
+      plaintextDigest: digest,
+      plaintextSize: bytes.length,
+      storageProvider: storage.provider,
+      signedManifest: { ...manifest },
+      originSignature: signature,
+      manifestDigest:
+        calculateConversationSourceReplicationManifestDigest(manifest),
+      previousContentDigest: manifest.previousContentDigest,
+      contentDigest: calculateConversationSourceReplicationContentDigest({
+        manifest,
+        signature
+      }),
+      currentSourceLength: to,
+      sourceModifiedAt: observedAt
+    })
+  ).segment;
+}
+
+// The coordinator submits an opaque snapshot. The API resolves the native
+// identity again and accepts neither a caller-supplied path nor content.
+export async function prepareGrokBuildHistory(
+  context: ApiRouteContext,
+  storage: ConversationSourceStorage,
+  sign: ConversationSourceSignerFactory,
+  userId: string,
+  payload: unknown
+) {
+  const { installation, historyId, externalSessionId, snapshot } = z
+    .strictObject({
+      installation: z.enum(["cli", "desktop"]),
+      historyId: z.uuid(),
+      externalSessionId: z.string().min(1).max(512),
+      snapshot: z.string().regex(/^[a-f0-9]{64}$/)
+    })
+    .parse(payload);
+  const koedHome = context.config.koedHome;
+  const read = () => grokBuildHistoryGrant(koedHome, installation, historyId);
+  const grant = read() ?? conflict();
+  const check = () => {
+    if (!isDeepStrictEqual(grant, read())) conflict();
+  };
+  const skipped = { status: "skipped" };
+  const [candidate] = await discoverGrokBuildHistory(grant, check, [
+    externalSessionId
+  ]);
+  if (!candidate || candidate.snapshot !== snapshot) return skipped;
+  const source = grokBuildSourceAdapters[installation];
+  const { folder, frontierOffset } = candidate;
+  const actor = { userId };
+  const repo = context.requireRepository();
+  const identity = { sourceKind: source.sourceKind, externalSessionId };
+  const fingerprint = grokBuildDigest(
+    JSON.stringify([source.sourceAdapterVersion, externalSessionId, folder])
+  );
+  let artifact = await repo.getConversationSourceArtifactByProviderIdentity(
+    actor,
+    { ...identity, sourceComponentId: "history" }
+  );
+  const existing = await repo.getConversationSourceArtifactByProviderIdentity(
+    actor,
+    { ...identity, earliestJournalStart: true }
+  );
+  if (
+    existing &&
+    (existing.sourceFingerprint !== fingerprint ||
+      existing.journalStartOffset !== frontierOffset)
+  )
+    return skipped;
+  const guard = async () => {
+    const live = await repo.getConversationSourceArtifactByProviderIdentity(
+      actor,
+      { ...identity, earliestJournalStart: true }
+    );
+    if (
+      live &&
+      (live.sourceFingerprint !== fingerprint ||
+        live.journalStartOffset < frontierOffset)
+    )
+      conflict();
+    const policy = await repo.getEffectiveCapturePolicy(actor, {
+      sessionId: artifact?.sessionId ?? live?.sessionId,
+      threadId: externalSessionId,
+      projectId: folder,
+      requireUniformProjectCapture: true
+    });
+    if (
+      policy.visibility !== "personal" ||
+      policy.captureState !== "enabled" ||
+      policy.paused
+    )
+      conflict();
+    check();
+  };
+  await guard();
+  const range = await readGrokBuildHistory(grant, candidate, check);
+  if (!range) return skipped;
+  const { bytes, lines } = range;
+  if (!artifact) {
+    const sourceGenerationId = randomUUID();
+    const originKeyId = randomUUID();
+    const signer = sign({ koedHome, sourceGenerationId, originKeyId });
+    if (signer.deviceInstanceId !== grant.deviceInstanceId) conflict();
+    await guard();
+    const base = {
+      ...source,
+      externalSessionId,
+      sourceFingerprint: fingerprint,
+      sourceGenerationId,
+      originKeyId,
+      logicalSourceId: randomUUID(),
+      originDeviceId: grant.deviceInstanceId,
+      originPublicKey: signer.publicKey,
+      originDeploymentId: signer.deploymentId,
+      storageProvider: storage.provider,
+      storagePrefix: grokBuildDigest(sourceGenerationId).slice(0, 24),
+      sourceCreatedAt: new Date(candidate.created).toISOString(),
+      redactedSourceLabel: "transcript.jsonl",
+      replicaRole: "origin_local" as const,
+      liveStartLine: lines,
+      liveStartOffset: bytes.length,
+      currentSourceLength: bytes.length
+    };
+    // Anchor future live appends after the snapshot, with no historical
+    // content in the live component. Both belong to the same generation.
+    const parent = (
+      await repo.ensureConversationSourceArtifactForCapturedSession(actor, {
+        session: {
+          ...identity,
+          sourceRuntime: source.sourceRuntime,
+          sourceAdapterVersion: source.sourceAdapterVersion,
+          sourceFingerprint: fingerprint,
+          captureMethod: "api",
+          cwd: folder,
+          repositoryIdentity: unresolvedHistoricalRepositoryIdentity(),
+          idempotencyKey: externalSessionId,
+          sourceHash: fingerprint,
+          metadata: { sourceAdapterVersion: source.sourceAdapterVersion }
+        },
+        artifact: {
+          ...base,
+          journalStartLine: lines,
+          journalStartOffset: bytes.length
+        }
+      })
+    ).artifact;
+    if (
+      parent.journalStartOffset !== bytes.length ||
+      parent.sourceFingerprint !== fingerprint
+    )
+      return skipped;
+    await guard();
+    artifact = await repo.ensureConversationSourceArtifact(actor, {
+      ...base,
+      sessionId: parent.sessionId,
+      logicalSourceId: parent.logicalSourceId,
+      sourceGenerationId: parent.sourceGenerationId,
+      originKeyId: parent.originKeyId,
+      originPublicKey: parent.originPublicKey,
+      storagePrefix: parent.storagePrefix,
+      journalStartOffset: 0,
+      journalStartLine: 0,
+      sourceComponentId: "history",
+      sourceComponentRole: "auxiliary",
+      parentSourceComponentId: "main"
+    });
+  }
+  const signer = sign({
+    koedHome,
+    sourceGenerationId: artifact.sourceGenerationId,
+    originKeyId: artifact.originKeyId
+  });
+  if (
+    artifact.sourceFingerprint !== fingerprint ||
+    artifact.sourceComponentId !== "history" ||
+    artifact.originKeyStatus !== "active" ||
+    signer.publicKey !== artifact.originPublicKey ||
+    signer.deviceInstanceId !== grant.deviceInstanceId ||
+    signer.deviceInstanceId !== artifact.originDeviceId ||
+    signer.deploymentId !== artifact.originDeploymentId ||
+    artifact.liveStartOffset !== bytes.length ||
+    artifact.liveStartLine !== lines
+  )
+    conflict();
+  const segment =
+    artifact.currentJournalSequence < 0
+      ? await appendVerifiedRange({
+          context,
+          storage,
+          actor,
+          signer,
+          artifact,
+          bytes,
+          lines,
+          observedAt: candidate.latestActivityAt,
+          guard
+        })
+      : (
+          await repo.listConversationSourceSegmentsByIndex(actor, {
+            artifactId: artifact.id,
+            afterSegmentIndex: -1,
+            throughSegmentIndex: 0,
+            limit: 1
+          })
+        )[0];
+  if (!segment || segment.plaintextDigest !== grokBuildDigest(bytes))
+    conflict();
+  check();
+  return {
+    status: "ready",
+    artifactId: artifact.id,
+    digest: segment.plaintextDigest
+  };
 }

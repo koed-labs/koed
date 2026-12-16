@@ -52,6 +52,7 @@ import { createClaudeHistoricalProviderAdapter } from "./claude-historical-impor
 import { startClaudeTranscriptWatcher } from "./claude-transcript-watcher.js";
 import { createPiHistoricalProviderAdapter } from "./pi-historical-import.js";
 import { startPiTranscriptWatcher } from "./pi-transcript-watcher.js";
+import { createGrokBuildHistoricalProvider } from "./grok-build-historical-import.js";
 import { startGrokBuildWatcher } from "./grok-build-watcher.js";
 import { startAntigravityTranscriptWatcher } from "./antigravity-transcript-watcher.js";
 import { createAntigravityHistoricalProviderAdapter } from "./antigravity-historical-import.js";
@@ -498,12 +499,21 @@ export const startDefaultLocalAiRuntimeServices = async (
     "cli" | "desktop",
     CaptureHandle & { revision: number }
   >();
+  const grokHistory = new Map<
+    "cli" | "desktop",
+    CaptureHandle & { id: string }
+  >();
   let connectionTimer: NodeJS.Timeout | undefined;
   let reconciling: Promise<void> = Promise.resolve();
   const stopCaptures = async () => {
     clearInterval(connectionTimer);
     await reconciling;
-    const running = [...captures.values(), ...grokWatchers.values()];
+    const running = [
+      ...captures.values(),
+      ...grokWatchers.values(),
+      ...grokHistory.values()
+    ];
+    grokHistory.clear();
     grokWatchers.clear();
     captures.clear();
     await Promise.all(running.map((capture) => capture.stop()));
@@ -545,7 +555,7 @@ export const startDefaultLocalAiRuntimeServices = async (
       ? readHistoricalWindowConfig(environment)
       : undefined;
     const startHistory = <Candidate>(
-      aiClient: AiClientConnectionId,
+      aiClient: string,
       adapter: HistoricalProviderAdapter<Candidate>,
       options?: { selectionScope: string; discoveryRetryMs: number }
     ) => {
@@ -772,6 +782,34 @@ export const startDefaultLocalAiRuntimeServices = async (
       if (startGrok && environment.KOED_HEADLESS_FUTURE_CAPTURE_ONLY !== "1") {
         for (const installation of ["cli", "desktop"] as const) {
           const grant = connections?.clients["grok-build"]?.[installation];
+          const id = historicalEnabled ? grant?.historyId : undefined;
+          const previous = grokHistory.get(installation);
+          if (previous?.id !== id) {
+            await previous?.stop();
+            grokHistory.delete(installation);
+            if (id) {
+              const controller = new AbortController();
+              const adapter = createGrokBuildHistoricalProvider(
+                backgroundClient,
+                koedHome,
+                installation,
+                id,
+                controller.signal
+              );
+              const history = startHistory(adapter.aiClient, adapter, {
+                selectionScope: id,
+                discoveryRetryMs: 30_000
+              });
+              if (history)
+                grokHistory.set(installation, {
+                  id,
+                  async stop() {
+                    controller.abort();
+                    await history.stop();
+                  }
+                });
+            }
+          }
           const running = grokWatchers.get(installation);
           if (running?.revision === grant?.revision) continue;
           await running?.stop();

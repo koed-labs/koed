@@ -78,3 +78,11 @@ export function readGrokBuildEvidence(
     repositoryIdentity: context.originalRepository ?? undefined
   };
 }
+
+export {
+  buildGrokBuildHistory,
+  grokBuildHistoryGrant,
+  discoverGrokBuildHistory,
+  readGrokBuildHistory
+} from "./grok-build-history.js";
+export { unresolvedHistoricalRepositoryIdentity } from "./historical-repository-context.js";

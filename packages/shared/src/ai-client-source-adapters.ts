@@ -59,7 +59,8 @@ export const isLocalHistoricalPrefixComponent = (
 ): boolean =>
   (sourceKind === "codex" ||
     sourceKind === "claude-code" ||
-    sourceKind === "pi") &&
+    sourceKind === "pi" ||
+    Boolean(findGrokBuildSourceAdapter(sourceKind))) &&
   isHistoricalPrefixComponent(componentId);
 
 export const antigravityHistoricalSourceComponent =

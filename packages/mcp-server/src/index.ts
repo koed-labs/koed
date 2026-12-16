@@ -648,6 +648,22 @@ export class MemoryApiClient {
     turnId: string;
     bytesBase64?: string;
   }): Promise<unknown> {
+    return this.grokBuildRequest("", input);
+  }
+
+  async prepareGrokBuildHistory(input: {
+    installation: "cli" | "desktop";
+    externalSessionId: string;
+    historyId: string;
+    snapshot: string;
+  }): Promise<unknown> {
+    return this.grokBuildRequest("/history", input);
+  }
+
+  private async grokBuildRequest(
+    suffix: "" | "/history",
+    input: Record<string, unknown>
+  ) {
     const url = new URL(this.config.apiUrl);
     if (
       !this.config.apiToken ||
@@ -660,7 +676,7 @@ export class MemoryApiClient {
       );
     return this.request(
       "POST",
-      "/v1/conversation-source-artifacts/grok-build",
+      "/v1/conversation-source-artifacts/grok-build" + suffix,
       input
     );
   }

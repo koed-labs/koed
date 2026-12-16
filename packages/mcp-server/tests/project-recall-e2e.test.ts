@@ -1,3 +1,11 @@
+import { DatabaseSync } from "node:sqlite";
+import { utimesSync, renameSync, appendFileSync } from "node:fs";
+import {
+  readAiClientConnections,
+  setGrokBuildHistory
+} from "@koed-labs/shared/ai-client-connections";
+import { registerHistoricalImportRoutes } from "../../../apps/api/src/memory/historical-import-routes.js";
+import { createGrokBuildHistoricalProvider } from "../src/grok-build-historical-import.js";
 import { execFileSync } from "node:child_process";
 import {
   installGrokBuildRegistrations,
@@ -242,6 +250,7 @@ describe.skipIf(!databaseUrl)(
       registerQuestionRoutes(app, context);
       registerCaptureRoutes(app, context);
       registerConversationSourceJournalRoutes(app, context);
+      registerHistoricalImportRoutes(app, context);
       app.get("/v1/memory/local-agent-settings", async (request) => {
         await context.auth.authenticateApiToken(request);
         return { settings: [] };
@@ -383,8 +392,8 @@ describe.skipIf(!databaseUrl)(
             environment
           );
           const cli = installation === "cli";
-          function start(folder: string, prompt: string) {
-            const sessionId = randomUUID(),
+          function start(folder: string, prompt: string, resume?: string) {
+            const sessionId = resume ?? randomUUID(),
               turnId = randomUUID();
             const target = grokBuildTranscriptPath({
               ...registration,
@@ -422,6 +431,12 @@ describe.skipIf(!databaseUrl)(
                 };
             hook({
               ...common,
+              ...(resume
+                ? {
+                    transcript_path: target,
+                    ...(cli ? { transcriptPath: target } : {})
+                  }
+                : {}),
               hook_event_name: cli ? "UserPromptSubmit" : "beforeSubmitPrompt",
               prompt
             });
@@ -445,6 +460,170 @@ describe.skipIf(!databaseUrl)(
           };
         }
         const captured = await connect(source);
+        if (source === destination) {
+          const { client, profile, cli } = captured;
+          const read = () =>
+            readAiClientConnections(home)!.clients["grok-build"]!;
+          expect(read()[source]?.historyId).toBeUndefined();
+          expect(setGrokBuildHistory(home, source, read().revision, true)).toBe(
+            true
+          );
+          const historyId = read()[source]!.historyId!;
+          const folder = join(profile, "older-project");
+          const sessionId = randomUUID();
+          const path = grokBuildTranscriptPath({
+            installation: source,
+            profile,
+            folder,
+            sessionId
+          })!;
+          const created = Date.parse("2026-01-05T09:00Z");
+          mkdirSync(join(path, ".."), { recursive: true });
+          writeFileSync(path, exampleTurn(!cli));
+          utimesSync(path, created / 1000, created / 1000);
+          if (cli) {
+            const dir = join(profile, "agent-host", "sessions", sessionId);
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(
+              join(dir, "meta.json"),
+              JSON.stringify({
+                sessionId,
+                origin: "host-native",
+                schemaVersion: 1,
+                createdAtMs: created,
+                updatedAtMs: created + 10000,
+                workspacePaths: [folder]
+              })
+            );
+          } else {
+            const dir = join(
+              profile,
+              "../Library/Application Support/Cursor/User/globalStorage"
+            );
+            mkdirSync(dir, { recursive: true });
+            const db = new DatabaseSync(join(dir, "state.vscdb"));
+            db.exec(
+              "create table if not exists composerHeaders(composerId,workspaceId,createdAt,lastUpdatedAt,isSubagent,value)"
+            );
+            const id = "a".repeat(32);
+            db.prepare("insert into composerHeaders values(?,?,?,?,0,?)").run(
+              sessionId,
+              id,
+              created,
+              created + 10000,
+              JSON.stringify({
+                composerId: sessionId,
+                isWorktree: false,
+                workspaceIdentifier: {
+                  id,
+                  uri: { scheme: "file", path: folder }
+                }
+              })
+            );
+            db.close();
+          }
+          const admission = vi
+            .spyOn(client, "historicalImportAdmission")
+            .mockResolvedValue({ admitted: true });
+          const provider = () =>
+            createGrokBuildHistoricalProvider(
+              client,
+              home,
+              source,
+              historyId,
+              new AbortController().signal
+            );
+          const inventory = await provider().discoverCandidates!();
+          const [selection] = provider().selectCandidates(
+            inventory,
+            new Date()
+          );
+          expect(selection).toBeDefined();
+          let batch = await provider().processNextBatch({
+            selection: selection!
+          });
+          expect(batch.selection.artifactId).toBeTruthy();
+          const checkpoint = batch.selection;
+          // Replay after a lost response must find the same signed snapshot.
+          expect(
+            (await provider().processNextBatch({ selection: selection! }))
+              .selection.artifactId
+          ).toBe(checkpoint.artifactId);
+          for (
+            let count = 0;
+            count < 10 && batch.state === "progress";
+            count++
+          ) {
+            batch = await provider().processNextBatch(batch);
+          }
+          expect(["source_exhausted", "completed"]).toContain(batch.state);
+          const items = async () =>
+            (
+              await pool.query<{ id: string }>(
+                "select id from conversation_items where owner_user_id=$1 and source_transport='historical_import'",
+                [actor.userId]
+              )
+            ).rows;
+          expect(await items()).toHaveLength(2);
+          await provider().processNextBatch({ selection: checkpoint });
+          expect(await items()).toHaveLength(2);
+          expect(
+            setGrokBuildHistory(home, source, read().revision, false)
+          ).toBe(true);
+          await expect(provider().processNextBatch(batch)).rejects.toThrow(
+            "grok_history_consent_changed"
+          );
+          const raw = await items();
+          const projected = await repo.projectPendingConversationItems(actor, {
+            visibility: "personal",
+            workClass: "historical_import_backfill",
+            conversationItemIds: raw.map((row) => row.id),
+            limit: 2
+          });
+          expect(projected.memoryEventScopes).toHaveLength(2);
+          admission.mockRestore();
+          // A later live turn must append to the original Conversation.
+          mkdirSync(folder, { recursive: true });
+          const { common } = captured.start(folder, "Continue", sessionId);
+          const next = exampleTurn(!cli, "Continue", "Done");
+          if (cli) {
+            writeFileSync(
+              path + ".next",
+              Buffer.concat([exampleTurn(false), next])
+            );
+            renameSync(path + ".next", path);
+          } else appendFileSync(path, next);
+          captured.hook({
+            ...common,
+            transcript_path: path,
+            ...(cli
+              ? {
+                  transcriptPath: path,
+                  hook_event_name: "Stop",
+                  reason: "end_turn",
+                  lastAssistantMessage: "Done"
+                }
+              : { hook_event_name: "stop", status: "completed" })
+          });
+          expect(captured.inbox.completed()).toHaveLength(1);
+          await drainGrokBuildInbox(
+            client,
+            captured.inbox,
+            () => false,
+            () => {
+              throw new Error("Live resume failed");
+            }
+          );
+          expect(
+            (
+              await pool.query(
+                "select session_id from conversation_items where owner_user_id=$1 group by session_id having count(*)=4",
+                [actor.userId]
+              )
+            ).rows
+          ).toHaveLength(1);
+          expect(await items()).toHaveLength(2);
+        }
         const expectedSources: string[][] = [];
         const folders = [
           join(captured.profile, "project-a"),

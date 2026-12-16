@@ -229,13 +229,38 @@ message or a missing completion marker invalidates the whole range. The
 [adapter](../packages/mcp-server/src/grok-build-items.ts) gives each message
 a stable ID based on the native turn and role. The final reply seals the turn.
 
-The database accepts only local, primary live artifacts for these sources.
+The database accepts only local artifacts for these sources.
 Each source has explicit rules for the two messages. Both appear expanded
 and contribute to Memory Events, embeddings and LCM. Replaying the same
 turn creates no extra Memory Events. The local artifact cannot enter
 Personal Device Sync or execution transfer. The shared adapter registry
 still excludes Grok Build from Team publication. The [local watcher](service-sequence-overview.md#experimental-grok-build-capture)
-handles verified live turns. Historical Import is unavailable.
+handles verified live turns.
+
+#### Grok Build Historical Import
+
+A separate permission on each installation lets the [history provider](../packages/mcp-server/src/grok-build-historical-import.ts)
+select complete local Conversations last active before Connect. CLI metadata must
+identify one local Folder and a native host session. On macOS, the Desktop
+reader matches each Conversation ID to the local Folder in Cursor’s
+`composerHeaders` table. It reads the header fields from the SQLite database
+in read-only mode. Compatible Cursor history counts as Grok Build Desktop.
+Koed never reconstructs a Folder from a directory name.
+
+The coordinator records the file identity, size and change time in a digest.
+The local API verifies the grant, Capture Policy, recorded Folder and file
+again before saving the transcript. Each transcript must fit in one 4 MiB
+segment with at most 500 complete turns. The parser requires UTC timestamps
+and the same message structure as live Capture. It rejects the entire
+snapshot on a malformed or incomplete turn. Koed leaves historical Git
+identity unresolved when the native record supplies only a Folder.
+
+The primary component starts at the end of the snapshot. The local
+`history` component stores the signed bytes under the same source generation.
+Only a full journal range can advance the historical cursor. Stable message
+IDs use the turn’s starting byte and role. A later live append uses the
+same Conversation and an independent cursor. Withdrawal stops import and
+preserves the original live boundary and saved Memory.
 
 The [synthetic examples](../packages/mcp-server/tests/grok-build-fixtures.ts)
 include hypothetical failures for rejection tests. They contain no account

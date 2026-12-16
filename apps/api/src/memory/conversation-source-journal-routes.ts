@@ -1,5 +1,6 @@
 import {
   captureGrokBuildTurn,
+  prepareGrokBuildHistory,
   registerGrokBuildCaller
 } from "./grok-build-journal.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -427,6 +428,21 @@ export const registerConversationSourceJournalRoutes = (
     (hosted
       ? undefined
       : createFilesystemConversationSourceStorage(context.config.koedHome));
+  if (!hosted && sourceStorage)
+    app.post(
+      "/v1/conversation-source-artifacts/grok-build/history",
+      { preHandler: context.rateLimit.sourceJournal },
+      async (request) => {
+        const user = await context.auth.authenticateApiToken(request);
+        return prepareGrokBuildHistory(
+          context,
+          sourceStorage,
+          sourceSignerFactory,
+          user.id,
+          request.body
+        );
+      }
+    );
   if (!hosted && sourceStorage)
     app.post(
       "/v1/conversation-source-artifacts/grok-build",

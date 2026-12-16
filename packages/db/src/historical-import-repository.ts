@@ -1,6 +1,7 @@
 import type pg from "pg";
 import {
   findAntigravitySourceAdapter,
+  findGrokBuildSourceAdapter,
   safeHistoricalCursorParserState
 } from "@koed-labs/shared";
 import { HISTORICAL_RANGE_EXCLUDED } from "@koed-labs/shared/historical-ingestion-progress";
@@ -1026,7 +1027,8 @@ const requireImportPolicy = async (
   ).getEffectiveCapturePolicy(actor, {
     projectId: projectPolicyId(source),
     threadId: source.sourceSessionId,
-    ...(findAntigravitySourceAdapter(source.sourceKind)
+    ...(findAntigravitySourceAdapter(source.sourceKind) ||
+    findGrokBuildSourceAdapter(source.sourceKind)
       ? { sessionId: source.sessionId, requireUniformProjectCapture: true }
       : {})
   });
@@ -1224,7 +1226,10 @@ const createSourceRecord = (
           or ($4 = 'claude' and artifact.source_kind = 'claude-code')
           or ($4 = 'pi' and artifact.source_kind = 'pi')
           or ($4 = 'antigravity' and artifact.source_kind = 'antigravity')
-          or ($4 = 'antigravity-app' and artifact.source_kind = 'antigravity-app'))
+          or ($4 = 'antigravity-app' and artifact.source_kind = 'antigravity-app')
+          or ($4 in ('grok-build-cli','grok-build-desktop') and artifact.source_kind = $4
+              and artifact.source_component_id = 'history' and artifact.replica_role = 'origin_local'
+              and artifact.provider_cursor_offset = artifact.live_start_offset))
        where run.id = $2 and run.owner_user_id = $1
          and run.state in ('discovered', 'eligible', 'queued', 'importing', 'paused')
        on conflict (owner_user_id, artifact_id)
