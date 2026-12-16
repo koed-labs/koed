@@ -92,8 +92,10 @@ function Preview() {
           <DialogHeader>
             <DialogTitle>Grok Build</DialogTitle>
             <DialogDescription>
-              Developer preview. Test with disposable profiles. Choose each
-              installation separately. Keep your existing Memory Model.
+              Developer preview. Use disposable profiles and keep your existing
+              Memory Model. Koed captures new turns in the CLI and the Desktop
+              editor chat. The Agents Window does not provide the required
+              transcript. Historical Import stays off.
             </DialogDescription>
           </DialogHeader>
           {busy && <p role="status">Checking Grok Build settings…</p>}

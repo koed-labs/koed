@@ -12,6 +12,15 @@ from that path alone.
 
 ## What the preview does
 
+For live Capture, use the unified CLI or the chat panel inside the
+Grok Build editor. Open one local Folder and start a new Conversation.
+On macOS, press Shift+Command+L in the editor to start a new Agent.
+
+The separate Agents Window did not write a local transcript in our test,
+even with **This Mac** selected. Its hooks ran, but Koed could not save
+the turn. Reconnecting the same installation cannot supply a missing
+transcript. Historical Import does not recover these turns.
+
 Capture saves eligible turns as Personal Memory. A turn includes a request
 and its final response. The Capture Hook signals the Transcript Watcher.
 The watcher reads only the range for that turn. Koed skips incomplete turns
@@ -140,10 +149,10 @@ On 16 December 2026, we tested Grok Build with a Plus account on
 macOS 26.6.2 on Apple silicon. We do not know the minimum versions.
 Earlier attempts on the free plan reached a usage limit.
 
-| Installation       | Signed-in result                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Unified CLI 2.0.21 | Both answers included the correct code and Memory Event ID.                                                                           |
-| Desktop 3.34.23    | Both answers included the correct code and Memory Event ID after we reloaded the MCP Server. Desktop asked for approval on each call. |
+| Installation           | Signed-in result                                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Unified CLI 2.0.21     | Both answers included the correct code and Memory Event ID.                                                                           |
+| Desktop editor 3.34.23 | Both answers included the correct code and Memory Event ID after we reloaded the MCP Server. Desktop asked for approval on each call. |
 
 Each installation used two disposable Git repositories and two unique
 codes. The built Capture Hook recorded signals. The test ran the
@@ -158,7 +167,14 @@ Memory Events in the original Conversations. No answer, evidence or
 citation included another Project’s code or source ID.
 
 These tests covered blocking Recall. We compared IDs directly. We did
-not test citation links in Koed Desktop or the full background service.
+not test citation links in Koed Desktop.
+
+In a separate test, the running Koed background service captured one
+turn each from CLI 2.0.21 and the Desktop editor in 3.35.4. Both
+Conversations appeared in the query that supplies Recent Conversations.
+The Agents Window in 3.35.4 sent a [completed event without a transcript](raw-ingestion-projection.md#grok-build-observations).
+Koed saved no Memory for that turn.
+
 The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
 use synthetic events, embeddings and answers. They also cover reuse of
 a tool call and Recall from the other installation after Disconnect.

@@ -435,6 +435,23 @@ it("isolates a reused native ID across devices, profiles and installations", () 
   ).toBe(4);
 });
 
+it("closes an Agents Window turn when the completed stop has no transcript", async () => {
+  const { registration, events, append } = await fixture("desktop");
+  const inbox = grokBuildSignals(
+    registration.profile,
+    registration,
+    () => registration
+  );
+  const { request, complete } = events();
+  const headless = { cursor_version: "headless", transcript_path: null };
+  expect(await inbox.observe({ ...request, ...headless })).toBe(true);
+  expect(await inbox.observe({ ...complete, ...headless })).toBe(false);
+  expect(inbox.active(session)).toBeNull();
+  await append();
+  expect(await inbox.observe(complete)).toBe(false);
+  expect(inbox.completed()).toEqual([]);
+});
+
 it("allows the CLI to replace an empty placeholder before reporting its first path", async () => {
   const { target, observe, events, append } = await fixture("cli");
   await writeFile(target, "");

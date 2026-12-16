@@ -31,7 +31,7 @@ type Operation = "check" | "setup" | "remove" | "repair";
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const label = (id: GrokBuildInstallation) => (id === "cli" ? "CLI" : "Desktop");
 const permissions =
-  "Connect allows local Capture and Personal Project Recall. Desktop uses the shared .cursor profile. Historical Import stays off.";
+  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. Historical Import stays off.";
 const reload =
   "Restart the selected Grok Build client and review its Koed MCP and hook permissions.";
 

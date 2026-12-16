@@ -133,6 +133,14 @@ treats this like an omitted path. It rejects the request if the expected
 transcript already contains data. The matching `stop` must supply the
 verified path.
 
+In Grok Build 3.35.4, the editor chat and the separate Agents Window
+produced different results for the same local Folder. The editor wrote
+a transcript. The Agents Window reported `cursor_version: "headless"`
+and `transcript_path: null` at both submission and completion. The
+[hook reference](https://docs.grok.com/build/agents-window/hooks) permits
+a null path. Koed closes the request without Capture when `stop` lacks a
+verified transcript. It never uses the hook prompt as a substitute.
+
 With default compatibility settings the CLI also ran the User's Claude
 hooks. The TypeScript Capture Hook ignores recognizable Grok events on the
 Claude and Codex paths before it records a Folder, signals a watcher or

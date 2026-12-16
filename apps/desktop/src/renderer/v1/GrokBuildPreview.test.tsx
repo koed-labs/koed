@@ -66,6 +66,9 @@ it("checks each installation on demand and confirms only the selected one", asyn
     ) ?? null;
   await click(host.querySelector("button"));
   expect(invoke).toHaveBeenCalledWith("check_grok_build", undefined);
+  expect(document.body.textContent).toContain("editor chat");
+  expect(document.body.textContent).toContain("Agents Window");
+  expect(document.body.textContent).toContain("Historical Import stays off");
   expect(named("Disconnect Grok Build CLI")).toBeTruthy();
   expect(named("Repair Grok Build CLI")).toBeNull();
   await click(named("Connect Grok Build Desktop"));
