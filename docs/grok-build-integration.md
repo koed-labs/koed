@@ -28,7 +28,8 @@ and requests with more than one Folder.
 
 Recall retrieves evidence from Memory. The MCP Server gives Grok Build
 access to `memory_answer` for the Personal Projects of the calling Conversation.
-Koed also provides tools to collect or cancel a pending answer.
+Koed also provides tools to collect or cancel a pending answer and read
+the sources for a completed answer.
 [Call binding](personal-project-recall.md#grok-build-binding-experiment)
 ties each request to the correct Conversation.
 
@@ -145,8 +146,10 @@ the earlier Conversations. Check that each joins its Project through the Git
 Anchor, then use the Recall prompt below in a fresh Conversation in each
 repository. Compare each citation with the **imported** user message.
 
-If a Conversation stays under **No anchor**, check for a missing checkout,
+If a Conversation stays under **No anchor**, look for a missing checkout,
 a repository without a remote or a Project without the matching Git Anchor.
+If you added the remote while Koed was open, reload the Koed window.
+Wait for Koed to scan the Folders again.
 Use **Add to Project** to include the Conversation without changing its
 source context. Koed never infers an exact Folder from the path alone.
 
@@ -168,20 +171,28 @@ Conversations. Repeat these steps for each installation with new test facts.
 10. Make sure that the answer cites only B.
 11. Repeat with the other installation as the caller.
 
-> Use Koed memory_answer with search_domain=project,
-> response_detail=with_citations and delivery_mode=blocking. What release code
-> did we choose? Return the code and the full sourceId from the citation.
+> Use Koed memory_answer with search_domain=project and delivery_mode=blocking.
+> What release code did we choose? Return the code and the full sourceId
+> of the original message. If the answer omits the ID, use
+> memory_answer_evidence with the same task_id to read the source.
 
 On Desktop, use `bind_call="current"` if Grok Build asks for the value.
 If a call times out or fails validation after an update, open Customize →
 MCPs → koed and select Reload even if the server shows Connected.
 The Agents Window can run a separate Koed connection. Reload it there too
-if the editor still fails. Wait for the three Koed tools to appear and
-retry in a new Conversation.
+if the editor still fails. Wait for all four Koed tools to appear.
+If you already received a task ID, collect that task before starting another request.
 
-If the call returns a pending task, collect the result with
-`memory_answer_result` and the original `task_id`. If Grok Build reports a
-usage limit, record the last completed step. Resume after the limit resets.
+Repeat the test with `delivery_mode=non_blocking`. Save the returned `task_id`.
+Use it with `memory_answer_result` and `wait=true`. For additional sources,
+follow the [evidence instructions](durable-memory-answer.md#evidence-delivery).
+Compare the source IDs with the original messages again.
+
+Start another non-blocking request. While it is pending, use
+`memory_answer_cancel` with its own `task_id`. Collect the task again.
+If it finished before cancellation, repeat the cancellation test with a new request.
+If Grok Build reports a usage limit, record the last completed step.
+Resume after the limit resets.
 
 Run the [remaining native tests](adding-an-ai-client.md#test-the-installed-client)
 for Capture Pause, denied Folders and Disconnect. Also try a rejected tool
@@ -260,17 +271,30 @@ imported Desktop Conversations. Each joined its matching Project through
 the Git Anchor alone. The CLI queried one Project and the Desktop editor
 queried the other. Both returned the correct code and the Memory Event ID
 of the original imported user message. We checked the IDs in PostgreSQL.
-This test did not cover the automatic Desktop refresh, signed-in Recall
-from CLI-authored history or older Cursor releases.
+Both source Conversations came from the Desktop editor.
+
+In a separate test, we restored two offline Git remotes and created two
+temporary Projects with matching Git Anchors. Two imported Desktop
+Conversations already had Git Anchors and joined immediately. Eight others
+stayed outside the Projects through several refreshes of the Project list.
+After we reloaded the Koed window, Desktop assigned all eight automatically.
+Each Project contained the five imports from its repository. None of the
+seven imports from a repository without a remote joined either Project.
+We removed both test Projects and remotes afterward.
 
 The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
-use synthetic events, embeddings and answers. They also cover reuse of
-a tool call and Recall from the other installation after Disconnect.
+use synthetic events, embeddings and answers. They cover blocking Recall
+and non-blocking Recall from the other installation after Disconnect.
+They match evidence to Memory Event IDs, reject repeated calls and cancel
+a task that the test keeps pending. Separate tests cover Disconnect during
+Repair and a CLI Conversation that starts during a Capture Pause.
 
 Before adding Grok Build to the supported list, test the remaining
 [installed client cases](adding-an-ai-client.md#test-the-installed-client).
 These include Capture Pause, denied Folders, Disconnect, rejected calls
-and concurrent Conversations. Desktop still shares its profile with Cursor.
+and concurrent Conversations. Repeat signed-in Recall with the current
+evidence tools, including collection and cancellation. Test CLI-authored
+history, citation links in Koed Desktop and older Cursor releases separately.
 
 See [native events](raw-ingestion-projection.md#grok-build-observations)
 and [the Capture sequence](service-sequence-overview.md#experimental-grok-build-capture)
