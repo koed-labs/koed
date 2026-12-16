@@ -254,6 +254,18 @@ describe("Koed server desktop manager", () => {
     expect(execFile).not.toHaveBeenCalled();
     expect(await handlers.check_grok_build()).toEqual(result);
     for (const installation of ["cli", "desktop"]) {
+      for (const choice of ["enable", "disable"] as const) {
+        const action = handlers[`${choice}_grok_build_history`];
+        expect(() => action({ installation })).toThrow(/confirm/);
+        await action({ installation, operatorConsented: true });
+        expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
+          "setup",
+          "grok-build",
+          "--" + installation,
+          choice === "enable" ? "--import-history" : "--without-history",
+          "--json"
+        ]);
+      }
       for (const operation of ["setup", "repair", "remove"] as const) {
         const supplied = await handlers[`${operation}_grok_build`]({
           installation,

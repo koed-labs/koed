@@ -12,6 +12,8 @@ export type DesktopCommand =
   | "check_pi"
   | "repair_pi"
   | "remove_pi"
+  | "enable_grok_build_history"
+  | "disable_grok_build_history"
   | "setup_grok_build"
   | "check_grok_build"
   | "repair_grok_build"
@@ -54,6 +56,8 @@ const defaultTimeoutMs: Record<DesktopCommand, number> = {
   check_pi: 90_000,
   repair_pi: 120_000,
   remove_pi: 120_000,
+  enable_grok_build_history: 120_000,
+  disable_grok_build_history: 120_000,
   setup_grok_build: 120_000,
   check_grok_build: 90_000,
   repair_grok_build: 120_000,

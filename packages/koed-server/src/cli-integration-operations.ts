@@ -66,10 +66,20 @@ export const runIntegrationCommand = async (
       const selected = (["cli", "desktop"] as const).filter(
         (id) => options[id]
       );
-      const result = await manageGrokBuild(command, selected, {
-        ...process.env,
-        KOED_HOME: koedHome()
-      });
+      if (options.importHistory && options.withoutHistory)
+        throw new Error("Choose either --import-history or --without-history.");
+      const result = await manageGrokBuild(
+        options.importHistory
+          ? "enableHistory"
+          : options.withoutHistory
+            ? "disableHistory"
+            : command,
+        selected,
+        {
+          ...process.env,
+          KOED_HOME: koedHome()
+        }
+      );
       if (wantsJson) printJson(stdout, result);
       else {
         stdout.write(result.permissions + "\n");
@@ -85,6 +95,19 @@ export const runIntegrationCommand = async (
                   : entry.installed
                     ? "disconnected"
                     : "not detected") +
+              (entry.historyEnabled
+                ? " · Historical Import " +
+                  (entry.historyProgress?.phase ?? "pending") +
+                  (entry.historyProgress?.selected != null
+                    ? " (" +
+                      entry.historyProgress.completed +
+                      " of " +
+                      entry.historyProgress.selected +
+                      " complete, " +
+                      entry.historyProgress.skipped +
+                      " skipped)"
+                    : "")
+                : " · Historical Import off") +
               "\n"
           );
         if (result.error) stderr.write(result.error + "\n");

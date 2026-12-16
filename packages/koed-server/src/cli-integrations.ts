@@ -58,9 +58,18 @@ export const registerIntegrationCommands = (
             "Select Grok Build Desktop and its shared .cursor profile"
           );
         if (operation === "setup")
-          command.description(
-            "Grant local Capture and Personal Project Recall for the selected Grok Build installations"
-          );
+          command
+            .option(
+              "--import-history",
+              "Import eligible pre-connection Conversations for one connected installation, including Cursor history for Desktop"
+            )
+            .option(
+              "--without-history",
+              "Withdraw history permission and keep live Capture"
+            )
+            .description(
+              "Grant local Capture and Personal Project Recall for the selected Grok Build installations"
+            );
       }
       if (operation === "setup" && client === "codex")
         command

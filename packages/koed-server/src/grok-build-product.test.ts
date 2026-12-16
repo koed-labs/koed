@@ -111,3 +111,26 @@ it("leaves setup disabled outside the preview", async () => {
   expect(result.error).toMatch(/preview/);
   expect(readGrokBuildRegistration(home, "cli")).toBeNull();
 });
+
+it("changes history on an existing connection without reinstalling or exposing its consent ID", async () => {
+  const { run, home } = fixture();
+  expect((await run("enableHistory", ["desktop"])).ok).toBe(false);
+  const setup = await run("setup", ["cli", "desktop"]);
+  const original = readGrokBuildRegistration(home, "desktop");
+  expect(setup.installations.every((row) => !row.historyEnabled)).toBe(true);
+  expect((await run("enableHistory", ["cli", "desktop"])).ok).toBe(false);
+  const enabled = await run("enableHistory", ["desktop"]);
+  expect(enabled.ok).toBe(true);
+  expect(enabled.installations.map((row) => row.historyEnabled)).toEqual([
+    false,
+    true
+  ]);
+  expect(enabled.installations[1]?.historyBefore).toBe(
+    setup.installations[1]?.historyBefore
+  );
+  expect(JSON.stringify(enabled)).not.toContain("historyId");
+  expect(
+    (await run("disableHistory", ["desktop"])).installations[1]?.historyEnabled
+  ).toBe(false);
+  expect(readGrokBuildRegistration(home, "desktop")).toEqual(original);
+});

@@ -7,8 +7,8 @@ See the [test results](#evidence-and-open-tests) and the [AI Client guide](addin
 
 Use a separate macOS account with disposable Folders. Grok Build Desktop
 and Cursor share `~/.cursor`. A User registration can affect both applications.
-Do not run Cursor in the test account. Koed cannot identify the application
-from that path alone.
+Use only test data in that account. When you allow Desktop Historical Import,
+Koed treats compatible Cursor Conversations as Grok Build Desktop history.
 
 ## What the preview does
 
@@ -45,9 +45,8 @@ to the same absolute directory for Koed and Grok Build.
 
 Keep your existing Memory Model. Grok Build runs its own Conversations.
 This preview offers no Managed Conversations, remote Capture, Team source
-access or Personal Device Sync for these sources. Historical Import stays
-off because older records lack reliable evidence of the original client
-or the Folder at the time of the request.
+access or Personal Device Sync for these sources. Connect leaves Historical Import
+off. Each installation needs separate permission to import earlier Conversations.
 
 ## Set up the test account
 
@@ -85,6 +84,45 @@ The report lists each installation separately. `installed` means that Koed
 found the application and profile. `connected` means that Koed recorded consent.
 `configured` means that the Koed entries match. Koed also inspects the effective
 CLI registration. Only a real request can demonstrate that Desktop permits the call.
+
+## Test Historical Import
+
+Before connecting, save a complete Conversation in a single local Folder.
+Use the CLI or the editor chat. Give the Conversation a unique test fact.
+Keep it closed until the import finishes. If you already connected, choose
+an older Conversation that you have not resumed since Connect.
+
+1. Open **Grok Build · Preview** and choose **Import history** beside the
+   connected installation. Check the date and your history range.
+2. Confirm the import. Desktop includes compatible Cursor Conversations.
+3. Choose **Check again** to see how many Conversations finished or were
+   skipped. A Conversation can take time to finish indexing.
+4. Choose **Stop import** to withdraw permission. Koed keeps saved Memory
+   and continues live Capture.
+5. Resume an imported Conversation and send a new request. Check that the
+   earlier messages and the new turn appear together once.
+
+From the CLI, choose one connected installation at a time. For Desktop,
+replace `--cli` with `--desktop`.
+
+```sh
+pnpm koed setup grok-build --cli --import-history --json
+pnpm koed check grok-build --json
+pnpm koed setup grok-build --cli --without-history --json
+```
+
+The report shows `historyEnabled`, the original connection date in
+`historyBefore` and the latest `historyProgress`. The history range in
+Koed settings also applies. Expanding that range may include more Conversations
+while permission remains active.
+
+Koed selects local transcripts last active before the original connection.
+It skips files that changed since the connection, including Conversations
+you resumed later. Each file needs one recorded local Folder, complete
+turns with UTC timestamps and a supported transcript format. The preview
+accepts up to 4 MiB and 500 turns per Conversation. Desktop needs a matching
+local workspace header. A Conversation visible only in the Agents Window
+cannot supply the missing transcript. See [how Koed checks the files](raw-ingestion-projection.md#grok-build-historical-import).
 
 ## Test Capture and Recall
 
@@ -174,6 +212,11 @@ turn each from CLI 2.0.21 and the Desktop editor in 3.35.4. Both
 Conversations appeared in the query that supplies Recent Conversations.
 The Agents Window in 3.35.4 sent a [completed event without a transcript](raw-ingestion-projection.md#grok-build-observations).
 Koed saved no Memory for that turn.
+
+The history reader accepted all four CLI and ten Desktop transcripts from
+the disposable Plus test Projects. In a separate PostgreSQL test, each
+installation imported a synthetic Conversation, replayed it without
+duplicates and appended a live turn after history permission ended.
 
 The [offline tests](adding-an-ai-client.md#run-the-offline-project-recall-test)
 use synthetic events, embeddings and answers. They also cover reuse of

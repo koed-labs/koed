@@ -12,6 +12,8 @@ export const desktopCommandNames = [
   "check_pi",
   "repair_pi",
   "remove_pi",
+  "enable_grok_build_history",
+  "disable_grok_build_history",
   "setup_grok_build",
   "check_grok_build",
   "repair_grok_build",

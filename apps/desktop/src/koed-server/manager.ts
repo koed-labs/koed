@@ -6917,7 +6917,7 @@ export const createKoedServerManager = ({
   // Only the development build exposes the preview. Keep the renderer
   // away from profile paths, hook commands and the CLI argument list.
   const runGrokBuild = (
-    operation: "check" | "setup" | "repair" | "remove",
+    operation: "enable" | "disable" | "check" | "setup" | "repair" | "remove",
     args?: Record<string, unknown>
   ) => {
     if (packagedResourcesPath || environment.KOED_GROK_PREVIEW !== "1")
@@ -6929,6 +6929,16 @@ export const createKoedServerManager = ({
       (installation !== "cli" && installation !== "desktop")
     )
       throw new Error("Choose a Grok Build installation and confirm access.");
+    if (operation === "enable" || operation === "disable")
+      return runJson(
+        [
+          "setup",
+          "grok-build",
+          "--" + installation,
+          operation === "enable" ? "--import-history" : "--without-history"
+        ],
+        120_000
+      );
     return runJson([operation, "grok-build", "--" + installation], 120_000);
   };
 
@@ -8098,6 +8108,8 @@ export const createKoedServerManager = ({
           args?.deferHistory === true
         ),
       remove_pi: () => runMutatingAiClient("Pi", ["remove", "pi"]),
+      enable_grok_build_history: (args) => runGrokBuild("enable", args),
+      disable_grok_build_history: (args) => runGrokBuild("disable", args),
       check_grok_build: () => runGrokBuild("check"),
       setup_grok_build: (args) => runGrokBuild("setup", args),
       repair_grok_build: (args) => runGrokBuild("repair", args),

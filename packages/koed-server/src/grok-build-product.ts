@@ -1,12 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { readFileSync, existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
+  setGrokBuildHistory,
   readAiClientConnections,
   revokeGrokBuildConsent,
   type GrokBuildInstallation
 } from "@koed-labs/shared/ai-client-connections";
+import {
+  historicalImportEnabledByEnvironment,
+  parseHistoryPreference,
+  summarizeHistoricalIngestionState
+} from "@koed-labs/shared/historical-ingestion-progress";
+import { resolveEffectiveRuntimeConfig } from "./effective-runtime-config.js";
+import { pendingHistoryUpgrade } from "./history-upgrade.js";
 import { resolveExecutablePath } from "./ai-client-registry.js";
 import {
   resolveKoedAppRuntime,
@@ -27,11 +35,17 @@ import {
 } from "./grok-build-registration.js";
 
 const installations = ["cli", "desktop"] as const;
-type Operation = "check" | "setup" | "remove" | "repair";
+type Operation =
+  | "enableHistory"
+  | "disableHistory"
+  | "check"
+  | "setup"
+  | "remove"
+  | "repair";
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const label = (id: GrokBuildInstallation) => (id === "cli" ? "CLI" : "Desktop");
 const permissions =
-  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. Historical Import stays off.";
+  "Connect allows local Capture and Personal Project Recall. For Desktop Capture, use the editor chat. The Agents Window does not provide the required transcript. Desktop shares the .cursor profile with Cursor. Historical Import needs separate permission. Desktop history includes compatible Cursor Conversations.";
 const reload =
   "Restart the selected Grok Build client and review its Koed MCP and hook permissions.";
 
@@ -132,6 +146,80 @@ async function runtime(
   };
 }
 
+function historyRange(environment: NodeJS.ProcessEnv) {
+  try {
+    const paths = resolveKoedServerPaths(environment);
+    const effective = resolveEffectiveRuntimeConfig(
+      paths,
+      environment,
+      "source"
+    );
+    if (
+      !historicalImportEnabledByEnvironment(effective.environment) ||
+      effective.config.runtimeMode === "external"
+    )
+      return "none";
+    return (
+      parseHistoryPreference(
+        effective.environment.MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS
+      ) ??
+      effective.config.historicalImportLookbackDays ??
+      pendingHistoryUpgrade(paths, effective.config)?.lookbackDays ??
+      "all"
+    );
+  } catch {
+    // A broken runtime setting must not prevent a disconnect or withdrawal.
+    return "none";
+  }
+}
+
+function historyProgress(
+  home: string,
+  installation: GrokBuildInstallation,
+  historyId?: string
+) {
+  if (!historyId) return;
+  try {
+    const record: unknown = JSON.parse(
+      readFileSync(
+        path.join(
+          home,
+          "state",
+          "grok-build-" + installation + "-historical-ingestion.json"
+        ),
+        "utf8"
+      )
+    );
+    if (
+      !record ||
+      typeof record !== "object" ||
+      !("selectionScope" in record) ||
+      record.selectionScope !== historyId
+    )
+      return;
+    const {
+      phase,
+      completed,
+      selected,
+      skipped,
+      lifecycle,
+      waitReason,
+      lastErrorCode
+    } = summarizeHistoricalIngestionState(record, Date.now());
+    return {
+      phase,
+      completed,
+      selected,
+      skipped,
+      lifecycle,
+      waitReason,
+      lastErrorCode
+    };
+  } catch {
+    return;
+  }
+}
+
 export type GrokBuildReport = Awaited<ReturnType<typeof manageGrokBuild>>;
 
 export async function manageGrokBuild(
@@ -145,6 +233,10 @@ export async function manageGrokBuild(
   const wanted = installations.filter((id) => selected.includes(id));
   const connections = () =>
     readAiClientConnections(koedHome)?.clients["grok-build"];
+  const historyChange =
+    operation === "enableHistory" || operation === "disableHistory";
+  const historyLookbackDays = historyRange(environment);
+  const historyAllowed = historyLookbackDays !== "none";
   const report = (error?: string) => {
     const grants = connections();
     const entries = installations.map((installation) => {
@@ -163,6 +255,15 @@ export async function manageGrokBuild(
         installation,
         installed: Boolean(installed),
         connected,
+        historyAllowed,
+        historyLookbackDays,
+        historyEnabled: Boolean(grants?.[installation]?.historyId),
+        historyBefore: grants?.[installation]?.updatedAt,
+        historyProgress: historyProgress(
+          koedHome,
+          installation,
+          grants?.[installation]?.historyId
+        ),
         configured
       };
     });
@@ -171,7 +272,8 @@ export async function manageGrokBuild(
     );
     const ok =
       !error &&
-      (operation === "remove" ||
+      (operation === "disableHistory" ||
+        operation === "remove" ||
         (checked.length > 0 && checked.every((entry) => entry.configured)));
     return {
       client: "grok-build" as const,
@@ -179,10 +281,36 @@ export async function manageGrokBuild(
       installations: entries,
       permissions,
       ...(error ? { error } : {}),
-      ...(ok && operation !== "remove" ? { nextStep: reload } : {})
+      ...(ok && !historyChange && operation !== "remove"
+        ? { nextStep: reload }
+        : {})
     };
   };
   if (operation === "check") return report();
+  if (historyChange) {
+    const id = wanted[0];
+    if (wanted.length !== 1 || !id)
+      return report(
+        "Choose one connected installation with --cli or --desktop."
+      );
+    const current = connections();
+    if (!current?.[id])
+      return report(
+        "Connect this installation before changing Historical Import."
+      );
+    const enable = operation === "enableHistory";
+    if (enable) {
+      if (environment.KOED_GROK_PREVIEW !== "1" || !historyAllowed)
+        return report(
+          "Enable the developer preview and Historical Import in Koed settings first."
+        );
+      if (!readGrokBuildRegistration(koedHome, id) || !report().ok)
+        return report("Repair this installation before importing history.");
+    }
+    if (!setGrokBuildHistory(koedHome, id, current.revision, enable))
+      return report("The connection changed. Check again before continuing.");
+    return report();
+  }
   if (
     (operation === "setup" || operation === "repair") &&
     environment.KOED_GROK_PREVIEW !== "1"

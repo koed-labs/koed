@@ -215,6 +215,8 @@ describe("desktop IPC command registry", () => {
         "repair_codex",
         "remove_codex",
         "setup_pi",
+        "enable_grok_build_history",
+        "disable_grok_build_history",
         "setup_grok_build",
         "repair_grok_build",
         "remove_grok_build",

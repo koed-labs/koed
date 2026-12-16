@@ -13,14 +13,69 @@ import { invokeDesktop } from "../services/desktop-commands.js";
 import { grokBuildHealth } from "./client-health.js";
 import { ConfirmAction, Row } from "./settings-controls.js";
 
-type Installation = GrokBuildReport["installations"][number]["installation"];
+type Entry = GrokBuildReport["installations"][number];
+type Installation = Entry["installation"];
 const actions = {
+  enable: "Import history",
+  disable: "Stop import",
   setup: "Connect",
   repair: "Repair",
   remove: "Disconnect"
 } as const;
 type Mutation = keyof typeof actions;
 const label = (id: Installation) => (id === "cli" ? "CLI" : "Desktop");
+
+function historyStatus(entry: Entry) {
+  if (!entry.connected) return "";
+  if (!entry.historyAllowed)
+    return entry.historyEnabled
+      ? "Historical Import is paused in settings."
+      : "Historical Import is off in settings.";
+  if (!entry.historyEnabled) return "";
+  const progress = entry.historyProgress;
+  if (progress?.lastErrorCode) return "Historical Import needs attention.";
+  if (progress?.selected == null) return "Waiting for Historical Import.";
+  if (progress.selected === 0)
+    return "No eligible Conversations in this range.";
+  return `History · ${progress.completed} of ${progress.selected} complete, ${progress.skipped} skipped.`;
+}
+
+function confirmation(operation: Mutation, entry: Entry) {
+  const desktop = entry.installation === "desktop";
+  switch (operation) {
+    case "enable": {
+      const range =
+        typeof entry.historyLookbackDays === "number"
+          ? "in the last " + entry.historyLookbackDays + " days"
+          : "across all dates";
+      const before = entry.historyBefore
+        ? new Date(entry.historyBefore).toLocaleString()
+        : "the connection date";
+      return (
+        "Your history setting covers Conversations " +
+        range +
+        ". Koed will import complete local transcripts with one recorded Folder last active before " +
+        before +
+        ". " +
+        (desktop
+          ? "This includes compatible Cursor Conversations as Grok Build Desktop history. "
+          : "") +
+        "Changing your history range later can include more Conversations."
+      );
+    }
+    case "disable":
+      return "Koed will stop importing earlier Conversations. Live Capture will continue and saved Memory will stay available.";
+    case "remove":
+      return "Koed will revoke access and remove its entries for this installation. Previously saved Memory stays available.";
+    default:
+      return (
+        "Koed will register its MCP Server and Capture Hook for local Capture and Personal Project Recall. This leaves your Historical Import permission unchanged. " +
+        (desktop
+          ? "Desktop shares its .cursor profile with Cursor."
+          : "This changes only the selected CLI profile.")
+      );
+  }
+}
 
 export function GrokBuildPreview() {
   if (!window.koedDesktop?.featureFlags?.grokBuildPreview) return null;
@@ -34,7 +89,7 @@ function Preview() {
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<{
     operation: Mutation;
-    installation: Installation;
+    entry: Entry;
   }>();
   async function run(
     operation: "check" | Mutation,
@@ -45,7 +100,9 @@ function Preview() {
     setReport(undefined);
     try {
       const result = await invokeDesktop<GrokBuildReport>(
-        `${operation}_grok_build`,
+        operation === "enable" || operation === "disable"
+          ? `${operation}_grok_build_history`
+          : `${operation}_grok_build`,
         installation ? { installation, operatorConsented: true } : undefined
       );
       if (
@@ -95,7 +152,8 @@ function Preview() {
               Developer preview. Use disposable profiles and keep your existing
               Memory Model. Koed captures new turns in the CLI and the Desktop
               editor chat. The Agents Window does not provide the required
-              transcript. Historical Import stays off.
+              transcript. Historical Import stays off until you choose Import
+              history.
             </DialogDescription>
           </DialogHeader>
           {busy && <p role="status">Checking Grok Build settings…</p>}
@@ -109,20 +167,29 @@ function Preview() {
                 aria-label={
                   actions[operation] + " Grok Build " + label(installation)
                 }
-                onClick={() => setPending({ operation, installation })}
+                onClick={() => setPending({ operation, entry })}
               >
                 {actions[operation]}
               </Button>
             );
+            const description = [grokBuildHealth(entry), historyStatus(entry)]
+              .filter(Boolean)
+              .join(" ");
             return (
               <Row
                 key={installation}
                 title={label(installation)}
-                description={grokBuildHealth(entry)}
+                description={description}
               >
                 {installed &&
                   !configured &&
                   action(connected ? "repair" : "setup")}
+                {connected && entry.historyEnabled && action("disable")}
+                {connected &&
+                  configured &&
+                  entry.historyAllowed &&
+                  !entry.historyEnabled &&
+                  action("enable")}
                 {connected && action("remove")}
               </Row>
             );
@@ -145,21 +212,16 @@ function Preview() {
               title={
                 actions[pending.operation] +
                 " Grok Build " +
-                label(pending.installation) +
+                label(pending.entry.installation) +
                 "?"
               }
-              description={
-                pending.operation === "remove"
-                  ? "Koed will revoke access and remove its entries for this installation. Previously saved Memory stays available."
-                  : "Koed will register its MCP Server and Capture Hook for local Capture and Personal Project Recall. Historical Import stays off. " +
-                    (pending.installation === "desktop"
-                      ? "Desktop shares its .cursor profile with Cursor. Use a separate test account with no Cursor activity."
-                      : "This changes only the selected CLI profile.")
-              }
+              description={confirmation(pending.operation, pending.entry)}
               label={actions[pending.operation]}
               destructive={pending.operation === "remove"}
               close={() => setPending(undefined)}
-              confirm={() => void run(pending.operation, pending.installation)}
+              confirm={() =>
+                void run(pending.operation, pending.entry.installation)
+              }
             />
           )}
         </DialogPopup>

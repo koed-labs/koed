@@ -83,4 +83,43 @@ it("checks each installation on demand and confirms only the selected one", asyn
   await click(byText("Check again"));
   expect(document.body.textContent).toContain("could not verify");
   expect(named("Disconnect Grok Build CLI")).toBeNull();
+  const desktop = {
+    installation: "desktop",
+    connected: true,
+    installed: true,
+    configured: true,
+    historyAllowed: true,
+    historyBefore: "2026-01-05T09:00:00Z"
+  };
+  invoke
+    .mockResolvedValueOnce({ ...installed, installations: [desktop] })
+    .mockResolvedValueOnce({
+      ...installed,
+      installations: [
+        {
+          ...desktop,
+          historyEnabled: true,
+          historyProgress: { selected: 5, completed: 2, skipped: 1 }
+        }
+      ]
+    })
+    .mockResolvedValueOnce({ ...installed, installations: [desktop] });
+  await click(byText("Check again"));
+  await click(named("Import history Grok Build Desktop"));
+  expect(document.body.textContent).toContain(
+    "compatible Cursor Conversations"
+  );
+  await click(byText("Import history"));
+  expect(invoke).toHaveBeenLastCalledWith("enable_grok_build_history", {
+    installation: "desktop",
+    operatorConsented: true
+  });
+  expect(document.body.textContent).toContain("2 of 5 complete, 1 skipped");
+  await click(named("Stop import Grok Build Desktop"));
+  await click(byText("Stop import"));
+  expect(invoke).toHaveBeenLastCalledWith("disable_grok_build_history", {
+    installation: "desktop",
+    operatorConsented: true
+  });
+  expect(named("Disconnect Grok Build Desktop")).toBeTruthy();
 });
