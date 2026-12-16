@@ -1443,6 +1443,57 @@ const projectionHardMaxTokens = (): number =>
     QWEN_OPERATIONAL_MAX_TOKENS
   );
 
+// Estimate the smallest prefix of whole sessions that could fill the row
+// budget. The count deliberately overestimates eligibility: the selector
+// below still applies every normal filter and verifies the prefix afterwards.
+const historicalSessionPrefixSql = `
+  session_prefix as (
+    select pending.session_id,
+      -- Keep every admission tie: event time ranks units within the tie.
+      sum(pending.pending_rows) over (
+        order by admission.first_at asc nulls last
+        groups between unbounded preceding and 1 preceding
+      ) as preceding_rows
+    from historical_projection_backlog pending
+    left join lateral (
+      select history.import_observed_at as first_at
+      from conversation_items history
+      where history.owner_user_id = $1
+        and history.session_id = pending.session_id
+        and history.visibility = pending.visibility
+        and history.import_observed_at is not null
+        and history.memory_excluded_at is null and history.personal_deleted_at is null
+      order by history.import_observed_at
+      limit 1
+    ) admission on true
+    where pending.owner_user_id = $1
+  ),`;
+
+const historicalSessionFilterSql = `
+  -- A sessionless row can share a boundary with a session via its external
+  -- id. In that case use the unrestricted selector instead.
+  and not exists (
+    select 1 from conversation_items
+    where owner_user_id = $1 and session_id is null
+      and projection_work_class = 'historical_import_backfill'
+      and projection_status in ('pending', 'error')
+      and memory_excluded_at is null and personal_deleted_at is null
+  )
+  and ci.session_id = any(array(
+    select session_id from session_prefix where coalesce(preceding_rows, 0) < $2
+  ))`;
+
+// Reject an inconclusive prefix before returning any payloads. The oldest
+// parked unit can exceed the byte budget and will be read again on fallback.
+const historicalPrefixSufficientSql = `
+  and (
+    not exists (select 1 from session_prefix where preceding_rows >= $2)
+    or (
+      (select count(*) from unit_items) >= $2
+      and exists (select 1 from first_actionable_unit)
+    )
+  )`;
+
 // Source records that complete a turn and seal its pending agent output.
 const turnCompleteSignalSql = (alias: string): string => `
   (
@@ -1587,6 +1638,8 @@ const resolveLinkedToolNames = async (
         from conversation_items
         where session_id = request.session_id
           and owner_user_id = request.owner_id
+          -- The bounded index key narrows candidates. Always match the full ID.
+          and md5(metadata #>> '{toolCall,id}') = md5(request.call_id)
           and metadata #>> '{toolCall,id}' = request.call_id
           and metadata ->> 'toolName' is not null
         order by observed_at asc, source_sequence asc nulls last, id asc
@@ -3672,6 +3725,27 @@ const lcmClaimError = (
 
 class RetryProjectionItems extends Error {}
 
+// A database interruption is not evidence that the source item is malformed.
+const throwIfProjectionInterrupted = (error: unknown): void => {
+  while (error instanceof RetryProjectionItems) error = error.cause;
+  // node-postgres can report a socket close without a SQLSTATE.
+  if (
+    error instanceof Error &&
+    error.message === "Connection terminated unexpectedly"
+  ) {
+    throw error;
+  }
+  if (!isRecord(error)) return;
+  const code = stringField(error, "code");
+  if (
+    code &&
+    /^(?:08...|40...|53...|55P03|57P0[123]|57014|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(
+      code
+    )
+  )
+    throw error;
+};
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
@@ -4671,51 +4745,58 @@ const buildMemorySourceRepository = (
           `,
           [actor.userId]
         );
-      }
-      if (
-        !historicalBatch &&
-        !conversationItemIds &&
-        workClass === "historical_import_backfill"
-      ) {
-        const client = await pool.connect();
-        let discard = false;
-        try {
-          await client.query("begin");
-          const repository = buildMemorySourceRepository(
-            createSavepointPool(client, "historical_projection"),
-            options,
-            { deadlineAt }
-          );
-          const projected = await repository.projectPendingConversationItems(
-            actor,
-            input
-          );
-          const committed = await client.query("commit");
-          if (committed.command !== "COMMIT") {
-            throw new Error("Historical Projection transaction did not commit");
-          }
-          return projected;
-        } catch (error) {
+        if (workClass === "historical_import_backfill") {
+          const client = await pool.connect();
+          let discard = false;
           try {
-            await client.query("rollback");
-          } catch (rollbackError) {
-            discard = true;
-            throw rollbackError;
+            await client.query("begin");
+            // Correction takes this lock exclusively, then updates raw rows
+            // before their counters. A page can take those locks in reverse.
+            await client.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended('approval-activity-remediation',0))"
+            );
+            const repository = buildMemorySourceRepository(
+              createSavepointPool(client, "historical_projection"),
+              options,
+              { deadlineAt }
+            );
+            const projected = await repository.projectPendingConversationItems(
+              actor,
+              input
+            );
+            const committed = await client.query("commit");
+            if (committed.command !== "COMMIT") {
+              throw new Error(
+                "Historical Projection transaction did not commit"
+              );
+            }
+            return projected;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch (rollbackError) {
+              discard = true;
+              throw rollbackError;
+            }
+            // Reselect after rollback; the ordinary path isolates individual errors.
+            throwIfProjectionInterrupted(error);
+            if (!(error instanceof RetryProjectionItems)) throw error;
+          } finally {
+            client.release(discard);
           }
-          // Reselect after rollback; the ordinary path isolates individual errors.
-          if (!(error instanceof RetryProjectionItems)) throw error;
-        } finally {
-          client.release(discard);
         }
       }
-      const rows = await pool.query<
-        ConversationProjectionRawRow & {
-          selection_unit_id: string;
-          selection_unit_seal_parked: boolean;
-        }
-      >(
-        `
-        with pending_items as (
+      const selectRows = (usePrefix: boolean) =>
+        pool.query<
+          ConversationProjectionRawRow & {
+            selection_unit_id: string;
+            selection_unit_seal_parked: boolean;
+            previously_failed: boolean;
+          }
+        >(
+          `
+        with ${usePrefix ? historicalSessionPrefixSql : ""}
+        pending_items as (
           -- Rank units with only their ordering and budget fields. Load the
           -- payloads from the same statement snapshot after admission.
           select
@@ -4781,6 +4862,7 @@ const buildMemorySourceRepository = (
               )
             )
             and ci.owner_user_id = $1
+            ${usePrefix ? historicalSessionFilterSql : ""}
             and pds_session_recall_ready(ci.session_id)
         ), pending_historical_sessions as (
           select distinct session_id, visibility
@@ -4789,17 +4871,20 @@ const buildMemorySourceRepository = (
             and session_id is not null
         ), historical_admissions as (
           -- The first page still sets priority after Projection processes it.
-          select history.session_id, history.visibility,
-            min(history.import_observed_at) as first_admission_at
+          select pending.session_id, pending.visibility, first_history.first_admission_at
           from pending_historical_sessions pending
-          join conversation_items history
-            on history.session_id = pending.session_id
-            and history.visibility = pending.visibility
-            and history.owner_user_id = $1
-          where history.import_observed_at is not null
-            and history.memory_excluded_at is null
-            and history.personal_deleted_at is null
-          group by history.session_id, history.visibility
+          cross join lateral (
+            select history.import_observed_at as first_admission_at
+            from conversation_items history
+            where history.session_id = pending.session_id
+              and history.visibility = pending.visibility
+              and history.owner_user_id = $1
+              and history.import_observed_at is not null
+              and history.memory_excluded_at is null
+              and history.personal_deleted_at is null
+            order by history.import_observed_at
+            limit 1
+          ) first_history
         ), ordered_items as (
           select
             pending_items.*,
@@ -4971,6 +5056,7 @@ const buildMemorySourceRepository = (
           ) as session_project_id,
           s.cwd as session_cwd,
           s.metadata as session_metadata,
+          ci.projection_status = 'error' as previously_failed,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -4984,8 +5070,8 @@ const buildMemorySourceRepository = (
           and au.projection_work_class = pi.projection_work_class
         join conversation_items ci on ci.id = pi.id
         left join sessions s on s.id = ci.session_id
-        where ci.transport_chunk_count = 1
-          or ci.transport_chunk_index = 0
+        where (ci.transport_chunk_count = 1 or ci.transport_chunk_index = 0)
+          ${usePrefix ? historicalPrefixSufficientSql : ""}
         order by
           au.unit_number asc,
           pi.is_turn_complete_signal asc,
@@ -4998,17 +5084,33 @@ const buildMemorySourceRepository = (
           end asc,
           pi.id asc
       `,
-        [
-          actor.userId,
-          limit,
-          conversationItemIds,
-          visibility,
-          workClass,
-          maxBytes,
-          presentationOnly
-        ]
-      );
+          [
+            actor.userId,
+            limit,
+            conversationItemIds,
+            visibility,
+            workClass,
+            maxBytes,
+            presentationOnly
+          ]
+        );
 
+      // Later sessions cannot fit after a full prefix, except for the
+      // first actionable unit when everything before it is parked. Discard
+      // an inconclusive result entirely; never combine two snapshots.
+      const usePrefix =
+        workClass === "historical_import_backfill" && !conversationItemIds;
+      let rows = await selectRows(usePrefix);
+      if (usePrefix && rows.rows.length === 0) {
+        rows = await selectRows(false);
+      }
+      // Do not spend the same deadline twice on a known failure every pass.
+      // Reselect through the isolated path before attempting any item writes.
+      if (historicalBatch && rows.rows.some((row) => row.previously_failed)) {
+        throw new RetryProjectionItems(
+          "Retry previously failed items individually"
+        );
+      }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
         rows.rows.flatMap((row) =>
@@ -5070,6 +5172,25 @@ const buildMemorySourceRepository = (
             [presentationPolicyLockKey]
           );
           presentationPolicyLockAcquired = true;
+        }
+        // The backlog trigger orders locks per statement. Across statements
+        // the page's chronological order can be the reverse of that order.
+        if (historicalBatch && projectionSessionLockKeys.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [
+              actor.userId,
+              [
+                ...new Set(
+                  rows.rows.flatMap((row) =>
+                    row.session_id ? [row.session_id] : []
+                  )
+                )
+              ]
+            ]
+          );
         }
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
@@ -5175,6 +5296,8 @@ const buildMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (workClass === "historical_import_backfill")
+            throwIfProjectionInterrupted(error);
           if (historicalBatch)
             throw new RetryProjectionItems("Retry individual items", {
               cause: error
