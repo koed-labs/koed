@@ -51,7 +51,10 @@ shows that restriction rather than claiming installation succeeded.
 
 In a source build with `KOED_GROK_PREVIEW=1`, select
 [Grok Build · Preview](grok-build-integration.md) to manage each installation.
-The same dialog opens from Home and the AI Client step in onboarding.
+On Home, select the Grok Build square to open the same dialog.
+You can also open it during the AI Client step in onboarding.
+The dialog shows the version when available and the profile type for each
+installation. Koed reads this information when you open the dialog.
 Choose an existing AI Client for your Memory Model. After connecting,
 choose [Import history](grok-build-integration.md#test-historical-import) for
 one installation. Desktop includes compatible Cursor Conversations. Choose

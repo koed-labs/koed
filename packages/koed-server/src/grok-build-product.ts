@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, existsSync, lstatSync, realpathSync } from "node:fs";
+import { readMacAppVersion } from "./mac-app-version.js";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -84,10 +85,18 @@ function probe(environment: NodeJS.ProcessEnv, id: GrokBuildInstallation) {
     if (result.status !== 0) throw new Error("Grok Build inspection failed");
     return result.stdout.trim();
   };
-  if (cli && !/^grok [\d.]+ .*\[unified\]$/.test(inspect(["--version"])))
-    throw new Error("Unsupported CLI");
+  const version = cli
+    ? /^grok (\d+\.\d+\.\d+) .*\[unified\]$/.exec(inspect(["--version"]))?.[1]
+    : readMacAppVersion(executable);
+  if (cli && !version) throw new Error("Unsupported CLI");
   return {
     profile,
+    version,
+    profileKind: cli
+      ? profile === path.join(home, ".grok")
+        ? "default"
+        : "custom"
+      : "shared-cursor",
     verify: (spec: GrokBuildRegistrationSpec) => {
       if (spec.profile !== profile || spec.installation !== id) return false;
       if (!cli) return existsSync(executable);
@@ -254,6 +263,8 @@ export async function manageGrokBuild(
       return {
         installation,
         installed: Boolean(installed),
+        version: installed?.version ?? null,
+        profileKind: installed?.profileKind ?? null,
         connected,
         historyAllowed,
         historyLookbackDays,

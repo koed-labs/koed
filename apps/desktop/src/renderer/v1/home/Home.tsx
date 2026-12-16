@@ -452,7 +452,8 @@ function Keycaps({
   onProfile: () => void;
   onOpen?: OpenAiClient;
 }) {
-  if (!clients.length) return null;
+  if (!clients.length && !window.koedDesktop?.featureFlags?.grokBuildPreview)
+    return null;
   return (
     <ul className="v1-home-keycaps" aria-label="AI Clients">
       {clients.map((client) => (
@@ -501,6 +502,7 @@ function Keycaps({
           )}
         </li>
       ))}
+      <GrokBuildPreview home />
     </ul>
   );
 }
@@ -2514,7 +2516,6 @@ function HomeContent(home: HomeProps & { onProfile: () => void }) {
       <section className="v1-home" data-mood="loading" aria-busy="true">
         {view.kind === "ingesting" && (
           <>
-            {" "}
             <HomeWarnings problems={view.warnings} statusStore={statusStore} />
             <GrokBuildPreview />
           </>

@@ -87,6 +87,10 @@ export const runIntegrationCommand = async (
           stdout.write(
             "Grok Build " +
               (entry.installation === "cli" ? "CLI" : "Desktop") +
+              (entry.version ? " " + entry.version : "") +
+              (entry.profileKind
+                ? " (" + entry.profileKind + " profile)"
+                : "") +
               " — " +
               (entry.configured
                 ? "configured"

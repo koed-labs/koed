@@ -62,7 +62,7 @@ export KOED_GROK_PREVIEW=1
 pnpm desktop:start
 ```
 
-In the source build, open Grok Build · Preview from Settings → AI models.
+In the source build, select Grok Build · Preview on Home or in Settings → AI models.
 Choose Connect for one installation. Review the permission request.
 Repeat for the other installation if you want to test both.
 The packaged app does not offer this preview.
@@ -80,7 +80,12 @@ pnpm koed check grok-build --json
 Restart each selected installation. Review the Koed MCP Server and hook
 permissions in Grok Build. Leave native approval prompts on.
 
-The report lists each installation separately. `installed` means that Koed
+The report lists each installation separately. The `version` field shows the
+detected version when available. The `profileKind` field identifies the default
+CLI profile, a custom CLI profile or the shared Cursor profile. Koed omits
+the local paths from this report.
+
+`installed` means that Koed
 found the application and profile. `connected` means that Koed recorded consent.
 `configured` means that the Koed entries match. Koed also inspects the effective
 CLI registration. Only a real request can demonstrate that Desktop permits the call.

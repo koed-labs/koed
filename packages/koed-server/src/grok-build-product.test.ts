@@ -43,6 +43,8 @@ function fixture() {
           installed.has(id)
             ? {
                 profile: profiles[id],
+                profileKind: id === "cli" ? "custom" : "shared-cursor",
+                version: id === "cli" ? "2.0.21" : "3.35.4",
                 verify: (spec) =>
                   spec.profile === profiles[id] &&
                   spec.mcp.env.KOED_GROK === id &&
@@ -66,6 +68,16 @@ it.each(["cli", "desktop"] as const)(
     const result = await run("setup", [first]);
     expect(result.ok).toBe(true);
     expect(JSON.stringify(result)).not.toContain(root);
+    expect(
+      result.installations.find((entry) => entry.installation === first)
+    ).toMatchObject(
+      first === "cli"
+        ? { version: "2.0.21", profileKind: "custom" }
+        : { version: "3.35.4", profileKind: "shared-cursor" }
+    );
+    expect(
+      result.installations.find((entry) => entry.installation === other)
+    ).toMatchObject({ version: null, profileKind: null });
     installed.add(other);
     expect((await run("repair", [other])).ok).toBe(false);
     expect(

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AiClientLogo } from "../views/personal/AiClientLogo.js";
 import {
   Button,
   Dialog,
@@ -77,12 +78,12 @@ function confirmation(operation: Mutation, entry: Entry) {
   }
 }
 
-export function GrokBuildPreview() {
+export function GrokBuildPreview({ home = false }: { home?: boolean }) {
   if (!window.koedDesktop?.featureFlags?.grokBuildPreview) return null;
-  return <Preview />;
+  return <Preview home={home} />;
 }
 
-function Preview() {
+function Preview({ home }: { home: boolean }) {
   const [open, setOpen] = useState(false);
   const [report, setReport] = useState<GrokBuildReport>();
   const [busy, setBusy] = useState(false);
@@ -120,19 +121,33 @@ function Preview() {
       setBusy(false);
     }
   }
+  const show = () => {
+    setOpen(true);
+    void run("check");
+  };
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={busy}
-        onClick={() => {
-          setOpen(true);
-          void run("check");
-        }}
-      >
-        Grok Build · Preview
-      </Button>
+      {home ? (
+        <li>
+          <button
+            type="button"
+            className="v1-home-keycap"
+            data-client="grok-build"
+            title="Grok Build · Preview"
+            aria-label="Manage Grok Build preview"
+            aria-haspopup="dialog"
+            disabled={busy}
+            onClick={show}
+          >
+            <AiClientLogo id="grok-build" />
+          </button>
+          <span className="v1-home-pill">Grok Build · Preview</span>
+        </li>
+      ) : (
+        <Button variant="outline" size="sm" disabled={busy} onClick={show}>
+          Grok Build · Preview
+        </Button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(value) => {
@@ -172,13 +187,27 @@ function Preview() {
                 {actions[operation]}
               </Button>
             );
-            const description = [grokBuildHealth(entry), historyStatus(entry)]
+            const profile =
+              entry.profileKind === "shared-cursor"
+                ? "Shared Cursor profile"
+                : entry.profileKind === "custom"
+                  ? "Custom GROK_HOME"
+                  : entry.profileKind === "default"
+                    ? "Default profile"
+                    : "";
+            const description = [
+              profile && profile + ".",
+              grokBuildHealth(entry),
+              historyStatus(entry)
+            ]
               .filter(Boolean)
               .join(" ");
             return (
               <Row
                 key={installation}
-                title={label(installation)}
+                title={[label(installation), entry.version]
+                  .filter(Boolean)
+                  .join(" ")}
                 description={description}
               >
                 {installed &&
