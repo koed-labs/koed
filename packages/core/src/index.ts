@@ -334,6 +334,8 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     {
       sample: Set<string>;
       sampled: number;
+      lookups: number;
+      misses: number;
       counts?: Map<string, number>;
     }
   >();
@@ -358,7 +360,7 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
     // Sliced strings can keep their entire input alive.
     remaining -= text.length;
     if (!cache) {
-      cache = { sample: new Set(), sampled: 0 };
+      cache = { sample: new Set(), sampled: 0, lookups: 0, misses: 0 };
       caches.set(encoding, cache);
     }
     try {
@@ -398,6 +400,20 @@ export const createBatchTokenCounter = (): typeof countTokensForModel => {
         if (match.index !== offset) return countTokensForModel(text, options);
         offset += piece.length;
         let count = counts.get(piece);
+        // A repetitive prelude can be followed by unrelated code or logs.
+        // Use short windows so earlier hits cannot mask a change in the input.
+        if (tokenizer) {
+          if (count === undefined) cache.misses++;
+          if (++cache.lookups === 256) {
+            if (cache.misses * 3 >= cache.lookups) {
+              cache.counts = undefined;
+              cache.sampled = sampleSize;
+              return countTokensForModel(text, options);
+            }
+            cache.lookups = 0;
+            cache.misses = 0;
+          }
+        }
         if (count === undefined) {
           // A lookahead can change the boundary when read out of context.
           if (isolated.exec(piece)?.[0] !== piece || counts.size >= 20_000) {

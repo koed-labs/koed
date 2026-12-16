@@ -86,6 +86,23 @@ describe("core schemas", () => {
           expect(result.tokens).toBe(reference.encode(input).length);
         }
       }
+      // Switch from repeated output to distinct words, including a partial window.
+      const words = Array.from({ length: 820 }, (_, i) =>
+        String.fromCharCode(
+          97 + Math.floor(i / 676),
+          97 + (Math.floor(i / 26) % 26),
+          97 + (i % 26)
+        )
+      );
+      for (const text of [
+        words.slice(0, 153).join(" "),
+        words.slice(153).join(" "),
+        repeated
+      ]) {
+        expect(count(text, { encoding })).toEqual(
+          countTokensForModel(text, { encoding })
+        );
+      }
       const special = texts[0] + "<|endoftext|>";
       expect(count(special, { encoding })).toEqual(
         countTokensForModel(special, { encoding })

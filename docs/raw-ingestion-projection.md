@@ -1215,7 +1215,10 @@ substring checks per pass. Longer pieces, high diversity or budget exhaustion
 return to ordinary tokenization. Only the bundled vocabulary index can be
 reused between passes, never source text. With a full tokenizer, a pass samples the
 first 2,048 pieces per encoding. If fewer than a third are distinct, the pass
-can retain up to 20,000 short pieces per encoding, with a separate limit of
+checks the next pieces in windows of 256. If at least a third miss the
+cache, it counts the entire current text and remaining texts for that
+encoding normally. Otherwise it can retain up to 20,000 short pieces per
+encoding, with a separate limit of
 one million input code units across both encodings. Special tokens or
 ambiguous piece boundaries use normal whole-text counting. No text or
 counts are shared between passes.
