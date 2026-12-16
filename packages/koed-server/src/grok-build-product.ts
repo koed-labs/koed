@@ -311,10 +311,8 @@ export async function manageGrokBuild(
       );
     const enable = operation === "enableHistory";
     if (enable) {
-      if (environment.KOED_GROK_PREVIEW !== "1" || !historyAllowed)
-        return report(
-          "Enable the developer preview and Historical Import in Koed settings first."
-        );
+      if (!historyAllowed)
+        return report("Enable Historical Import in Koed settings first.");
       if (!readGrokBuildRegistration(koedHome, id) || !report().ok)
         return report("Repair this installation before importing history.");
     }
@@ -322,11 +320,6 @@ export async function manageGrokBuild(
       return report("The connection changed. Check again before continuing.");
     return report();
   }
-  if (
-    (operation === "setup" || operation === "repair") &&
-    environment.KOED_GROK_PREVIEW !== "1"
-  )
-    return report("Grok Build setup is limited to the developer preview.");
   if (operation === "setup" && !wanted.length)
     return report(
       "Select --cli, --desktop or both to grant local Capture and Recall."

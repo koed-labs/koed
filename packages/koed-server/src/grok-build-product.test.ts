@@ -11,7 +11,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { manageGrokBuild } from "./grok-build-product.js";
 import { readGrokBuildRegistration } from "./grok-build-integration.js";
 
-function fixture() {
+function fixture(environment: NodeJS.ProcessEnv = {}) {
   const root = realpathSync(
     mkdtempSync(path.join(tmpdir(), "koed-grok-product-"))
   );
@@ -30,7 +30,7 @@ function fixture() {
     manageGrokBuild(
       operation,
       selected,
-      { KOED_HOME: home, KOED_GROK_PREVIEW: "1" },
+      { ...environment, KOED_HOME: home },
       undefined,
       {
         runtime: async () => ({
@@ -136,14 +136,18 @@ it("revokes access even if the local registration is damaged", async () => {
   expect(result.installations.every((entry) => !entry.connected)).toBe(true);
 });
 
-it("leaves setup disabled outside the preview", async () => {
-  const { home } = fixture();
-  const result = await manageGrokBuild("setup", ["cli"], {
-    KOED_HOME: home,
-    HOME: home
+it("allows Connect while Historical Import is disabled", async () => {
+  const { run } = fixture({ MEMORY_HISTORICAL_IMPORT_ENABLED: "false" });
+  expect((await run("setup", ["cli"])).ok).toBe(true);
+  const result = await run("enableHistory", ["cli"]);
+  expect(result.ok).toBe(false);
+  expect(result.error).toMatch(/Historical Import/);
+  expect(result.installations[0]).toMatchObject({
+    connected: true,
+    configured: true,
+    historyAllowed: false,
+    historyEnabled: false
   });
-  expect(result.error).toMatch(/preview/);
-  expect(readGrokBuildRegistration(home, "cli")).toBeNull();
 });
 
 it("changes history on an existing connection without reinstalling or exposing its consent ID", async () => {

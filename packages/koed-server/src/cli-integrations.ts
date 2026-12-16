@@ -43,7 +43,7 @@ export const registerIntegrationCommands = (
         : ["codex", "claude", "pi", "antigravity", "grok-build"];
     for (const client of clients) {
       const command = group
-        .command(client, { hidden: client === "grok-build" })
+        .command(client)
         .description(
           client === "core"
             ? "Prepare core services and the local API Token"
