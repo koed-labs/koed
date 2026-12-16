@@ -79,17 +79,17 @@ request evidence through the tools Koed provides for that task. Koed checks
 each request and supplies the result in a new turn. It removes the temporary
 files after each turn.
 
-## Connect an installation
+## Connect Grok Build
 
 1. Install Grok Build CLI or Grok Build Desktop.
 2. Open each installation that you want to connect.
 3. Sign in to Grok Build.
 4. Open Koed Desktop. For a source build, follow the [Quickstart](../README.md#quickstart).
 5. During onboarding, select **Grok Build** to connect all detected installations.
-   To connect just one, leave Grok Build unchecked and use **Settings → AI models** later.
 6. Choose **Connect**, review the results and confirm your history range.
 7. To change a connection later, open **Settings → AI models** and use the
-   Grok Build row. Its menu lists actions for each installation.
+   Grok Build row. Connect adds any missing installation. Disconnect and
+   Historical Import apply to all connected installations.
 
 For a source build, you can also use the CLI with the same account and
 `KOED_HOME`. The following command connects both installations. For one
@@ -124,25 +124,25 @@ Keep it closed until the import finishes. If you already connected, choose
 an older Conversation that you have not resumed since Connect.
 
 1. Connect with a history range that includes the test Conversation.
-2. Open **Import status**. Check the CLI and Desktop entries separately.
+2. Open **Import status**. Check the combined **Grok Build** counts.
    Desktop includes compatible Cursor Conversations.
 3. Check the completed and skipped counts. Indexing can take time.
 4. In **Settings → AI models**, open the Grok Build menu. Choose **Stop import**
-   for one installation. Koed keeps saved Memory and continues live Capture.
+   and check that both imports stop. Koed keeps saved Memory and continues live Capture.
 5. Resume an imported Conversation and send a new request. Check that the
    earlier messages and the new turn appear together once.
 
 Repair preserves your choice. If you stopped an import or connected before
-the default changed, choose **Import history** for that installation to start
-it. Koed keeps the original connection date.
+the default changed, choose **Import history** to start both imports.
+Koed uses each installation’s original connection date.
 
-From the CLI, choose one connected installation at a time. For Desktop,
-replace `--cli` with `--desktop`.
+From the CLI, use both options to manage the two installations together.
+Omit one option to target a single installation.
 
 ```sh
-pnpm koed setup grok-build --cli --import-history --json
+pnpm koed setup grok-build --cli --desktop --import-history --json
 pnpm koed check grok-build --json
-pnpm koed setup grok-build --cli --without-history --json
+pnpm koed setup grok-build --cli --desktop --without-history --json
 ```
 
 The report shows `historyEnabled`, the original connection date in
@@ -229,15 +229,14 @@ call must return no Memory. Each accepted call must cite its own sources.
 
 ## Repair and Disconnect
 
-If a hook disappears, select Repair for that installation. If another
+If a hook disappears, select **Repair** in the Grok Build row. If another
 entry uses the name `koed`, inspect the conflicting entry before you retry.
 Koed leaves conflicting entries in place. Repair cannot grant access
 to another installation.
 
 ```sh
-pnpm koed repair grok-build --cli --json
-pnpm koed remove grok-build --cli --json
-pnpm koed remove grok-build --desktop --json
+pnpm koed repair grok-build --cli --desktop --json
+pnpm koed remove grok-build --cli --desktop --json
 ```
 
 Disconnect revokes access before Koed removes matching entries. If removal

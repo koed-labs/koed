@@ -50,15 +50,15 @@ shows that restriction rather than claiming installation succeeded.
 ## AI models
 
 On Apple silicon Macs, [Grok Build](grok-build-integration.md) has one row
-for the CLI and Desktop. One checkbox connects all detected installations
-during onboarding. Use the row menu to connect or disconnect either one later.
+for the CLI and Desktop. Connect adds all detected installations. The row
+shows both versions together. Disconnect removes access for both.
 The signed-in CLI provides the Memory Model list. Connecting Desktop alone supports Capture and Recall.
 
 New connections use the history range you confirm. Desktop shares settings
 with Cursor and imports compatible Cursor Conversations. **Import status**
-shows each installation separately. Choose **Stop import** for one installation
-to keep live Capture and stop importing earlier Conversations. Use **Import
-history** to resume. Repair keeps your choice.
+combines the counts for both installations. Choose **Stop import** to stop
+importing earlier Conversations from both and keep live Capture on.
+Use **Import history** to resume. Repair keeps your choice.
 
 Select an AI Client square on Home to open **Settings → AI models** with
 that client’s row focused. A row shows **Connected** when its Capture and MCP

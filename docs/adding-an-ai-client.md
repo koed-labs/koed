@@ -127,7 +127,8 @@ and both screens with the JSON results from `setup`, `check`, `repair` and `remo
 
 Check the shared icon on the onboarding card, Home square, AI Clients row
 and Import status. For a product with two installations, try each one alone
-and then both. Label each action with the installation it affects. Explain
+and then both. For shared controls, check that one action covers both
+installations and still works when only one is present. Explain
 any shared profile and whose history Koed can read before Connect.
 
 Test source builds and the packaged app separately. Start with the default
@@ -253,7 +254,9 @@ Track import progress separately from the live cursor.
 Test the saved range on a new connection. During onboarding, defer import
 until the User confirms the range. Try no history and restart Koed. Stop an
 import, run Repair and check that the import stays off. With two installations,
-verify that Import status keeps each count with its own selection.
+verify that each checkpoint belongs to the right selection. If Import status
+shows a combined count, check it when one import finishes first, fails or
+has yet to report a total.
 
 Test an import that overlaps live Capture. Restart the import halfway through
 a page of results. Test malformed records, a page of skipped entries and an
