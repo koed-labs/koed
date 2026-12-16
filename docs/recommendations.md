@@ -71,7 +71,7 @@ Opening the section reads the feed. Refresh reads current results. It cannot
 start a scan. After a source change, repeat the worker scan if the feed reports
 pending work. The pilot intentionally has no background schedule.
 
-- The [writing matcher](#writing-preference-matcher) supplies the cards.
+- The [activity matcher](#activity-preference-matcher) supplies the cards.
   `suggestions` counts distinct suggested activities across the worker selection.
   The existing `candidates` count measures exact suffix matches separately.
 - **Show evidence** rechecks the current card and opens a list of up to three
@@ -596,10 +596,10 @@ These are proposed gates. The existing results support a local prototype.
 They do not establish a general production yield or a safe default schedule.
 See the [implementation backlog](../TODO.md#personal-recommendations).
 
-## Writing preference matcher
+## Activity preference matcher
 
-The [writing matcher](../packages/core/src/recommendations/choices.ts) recognises
-a limited vocabulary of writing tasks and choices. It requires the same bundle
+The [activity matcher](../packages/core/src/recommendations/choices.ts) recognises
+a limited vocabulary of writing tasks and implementation checks. It requires the same bundle
 in complete requests from four Conversations on three UTC dates with at least
 three different wordings. A short acknowledgement cannot qualify. For
 example, three requests for a concise report and one for a bulleted report
@@ -611,3 +611,8 @@ redundancy before suggesting that interface copy be removed. It never infers
 permission to skip checks, change files or act on feedback. Only catalogue
 phrases may be used as titles and proposals. The detector has no access to
 evaluation labels, Conversation splits or prior ratings.
+
+Implementation checks require a directed comparison with one reference type.
+A request to review a mockup before starting work cannot establish a preference
+for checking the finished implementation against it. Each reference type
+qualifies independently. A reversal holds this activity for the Project.

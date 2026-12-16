@@ -9,9 +9,9 @@ import {
   preferenceLimits,
   preferencePosting,
   rankPreferences,
-  writingSignal,
-  writingRecommendations,
-  type WritingSignal,
+  activitySignal,
+  activityRecommendations,
+  type ActivitySignal,
   type PreferenceDigest,
   type PreferencePosting
 } from "@koed-labs/core/recommendations";
@@ -62,11 +62,12 @@ type State = {
   selection: string;
   preferences: EncryptedPayloadEnvelope | null;
 };
-type Observation = { exact?: PreferencePosting; writing?: WritingSignal };
+type Observation = { exact?: PreferencePosting; activity?: ActivitySignal };
 type EventRow = RecommendationStorageSnapshot["events"][number];
 type Link = RecommendationStorageSnapshot["projectionLinks"][number];
 type Source = Omit<EventRow, "payload"> &
   Omit<Link, "event_id"> & {
+    source_hash: string; // Required by the projected User-turn SQL predicate.
     item_hash: string;
     logical_session_id: string;
     project_ids: string[];
@@ -249,8 +250,8 @@ async function hydrate(
     occurredAt: row.occurred_at
   };
   const exact = preferencePosting(input, digest);
-  const writing = writingSignal(input, digest);
-  return { posting: exact || writing ? { exact, writing } : undefined };
+  const activity = activitySignal(input, digest);
+  return { posting: exact || activity ? { exact, activity } : undefined };
 }
 
 async function checkScan(client: pg.PoolClient, scan: RecommendationPilotScan) {
@@ -266,7 +267,7 @@ async function checkScan(client: pg.PoolClient, scan: RecommendationPilotScan) {
   const selection = digest(
     "selection",
     preferenceDetectorVersion,
-    "writing-v1",
+    "activity-v2",
     CURRENT_CONVERSATION_PROJECTION_VERSION,
     ...projects
   );
@@ -419,12 +420,12 @@ export function advanceRecommendationPilot(
       const active = [...index.values()].flatMap((x) =>
         x.exact ? [x.exact] : []
       );
-      const writing = [...index.values()].flatMap((x) =>
-        x.writing ? [x.writing] : []
+      const activity = [...index.values()].flatMap((x) =>
+        x.activity ? [x.activity] : []
       );
       const suggestions = new Set(
         projects.flatMap((id) =>
-          writingRecommendations(writing, digest("project", id), digest).map(
+          activityRecommendations(activity, digest("project", id), digest).map(
             (r) => r.card.title
           )
         )
@@ -642,14 +643,14 @@ export function readRecommendationPilot(
     const ids = [...index]
       .filter(
         ([, o]) =>
-          o.writing?.scopes.includes(scope) &&
-          o.writing.at >= from.getTime() &&
-          o.writing.at < now.getTime()
+          o.activity?.scopes.includes(scope) &&
+          o.activity.at >= from.getTime() &&
+          o.activity.at < now.getTime()
       )
       .map(([id]) => id);
     const settings = createSettingsRepository(createDb(client));
     const checked = new Set<string>();
-    const sources = new Map<WritingSignal, Source>();
+    const sources = new Map<ActivitySignal, Source>();
     // Recheck the complete contributing set, including contrary observations.
     // Never publish a subset when a scope, policy or source has changed.
     for (let i = 0; i < ids.length; i += pageSize) {
@@ -666,7 +667,7 @@ export function readRecommendationPilot(
         if (performance.now() - started > pageDeadlineMs)
           return { ...response, state: "partial" };
         const row = rows.get(id),
-          signal = index.get(id)!.writing!;
+          signal = index.get(id)!.activity!;
         if (
           !row ||
           !row.bytes ||
@@ -692,9 +693,9 @@ export function readRecommendationPilot(
         sources.set(signal, row);
       }
     }
-    const ranked = writingRecommendations([...sources.keys()], scope, digest);
+    const ranked = activityRecommendations([...sources.keys()], scope, digest);
     const cards = () =>
-      ranked.map(({ card }) => {
+      ranked.map(({ card, support }) => {
         const saved = preferences.decisions.find(
           (d) => d.id === card.id && d.projectId === projectId
         );
@@ -705,6 +706,20 @@ export function readRecommendationPilot(
             state.run_id!,
             state.generation,
             card.version,
+            digest(
+              "source-revisions",
+              ...support.map((signal) => {
+                const row = sources.get(signal)!;
+                return digest(
+                  "revision",
+                  row.id,
+                  row.source_id,
+                  row.item_hash,
+                  row.source_hash
+                );
+              })
+            ),
+            saved?.expectedVersion ?? "",
             saved?.requestId ?? ""
           ),
           decision: saved?.decision ?? ("new" as const)
@@ -764,7 +779,7 @@ export function readRecommendationPilot(
       seen.add(signal.conversation);
       const row = sources.get(signal)!;
       const { posting } = await hydrate(client, scan, row, digest);
-      const fresh = posting?.writing;
+      const fresh = posting?.activity;
       if (
         !fresh ||
         fresh.occurrence !== signal.occurrence ||

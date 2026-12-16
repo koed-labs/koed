@@ -162,7 +162,49 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
           plaintext: payload
         }
       );
-    return { session, id, sourceId, logical, sourceHash };
+    async function reviseEncryptedSource() {
+      const revision = randomUUID();
+      const next = conversationSemanticProjectionSourceHash({
+        projectionVersion,
+        unitType: "user_turn",
+        sourceIdentities: [identity],
+        sourceHashes: [revision],
+        content: text,
+        embeddingContent: text,
+        lcmContent: text,
+        includeInEmbedding: true,
+        includeInLcm: true,
+        chunkIndex: 0
+      });
+      await query("update conversation_items set source_hash=$2 where id=$1", [
+        sourceId,
+        revision
+      ]);
+      await query("update memory_events set source_hash=$2 where id=$1", [
+        id,
+        next
+      ]);
+      payload.metadata.semanticItemManifest[0]!.sourceHash = revision;
+      await upsertEncryptedFieldPayloadWithClient(
+        pool,
+        { userId: owner },
+        provider,
+        {
+          sourceTable: "memory_events",
+          sourceId: id,
+          sourceColumn: "payload",
+          plaintext: payload
+        }
+      );
+    }
+    return {
+      session,
+      id,
+      sourceId,
+      logical,
+      sourceHash,
+      reviseEncryptedSource
+    };
   }
   let runId: string;
   const start = async () => {
@@ -486,6 +528,27 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
     expect((await readRecommendationPilot(pool, scan, save)).state).toBe(
       "stale"
     );
+    const beforeRevision = await feed();
+    if (beforeRevision.state !== "ready")
+      throw new Error("Missing original card");
+    await sources[0]!.reviseEncryptedSource();
+    expect((await feed()).state).toBe("pending");
+    await drain();
+    const revised = await feed();
+    if (revised.state !== "ready") throw new Error("Missing revised card");
+    expect(revised.cards[0]?.id).toBe(beforeRevision.cards[0]?.id);
+    expect(revised.cards[0]?.version).not.toBe(
+      beforeRevision.cards[0]?.version
+    );
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          ...save,
+          requestId: randomUUID(),
+          version: beforeRevision.cards[0]!.version
+        })
+      ).state
+    ).toBe("stale");
     await query("update sessions set thread_source='subagent' where id=$1", [
       sources[0]!.session
     ]);

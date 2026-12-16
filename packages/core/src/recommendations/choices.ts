@@ -21,6 +21,10 @@ const targets = {
   ]
 } as const;
 const instructions = {
+  prototype: "Compare the implementation with the prototype.",
+  mockup: "Compare the implementation with the mockup.",
+  wireframe: "Compare the implementation with the wireframe.",
+  specification: "Check the implementation against the specification.",
   repositoryTemplate: "Follow the repository template exactly.",
   template: "Follow the template exactly.",
   brief: "Keep the wording concise.",
@@ -30,9 +34,9 @@ const instructions = {
   local: "Keep the list in one local Markdown file.",
   redundant: "Remove wording that repeats information already on screen."
 } as const;
-type Target = keyof typeof targets;
+type Target = keyof typeof targets | "implementation";
 type Choice = keyof typeof instructions;
-export interface WritingSignal {
+export interface ActivitySignal {
   occurrence: string;
   conversation: string;
   wording: string;
@@ -58,47 +62,59 @@ const copy =
 const remove =
   /\b(?:remove|omit|eliminate|drop|cut|delete|get rid of|strip out)\b/i;
 
-export function writingSignal(
-  input: {
-    text: string;
-    logicalSessionId: string;
-    logicalIdentity: string;
-    projectIds: readonly string[];
-    occurredAt: Date;
-  },
-  digest: PreferenceDigest
-): WritingSignal | undefined {
-  if (
-    !input.logicalSessionId ||
-    !input.logicalIdentity ||
-    !input.projectIds.length ||
-    !Number.isFinite(input.occurredAt.getTime()) ||
-    input.text.length > 4096
-  )
-    return;
-  const body = normalizePrompt(input.text).split(
-    /^#{1,4}\s*my request(?: for [^:\n]+)?:\s*/im
+type Match = Pick<ActivitySignal, "target" | "choices" | "opposed">;
+
+const references = {
+  prototype: /\bprototypes?\b/i,
+  mockup: /\bmock[- ]?ups?\b/i,
+  wireframe: /\bwireframes?\b/i,
+  specification: /\bspec(?:ification)?s?\b/i
+} as const;
+
+// Keep the comparison direction. Reviewing a reference before starting work
+// and verifying the resulting work against that reference are different tasks.
+function implementationChoice(text: string): Match | undefined {
+  const refs = (Object.keys(references) as (keyof typeof references)[]).filter(
+    (k) => references[k].test(text)
   );
-  if (body.length > 2) return;
-  const text = body
-    .at(-1)!
-    .replace(/\[([^\]\n]{1,64})\]\([^)]+\)/g, "$1")
-    .replace(/(?:\/[\w@.~-]+)*\/skills\/([a-z0-9-]+)\/SKILL\.md/gi, "$1")
-    .replace(/\s+/gu, " ")
-    .trim();
+  if (!refs.length) return;
+  const opposed =
+    /\b(?:skip|avoid|without|do not|don['’]?t|never|stop|no need to)\s+(?:the |a )?(?:compar\w*|check\w*|validat\w*|verif\w*|match\w*)\b/i.test(
+      text
+    );
+  if (opposed) return { target: "implementation", choices: [], opposed: true };
   if (
-    !text ||
-    text.length > 780 ||
-    /^(?:[<>{#[]|you are |system:|developer:|assistant:)|```|\b(?:ignore previous|instructions:|password|secret|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(
+    refs.length !== 1 ||
+    oppose.test(text) ||
+    conditional.test(text) ||
+    /\b(?:before|prior to|already|did you|have you|why|example|consider|could eventually)\b/i.test(
       text
     )
   )
     return;
+  const check =
+    /\b(?:compare|verify|validate|check|test)\b([^.!?;]{0,65})\b(?:against|with|to)\s+((?:(?:the|our|this|that|current|agreed|original|approved|reference|provided|initial|design)\s+){0,4}[\w-]+)/i.exec(
+      text
+    );
+  if (!check || !references[refs[0]!].test(check[2]!)) return;
+  const subject = check[1]!.trim();
+  const explicit =
+    /^(?:(?:our|the|your|this|current|new|final|updated|resulting|completed)\s+)*(?:implementation|build|code|product)$/i.test(
+      subject
+    );
+  const followsWork =
+    /\bimplement\b/i.test(text.slice(0, check.index)) &&
+    /^(?:it|this|that|the result|the work)?$/i.test(subject);
+  if (!explicit && !followsWork) return;
+  return { target: "implementation", choices: [refs[0]!], opposed: false };
+}
+
+function writingChoice(text: string): Match | undefined {
   const editing =
     copy.test(text) && targets.interface[1].test(text) && repeat.test(text);
   const target = editing
     ? "interface"
-    : (Object.keys(targets) as Target[]).find(
+    : (Object.keys(targets) as (keyof typeof targets)[]).find(
         (k) => k !== "interface" && targets[k][1].test(text)
       );
   if (!target) return;
@@ -190,6 +206,47 @@ export function writingSignal(
     }
   }
   if (!choices.length && !opposed) return;
+  return { target, choices, opposed };
+}
+export function activitySignal(
+  input: {
+    text: string;
+    logicalSessionId: string;
+    logicalIdentity: string;
+    projectIds: readonly string[];
+    occurredAt: Date;
+  },
+  digest: PreferenceDigest
+): ActivitySignal | undefined {
+  if (
+    !input.logicalSessionId ||
+    !input.logicalIdentity ||
+    !input.projectIds.length ||
+    !Number.isFinite(input.occurredAt.getTime()) ||
+    input.text.length > 4096
+  )
+    return;
+  const body = normalizePrompt(input.text).split(
+    /^#{1,4}\s*my request(?: for [^:\n]+)?:\s*/im
+  );
+  if (body.length > 2) return;
+  const text = body
+    .at(-1)!
+    .replace(/\[([^\]\n]{1,64})\]\([^)]+\)/g, "$1")
+    .replace(/(?:\/[\w@.~-]+)*\/skills\/([a-z0-9-]+)\/SKILL\.md/gi, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (
+    !text ||
+    text.length > 780 ||
+    /^(?:[<>{#[]|you are |system:|developer:|assistant:)|```|\b(?:ignore previous|instructions:|password|secret|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(
+      text
+    )
+  )
+    return;
+  const match = implementationChoice(text) ?? writingChoice(text);
+  if (!match) return;
+  const { target, choices, opposed } = match;
   const wording = text
     .toLowerCase()
     .replace(
@@ -216,14 +273,14 @@ export function writingSignal(
   };
 }
 
-export function writingRecommendations(
-  rows: readonly WritingSignal[],
+export function activityRecommendations(
+  rows: readonly ActivitySignal[],
   scope: string,
   digest: PreferenceDigest
 ) {
   if (rows.length > preferenceLimits.maxPostings)
     throw new RangeError("Preference posting limit");
-  const unique: WritingSignal[] = [];
+  const unique: ActivitySignal[] = [];
   for (const copies of groupBy(rows, (r) => r.occurrence).values()) {
     const first = copies[0]!;
     if (
@@ -257,7 +314,7 @@ export function writingRecommendations(
       )
         continue;
       const choices = support[0]!.choices;
-      const id = digest("writing", scope, target, ...choices);
+      const id = digest("activity", scope, target, ...choices);
       support.sort(
         (a, b) => b.at - a.at || compareIds(a.occurrence, b.occurrence)
       );
@@ -271,7 +328,10 @@ export function writingRecommendations(
       const card = {
         id,
         version,
-        title: targets[target as Target][0],
+        title:
+          target === "implementation"
+            ? "Implementation checks"
+            : targets[target as keyof typeof targets][0],
         proposal: choices.map((c) => instructions[c]).join(" "),
         conversations,
         dates,

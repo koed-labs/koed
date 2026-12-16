@@ -32,7 +32,17 @@ export function registerPersonalRecommendationRoutes(
   const indexKey = recommendationIndexKey(key);
   app.post(
     "/v1/personal/recommendations",
-    { bodyLimit: 2048, preHandler: context.rateLimit.memoryWrite },
+    {
+      bodyLimit: 2048,
+      preHandler: async (request, reply) => {
+        const parsed = recommendationInputSchema.safeParse(request.body);
+        const limit =
+          parsed.success && parsed.data.action === "feedback"
+            ? context.rateLimit.memoryWrite
+            : context.rateLimit.memoryRead;
+        await limit(request, reply);
+      }
+    },
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       const user = await context.auth.resolveApiTokenUser(request);

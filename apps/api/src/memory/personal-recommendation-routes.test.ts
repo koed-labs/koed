@@ -22,7 +22,10 @@ const setup = (profile = "local_personal") => {
       resolveApiTokenUser: async () => ({ id: ownerUserId }),
       hashSecret: (s: string) => (s === "personal" ? "verified" : "bad")
     },
-    rateLimit: { memoryWrite: async () => undefined }
+    rateLimit: {
+      memoryRead: async () => undefined,
+      memoryWrite: async () => undefined
+    }
   } as unknown as ApiRouteContext;
   registerPersonalRecommendationRoutes(app, context, {} as DbPool, "key");
   return app;
