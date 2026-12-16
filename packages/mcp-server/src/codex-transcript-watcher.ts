@@ -309,7 +309,26 @@ const readActivationState = (
       baselineFileFrontiers?: unknown;
       baselineConversationFrontiers?: unknown;
     };
-    if (parsed.version !== WATCHER_VERSION) return emptyActivationState();
+    if (parsed.version !== WATCHER_VERSION) {
+      if (
+        typeof parsed.version === "number" &&
+        Number.isInteger(parsed.version) &&
+        parsed.version > 0 &&
+        parsed.version < WATCHER_VERSION
+      )
+        return emptyActivationState();
+      throw new Error("invalid_version");
+    }
+    for (const map of [
+      parsed.baselineFileFrontiers,
+      parsed.baselineConversationFrontiers
+    ]) {
+      if (
+        map !== undefined &&
+        (!map || typeof map !== "object" || Array.isArray(map))
+      )
+        throw new Error("invalid_frontiers");
+    }
     const frontiers = new Map<string, number | null>();
     if (
       parsed.baselineFileFrontiers &&
@@ -326,7 +345,7 @@ const readActivationState = (
           frontier >= 0
         ) {
           frontiers.set(fileKey, frontier);
-        }
+        } else throw new Error("invalid_frontier");
       }
     }
     const conversationFrontiers = new Map<string, ConversationFrontier>();
@@ -349,18 +368,27 @@ const readActivationState = (
           /^[0-9a-f]{64}$/.test(tailDigest)
         ) {
           conversationFrontiers.set(sessionId, { frontier, tailDigest });
-        }
+        } else throw new Error("invalid_conversation_frontier");
       }
     }
     const activatedAt =
       parsed.activatedAtMs ?? Date.parse(parsed.activatedAt ?? "");
+    if (
+      (parsed.activatedAtMs !== undefined ||
+        parsed.activatedAt !== undefined) &&
+      (!Number.isFinite(activatedAt) ||
+        !Number.isFinite(new Date(activatedAt).getTime()))
+    )
+      throw new Error("invalid_activation");
     return {
       activatedAt: Number.isFinite(activatedAt) ? activatedAt : null,
       baselineFileFrontiers: frontiers,
       baselineConversationFrontiers: conversationFrontiers
     };
-  } catch {
-    return emptyActivationState();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return emptyActivationState();
+    throw new Error("codex_activation_checkpoint_unreadable", { cause: error });
   }
 };
 
@@ -491,8 +519,14 @@ class BoundedTranscriptDiscovery {
         entries.sort((left, right) => right.name.localeCompare(left.name));
         this.current = { path: directory, entries, index: 0 };
         return true;
-      } catch {
-        // Missing/inaccessible supported roots are retried next full cycle.
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        // This page may already contain entries. Repeat the entire sweep
+        // rather than publishing only the directories that were readable.
+        this.directories.length = 0;
+        throw new Error("codex_discovery_directory_unreadable", {
+          cause: error
+        });
       }
     }
     return false;
@@ -713,11 +747,9 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
   private readonly config: CodexTranscriptWatcherConfig;
   private readonly client: CodexTranscriptWatcherClient;
   private activatedAt: number | null;
-  private readonly baselineFileFrontiers: Map<string, number | null>;
-  private readonly baselineConversationFrontiers: Map<
-    string,
-    ConversationFrontier
-  >;
+  private activationPending = false;
+  private baselineFileFrontiers: Map<string, number | null>;
+  private baselineConversationFrontiers: Map<string, ConversationFrontier>;
   private readonly discovery: BoundedTranscriptDiscovery;
   private readonly compressedReader: CodexCompressedTranscriptReader;
   private readonly historyMetadataReader?: CodexHistoryMetadataReader;
@@ -793,7 +825,13 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.config = config;
     this.historicalObserver = historicalObserver;
     this.historyMetadataReader = historyMetadataReader;
-    const activationState = readActivationState(config);
+    let activationState: WatcherActivationState;
+    try {
+      activationState = readActivationState(config);
+    } catch {
+      this.activationPending = true;
+      activationState = emptyActivationState();
+    }
     this.activatedAt = activationState.activatedAt;
     this.baselineFileFrontiers = activationState.baselineFileFrontiers;
     this.baselineConversationFrontiers =
@@ -935,6 +973,15 @@ class CodexTranscriptWatcher implements CodexTranscriptWatcherHandle {
     this.metrics.lastScanAt = new Date().toISOString();
     const failuresBefore = this.failureCount;
     try {
+      if (this.activationPending) {
+        const restored = readActivationState(this.config);
+        this.activatedAt = restored.activatedAt;
+        this.baselineFileFrontiers = restored.baselineFileFrontiers;
+        this.baselineConversationFrontiers =
+          restored.baselineConversationFrontiers;
+        this.activationPending = false;
+        if (this.activatedAt !== null) this.metrics.state = "running";
+      }
       const periodicPoll = this.periodicPollRequested;
       this.periodicPollRequested = false;
       if (

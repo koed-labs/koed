@@ -3002,6 +3002,71 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
   });
 
+  it("holds discovery until an unreadable directory is available", async () => {
+    const root = temporaryDirectory();
+    const config = watcherConfig(root);
+    const missing = path.join(root, "offline");
+    writeFileSync(missing, "unavailable");
+    config.roots.push(path.join(missing, "sessions"));
+    writeFileSync(transcriptPath(root), line(sessionRecord("healthy")));
+    const offerCandidates = vi.fn();
+    const watcher = trackedWatcher(new FakeWatcherClient(), config, {
+      offerCandidates,
+      selectionFor: () => undefined
+    });
+    await watcher.scanNow();
+    expect(watcher.snapshot()).toMatchObject({
+      state: "starting",
+      lastErrorCode: "codex_discovery_directory_unreadable"
+    });
+    expect(offerCandidates).not.toHaveBeenCalled();
+    rmSync(missing);
+    mkdirSync(config.roots[1]!, { recursive: true });
+    writeFileSync(
+      path.join(config.roots[1]!, "rollout-other.jsonl"),
+      line(sessionRecord("restored"))
+    );
+    await watcher.scanNow();
+    expect(watcher.snapshot().state).toBe("running");
+    expect(offerCandidates.mock.calls[0]?.[0]).toHaveLength(2);
+  });
+
+  it.each(["{", '{"version":5,"baselineFileFrontiers":{"key":-1}}'])(
+    "resumes from a repaired activation checkpoint (%s)",
+    async (broken) => {
+      const root = temporaryDirectory();
+      const config = watcherConfig(root);
+      const file = transcriptPath(root);
+      writeFileSync(file, line(sessionRecord("recover")));
+      const client = new FakeWatcherClient();
+      const initial = trackedWatcher(client, config);
+      await initial.scanNow();
+      await initial.stop();
+      const checkpoint = path.join(
+        config.koedHome,
+        "state",
+        "codex-transcript-watcher.json"
+      );
+      const saved = readFileSync(checkpoint);
+      writeFileSync(checkpoint, broken);
+      appendFileSync(file, line(userRecord("during outage")));
+      const watcher = trackedWatcher(client, config);
+      await watcher.scanNow();
+      expect(watcher.snapshot()).toMatchObject({
+        state: "starting",
+        lastErrorCode: "codex_activation_checkpoint_unreadable"
+      });
+      expect(readFileSync(checkpoint, "utf8")).toBe(broken);
+      expect(client.itemBatches).toEqual([]);
+      writeFileSync(checkpoint, saved);
+      await watcher.scanNow();
+      expect(client.itemBatches.flat().map((item) => item.rawText)).toEqual([
+        "during outage"
+      ]);
+      expect(watcher.snapshot().lastErrorCode).toBeNull();
+    }
+  );
+
   it("offers an incomplete history inventory when the saved frontier lookup fails", async () => {
     const root = temporaryDirectory();
     const config = watcherConfig(root);
