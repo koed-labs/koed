@@ -560,3 +560,19 @@ displaced candidates. Never count unreviewed cards as positive.
 These are proposed gates. The existing results support a local prototype.
 They do not establish a general production yield or a safe default schedule.
 See the [implementation backlog](../TODO.md#personal-recommendations).
+
+## Writing preference matcher
+
+The [writing matcher](../packages/core/src/recommendations/choices.ts) recognises
+a limited vocabulary of writing tasks and choices. It requires the same bundle
+in complete requests from four Conversations on three UTC dates with at least
+three different wordings. A short acknowledgement cannot qualify. For
+example, three requests for a concise report and one for a bulleted report
+cannot establish a preference for concise bulleted reports.
+
+A direct reversal holds the entire task for that Project. Ambiguous language
+can cause missed matches. The matcher requires explicit repetition or
+redundancy before suggesting that interface copy be removed. It never infers
+permission to skip checks, change files or act on feedback. Only catalogue
+phrases may be used as titles and proposals. The detector has no access to
+evaluation labels, Conversation splits or prior ratings.
