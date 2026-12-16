@@ -22,6 +22,14 @@ export type ToolDisplayWrite = {
   presentation_renderer: string | null;
 };
 
+// Ordered upserts retain the call ID for canonical records. With numeric
+// IDs they retain the smaller sequence, which must be the call here.
+const retainsCallId = (call: string, output: string) =>
+  (call.endsWith(":tool_call") && output.endsWith(":tool_result")) ||
+  (/^(0|[1-9][0-9]{0,14})$/.test(call) &&
+    /^(0|[1-9][0-9]{0,14})$/.test(output) &&
+    Number(call) < Number(output));
+
 // Only combine a new call followed by its own output. More complex histories
 // retain the ordered upserts, including transcript and identity reconciliation.
 const completeToolPairs = (writes: ToolDisplayWrite[]) => {
@@ -47,9 +55,7 @@ const completeToolPairs = (writes: ToolDisplayWrite[]) => {
       call.captured_at > output.captured_at ||
       !call.transcript_item_id ||
       !output.transcript_item_id ||
-      !/^(0|[1-9][0-9]{0,14})$/.test(call.transcript_item_id) ||
-      !/^(0|[1-9][0-9]{0,14})$/.test(output.transcript_item_id) ||
-      Number(call.transcript_item_id) >= Number(output.transcript_item_id)
+      !retainsCallId(call.transcript_item_id, output.transcript_item_id)
     )
       return null;
     pairs.push({ call, output });
@@ -65,6 +71,7 @@ export const insertHistoricalToolPairs = async (
 ): Promise<number | null> => {
   const pairs = completeToolPairs(writes);
   if (!pairs) return null;
+  await pool.query("savepoint historical_tool_pairs");
   const inserted = await pool.query(
     `insert into tool_events (
       session_id, turn_id, owner_user_id, visibility, tool_name, tool_input,
@@ -82,8 +89,13 @@ export const insertHistoricalToolPairs = async (
     on conflict do nothing`,
     [JSON.stringify(pairs.map((pair) => pair.call))]
   );
-  if (inserted.rowCount !== pairs.length)
-    throw new Error("Tool history already exists");
+  if (inserted.rowCount !== pairs.length) {
+    // A replay can mix existing and fresh calls. Undo just this attempt
+    // before applying the normal ordered upserts within the same page.
+    await pool.query("rollback to savepoint historical_tool_pairs");
+    await pool.query("release savepoint historical_tool_pairs");
+    return null;
+  }
   // Keep the update visible to change tracking and graph notifications.
   const updated = await pool.query(
     `update tool_events t
@@ -104,5 +116,6 @@ export const insertHistoricalToolPairs = async (
   );
   if (updated.rowCount !== pairs.length)
     throw new Error("Missing historical call");
+  await pool.query("release savepoint historical_tool_pairs");
   return pairs.length;
 };

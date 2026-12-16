@@ -439,11 +439,17 @@ export const loadChunkedConversationItem = async (
     ? observationChunks.rows
     : (parentChunks?.rows ?? []);
 
-  const hydratedChunks = await Promise.all(
+  // A sibling may still need this transaction's client for another column
+  // after a decryption fails. Drain every read before rollback and release.
+  const reads = await Promise.allSettled(
     chunkRows.map((chunk) =>
       hydrateConversationProjectionRow(pool, provider, chunk)
     )
   );
+  const hydratedChunks = reads.map((read) => {
+    if (read.status === "rejected") throw read.reason;
+    return read.value;
+  });
   if (hydratedChunks.length !== expectedCount) {
     throw new Error(
       `Incomplete transport chunk group: expected ${expectedCount}, found ${hydratedChunks.length}`

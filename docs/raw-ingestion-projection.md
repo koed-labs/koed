@@ -929,22 +929,39 @@ The Worker commits a bounded Historical Import Projection pass in one
 transaction. It holds session, item and shared policy locks until commit.
 Dispatch and progress reporting use the committed result. If an item fails,
 Koed rolls back the pass and selects again using the usual per-item error
-handling and the original deadline. A connection or commit failure is not
-treated as an item error. Live and explicitly targeted Projection keep their
-per-item behaviour.
+handling and the original deadline. A page containing a previously failed
+item goes straight to per-item handling so a slow rejection cannot consume
+the same budget twice on every pass. Lock timeouts, deadlocks, cancellations
+and unexpected connection loss leave unfinished work available for retry.
 
-Historical Projection checks ordinary item revisions together under row locks
-in ID order. Logical items assembled from multiple records retain individual
-checks. Repeated plaintext display and event writes use named statements on
-the transaction connection. A tool name on the current item takes precedence
-over lookup by call ID. Evidence links are inserted together per event and
+The transaction shares a lock with other historical passes. Approval Activity
+correction takes that lock exclusively before touching source rows, preventing
+a conflict with the order in which Projection locks backlog counters. A
+multi-session pass locks those counters in session and visibility order.
+Projection waits for all encrypted chunk reads before releasing the connection.
+Live and targeted Projection keep their per-item behaviour.
+
+Historical Projection locks Captured Sessions before their Conversation Items
+and then locks the backlog counters. This matches the order used by Personal
+Device Sync publication and source exclusion. If another transaction holds
+a conflicting Session or source row lock, a time-bounded pass stops before
+that selection unit. Earlier complete units can commit and the remaining
+items stay pending for a later pass. Projection checks ordinary item revisions
+together under row locks in ID order. Logical items assembled from multiple
+records retain individual checks. Repeated plaintext display and event writes
+use named statements on the transaction connection. A tool name on the current item takes precedence
+over lookup by call ID. Historical plaintext tool writes resolve missing names
+in one query per pass, matching each call within its owner and session and
+preferring the earliest observed name. Evidence links are inserted together per event and
 role, preserving their input positions and checking owner and visibility.
 
 For small batches of new, ordered plaintext tool pairs, Historical Projection
 inserts calls together and then updates them with their outputs. Keeping the
 two operations preserves Personal Selection change tracking and graph
 notifications. Encrypted display writes and mixed histories use ordered
-upserts. A conflict rolls back the pass before per-item retry.
+upserts. If a call already exists, a savepoint rolls back just the tool inserts
+before ordered upserts resume in the same pass. Other write failures still
+roll back the pass before per-item retry.
 
 Historical Projection inserts up to 32 new Memory Events per statement,
 checking session access and linking evidence in the same statement. It
@@ -1031,6 +1048,30 @@ connected AI Client still performs synthesis.
 
 Historical batches meter every physical raw row and all raw JSON, text, and
 transport-chunk bytes before admission. Completed-turn segments remain atomic.
+For historical batches without explicit item IDs, PostgreSQL first estimates
+which Captured Sessions could fill the row limit using only pending row
+counts. Statement triggers on Conversation Items maintain these counts and
+payload byte totals per owner, session and visibility. The final selector
+applies the byte limit to the eligible rows. The migration initializes both
+totals under the index build lock. Changes roll back with the source write;
+drained sessions leave no counter row. A session keeps its first
+import admission time even after earlier pages have been projected. Sessions
+with the same admission time stay together so their events can be ordered
+across sessions. This estimate only narrows the search: normal eligibility,
+turn boundaries and byte limits still apply. If the selected sessions do not
+cover all pending work and cannot supply enough eligible rows or an actionable
+segment, PostgreSQL returns no payloads and Koed retries over the full queue.
+Koed also uses the full selection for sessionless historical rows.
+
+The tool name lookup indexes a fixed-size digest of the tool call ID so that
+long imported IDs fit in the index. Projection verifies the full ID before
+using a linked tool name.
+
+Personal Selection reads owner and session IDs directly from source rows
+instead of converting complete transcript payloads to JSON. An edit still
+records the previous session before the new one, even when both are the same.
+Unchanged rows do not generate changes.
+
 PostgreSQL ranks the pending segments using their ordering fields and byte
 counts, then reads the admitted payloads in the same database statement.
 A batch admits segments in chronological order while their cumulative rows and

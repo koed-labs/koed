@@ -1443,6 +1443,57 @@ const projectionHardMaxTokens = (): number =>
     QWEN_OPERATIONAL_MAX_TOKENS
   );
 
+// Estimate the smallest prefix of whole sessions that could fill the row
+// budget. The count deliberately overestimates eligibility: the selector
+// below still applies every normal filter and verifies the prefix afterwards.
+const historicalSessionPrefixSql = `
+  session_prefix as (
+    select pending.session_id,
+      -- Keep every admission tie: event time ranks units within the tie.
+      sum(pending.pending_rows) over (
+        order by admission.first_at asc nulls last
+        groups between unbounded preceding and 1 preceding
+      ) as preceding_rows
+    from historical_projection_backlog pending
+    left join lateral (
+      select history.import_observed_at as first_at
+      from conversation_items history
+      where history.owner_user_id = $1
+        and history.session_id = pending.session_id
+        and history.visibility = pending.visibility
+        and history.import_observed_at is not null
+        and history.memory_excluded_at is null and history.personal_deleted_at is null
+      order by history.import_observed_at
+      limit 1
+    ) admission on true
+    where pending.owner_user_id = $1
+  ),`;
+
+const historicalSessionFilterSql = `
+  -- A sessionless row can share a boundary with a session via its external
+  -- id. In that case use the unrestricted selector instead.
+  and not exists (
+    select 1 from conversation_items
+    where owner_user_id = $1 and session_id is null
+      and projection_work_class = 'historical_import_backfill'
+      and projection_status in ('pending', 'error')
+      and memory_excluded_at is null and personal_deleted_at is null
+  )
+  and ci.session_id = any(array(
+    select session_id from session_prefix where coalesce(preceding_rows, 0) < $2
+  ))`;
+
+// Reject an inconclusive prefix before returning any payloads. The oldest
+// parked unit can exceed the byte budget and will be read again on fallback.
+const historicalPrefixSufficientSql = `
+  and (
+    not exists (select 1 from session_prefix where preceding_rows >= $2)
+    or (
+      (select count(*) from unit_items) >= $2
+      and exists (select 1 from first_actionable_unit)
+    )
+  )`;
+
 // Source records that complete a turn and seal its pending agent output.
 const turnCompleteSignalSql = (alias: string): string => `
   (
@@ -1564,47 +1615,48 @@ const conversationItemToolEventIdentity = (
   return logicalItem.sourceIdentity;
 };
 
-const conversationItemToolName = async (
-  pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  raw: Record<string, unknown>,
-  metadata: Record<string, unknown>,
-  toolCall: Record<string, unknown>,
-  callId: string | null
-): Promise<string> =>
-  stringField(metadata, "toolName") ??
-  stringField(toolCall, "name") ??
-  stringField(toolCall, "title") ??
-  (await loadLinkedToolNameForCallId(pool, row, callId)) ??
-  stringField(conversationItemToolPayload(raw), "name") ??
-  stringField(conversationItemToolPayload(raw), "title") ??
-  stringField(raw, "tool_name") ??
-  stringField(raw, "name") ??
-  stringField(raw, "method") ??
-  "tool";
+type LinkedToolName = {
+  write: ToolDisplayWrite;
+  owner: string | null;
+  callId: string;
+};
 
-const loadLinkedToolNameForCallId = async (
+// The same call ID may occur in multiple sessions. Resolve each request
+// independently, retaining the original order for conflicting names.
+const resolveLinkedToolNames = async (
   pool: pg.Pool,
-  row: ConversationProjectionRawRow,
-  callId: string | null
-): Promise<string | null> => {
-  if (!callId || !row.session_id) {
-    return null;
-  }
-  const result = await pool.query<{ tool_name: string | null }>(
+  requests: LinkedToolName[]
+) => {
+  if (!requests.length) return;
+  const result = await pool.query<{
+    position: number;
+    tool_name: string | null;
+  }>(
     `
-      select metadata ->> 'toolName' as tool_name
-      from conversation_items
-      where session_id = $1
-        and owner_user_id = $2
-        and metadata #>> '{toolCall,id}' = $3
-        and metadata ->> 'toolName' is not null
-      order by observed_at asc, source_sequence asc nulls last, id asc
-      limit 1
+      select (request.n - 1)::int as position, (
+        select metadata ->> 'toolName'
+        from conversation_items
+        where session_id = request.session_id
+          and owner_user_id = request.owner_id
+          -- The bounded index key narrows candidates. Always match the full ID.
+          and md5(metadata #>> '{toolCall,id}') = md5(request.call_id)
+          and metadata #>> '{toolCall,id}' = request.call_id
+          and metadata ->> 'toolName' is not null
+        order by observed_at asc, source_sequence asc nulls last, id asc
+        limit 1
+      ) as tool_name
+      from unnest($1::uuid[], $2::uuid[], $3::text[]) with ordinality
+        as request(session_id, owner_id, call_id, n)
     `,
-    [row.session_id, row.owner_user_id, callId]
+    [
+      requests.map((r) => r.write.session_id),
+      requests.map((r) => r.owner),
+      requests.map((r) => r.callId)
+    ]
   );
-  return result.rows[0]?.tool_name ?? null;
+  for (const { position, tool_name } of result.rows) {
+    if (tool_name !== null) requests[position]!.write.tool_name = tool_name;
+  }
 };
 
 const conversationItemToolInput = (
@@ -3762,6 +3814,27 @@ const lcmClaimError = (
 
 class RetryProjectionItems extends Error {}
 
+// A database interruption is not evidence that the source item is malformed.
+const throwIfProjectionInterrupted = (error: unknown): void => {
+  while (error instanceof RetryProjectionItems) error = error.cause;
+  // node-postgres can report a socket close without a SQLSTATE.
+  if (
+    error instanceof Error &&
+    error.message === "Connection terminated unexpectedly"
+  ) {
+    throw error;
+  }
+  if (!isRecord(error)) return;
+  const code = stringField(error, "code");
+  if (
+    code &&
+    /^(?:08...|40...|53...|55P03|57P0[123]|57014|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(
+      code
+    )
+  )
+    throw error;
+};
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
@@ -4887,51 +4960,58 @@ const buildMemorySourceRepository = (
           `,
           [actor.userId]
         );
-      }
-      if (
-        !historicalBatch &&
-        !conversationItemIds &&
-        workClass === "historical_import_backfill"
-      ) {
-        const client = await pool.connect();
-        let discard = false;
-        try {
-          await client.query("begin");
-          const repository = buildMemorySourceRepository(
-            createSavepointPool(client, "historical_projection"),
-            options,
-            { deadlineAt }
-          );
-          const projected = await repository.projectPendingConversationItems(
-            actor,
-            input
-          );
-          const committed = await client.query("commit");
-          if (committed.command !== "COMMIT") {
-            throw new Error("Historical Projection transaction did not commit");
-          }
-          return projected;
-        } catch (error) {
+        if (workClass === "historical_import_backfill") {
+          const client = await pool.connect();
+          let discard = false;
           try {
-            await client.query("rollback");
-          } catch (rollbackError) {
-            discard = true;
-            throw rollbackError;
+            await client.query("begin");
+            // Correction takes this lock exclusively, then updates raw rows
+            // before their counters. A page can take those locks in reverse.
+            await client.query(
+              "select pg_advisory_xact_lock_shared(hashtextextended('approval-activity-remediation',0))"
+            );
+            const repository = buildMemorySourceRepository(
+              createSavepointPool(client, "historical_projection"),
+              options,
+              { deadlineAt }
+            );
+            const projected = await repository.projectPendingConversationItems(
+              actor,
+              input
+            );
+            const committed = await client.query("commit");
+            if (committed.command !== "COMMIT") {
+              throw new Error(
+                "Historical Projection transaction did not commit"
+              );
+            }
+            return projected;
+          } catch (error) {
+            try {
+              await client.query("rollback");
+            } catch (rollbackError) {
+              discard = true;
+              throw rollbackError;
+            }
+            // Reselect after rollback; the ordinary path isolates individual errors.
+            throwIfProjectionInterrupted(error);
+            if (!(error instanceof RetryProjectionItems)) throw error;
+          } finally {
+            client.release(discard);
           }
-          // Reselect after rollback; the ordinary path isolates individual errors.
-          if (!(error instanceof RetryProjectionItems)) throw error;
-        } finally {
-          client.release(discard);
         }
       }
-      const rows = await pool.query<
-        ConversationProjectionRawRow & {
-          selection_unit_id: string;
-          selection_unit_seal_parked: boolean;
-        }
-      >(
-        `
-        with pending_items as (
+      const selectRows = (usePrefix: boolean) =>
+        pool.query<
+          ConversationProjectionRawRow & {
+            selection_unit_id: string;
+            selection_unit_seal_parked: boolean;
+            previously_failed: boolean;
+          }
+        >(
+          `
+        with ${usePrefix ? historicalSessionPrefixSql : ""}
+        pending_items as (
           -- Rank units with only their ordering and budget fields. Load the
           -- payloads from the same statement snapshot after admission.
           select
@@ -4997,6 +5077,7 @@ const buildMemorySourceRepository = (
               )
             )
             and ci.owner_user_id = $1
+            ${usePrefix ? historicalSessionFilterSql : ""}
             and pds_session_recall_ready(ci.session_id)
         ), pending_historical_sessions as (
           select distinct session_id, visibility
@@ -5005,17 +5086,20 @@ const buildMemorySourceRepository = (
             and session_id is not null
         ), historical_admissions as (
           -- The first page still sets priority after Projection processes it.
-          select history.session_id, history.visibility,
-            min(history.import_observed_at) as first_admission_at
+          select pending.session_id, pending.visibility, first_history.first_admission_at
           from pending_historical_sessions pending
-          join conversation_items history
-            on history.session_id = pending.session_id
-            and history.visibility = pending.visibility
-            and history.owner_user_id = $1
-          where history.import_observed_at is not null
-            and history.memory_excluded_at is null
-            and history.personal_deleted_at is null
-          group by history.session_id, history.visibility
+          cross join lateral (
+            select history.import_observed_at as first_admission_at
+            from conversation_items history
+            where history.session_id = pending.session_id
+              and history.visibility = pending.visibility
+              and history.owner_user_id = $1
+              and history.import_observed_at is not null
+              and history.memory_excluded_at is null
+              and history.personal_deleted_at is null
+            order by history.import_observed_at
+            limit 1
+          ) first_history
         ), ordered_items as (
           select
             pending_items.*,
@@ -5187,6 +5271,7 @@ const buildMemorySourceRepository = (
           ) as session_project_id,
           s.cwd as session_cwd,
           s.metadata as session_metadata,
+          ci.projection_status = 'error' as previously_failed,
           au.oldest_id as selection_unit_id,
           au.seal_parked as selection_unit_seal_parked
         from unit_items pi
@@ -5200,8 +5285,8 @@ const buildMemorySourceRepository = (
           and au.projection_work_class = pi.projection_work_class
         join conversation_items ci on ci.id = pi.id
         left join sessions s on s.id = ci.session_id
-        where ci.transport_chunk_count = 1
-          or ci.transport_chunk_index = 0
+        where (ci.transport_chunk_count = 1 or ci.transport_chunk_index = 0)
+          ${usePrefix ? historicalPrefixSufficientSql : ""}
         order by
           au.unit_number asc,
           pi.is_turn_complete_signal asc,
@@ -5214,17 +5299,33 @@ const buildMemorySourceRepository = (
           end asc,
           pi.id asc
       `,
-        [
-          actor.userId,
-          limit,
-          conversationItemIds,
-          visibility,
-          workClass,
-          maxBytes,
-          presentationOnly
-        ]
-      );
+          [
+            actor.userId,
+            limit,
+            conversationItemIds,
+            visibility,
+            workClass,
+            maxBytes,
+            presentationOnly
+          ]
+        );
 
+      // Later sessions cannot fit after a full prefix, except for the
+      // first actionable unit when everything before it is parked. Discard
+      // an inconclusive result entirely; never combine two snapshots.
+      const usePrefix =
+        workClass === "historical_import_backfill" && !conversationItemIds;
+      let rows = await selectRows(usePrefix);
+      if (usePrefix && rows.rows.length === 0) {
+        rows = await selectRows(false);
+      }
+      // Do not spend the same deadline twice on a known failure every pass.
+      // Reselect through the isolated path before attempting any item writes.
+      if (historicalBatch && rows.rows.some((row) => row.previously_failed)) {
+        throw new RetryProjectionItems(
+          "Retry previously failed items individually"
+        );
+      }
       const projectionCoordinatorClient = await pool.connect();
       const projectionSessionLockKeys = uniqueOrderedStrings(
         rows.rows.flatMap((row) =>
@@ -5452,6 +5553,8 @@ const buildMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (workClass === "historical_import_backfill")
+            throwIfProjectionInterrupted(error);
           if (historicalBatch)
             throw new RetryProjectionItems("Retry individual items", {
               cause: error
@@ -5506,6 +5609,7 @@ const buildMemorySourceRepository = (
         };
 
         const processedSourceIdentities = new Set<string>();
+        const pendingToolNames: LinkedToolName[] = [];
         const pendingTools:
           | { row: ToolDisplayWrite; persist: () => Promise<void> }[]
           | null =
@@ -5907,15 +6011,20 @@ const buildMemorySourceRepository = (
         };
 
         const waitingForAgentSealSourceIds = new Set<string>();
-        let activeSelectionUnitId: string | null = null;
-        // Keep chronological order so we can check parked turns for seals,
-        // but give the first actionable historical unit a chance to run.
-        let firstActionableUnitId =
-          deadlineAt && workClass === "historical_import_backfill"
-            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
-                ?.selectionUnitId
-            : undefined;
-
+        // A bounded pass must not wait for a busy later unit. Preserve
+        // chronological order and never project a partial selection unit.
+        const skipLocked = historicalBatch && deadlineAt ? " skip locked" : "";
+        const deferFromBlockedUnit = (
+          blocked: (candidate: ConversationProjectionCandidate) => boolean
+        ) => {
+          if (!skipLocked) return;
+          const first = candidates.find(blocked);
+          if (!first) return;
+          const start = candidates.findIndex(
+            (candidate) => candidate.selectionUnitId === first.selectionUnitId
+          );
+          candidates.length = start;
+        };
         const readFreshness = (ids: string[], lock: boolean) =>
           projectionCoordinatorClient.query<{
             id: string;
@@ -5929,24 +6038,72 @@ const buildMemorySourceRepository = (
                 projection_policy_revision::text as projection_policy_revision
               from conversation_items
               where id = any($1::uuid[]) and owner_user_id = $2
-              order by id ${lock ? "for update" : ""}`,
+                and memory_excluded_at is null and personal_deleted_at is null
+              order by id ${lock ? "for no key update" + skipLocked : ""}`,
             [ids, actor.userId]
           );
-        // Ordinary items have one candidate per row. Lock them in stable order
-        // so their revision stays current until this historical pass commits.
-        const ordinaryIds = historicalBatch
-          ? candidates
-              .filter(({ row }) => row.logical_source_id === null)
-              .map(({ row }) => row.id)
+        // PDS publication locks Sessions before their items. Exclusion writes
+        // lock items before the backlog trigger updates session counters.
+        const selectedSessionIds = () =>
+          uniqueOrderedStrings(
+            candidates.flatMap(({ row }) =>
+              row.session_id ? [row.session_id] : []
+            )
+          );
+        const sessionIds = historicalBatch ? selectedSessionIds() : [];
+        if (sessionIds.length) {
+          const locked = await projectionCoordinatorClient.query<{
+            id: string;
+          }>(
+            `select id from sessions where id = any($1::uuid[]) order by id for key share${skipLocked}`,
+            [sessionIds]
+          );
+          if (locked.rows.length !== sessionIds.length) {
+            const available = new Set(locked.rows.map(({ id }) => id));
+            deferFromBlockedUnit(
+              ({ row }) =>
+                row.session_id !== null && !available.has(row.session_id)
+            );
+          }
+        }
+        // Protect every physical source, including transport chunks. Only
+        // ordinary items reuse this snapshot for their revision checks.
+        const selectedIds = historicalBatch
+          ? candidates.flatMap(({ sourceIds }) => sourceIds)
           : [];
-        const lockedRows = ordinaryIds.length
+        const lockedRows = selectedIds.length
           ? new Map(
-              (await readFreshness(ordinaryIds, true)).rows.map((row) => [
+              (await readFreshness(selectedIds, true)).rows.map((row) => [
                 row.id,
                 row
               ])
             )
           : null;
+        if (lockedRows) {
+          deferFromBlockedUnit(({ sourceIds }) =>
+            sourceIds.some((id) => !lockedRows.has(id))
+          );
+        }
+        const counterSessions =
+          sessionIds.length > 1 ? selectedSessionIds() : [];
+        if (counterSessions.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [actor.userId, counterSessions]
+          );
+        }
+        let activeSelectionUnitId: string | null = null;
+        // Keep chronological order so we can check parked turns for seals,
+        // but give the first actionable historical unit a chance to run.
+        let firstActionableUnitId =
+          deadlineAt && workClass === "historical_import_backfill"
+            ? candidates.find((candidate) => !candidate.selectionUnitSealParked)
+                ?.selectionUnitId
+            : undefined;
+
+        const visitedSourceIds: string[] = [];
         for (const candidate of candidates) {
           if (
             activeSelectionUnitId !== null &&
@@ -5957,6 +6114,7 @@ const buildMemorySourceRepository = (
           ) {
             break;
           }
+          if (skipLocked) visitedSourceIds.push(candidate.row.id);
           activeSelectionUnitId = candidate.selectionUnitId;
           if (activeSelectionUnitId === firstActionableUnitId)
             firstActionableUnitId = undefined;
@@ -5976,6 +6134,9 @@ const buildMemorySourceRepository = (
             disposition
           } = candidate;
           try {
+            // An exclusion can commit while we wait for the source locks.
+            if (lockedRows && sourceIds.some((id) => !lockedRows.has(id)))
+              continue;
             const current =
               lockedRows && row.logical_source_id === null
                 ? lockedRows.get(row.id)
@@ -6399,19 +6560,23 @@ const buildMemorySourceRepository = (
                 toolResponse !== undefined
                   ? encryptedDisplayPayloadMarker("tool_events")
                   : toolResponse;
+              const explicitName =
+                stringField(metadata, "toolName") ??
+                stringField(toolCall, "name") ??
+                stringField(toolCall, "title");
               const toolWrite: ToolDisplayWrite = {
                 session_id: row.session_id,
                 turn_id: row.turn_id,
                 owner_user_id: ownerUserId,
                 visibility: row.visibility,
-                tool_name: await conversationItemToolName(
-                  pool,
-                  row,
-                  raw,
-                  metadata,
-                  toolCall,
-                  callId
-                ),
+                tool_name:
+                  explicitName ??
+                  stringField(conversationItemToolPayload(raw), "name") ??
+                  stringField(conversationItemToolPayload(raw), "title") ??
+                  stringField(raw, "tool_name") ??
+                  stringField(raw, "name") ??
+                  stringField(raw, "method") ??
+                  "tool",
                 tool_input: toolInputForStorage,
                 tool_response: toolResponseForStorage,
                 status: stringField(metadata, "status") ?? null,
@@ -6434,6 +6599,15 @@ const buildMemorySourceRepository = (
                 presentation_mode: projectionPolicy.presentation.mode,
                 presentation_renderer: projectionPolicy.presentation.renderer
               };
+              if (explicitName == null && callId) {
+                const request = {
+                  write: toolWrite,
+                  owner: row.owner_user_id,
+                  callId
+                };
+                if (pendingTools) pendingToolNames.push(request);
+                else await resolveLinkedToolNames(pool, [request]);
+              }
               const persist = async () => {
                 const inserted = await runDisplayRowUpsert<{
                   id: string;
@@ -6707,6 +6881,7 @@ const buildMemorySourceRepository = (
         }
         if (pendingTools?.length) {
           try {
+            await resolveLinkedToolNames(pool, pendingToolNames);
             const count = await insertHistoricalToolPairs(
               pool,
               pendingTools.map((tool) => tool.row)
@@ -6759,7 +6934,10 @@ const buildMemorySourceRepository = (
             [
               waitingSourceIds,
               uniqueOrderedStrings([
-                ...rows.rows.map((row) => row.id),
+                // Do not clear seal marks or wait on rows in deferred units.
+                ...(skipLocked
+                  ? visitedSourceIds
+                  : rows.rows.map((row) => row.id)),
                 ...waitingSourceIds
               ])
             ]
