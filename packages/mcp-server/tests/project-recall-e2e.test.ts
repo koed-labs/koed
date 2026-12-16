@@ -275,7 +275,8 @@ describe.skipIf(!databaseUrl)(
     });
 
     function fixtureRuntime(
-      executor: MemoryToolExecutor
+      executor: MemoryToolExecutor,
+      hold: () => boolean = () => false
     ): KoedMcpRuntimeClient {
       const tasks = new Map<string, MemoryAnswerTask>();
       return {
@@ -292,15 +293,17 @@ describe.skipIf(!databaseUrl)(
           invocationKey,
           signal
         ) => {
-          const result = await executor.execute(
-            "memory_answer",
-            input,
-            callerContext,
-            signal
-          );
+          const result = hold()
+            ? null
+            : await executor.execute(
+                "memory_answer",
+                input,
+                callerContext,
+                signal
+              );
           const task = {
             id: randomUUID(),
-            status: "completed",
+            status: result ? "completed" : "accepted",
             version: 1,
             invocationKey: invocationKey ?? null,
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -314,8 +317,17 @@ describe.skipIf(!databaseUrl)(
           if (!task) throw new Error("Unknown fixture task.");
           return task;
         },
-        cancelMemoryAnswerTask: async () => {
-          throw new Error("Unexpected task cancellation");
+        cancelMemoryAnswerTask: async (id) => {
+          const task = tasks.get(id);
+          if (task?.status !== "accepted")
+            throw new Error("Expected a pending fixture task");
+          const cancelled = {
+            ...task,
+            status: "cancelled" as const,
+            version: task.version + 1
+          };
+          tasks.set(id, cancelled);
+          return cancelled;
         }
       };
     }
@@ -877,11 +889,12 @@ describe.skipIf(!databaseUrl)(
         );
         const [clientTransport, serverTransport] =
           InMemoryTransport.createLinkedPair();
+        let holdTask = false;
         const server = serveStdio(
           (context) =>
             createKoedMcpServer(context, {
               environment,
-              runtimeClient: fixtureRuntime(executor)
+              runtimeClient: fixtureRuntime(executor, () => holdTask)
             }),
           { transport: serverTransport, legacy: "reject" }
         );
@@ -896,57 +909,97 @@ describe.skipIf(!databaseUrl)(
         await mcp.connect(clientTransport);
         for (const [index, folder] of folders.entries()) {
           const { common } = start(folder, "What was the decision?");
-          const tool_use_id = randomUUID();
-          const options = {
-            query: "decision",
-            search_domain: "project",
-            response_detail: "with_evidence",
-            delivery_mode: "blocking"
-          };
-          const name = "koed__memory_answer";
-          const change = hook({
-            ...common,
-            tool_use_id,
-            ...(cli
-              ? {
-                  hook_event_name: "PreToolUse",
-                  toolInputTruncated: false,
-                  tool_name: name,
-                  toolInput: { tool_name: name, tool_input: options }
-                }
-              : {
-                  hook_event_name: "preToolUse",
-                  tool_name: "MCP:memory_answer",
-                  tool_input: { ...options, bind_call: "current" }
-                })
-          });
-          const args = z.record(z.string(), z.unknown()).parse(
-            cli
-              ? (
-                  change.hookSpecificOutput as {
-                    updatedInput: { tool_input: unknown };
-                  }
-                ).updatedInput.tool_input
-              : change.updated_input
-          );
-          if (!cli)
-            hook({
+          const bind = (delivery_mode: "blocking" | "non_blocking") => {
+            const tool_use_id = randomUUID();
+            const options = {
+              query: "decision",
+              search_domain: "project",
+              response_detail: "with_evidence",
+              delivery_mode
+            };
+            const name = "koed__memory_answer";
+            const change = hook({
               ...common,
               tool_use_id,
-              hook_event_name: "beforeMCPExecution",
-              mcp_server_name: "koed",
-              tool_name: "memory_answer",
-              tool_input: JSON.stringify(args)
+              ...(cli
+                ? {
+                    hook_event_name: "PreToolUse",
+                    toolInputTruncated: false,
+                    tool_name: name,
+                    toolInput: { tool_name: name, tool_input: options }
+                  }
+                : {
+                    hook_event_name: "preToolUse",
+                    tool_name: "MCP:memory_answer",
+                    tool_input: { ...options, bind_call: "current" }
+                  })
             });
-          const answer = await mcp.callTool({
+            const args = z.record(z.string(), z.unknown()).parse(
+              cli
+                ? (
+                    change.hookSpecificOutput as {
+                      updatedInput: { tool_input: unknown };
+                    }
+                  ).updatedInput.tool_input
+                : change.updated_input
+            );
+            if (!cli)
+              hook({
+                ...common,
+                tool_use_id,
+                hook_event_name: "beforeMCPExecution",
+                mcp_server_name: "koed",
+                tool_name: "memory_answer",
+                tool_input: JSON.stringify(args)
+              });
+            return args;
+          };
+          const asyncRecall = source !== destination;
+          const args = bind(asyncRecall ? "non_blocking" : "blocking");
+          const submitted = await mcp.callTool({
             name: "memory_answer",
             arguments: args
+          });
+          expect(submitted.isError, JSON.stringify(submitted)).not.toBe(true);
+          const receipt = z.object({
+            task_id: z.uuid(),
+            status: z.enum(["pending", "completed"])
+          });
+          const { task_id, status } = receipt.parse(
+            submitted.structuredContent
+          );
+          if (asyncRecall) {
+            expect(status).toBe("pending");
+            expect(JSON.stringify(submitted)).not.toMatch(/ORCHID_42|LILAC_21/);
+          }
+          const answer = asyncRecall
+            ? await mcp.callTool({
+                name: "memory_answer_result",
+                arguments: { task_id, wait: true }
+              })
+            : submitted;
+          expect(answer.structuredContent).toMatchObject({
+            task_id,
+            status: "completed"
           });
           expect(answer.isError, JSON.stringify(answer)).not.toBe(true);
           const hits = observed.at(-1) ?? [];
           expect(hits.length).toBeGreaterThan(0);
           for (const hit of hits)
             expect(expectedSources[index]).toContain(hit.sourceId);
+          const evidence = await mcp.callTool({
+            name: "memory_answer_evidence",
+            arguments: { task_id, source: 1 }
+          });
+          expect(evidence.isError, JSON.stringify(evidence)).not.toBe(true);
+          const page = z
+            .object({ type: z.literal("text"), text: z.string() })
+            .parse(evidence.content[0]);
+          expect(JSON.parse(page.text)).toMatchObject({
+            task_id,
+            source: 1,
+            item: { sourceId: hits[0]!.sourceId }
+          });
           expect(JSON.stringify(answer)).toContain(
             index === 0 ? "ORCHID_42" : "LILAC_21"
           );
@@ -957,6 +1010,35 @@ describe.skipIf(!databaseUrl)(
             (await mcp.callTool({ name: "memory_answer", arguments: args }))
               .isError
           ).toBe(true);
+          if (asyncRecall && index === 1) {
+            holdTask = true;
+            const pending = await mcp.callTool({
+              name: "memory_answer",
+              arguments: bind("non_blocking")
+            });
+            const { task_id: id, status: pendingStatus } = receipt.parse(
+              pending.structuredContent
+            );
+            expect(pendingStatus).toBe("pending");
+            expect(id).not.toBe(task_id);
+            const cancelled = await mcp.callTool({
+              name: "memory_answer_cancel",
+              arguments: { task_id: id }
+            });
+            expect(cancelled.structuredContent).toMatchObject({
+              status: "cancelled",
+              task_id: id
+            });
+            const collected = await mcp.callTool({
+              name: "memory_answer_result",
+              arguments: { task_id: id }
+            });
+            expect(collected.structuredContent).toMatchObject({
+              status: "cancelled",
+              task_id: id
+            });
+            expect(JSON.stringify(collected)).not.toMatch(/ORCHID_42|LILAC_21/);
+          }
         }
         expect(removeGrokBuildRegistrations(home, [spec]).ok).toBe(true);
         expect(activeGrokBuildRegistration(home, destination)).toBeNull();
