@@ -1,6 +1,6 @@
 import type { HistoricalIngestionProgress as Progress } from "@koed-labs/shared/historical-ingestion-progress";
 import type { KoedServerStatus } from "../../types.js";
-import { historyCounts } from "./history-counts.js";
+import { historyCounts, type HistoryProgress } from "./history-counts.js";
 import { clients, type ClientId } from "./onboarding/model.js";
 import { clientIntegrationStatus } from "./client-health.js";
 
@@ -9,7 +9,8 @@ export type Client = {
   logo: ClientId;
   name: string;
   configured: boolean;
-  progress?: Progress;
+  progress?: HistoryProgress;
+  importStopped?: boolean;
 };
 export function historyClients(
   status: KoedServerStatus | null,
@@ -19,23 +20,26 @@ export function historyClients(
   const items: Client[] = [];
   for (const { id, label } of clients) {
     if (id === "grok-build") {
-      for (const installation of ["cli", "desktop"] as const) {
-        const source = `grok-build-${installation}` as const;
-        const entry = status?.grokBuild?.installations.find(
-          (e) => e.installation === installation
-        );
-        const progress = history?.[source];
-        const configured = !!(entry?.connected && entry.configured);
-        if (configured || progress || live.includes(source))
-          items.push({
-            id: source,
-            logo: id,
-            name:
-              installation === "cli" ? "Grok Build CLI" : "Grok Build Desktop",
-            configured,
-            progress
-          });
-      }
+      const connected =
+        status?.grokBuild?.installations.filter(
+          (e) => e.connected && e.configured
+        ) ?? [];
+      const progress = grokProgress(
+        history?.["grok-build-cli"],
+        history?.["grok-build-desktop"],
+        connected.filter((e) => e.historyEnabled).length
+      );
+      if (connected.length || progress || live.includes(id))
+        items.push({
+          id,
+          logo: id,
+          name: label,
+          configured: connected.length > 0,
+          importStopped:
+            !progress &&
+            connected.every((e) => !e.historyEnabled && !e.historyPending),
+          progress
+        });
       continue;
     }
     const progress = history?.[id];
@@ -72,6 +76,90 @@ export function historyClients(
       progress: app
     });
   return items;
+}
+
+// Preserve source-specific selections on disk. Only the Desktop presentation
+// combines them, and only after both totals are known.
+function grokProgress(
+  cli: Progress | undefined,
+  desktop: Progress | undefined,
+  expected: number
+): HistoryProgress | undefined {
+  if (!cli && !desktop) return;
+  if (!cli || !desktop) {
+    const only = (cli ?? desktop)!;
+    if (expected < 2 || only.lifecycle === "failed") return only;
+    return {
+      ...only,
+      lifecycle: "running",
+      phase: "discovering",
+      selected: null,
+      window: undefined,
+      activity: undefined,
+      outcomes: undefined
+    };
+  }
+  const sources = [cli, desktop];
+  const priority = (p: Progress) => {
+    if (p.lifecycle === "failed") return 0;
+    if (p.waitReason === "lcm_summary_sign_in_required") return 1;
+    if (p.phase === "discovering") return 2;
+    return (
+      [
+        "running",
+        "waiting",
+        "idle",
+        "cancelled",
+        "unknown",
+        "completed"
+      ].indexOf(p.lifecycle) + 3
+    );
+  };
+  const lead = priority(cli) <= priority(desktop) ? cli : desktop;
+  const { progress, partial, skipped } = historyCounts(sources);
+  const skipReasons: Record<string, number> = {};
+  for (const p of sources)
+    for (const [reason, n] of Object.entries(p.outcomes?.skipReasons ?? {}))
+      skipReasons[reason] = (skipReasons[reason] ?? 0) + n;
+  return {
+    ...lead,
+    sources,
+    selected:
+      cli.selected === null || desktop.selected === null
+        ? null
+        : cli.selected + desktop.selected,
+    completed: cli.completed + desktop.completed,
+    skipped,
+    unresolved: (cli.unresolved ?? 0) + (desktop.unresolved ?? 0),
+    updatedAt:
+      [cli.updatedAt, desktop.updatedAt].filter(Boolean).sort().pop() ?? null,
+    window: undefined,
+    activity:
+      cli.activity && desktop.activity
+        ? {
+            recordsRead:
+              cli.activity.recordsRead + desktop.activity.recordsRead,
+            embedded: cli.activity.embedded + desktop.activity.embedded,
+            eligible: cli.activity.eligible + desktop.activity.eligible,
+            indexing: progress
+              ? {
+                  indexed: progress.searchable,
+                  pendingSummaries: progress.pending
+                }
+              : undefined
+          }
+        : undefined,
+    outcomes:
+      cli.outcomes && desktop.outcomes
+        ? {
+            fullyProcessed:
+              cli.outcomes.fullyProcessed + desktop.outcomes.fullyProcessed,
+            partiallyImported: partial,
+            skipped,
+            skipReasons
+          }
+        : undefined
+  };
 }
 
 const date = new Intl.DateTimeFormat(undefined, {
@@ -172,6 +260,12 @@ export function historyState(client: Client, runtime: Runtime): State {
       "idle",
       "New only",
       "Koed saves new conversations and skips earlier ones."
+    ];
+  if (client.importStopped)
+    return [
+      "quiet",
+      "Import off",
+      "Choose Import history in AI models to resume importing earlier conversations."
     ];
   if (!s || s.lifecycle === "unknown")
     return [

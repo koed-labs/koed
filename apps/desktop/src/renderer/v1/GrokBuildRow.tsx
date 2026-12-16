@@ -15,10 +15,11 @@ import {
   type AiClientHealth
 } from "./client-health.js";
 import { ConfirmAction } from "./settings-controls.js";
+import { grokConnectionAction, grokTarget } from "./onboarding/model.js";
 import { ClientIcon } from "./ClientIcon.js";
 
 type Entry = GrokBuildReport["installations"][number];
-type Installation = Entry["installation"];
+type Installation = Entry["installation"] | "both";
 const actions = {
   enable: "Import history",
   disable: "Stop import",
@@ -27,41 +28,53 @@ const actions = {
   remove: "Disconnect"
 } as const;
 type Mutation = keyof typeof actions;
-const label = (id: Installation) => (id === "cli" ? "CLI" : "Desktop");
+type Pending = {
+  operation: Mutation;
+  installation: Installation;
+  description: string;
+};
 
-function confirmation(operation: Mutation, entry: Entry) {
-  const desktop = entry.installation === "desktop";
+function confirmation(operation: Mutation, entries: Entry[]) {
+  const desktop = entries.some((e) => e.installation === "desktop");
+  const scope =
+    entries.length > 1
+      ? "the CLI and Desktop"
+      : desktop
+        ? "Desktop"
+        : "the CLI";
   switch (operation) {
     case "enable": {
+      const days = entries[0]?.historyLookbackDays;
       const range =
-        typeof entry.historyLookbackDays === "number"
-          ? "in the last " + entry.historyLookbackDays + " days"
+        typeof days === "number"
+          ? "in the last " + days + " days"
           : "across all dates";
-      const before = entry.historyBefore
-        ? new Date(entry.historyBefore).toLocaleString()
-        : "the connection date";
       return (
-        "Your history setting covers Conversations " +
+        "Koed will import eligible Conversations from " +
+        scope +
+        " " +
         range +
-        ". Koed will import complete local transcripts with one recorded Folder last active before " +
-        before +
-        ". " +
-        (desktop
-          ? "This includes compatible Cursor Conversations as Grok Build Desktop history. "
-          : "") +
+        " that were last active before you connected each installation. " +
+        (desktop ? "This includes compatible Cursor Conversations. " : "") +
         "Changing your history range later can include more Conversations."
       );
     }
     case "disable":
       return "Koed will stop importing earlier Conversations. Live Capture will continue and saved Memory will stay available.";
     case "remove":
-      return "Koed will revoke access and remove its entries for this installation. Previously saved Memory stays available.";
+      return (
+        "Koed will revoke access and remove its entries for " +
+        scope +
+        ". Previously saved Memory stays available."
+      );
     default:
       return (
-        "Koed will register its MCP Server and Capture Hook for local Capture and Personal Project Recall. " +
+        "Koed will register its MCP Server and Capture Hook in " +
+        scope +
+        " for local Capture and Personal Project Recall. " +
         (operation === "repair"
           ? "Repair keeps your history choice. "
-          : entry.historyAllowed
+          : entries.some((e) => e.historyAllowed)
             ? "Koed imports earlier conversations within your history range. "
             : "Historical Import is off. ") +
         (desktop
@@ -92,24 +105,43 @@ export function GrokBuildRow({
   onError: (message: string, detail?: string) => void;
   onCheck: () => void;
 }) {
-  const [pending, setPending] = useState<{
-    entry: Entry;
-    operation: Mutation;
-  } | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const entries = report.installations;
+  const connected = entries.filter((e) => e.connected);
+  const primary = grokConnectionAction(entries);
+  const operations: Mutation[] = [];
+  if (connected.length) {
+    if (connected.some((e) => e.historyEnabled)) operations.push("disable");
+    if (
+      connected.some((e) => !e.historyEnabled) &&
+      connected.every(
+        (e) => e.historyAllowed && e.configured && !e.historyPending
+      )
+    )
+      operations.push("enable");
+    operations.push("remove");
+  }
+  function choose(operation: Mutation, targets = connected) {
+    const installation = grokTarget(targets);
+    if (installation)
+      setPending({
+        operation,
+        installation,
+        description: confirmation(operation, targets)
+      });
+  }
   async function run() {
     if (!pending) return;
-    const { entry, operation } = pending;
+    const { installation, operation } = pending;
     try {
       const result = await statusStore.run<GrokBuildReport>(
         operation === "enable" || operation === "disable"
           ? `${operation}_grok_build_history`
           : `${operation}_grok_build`,
-        { installation: entry.installation, operatorConsented: true }
+        { installation, operatorConsented: true }
       );
       if (!result?.ok)
-        throw new Error(
-          result?.error ?? "Check the selected installation and try again."
-        );
+        throw new Error(result?.error ?? "Check Grok Build and try again.");
       refreshModels();
     } catch (cause) {
       onError(
@@ -118,12 +150,6 @@ export function GrokBuildRow({
       );
     }
   }
-  const entries = report.installations.filter(
-    (e) => e.installed || e.connected
-  );
-  const candidates = entries.filter((e) => e.installed && !e.configured);
-  const primary = candidates.length === 1 ? candidates[0] : undefined;
-  const primaryOperation = primary?.connected ? "repair" : "setup";
   return (
     <div
       className="client-row"
@@ -136,16 +162,7 @@ export function GrokBuildRow({
       <ClientIcon id="grok-build" />
       <div className="row-copy">
         <strong>Grok Build</strong>
-        {entries.map((e) => (
-          <small key={e.installation}>
-            {[label(e.installation), e.version].filter(Boolean).join(" ")}
-            {e.connected && !e.configured
-              ? " · Needs attention"
-              : entries.length > 1 && !e.connected
-                ? " · Not connected"
-                : ""}
-          </small>
-        ))}
+        {health.version && <small>{health.version}</small>}
       </div>
       <div className="client-actions">
         <Badge variant={health.state === "connected" ? "outline" : "neutral"}>
@@ -158,16 +175,10 @@ export function GrokBuildRow({
             size="sm"
             variant="outline"
             disabled={disabled}
-            aria-label={
-              actions[primaryOperation] +
-              " Grok Build " +
-              label(primary.installation)
-            }
-            onClick={() =>
-              setPending({ operation: primaryOperation, entry: primary })
-            }
+            aria-label={actions[primary.operation] + " Grok Build"}
+            onClick={() => choose(primary.operation, primary.targets)}
           >
-            {actions[primaryOperation]}
+            {actions[primary.operation]}
           </Button>
         )}
         <DropdownMenu>
@@ -185,43 +196,23 @@ export function GrokBuildRow({
           </DropdownMenuTrigger>
           <DropdownMenuPopup align="end" portalContainer={portal}>
             <DropdownMenuItem onClick={onCheck}>Check again</DropdownMenuItem>
-            {entries.map((entry) => {
-              const ops: Mutation[] = [];
-              if (entry.installed && !entry.configured)
-                ops.push(entry.connected ? "repair" : "setup");
-              if (entry.connected) {
-                if (entry.historyEnabled) ops.push("disable");
-                else if (entry.historyAllowed && entry.configured)
-                  ops.push("enable");
-                ops.push("remove");
-              }
-              return ops.map((operation) => (
-                <DropdownMenuItem
-                  key={entry.installation + operation}
-                  onClick={() => setPending({ operation, entry })}
-                >
-                  {actions[operation]}
-                  {operation === "enable" || operation === "disable"
-                    ? " · "
-                    : " "}
-                  {label(entry.installation)}
-                </DropdownMenuItem>
-              ));
-            })}
+            {operations.map((operation) => (
+              <DropdownMenuItem
+                key={operation}
+                onClick={() => choose(operation)}
+              >
+                {actions[operation]}
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuPopup>
         </DropdownMenu>
       </div>
       {pending && (
         <ConfirmAction
-          title={
-            actions[pending.operation] +
-            " · Grok Build " +
-            label(pending.entry.installation) +
-            "?"
-          }
+          title={actions[pending.operation] + " · Grok Build?"}
           label={actions[pending.operation]}
           destructive={pending.operation === "remove"}
-          description={confirmation(pending.operation, pending.entry)}
+          description={pending.description}
           close={() => setPending(null)}
           confirm={() => void run()}
         />

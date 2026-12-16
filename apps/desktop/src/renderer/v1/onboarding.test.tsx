@@ -170,7 +170,10 @@ describe("desktop onboarding", () => {
       ): Promise<unknown> => {
         if (command === "setup_grok_build" && currentStatus.grokBuild) {
           for (const entry of currentStatus.grokBuild.installations)
-            if (entry.installation === args?.installation) {
+            if (
+              args?.installation === "both" ||
+              entry.installation === args?.installation
+            ) {
               entry.configured = true;
               entry.connected = true;
             }
@@ -672,9 +675,9 @@ describe("desktop onboarding", () => {
     await click("Next");
     const cards = container.querySelectorAll('[data-provider="grok-build"]');
     expect(cards).toHaveLength(1);
-    expect(cards[0]?.textContent?.includes("Cursor")).toBe(
-      installed.includes("desktop")
-    );
+    expect(cards[0]?.textContent).not.toContain("Cursor");
+    if (installed.length === 2)
+      expect(cards[0]?.textContent).toContain("CLI 2.0.21 · Desktop 2.0.21");
     const boxes = cards[0]!.querySelectorAll<HTMLInputElement>(
       'input[type="checkbox"]'
     );
@@ -685,12 +688,16 @@ describe("desktop onboarding", () => {
     expect(setupCalls(invoke)).toEqual([]);
     await act(async () => boxes[0]!.click());
     await click("Connect");
-    expect(setupCalls(invoke)).toEqual(
-      installed.map((installation) => [
+    expect(setupCalls(invoke)).toEqual([
+      [
         "setup_grok_build",
-        { installation, operatorConsented: true, deferHistory: true }
-      ])
-    );
+        {
+          installation: installed.length === 2 ? "both" : installed[0],
+          operatorConsented: true,
+          deferHistory: true
+        }
+      ]
+    ]);
     expect(text()).toContain("Everyone’s connected.");
   });
 

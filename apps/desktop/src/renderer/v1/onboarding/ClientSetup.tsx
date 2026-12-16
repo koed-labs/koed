@@ -4,6 +4,8 @@ import { useDesktopStatus } from "../../state/use-status.js";
 import { AiClientLogo } from "../../views/personal/AiClientLogo.js";
 import {
   grokEntries,
+  grokConnectionAction,
+  grokVersion,
   antigravityInstalledVersion,
   authenticationGuidance,
   clientCommand,
@@ -182,15 +184,14 @@ export function ClientSetup({
       try {
         if (id === "grok-build") {
           if (!grok.length) throw new Error("Scan again to find Grok Build.");
+          const action = grokConnectionAction(grok);
           let next = status;
-          for (const entry of grok) {
-            if (!mounted.current || request !== sequence.current) return;
-            if (entry.connected && entry.configured) continue;
+          if (action) {
             const { result, status: fresh } =
               await statusStore.runWithStatus<unknown>(
-                entry.connected ? "repair_grok_build" : "setup_grok_build",
+                `${action.operation}_grok_build`,
                 {
-                  installation: entry.installation,
+                  installation: action.installation,
                   operatorConsented: true,
                   deferHistory: true
                 }
@@ -325,13 +326,7 @@ export function ClientSetup({
           const availability = scanning
             ? "Checking this device…"
             : client.id === "grok-build"
-              ? grok
-                  .map((e) =>
-                    [e.installation === "cli" ? "CLI" : "Desktop", e.version]
-                      .filter(Boolean)
-                      .join(" ")
-                  )
-                  .join(" · ") || "Not found on this device"
+              ? grokVersion(grok) || "Not found on this device"
               : client.id === "antigravity" && scanned && status
                 ? found
                   ? antigravityVersion
@@ -407,16 +402,6 @@ export function ClientSetup({
                   </span>
                 )}
               </label>
-              {client.id === "grok-build" &&
-                choosing &&
-                selected.includes(client.id) &&
-                found &&
-                grok.some((entry) => entry.installation === "desktop") && (
-                  <small className="lp-grok-notice">
-                    Desktop shares settings with Cursor. Your history choice
-                    also applies to compatible Cursor conversations.
-                  </small>
-                )}
               {detail && (
                 <details className="lp-client-details" key={detail}>
                   <summary aria-label={`${label} connection details`}>

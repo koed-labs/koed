@@ -7,7 +7,9 @@ import { DesktopStatusStore } from "../services/desktop-commands.js";
 import { homeStatus } from "./home/home-status.fixture.js";
 import { homeClients } from "./home/home-model.js";
 import { aiClientHealth } from "./client-health.js";
-import { historyClients } from "./history-clients.js";
+import { historyCounts } from "./history-counts.js";
+import { showHistoryClient } from "./sidebar-history-model.js";
+import { historyClients, historyState } from "./history-clients.js";
 import type { GrokBuildReport } from "@koed-labs/server";
 
 const report: GrokBuildReport = {
@@ -29,28 +31,91 @@ const report: GrokBuildReport = {
     profileKind: "default"
   }))
 };
-it("groups connected installations on Home and separates their imports", () => {
-  const status = homeStatus({
-    grokBuild: {
-      ...report,
-      installations: report.installations.map((e) => ({
-        ...e,
-        configured: true,
-        connected: true,
-        historyEnabled: true
-      }))
-    }
-  });
+function connectedReport(historyEnabled = true): GrokBuildReport {
+  return {
+    ...report,
+    installations: report.installations.map((e) => ({
+      ...e,
+      configured: true,
+      connected: true,
+      historyEnabled
+    }))
+  };
+}
+it("groups connected installations on Home and combines both imports", () => {
+  const status = homeStatus({ grokBuild: connectedReport() });
   expect(
     homeClients(status).filter((e) => e.id === "grok-build")
   ).toMatchObject([{ state: "connected" }]);
+  const done = {
+    lifecycle: "completed" as const,
+    selected: 5,
+    completed: 5,
+    skipped: 1,
+    updatedAt: null,
+    lastErrorCode: null,
+    failingSince: null,
+    outcomes: {
+      fullyProcessed: 4,
+      partiallyImported: 0,
+      skipped: 1,
+      skipReasons: { no_folder: 1 }
+    }
+  };
+  const running = {
+    ...done,
+    lifecycle: "running" as const,
+    selected: 8,
+    completed: 4,
+    activity: {
+      recordsRead: 20,
+      embedded: 12,
+      eligible: 20,
+      indexing: { indexed: 3, pendingSummaries: 1 }
+    },
+    outcomes: { ...done.outcomes, fullyProcessed: 3 }
+  };
+  const rows = (desktop?: typeof done | typeof running) =>
+    historyClients(status, {
+      "grok-build-cli": done,
+      ...(desktop ? { "grok-build-desktop": desktop } : {})
+    }).filter((e) => e.logo === "grok-build");
+  expect(rows()).toMatchObject([
+    { progress: { selected: null, phase: "discovering" } }
+  ]);
+  expect(rows(running)).toMatchObject([
+    {
+      id: "grok-build",
+      name: "Grok Build",
+      progress: {
+        lifecycle: "running",
+        selected: 13,
+        outcomes: { skipReasons: { no_folder: 2 } }
+      }
+    }
+  ]);
+  const row = rows(running)[0]!;
+  expect(showHistoryClient(row, status, [])).toBe(true);
+  expect(historyCounts([row.progress!])).toMatchObject({
+    progress: { selected: 13, searchable: 7, remaining: 4, pending: 1 },
+    skipped: 2
+  });
+  expect(rows(done)).toMatchObject([
+    { progress: { lifecycle: "completed", selected: 10 } }
+  ]);
+  const failed = historyClients(status, {
+    "grok-build-cli": running,
+    "grok-build-desktop": { ...done, lifecycle: "failed" }
+  }).find((e) => e.id === "grok-build")!;
   expect(
-    historyClients(status)
-      .filter((e) => e.logo === "grok-build")
-      .map((e) => e.name)
-  ).toEqual(["Grok Build CLI", "Grok Build Desktop"]);
+    historyState(failed, {
+      enabled: true,
+      stopped: false,
+      unavailable: false
+    })[1]
+  ).toBe("Import failed");
 });
-it("explains Cursor history before connecting only Desktop", async () => {
+function renderRow(report: GrokBuildReport) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -76,25 +141,84 @@ it("explains Cursor history before connecting only Desktop", async () => {
     )
   );
   expect(run).not.toHaveBeenCalled();
-  expect(host.textContent).toContain("CLI 2.0.21");
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Connect Grok Build Desktop"]'
-      )!
-      .click()
+  return { host, run, refresh };
+}
+async function click(host: HTMLElement, label: string) {
+  const item = [
+    ...host.querySelectorAll<HTMLElement>('button, [role="menuitem"]')
+  ].filter(
+    (e) => e.getAttribute("aria-label") === label || e.textContent === label
   );
-  expect(document.body.textContent).toContain("compatible Cursor");
-  expect(run).not.toHaveBeenCalled();
+  expect(item).toHaveLength(1);
+  await act(async () => item[0]!.click());
+}
+async function confirm() {
   await act(async () =>
     document
       .querySelector<HTMLElement>('[role="dialog"]')!
       .querySelectorAll("button")[1]!
       .click()
   );
+}
+it("connects only the missing installation from the shared button", async () => {
+  const { host, run, refresh } = renderRow(report);
+  expect(host.querySelector(".row-copy small")?.textContent).toBe(
+    "CLI 2.0.21 · Desktop 3.35.4"
+  );
+  await click(host, "Connect Grok Build");
+  expect(document.body.textContent).toContain("compatible Cursor");
+  expect(run).not.toHaveBeenCalled();
+  await confirm();
   expect(run).toHaveBeenCalledWith("setup_grok_build", {
     installation: "desktop",
     operatorConsented: true
   });
   expect(refresh).toHaveBeenCalled();
 });
+
+it.each([
+  ["Disconnect", "remove_grok_build", true],
+  ["Stop import", "disable_grok_build_history", true],
+  ["Import history", "enable_grok_build_history", false]
+] as const)(
+  "offers a single %s for both installations",
+  async (label, command, historyEnabled) => {
+    const { host, run } = renderRow(connectedReport(historyEnabled));
+    await click(host, "Grok Build actions");
+    expect(
+      [...host.querySelectorAll('[role="menuitem"]')].map(
+        (item) => item.textContent
+      )
+    ).toEqual([
+      "Check again",
+      historyEnabled ? "Stop import" : "Import history",
+      "Disconnect"
+    ]);
+    await click(host, label);
+    expect(run).not.toHaveBeenCalled();
+    await confirm();
+    expect(run).toHaveBeenCalledExactlyOnceWith(command, {
+      installation: "both",
+      operatorConsented: true
+    });
+  }
+);
+it.each([false, true])(
+  "uses a single primary action for both installations (repair=%s)",
+  async (connected) => {
+    const { host, run } = renderRow({
+      ...report,
+      installations: report.installations.map((e) => ({
+        ...e,
+        connected,
+        configured: false
+      }))
+    });
+    await click(host, connected ? "Repair Grok Build" : "Connect Grok Build");
+    await confirm();
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      connected ? "repair_grok_build" : "setup_grok_build",
+      { installation: "both", operatorConsented: true }
+    );
+  }
+);

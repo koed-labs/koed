@@ -22,6 +22,38 @@ export type ClientId = (typeof clients)[number]["id"];
 export function grokEntries(status: KoedServerStatus | null) {
   return status?.grokBuild?.installations ?? [];
 }
+type GrokEntry = ReturnType<typeof grokEntries>[number];
+
+export function grokTarget(entries: GrokEntry[]) {
+  return entries.length > 1 ? "both" : entries[0]?.installation;
+}
+
+export function grokConnectionAction(entries: GrokEntry[]) {
+  const targets = entries.filter(
+    (e) => e.installed && (!e.connected || !e.configured)
+  );
+  const installation = grokTarget(targets);
+  if (!installation) return;
+  return {
+    installation,
+    targets,
+    operation: targets.some((e) => !e.connected)
+      ? ("setup" as const)
+      : ("repair" as const)
+  };
+}
+
+export function grokVersion(entries: GrokEntry[]) {
+  return entries
+    .filter((e) => e.installed)
+    .map((e) =>
+      [e.installation === "cli" ? "CLI" : "Desktop", e.version]
+        .filter(Boolean)
+        .join(" ")
+    )
+    .join(" · ");
+}
+
 export function grokIntegrationStatus(
   status: KoedServerStatus | null
 ): KoedServerStatus["antigravity"] {
@@ -29,7 +61,9 @@ export function grokIntegrationStatus(
   if (!entries.length) return undefined;
   const detected = entries.some((e) => e.installed);
   const connected = entries.some((e) => e.connected && e.configured);
-  const needsRepair = entries.some((e) => e.connected && !e.configured);
+  const needsRepair =
+    entries.some((e) => e.connected && !e.configured) ||
+    (connected && entries.some((e) => e.installed && !e.connected));
   return {
     detected,
     configured: connected,
@@ -45,14 +79,7 @@ export function grokIntegrationStatus(
       captureConnected: connected,
       captureConfigured: connected,
       needsRepair,
-      version: entries
-        .filter((e) => e.installed)
-        .map((e) =>
-          [e.installation === "cli" ? "CLI" : "Desktop", e.version]
-            .filter(Boolean)
-            .join(" ")
-        )
-        .join(" · ")
+      version: grokVersion(entries)
     }
   };
 }

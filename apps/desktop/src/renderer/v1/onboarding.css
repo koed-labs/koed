@@ -409,13 +409,6 @@
   height: 30px;
   margin-inline: -2px;
 }
-.lp-grok-notice {
-  display: block;
-  margin: 8px 0 0 40px;
-  color: var(--lp-secondary);
-  font-size: 11px;
-  line-height: 1.45;
-}
 .lp-client-mark {
   fill: currentColor;
   background: none;
