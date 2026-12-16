@@ -61,7 +61,7 @@ export const registerIntegrationCommands = (
           command
             .option(
               "--import-history",
-              "Import eligible pre-connection Conversations for one connected installation, including Cursor history for Desktop"
+              "Import eligible pre-connection Conversations for the selected installations, including Cursor history for Desktop"
             )
             .option(
               "--without-history",

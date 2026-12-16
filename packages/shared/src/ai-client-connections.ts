@@ -543,7 +543,7 @@ const installations = ["cli", "desktop"] as const;
 // Changing history must not invalidate pending live turns or move the cutoff.
 export function setGrokBuildHistory(
   koedHome: string,
-  installation: GrokBuildInstallation,
+  selection: GrokBuildInstallation | readonly GrokBuildInstallation[],
   expectedRevision: number,
   enabled: boolean
 ) {
@@ -551,14 +551,20 @@ export function setGrokBuildHistory(
     const state = parse(koedHome);
     if (state.kind !== "valid") return false;
     const product = state.record.clients["grok-build"];
-    const grant = product?.[installation];
-    if (!product || !grant || product.revision !== expectedRevision)
-      return false;
-    if (!grant.historyPending && Boolean(grant.historyId) === enabled)
-      return true;
-    delete grant.historyPending;
-    if (enabled) grant.historyId = randomUUID();
-    else delete grant.historyId;
+    if (!product || product.revision !== expectedRevision) return false;
+    const targets = typeof selection === "string" ? [selection] : selection;
+    if (!targets.length || targets.some((id) => !product[id])) return false;
+    let changed = false;
+    for (const id of targets) {
+      const grant = product[id]!;
+      if (!grant.historyPending && Boolean(grant.historyId) === enabled)
+        continue;
+      delete grant.historyPending;
+      if (enabled) grant.historyId = randomUUID();
+      else delete grant.historyId;
+      changed = true;
+    }
+    if (!changed) return true;
     product.revision++;
     write(koedHome, { ...state.record, updatedAt: new Date().toISOString() });
     return true;

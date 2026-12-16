@@ -5428,7 +5428,7 @@ export const createKoedServerManager = ({
       | "repair-pi"
       | "setup-antigravity"
       | "repair-antigravity"
-      | `${"setup" | "repair"}-grok-build-${"cli" | "desktop"}`
+      | `${"setup" | "repair"}-grok-build-${"cli" | "desktop" | "both"}`
       | AntigravityPreferenceAction,
     startup = false,
     mutation: { deferHistory?: true; replaceMcpEntryNamed?: string } = {}
@@ -6924,7 +6924,9 @@ export const createKoedServerManager = ({
     const installation = args?.installation;
     if (
       args?.operatorConsented !== true ||
-      (installation !== "cli" && installation !== "desktop")
+      (installation !== "cli" &&
+        installation !== "desktop" &&
+        installation !== "both")
     )
       throw new Error("Choose a Grok Build installation and confirm access.");
     if (
@@ -6935,18 +6937,20 @@ export const createKoedServerManager = ({
         `${operation}-grok-build-${installation}`,
         args.deferHistory === true ? { deferHistory: true } : {}
       );
+    const flags =
+      installation === "both" ? ["--cli", "--desktop"] : ["--" + installation];
     if (operation === "enable" || operation === "disable")
       return runJson(
         [
           "setup",
           "grok-build",
-          "--" + installation,
+          ...flags,
           operation === "enable" ? "--import-history" : "--without-history"
         ],
         120_000
       );
     return runJson(
-      [operation, "grok-build", "--" + installation],
+      [operation, "grok-build", ...flags],
       120_000,
       undefined,
       args.deferHistory === true

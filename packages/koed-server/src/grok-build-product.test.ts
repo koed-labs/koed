@@ -186,7 +186,7 @@ it("changes history on an existing connection without reinstalling or exposing i
   expect(
     (await run("repair")).installations.every((e) => !e.historyEnabled)
   ).toBe(true);
-  expect((await run("enableHistory", ["cli", "desktop"])).ok).toBe(false);
+  expect((await run("enableHistory")).ok).toBe(false);
   const enabled = await run("enableHistory", ["desktop"]);
   expect(enabled.ok).toBe(true);
   expect(enabled.installations.map((row) => row.historyEnabled)).toEqual([
@@ -201,6 +201,34 @@ it("changes history on an existing connection without reinstalling or exposing i
     (await run("disableHistory", ["desktop"])).installations[1]?.historyEnabled
   ).toBe(false);
   expect(readGrokBuildRegistration(home, "desktop")).toEqual(original);
+});
+
+it("changes both imports atomically without resetting an active selection", async () => {
+  const { run, home, installed } = fixture();
+  const both = ["cli", "desktop"] as const;
+  const grants = () => readAiClientConnections(home)?.clients["grok-build"];
+  await run("setup", [...both]);
+  const original = grants()!;
+  await run("disableHistory", ["desktop"]);
+  installed.delete("desktop");
+  expect((await run("enableHistory", [...both])).ok).toBe(false);
+  expect(grants()?.desktop?.historyId).toBeUndefined();
+  installed.add("desktop");
+  expect((await run("enableHistory", [...both])).ok).toBe(true);
+  expect(grants()?.cli).toEqual(original.cli);
+  expect(grants()?.desktop?.historyId).toBeTruthy();
+  expect(grants()?.desktop?.historyId).not.toBe(original.desktop?.historyId);
+  const revision = grants()!.revision;
+  installed.clear();
+  expect((await run("disableHistory", [...both])).ok).toBe(true);
+  expect(grants()?.revision).toBe(revision + 1);
+  for (const id of both) {
+    expect(grants()?.[id]?.historyId).toBeUndefined();
+    expect(grants()?.[id]?.updatedAt).toEqual(original[id]?.updatedAt);
+  }
+  expect((await run("remove", [...both])).ok).toBe(true);
+  expect(grants()?.cli).toBeUndefined();
+  expect(grants()?.desktop).toBeUndefined();
 });
 
 it("only shows import progress for the current installation and history grant", async () => {

@@ -216,7 +216,7 @@ const createLifecycleRaceSpawn = (requests: Record<string, unknown>[]) => {
 
 describe("Koed server desktop manager", () => {
   it.each([false, true])(
-    "limits Grok Build changes to the selected installation (packaged=%s)",
+    "limits Grok Build changes to the selected installations (packaged=%s)",
     async (packaged) => {
       const requests: Record<string, unknown>[] = [];
       const result = { ok: false, client: "grok-build", installations: [] };
@@ -253,13 +253,17 @@ describe("Koed server desktop manager", () => {
       expect(() =>
         handlers.remove_grok_build({
           operatorConsented: true,
-          installation: "both"
+          installation: "unknown"
         })
       ).toThrow(/confirm/);
       expect(execFile).not.toHaveBeenCalled();
       expect(requests).toHaveLength(0);
       expect(await handlers.check_grok_build()).toEqual(result);
-      for (const installation of ["cli", "desktop"]) {
+      for (const installation of ["cli", "desktop", "both"]) {
+        const flags =
+          installation === "both"
+            ? ["--cli", "--desktop"]
+            : ["--" + installation];
         for (const choice of ["enable", "disable"] as const) {
           const action = handlers[`${choice}_grok_build_history`];
           expect(() => action({ installation })).toThrow(/confirm/);
@@ -267,7 +271,7 @@ describe("Koed server desktop manager", () => {
           expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
             "setup",
             "grok-build",
-            "--" + installation,
+            ...flags,
             choice === "enable" ? "--import-history" : "--without-history",
             "--json"
           ]);
@@ -296,7 +300,7 @@ describe("Koed server desktop manager", () => {
           expect(execFile.mock.calls.at(-1)?.[1]).toEqual([
             operation,
             "grok-build",
-            "--" + installation,
+            ...flags,
             "--json"
           ]);
         }

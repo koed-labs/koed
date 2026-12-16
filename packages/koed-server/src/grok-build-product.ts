@@ -308,24 +308,18 @@ export async function manageGrokBuild(
   };
   if (operation === "check") return report();
   if (historyChange) {
-    const id = wanted[0];
-    if (wanted.length !== 1 || !id)
-      return report(
-        "Choose one connected installation with --cli or --desktop."
-      );
+    if (!wanted.length) return report("Choose --cli, --desktop or both.");
     const current = connections();
-    if (!current?.[id])
-      return report(
-        "Connect this installation before changing Historical Import."
-      );
+    if (!current || wanted.some((id) => !current[id]))
+      return report("Connect Grok Build before changing Historical Import.");
     const enable = operation === "enableHistory";
     if (enable) {
       if (!historyAllowed)
         return report("Enable Historical Import in Koed settings first.");
-      if (!readGrokBuildRegistration(koedHome, id) || !report().ok)
-        return report("Repair this installation before importing history.");
+      if (!report().ok)
+        return report("Repair Grok Build before importing history.");
     }
-    if (!setGrokBuildHistory(koedHome, id, current.revision, enable))
+    if (!setGrokBuildHistory(koedHome, wanted, current.revision, enable))
       return report("The connection changed. Check again before continuing.");
     return report();
   }
@@ -356,8 +350,8 @@ export async function manageGrokBuild(
         (id) => !specs.some((spec) => spec.installation === id)
       );
       if (missing.length) revokeGrokBuildConsent(koedHome, missing);
-      for (const spec of specs)
-        if (!removeGrokBuildRegistrations(koedHome, [spec]).ok) conflict = true;
+      if (specs.length && !removeGrokBuildRegistrations(koedHome, specs).ok)
+        conflict = true;
     } catch {
       return report("Could not verify Disconnect. Check Koed permissions.");
     }

@@ -97,7 +97,9 @@ describe("private Desktop AI Client setup", () => {
     ["setup", "cli"],
     ["repair", "cli"],
     ["setup", "desktop"],
-    ["repair", "desktop"]
+    ["repair", "desktop"],
+    ["setup", "both"],
+    ["repair", "both"]
   ])(
     "runs Grok Build %s only for %s with Desktop authority",
     async (operation, installation) => {
@@ -106,7 +108,7 @@ describe("private Desktop AI Client setup", () => {
       );
       expect(setup.grokBuild).toHaveBeenLastCalledWith(
         operation,
-        [installation],
+        installation === "both" ? ["cli", "desktop"] : [installation],
         environment,
         capability
       );
