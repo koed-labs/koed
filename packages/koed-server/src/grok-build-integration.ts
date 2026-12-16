@@ -16,6 +16,7 @@ import path from "node:path";
 import lockfile from "proper-lockfile";
 import { z } from "zod";
 import {
+  grokBuildRevision,
   readGrokBuildConsent,
   type GrokBuildInstallation
 } from "@koed-labs/shared/ai-client-connections";
@@ -230,7 +231,8 @@ const failure = (koedHome: string) => ({
 export async function installGrokBuildRegistrations(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
-  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>
+  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>,
+  expectedRevision?: number
 ) {
   // Serialize installers through verification and rollback. Disconnect uses
   // the shorter write lock so it can revoke while verification is pending.
@@ -243,7 +245,7 @@ export async function installGrokBuildRegistrations(
     return failure(koedHome);
   }
   try {
-    return await install(koedHome, specs, verify);
+    return await install(koedHome, specs, verify, expectedRevision);
   } finally {
     release();
   }
@@ -252,7 +254,8 @@ export async function installGrokBuildRegistrations(
 async function install(
   koedHome: string,
   specs: readonly GrokBuildRegistrationSpec[],
-  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>
+  verify: (spec: GrokBuildRegistrationSpec) => Promise<boolean>,
+  expectedRevision?: number
 ) {
   const written: Edit[] = [];
   let edits: Edit[] = [];
@@ -270,6 +273,13 @@ async function install(
       registrations,
       run: () => {
         withFileLock(lock(koedHome), () => {
+          // Disconnect may have finished before the installer acquired its lock.
+          // The shared authorization helper checks later changes at grant time.
+          if (
+            expectedRevision !== undefined &&
+            grokBuildRevision(koedHome) !== expectedRevision
+          )
+            throw conflict();
           edits = preflight(koedHome, specs, "install");
           apply(edits, written);
         });

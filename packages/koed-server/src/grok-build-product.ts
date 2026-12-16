@@ -320,9 +320,11 @@ export async function manageGrokBuild(
     return report(
       "Select --cli, --desktop or both to grant local Capture and Recall."
     );
+  // Pin the same consent snapshot for target selection and the eventual grant.
+  const initial = connections();
   const targets = wanted.length
     ? wanted
-    : installations.filter((id) => connections()?.[id]);
+    : installations.filter((id) => initial?.[id]);
   if (operation === "remove") {
     const specs: GrokBuildRegistrationSpec[] = [];
     let conflict = false;
@@ -356,7 +358,7 @@ export async function manageGrokBuild(
   }
   if (
     operation === "repair" &&
-    (!targets.length || targets.some((id) => !connections()?.[id]))
+    (!targets.length || targets.some((id) => !initial?.[id]))
   )
     return report("Use setup to connect a new installation.");
   try {
@@ -398,7 +400,8 @@ export async function manageGrokBuild(
       koedHome,
       specs,
       (spec) =>
-        Promise.resolve(detected.get(spec.installation)?.verify(spec) === true)
+        Promise.resolve(detected.get(spec.installation)?.verify(spec) === true),
+      initial?.revision ?? 0
     );
     return report(
       result.ok

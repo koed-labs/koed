@@ -90,6 +90,28 @@ it.each(["cli", "desktop"] as const)(
     expect((await run("remove")).ok).toBe(true);
   }
 );
+it.each(["cli", "desktop"] as const)(
+  "keeps %s disconnected when removed during runtime preparation",
+  async (id) => {
+    const { run, home } = fixture();
+    for (const operation of ["setup", "repair"] as const) {
+      if (operation === "repair")
+        expect((await run("setup", [id])).ok).toBe(true);
+      // The runtime resolves asynchronously before registration starts.
+      const pending = run(operation, [id]);
+      const removed = await run("remove", [id]);
+      expect(removed.ok).toBe(true);
+      expect((await pending).ok).toBe(false);
+      expect(readGrokBuildRegistration(home, id)).toBeNull();
+      expect(
+        (await run("check", [id])).installations.some(
+          (entry) => entry.connected
+        )
+      ).toBe(false);
+    }
+  }
+);
+
 it("revokes access even if the local registration is damaged", async () => {
   const { run, home } = fixture();
   await run("setup", ["desktop"]);
