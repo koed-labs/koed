@@ -2,15 +2,16 @@
 
 **Implementation status · 16 December 2026.** The branch has an
 [offline evaluator](../packages/evals/src/recommendations/README.md) and an
-opt-in local discovery pilot. The Desktop feed, feedback, portable results and
-optional AI Client review remain proposals. This document grants no permission
+opt-in local pilot with a Desktop preview. Portable results and optional AI
+Client review remain proposals. This document grants no permission
 to read history or invoke an AI Client.
 
 ## Running the local pilot
 
 The [worker command](../apps/worker/src/recommendation-pilot.ts) runs separately
-from normal worker startup. It reports aggregate counts only. It creates no
-cards, calls no model and schedules no embeddings or LCM Summaries.
+from normal worker startup. It reports aggregate counts only. Desktop can read
+qualifying suggestions after the scan. The pilot calls no model and schedules
+no embeddings or LCM Summaries.
 
 Use a migrated, standalone `local_personal` deployment with an existing local
 deployment identity. Unknown profiles, active remote targets, device groups
@@ -55,15 +56,46 @@ large, or when ranking exceeds the time or 50,000-posting limit. Inspect
 coverage and key availability before retrying. Exit code 1 reports an error
 without printing private driver details. A committed page survives interruption.
 
+### Desktop preview
+
+Use the CLI above with the same local database, User, pepper and encryption
+key as the API. An index created with the earlier exact-only detector must
+be erased and scanned again before previewing suggestions. Erase also removes
+feedback. Keep the preview off on deployments that require that older index.
+
+After a complete scan, start the rebuilt Desktop with
+`KOED_RECOMMENDATIONS_PREVIEW=1` in its launch environment. Open an enrolled
+named Project and expand **Suggestions**. The section stays hidden by default.
+With the flag enabled, Desktop checks availability for the active Project.
+Opening the section reads the feed. Refresh reads current results. It cannot
+start a scan. After a source change, repeat the worker scan if the feed reports
+pending work. The pilot intentionally has no background schedule.
+
+- The [writing matcher](#writing-preference-matcher) supplies the cards.
+  `suggestions` counts distinct suggested activities across the worker selection.
+  The existing `candidates` count measures exact suffix matches separately.
+- **Show evidence** rechecks the current card and opens a list of up to three
+  dated Conversations. Desktop resolves their titles from the current Project
+  inventory. A missing Conversation is unavailable. There are no copied
+  excerpts. Local matching cannot tell whether a skill already covers the task.
+- **Save for later**, **Unsave**, **Hide** and **Restore** record reversible
+  feedback for this Project. Saving a suggestion neither applies it nor pins
+  the source. An ineligible card disappears even if saved. Hidden suggestions
+  remain accessible while eligible. The Personal export includes current saved
+  and hidden decisions. Erasing the pilot removes all decisions.
+- To turn off the UI, unset the preview flag and restart Desktop. Use the
+  worker's pause command to stop recording work, or erase to remove it.
+
 ### What the pilot measures
 
 [Shared matching](../packages/core/src/recommendations/index.ts) supplies
 normalisation, request and problem checks, and bounded vector search to the
 evaluator. Both paths verify the [Projection manifest](../packages/db/src/recommendation-projection.ts).
-The pilot starts with complete User requests of up to 4,096 characters and an
-explicit constraint. It compares the ordered constraint conservatively. It
-does not infer semantic equivalence from different suffixes, use vectors or
-Leaves, or attempt to establish whether a skill already covers the request.
+The exact detector starts with complete User requests of up to 4,096 characters
+and an explicit constraint. It compares the ordered constraint conservatively.
+The presentation matcher separately considers bounded requests up to 780
+characters after removing recognised client formatting. Neither uses vectors
+or Leaves.
 The ten synthetic routines exercise this path. They do not establish recovery
 on private history.
 
@@ -79,11 +111,12 @@ A hard purge cascades through the owner and event foreign key.
 
 Each observation doubles as a work item. Cleartext operational fields include
 the owner and event keys, generation, retry time and gap flag. Matching data
-uses owner-keyed digests inside authenticated encryption. No copy of a prompt
-is retained. Selection is bound by digest. Candidates are ranked in memory
+uses owner-keyed digests and vocabulary keys inside authenticated encryption.
+No copy of a prompt is retained. A separate encrypted envelope on the pilot
+row stores the selection and the latest decision per card. Candidates are ranked in memory
 from the current encrypted index at the end of each scan. This final pass
 still scales with the number of matching observations. The Personal export
-omits this rebuildable index. There are no saved User decisions yet.
+omits the rebuildable index, source links and request receipts.
 
 A complete result counts distinct matched requests and at most ten candidate
 behaviours. Each must independently qualify in one selected Project with four
@@ -104,6 +137,8 @@ pnpm exec vitest run packages/core/src/recommendations packages/evals/src/recomm
 ```
 
 The following sections describe the target architecture beyond this pilot.
+See the [implemented IPC contract](personal-memory-desktop-ipc.md#suggestions-preview)
+for the narrower operations available now.
 
 ## Decision
 

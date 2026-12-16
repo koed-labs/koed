@@ -27,6 +27,38 @@ describe("Personal Memory preload bridge", () => {
     removeListener: vi.fn()
   });
 
+  it("keeps recommendations opt-in and rejects source text or scope overrides", async () => {
+    const projectId = "00000000-0000-4000-8000-000000000081",
+      scope = "a".repeat(64);
+    const data = {
+      projectId,
+      ownerUserId: projectId,
+      state: "ready",
+      cards: []
+    };
+    const invoke = vi.fn(async (): Promise<unknown> =>
+      success("personal.recommendations", data)
+    );
+    expect(
+      createPersonalMemoryPreloadApi(invoke, events()).recommendations
+    ).toBeUndefined();
+    const load = createPersonalMemoryPreloadApi(
+      invoke,
+      events(),
+      true
+    ).recommendations!;
+    const action = { action: "feed", projectId } as const;
+    await expect(load("bad", action)).rejects.toThrow();
+    const forged = { ...action, ownerUserId: projectId };
+    await expect(load(scope, forged)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(load(scope, action)).resolves.toEqual(data);
+    invoke.mockResolvedValueOnce(
+      success("personal.recommendations", { ...data, text: "private" })
+    );
+    await expect(load(scope, action)).rejects.toThrow();
+  });
+
   it("bounds live recall to a verified scope and rejects unexpected content", async () => {
     const data = {
       ownerUserId: "00000000-0000-4000-8000-000000000081",

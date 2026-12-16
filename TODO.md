@@ -101,8 +101,11 @@ Each later stage depends on the preceding gates.
 - [x] Implement owner-scoped discovery and invalidation in the local Personal
       deployment. Test lifecycle, overlapping Projects, protected storage,
       export, purge and recovery before exposing any cards.
-- [ ] Add the Desktop feed, evidence view and reversible feedback through
+- [x] Add the Desktop feed, evidence view and reversible feedback through
       typed Personal IPC. Verify zero model calls and no automatic application.
+- [ ] Evaluate additional local matches against unseen history, including
+      ambiguous copy edits, contradictory instructions and coverage by skills.
+      Measure refresh latency during ongoing capture before enabling polling.
 - [ ] Qualify optional review through the Local AI Runtime with explicit
       owner confirmation, isolated provider adapters, durable usage accounting
       and stale-result rejection. Keep scheduling disabled.

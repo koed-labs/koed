@@ -104,6 +104,7 @@ import {
   recallActivityPageSchema,
   recallActivityOverviewSchema,
   liveRecallSchema,
+  recommendationResultSchema,
   recallActivityDetailSchema,
   MEMORY_ANSWER_HARD_TIMEOUT_MAX_MS,
   MEMORY_ANSWER_TRANSPORT_OVERHEAD_MS,
@@ -5149,6 +5150,35 @@ export const createKoedServerManager = ({
           }),
           8 * 1_024 * 1_024
         ).then((payload) => recallActivityDetailSchema.parse(payload));
+      case "personal.recommendations": {
+        if (environment.KOED_RECOMMENDATIONS_PREVIEW !== "1")
+          throw new Error("Recommendations unavailable.");
+        const { expectedScopeKey, request: action } = request.input;
+        return authenticatedPersonalMemoryRequest(
+          ({ apiOrigin }) => ({
+            url: new URL("/v1/personal/recommendations", apiOrigin),
+            init: {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(action)
+            }
+          }),
+          64 * 1024,
+          expectedScopeKey,
+          true
+        ).then((payload) => {
+          const result = recommendationResultSchema.parse(payload);
+          if (
+            result.projectId !== action.projectId ||
+            (result.state === "evidence" &&
+              (action.action !== "evidence" ||
+                result.id !== action.id ||
+                result.version !== action.version))
+          )
+            throw new Error("Invalid recommendation scope.");
+          return result;
+        });
+      }
       case "personal.recall.live":
         return readLiveRecall(
           request.input.expectedScopeKey,

@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -9,6 +8,7 @@ import {
   createDbPool,
   eraseRecommendationPilot,
   recommendationTokenHash,
+  recommendationIndexKey,
   type DbPool,
   type RecommendationPilotScan
 } from "@koed-labs/db";
@@ -80,9 +80,7 @@ export function pilotOptions(args: string[], environment: NodeJS.ProcessEnv) {
     environment: { API_DATA_ENCRYPTION_KEY: key }
   });
   if (!key || !provider) throw new Error("Local protected storage is required");
-  const indexKey = createHmac("sha256", key)
-    .update("koed/recommendations/index/v1")
-    .digest();
+  const indexKey = recommendationIndexKey(key);
   return {
     operation: "scan" as const,
     connectionString,
@@ -117,7 +115,8 @@ export async function runPilot(
         processed,
         requests: result.requests,
         conflicts: result.conflicts,
-        candidates: result.ranked.length
+        candidates: result.ranked.length,
+        suggestions: result.suggestions
       };
     if (result.phase === "partial")
       return {

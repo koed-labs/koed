@@ -1,3 +1,7 @@
+import {
+  openPreferences,
+  protectPreferences
+} from "./recommendation-preferences.js";
 import { randomUUID, createHmac } from "node:crypto";
 import type pg from "pg";
 import {
@@ -5,11 +9,16 @@ import {
   preferenceLimits,
   preferencePosting,
   rankPreferences,
+  writingSignal,
+  writingRecommendations,
+  type WritingSignal,
   type PreferenceDigest,
   type PreferencePosting
 } from "@koed-labs/core/recommendations";
 import {
   decryptEnvelopeToUtf8,
+  type RecommendationInput,
+  type RecommendationResult,
   type EncryptedPayloadEnvelope,
   type EnvelopeEncryptionProvider
 } from "@koed-labs/shared";
@@ -51,7 +60,9 @@ type State = {
   scan_until: Date;
   seeded: boolean;
   selection: string;
+  preferences: EncryptedPayloadEnvelope | null;
 };
+type Observation = { exact?: PreferencePosting; writing?: WritingSignal };
 type EventRow = RecommendationStorageSnapshot["events"][number];
 type Link = RecommendationStorageSnapshot["projectionLinks"][number];
 type Source = Omit<EventRow, "payload"> &
@@ -151,7 +162,13 @@ async function authorizedSources(
         else octet_length(me.payload::text) end bytes
     from memory_events me
     join sessions s on s.owner_user_id=me.owner_user_id and s.id=me.session_id
-      and coalesce(s.metadata->>'threadKind',s.metadata->>'thread_kind','conversation')='conversation'
+      and s.parent_session_id is null and s.parent_external_thread_id is null
+      and s.thread_source is distinct from 'subagent'
+      and coalesce(s.metadata->>'threadKind','conversation')='conversation'
+      and coalesce(s.metadata->>'thread_kind','conversation')='conversation'
+      and coalesce(s.source_metadata->>'threadKind','conversation')='conversation'
+      and coalesce(s.source_metadata->>'thread_kind','conversation')='conversation'
+      and s.source_metadata#>'{source,subagent}' is null and s.metadata#>'{source,subagent}' is null
       and not (s.metadata ?| array['approvalActivity','approvalReview','approvalHelperConversation','recommendationReview','generatedRecommendation','reviewerSession'])
     join memory_event_sources link on link.memory_event_id=me.id
     join conversation_items ci on ci.id=link.conversation_item_id
@@ -224,17 +241,16 @@ async function hydrate(
   ]);
   if (!proof?.completeText || !proof.logicalIdentity) return {};
 
-  const posting = preferencePosting(
-    {
-      text: proof.completeText,
-      logicalSessionId: row.logical_session_id,
-      logicalIdentity: proof.logicalIdentity,
-      projectIds: row.project_ids,
-      occurredAt: row.occurred_at
-    },
-    digest
-  );
-  return { posting };
+  const input = {
+    text: proof.completeText,
+    logicalSessionId: row.logical_session_id,
+    logicalIdentity: proof.logicalIdentity,
+    projectIds: row.project_ids,
+    occurredAt: row.occurred_at
+  };
+  const exact = preferencePosting(input, digest);
+  const writing = writingSignal(input, digest);
+  return { posting: exact || writing ? { exact, writing } : undefined };
 }
 
 async function checkScan(client: pg.PoolClient, scan: RecommendationPilotScan) {
@@ -250,6 +266,7 @@ async function checkScan(client: pg.PoolClient, scan: RecommendationPilotScan) {
   const selection = digest(
     "selection",
     preferenceDetectorVersion,
+    "writing-v1",
     CURRENT_CONVERSATION_PROJECTION_VERSION,
     ...projects
   );
@@ -263,14 +280,20 @@ export function beginRecommendationPilot(
   scan: RecommendationPilotScan
 ) {
   return transaction(pool, scan, async (client) => {
-    const { owner, selection } = await checkScan(client, scan);
+    const { owner, selection, projects } = await checkScan(client, scan);
+    const preferences = await protectPreferences(
+      scan.provider,
+      owner,
+      selection,
+      { projects, decisions: [] }
+    );
     const runId = randomUUID();
     const result = await client.query(
-      `insert into recommendation_pilots as p(owner_user_id,selection,scan_until,run_id)
-      values($1,$2,now(),$3) on conflict(owner_user_id) do update
+      `insert into recommendation_pilots as p(owner_user_id,selection,scan_until,run_id,preferences)
+      values($1,$2,now(),$3,$4) on conflict(owner_user_id) do update
       set run_id=excluded.run_id, scan_until=case when p.run_id is null then now() else p.scan_until end
       where p.selection=excluded.selection`,
-      [owner, selection, runId]
+      [owner, selection, runId, preferences]
     );
     if (!result.rowCount)
       throw new Error("Erase the old pilot before changing scope or key");
@@ -378,8 +401,6 @@ export function advanceRecommendationPilot(
           )
         ).rows[0]!.n
       );
-      const active: PreferencePosting[] = [];
-      let cursor: string | null = null;
       if (gaps)
         return {
           phase: "partial" as const,
@@ -387,53 +408,34 @@ export function advanceRecommendationPilot(
           gaps,
           limitExceeded: false
         };
-      // Page encrypted index entries separately from source text. Never load
-      // an unbounded history or present a truncation as a complete ranking.
-      for (;;) {
-        const batch: { event_id: string; posting: EncryptedPayloadEnvelope }[] =
-          (
-            await client.query<{
-              event_id: string;
-              posting: EncryptedPayloadEnvelope;
-            }>(
-              `select event_id,posting from recommendation_observations
-            where owner_user_id=$1 and generation=$2 and posting is not null
-              and ($3::uuid is null or event_id>$3)
-            order by event_id limit $4`,
-              [owner, state.generation, cursor, pageSize]
-            )
-          ).rows;
-        for (const { posting, event_id } of batch) {
-          if (
-            active.length >= preferenceLimits.maxPostings ||
-            performance.now() - started > pageDeadlineMs
+      const index = await readIndex(client, scan, state, started);
+      if (!index)
+        return {
+          phase: "partial" as const,
+          processed: 0,
+          gaps,
+          limitExceeded: true
+        };
+      const active = [...index.values()].flatMap((x) =>
+        x.exact ? [x.exact] : []
+      );
+      const writing = [...index.values()].flatMap((x) =>
+        x.writing ? [x.writing] : []
+      );
+      const suggestions = new Set(
+        projects.flatMap((id) =>
+          writingRecommendations(writing, digest("project", id), digest).map(
+            (r) => r.card.title
           )
-            return {
-              phase: "partial" as const,
-              processed: 0,
-              gaps,
-              limitExceeded: true
-            };
-          if (
-            posting.scope.tenantId !== owner ||
-            posting.aad.owner !== owner ||
-            posting.aad.event !== event_id ||
-            posting.aad.selection !== selection ||
-            posting.aad.generation !== state.generation ||
-            posting.provenance.rowFamily !== "recommendation_observations"
-          )
-            throw new Error("Invalid recommendation envelope");
-          active.push(
-            JSON.parse(
-              await decryptEnvelopeToUtf8(scan.provider, posting)
-            ) as PreferencePosting
-          );
-        }
-        if (batch.length < pageSize) break;
-        cursor = batch.at(-1)!.event_id;
-      }
+        )
+      ).size;
       const result = rankPreferences(active, digest);
-      return { phase: "complete" as const, processed: 0, ...result };
+      return {
+        phase: "complete" as const,
+        processed: 0,
+        suggestions,
+        ...result
+      };
     }
     const rows = await authorizedSources(
       client,
@@ -526,5 +528,264 @@ export function eraseRecommendationPilot(
       "delete from recommendation_pilots where owner_user_id=$1",
       [access.ownerUserId]
     );
+  });
+}
+
+async function readIndex(
+  client: pg.PoolClient,
+  scan: RecommendationPilotScan,
+  state: State,
+  started: number
+) {
+  const { ownerUserId: owner } = scan;
+  const { selection } = state;
+  const active = new Map<string, Observation>();
+  let cursor: string | null = null;
+  // Page encrypted index entries separately from source text. Never load
+  // an unbounded history or present a truncation as a complete ranking.
+  for (;;) {
+    const batch: { event_id: string; posting: EncryptedPayloadEnvelope }[] = (
+      await client.query<{
+        event_id: string;
+        posting: EncryptedPayloadEnvelope;
+      }>(
+        `select event_id,posting from recommendation_observations
+            where owner_user_id=$1 and generation=$2 and posting is not null
+              and ($3::uuid is null or event_id>$3)
+            order by event_id limit $4`,
+        [owner, state.generation, cursor, pageSize]
+      )
+    ).rows;
+    for (const { posting, event_id } of batch) {
+      if (
+        active.size >= preferenceLimits.maxPostings ||
+        performance.now() - started > pageDeadlineMs
+      )
+        return;
+      if (
+        posting.scope.tenantId !== owner ||
+        posting.aad.owner !== owner ||
+        posting.aad.event !== event_id ||
+        posting.aad.selection !== selection ||
+        posting.aad.generation !== state.generation ||
+        posting.provenance.rowFamily !== "recommendation_observations"
+      )
+        throw new Error("Invalid recommendation envelope");
+      active.set(
+        event_id,
+        JSON.parse(
+          await decryptEnvelopeToUtf8(scan.provider, posting)
+        ) as Observation
+      );
+    }
+    if (batch.length < pageSize) break;
+    cursor = batch.at(-1)!.event_id;
+  }
+
+  return active;
+}
+
+// This path cannot register, resume or advance discovery. Only the worker can
+// establish a selection. An old receipt never serves as evidence of access.
+export function readRecommendationPilot(
+  pool: pg.Pool,
+  access: Omit<RecommendationPilotScan, "projectIds">,
+  input: RecommendationInput
+): Promise<RecommendationResult> {
+  return transaction<RecommendationResult>(pool, access, async (client) => {
+    const started = performance.now();
+    const owner = access.ownerUserId;
+    const { projectId } = input;
+    const response = { ownerUserId: owner, projectId };
+    const state = (
+      await client.query<State>(
+        "select * from recommendation_pilots where owner_user_id=$1",
+        [owner]
+      )
+    ).rows[0];
+    if (!state?.preferences) return { ...response, state: "off" };
+    const preferences = await openPreferences(
+      access.provider,
+      owner,
+      state.selection,
+      state.preferences
+    );
+    if (!preferences.projects.includes(projectId))
+      return { ...response, state: "off" };
+    const scan = { ...access, projectIds: preferences.projects };
+    const { digest, selection } = await checkScan(client, scan);
+    if (state.selection !== selection) return { ...response, state: "off" };
+    if (!state.run_id) return { ...response, state: "paused" };
+    if (input.action === "status") return { ...response, state: "available" };
+    const now = (await client.query<{ at_time: Date }>("select now() at_time"))
+      .rows[0]!.at_time;
+    const from = new Date(now.getTime() - windowMs);
+    const coverage = (
+      await client.query<{ dirty: boolean; gap: boolean }>(
+        `
+    select exists(select 1 from recommendation_observations where owner_user_id=$1
+      and (generation<>$2 or retry_at<=$3)) or exists(
+     select 1 from memory_events me where me.owner_user_id=$1 and me.visibility='personal'
+      and me.source_hash like 'projection:%user_turn:%' and coalesce(me.source_event_time,me.captured_at)>=$4
+      and coalesce(me.source_event_time,me.captured_at)<$3 and not exists(
+       select 1 from recommendation_observations o where o.owner_user_id=$1 and o.event_id=me.id)) dirty,
+     exists(select 1 from recommendation_observations where owner_user_id=$1 and gap) gap`,
+        [owner, state.generation, now, from]
+      )
+    ).rows[0]!;
+    if (!state.seeded || coverage.dirty)
+      return { ...response, state: "pending" };
+    if (coverage.gap) return { ...response, state: "partial" };
+    const index = await readIndex(client, scan, state, started);
+    if (!index) return { ...response, state: "partial" };
+    const scope = digest("project", projectId);
+    const ids = [...index]
+      .filter(
+        ([, o]) =>
+          o.writing?.scopes.includes(scope) &&
+          o.writing.at >= from.getTime() &&
+          o.writing.at < now.getTime()
+      )
+      .map(([id]) => id);
+    const settings = createSettingsRepository(createDb(client));
+    const checked = new Set<string>();
+    const sources = new Map<WritingSignal, Source>();
+    // Recheck the complete contributing set, including contrary observations.
+    // Never publish a subset when a scope, policy or source has changed.
+    for (let i = 0; i < ids.length; i += pageSize) {
+      const page = ids.slice(i, i + pageSize);
+      const rows = await authorizedSources(
+        client,
+        owner,
+        [projectId],
+        page,
+        from,
+        now
+      );
+      for (const id of page) {
+        if (performance.now() - started > pageDeadlineMs)
+          return { ...response, state: "partial" };
+        const row = rows.get(id),
+          signal = index.get(id)!.writing!;
+        if (
+          !row ||
+          !row.bytes ||
+          row.bytes > byteLimit ||
+          row.occurred_at.getTime() !== signal.at ||
+          digest("conversation", row.logical_session_id) !== signal.conversation
+        )
+          return { ...response, state: "pending" };
+        if (!checked.has(row.session_id)) {
+          const policy = await settings.getEffectiveCapturePolicy(
+            { userId: owner },
+            { sessionId: row.session_id },
+            now.getTime()
+          );
+          if (
+            policy.paused ||
+            policy.captureState !== "enabled" ||
+            policy.visibility !== "personal"
+          )
+            return { ...response, state: "pending" };
+          checked.add(row.session_id);
+        }
+        sources.set(signal, row);
+      }
+    }
+    const ranked = writingRecommendations([...sources.keys()], scope, digest);
+    const cards = () =>
+      ranked.map(({ card }) => {
+        const saved = preferences.decisions.find(
+          (d) => d.id === card.id && d.projectId === projectId
+        );
+        return {
+          ...card,
+          version: digest(
+            "version",
+            state.run_id!,
+            state.generation,
+            card.version,
+            saved?.requestId ?? ""
+          ),
+          decision: saved?.decision ?? ("new" as const)
+        };
+      });
+    if (input.action === "feed")
+      return { ...response, state: "ready", cards: cards() };
+    const current = cards().find((c) => c.id === input.id);
+    if (!current) return { ...response, state: "stale" };
+    if (input.action === "feedback") {
+      const receipt = preferences.decisions.find(
+        (d) => d.requestId === input.requestId
+      );
+      if (receipt) {
+        if (
+          receipt.expectedVersion !== input.version ||
+          receipt.id !== input.id ||
+          receipt.projectId !== projectId ||
+          receipt.decision !== input.decision
+        )
+          return { ...response, state: "stale" };
+        return { ...response, state: "ready", cards: cards() };
+      }
+      if (current.version !== input.version)
+        return { ...response, state: "stale" };
+      preferences.decisions = preferences.decisions.filter(
+        (d) => d.id !== input.id
+      );
+      preferences.decisions.push({
+        id: current.id,
+        title: current.title,
+        proposal: current.proposal,
+        projectId,
+        requestId: input.requestId,
+        expectedVersion: input.version,
+        decision: input.decision
+      });
+      const envelope = await protectPreferences(
+        access.provider,
+        owner,
+        selection,
+        preferences
+      );
+      await client.query(
+        "update recommendation_pilots set preferences=$2 where owner_user_id=$1",
+        [owner, envelope]
+      );
+      return { ...response, state: "ready", cards: cards() };
+    }
+    if (current.version !== input.version)
+      return { ...response, state: "stale" };
+    const support = ranked.find((r) => r.card.id === input.id)!.support;
+    const seen = new Set<string>();
+    const examples = [];
+    for (const signal of support) {
+      if (seen.has(signal.conversation)) continue;
+      seen.add(signal.conversation);
+      const row = sources.get(signal)!;
+      const { posting } = await hydrate(client, scan, row, digest);
+      const fresh = posting?.writing;
+      if (
+        !fresh ||
+        fresh.occurrence !== signal.occurrence ||
+        fresh.wording !== signal.wording ||
+        fresh.opposed ||
+        fresh.target !== signal.target ||
+        fresh.choices.join() !== signal.choices.join()
+      )
+        return { ...response, state: "stale" };
+      examples.push({
+        sessionId: row.session_id,
+        at: row.occurred_at.toISOString()
+      });
+      if (examples.length === 3) break;
+    }
+    return {
+      ...response,
+      state: "evidence",
+      id: current.id,
+      version: current.version,
+      examples
+    };
   });
 }

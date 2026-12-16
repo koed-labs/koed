@@ -6,6 +6,7 @@ import { createMemorySourceRepository } from "../src/repository.js";
 import { runDbMigrations } from "../src/migrate.js";
 import {
   advanceRecommendationPilot,
+  readRecommendationPilot,
   beginRecommendationPilot,
   pauseRecommendationPilot,
   eraseRecommendationPilot
@@ -348,6 +349,157 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
     expect(
       (await query("select * from recommendation_observations")).rowCount
     ).toBe(0);
+  }, 60000);
+  it("pins evidence and reversible encrypted feedback to the owner and Project", async () => {
+    await query("update deployment_identities set profile='local_personal'");
+    await query(
+      "insert into deployment_identities(protocol_deployment_id,locality,profile) select gen_random_uuid(),'local','local_personal' where not exists(select 1 from deployment_identities)"
+    );
+    await eraseRecommendationPilot(pool, scan);
+    const projectId = projects[0]!;
+    const feed = (id = projectId) =>
+      readRecommendationPilot(pool, scan, { projectId: id, action: "feed" });
+    expect((await feed()).state).toBe("off");
+    const sources = [];
+    for (const [i, verb] of [
+      "Draft",
+      "Prepare",
+      "Write",
+      "Produce"
+    ].entries()) {
+      sources.push(
+        await add(
+          verb + " the report in plain English using bullet points.",
+          i + 1,
+          true
+        )
+      );
+    }
+    await start();
+    expect((await feed()).state).toBe("pending");
+    expect((await drain()).suggestions).toBe(1);
+    expect((await feed(randomUUID())).state).toBe("off");
+    await expect(
+      readRecommendationPilot(
+        pool,
+        { ...scan, ownerUserId: other },
+        { projectId, action: "feed" }
+      )
+    ).rejects.toThrow("authorization");
+    const initial = await feed();
+    if (initial.state !== "ready") throw new Error("No feed");
+    const card = initial.cards[0]!;
+    expect(card.conversations).toBe(4);
+    const pinned = { id: card.id, version: card.version, projectId };
+    const evidence = await readRecommendationPilot(pool, scan, {
+      ...pinned,
+      action: "evidence"
+    });
+    if (evidence.state !== "evidence") throw new Error("No evidence");
+    expect(new Set(evidence.examples.map((e) => e.sessionId)).size).toBe(3);
+    expect(JSON.stringify(evidence)).not.toContain("Draft");
+    const save = {
+      ...pinned,
+      action: "feedback",
+      decision: "saved",
+      requestId: randomUUID()
+    } as const;
+    const saved = await readRecommendationPilot(pool, scan, save);
+    if (saved.state !== "ready") throw new Error("Save failed");
+    expect(saved.cards[0]?.decision).toBe("saved");
+    expect(await readRecommendationPilot(pool, scan, save)).toEqual(saved);
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          ...save,
+          decision: "hidden"
+        })
+      ).state
+    ).toBe("stale");
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          ...pinned,
+          action: "evidence"
+        })
+      ).state
+    ).toBe("stale");
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          ...pinned,
+          action: "evidence",
+          projectId: projects[1]!
+        })
+      ).state
+    ).toBe("stale");
+    const repo = createMemorySourceRepository(pool, {
+      envelopeEncryptionProvider: provider
+    });
+    expect(
+      (await repo.exportMemoryRecords({ userId: owner }))
+        .recommendationDecisions
+    ).toEqual([
+      {
+        projectId,
+        title: card.title,
+        proposal: card.proposal,
+        decision: "saved"
+      }
+    ]);
+    expect(
+      (await repo.exportMemoryRecords({ userId: other }))
+        .recommendationDecisions
+    ).toBeUndefined();
+    const stored = JSON.stringify(
+      (await query("select preferences from recommendation_pilots")).rows
+    );
+    for (const value of [
+      projectId,
+      card.title,
+      card.proposal,
+      card.id,
+      save.requestId
+    ])
+      expect(stored).not.toContain(value);
+    await start();
+    await drain();
+    const again = await feed();
+    if (again.state !== "ready") throw new Error("Missing feed");
+    expect(again.cards[0]?.decision).toBe("saved");
+    const hidden = await readRecommendationPilot(pool, scan, {
+      ...save,
+      version: again.cards[0]!.version,
+      requestId: randomUUID(),
+      decision: "hidden"
+    });
+    if (hidden.state !== "ready") throw new Error("Hide failed");
+    expect(hidden.cards[0]?.decision).toBe("hidden");
+    expect(
+      await readRecommendationPilot(pool, scan, {
+        ...save,
+        version: hidden.cards[0]!.version,
+        requestId: randomUUID(),
+        decision: "new"
+      })
+    ).toMatchObject({ state: "ready", cards: [{ decision: "new" }] });
+    expect((await readRecommendationPilot(pool, scan, save)).state).toBe(
+      "stale"
+    );
+    await query("update sessions set thread_source='subagent' where id=$1", [
+      sources[0]!.session
+    ]);
+    expect((await feed()).state).toBe("pending");
+    await drain();
+    expect(await feed()).toMatchObject({ state: "ready", cards: [] });
+    await pauseRecommendationPilot(pool, scan);
+    expect((await feed()).state).toBe("paused");
+    await eraseRecommendationPilot(pool, scan);
+    expect((await feed()).state).toBe("off");
+    expect(
+      (await repo.exportMemoryRecords({ userId: owner }))
+        .recommendationDecisions
+    ).toBeUndefined();
   }, 60000);
   it("drains bounded keyset pages after restart, reconciles a missed insert and rejects stale authority", async () => {
     await query("update deployment_identities set profile='local_personal'");

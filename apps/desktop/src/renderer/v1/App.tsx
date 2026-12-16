@@ -1597,6 +1597,7 @@ export function V1App({
           {pageProject && pageGroup && (
             <div className="v1-project-route" hidden={route.kind !== "project"}>
               <ProjectPage
+                scopeKey={scopeKey}
                 key={`${scopeKey}:${pageProject.id}`}
                 project={pageProject}
                 group={pageGroup}

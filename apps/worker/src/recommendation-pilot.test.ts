@@ -6,6 +6,7 @@ const advance = vi.hoisted(() => vi.fn());
 vi.mock("@koed-labs/db", () => ({
   advanceRecommendationPilot: advance,
   beginRecommendationPilot: async () => "run",
+  recommendationIndexKey: () => new Uint8Array(32),
   recommendationTokenHash: () => "hash"
 }));
 const env = {
@@ -69,6 +70,7 @@ describe("explicit pilot maintenance", () => {
         phase: "complete",
         processed: 0,
         requests: 4,
+        suggestions: 2,
         conflicts: 0,
         ranked: [{ key: "private" }]
       });
@@ -77,6 +79,7 @@ describe("explicit pilot maintenance", () => {
       pages: 2,
       processed: 2,
       requests: 4,
+      suggestions: 2,
       conflicts: 0,
       candidates: 1
     });

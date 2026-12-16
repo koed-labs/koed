@@ -16262,6 +16262,7 @@ export const personalProjectDefaultReconciliation = pgTable(
 // An opaque selection fingerprint is enough to resume an explicitly invoked
 // pilot. A worker cannot recover a Project list or credentials from this row.
 export const recommendationPilots = pgTable("recommendation_pilots", {
+  preferences: jsonb("preferences").$type<EncryptedPayloadEnvelope>(),
   ownerUserId: uuid("owner_user_id")
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),

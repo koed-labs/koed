@@ -2826,6 +2826,12 @@ export interface MemorySourceRepository
     overview: LcmGraphOverview;
     nodes: LcmGraphNodeDetail[];
     events: LcmGraphEvent[];
+    recommendationDecisions?: Array<{
+      projectId: string;
+      title: string;
+      proposal: string;
+      decision: string;
+    }>;
     curatedMemory: CuratedMemoryExportRecords;
   }>;
   listSourcesNeedingEmbeddings(

@@ -302,6 +302,14 @@ describe("Koed server desktop manager", () => {
         "Bearer recall_personal_fixture"
       );
       const path = new URL(String(url)).pathname;
+      if (path === "/v1/managed-conversations/access")
+        return Response.json({ user: { id } });
+      if (path === "/v1/personal/recommendations")
+        return Response.json({
+          ownerUserId: id,
+          projectId: id,
+          state: "available"
+        });
       if (path === "/v1/memory/recall-activity/live")
         return Response.json(data.live);
       return new Response(
@@ -317,7 +325,7 @@ describe("Koed server desktop manager", () => {
     const manager = createKoedServerManager({
       repoRoot: "/repo",
       cliPath: "/repo/cli.js",
-      environment: { KOED_HOME: koedHome },
+      environment: { KOED_HOME: koedHome, KOED_RECOMMENDATIONS_PREVIEW: "1" },
       createCliInvocation: (args) => ({
         command: "/node",
         args: ["/repo/cli.js", ...args],
@@ -382,6 +390,29 @@ describe("Koed server desktop manager", () => {
           input: { ...range, timezone: "UTC" }
         })
       ).toMatchObject({ ok: true, data: data.overview });
+      const suggestions = (owner: string, projectId = id) =>
+        manager.personalMemory({
+          contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,
+          operation: "personal.recommendations",
+          input: {
+            expectedScopeKey: v1OwnerScope("http://localhost:4170", owner),
+            request: { projectId, action: "status" }
+          }
+        });
+      expect(await suggestions(id)).toMatchObject({
+        ok: true,
+        data: { state: "available" }
+      });
+      expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1]?.body))).toEqual({
+        action: "status",
+        projectId: id
+      });
+      const calls = fetcher.mock.calls.length;
+      expect(await suggestions("another-owner")).toMatchObject({ ok: false });
+      expect(fetcher.mock.calls).toHaveLength(calls + 1);
+      expect(
+        await suggestions(id, "00000000-0000-4000-8000-000000000088")
+      ).toMatchObject({ ok: false });
       const live = (owner: string) =>
         manager.personalMemory({
           contractVersion: PERSONAL_DESKTOP_CONTRACT_VERSION,

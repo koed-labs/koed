@@ -1,3 +1,4 @@
+import { exportRecommendationDecisions } from "./recommendation-preferences.js";
 import { AI_CLIENT_CONNECTION_IDS } from "@koed-labs/shared/ai-client-connections";
 import {
   encryptedConversationItemSource,
@@ -8611,6 +8612,11 @@ export const createMemorySourceRepository = (
     },
 
     async exportMemoryRecords(actor) {
+      const recommendationDecisions = await exportRecommendationDecisions(
+        pool,
+        actor.userId,
+        options.envelopeEncryptionProvider
+      );
       const overview = await this.getLcmGraphOverview(actor);
       const nodes = await this.listLcmGraphNodes(actor, {
         includeInvalidated: true,
@@ -8633,6 +8639,7 @@ export const createMemorySourceRepository = (
           )
         ).filter((node): node is LcmGraphNodeDetail => Boolean(node)),
         events,
+        ...(recommendationDecisions.length ? { recommendationDecisions } : {}),
         curatedMemory
       };
     },
