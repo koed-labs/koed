@@ -1,6 +1,13 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createEnvelopeEncryptionProviderFromEnvironment } from "@koed-labs/shared";
+import {
+  openPreferences,
+  protectPreferences
+} from "../src/recommendation-preferences.js";
+import {
+  type EncryptedPayloadEnvelope,
+  createEnvelopeEncryptionProviderFromEnvironment
+} from "@koed-labs/shared";
 import { createDbPool, type DbPool } from "../src/connection.js";
 import { createMemorySourceRepository } from "../src/repository.js";
 import { runDbMigrations } from "../src/migrate.js";
@@ -603,6 +610,20 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
         projectId: projects[1]!
       })
     ).toMatchObject({ state: "stale" });
+    await query(
+      "update api_tokens set revoked_at=now() where owner_user_id=$1",
+      [owner]
+    );
+    await expect(readRecommendationPilot(pool, scan, claim)).rejects.toThrow(
+      "authorization"
+    );
+    expect((await query("select * from recommendation_usage")).rowCount).toBe(
+      0
+    );
+    await query(
+      "update api_tokens set revoked_at=null where owner_user_id=$1",
+      [owner]
+    );
     const packet = await readRecommendationPilot(pool, scan, claim);
     if (packet.state !== "packet") throw new Error(packet.state);
     expect(packet.prompt).not.toContain(projectId);
@@ -661,11 +682,90 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
         })
       ).state
     ).toBe("ready");
+    // Simulate the original encrypted pilot, where the leading slash made
+    // this event ineligible. Rebuilding must not charge again for the others.
+    const goal = await add(
+      "/goal Work through tickets.md and only run tests when necessary.",
+      5,
+      true
+    );
+    await drain();
+    const legacy = (
+      await pool.query<{
+        selection: string;
+        preferences: EncryptedPayloadEnvelope;
+      }>(
+        "select selection,preferences from recommendation_pilots where owner_user_id=$1",
+        [owner]
+      )
+    ).rows[0]!;
+    const previous = await openPreferences(
+      provider,
+      owner,
+      legacy.selection,
+      legacy.preferences
+    );
+    delete previous.reviewDetectorVersion;
+    await query(
+      "update recommendation_pilots set preferences=$2 where owner_user_id=$1",
+      [
+        owner,
+        await protectPreferences(provider, owner, legacy.selection, previous)
+      ]
+    );
+    await query(
+      "update recommendation_observations set posting=null where event_id=$1",
+      [goal.id]
+    );
+    expect((await preview()).state).toBe("pending");
+    await start();
+    expect((await preview()).state).toBe("pending");
+    await drain();
+    expect(await preview()).toMatchObject({
+      reason: "empty",
+      cached: packet.count,
+      tokensLeft: 33900
+    });
+    const upgraded = await readRecommendationPilot(pool, scan, {
+      action: "feed",
+      projectId
+    });
+    if (upgraded.state !== "ready") throw new Error(upgraded.state);
+    expect(upgraded.cards.find((x) => x.id === card.id)?.decision).toBe(
+      "hidden"
+    );
+    const rebuilt = await query(
+      "select posting is not null as present from recommendation_observations where event_id=$1",
+      [goal.id]
+    );
+    expect(rebuilt.rows).toEqual([{ present: true }]);
+    await start();
+    expect(await step()).toMatchObject({ phase: "complete", processed: 0 });
     const contrary = await add("Please combine everything into one commit.", 1);
     await drain();
     const changed = await getClaim();
     const next = await readRecommendationPilot(pool, scan, changed);
     expect(next).toMatchObject({ state: "packet", count: 1 });
+    await query(
+      "update api_tokens set revoked_at=now() where owner_user_id=$1",
+      [owner]
+    );
+    await expect(
+      readRecommendationPilot(pool, scan, {
+        ...changed,
+        action: "settle",
+        tokens: 5555,
+        votes: ["oppose"]
+      })
+    ).rejects.toThrow("authorization");
+    await query(
+      "update api_tokens set revoked_at=null where owner_user_id=$1",
+      [owner]
+    );
+    expect(await preview()).toMatchObject({
+      reason: "pending",
+      tokensLeft: 13900
+    });
     await query("delete from memory_events where id=$1", [contrary.id]);
     expect(
       (
@@ -708,6 +808,27 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
     );
     const retry = await getClaim();
     await readRecommendationPilot(pool, scan, retry);
+    // Simulate a runtime disappearing after a successful claim. The worker
+    // can restart but must never reissue the attempt or refund it silently.
+    await query(
+      "update recommendation_usage set started=now()-interval '4 minutes' where attempt=$1",
+      [retry.fence]
+    );
+    await start();
+    await drain();
+    const interrupted = await preview();
+    if (interrupted.state !== "preview") throw new Error(interrupted.state);
+    expect(interrupted).toMatchObject({ reason: "unknown", tokensLeft: 8345 });
+    expect(
+      (
+        await readRecommendationPilot(pool, scan, {
+          action: "claim",
+          projectId,
+          expiresAt: interrupted.expiresAt,
+          fence: interrupted.fence
+        })
+      ).state
+    ).toBe("stale");
     await readRecommendationPilot(pool, scan, {
       ...retry,
       action: "settle",
@@ -719,7 +840,7 @@ describe.skipIf(!adminUrl)("standalone recommendation pilot", () => {
       tokensLeft: 8345
     });
     await eraseRecommendationPilot(pool, scan);
-    for (const x of examples)
+    for (const x of [...examples, goal])
       await query("delete from memory_events where id=$1", [x.id]);
   }, 60000);
   it("drains bounded keyset pages after restart, reconciles a missed insert and rejects stale authority", async () => {

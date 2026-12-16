@@ -46,7 +46,7 @@ pnpm --filter @koed-labs/worker run recommendations:pilot --erase --user-id "$OW
   recommendation settings.
 - **Erase** removes registration, observations and feedback for this owner.
   Content-free review usage survives erasure to enforce the rolling allowance. Use it
-  before changing Projects, detector version or index key. Pause and erase
+  before changing Projects, the exact detector or the index key. Pause and erase
   require owner authentication and work without the data key. Neither
   operation changes capture, original Memory or other Users' indexes.
 
@@ -91,7 +91,15 @@ pending work. The pilot intentionally has no background schedule.
 
 Apply the review migration and rescan enrolled Projects after upgrading.
 The migration marks earlier postings for local recomputation and retains
-feedback. Use the same API origin for Desktop and the Local AI Runtime.
+feedback. To upgrade an existing one-time review pilot, rebuild the worker
+and API together. Run the same scan with the original selection and key.
+The first scan refreshes the selector once, including previously empty
+observations. Until then the API reports pending. Feedback and the usage
+ledger survive. A vote can carry forward only for a still eligible request
+with the same Project, rule, source revision and review contract. A changed
+sample needs a fresh preview and explicit confirmation.
+
+Use the same API origin for Desktop and the Local AI Runtime.
 Review requires a connected Codex installation with a ChatGPT account,
 GPT-6 Luna and medium reasoning. The pilot checks the model and quota
 before claiming work. It declines unknown quota, reported credits, or
@@ -198,6 +206,34 @@ database. Without that variable the database suite is skipped.
 ```sh
 pnpm exec vitest run packages/core/src/recommendations packages/evals/src/recommendations apps/worker/src/recommendation-pilot.test.ts packages/db/tests/recommendation-pilot.test.ts
 ```
+
+### Internal review checklist
+
+Use an isolated standalone installation with consenting participants. Keep
+source text, example links and local study data out of shared reports.
+
+1. Scan twice without confirming a review. Check the second scan has no
+   work for unchanged events and the preview incurs zero calls. Check
+   the evidence belongs to the selected Project.
+2. In a synthetic test, include a visible writing instruction linked to a
+   local skill, a goal naming a ticket file, and a request to keep a label.
+   Check that a link target alone cannot supply a preference, private paths
+   are withheld and opposing votes prevent publication.
+3. For an authorised live test, confirm once. Record the candidate counts,
+   token receipt, abstentions and independent supporting Conversations.
+   Restart and check the same evidence produces no new paid review.
+4. Verify rejection of an old confirmation, owner mismatch and stale
+   feedback. Check that a disconnected client leaves local results usable.
+   If a claim was interrupted, treat missing usage as unknown. Never retry
+   by discarding the ledger.
+5. Record usefulness, duplication and existing skill coverage separately
+   from historical matches. Keep scheduled review disabled.
+
+To roll back, turn off the preview, pause the pilot and let any in-flight
+review settle before switching the worker and API together. Scan again
+with the matching version. Pausing invalidates the previous generation,
+so a later review can need new confirmation. Keep the feedback and usage
+records. Never run mixed worker versions against the same pilot.
 
 The following sections describe the target architecture beyond this pilot.
 See the [implemented IPC contract](personal-memory-desktop-ipc.md#suggestions-preview)

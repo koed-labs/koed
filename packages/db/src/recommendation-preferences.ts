@@ -12,6 +12,7 @@ export const recommendationIndexKey = (key: string) =>
 
 export interface RecommendationPreferences {
   projects: string[];
+  reviewDetectorVersion?: number;
   // Keep just the last decision and receipt per suggestion. An old retry
   // carries a stale version even when a decision has since been reversed.
   decisions: Array<

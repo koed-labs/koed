@@ -5,6 +5,7 @@ import {
 import { randomUUID, createHmac } from "node:crypto";
 import type pg from "pg";
 import {
+  reviewDetectorVersion,
   reviewLeads,
   reviewText,
   planPreferenceReview,
@@ -307,18 +308,45 @@ export function beginRecommendationPilot(
       scan.provider,
       owner,
       selection,
-      { projects, decisions: [] }
+      { projects, decisions: [], reviewDetectorVersion }
     );
     const runId = randomUUID();
-    const result = await client.query(
+    const result = await client.query<Pick<State, "preferences">>(
       `insert into recommendation_pilots as p(owner_user_id,selection,scan_until,run_id,preferences)
       values($1,$2,now(),$3,$4) on conflict(owner_user_id) do update
       set run_id=excluded.run_id, scan_until=case when p.run_id is null then now() else p.scan_until end
-      where p.selection=excluded.selection`,
+      where p.selection=excluded.selection returning preferences`,
       [owner, selection, runId, preferences]
     );
     if (!result.rowCount)
       throw new Error("Erase the old pilot before changing scope or key");
+    const envelope = result.rows[0]!.preferences;
+    const previous = envelope
+      ? await openPreferences(scan.provider, owner, selection, envelope)
+      : { projects, decisions: [] };
+    if ((previous.reviewDetectorVersion ?? 1) > reviewDetectorVersion)
+      throw new Error("A newer recommendation worker is required");
+    if (previous.reviewDetectorVersion !== reviewDetectorVersion) {
+      // Recheck even empty observations. They may now have eligible cues.
+      // Preserve the generation so unchanged sources can reuse verified votes.
+      const upgraded = await protectPreferences(
+        scan.provider,
+        owner,
+        selection,
+        {
+          ...previous,
+          reviewDetectorVersion
+        }
+      );
+      await client.query(
+        "update recommendation_pilots set preferences=$2 where owner_user_id=$1",
+        [owner, upgraded]
+      );
+      await client.query(
+        "update recommendation_observations set retry_at=now() where owner_user_id=$1",
+        [owner]
+      );
+    }
     return runId;
   });
 }
@@ -395,8 +423,13 @@ export function advanceRecommendationPilot(
     );
     if (expired.rowCount)
       return { phase: "expiry" as const, processed: expired.rowCount };
-    const pending = await client.query<{ id: string; at: Date }>(
-      `select o.event_id id,coalesce(me.source_event_time,me.captured_at) at
+    const pending = await client.query<{
+      id: string;
+      at: Date;
+      previous: EncryptedPayloadEnvelope | null;
+    }>(
+      `select o.event_id id,coalesce(me.source_event_time,me.captured_at) at,
+        case when o.generation=$2 then o.posting end as previous
       from recommendation_observations o join memory_events me on me.owner_user_id=o.owner_user_id and me.id=o.event_id
       where o.owner_user_id=$1 and (o.generation<>$2 or o.retry_at<=$3)
       order by o.generation,o.event_id limit $4`,
@@ -479,7 +512,7 @@ export function advanceRecommendationPilot(
       retry?: string;
       gap?: boolean;
     }[] = [];
-    for (const { id, at } of pending.rows) {
+    for (const { id, at, previous } of pending.rows) {
       if (updates.length && performance.now() - started > pageDeadlineMs) break;
       const row = rows.get(id);
       if (!row) {
@@ -513,6 +546,23 @@ export function advanceRecommendationPilot(
       if (bytes + row.bytes > byteLimit) break;
       bytes += row.bytes;
       const { posting, gap } = await hydrate(client, scan, row, digest);
+      if (previous && posting?.leads?.length) {
+        const prior = await openObservation(scan, state, id, previous);
+        for (const lead of posting.leads) {
+          const old = prior.leads?.find(
+            (x) => x.occurrence === lead.occurrence && x.rule === lead.rule
+          );
+          for (const scope of lead.scopes) {
+            const decision = old?.decisions?.[scope];
+            if (
+              decision &&
+              decision.revision ===
+                sourceRevision(lead, scope, row, state, digest)
+            )
+              (lead.decisions ??= {})[scope] = decision;
+          }
+        }
+      }
       updates.push({
         id,
         gap,
@@ -553,6 +603,49 @@ export function eraseRecommendationPilot(
   });
 }
 
+async function openObservation(
+  scan: RecommendationPilotScan,
+  state: State,
+  eventId: string,
+  posting: EncryptedPayloadEnvelope
+) {
+  if (
+    posting.scope.tenantId !== scan.ownerUserId ||
+    posting.scope.objectClass !== "recommendation_observation" ||
+    posting.aad.owner !== scan.ownerUserId ||
+    posting.aad.event !== eventId ||
+    posting.aad.selection !== state.selection ||
+    posting.aad.generation !== state.generation ||
+    posting.provenance.rowFamily !== "recommendation_observations"
+  )
+    throw new Error("Invalid recommendation envelope");
+  return JSON.parse(
+    await decryptEnvelopeToUtf8(scan.provider, posting)
+  ) as Observation;
+}
+
+function sourceRevision(
+  lead: ReviewLead,
+  scope: string,
+  row: Source,
+  state: State,
+  digest: PreferenceDigest
+) {
+  return reviewRevision(
+    lead,
+    scope,
+    digest(
+      "source",
+      row.id,
+      row.source_id,
+      row.source_hash,
+      row.item_hash,
+      state.generation
+    ),
+    digest
+  );
+}
+
 async function readIndex(
   client: pg.PoolClient,
   scan: RecommendationPilotScan,
@@ -560,7 +653,6 @@ async function readIndex(
   started: number
 ) {
   const { ownerUserId: owner } = scan;
-  const { selection } = state;
   const active = new Map<string, Observation>();
   let cursor: string | null = null;
   // Page encrypted index entries separately from source text. Never load
@@ -584,20 +676,9 @@ async function readIndex(
         performance.now() - started > pageDeadlineMs
       )
         return;
-      if (
-        posting.scope.tenantId !== owner ||
-        posting.aad.owner !== owner ||
-        posting.aad.event !== event_id ||
-        posting.aad.selection !== selection ||
-        posting.aad.generation !== state.generation ||
-        posting.provenance.rowFamily !== "recommendation_observations"
-      )
-        throw new Error("Invalid recommendation envelope");
       active.set(
         event_id,
-        JSON.parse(
-          await decryptEnvelopeToUtf8(scan.provider, posting)
-        ) as Observation
+        await openObservation(scan, state, event_id, posting)
       );
     }
     if (batch.length < pageSize) break;
@@ -659,6 +740,8 @@ export function readRecommendationPilot(
       const { digest, selection } = await checkScan(client, scan);
       if (state.selection !== selection) return { ...response, state: "off" };
       if (!state.run_id) return { ...response, state: "paused" };
+      if (preferences.reviewDetectorVersion !== reviewDetectorVersion)
+        return { ...response, state: "pending" };
       if (input.action === "status") return { ...response, state: "available" };
       const now = (
         await client.query<{ at_time: Date }>("select now() at_time")
@@ -757,22 +840,8 @@ export function readRecommendationPilot(
         if (x.target !== "pull" && x.choices.includes("plain"))
           covered.add("plain");
       }
-      const revision = (x: ReviewLead) => {
-        const row = sources.get(x)!;
-        return reviewRevision(
-          x,
-          scope,
-          digest(
-            "source",
-            row.id,
-            row.source_id,
-            row.source_hash,
-            row.item_hash,
-            state.generation
-          ),
-          digest
-        );
-      };
+      const revision = (x: ReviewLead) =>
+        sourceRevision(x, scope, sources.get(x)!, state, digest);
       const plan = planPreferenceReview(
         leads,
         scope,
