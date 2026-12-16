@@ -158,7 +158,7 @@ describe("reference runner", () => {
       )
     ) as { rows: { memory: { diagnostics: unknown } }[] };
     expect(report.rows).toHaveLength(2);
-    expect(report.rows[0].memory.diagnostics).toEqual(diagnostics);
+    expect(report.rows[0]?.memory.diagnostics).toEqual(diagnostics);
   });
   it("creates a missing results parent before starting a fresh run", async () => {
     const f = await fixture();
