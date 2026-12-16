@@ -929,8 +929,10 @@ The Worker commits a bounded Historical Import Projection pass in one
 transaction. It holds session, item and shared policy locks until commit.
 Dispatch and progress reporting use the committed result. If an item fails,
 Koed rolls back the pass and selects again using the usual per-item error
-handling and the original deadline. A connection or commit failure is not
-treated as an item error. Live and explicitly targeted Projection keep their
+handling and the original deadline. Lock timeouts, deadlocks, cancellations
+and connection interruptions leave unfinished work available for retry rather
+than labelling it as bad input. A multi-session pass locks backlog counters
+in session and visibility order before updating them. Live and targeted Projection keep their
 per-item behaviour.
 
 This fixed-class and bounded-admission foundation does not implement aging,

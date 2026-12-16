@@ -1166,6 +1166,7 @@ describeDb("memory repository visibility", () => {
       | "collaboration_outbox";
     operation: "insert" | "update";
     predicate: string;
+    sqlState?: "57014" | "40P01" | "55P03";
   }) => {
     const suffix = randomUUID().replaceAll("-", "");
     const functionName = `repository_test_reject_${suffix}`;
@@ -1176,7 +1177,7 @@ describeDb("memory repository visibility", () => {
       as $$
       begin
         if ${input.predicate} then
-          raise exception 'repository test failure injection';
+          raise exception 'repository test failure injection' using errcode = '${input.sqlState ?? "P0001"}';
         end if;
         return new;
       end
@@ -32323,11 +32324,12 @@ describeDb("memory repository visibility", () => {
     ).resolves.toEqual([]);
   });
 
-  it("isolates a failed historical message without duplicating the successful evidence", async () => {
-    const user = await repo.createUser({
-      email: `batch-${randomUUID()}@example.com`
-    });
-    const actor = { userId: user.id };
+  const historicalMessages = async (existing?: { userId: string }) => {
+    const actor = existing ?? {
+      userId: (
+        await repo.createUser({ email: `batch-${randomUUID()}@example.com` })
+      ).id
+    };
     const session = await repo.createCapturedSession(actor, {
       externalSessionId: randomUUID(),
       sourceRuntime: "codex",
@@ -32357,6 +32359,106 @@ describeDb("memory repository visibility", () => {
       "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
       [session.id]
     );
+    return { actor, session };
+  };
+
+  it.each(["57014", "40P01", "55P03"] as const)(
+    "keeps a historical page pending after a transient write failure (%s)",
+    async (sqlState) => {
+      const { actor, session } = await historicalMessages();
+      const cleanup = await installRejectingTrigger({
+        table: "messages",
+        operation: "insert",
+        sqlState,
+        predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+      });
+      try {
+        await expect(
+          repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rejects.toMatchObject({ code: sqlState });
+        const states = await pool.query(
+          "select projection_status from conversation_items where session_id = $1",
+          [session.id]
+        );
+        expect(states.rows).toEqual([
+          { projection_status: "pending" },
+          { projection_status: "pending" }
+        ]);
+        expect(
+          (
+            await pool.query(
+              "select id from memory_events where session_id=$1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await cleanup();
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
+  it("locks historical counters in session order even when newer sessions sort first by ID", async () => {
+    const { actor, session } = await historicalMessages();
+    const second = await historicalMessages(actor);
+    const [low, high] = [session.id, second.session.id].sort();
+    await pool.query(
+      "update conversation_items set import_observed_at=case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end where owner_user_id=$2",
+      [high, actor.userId]
+    );
+    const correction = await pool.connect();
+    let pass: Promise<unknown> | undefined;
+    try {
+      await correction.query("begin");
+      const locked = await correction.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from historical_projection_backlog where session_id=$1 for update",
+        [low]
+      );
+      pass = repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      await vi.waitFor(
+        async () => {
+          const waiting = await pool.query(
+            "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            [locked.rows[0]!.pid]
+          );
+          expect(waiting.rowCount).toBeGreaterThan(0);
+        },
+        { timeout: 3000 }
+      );
+      // A correction holding the lower key must be able to finish without a cycle.
+      const upper = await correction.query(
+        "select 1 from historical_projection_backlog where session_id=$1 for update nowait",
+        [high]
+      );
+      expect(upper.rowCount).toBe(1);
+    } finally {
+      await correction.query("rollback");
+      correction.release();
+      await pass;
+    }
+    expect(
+      (
+        await pool.query(
+          "select 1 from historical_projection_backlog where owner_user_id=$1",
+          [actor.userId]
+        )
+      ).rows
+    ).toEqual([]);
+  });
+
+  it("isolates a failed historical message without duplicating the successful evidence", async () => {
+    const { actor, session } = await historicalMessages();
     const cleanup = await installRejectingTrigger({
       table: "messages",
       operation: "insert",

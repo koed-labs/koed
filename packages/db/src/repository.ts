@@ -3718,6 +3718,20 @@ const lcmClaimError = (
 
 class RetryProjectionItems extends Error {}
 
+// A database interruption is not evidence that the source item is malformed.
+const throwIfProjectionInterrupted = (error: unknown): void => {
+  while (error instanceof RetryProjectionItems) error = error.cause;
+  if (!isRecord(error)) return;
+  const code = stringField(error, "code");
+  if (
+    code &&
+    /^(?:08...|40...|53...|55P03|57P0[123]|57014|ECONNRESET|EPIPE|ETIMEDOUT)$/.test(
+      code
+    )
+  )
+    throw error;
+};
+
 export const createMemorySourceRepository = (
   pool: pg.Pool,
   options: MemorySourceRepositoryOptions = {}
@@ -4746,6 +4760,7 @@ const buildMemorySourceRepository = (
               throw rollbackError;
             }
             // Reselect after rollback; the ordinary path isolates individual errors.
+            throwIfProjectionInterrupted(error);
             if (!(error instanceof RetryProjectionItems)) throw error;
           } finally {
             client.release(discard);
@@ -5142,6 +5157,25 @@ const buildMemorySourceRepository = (
           );
           presentationPolicyLockAcquired = true;
         }
+        // The backlog trigger orders locks per statement. Across statements
+        // the page's chronological order can be the reverse of that order.
+        if (historicalBatch && projectionSessionLockKeys.length > 1) {
+          await projectionCoordinatorClient.query(
+            `select session_id from historical_projection_backlog
+             where owner_user_id = $1 and session_id = any($2::uuid[])
+             order by session_id, visibility for update`,
+            [
+              actor.userId,
+              [
+                ...new Set(
+                  rows.rows.flatMap((row) =>
+                    row.session_id ? [row.session_id] : []
+                  )
+                )
+              ]
+            ]
+          );
+        }
         const projectionPolicySnapshot =
           await loadConversationProjectionPolicyRules(
             projectionCoordinatorClient
@@ -5246,6 +5280,8 @@ const buildMemorySourceRepository = (
           sourceIds: string[],
           error: unknown
         ) => {
+          if (workClass === "historical_import_backfill")
+            throwIfProjectionInterrupted(error);
           if (historicalBatch)
             throw new RetryProjectionItems("Retry individual items", {
               cause: error
