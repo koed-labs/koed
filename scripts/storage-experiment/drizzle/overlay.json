@@ -1,0 +1,13 @@
+{
+  "snapshot": {
+    "id": "31173d59-7b9e-4614-af64-67f469e50a44",
+    "prevId": "57b7fc94-c414-40a2-a3e4-a94819a1b5df"
+  },
+  "entry": {
+    "idx": 7,
+    "version": "7",
+    "when": 1797464207140,
+    "tag": "0007_storage_experiment",
+    "breakpoints": true
+  }
+}

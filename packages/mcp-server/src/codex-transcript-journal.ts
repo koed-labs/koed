@@ -802,7 +802,7 @@ export const CODEX_HISTORICAL_SOURCE_REPLACED =
 export const CODEX_HISTORICAL_SOURCE_UNAVAILABLE =
   "codex_historical_source_unavailable";
 
-const appendCodexTranscriptJournal = async (
+export const appendCodexTranscriptJournal = async (
   input: CodexTranscriptJournalInput,
   historical = false
 ) => {
@@ -1139,6 +1139,14 @@ export const ingestCodexTranscriptJournal = async (
   input: CodexLiveTranscriptJournalInput
 ): Promise<CodexTranscriptJournalResult> => {
   const appended = await appendCodexTranscriptJournal(input);
+  return projectAppendedCodexJournal(input, appended);
+};
+
+/** Reuse the durable append result without reading the transcript again. */
+export const projectAppendedCodexJournal = async (
+  input: CodexLiveTranscriptJournalInput,
+  appended: Awaited<ReturnType<typeof appendCodexTranscriptJournal>>
+): Promise<CodexTranscriptJournalResult> => {
   const { artifact, providerOffsetBefore } = appended;
   let { rewriteParentParserState } = appended;
   input = { ...input, context: appended.context };

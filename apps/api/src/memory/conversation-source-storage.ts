@@ -80,7 +80,17 @@ const fsyncDirectory = (directory: string): void => {
 };
 
 export const createFilesystemConversationSourceStorage = (
-  koedHome: string
+  koedHome: string,
+  codec?: {
+    overhead: number;
+    encode(bytes: Uint8Array, key: string): Uint8Array;
+    decode(
+      bytes: Uint8Array,
+      key: string,
+      digest: string,
+      limit: number
+    ): Uint8Array;
+  }
 ): ConversationSourceStorage => {
   const configuredRoot = resolve(koedHome, "source-journal");
   mkdirSync(configuredRoot, { recursive: true, mode: 0o700 });
@@ -122,19 +132,33 @@ export const createFilesystemConversationSourceStorage = (
       }
       chmodSync(directory, 0o700);
       if (existsSync(target)) {
-        const existing = readRegularFile(target, input.bytes.byteLength);
+        const stored = readRegularFile(
+          target,
+          input.bytes.byteLength + (codec?.overhead ?? 0)
+        );
+        const existing = codec
+          ? codec.decode(
+              stored,
+              storageKey,
+              input.plaintextDigest,
+              input.bytes.byteLength
+            )
+          : stored;
         if (existing.byteLength !== input.bytes.byteLength) {
           throw new Error("Conversation source storage collision");
         }
         if (sha256(existing) !== input.plaintextDigest) {
           throw new Error("Conversation source storage collision");
         }
-        return { storageKey, storedSize: existing.byteLength };
+        return { storageKey, storedSize: stored.byteLength };
       }
 
       const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+      const stored = codec
+        ? codec.encode(input.bytes, storageKey)
+        : input.bytes;
       try {
-        writeFileSync(temporary, input.bytes, {
+        writeFileSync(temporary, stored, {
           mode: 0o600,
           flag: "wx"
         });
@@ -150,7 +174,7 @@ export const createFilesystemConversationSourceStorage = (
         if (existsSync(temporary)) unlinkSync(temporary);
         throw error;
       }
-      return { storageKey, storedSize: input.bytes.byteLength };
+      return { storageKey, storedSize: stored.byteLength };
     },
 
     read(input) {
@@ -158,7 +182,20 @@ export const createFilesystemConversationSourceStorage = (
         throw new Error("Conversation source segment digest is invalid");
       }
       const target = safeStoragePath(root, input.storageKey);
-      const bytes = readRegularFile(target, input.maximumBytes);
+      const stored = readRegularFile(
+        target,
+        input.maximumBytes + (codec?.overhead ?? 0)
+      );
+      const bytes = codec
+        ? codec.decode(
+            stored,
+            input.storageKey,
+            input.expectedDigest,
+            input.maximumBytes
+          )
+        : stored;
+      if (bytes.byteLength > input.maximumBytes)
+        throw new Error("Conversation source segment exceeds read limit");
       if (sha256(bytes) !== input.expectedDigest) {
         throw new Error("Conversation source segment failed verification");
       }

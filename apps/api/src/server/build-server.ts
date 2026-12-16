@@ -261,6 +261,10 @@ export interface BuildServerOptions {
   pdsSecureKeyProvider?: PdsSecureKeyProvider | null;
   /** Test-only signer injection. Production derives generation keys from device proof. */
   conversationSourceSignerFactory?: ConversationSourceSignerFactory;
+  /** Test-only filesystem implementation for disposable journal fixtures. */
+  conversationSourceStorageForTests?: Parameters<
+    typeof registerConversationSourceJournalRoutes
+  >[2];
   /** Test/deployment injection for runner-owned source-control credentials. */
   sourceControlCredentialResolver?: (
     reference: string
@@ -2065,7 +2069,7 @@ export const buildServer = async (options: BuildServerOptions = {}) => {
   registerConversationSourceJournalRoutes(
     app,
     routeContext,
-    undefined,
+    options.conversationSourceStorageForTests,
     options.conversationSourceSignerFactory
   );
   registerHistoricalImportRoutes(app, routeContext);
