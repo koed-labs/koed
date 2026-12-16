@@ -1162,10 +1162,12 @@ describeDb("memory repository visibility", () => {
   const installRejectingTrigger = async (input: {
     table:
       | "team_workspace_access_grants"
+      | "messages"
       | "team_invites"
       | "collaboration_outbox";
     operation: "insert" | "update";
     predicate: string;
+    sqlState?: "57014" | "40P01" | "55P03";
   }) => {
     const suffix = randomUUID().replaceAll("-", "");
     const functionName = `repository_test_reject_${suffix}`;
@@ -1176,7 +1178,7 @@ describeDb("memory repository visibility", () => {
       as $$
       begin
         if ${input.predicate} then
-          raise exception 'repository test failure injection';
+          raise exception 'repository test failure injection' using errcode = '${input.sqlState ?? "P0001"}';
         end if;
         return new;
       end
@@ -31279,6 +31281,184 @@ describeDb("memory repository visibility", () => {
     }
   );
 
+  it("notifies Personal Selection of both sessions when a source moves", async () => {
+    const user = await repo.createUser({
+      email: `move-${randomUUID()}@example.com`
+    });
+    const session = () =>
+      repo.createCapturedSession(
+        { userId: user.id },
+        {
+          externalSessionId: randomUUID(),
+          sourceRuntime: "codex"
+        }
+      );
+    const before = await session();
+    const after = await session();
+    const start = await pool.query<{ cursor: string }>(
+      "select coalesce(max(change_id),0)::text as cursor from personal_selection_changes where owner_user_id = $1",
+      [user.id]
+    );
+    const id = randomUUID();
+    await pool.query(
+      `insert into messages(id, session_id, owner_user_id, role, content, source_runtime, capture_method)
+       values ($1, $2, $3, 'user', 'example', 'codex', 'mcp')`,
+      [id, before.id, user.id]
+    );
+    await pool.query("update messages set session_id = $2 where id = $1", [
+      id,
+      after.id
+    ]);
+    await pool.query("update messages set content = content where id = $1", [
+      id
+    ]);
+    await pool.query("delete from messages where id = $1", [id]);
+    const changes = await pool.query<{ local_session_id: string }>(
+      `select local_session_id from personal_selection_changes
+       where owner_user_id = $1 and kind = 'source' and change_id > $2 order by change_id`,
+      [user.id, start.rows[0]!.cursor]
+    );
+    expect(changes.rows.map((row) => row.local_session_id)).toEqual([
+      before.id,
+      before.id,
+      after.id,
+      after.id
+    ]);
+  });
+
+  it("maintains historical session totals through concurrent edits and rollback", async () => {
+    const user = await repo.createUser({
+      email: `totals-${randomUUID()}@example.com`
+    });
+    const actor = { userId: user.id };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex"
+    });
+    const items = await repo.createConversationItems(actor, {
+      items: [0, 1].map((index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-transcript-v1",
+        sourceTransport: "historical_import" as const,
+        externalTurnId: randomUUID(),
+        sourceRecordType: "event_msg",
+        sourceEventType: "user_message",
+        rawJson: { index },
+        rawText: "example",
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID()
+      }))
+    });
+    const totals = async () =>
+      (
+        await pool.query<{ rows: number; bytes: number }>(
+          "select pending_rows::int as rows, pending_bytes::int as bytes from historical_projection_backlog where session_id = $1",
+          [session.id]
+        )
+      ).rows;
+    const [initial] = await totals();
+    if (!initial) throw new Error("Expected historical backlog");
+    expect(initial.rows).toBe(2);
+    await Promise.all(
+      items.map((item) =>
+        pool.query(
+          "update conversation_items set raw_text = raw_text || 'abc' where id = $1",
+          [item.id]
+        )
+      )
+    );
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query(
+        "update conversation_items set projection_status = 'projected' where session_id = $1",
+        [session.id]
+      );
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    expect(await totals()).toEqual([{ rows: 2, bytes: initial.bytes + 6 }]);
+    await pool.query(
+      "update conversation_items set projection_status = 'projected' where session_id = $1",
+      [session.id]
+    );
+    expect(await totals()).toEqual([]);
+  });
+
+  it.each(["admission tie", "invalidated session", "parked turn"])(
+    "keeps historical session prefix selection in order: %s",
+    async (scenario) => {
+      const user = await repo.createUser({
+        email: `historical-prefix-${randomUUID()}@example.com`
+      });
+      const actor = { userId: user.id };
+      const add = async (day: number, minute: number, parked = false) => {
+        const externalSessionId = randomUUID();
+        const session = await repo.createCapturedSession(actor, {
+          externalSessionId,
+          sourceRuntime: "codex"
+        });
+        const type = parked ? "agent_message" : "user_message";
+        const message = `Message ${day}`;
+        const [item] = await repo.createConversationItems(actor, {
+          items: [
+            {
+              sessionId: session.id,
+              externalSessionId,
+              externalTurnId: randomUUID(),
+              sourceKind: "codex",
+              sourceAdapterVersion: "codex-transcript-v1",
+              sourceTransport: "historical_import",
+              sourceRecordType: "event_msg",
+              sourceEventType: type,
+              eventTime: parked
+                ? new Date().toISOString()
+                : `2026-08-${day}T00:00:00Z`,
+              importObservedAt: `2026-09-01T00:0${minute}:00Z`,
+              rawJson: { type: "event_msg", payload: { type, message } },
+              rawText: message,
+              sourceHash: randomUUID(),
+              idempotencyKey: randomUUID(),
+              metadata: { transcriptType: type }
+            }
+          ]
+        });
+        if (!item) throw new Error("Expected a historical item");
+        return { sessionId: session.id, itemId: item.id };
+      };
+      const first = await add(22, 0, scenario === "parked turn");
+      const next = await add(21, scenario === "admission tie" ? 0 : 1);
+      const last = await add(20, 2);
+      const limit = scenario === "invalidated session" ? 2 : 1;
+      const project = () =>
+        repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          limit
+        });
+      if (scenario === "invalidated session") {
+        await pool.query(
+          "update sessions set invalidated_at = now() where id = $1",
+          [first.sessionId]
+        );
+      } else if (scenario === "parked turn") {
+        expect(await project()).toMatchObject({
+          rawItemsProjected: 0,
+          rawItemsNewlyWaitingForAgentSeal: 1
+        });
+      }
+      expect(await project()).toMatchObject({ rawItemsProjected: limit });
+      const projected = await pool.query<{ id: string }>(
+        "select id from conversation_items where owner_user_id = $1 and projection_status = 'projected' order by import_observed_at",
+        [user.id]
+      );
+      expect(projected.rows.map((row) => row.id)).toEqual(
+        [next.itemId, last.itemId].slice(0, limit)
+      );
+    }
+  );
+
   it("admits an oversized oldest unit alone instead of blocking later units", async () => {
     const alice = await repo.createUser({
       email: `alice-oversized-first-${randomUUID()}@example.com`
@@ -32187,6 +32367,184 @@ describeDb("memory repository visibility", () => {
       ).resolves.toEqual([]);
     }
   );
+
+  const historicalMessages = async (existing?: { userId: string }) => {
+    const actor = existing ?? {
+      userId: (
+        await repo.createUser({ email: `batch-${randomUUID()}@example.com` })
+      ).id
+    };
+    const session = await repo.createCapturedSession(actor, {
+      externalSessionId: randomUUID(),
+      sourceRuntime: "codex",
+      idempotencyKey: randomUUID()
+    });
+    await repo.createConversationItems(actor, {
+      items: ["accepted", "rejected"].map((text, index) => ({
+        sessionId: session.id,
+        sourceKind: "codex",
+        sourceAdapterVersion: "codex-app-server-v1",
+        sourceTransport: "app_server",
+        externalTurnId: `turn-${index}`,
+        sourceRecordType: "app_server_notification",
+        sourceEventType: "item/completed",
+        sourceSequence: index,
+        rawJson: {
+          method: "item/completed",
+          params: { item: { type: "userMessage", text } }
+        },
+        rawText: text,
+        sourceHash: randomUUID(),
+        idempotencyKey: randomUUID(),
+        metadata: { transcriptType: "user_message" }
+      }))
+    });
+    await pool.query(
+      "update conversation_items set projection_work_class = 'historical_import_backfill' where session_id = $1",
+      [session.id]
+    );
+    return { actor, session };
+  };
+
+  it.each(["57014", "40P01", "55P03"] as const)(
+    "keeps a historical page pending after a transient write failure (%s)",
+    async (sqlState) => {
+      const { actor, session } = await historicalMessages();
+      const cleanup = await installRejectingTrigger({
+        table: "messages",
+        operation: "insert",
+        sqlState,
+        predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+      });
+      try {
+        await expect(
+          repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rejects.toMatchObject({ code: sqlState });
+        const states = await pool.query(
+          "select projection_status from conversation_items where session_id = $1",
+          [session.id]
+        );
+        expect(states.rows).toEqual([
+          { projection_status: "pending" },
+          { projection_status: "pending" }
+        ]);
+        expect(
+          (
+            await pool.query(
+              "select id from memory_events where session_id=$1",
+              [session.id]
+            )
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await cleanup();
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill"
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
+  it("locks historical counters in session order even when newer sessions sort first by ID", async () => {
+    const { actor, session } = await historicalMessages();
+    const second = await historicalMessages(actor);
+    const [low, high] = [session.id, second.session.id].sort();
+    await pool.query(
+      "update conversation_items set import_observed_at=case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end where owner_user_id=$2",
+      [high, actor.userId]
+    );
+    const correction = await pool.connect();
+    let pass: Promise<unknown> | undefined;
+    try {
+      await correction.query("begin");
+      const locked = await correction.query<{ pid: number }>(
+        "select pg_backend_pid() as pid from historical_projection_backlog where session_id=$1 for update",
+        [low]
+      );
+      pass = repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      await vi.waitFor(
+        async () => {
+          const waiting = await pool.query(
+            "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+            [locked.rows[0]!.pid]
+          );
+          expect(waiting.rowCount).toBeGreaterThan(0);
+        },
+        { timeout: 3000 }
+      );
+      // A correction holding the lower key must be able to finish without a cycle.
+      const upper = await correction.query(
+        "select 1 from historical_projection_backlog where session_id=$1 for update nowait",
+        [high]
+      );
+      expect(upper.rowCount).toBe(1);
+    } finally {
+      await correction.query("rollback");
+      correction.release();
+      await pass;
+    }
+    expect(
+      (
+        await pool.query(
+          "select 1 from historical_projection_backlog where owner_user_id=$1",
+          [actor.userId]
+        )
+      ).rows
+    ).toEqual([]);
+  });
+
+  it("isolates a failed historical message without duplicating the successful evidence", async () => {
+    const { actor, session } = await historicalMessages();
+    const cleanup = await installRejectingTrigger({
+      table: "messages",
+      operation: "insert",
+      predicate: `new.session_id = '${session.id}' and new.content = 'rejected'`
+    });
+    try {
+      const result = await repo.projectPendingConversationItems(actor, {
+        workClass: "historical_import_backfill"
+      });
+      expect(result.rawItemsProjected).toBe(1);
+      expect(result.memoryEventIds).toHaveLength(1);
+      expect(
+        (
+          await pool.query(
+            "select projection_status from conversation_items where session_id = $1 order by source_sequence",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([
+        { projection_status: "projected" },
+        { projection_status: "error" }
+      ]);
+      expect(
+        (
+          await pool.query(
+            "select content from messages where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ content: "accepted" }]);
+      expect(
+        (
+          await pool.query(
+            "select id from memory_events where session_id = $1",
+            [session.id]
+          )
+        ).rows
+      ).toEqual([{ id: result.memoryEventIds[0] }]);
+    } finally {
+      await cleanup();
+    }
+  });
 
   it("serializes historical Projection batches with a database lease", async () => {
     const first = await repo.tryAcquireHistoricalProjectionLease();
