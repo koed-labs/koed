@@ -9,9 +9,9 @@ CREATE TABLE "historical_projection_backlog" (
 --> statement-breakpoint
 CREATE INDEX "conversation_items_historical_pending_idx" ON "conversation_items" USING btree ("owner_user_id","session_id","visibility","observed_at") WHERE "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
-CREATE INDEX "conversation_items_sessionless_history_idx" ON "conversation_items" USING btree ("id") WHERE "conversation_items"."session_id" is null and "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
+CREATE INDEX "conversation_items_sessionless_history_idx" ON "conversation_items" USING btree ("owner_user_id") WHERE "conversation_items"."session_id" is null and "conversation_items"."projection_work_class" = 'historical_import_backfill' and "conversation_items"."projection_status" in ('pending', 'error') and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
-CREATE INDEX "conversation_items_tool_call_name_idx" ON "conversation_items" USING btree ("session_id","owner_user_id",("metadata" #>> '{toolCall,id}'),"observed_at","source_sequence","id") WHERE "conversation_items"."metadata" ->> 'toolName' is not null;
+CREATE INDEX "conversation_items_tool_call_name_idx" ON "conversation_items" USING btree ("session_id","owner_user_id",md5("metadata" #>> '{toolCall,id}'),"observed_at","source_sequence","id") WHERE "conversation_items"."metadata" ->> 'toolName' is not null;
 --> statement-breakpoint
 CREATE INDEX "conversation_items_first_import_idx" ON "conversation_items" USING btree ("owner_user_id","session_id","visibility","import_observed_at") WHERE "conversation_items"."import_observed_at" is not null and "conversation_items"."memory_excluded_at" is null and "conversation_items"."personal_deleted_at" is null;
 --> statement-breakpoint
