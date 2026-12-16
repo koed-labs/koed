@@ -339,6 +339,14 @@ Historical import identity requires trustworthy source-time context and cannot
 be inferred from the checkout's current contents. Desktop inspection reads the
 same effective assignment used by recall.
 
+### Historical Import and live Capture
+
+When Historical Import has already selected a prefix for a Pi Session in the
+same working directory, the first live scan starts at that complete record
+instead of skipping messages added since selection. A saved live baseline,
+Capture Pause exclusions and future-only or new-conversation settings still
+take precedence. An invalid selected boundary stops that Session's scan.
+
 ### Historical Project assignment
 
 Pi historical Session headers record a working directory, not a source-time Git

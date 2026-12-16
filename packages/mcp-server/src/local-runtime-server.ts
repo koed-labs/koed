@@ -735,7 +735,8 @@ export const startDefaultLocalAiRuntimeServices = async (
               )
             : dependencies.startPiTranscriptWatcher!(
                 backgroundClient,
-                liveEnvironment
+                liveEnvironment,
+                history?.selectionFor
               );
         return {
           stop: async () => {

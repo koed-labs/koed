@@ -1,4 +1,5 @@
 import { newConversationsOnly } from "./historical-ingestion-windows.js";
+import type { HistoricalCandidateSelection } from "./historical-ingestion-coordinator.js";
 import { piCaptureRegistrationContext } from "./capture-repository-context.js";
 import { createHash } from "node:crypto";
 import { conversationSourceRewriteGenerationId } from "@koed-labs/shared";
@@ -337,11 +338,16 @@ const lookupArtifact = async (
   }
 };
 
+type PiHistoryLookup = (
+  sessionId: string
+) => HistoricalCandidateSelection | undefined;
+
 export const processPiTranscriptSignal = async (
   client: MemoryApiClient,
   state: PiWatcherState,
   signal: PiTranscriptWatcherSignal,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  selectionFor?: PiHistoryLookup
 ): Promise<void> => {
   const target = await verifiedPiSessionPath(signal.transcriptPath, env);
   const identity = piSessionIdentity(target);
@@ -350,9 +356,32 @@ export const processPiTranscriptSignal = async (
   const file = await stat(target);
   const boundary = newlineTerminatedTranscriptBoundary(target);
   let artifact = await lookupArtifact(client, identity.id);
-  const baseline =
-    state.baselines[target] ??
-    (file.birthtimeMs < Date.parse(state.activatedAt) ? boundary : 0);
+  const liveOnly =
+    env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env);
+  let baseline = state.baselines[target];
+  if (baseline === undefined) {
+    baseline = file.birthtimeMs < Date.parse(state.activatedAt) ? boundary : 0;
+    // History can freeze a prefix before either side registers the artifact.
+    // Do not move the start of live Capture past records appended since then.
+    const selected =
+      !liveOnly && baseline > 0 ? selectionFor?.(identity.id) : undefined;
+    if (
+      selected?.aiClient === "pi" &&
+      selected.candidateId === identity.id &&
+      selected.adapterState?.projectId === identity.cwd &&
+      selected.terminalState !== "skipped"
+    ) {
+      const offset = selected.frontierOffset;
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        offset > boundary ||
+        newlineTerminatedTranscriptBoundary(target, offset) !== offset
+      )
+        throw new Error("pi_session_invalid_history_boundary");
+      baseline = offset;
+    }
+  }
   state.baselines[target] = baseline;
   const excludedThrough = (state.excludedThrough ??= {});
   if (!artifact && boundary === baseline) return;
@@ -368,10 +397,7 @@ export const processPiTranscriptSignal = async (
   if (artifact && file.size < artifact.providerCursorOffset)
     throw new Error("pi_session_truncated");
   const journalStartOffset =
-    artifact?.journalStartOffset ??
-    (env.KOED_HEADLESS_FUTURE_CAPTURE_ONLY === "1" || newConversationsOnly(env)
-      ? captureBaseline
-      : 0);
+    artifact?.journalStartOffset ?? (liveOnly ? captureBaseline : 0);
   const journalStartLine =
     artifact?.journalStartLine ??
     (await countTranscriptLines(target, journalStartOffset));
@@ -607,7 +633,8 @@ export const processPiTranscriptSignal = async (
 
 export const startPiTranscriptWatcher = (
   client: MemoryApiClient = new MemoryApiClient(defaultConfig()),
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  selectionFor?: PiHistoryLookup
 ): PiTranscriptWatcherHandle => {
   const state = loadState(env);
   const directory = signalDirectory(env);
@@ -644,7 +671,13 @@ export const startPiTranscriptWatcher = (
         });
       for (const value of pending.values()) {
         try {
-          await processPiTranscriptSignal(client, state, value.signal, env);
+          await processPiTranscriptSignal(
+            client,
+            state,
+            value.signal,
+            env,
+            selectionFor
+          );
           persistState(env, state);
           if (value.target) fs.rmSync(value.target, { force: true });
         } catch (error) {

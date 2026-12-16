@@ -54,11 +54,13 @@ describe("Pi transcript watcher", () => {
     { checkout: "non-git", futureOnly: false },
     { checkout: "unavailable", futureOnly: false },
     { checkout: "root", futureOnly: true },
+    { checkout: "root", futureOnly: false, first: "history" },
+    { checkout: "root", futureOnly: false, first: "live" },
     { checkout: "root", futureOnly: false, newOnly: true },
     { checkout: "root", futureOnly: false, pendingFork: true }
   ])(
     "preserves shared assignments and durable replay (%j)",
-    async ({ checkout, futureOnly, pendingFork, newOnly }) => {
+    async ({ checkout, futureOnly, pendingFork, newOnly, first }) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "koed-pi-watch-"));
       temporaryDirectories.push(root);
       const sessions = path.join(root, "sessions");
@@ -277,6 +279,89 @@ describe("Pi transcript watcher", () => {
             : {}
       };
       const signal = { sourceSessionId, transcriptPath, cwd };
+      if (first) {
+        state.activatedAt = new Date(
+          fs.statSync(transcriptPath).birthtimeMs + 1000
+        ).toISOString();
+        const frontierOffset = Buffer.byteLength(preconsent);
+        const selectionFor = () => ({
+          candidateId: sourceSessionId,
+          aiClient: "pi",
+          adapterState: { projectId: cwd },
+          latestActivityAt: state.activatedAt,
+          frontierOffset,
+          frontierLine: 1
+        });
+        if (first === "live") {
+          for (const override of [
+            { KOED_HEADLESS_FUTURE_CAPTURE_ONLY: "1" },
+            { MEMORY_HISTORICAL_IMPORT_LOOKBACK_DAYS: "none" }
+          ]) {
+            await processPiTranscriptSignal(
+              client,
+              structuredClone(state),
+              signal,
+              { ...env, ...override },
+              selectionFor
+            );
+          }
+          await processPiTranscriptSignal(
+            client,
+            structuredClone(state),
+            signal,
+            env,
+            () => ({ ...selectionFor(), adapterState: { projectId: "/other" } })
+          );
+          await processPiTranscriptSignal(
+            client,
+            {
+              ...state,
+              baselines: {
+                [fs.realpathSync(transcriptPath)]:
+                  fs.statSync(transcriptPath).size
+              }
+            },
+            signal,
+            env,
+            selectionFor
+          );
+          expect(registrations).toEqual([]);
+          expect(createdExternalItemIds).toEqual([]);
+        }
+        if (first === "history") {
+          artifact = {
+            id: randomUUID(),
+            sessionId: randomUUID(),
+            providerCursorOffset: 0,
+            providerCursorLine: 0,
+            journalStartOffset: 0,
+            journalStartLine: 0,
+            liveStartOffset: frontierOffset,
+            liveStartLine: 1
+          };
+        }
+        await processPiTranscriptSignal(
+          client,
+          state,
+          signal,
+          env,
+          selectionFor
+        );
+        expect(createdExternalItemIds).toEqual(["user-1:0"]);
+        expect(registrations[0]).toMatchObject({
+          liveStartOffset: frontierOffset,
+          liveStartLine: 1
+        });
+        await processPiTranscriptSignal(
+          client,
+          structuredClone(state),
+          signal,
+          env,
+          selectionFor
+        );
+        expect(createdExternalItemIds).toEqual(["user-1:0"]);
+        return;
+      }
       const paths = resolveKoedServerPaths(env);
       await ensureDeviceIdentity(paths, { environment: env });
       if (pendingFork) {
