@@ -5757,6 +5757,20 @@ const buildMemorySourceRepository = (
                 ?.selectionUnitId
             : undefined;
 
+        // A bounded pass must not wait for a busy later unit. Preserve
+        // chronological order and never project a partial selection unit.
+        const skipLocked = historicalBatch && deadlineAt ? " skip locked" : "";
+        const deferFromBlockedUnit = (
+          blocked: (candidate: ConversationProjectionCandidate) => boolean
+        ) => {
+          if (!skipLocked) return;
+          const first = candidates.find(blocked);
+          if (!first) return;
+          const start = candidates.findIndex(
+            (candidate) => candidate.selectionUnitId === first.selectionUnitId
+          );
+          candidates.length = start;
+        };
         const readFreshness = (ids: string[], lock: boolean) =>
           projectionCoordinatorClient.query<{
             id: string;
@@ -5771,23 +5785,32 @@ const buildMemorySourceRepository = (
               from conversation_items
               where id = any($1::uuid[]) and owner_user_id = $2
                 and memory_excluded_at is null and personal_deleted_at is null
-              order by id ${lock ? "for no key update" : ""}`,
+              order by id ${lock ? "for no key update" + skipLocked : ""}`,
             [ids, actor.userId]
           );
         // PDS publication locks Sessions before their items. Exclusion writes
         // lock items before the backlog trigger updates session counters.
-        const sessionIds = historicalBatch
-          ? uniqueOrderedStrings(
-              candidates.flatMap(({ row }) =>
-                row.session_id ? [row.session_id] : []
-              )
+        const selectedSessionIds = () =>
+          uniqueOrderedStrings(
+            candidates.flatMap(({ row }) =>
+              row.session_id ? [row.session_id] : []
             )
-          : [];
+          );
+        const sessionIds = historicalBatch ? selectedSessionIds() : [];
         if (sessionIds.length) {
-          await projectionCoordinatorClient.query(
-            "select id from sessions where id = any($1::uuid[]) order by id for key share",
+          const locked = await projectionCoordinatorClient.query<{
+            id: string;
+          }>(
+            `select id from sessions where id = any($1::uuid[]) order by id for key share${skipLocked}`,
             [sessionIds]
           );
+          if (locked.rows.length !== sessionIds.length) {
+            const available = new Set(locked.rows.map(({ id }) => id));
+            deferFromBlockedUnit(
+              ({ row }) =>
+                row.session_id !== null && !available.has(row.session_id)
+            );
+          }
         }
         // Protect every physical source, including transport chunks. Only
         // ordinary items reuse this snapshot for their revision checks.
@@ -5802,12 +5825,19 @@ const buildMemorySourceRepository = (
               ])
             )
           : null;
-        if (sessionIds.length > 1) {
+        if (lockedRows) {
+          deferFromBlockedUnit(({ sourceIds }) =>
+            sourceIds.some((id) => !lockedRows.has(id))
+          );
+        }
+        const counterSessions =
+          sessionIds.length > 1 ? selectedSessionIds() : [];
+        if (counterSessions.length > 1) {
           await projectionCoordinatorClient.query(
             `select session_id from historical_projection_backlog
              where owner_user_id = $1 and session_id = any($2::uuid[])
              order by session_id, visibility for update`,
-            [actor.userId, sessionIds]
+            [actor.userId, counterSessions]
           );
         }
         for (const candidate of candidates) {
@@ -6638,7 +6668,10 @@ const buildMemorySourceRepository = (
             [
               waitingSourceIds,
               uniqueOrderedStrings([
-                ...rows.rows.map((row) => row.id),
+                // Do not clear seal marks or wait on rows in deferred units.
+                ...(skipLocked
+                  ? candidates.map(({ row }) => row.id)
+                  : rows.rows.map((row) => row.id)),
                 ...waitingSourceIds
               ])
             ]

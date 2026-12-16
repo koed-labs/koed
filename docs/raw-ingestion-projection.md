@@ -943,10 +943,13 @@ Live and targeted Projection keep their per-item behaviour.
 
 Historical Projection locks Captured Sessions before their Conversation Items
 and then locks the backlog counters. This matches the order used by Personal
-Device Sync publication and source exclusion. It checks ordinary item revisions
+Device Sync publication and source exclusion. If another transaction holds
+a conflicting Session or source row lock, a time-bounded pass stops before
+that selection unit. Earlier complete units can commit and the remaining
+items stay pending for a later pass. Projection checks ordinary item revisions
 together under row locks in ID order. Logical items assembled from multiple
-records retain individual checks. Repeated plaintext display and event writes use named statements on
-the transaction connection. A tool name on the current item takes precedence
+records retain individual checks. Repeated plaintext display and event writes
+use named statements on the transaction connection. A tool name on the current item takes precedence
 over lookup by call ID. Historical plaintext tool writes resolve missing names
 in one query per pass, matching each call within its owner and session and
 preferring the earliest observed name. Evidence links are inserted together per event and

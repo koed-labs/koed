@@ -32647,6 +32647,66 @@ describeDb("memory repository visibility", () => {
       { timeout: 3000 }
     );
 
+  it.each(["session", "source"] as const)(
+    "commits earlier historical work without waiting for a later %s lock",
+    async (resource) => {
+      const { actor, session } = await historicalMessages();
+      const second = await historicalMessages(actor);
+      await pool.query(
+        `update conversation_items
+         set import_observed_at = case when session_id=$1 then '2025-01-01'::timestamptz else '2025-01-02'::timestamptz end
+         where owner_user_id=$2`,
+        [session.id, actor.userId]
+      );
+      // Seal reconciliation must also leave the deferred unit untouched.
+      await pool.query(
+        "update conversation_items set agent_seal_waiting_at=now() where session_id=$1",
+        [second.session.id]
+      );
+      const blocker = await pool.connect();
+      let pass: Promise<unknown> | undefined;
+      try {
+        await blocker.query("begin");
+        await blocker.query(
+          resource === "session"
+            ? "select id from sessions where id=$1 for update"
+            : "select id from conversation_items where session_id=$1 for update",
+          [second.session.id]
+        );
+        pass = repo.projectPendingConversationItems(actor, {
+          workClass: "historical_import_backfill",
+          maxRuntimeMs: 500
+        });
+        const finished = vi.fn();
+        void pass.then(finished, finished);
+        await vi.waitFor(() => expect(finished).toHaveBeenCalled(), {
+          timeout: 3000
+        });
+        await expect(pass).resolves.toMatchObject({ rawItemsProjected: 2 });
+        const pending = await pool.query(
+          "select session_id, agent_seal_waiting_at is not null as parked from conversation_items where owner_user_id=$1 and projection_status='pending'",
+          [actor.userId]
+        );
+        expect(pending.rows).toEqual([
+          { session_id: second.session.id, parked: true },
+          { session_id: second.session.id, parked: true }
+        ]);
+      } finally {
+        await blocker.query("rollback");
+        blocker.release();
+        await pass;
+      }
+      expect(
+        (
+          await repo.projectPendingConversationItems(actor, {
+            workClass: "historical_import_backfill",
+            maxRuntimeMs: 500
+          })
+        ).rawItemsProjected
+      ).toBe(2);
+    }
+  );
+
   it.each(["publication", "exclusion"] as const)(
     "allows concurrent %s to finish before historical Projection locks its dependencies",
     async (operation) => {
